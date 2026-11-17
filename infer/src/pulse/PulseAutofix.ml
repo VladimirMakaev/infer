@@ -68,19 +68,38 @@ let make_autofix ?(is_alloc_loc = false) {Location.file; line; col} ~replacer =
   | None ->
       []
   | Some line_str ->
-      List.filter_opt
-        (List.map (replacer line_str) ~f:(fun (original, replacement) ->
-             if
-               Bool.equal is_alloc_loc false
-               && String.is_substring_at line_str ~pos:(col - 1) ~substring:original
-             then
-               Some
-                 {Jsonbug_t.original= Some original; replacement= Some replacement; additional= None}
-             else
-               Option.map (String.substr_index line_str ~pattern:original) ~f:(fun idx ->
-                   { Jsonbug_t.original= None
-                   ; replacement= None
-                   ; additional= Some [{line; column= idx + 1; original; replacement}] } ) ) )
+      (* Columns count from 1 and a nonpositive one is unknown: Hack's line map gives -1 to a line
+         with no column marker. Branch on the column before subtracting from it, so that no column
+         wraps around. *)
+      let offset = if col > 0 then Some (col - 1) else None in
+      let has_position =
+        match offset with
+        | Some offset ->
+            (* A macro expansion or preprocessed input can give a location past the end of the
+               line reporting reads. The edit is optional: do not let it lose the finding. *)
+            offset <= String.length line_str
+        | None ->
+            (* the allocation-site edit searches the whole line and needs no column *)
+            is_alloc_loc
+      in
+      if not has_position then []
+      else
+        List.filter_opt
+          (List.map (replacer line_str) ~f:(fun (original, replacement) ->
+               if
+                 (not is_alloc_loc)
+                 && Option.exists offset ~f:(fun pos ->
+                     String.is_substring_at line_str ~pos ~substring:original )
+               then
+                 Some
+                   { Jsonbug_t.original= Some original
+                   ; replacement= Some replacement
+                   ; additional= None }
+               else
+                 Option.map (String.substr_index line_str ~pattern:original) ~f:(fun idx ->
+                     { Jsonbug_t.original= None
+                     ; replacement= None
+                     ; additional= Some [{line; column= idx + 1; original; replacement}] } ) ) )
 
 
 let check_balanced_parenthesis str =
@@ -146,9 +165,9 @@ let get_autofix pdesc diagnostic =
         let allocation_loc = Trace.get_outer_location allocation_trace in
         let is_alloc_loc = true in
         make_autofix ~is_alloc_loc allocation_loc ~replacer:(fun line_str ->
-            let pos = allocation_loc.col - 1 in
             let input =
-              if pos >= 0 then String.sub line_str ~pos ~len:(String.length line_str - pos)
+              (* [make_autofix] checked that a positive column is within [line_str] *)
+              if allocation_loc.col > 0 then String.drop_prefix line_str (allocation_loc.col - 1)
               else line_str
             in
             let matches = Re.matches re_unawaited_awaitable input in
