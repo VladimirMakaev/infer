@@ -170,7 +170,7 @@ int std_vector_inserted_from_moved_range_ok(std::vector<int>& src) {
   return sink(*out.begin());
 }
 
-int std_vector_empty_begin_ok() {
+int std_vector_empty_begin_bad() {
   std::vector<int> v;
   return sink(*v.begin());
 }
@@ -178,8 +178,8 @@ int std_vector_empty_begin_ok() {
 // Dereferencing the storage of a container that is known to be empty is a real bug, and
 // modelling the container gives it up: the model keeps the container's own storage pointer out
 // of the analysis, so there is no null left to find. This is not a new blind spot of this
-// change so much as the one std::vector already has -- std_vector_empty_begin_ok above is the
-// same program and has never been reported either -- and the two are now consistent.
+// change. The std::vector equivalent above reports through its empty end-iterator model;
+// empty folly::fbvector element access remains a blind spot of this model.
 int FN_never_inserted_bad() {
   folly::fbvector<int> out;
   return sink(*out.begin());

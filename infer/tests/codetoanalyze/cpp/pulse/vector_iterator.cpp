@@ -59,7 +59,7 @@ void iterator_after_push_back_loop_bad(std::vector<int>& vec_other) {
   }
 }
 
-void FN_iterator_empty_vector_read_bad() {
+void iterator_empty_vector_read_bad() {
   std::vector<int> vec = {};
   auto iter = vec.begin();
   std::cout << *iter << '\n';
