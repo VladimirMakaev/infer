@@ -2340,6 +2340,19 @@ module Vector = struct
         astate
 
 
+  (* Inspect only a size already present in the post. Splitting an unknown size
+     adds model conditions that can make existing caller errors latent. *)
+  let begin_ ~desc vector iter : model_no_non_disj =
+   fun model_data astate ->
+    let known_empty =
+      Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
+        ~f:(fun (size, _) ->
+          Option.exists (PulseArithmetic.as_constant_q astate size) ~f:(fun q -> Q.equal q Q.zero) )
+    in
+    if known_empty then vector_end ~desc vector iter model_data astate
+    else vector_begin ~desc vector iter model_data astate
+
+
   let clear_storage vector : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let<**> astate =
@@ -5682,11 +5695,11 @@ let simple_matchers =
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.back.1"
     ; -"std" &:: "vector" &:: "begin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::begin()"
+      $--> Vector.begin_ ~desc:"std::vector::begin()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.begin.1"
     ; -"std" &:: "vector" &:: "cbegin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::cbegin()"
+      $--> Vector.begin_ ~desc:"std::vector::cbegin()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "end" <>$ capt_arg_payload $+ capt_arg_payload
       $--> Vector.vector_end ~desc:"std::vector::end()"
