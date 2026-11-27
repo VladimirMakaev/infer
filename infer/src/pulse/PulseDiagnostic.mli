@@ -59,6 +59,8 @@ end
 module ReadUninitialized : sig
   type t =
     { typ: Attribute.UninitializedTyp.t
+    ; expr: DecompilerExpr.t
+          (** the source access at the raise site, used when the trace has no root variable *)
     ; calling_context: calling_context
           (** the list of function calls leading to the issue being realised, which is an additional
               common prefix to the traces in the record *)

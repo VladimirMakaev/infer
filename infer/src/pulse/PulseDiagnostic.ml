@@ -102,12 +102,16 @@ module ErlangError = struct
 end
 
 module ReadUninitialized = struct
-  type t = {typ: Attribute.UninitializedTyp.t; calling_context: calling_context; trace: Trace.t}
+  type t =
+    { typ: Attribute.UninitializedTyp.t
+    ; expr: DecompilerExpr.t
+    ; calling_context: calling_context
+    ; trace: Trace.t }
   [@@deriving compare, equal, yojson_of]
 
-  let pp fmt {typ; calling_context; trace} =
-    F.fprintf fmt "{@[typ=%a;@;calling_context=%a;@;trace=%a@]}" Attribute.UninitializedTyp.pp typ
-      pp_calling_context calling_context
+  let pp fmt {typ; expr; calling_context; trace} =
+    F.fprintf fmt "{@[typ=%a;@;expr=%a;@;calling_context=%a;@;trace=%a@]}"
+      Attribute.UninitializedTyp.pp typ DecompilerExpr.pp expr pp_calling_context calling_context
       (Trace.pp ~pp_immediate:(fun fmt -> F.pp_print_string fmt "immediate"))
       trace
 end
@@ -900,7 +904,7 @@ let get_message_and_suggestion ?tenv diagnostic =
       , Some
           (F.asprintf "Pass the raw pointer instead and change its usages if necessary%t."
              pp_used_locations ) )
-  | ReadUninitialized {typ; calling_context; trace} ->
+  | ReadUninitialized {typ; expr; calling_context; trace} ->
       let get_access_path_from_trace () =
         let root_var =
           Trace.find_map_last trace ~f:(function
@@ -929,8 +933,12 @@ let get_message_and_suggestion ?tenv diagnostic =
             None
         | Some root_var, None ->
             Some root_var
-        | None, Some declared_fields ->
-            Some (F.sprintf "_.%s" declared_fields)
+        | None, Some declared_fields -> (
+          match expr with
+          | DecompilerExpr.SourceExpr (source_expr, _) ->
+              Some (F.asprintf "%a" DecompilerExpr.pp_source_expr_as_object source_expr)
+          | DecompilerExpr.Unknown _ ->
+              Some declared_fields )
         | Some root_var, Some declared_fields ->
             Some (F.sprintf "%s.%s" root_var declared_fields)
       in

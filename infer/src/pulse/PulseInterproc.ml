@@ -1670,7 +1670,12 @@ let check_all_valid path ~source_actuals call_state =
               L.d_printfln ~color:Red "ERROR: caller's %a is uninitialized!" AbstractValue.pp
                 addr_caller ;
               AccessResult.ReportableError
-                { diagnostic= ReadUninitialized {typ; calling_context= []; trace= access_trace}
+                { diagnostic=
+                    ReadUninitialized
+                      { typ
+                      ; expr= Decompiler.find addr_caller astate
+                      ; calling_context= []
+                      ; trace= access_trace }
                 ; astate } ) )
 
 

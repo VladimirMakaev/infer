@@ -139,7 +139,11 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
       |> Result.map_error ~f:(fun typ ->
           ReportableError
             { diagnostic=
-                Diagnostic.ReadUninitialized {typ; calling_context= []; trace= access_trace}
+                Diagnostic.ReadUninitialized
+                  { typ
+                  ; expr= Decompiler.find address astate
+                  ; calling_context= []
+                  ; trace= access_trace }
             ; astate } )
       |> AccessResult.of_result_f path ~f:(fun _ ->
           (* do not report further uninitialized reads errors on this value *)
@@ -1147,7 +1151,10 @@ let add_dict_read_const_key timestamp trace address key astate =
   else if AddressAttributes.is_dict_contain_const_keys address astate then
     let diagnostic =
       Diagnostic.ReadUninitialized
-        {typ= DictMissingKey {dict= Decompiler.find address astate; key}; calling_context= []; trace}
+        { typ= DictMissingKey {dict= Decompiler.find address astate; key}
+        ; expr= Decompiler.find address astate
+        ; calling_context= []
+        ; trace }
     in
     Recoverable (astate, [ReportableError {astate; diagnostic}])
   else Ok (AddressAttributes.add_dict_read_const_key timestamp trace address key astate)
