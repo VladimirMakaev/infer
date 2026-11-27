@@ -192,6 +192,11 @@ module ReachedEnd = AbstractDomain.FiniteSet (CopyVar)
 (** the intermediates whose source is used by another argument of the call they are passed to *)
 module SharedIntermediates = AbstractDomain.FiniteSet (Var)
 
+(** A live intermediate whose source lifetime ended, which was moved from, or whose consuming call
+    has interrupted outcomes cannot be replaced by a borrowed const reference. This rejection is
+    monotone across paths and copies at a site. *)
+module ReferenceRejected = AbstractDomain.FiniteSet (Var)
+
 module Locked = AbstractDomain.BooleanOr
 module TrackedLoc = AbstractDomain.FiniteMultiMap (Location) (Timestamp)
 
@@ -327,6 +332,7 @@ module IntraDomElt = struct
     ; stores: Stores.t
     ; passed_to: PassedTo.t
     ; reached_end: ReachedEnd.t
+    ; reference_rejected: ReferenceRejected.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
     ; suspensions: TrackedLoc.t }
@@ -344,6 +350,7 @@ module IntraDomElt = struct
       ; loads
       ; passed_to
       ; reached_end
+      ; reference_rejected
       ; shared_intermediates
       ; intermediates_with_moved_source
       ; suspensions } =
@@ -351,12 +358,14 @@ module IntraDomElt = struct
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[reference rejected: %a@],@ \
+       @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies ReferenceRejected.pp reference_rejected
+      TrackedLoc.pp suspensions
 
 
   let bottom =
@@ -372,6 +381,7 @@ module IntraDomElt = struct
     ; stores= Stores.bottom
     ; passed_to= PassedTo.bottom
     ; reached_end= ReachedEnd.empty
+    ; reference_rejected= ReferenceRejected.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
     ; suspensions= TrackedLoc.bottom }
@@ -390,11 +400,13 @@ module IntraDomElt = struct
       ; stores
       ; passed_to
       ; reached_end
+      ; reference_rejected
       ; shared_intermediates
       ; intermediates_with_moved_source
       ; suspensions } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
     && ReachedEnd.is_bottom reached_end
+    && ReferenceRejected.is_bottom reference_rejected
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
     && ParameterMap.is_bottom parameter_map
@@ -406,13 +418,29 @@ module IntraDomElt = struct
     && EscapedCopies.is_bottom escaped_copies
 
 
-  let mark_copy_as_modified ?(reached_end = false) ?copy_addr ?(get_repr = Fn.id) ~is_modified
-      ~copied_into ~source_addr_opt ({copy_map} as astate_n) =
+  let reject_reference_intermediates vars (astate_n : t) =
+    { astate_n with
+      reference_rejected=
+        List.fold vars ~init:astate_n.reference_rejected ~f:(fun rejected var ->
+            ReferenceRejected.add var rejected ) }
+
+
+  let mark_copy_as_modified ?(reached_end = false) ?(reference_ineligible = false) ?copy_addr
+      ?(get_repr = Fn.id) ~is_modified ~copied_into ~source_addr_opt ({copy_map} as astate_n) =
     let equal_address left right = AbstractValue.equal (get_repr left) (get_repr right) in
     let matches CopyVar.{copied_into= into; source_addr_opt= source; copy_addr_opt= address} =
       Attribute.CopiedInto.equal into copied_into
       && Option.equal equal_address source source_addr_opt
       && Option.equal equal_address address copy_addr
+    in
+    let astate_n =
+      match copied_into with
+      | IntoIntermediate {copied_var}
+        when reference_ineligible && CopyMap.exists (fun key _ -> matches key) copy_map ->
+          { astate_n with
+            reference_rejected= ReferenceRejected.add copied_var astate_n.reference_rejected }
+      | IntoVar _ | IntoIntermediate _ | IntoField _ ->
+          astate_n
     in
     let astate_n =
       if reached_end then
@@ -558,6 +586,7 @@ module IntraDomElt = struct
       ( { copy_map
         ; captured
         ; reached_end
+        ; reference_rejected
         ; shared_intermediates
         ; intermediates_with_moved_source
         ; suspensions } as astate_n ) =
@@ -637,20 +666,40 @@ module IntraDomElt = struct
                 ; source_opt= Some (PVar pvar, _) as source_opt
                 ; from
                 ; copied_timestamp } ) ) ->
+            (* Use the copy's local location rather than a possible callee location when
+               ordering source uses. The existing move route may also accept a modified copy. *)
+            let source_is_unused =
+              is_never_used_after_copy_into_intermediate_or_field copy_var pvar location
+                copied_timestamp astate_n
+            in
+            let reference_only =
+              (not source_is_unused)
+              &&
+              match (copied_into, copy_spec) with
+              | IntoIntermediate {copied_var}, Copied {from= CopyCtor} ->
+                  ReachedEnd.mem copy_var reached_end
+                  && (not has_dropped_disjuncts)
+                  && (not (EscapedCopies.mem copy_var astate_n.escaped_copies))
+                  && not (ReferenceRejected.mem copied_var reference_rejected)
+              | _ ->
+                  false
+            in
             if
               (not (Pvar.is_global pvar))
               && (not (is_lvalue_ref_param ~ref_formals pvar))
               && (not (List.Assoc.mem ptr_formals ~equal:Pvar.equal pvar))
               && (not (is_captured_by_ref_var ~ref_captures pvar))
-              &&
-              (* Note: We should NOT use [copied_location] here, because which is highly liked a
-                    location of another procedure, so is unhelpful to reason about intra-procedrual
-                    order. *)
-              is_never_used_after_copy_into_intermediate_or_field copy_var pvar location
-                copied_timestamp astate_n
+              && (source_is_unused || reference_only)
             then
-              (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
-              (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+              ( copied_into
+              , source_typ
+              , source_opt
+              , node
+              , location
+              , copied_location
+              , from
+              , reference_only )
+              :: acc
             else acc
         | IntoVar {copied_var}, Copied {source_opt= Some (PVar pvar, _); timestamp= copied_timestamp}
           when is_lvalue_ref_param ~ref_formals pvar
@@ -668,7 +717,8 @@ module IntraDomElt = struct
                suspension could have been a reference after all. *)
             acc
         | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
-            (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+            (copied_into, source_typ, source_opt, node, location, copied_location, from, false)
+            :: acc
         | _, Modified _ ->
             acc )
       copy_map []
@@ -1034,16 +1084,18 @@ module IntraDom = struct
 
   let is_bottom = get ~default:false IntraDomElt.is_bottom
 
-  let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied_into
-      ~source_addr_opt =
+  let mark_copy_as_modified ?reached_end ?reference_ineligible ?copy_addr ?get_repr ~is_modified
+      ~copied_into ~source_addr_opt =
     map
-      (IntraDomElt.mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied_into
-         ~source_addr_opt )
+      (IntraDomElt.mark_copy_as_modified ?reached_end ?reference_ineligible ?copy_addr ?get_repr
+         ~is_modified ~copied_into ~source_addr_opt )
 
 
   let mark_copies_into_var_as_modified var = map (IntraDomElt.mark_copies_into_var_as_modified var)
 
   let get_unmodified_copy_vars = get ~default:[] IntraDomElt.get_unmodified_copy_vars
+
+  let reject_reference_intermediates vars = map (IntraDomElt.reject_reference_intermediates vars)
 
   let mark_parameter_as_modified ~is_modified ~var =
     map (IntraDomElt.mark_parameter_as_modified ~is_modified ~var)
@@ -1272,11 +1324,11 @@ let map_intra f ({intra} as x) = {x with intra= f intra}
 
 let map_inter f ({inter} as x) = {x with inter= f inter}
 
-let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied_into
-    ~source_addr_opt =
+let mark_copy_as_modified ?reached_end ?reference_ineligible ?copy_addr ?get_repr ~is_modified
+    ~copied_into ~source_addr_opt =
   map_intra
-    (IntraDom.mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied_into
-       ~source_addr_opt )
+    (IntraDom.mark_copy_as_modified ?reached_end ?reference_ineligible ?copy_addr ?get_repr
+       ~is_modified ~copied_into ~source_addr_opt )
 
 
 let mark_copies_into_var_as_modified var = map_intra (IntraDom.mark_copies_into_var_as_modified var)
@@ -1290,6 +1342,8 @@ let mark_parameter_as_modified ~is_modified ~var =
 let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
+
+let reject_reference_intermediates vars = map_intra (IntraDom.reject_reference_intermediates vars)
 
 let get_copied ~ref_formals ~ptr_formals ~ref_captures {intra; has_dropped_disjuncts} =
   IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts intra

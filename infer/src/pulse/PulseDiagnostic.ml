@@ -255,7 +255,8 @@ type t =
       ; has_no_move_operations: bool
       ; move_copies: bool
             (** the type's own move operation was found to copy, so [std::move] saves nothing *)
-      ; in_conditional_arm: bool }
+      ; in_conditional_arm: bool
+      ; reference_only: bool }
 [@@deriving compare, equal, yojson_of]
 
 let pp fmt diagnostic =
@@ -349,14 +350,15 @@ let pp fmt diagnostic =
       ; from
       ; location_instantiated
       ; has_no_move_operations
-      ; in_conditional_arm } ->
+      ; in_conditional_arm
+      ; reference_only } ->
       F.fprintf fmt
         "UnnecessaryCopy {@[copied_into=%a;@;\
          typ=%a;@;\
          source_opt=%a;@;\
          location:%a;@;\
          copied_location:%a@;\
-         from=%a;loc_instantiated=%a;has_no_move_operations=%b;in_conditional_arm=%b@]}"
+         from=%a;loc_instantiated=%a;has_no_move_operations=%b;in_conditional_arm=%b;reference_only=%b@]}"
         PulseAttribute.CopiedInto.pp copied_into
         (Pp.option (Typ.pp_full Pp.text))
         source_typ
@@ -368,7 +370,7 @@ let pp fmt diagnostic =
           | Some (callee, location) ->
               F.fprintf fmt "%a,%a" Procname.pp callee Location.pp location )
         copied_location PulseAttribute.CopyOrigin.pp from (Pp.option Location.pp)
-        location_instantiated has_no_move_operations in_conditional_arm
+        location_instantiated has_no_move_operations in_conditional_arm reference_only
 
 
 let get_location = function
@@ -635,20 +637,26 @@ let pp_retain_cycle fmt values =
 type copy_remedy = Reference | Move
 
 let copy_remedy ~(from : PulseAttribute.CopyOrigin.t) ~(copied_into : PulseAttribute.CopiedInto.t)
-    ~in_conditional_arm =
-  match (from, copied_into) with
-  | CopyInGetDefault, _ ->
-      (* [folly::get_ref_default] or [folly::get_ptr], whatever the copy went into *)
-      Reference
-  | CopyCtor, IntoVar _ ->
-      if in_conditional_arm then Move else Reference
-  | (CopyCtor | CopyAssignment _ | CopyToOptional), (IntoField _ | IntoIntermediate _)
-  | (CopyAssignment _ | CopyToOptional), IntoVar _ ->
-      Move
+    ~in_conditional_arm ~reference_only =
+  if reference_only then Reference
+  else
+    match (from, copied_into) with
+    | CopyInGetDefault, _ ->
+        (* [folly::get_ref_default] or [folly::get_ptr], whatever the copy went into *)
+        Reference
+    | CopyCtor, IntoVar _ ->
+        if in_conditional_arm then Move else Reference
+    | (CopyCtor | CopyAssignment _ | CopyToOptional), (IntoField _ | IntoIntermediate _)
+    | (CopyAssignment _ | CopyToOptional), IntoVar _ ->
+        Move
 
 
-let unnecessary_copy_remedy_is_a_move ~from ~copied_into ~in_conditional_arm =
-  match copy_remedy ~from ~copied_into ~in_conditional_arm with Move -> true | Reference -> false
+let unnecessary_copy_remedy_is_a_move ~from ~copied_into ~in_conditional_arm ~reference_only =
+  match copy_remedy ~from ~copied_into ~in_conditional_arm ~reference_only with
+  | Move ->
+      true
+  | Reference ->
+      false
 
 
 let is_nonpointer_field_name tenv = function
@@ -1047,7 +1055,8 @@ let get_message_and_suggestion ?tenv diagnostic =
       ; copied_location= None
       ; from
       ; has_no_move_operations
-      ; in_conditional_arm } -> (
+      ; in_conditional_arm
+      ; reference_only } -> (
       let open PulseAttribute in
       let is_from_const = is_from_const source_typ in
       let get_suggestion_msg_move copied_into source_opt =
@@ -1109,7 +1118,7 @@ let get_message_and_suggestion ?tenv diagnostic =
          the warning"
       in
       let get_suggestion_msg source_opt =
-        match copy_remedy ~from ~copied_into ~in_conditional_arm with
+        match copy_remedy ~from ~copied_into ~in_conditional_arm ~reference_only with
         | Reference -> (
           match from with
           | CopyInGetDefault ->
@@ -1119,7 +1128,9 @@ let get_message_and_suggestion ?tenv diagnostic =
                   Option.iter FbInternalLinks.bad_pattern_folly_get_default ~f:(fun link ->
                       F.fprintf f " ([[%s | bad patterns]])" link ) )
           | CopyCtor | CopyAssignment _ | CopyToOptional ->
-              "To avoid the copy, use reference `&`" )
+              if reference_only then
+                "To avoid the copy, change the callee's parameter type to `const &`"
+              else "To avoid the copy, use reference `&`" )
         | Move -> (
           match (from, copied_into) with
           | CopyCtor, IntoVar _ ->

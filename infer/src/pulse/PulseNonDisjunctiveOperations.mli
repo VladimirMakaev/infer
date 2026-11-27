@@ -45,10 +45,20 @@ val mark_written_copy :
 (** Preserve writes to copies or their sources, including writes through aliases, before dropping
     paths. *)
 
-val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+val mark_modified_copies_eagerly :
+     ?check_reference_lifetime:bool
+  -> ?reference_interrupted:bool
+  -> ?reference_calls:(AbductiveDomain.t * Procname.t option * AbstractValue.t list) list
+  -> ExecutionDomain.t list
+  -> NonDisjDomain.t
+  -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 
 val mark_modified_copies_and_parameters_on_abductive :
-  Var.t list -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+     ?check_reference_lifetime:bool
+  -> Var.t list
+  -> AbductiveDomain.t
+  -> NonDisjDomain.t
+  -> NonDisjDomain.t
 (** Similar to [mark_modified_copies_and_parameters], but given by [PulseAbductiveDomain.t] instead
 *)
