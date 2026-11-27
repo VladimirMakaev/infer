@@ -5361,6 +5361,107 @@ let nullable_model args : model =
       (results, non_disj)
 
 
+module StdArray = struct
+  (** [std::array<T, N>] keeps its elements in a single inline C-array member, so the object itself
+      is the storage: there is no backing pointer to dereference and no size field to consult. The
+      accessors are therefore modelled as the address of [this->elements[index]], exactly what the
+      frontend emits for a C-array member, so Pulse's existing C-array semantics apply and two
+      accesses of the same index name the same cell.
+
+      The member is located BY TYPE -- the unique field of array type -- and never by name:
+      libstdc++ calls it [_M_elems] and libc++ [__elems_], so a name match would model one standard
+      library and silently no-op on the other. *)
+  let elements_field tenv callee_procname =
+    let open IOption.Let_syntax in
+    let* class_name = Procname.get_class_type_name callee_procname in
+    let* {Struct.fields} = Tenv.lookup tenv class_name in
+    match
+      List.filter fields ~f:(fun ({typ} : Struct.field) ->
+          match typ.Typ.desc with Tarray _ -> true | _ -> false )
+    with
+    | [({name; typ} : Struct.field)] -> (
+      match typ.Typ.desc with Tarray {elt; length} -> Some (name, elt, length) | _ -> None )
+    | [] | _ :: _ :: _ ->
+        (* not a shape we know how to address: fall back rather than guess *)
+        None
+
+
+  (** address of [this->elements[index]] *)
+  let eval_element path location field elt_typ this index astate =
+    let* astate, elements =
+      PulseOperations.eval_access path Read location this (FieldAccess field) astate
+    in
+    PulseOperations.eval_access path Read location elements (ArrayAccess (elt_typ, index)) astate
+
+
+  (** [operator[]] and [at]: a reference to the element at a caller-supplied index. [at] is modelled
+      exactly as [operator[]] is, as it already is for [std::vector], so its out-of-range behaviour
+      is whatever it was before: this change neither adds nor removes a bounds report.
+
+      When the inline member cannot be identified, or the accessor does not return a reference, fall
+      back to [Basic.nondet], which is what the unmodelled call produced before. *)
+  let at ~desc this index : model_no_non_disj =
+   fun ({path; callee_procname; analysis_data= {tenv}; location; ret= ret_id, ret_typ} as model_data)
+       astate ->
+    match elements_field tenv callee_procname with
+    | Some (field, elt_typ, _length) when Typ.is_pointer ret_typ ->
+        let event = Hist.call_event path location desc in
+        let<+> astate, (addr, hist) =
+          eval_element path location field elt_typ this (fst index) astate
+        in
+        PulseOperations.write_id ret_id (addr, Hist.add_event event hist) astate
+    | _ ->
+        Basic.nondet ~desc model_data astate
+
+
+  (** reference accessors at a statically known offset: [front] at 0, [back] at [N-1], and the
+      past-the-end [N] for [end]/[cend]. These name an element cell, which is what a [T&] is. *)
+  let at_offset ~desc ~offset this : model_no_non_disj =
+   fun ({callee_procname; analysis_data= {tenv}; ret= _, ret_typ} as model_data) astate ->
+    match elements_field tenv callee_procname with
+    | Some (_, _, length) when Typ.is_pointer ret_typ -> (
+      match offset ~length with
+      | Some offset_value ->
+          let index = AbstractValue.mk_fresh () in
+          let<**> astate = PulseArithmetic.and_eq_int index offset_value astate in
+          at ~desc this (index, ValueHistory.epoch) model_data astate
+      | None ->
+          (* no statically known extent: the offset is not expressible, stay as before *)
+          Basic.nondet ~desc model_data astate )
+    | _ ->
+        Basic.nondet ~desc model_data astate
+
+
+  (** [data]/[begin]/[cbegin] return a POINTER, not a reference, and subscripting that pointer must
+      land on the very cell [operator[]] returns. For a C array [a] the decayed pointer and [&a[0]]
+      are one address, so the pointer is the array member ITSELF, not its first element;
+      [std::vector::data] yields its backing array the same way.
+
+      Returning the element here instead puts every pointer accessor exactly one access below the
+      reference accessors. That is self-consistent, so it stays silent on any test that uses a
+      single accessor on both sides ([st.data()[0]] twice), and only a cross-accessor case ([st[0]]
+      against [st.data()[0]]) can see it. *)
+  let base ~desc this : model_no_non_disj =
+   fun ({path; callee_procname; analysis_data= {tenv}; location; ret= ret_id, ret_typ} as model_data)
+       astate ->
+    match elements_field tenv callee_procname with
+    | Some (field, _, _) when Typ.is_pointer ret_typ ->
+        let event = Hist.call_event path location desc in
+        let<+> astate, (addr, hist) =
+          PulseOperations.eval_access path Read location this (FieldAccess field) astate
+        in
+        PulseOperations.write_id ret_id (addr, Hist.add_event event hist) astate
+    | _ ->
+        Basic.nondet ~desc model_data astate
+
+
+  let first ~length:_ = Some IntLit.zero
+
+  let past_the_end ~length = length
+
+  let last ~length = Option.map length ~f:(fun n -> IntLit.sub n IntLit.one)
+end
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
@@ -5956,6 +6057,44 @@ let simple_matchers =
       $--> Vector.at ~desc:"std::vector::at()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.subscript.1"
+    ; (* [std::array] is addressed through its own inline element array, so that two accesses of
+         the same index name the same cell; see [StdArray]. *)
+      -"std" &:: "array" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
+      $--> StdArray.at ~desc:"std::array::operator[]()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.subscript.1"
+    ; -"std" &:: "array" &:: "at" <>$ capt_arg_payload $+ capt_arg_payload
+      $--> StdArray.at ~desc:"std::array::at()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.at.1"
+    ; -"std" &:: "array" &:: "data" <>$ capt_arg_payload
+      $--> StdArray.base ~desc:"std::array::data()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.data.1"
+    ; -"std" &:: "array" &:: "front" <>$ capt_arg_payload
+      $--> StdArray.at_offset ~desc:"std::array::front()" ~offset:StdArray.first
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.front.1"
+    ; -"std" &:: "array" &:: "back" <>$ capt_arg_payload
+      $--> StdArray.at_offset ~desc:"std::array::back()" ~offset:StdArray.last
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.back.1"
+    ; -"std" &:: "array" &:: "begin" <>$ capt_arg_payload
+      $--> StdArray.base ~desc:"std::array::begin()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.begin.1"
+    ; -"std" &:: "array" &:: "cbegin" <>$ capt_arg_payload
+      $--> StdArray.base ~desc:"std::array::cbegin()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.cbegin.1"
+    ; -"std" &:: "array" &:: "end" <>$ capt_arg_payload
+      $--> StdArray.at_offset ~desc:"std::array::end()" ~offset:StdArray.past_the_end
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.end.1"
+    ; -"std" &:: "array" &:: "cend" <>$ capt_arg_payload
+      $--> StdArray.at_offset ~desc:"std::array::cend()" ~offset:StdArray.past_the_end
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.array.cend.1"
     ; -"std" &:: "vector" &:: "shrink_to_fit" <>$ capt_arg_payload
       $--> Vector.invalidate_references ShrinkToFit
       |> with_non_disj

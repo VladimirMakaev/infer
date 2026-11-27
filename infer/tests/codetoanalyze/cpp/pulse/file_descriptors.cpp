@@ -32,9 +32,10 @@ int pipe_vector_data_ok() {
   return 0;
 }
 
-// `std::array::data()` is unknown to Pulse, which does not track descriptors
-// stored through the pointer it returns
-int FN_pipe_array_data_not_closed_bad() {
+// Both descriptors `pipe()` writes into the array leak on the success path. Addressing
+// `std::array::data()` through the inline member is what makes them trackable: before that the
+// descriptors were stored through a pointer Pulse did not follow, so this went unreported.
+int pipe_array_data_not_closed_bad() {
   std::array<int, 2> fds;
   return pipe(fds.data());
 }
