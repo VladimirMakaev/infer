@@ -673,14 +673,19 @@ let modelled_iterators =
 (* The translated bodies of the standard algorithms reach the elements through the actual fields of
    the iterators, which the models above do not set, so their writes would be lost: calls to them
    are unknown calls, as when their bodies are not translated. [std::move] and [std::forward] may
-   take an iterator by value but only cast it. *)
+   take an iterator by value but only cast it. [for_each] and its nonsegmented helper use the
+   public iterator operators, whose models are sufficient to analyze the callback's effects. *)
 let is_std_function_on_modelled_iterators (_tenv, (proc_name : Procname.t)) _ =
   match proc_name with
   | C {c_name; c_template_args= Template {args}} -> (
     match QualifiedCppName.to_rev_list c_name with
     | fname :: (_ :: _ as rev_namespaces)
       when String.equal (List.last_exn rev_namespaces) "std"
-           && not (List.mem ["move"; "forward"] fname ~equal:String.equal) ->
+           && (not (List.mem ["move"; "forward"] fname ~equal:String.equal))
+           && not
+                (List.mem ["for_each"; "__for_each"]
+                   (String.lsplit2 fname ~on:'<' |> Option.value_map ~default:fname ~f:fst)
+                   ~equal:String.equal ) ->
         List.exists args ~f:(function
           | Typ.TType {desc= Tstruct name} ->
               QualifiedCppName.Match.match_qualifiers modelled_iterators (Typ.Name.qual_name name)

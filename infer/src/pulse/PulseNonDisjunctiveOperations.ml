@@ -1065,13 +1065,45 @@ let is_modified origin ~source_addr_opt address astate copy_heap copy_timestamp 
     ~copy_heap ~copy_timestamp ~source_addr_opt
 
 
-let mark_modified_address_at ?reached_end ~address ~source_addr_opt origin ~copied_into astate
+(* Destruction may invalidate only owned storage rather than the source root (for example a
+   vector's backing array). Constants and end markers are not evidence of a lost source lifetime. *)
+let has_invalid_reference_source source astate =
+  let invalid addr =
+    AddressAttributes.find_opt `Post addr astate |> Option.bind ~f:Attributes.get_invalid
+  in
+  Option.is_some (invalid source)
+  || AbductiveDomain.reachable_addresses_from (Seq.return source) astate `Post
+     |> AbstractValue.Set.exists (fun addr ->
+         Option.exists (invalid addr) ~f:(fun (cause, _) ->
+             Invalidation.releases_resource cause
+             ||
+             match cause with
+             | GoneOutOfScope _ | StdVector Destructor | StdContainer (_, Destructor) ->
+                 true
+             | _ ->
+                 false ) )
+
+
+let mark_modified_address_at ?reached_end ?(check_reference_lifetime = false)
+    ?(check_modifications = true) ~address ~source_addr_opt origin ~copied_into astate
     (astate_n : NonDisjDomain.t) : NonDisjDomain.t =
-  NonDisjDomain.mark_copy_as_modified ?reached_end
+  let reference_ineligible =
+    match (origin, copied_into) with
+    | Copy, IntoIntermediate {copied_var}
+      when check_reference_lifetime && is_alive_variable copied_var astate ->
+        (* This is an actual copy check in the current state, including the checkpoint before
+           its destructor. A later source scope check does not extend this interval. *)
+        AddressAttributes.is_std_moved address astate
+        || Option.exists source_addr_opt ~f:(fun source ->
+            has_invalid_reference_source source astate )
+    | _ ->
+        false
+  in
+  NonDisjDomain.mark_copy_as_modified ?reached_end ~reference_ineligible
     ?copy_addr:(get_copy_addr copied_into astate)
     ~get_repr:(Formula.get_var_repr astate.AbductiveDomain.path_condition)
-    ~copied_into ~source_addr_opt astate_n
-    ~is_modified:(is_modified origin ~source_addr_opt address astate)
+    ~copied_into ~source_addr_opt astate_n ~is_modified:(fun heap timestamp ->
+      check_modifications && is_modified origin ~source_addr_opt address astate heap timestamp )
 
 
 let mark_modified_parameter_at ~address ~var astate (astate_n : NonDisjDomain.t) : NonDisjDomain.t =
@@ -1079,28 +1111,56 @@ let mark_modified_parameter_at ~address ~var astate (astate_n : NonDisjDomain.t)
     ~is_modified:(is_modified Parameter ~source_addr_opt:None address astate)
 
 
-let mark_modified_copies_eagerly astates astate_n =
+let mark_modified_copies_eagerly ?(check_reference_lifetime = true) ?(reference_interrupted = false)
+    ?(reference_calls = []) astates astate_n =
   let vars = NonDisjDomain.get_unmodified_copy_vars astate_n in
+  let astate_n =
+    if check_reference_lifetime && reference_interrupted then
+      (* [continue_fold] cannot inspect the heap of a stopped outcome. An interrupted consuming
+         call could have modified this copy or ended its source lifetime on a sibling path. Veto
+         the new reference remedy before filtering those outcomes; leave the old copy status alone. *)
+      let consumed =
+        List.filter vars ~f:(fun var ->
+            List.exists reference_calls ~f:(fun ((before : AbductiveDomain.t), callee, actuals) ->
+                (not
+                   (Option.exists callee ~f:(fun pname ->
+                        Procname.is_constructor pname || Procname.is_destructor pname ) ) )
+                && is_alive_variable var before
+                && Option.exists (Stack.find_opt var before) ~f:(fun origin ->
+                    let address = ValueOrigin.value origin in
+                    let repr = Formula.get_var_repr before.AbductiveDomain.path_condition in
+                    Option.is_some (AddressAttributes.get_source_origin_of_copy address before)
+                    && List.exists actuals ~f:(fun actual ->
+                        AbstractValue.equal (repr address) (repr actual) ) ) ) )
+      in
+      NonDisjDomain.reject_reference_intermediates consumed astate_n
+    else astate_n
+  in
   continue_fold astates ~init:astate_n ~f:(fun astate_n astate ->
       List.fold vars ~init:astate_n ~f:(fun astate_n var ->
-          if NonDisjDomain.is_checked_via_destructor var astate_n then astate_n
-          else
-            Stack.find_opt var astate
-            |> Option.value_map ~default:astate_n ~f:(fun vo ->
-                let address = ValueOrigin.value vo in
-                match AddressAttributes.get_source_origin_of_copy address astate with
-                | None ->
-                    astate_n
-                | Some source ->
-                    let copied_into = get_copied_into var in
-                    let source_addr_opt = Some source in
-                    mark_modified_address_at ~address ~source_addr_opt ~copied_into Copy astate
-                      astate_n
-                    |> mark_modified_address_at ~address:source ~source_addr_opt ~copied_into Source
-                         astate ) ) )
+          Stack.find_opt var astate
+          |> Option.value_map ~default:astate_n ~f:(fun vo ->
+              let address = ValueOrigin.value vo in
+              match AddressAttributes.get_source_origin_of_copy address astate with
+              | None ->
+                  astate_n
+              | Some source ->
+                  let copied_into = get_copied_into var in
+                  let source_addr_opt = Some source in
+                  let checked = NonDisjDomain.is_checked_via_destructor var astate_n in
+                  let astate_n =
+                    mark_modified_address_at ~check_reference_lifetime
+                      ~check_modifications:(not checked) ~address ~source_addr_opt ~copied_into Copy
+                      astate astate_n
+                  in
+                  if checked then astate_n
+                  else
+                    mark_modified_address_at ~address:source ~source_addr_opt ~copied_into Source
+                      astate astate_n ) ) )
 
 
-let mark_modified_copies_and_parameters_on_abductive vars astate astate_n =
+let mark_modified_copies_and_parameters_on_abductive ?(check_reference_lifetime = false) vars astate
+    astate_n =
   let mark_modified_copy var default =
     Stack.find_opt var astate
     |> Option.value_map ~default ~f:(fun vo ->
@@ -1110,8 +1170,8 @@ let mark_modified_copies_and_parameters_on_abductive vars astate astate_n =
         (* [source_addr_opt] is only known on the paths where the copy was made *)
         let reached_end = Option.is_some source_addr_opt in
         let astate_n =
-          mark_modified_address_at ~reached_end ~address ~source_addr_opt ~copied_into Copy astate
-            default
+          mark_modified_address_at ~reached_end ~check_reference_lifetime ~address ~source_addr_opt
+            ~copied_into Copy astate default
         in
         (* a source that is not a variable, e.g. a field or a container element, is not checked
            when it goes out of scope, so check it while the copy is alive: a reference to it would

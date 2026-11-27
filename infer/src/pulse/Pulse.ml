@@ -171,8 +171,10 @@ let is_shared_ptr_copied_into_field_of_move_operation proc_desc pname copied_int
     nothing to report. This holds whether or not the class declares move operations: adding them
     would not help either. Only the copies the suggestion answers with a [std::move] are in scope: a
     reference avoids a copy whatever the type holds. *)
-let is_copy_of_pointer_free_type tenv copied_into from ~in_conditional_arm source_typ =
+let is_copy_of_pointer_free_type tenv copied_into from ~in_conditional_arm ~reference_only
+    source_typ =
   Diagnostic.unnecessary_copy_remedy_is_a_move ~from ~copied_into ~in_conditional_arm
+    ~reference_only
   && Option.exists source_typ ~f:(fun ({desc} as typ : Typ.t) ->
       let typ = match desc with Tptr (typ, _) -> typ | _ -> typ in
       Tenv.is_pointer_free tenv typ )
@@ -189,7 +191,7 @@ let move_operation_copies proc_desc pname non_disj_astate =
        ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
        ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
        non_disj_astate
-     |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _) ->
+     |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _, _) ->
          match (copied_into : Attribute.CopiedInto.t) with
          | IntoField _ | IntoIntermediate _ ->
              true
@@ -381,6 +383,50 @@ let call_result (callee, assign_last, pvars) =
   if Option.exists callee ~f:Procname.is_constructor then List.hd pvars
   else if assign_last then List.last pvars
   else None
+
+
+(** Reference advice changes the consuming callee's parameter. Inspect all calls taking the
+    temporary as input, including frontend temporaries omitted from the non-disjunctive use map. A
+    move checkpoint is not the end of the destination's lifetime, and a coroutine can retain its
+    parameter after the caller's full expression. Unknown and fixed virtual signatures are excluded.
+*)
+let has_safe_reference_consumer calls (copied_into : Attribute.CopiedInto.t) =
+  match copied_into with
+  | IntoIntermediate {copied_var} ->
+      Option.exists (Var.get_pvar copied_var) ~f:(fun temporary ->
+          let consumers =
+            Array.to_list calls
+            |> List.filter ~f:(fun (callee, _, _) ->
+                not (Option.exists callee ~f:Procname.is_destructor) )
+            |> List.filter ~f:(fun ((_, _, pvars) as call) ->
+                let inputs =
+                  match call_result call with
+                  | None ->
+                      pvars
+                  | Some result ->
+                      List.filter pvars ~f:(fun pvar -> not (Pvar.equal pvar result))
+                in
+                List.mem inputs temporary ~equal:Pvar.equal )
+          in
+          (not (List.is_empty consumers))
+          && List.for_all consumers ~f:(fun (callee, _, _) ->
+              Option.exists callee ~f:(fun callee ->
+                  Option.exists (IRAttributes.load callee) ~f:(fun (attrs : ProcAttributes.t) ->
+                      let coroutine_return =
+                        Typ.is_folly_coro attrs.ProcAttributes.ret_type
+                        || List.exists attrs.formals ~f:(fun (name, typ, _) ->
+                            Mangled.equal name Mangled.return_param && Typ.is_folly_coro typ )
+                      in
+                      let borrowed_return =
+                        match attrs.ret_type.Typ.desc with Tptr _ -> true | _ -> false
+                      in
+                      attrs.is_defined && (not attrs.is_cpp_move_ctor)
+                      && (not (Procname.is_constructor callee))
+                      && (not attrs.is_cpp_coroutine) && (not coroutine_return)
+                      && (not borrowed_return) && (not attrs.is_cpp_virtual)
+                      && not attrs.is_override ) ) ) )
+  | IntoVar _ | IntoField _ ->
+      false
 
 
 (** The order the arguments of a call are evaluated in is unspecified, so an argument that reads the
@@ -612,7 +658,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
       non_disj_astate
-    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
+    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _, _) ->
         (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved
            that code cannot run, which is a sound gain in precision and must not cost a report --
            see [copy_scope_end_infeasible_bad]. Both look alike from one node (no surviving
@@ -635,8 +681,8 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                whole files of good reports. Not being able to show the region is dangerous is not
                evidence that it is. *)
             true )
-    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
-        (not intermediates_only)
+    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _, reference_only) ->
+        (not intermediates_only) || reference_only
         ||
         match ((copied_into : Attribute.CopiedInto.t), source_opt) with
         | IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _) ->
@@ -651,7 +697,16 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
         | (IntoVar _ | IntoField _), _ ->
             false )
     |> List.iter
-         ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
+         ~f:(fun
+             ( copied_into
+             , source_typ
+             , source_opt
+             , node
+             , location
+             , copied_location
+             , from
+             , reference_only )
+           ->
            let copy_name = Format.asprintf "%a" Attribute.CopiedInto.pp copied_into in
            let is_suppressed = PulseNonDisjunctiveOperations.has_copy_in copy_name in
            let location_instantiated = get_loc_instantiated pname in
@@ -661,7 +716,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                  Tenv.has_no_move_operations tenv typ )
            in
            let move_copies =
-             (not has_no_move_operations)
+             (not reference_only) && (not has_no_move_operations)
              && move_operation_of_copied_type_copies analysis_data pname from source_typ
            in
            let diagnostic =
@@ -675,6 +730,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                ; location_instantiated
                ; from
                ; has_no_move_operations
+               ; reference_only
                ; in_conditional_arm=
                    Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                      (Stmt_node ConditionalStmtBranch) }
@@ -684,6 +740,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
              || Option.value_map ~default:true
                   ~f:(fun typ -> Typ.is_const_reference_on_source typ |> not)
                   source_typ )
+             && ((not reference_only) || has_safe_reference_consumer (Lazy.force calls) copied_into)
              && (not (is_unnecessary_copy_in_loop node copied_into source_opt))
              && (not (is_copy_into_constexpr proc_desc copied_into))
              && (not
@@ -691,7 +748,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                       source_typ ) )
              && (not (is_read_by_sibling_actual (Lazy.force calls) copied_into source_opt))
              && not
-                  (is_copy_of_pointer_free_type tenv copied_into from
+                  (is_copy_of_pointer_free_type tenv copied_into from ~reference_only
                      ~in_conditional_arm:
                        (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                           (Stmt_node ConditionalStmtBranch) )
@@ -2147,8 +2204,8 @@ module PulseTransferFunctions = struct
         (* An implicit move consumes a compiler temporary before its destructor. Inspect the
            copy before transferring its fields, as we do before destroying it. *)
         let var = Var.of_pvar pvar in
-        PulseNonDisjunctiveOperations.mark_modified_copies_and_parameters_on_abductive [var] astate
-          astate_n
+        PulseNonDisjunctiveOperations.mark_modified_copies_and_parameters_on_abductive
+          ~check_reference_lifetime:true [var] astate astate_n
         |> NonDisjDomain.checked_via_destructor var
     | (Const (Cfun proc_name) | Closure {name= proc_name}), (Exp.Lvar pvar, _) :: _
       when Procname.is_destructor proc_name ->
@@ -2156,8 +2213,8 @@ module PulseTransferFunctions = struct
         if Pvar.is_cpp_temporary pvar && NonDisjDomain.is_checked_via_destructor var astate_n then
           astate_n
         else
-          PulseNonDisjunctiveOperations.mark_modified_copies_and_parameters_on_abductive [var]
-            astate astate_n
+          PulseNonDisjunctiveOperations.mark_modified_copies_and_parameters_on_abductive
+            ~check_reference_lifetime:true [var] astate astate_n
           |> NonDisjDomain.checked_via_destructor var
     | _ ->
         astate_n
@@ -2656,8 +2713,19 @@ module PulseTransferFunctions = struct
                            call_exp func_args loc call_flags astate astate_n callee_pname
                        in
                        let afters = List.filter_map new_astates ~f:PulseResult.ok in
+                       let reference_interrupted =
+                         List.exists new_astates ~f:(function
+                           | FatalError _
+                           | Ok (ExceptionRaised _ | Stopped _)
+                           | Recoverable ((ExceptionRaised _ | Stopped _), _) ->
+                               true
+                           | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+                               false )
+                       in
                        let astate_n =
-                         PulseNonDisjunctiveOperations.mark_modified_copies_eagerly afters astate_n
+                         PulseNonDisjunctiveOperations.mark_modified_copies_eagerly
+                           ~check_reference_lifetime:(not call_flags.cf_injected_destructor)
+                           ~reference_interrupted ~reference_calls:!disjunct_calls afters astate_n
                        in
                        List.iter !disjunct_calls ~f:(fun (before, callee, actuals) ->
                            closure_calls := (before, callee, actuals, afters) :: !closure_calls ) ;

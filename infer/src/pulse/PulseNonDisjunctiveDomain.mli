@@ -123,8 +123,12 @@ val mark_copies_into_var_as_modified : Var.t -> t -> t
 val get_unmodified_copy_vars : t -> Var.t list
 (** Variables with a copy snapshot that can still require a modification witness. *)
 
+val reject_reference_intermediates : Var.t list -> t -> t
+(** Conservatively reject only the new reference remedy for interrupted consuming calls. *)
+
 val mark_copy_as_modified :
      ?reached_end:bool
+  -> ?reference_ineligible:bool
   -> ?copy_addr:AbstractValue.t
   -> ?get_repr:(AbstractValue.t -> AbstractValue.t)
   -> is_modified:(BaseMemory.t -> Timestamp.t -> bool)
@@ -147,7 +151,8 @@ val get_copied :
      * Procdesc.Node.t
      * Location.t
      * (Procname.t * Location.t) option
-     * Attribute.CopyOrigin.t )
+     * Attribute.CopyOrigin.t
+     * bool (* the remedy is only a const-reference parameter *) )
      list
 
 val get_const_refable_parameters : t -> (Var.t * Typ.t * Location.t) list

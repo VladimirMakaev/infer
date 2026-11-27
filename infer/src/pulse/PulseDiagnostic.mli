@@ -148,7 +148,9 @@ type t =
                 rather than move, so [std::move] saves nothing *)
       ; in_conditional_arm: bool
             (** the copy is made by an arm of a conditional expression whose result is a prvalue, so
-                binding a reference to the result would copy too *) }
+                binding a reference to the result would copy too *)
+      ; reference_only: bool
+            (** the copy is completed and unmodified, but later source uses make moving unsafe *) }
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -160,6 +162,7 @@ val unnecessary_copy_remedy_is_a_move :
      from:PulseAttribute.CopyOrigin.t
   -> copied_into:PulseAttribute.CopiedInto.t
   -> in_conditional_arm:bool
+  -> reference_only:bool
   -> bool
 (** whether the suggestion for this copy offers a [std::move] rather than a reference; the same case
     analysis that picks the suggestion text *)
