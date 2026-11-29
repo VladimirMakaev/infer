@@ -63,6 +63,12 @@ type t =
   ; source_file: SourceFile.t option  (** source file containing this struct's declaration *) }
 [@@deriving equal, hash, normalize]
 
+val dense_scalar_layout : Annot.t
+(** Clang capture proof that a record has a plain homogeneous scalar layout, without bit-fields,
+    layout attributes, bases, unions or virtual methods. *)
+
+val has_dense_scalar_layout : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

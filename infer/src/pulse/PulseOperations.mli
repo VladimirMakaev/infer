@@ -224,6 +224,17 @@ val realloc_pvar :
 val write_id : Ident.t -> AbstractValue.t * ValueHistory.t -> t -> t
 (** does not record the value origin, unlike [write_load_id], so only use for return values *)
 
+val write_id_indexed_return :
+     proc_desc:Procdesc.t
+  -> record_name:Typ.Name.t
+  -> element_typ:Typ.t
+  -> base:AbstractValue.t * ValueHistory.t
+  -> Ident.t
+  -> AbstractValue.t * ValueHistory.t
+  -> t
+  -> t
+(** Preserve a capture-certified scalar indexed-return origin for the actual store only. *)
+
 val write_load_id : Ident.t -> ValueOrigin.t -> t -> t
 
 val read_id : Ident.t -> t -> (AbstractValue.t * ValueHistory.t) option
@@ -270,7 +281,10 @@ val write_deref :
 (** write the edge [ref --*--> obj] *)
 
 val write_deref_with_origin :
-     PathContext.t
+     tenv:Tenv.t
+  -> proc_desc:Procdesc.t
+  -> element_typ:Typ.t
+  -> PathContext.t
   -> ?volatile_access:bool
   -> Location.t
   -> ref:ValueOrigin.t

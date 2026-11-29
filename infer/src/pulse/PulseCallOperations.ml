@@ -597,9 +597,9 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
 
 
 let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
-    ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state ~ret
-    ~captured_formals ~captured_actuals ~formals ~actuals ~(tb_arg_exps : Exp.t list) ~implicit_copy
-    astate =
+    ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
+    ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
+    ~(tb_arg_exps : Exp.t list) ~implicit_copy astate =
   let open ExecutionDomain in
   let caller_astate = astate in
   (* Keep the argument paths in the state before summary application, which can rename equal
@@ -698,8 +698,24 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       in
       let post =
         match return_val_opt with
-        | Some return_val_hist ->
-            PulseOperations.write_id (fst ret) return_val_hist post
+        | Some return_val_hist -> (
+            let indexed_return =
+              match (snd ret).Typ.desc with
+              | Tptr _ ->
+                  let open IOption.Let_syntax in
+                  let* (attrs : ProcAttributes.t) = IRAttributes.load callee_proc_name in
+                  let* record_name, element_typ = attrs.ProcAttributes.cpp_scalar_indexed_return in
+                  let+ base, _ = List.hd actuals in
+                  (record_name, element_typ, base)
+              | _ ->
+                  None
+            in
+            match indexed_return with
+            | Some (record_name, element_typ, base) ->
+                PulseOperations.write_id_indexed_return ~proc_desc ~record_name ~element_typ ~base
+                  (fst ret) return_val_hist post
+            | None ->
+                PulseOperations.write_id (fst ret) return_val_hist post )
         | None ->
             PulseOperations.havoc_id (fst ret)
               (ValueHistory.singleton

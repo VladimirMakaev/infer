@@ -477,6 +477,121 @@ let rec get_mangled_method_name function_decl_info method_decl_info =
           assert false )
 
 
+(* Do not desugar before checking attributes: an aligned typedef still becomes an ordinary
+   scalar in SIL. Missing type/declaration information is not a layout proof. *)
+let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl_info
+    definition_decl =
+  let open Clang_ast_t in
+  let rec plain_type depth type_ptr =
+    if Int.equal depth 0 then None
+    else
+      let next = plain_type (depth - 1) in
+      match CAst_utils.get_type type_ptr with
+      | Some
+          (BuiltinType
+             ( info
+             , ( `Bool
+               | `Char_U
+               | `Char_S
+               | `SChar
+               | `UChar
+               | `Short
+               | `UShort
+               | `Int
+               | `UInt
+               | `Long
+               | `ULong
+               | `LongLong
+               | `ULongLong
+               | `Int128
+               | `UInt128
+               | `Float
+               | `Double
+               | `LongDouble ) ) ) ->
+          Some info.ti_pointer
+      | Some (TypedefType (_, {tti_decl_ptr; tti_child_type= {qt_type_ptr}})) -> (
+        match CAst_utils.get_decl tti_decl_ptr with
+        | Some ((TypedefDecl _ | TypeAliasDecl _) as decl)
+          when List.is_empty (Clang_ast_proj.get_decl_tuple decl).di_attributes ->
+            next qt_type_ptr
+        | _ ->
+            None )
+      | Some (ParenType (_, {qt_type_ptr})) ->
+          next qt_type_ptr
+      | Some (ElaboratedType (_, {eti_named_type= Some {qt_type_ptr}})) ->
+          next qt_type_ptr
+      | Some (PointerType (info, {qt_type_ptr})) when plain_pointee (depth - 1) qt_type_ptr ->
+          Some info.ti_pointer
+      | _ ->
+          None
+  and plain_pointee depth type_ptr =
+    if Int.equal depth 0 then false
+    else
+      match CAst_utils.get_type type_ptr with
+      | Some (BuiltinType (_, `Void)) ->
+          true
+      | Some (TypedefType (_, {tti_decl_ptr; tti_child_type= {qt_type_ptr}})) -> (
+        match CAst_utils.get_decl tti_decl_ptr with
+        | Some ((TypedefDecl _ | TypeAliasDecl _) as decl)
+          when List.is_empty (Clang_ast_proj.get_decl_tuple decl).di_attributes ->
+            plain_pointee (depth - 1) qt_type_ptr
+        | _ ->
+            false )
+      | Some (ParenType (_, {qt_type_ptr}))
+      | Some (ElaboratedType (_, {eti_named_type= Some {qt_type_ptr}})) ->
+          plain_pointee (depth - 1) qt_type_ptr
+      | Some (RecordType (_, pointer)) -> (
+        match CAst_utils.get_decl pointer with
+        | Some decl -> (
+            let decl = get_record_definition decl in
+            List.is_empty (Clang_ast_proj.get_decl_tuple decl).di_attributes
+            &&
+            match decl with
+            | RecordDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Class), info)
+            | CXXRecordDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Class), info, _) ->
+                info.rdi_is_complete_definition && not info.rdi_is_dependent_type
+            | _ ->
+                false )
+        | None ->
+            false )
+      | _ ->
+          Option.is_some (plain_type depth type_ptr)
+  in
+  let declarations = get_struct_decls definition_decl in
+  let field_types =
+    List.filter_map declarations ~f:(function
+      | FieldDecl ({di_attributes}, _, {qt_type_ptr}, {fldi_bit_width_expr}) ->
+          Some
+            ( if Option.is_none fldi_bit_width_expr && List.is_empty di_attributes then
+                plain_type 32 qt_type_ptr
+              else None )
+      | _ ->
+          None )
+  in
+  let not_union =
+    match definition_decl with
+    | RecordDecl (_, _, _, _, _, `TTK_Union, _)
+    | CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _)
+    | ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _) ->
+        false
+    | RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
+        true
+    | _ ->
+        false
+  in
+  not_union
+  && List.is_empty decl_info.di_attributes
+  && Option.for_all cxx_record_decl_info ~f:(fun info ->
+      List.is_empty info.xrdi_bases && List.is_empty info.xrdi_vbases )
+  && (not (List.exists declarations ~f:CMethodProperties.is_cpp_virtual))
+  &&
+  match field_types with
+  | Some first :: rest ->
+      List.for_all rest ~f:(Option.exists ~f:(Int.equal first))
+  | _ ->
+      false
+
+
 let rec get_struct_fields tenv ?cxx_record_decl_info decl =
   let open Clang_ast_t in
   let decl_list = get_struct_decls decl in
@@ -851,6 +966,10 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @
+          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+            [Struct.dense_scalar_layout]
+          else []
         in
         let class_info =
           let is_trivially_copyable =

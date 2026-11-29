@@ -57,6 +57,13 @@ type t =
   ; source_file: SourceFile.t option  (** source file containing this struct's declaration *) }
 [@@deriving equal, hash, normalize]
 
+(* Kept in existing type metadata so captures without this proof remain ineligible. *)
+let dense_scalar_layout = {Annot.class_name= "__infer_dense_scalar_layout"; parameters= []}
+
+let has_dense_scalar_layout (struct_ : t) =
+  List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

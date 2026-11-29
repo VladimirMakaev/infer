@@ -548,8 +548,17 @@ val fold_pointer_targets :
     address is reused if already present, or created in the heap (or stack if the address comes from
     a [`LocalDecl]) before calling [f]. *)
 
-val initialize_array_after_store : AbstractValue.t -> AbstractValue.t -> t -> t
-(** Preserve closed scalar-array defaults after known stores; retain coarse effects elsewhere. *)
+val initialize_array_after_store :
+     ?initialize_backing:bool
+  -> tenv:Tenv.t
+  -> element_typ:Typ.t
+  -> get_struct_name:(unit -> Typ.Name.t option)
+  -> AbstractValue.t
+  -> AbstractValue.t
+  -> t
+  -> t
+(** Preserve closed scalar-array defaults after known stores; retain coarse effects elsewhere.
+    [initialize_backing=false] limits the effect to the guarded existing named field. *)
 
 val incorporate_new_eqs :
      Formula.new_eqs
