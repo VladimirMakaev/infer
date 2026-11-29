@@ -110,6 +110,8 @@ let fgets str_exp num_exp =
   and check {location; integer_type_widths} mem cond_set =
     BoUtils.Check.lindex_byte integer_type_widths ~array_exp:str_exp ~byte_index_exp:num_exp
       ~last_included:true mem location cond_set
+    |> BoUtils.Check.range_start_exp ~end_idx_exp:num_exp integer_type_widths ~array_exp:str_exp mem
+         location
   in
   {exec; check}
 
@@ -186,6 +188,10 @@ let memcpy dest_exp src_exp size_exp =
       ~last_included:true mem location cond_set
     |> BoUtils.Check.lindex_byte integer_type_widths ~array_exp:src_exp ~byte_index_exp:size_exp
          ~last_included:true mem location
+    |> BoUtils.Check.range_start_exp ~end_idx_exp:size_exp integer_type_widths ~array_exp:dest_exp
+         mem location
+    |> BoUtils.Check.range_start_exp ~end_idx_exp:size_exp integer_type_widths ~array_exp:src_exp
+         mem location
   in
   {exec; check}
 
@@ -195,6 +201,8 @@ let memset arr_exp size_exp =
   and check {location; integer_type_widths} mem cond_set =
     BoUtils.Check.lindex_byte integer_type_widths ~array_exp:arr_exp ~byte_index_exp:size_exp
       ~last_included:true mem location cond_set
+    |> BoUtils.Check.range_start_exp ~end_idx_exp:size_exp integer_type_widths ~array_exp:arr_exp
+         mem location
   in
   {exec; check}
 
@@ -222,6 +230,7 @@ let strcpy dest_exp src_exp =
       fun arr cond_set ->
         BoUtils.Check.array_access ~arr ~idx ~is_plus:true ~last_included:false ~latest_prune
           location cond_set
+        |> BoUtils.Check.range_start ~end_idx:idx ~arr ~latest_prune location
     in
     cond_set
     |> access_last_char (Sem.eval_arg integer_type_widths dest_exp mem)
@@ -238,15 +247,18 @@ let strncpy dest_exp src_exp size_exp =
     mem |> memcpy_exec model_env ~ret |> Dom.Mem.update_mem dest_strlen_loc strlen
   and check {location; integer_type_widths} mem cond_set =
     let check_src_read read_size cond_set =
-      BoUtils.Check.array_access_byte
-        ~arr:(Sem.eval_arr integer_type_widths src_exp mem)
-        ~idx:read_size ~is_plus:true ~last_included:true
-        ~latest_prune:(Dom.Mem.get_latest_prune mem) location cond_set
+      let arr = Sem.eval_arr integer_type_widths src_exp mem in
+      let latest_prune = Dom.Mem.get_latest_prune mem in
+      BoUtils.Check.array_access_byte ~arr ~idx:read_size ~is_plus:true ~last_included:true
+        ~latest_prune location cond_set
+      |> BoUtils.Check.range_start ~end_idx:read_size ~arr ~latest_prune location
     in
     let size = Sem.eval integer_type_widths size_exp mem in
     let cond_set =
       BoUtils.Check.lindex_byte integer_type_widths ~array_exp:dest_exp ~byte_index_exp:size_exp
         ~last_included:true mem location cond_set
+      |> BoUtils.Check.range_start_exp ~end_idx_exp:size_exp integer_type_widths ~array_exp:dest_exp
+           mem location
     in
     let src_strlen = Dom.Mem.get_c_strlen (Sem.eval_arg_locs src_exp mem) mem in
     match Dom.Val.get_itv src_strlen with
@@ -267,7 +279,7 @@ let strncpy dest_exp src_exp size_exp =
     | _ ->
         (* the string length is unknown, e.g. no string operation wrote a local array and callers
            do not substitute the symbol of its length: assume that the source is terminated *)
-        cond_set
+        BoUtils.Check.range_start_exp integer_type_widths ~array_exp:src_exp mem location cond_set
   in
   {exec; check}
 
@@ -295,6 +307,7 @@ let strcat dest_exp src_exp =
       let latest_prune = Dom.Mem.get_latest_prune mem in
       BoUtils.Check.array_access ~arr ~idx ~is_plus:true ~last_included:false ~latest_prune location
         cond_set
+      |> BoUtils.Check.range_start ~end_idx:idx ~arr ~latest_prune location
     in
     let src_strlen =
       let str_loc = Sem.eval_arg_locs src_exp mem in
@@ -355,6 +368,7 @@ let strncat dest_exp src_exp size_exp =
       let latest_prune = Dom.Mem.get_latest_prune mem in
       BoUtils.Check.array_access ~arr ~idx ~is_plus:true ~last_included:false ~latest_prune location
         cond_set
+      |> BoUtils.Check.range_start ~end_idx:idx ~arr ~latest_prune location
     in
     cond_set
     |> access_last_char
@@ -409,7 +423,9 @@ let snprintf dest_exp size_exp =
       has_derived_size size
       && (not (has_constant_offset arr))
       && not (size_exceeds_destination arr size)
-    then cond_set
+    then
+      (* the correlation is about the end of the range only *)
+      BoUtils.Check.range_start ~arr ~latest_prune:(Dom.Mem.get_latest_prune mem) location cond_set
     else
       let latest_prune = Dom.Mem.get_latest_prune mem in
       BoUtils.Check.array_access_byte ~arr
@@ -496,8 +512,9 @@ let sprintf dest_exp format_exp =
         let idx = Dom.Val.of_int (format_min_length fmt) in
         BoUtils.Check.array_access_byte ~arr ~idx ~is_plus:true ~last_included:false ~latest_prune
           location cond_set
+        |> BoUtils.Check.range_start ~end_idx:idx ~arr ~latest_prune location
     | _ ->
-        cond_set
+        BoUtils.Check.range_start_exp integer_type_widths ~array_exp:dest_exp mem location cond_set
   in
   {exec; check}
 

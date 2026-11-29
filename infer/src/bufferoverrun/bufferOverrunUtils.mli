@@ -114,6 +114,25 @@ module Check : sig
     -> PO.ConditionSet.checked_t
     -> PO.ConditionSet.checked_t
 
+  val range_start :
+       ?end_idx:Dom.Val.t
+    -> arr:Dom.Val.t
+    -> latest_prune:Dom.LatestPrune.t
+    -> Location.t
+    -> PO.ConditionSet.checked_t
+    -> PO.ConditionSet.checked_t
+  (** Check that a range of memory starting at [arr] does not start before its block. [end_idx] is
+      the index of the end of the range that is checked separately. *)
+
+  val range_start_exp :
+       ?end_idx_exp:Exp.t
+    -> IntegerWidths.t
+    -> array_exp:Exp.t
+    -> Dom.Mem.t
+    -> Location.t
+    -> PO.ConditionSet.checked_t
+    -> PO.ConditionSet.checked_t
+
   val lindex_byte :
        IntegerWidths.t
     -> array_exp:Exp.t

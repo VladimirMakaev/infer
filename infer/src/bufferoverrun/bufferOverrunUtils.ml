@@ -361,12 +361,12 @@ module Exec = struct
 end
 
 module Check = struct
-  let check_access ?(report_symbolic = false) ~size ~idx ~offset ~arr_traces ~idx_traces
-      ~last_included ~latest_prune location cond_set =
+  let check_access ?(report_symbolic = false) ?range_start ~size ~idx ~offset ~arr_traces
+      ~idx_traces ~last_included ~latest_prune location cond_set =
     match (size, idx) with
     | NonBottom length, NonBottom idx ->
-        PO.ConditionSet.add_array_access ~report_symbolic location ~size:length ~offset ~idx
-          ~last_included ~idx_traces ~arr_traces ~latest_prune cond_set
+        PO.ConditionSet.add_array_access ~report_symbolic ?range_start location ~size:length ~offset
+          ~idx ~last_included ~idx_traces ~arr_traces ~latest_prune cond_set
     | _ ->
         cond_set
 
@@ -433,6 +433,54 @@ module Check = struct
         acc
     in
     ArrayBlk.fold array_access_byte1 (Dom.Val.get_array_blk arr) cond_set
+
+
+  (* The checks of a range [p, p + n) look at its end only, so a range that starts before its
+     block, as in [memcpy(buf - 8, src, n)], goes unnoticed.  Check that the range does not start
+     before the block.  No check is added when the offset cannot be negative, as the check of the
+     end, when there is one, covers it; when the offset has no lower bound and may be non-negative
+     (see [PO.is_uncertain_unbounded_start]); and when the index [end_idx] that the check of the
+     end adds to the offset already gives a known negative sum, as that check then reports the
+     underrun itself. *)
+  let range_start ?end_idx ~arr ~latest_prune location cond_set =
+    let arr_traces = Dom.Val.get_traces arr in
+    let end_idx =
+      Option.bind end_idx ~f:(fun v ->
+          match Dom.Val.get_itv v with NonBottom idx -> Some idx | Bottom -> None )
+    in
+    let range_start1 allocsite arr_info acc =
+      let offset = offsetof arr_info in
+      let lb = Itv.ItvPure.lb offset in
+      let end_reports_underrun () =
+        Option.exists end_idx ~f:(fun idx ->
+            Itv.ItvPure.plus offset idx |> Itv.ItvPure.lb |> Itv.Bound.get_const
+            |> Option.exists ~f:(fun end_lb -> Z.(lt end_lb zero)) )
+      in
+      if
+        Itv.Bound.le Itv.Bound.zero lb
+        || PO.is_uncertain_unbounded_start offset
+        || end_reports_underrun ()
+      then acc
+      else
+        (* Only the part of the offset below zero is checked here.  Above zero, the check of the
+           end, when the model has one, is the one that tells, and it knows when to stay quiet,
+           e.g. [snprintf] when the offset and the size of the range have lost their correlation. *)
+        match Itv.min_sem ~use_minmax_bound:true (NonBottom offset) Itv.zero with
+        | Bottom ->
+            acc
+        | NonBottom offset ->
+            let size = ArrayBlk.ArrInfo.get_size arr_info in
+            log_array_access allocsite size offset Itv.zero ;
+            check_access ~range_start:true ~size ~idx:Itv.zero ~offset ~arr_traces
+              ~idx_traces:TraceSet.bottom ~last_included:true ~latest_prune location acc
+    in
+    ArrayBlk.fold range_start1 (Dom.Val.get_array_blk arr) cond_set
+
+
+  let range_start_exp ?end_idx_exp integer_type_widths ~array_exp mem location cond_set =
+    let arr = Sem.eval_arr integer_type_widths array_exp mem in
+    let end_idx = Option.map end_idx_exp ~f:(fun exp -> Sem.eval integer_type_widths exp mem) in
+    range_start ?end_idx ~arr ~latest_prune:(Dom.Mem.get_latest_prune mem) location cond_set
 
 
   let lindex_byte integer_type_widths ~array_exp ~byte_index_exp ~last_included mem location

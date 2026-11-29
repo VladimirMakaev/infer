@@ -183,7 +183,15 @@ module AllocSizeCondition = struct
 end
 
 module ArrayAccessCondition = struct
-  type t = {offset: ItvPure.t; idx: ItvPure.t; size: ItvPure.t; last_included: bool; void_ptr: bool}
+  type t =
+    { offset: ItvPure.t
+    ; idx: ItvPure.t
+    ; size: ItvPure.t
+    ; last_included: bool
+    ; void_ptr: bool
+    ; range_start: bool
+          (** only checks that a range does not start before its block, the end of the range being
+              checked by a condition of its own *) }
   [@@deriving compare, equal]
 
   let get_symbols c =
@@ -217,12 +225,18 @@ module ArrayAccessCondition = struct
       (ItvPure.make_non_negative c.size)
 
 
-  let make : offset:ItvPure.t -> idx:ItvPure.t -> size:ItvPure.t -> last_included:bool -> t option =
-   fun ~offset ~idx ~size ~last_included ->
+  let make :
+         ?range_start:bool
+      -> offset:ItvPure.t
+      -> idx:ItvPure.t
+      -> size:ItvPure.t
+      -> last_included:bool
+      -> t option =
+   fun ?(range_start = false) ~offset ~idx ~size ~last_included ->
     if ItvPure.is_invalid offset || ItvPure.is_invalid idx || ItvPure.is_invalid size then None
     else
       let void_ptr = ItvPure.has_void_ptr_symb offset || ItvPure.has_void_ptr_symb size in
-      Some {offset; idx; size; last_included; void_ptr}
+      Some {offset; idx; size; last_included; void_ptr; range_start}
 
 
   let have_similar_bounds {offset= loff; idx= lidx; size= lsiz; last_included= lcol}
@@ -368,6 +382,22 @@ module ArrayAccessCondition = struct
         else Issue IssueType.buffer_overrun_l3
       in
       {report_issue_type; propagate= is_symbolic}
+
+
+  (* An offset without a lower bound whose upper bound may be non-negative is all that is known of
+     where an unknown pointer points: a start condition on it can only ever say that the pointer
+     may be before its block, once per unknown pointer.  A negative upper bound, on the other hand,
+     is a definite underrun, and a symbolic one may become one in a caller. *)
+  let is_uncertain_unbounded_start offset =
+    Bound.is_infty (ItvPure.lb offset)
+    && (not (Bound.is_symbolic (ItvPure.ub offset)))
+    && not (Bound.lt (ItvPure.ub offset) Bound.zero)
+
+
+  let check c =
+    if c.range_start && is_uncertain_unbounded_start c.offset then
+      {report_issue_type= NotIssue; propagate= false}
+    else check c
 
 
   let subst : Bound.eval_sym -> t -> t option =
@@ -884,8 +914,8 @@ module ConditionSet = struct
         join_one condset (cwt, checked)
 
 
-  let add_array_access ?(report_symbolic = false) location ~offset ~idx ~size ~last_included
-      ~idx_traces ~arr_traces ~latest_prune condset =
+  let add_array_access ?(report_symbolic = false) ?range_start location ~offset ~idx ~size
+      ~last_included ~idx_traces ~arr_traces ~latest_prune condset =
     (* Opted-in models may report an unchecked byte index, but not an unknown extent or pointer
        offset. Keep the original symbolic condition so callers can still prove an access safe. *)
     let report_symbolic =
@@ -893,7 +923,7 @@ module ConditionSet = struct
       && Option.exists (Itv.get_const (NonBottom size)) ~f:(fun n ->
           Z.gt n Z.zero && Z.lt n (Z.of_int 256) )
     in
-    ArrayAccessCondition.make ~offset ~idx ~size ~last_included
+    ArrayAccessCondition.make ?range_start ~offset ~idx ~size ~last_included
     |> Condition.make_array_access
     |> add_opt ~report_symbolic location
          (ValTrace.Issue.(binary location ArrayAccess) idx_traces arr_traces)
@@ -954,3 +984,6 @@ end
 
 let description ~markup cond trace =
   F.asprintf "%a%a" (Condition.pp_description ~markup) cond ConditionTrace.pp_description trace
+
+
+let is_uncertain_unbounded_start = ArrayAccessCondition.is_uncertain_unbounded_start

@@ -34,6 +34,7 @@ module ConditionSet : sig
 
   val add_array_access :
        ?report_symbolic:bool
+    -> ?range_start:bool
     -> Location.t
     -> offset:ItvPure.t
     -> idx:ItvPure.t
@@ -84,3 +85,7 @@ module ConditionSet : sig
 end
 
 val description : markup:bool -> Condition.t -> ConditionTrace.t -> string
+
+val is_uncertain_unbounded_start : ItvPure.t -> bool
+(** Whether an offset has no lower bound and an upper bound that may be non-negative, so that a
+    condition on the start of a range at that offset is not checked. *)
