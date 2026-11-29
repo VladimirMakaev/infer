@@ -8,6 +8,7 @@
 open! IStd
 module L = Logging
 module IRAttributes = Attributes
+module GenericArrayBackedCollection = PulseModelsGenericArrayBackedCollection
 open PulseBasicInterface
 open PulseDomainInterface
 open PulseOperationResult.Import
@@ -191,7 +192,39 @@ let storage_field = Fieldname.make PulseOperations.pulse_model_type "__infer_opt
 
 let storage_access = Access.FieldAccess storage_field
 
-let renew_storage address astate = Basic.begin_cpp_lifetime_in_storage (fst address) astate
+let renew_storage path location address astate =
+  let astate = Basic.begin_cpp_lifetime_in_storage (fst address) astate in
+  let storage =
+    AbductiveDomain.reachable_addresses_from
+      ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+      (Seq.return (fst address))
+      astate `Post
+  in
+  let fresh_field vector field astate =
+    let pointer = (AbstractValue.mk_fresh (), snd address) in
+    let value = (AbstractValue.mk_fresh (), snd address) in
+    Memory.add_edge path (vector, snd address) (FieldAccess field) pointer location astate
+    |> Memory.add_edge path pointer Dereference value location
+    |> AddressAttributes.initialize (fst pointer)
+  in
+  AbstractValue.Set.fold
+    (fun vector astate ->
+      let destroyed_buffer =
+        let open IOption.Let_syntax in
+        let* pointer, _ = Memory.find_edge_opt vector GenericArrayBackedCollection.access astate in
+        let* array, _ = Memory.find_edge_opt pointer Dereference astate in
+        let* attrs = AddressAttributes.find_opt `Post array astate in
+        let+ invalidation, _ = Attributes.get_invalid attrs in
+        Invalidation.equal invalidation (StdVector Destructor)
+      in
+      if Option.value destroyed_buffer ~default:false then
+        (* The new vector must not retain its predecessor's buffer. Replace the model cells,
+           leaving the old allocation and its invalidation for pre-existing pointers/iterators. *)
+        fresh_field vector GenericArrayBackedCollection.field astate
+        |> fresh_field vector GenericArrayBackedCollection.last_field
+      else astate )
+    storage astate
+
 
 let lifetime_supported typ =
   match typ.Typ.desc with Tstruct _ -> std_tag "unique_ptr" typ | _ -> true
@@ -207,7 +240,7 @@ let saved_storage optional astate =
 let reuse_storage path location optional address astate =
   match PulseOperations.check_addr_access path Read location optional astate with
   | Ok astate ->
-      Sat (Ok (renew_storage address astate, address))
+      Sat (Ok (renew_storage path location address astate, address))
   | Recoverable (astate, errors) ->
       Sat (Recoverable ((astate, address), errors))
   | FatalError _ as error ->
@@ -514,24 +547,23 @@ let forwarded_type typ =
       typ
 
 
-let can_construct_contained model_data (FuncArg.{typ} as arg) args ~desc =
+let can_construct_contained (model_data : model_data) (FuncArg.{typ} as arg) args ~desc =
   match get_template_arg typ with
   | None ->
       false
-  | Some ({desc= Tstruct class_name} as contained_typ) when std_tag "unique_ptr" contained_typ ->
+  | Some ({desc= Tstruct class_name} as contained_typ) ->
       let formals = forwarded_types ~in_place:false model_data.callee_procname args in
       let formals = List.map formals ~f:forwarded_type in
       let args = List.map2_exn args formals ~f:(fun arg typ -> {arg with FuncArg.typ}) in
       let arg = {arg with FuncArg.typ= Typ.mk_ptr contained_typ} in
-      Option.is_some
-        (PulseModelsSmartPointers.unique_ptr_constructor model_data.analysis_data.tenv arg args
-           ~desc )
+      std_tag "unique_ptr" contained_typ
+      && Option.is_some
+           (PulseModelsSmartPointers.unique_ptr_constructor model_data.analysis_data.tenv arg args
+              ~desc )
       || List.exists Typ.overloading_resolution ~f:(fun comparator ->
           List.exists (Tenv.find_cpp_constructor model_data.analysis_data.tenv class_name)
             ~f:(fun constructor ->
               List.equal comparator (IRAttributes.load_formal_types constructor) (arg.typ :: formals) ) )
-  | Some {desc= Tstruct _} ->
-      false
   | Some _ ->
       true
 
@@ -675,8 +707,8 @@ let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
 let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
  fun ({path; location; analysis_data= {tenv}; dispatch_call_eval_args} as model_data) astate
      non_disj ->
-  (* Only replace contained classes whose construction is covered here. Other classes require
-     subobject lifetime renewal; keep their prior approximation instead of retaining dead fields. *)
+  (* Resolve the constructor before replacing a class payload. The path below destroys the active
+     object and renews its storage before construction; unresolved classes keep the approximation. *)
   if not (can_construct_contained model_data arg args ~desc) then
     (emplace this ~desc model_data astate, non_disj)
   else
@@ -694,14 +726,32 @@ let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
         | None ->
             (Basic.ok_continue astate, non_disj)
         | Some destructor ->
+            (* Explicit-destructor postprocessing evaluates [exp], not [arg_payload]. Bind the
+               contained object: retaining the optional's expression would destroy the optional
+               itself, and renewing only the payload's storage could not clear that invalidation. *)
+            let receiver_id = Ident.create_fresh Ident.kprimed in
+            let astate = PulseOperations.write_id receiver_id value astate in
             let deleted =
-              { arg with
-                typ= Typ.mk_ptr (Option.value_exn (get_template_arg typ))
-              ; arg_payload= ValueOrigin.unknown value }
+              { FuncArg.typ= Typ.mk_ptr (Option.value_exn (get_template_arg typ))
+              ; arg_payload= ValueOrigin.unknown value
+              ; exp= Var receiver_id }
             in
-            dispatch_call_eval_args model_data.analysis_data path model_data.ret
-              (Const (Cfun destructor)) [deleted] location CallFlags.default astate non_disj
-              (Some destructor) )
+            let outcomes, non_disj =
+              dispatch_call_eval_args model_data.analysis_data path model_data.ret
+                (Const (Cfun destructor)) [deleted] location CallFlags.default astate non_disj
+                (Some destructor)
+            in
+            let forget_receiver (state : ExecutionDomain.t) =
+              match state with
+              | ContinueProgram astate ->
+                  ContinueProgram (Stack.remove_vars [Var.of_id receiver_id] astate)
+              | ExceptionRaised astate ->
+                  ExceptionRaised (Stack.remove_vars [Var.of_id receiver_id] astate)
+              | Stopped _ ->
+                  state
+            in
+            ( List.map outcomes ~f:(fun result -> PulseResult.map result ~f:forget_receiver)
+            , non_disj ) )
       | _ ->
           (Basic.ok_continue astate, non_disj)
     in
