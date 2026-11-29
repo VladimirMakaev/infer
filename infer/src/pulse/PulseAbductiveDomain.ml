@@ -1968,12 +1968,40 @@ let set_uninitialized tenv timestamp src typ location astate =
         ~f:(fun (addr, _) astate -> SafeAttributes.add_one addr (Uninitialized Value) astate )
 
 
-let initialize_array_after_store addr index astate =
+let initialize_array_after_store ?(initialize_backing = true) ~tenv ~element_typ ~get_struct_name
+    addr index (astate : t) =
   let addr = CanonValue.canon' astate addr in
   let index = CanonValue.canon' astate index in
   match SafeMemory.find_edge_opt `Post addr (FieldAccess array_default_contents) astate with
   | None ->
-      SafeAttributes.initialize addr astate
+      let astate = if initialize_backing then SafeAttributes.initialize addr astate else astate in
+      let field =
+        match element_typ.Typ.desc with
+        | Tint _ | Tfloat _ | Tptr _ -> (
+          match Formula.as_constant_q astate.path_condition (downcast index) with
+          | Some q when Z.equal (Q.den q) Z.one && Q.compare q Q.zero >= 0 -> (
+            match Option.bind (get_struct_name ()) ~f:(Tenv.lookup tenv) with
+            | Some ({Struct.fields; supers} as struct_)
+              when Struct.has_dense_scalar_layout struct_
+                   && List.is_empty supers
+                   && List.for_all fields ~f:(fun (field : Struct.field) ->
+                       Typ.equal field.typ element_typ )
+                   && Q.compare q (Q.of_int (List.length fields)) < 0 ->
+                List.nth fields (Z.to_int (Q.num q))
+                |> Option.bind ~f:(fun (field : Struct.field) ->
+                    SafeMemory.find_edge_opt `Post addr (FieldAccess field.name) astate )
+            | _ ->
+                None )
+          | _ ->
+              None )
+        | _ ->
+            None
+      in
+      Option.value_map field ~default:astate ~f:(fun (cell, _) ->
+          SafeAttributes.initialize cell astate )
+  | Some _ when not initialize_backing ->
+      (* A recovered record-reference store may initialize only its certified named field. *)
+      astate
   | Some (default, _) -> (
     match Formula.as_constant_q astate.path_condition (downcast index) with
     | Some q -> (
