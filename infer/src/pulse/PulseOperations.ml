@@ -8,6 +8,7 @@
 open! IStd
 module F = Format
 module L = Logging
+module IRAttributes = Attributes
 open PulseBasicInterface
 open PulseDomainInterface
 open PulseOperationResult.Import
@@ -388,16 +389,96 @@ let write_deref path ?must_be_valid_reason ?volatile_access location ~ref:addr_t
     addr_trace_obj astate
 
 
-let write_deref_with_origin path ?volatile_access location ~ref ~obj astate =
-  let+ astate =
+let struct_name_at_address proc_desc address astate =
+  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let candidates =
+    Procdesc.get_pvar_formals proc_desc
+    @ List.map (Procdesc.get_locals proc_desc) ~f:(fun (local : ProcAttributes.var_data) ->
+        (Pvar.mk local.name (Procdesc.get_proc_name proc_desc), local.typ) )
+  in
+  List.fold candidates ~init:`None ~f:(fun found (pvar, typ) ->
+      let object_at_address =
+        Option.bind
+          (Stack.find_opt (Var.of_pvar pvar) astate)
+          ~f:(fun origin ->
+            let cell = ValueOrigin.value origin in
+            match typ.Typ.desc with
+            | Tstruct name ->
+                Some (cell, name)
+            | Tptr ({desc= Tstruct name}, _) ->
+                Memory.find_edge_opt cell Dereference astate
+                |> Option.map ~f:(fun (value, _) -> (value, name))
+            | _ ->
+                None )
+      in
+      match object_at_address with
+      | Some (object_address, name) when AbstractValue.equal (repr object_address) (repr address)
+        -> (
+        match found with
+        | `None ->
+            `One name
+        | `One previous when Typ.Name.equal previous name ->
+            found
+        | `One _ | `Several ->
+            `Several )
+      | _ ->
+          found )
+  |> function `One name -> Some name | `None | `Several -> None
+
+
+let indexed_return_certificate proc_desc (var : Var.t) =
+  match var with
+  | LogicalVar id ->
+      Procdesc.find_map_instrs proc_desc ~f:(function
+        | Sil.Call ((ret_id, _), Exp.Const (Const.Cfun callee), _, _, _) when Ident.equal id ret_id
+          ->
+            IRAttributes.load callee
+            |> Option.bind ~f:(fun (attrs : ProcAttributes.t) ->
+                attrs.ProcAttributes.cpp_scalar_indexed_return )
+        | _ ->
+            None )
+  | ProgramVar _ ->
+      None
+
+
+let write_deref_with_origin ~tenv ~proc_desc ~element_typ path ?volatile_access location ~ref ~obj
+    (astate : t) =
+  let+ (astate : t) =
     write_deref path ?volatile_access location ~ref:(ValueOrigin.addr_hist ref) ~obj astate
   in
-  match (ref : ValueOrigin.t) with
-  | InMemory {src= addr, _; access= ArrayAccess (_, index)} ->
+  let array_origin =
+    match (ref : ValueOrigin.t) with
+    | InMemory {src= addr, _; access= ArrayAccess (_, index)} ->
+        Some (addr, index, true)
+    | OnStack {var} -> (
+      match Stack.find_opt var astate with
+      | Some (InMemory {src= addr, _; access= ArrayAccess (proof_typ, index); dest})
+        when Typ.equal proof_typ element_typ
+             && Option.exists (indexed_return_certificate proc_desc var)
+                  ~f:(fun (record_name, captured_typ) ->
+                    Typ.equal captured_typ proof_typ
+                    && Option.exists
+                         (struct_name_at_address proc_desc addr astate)
+                         ~f:(Typ.Name.equal record_name) )
+             && AbstractValue.equal
+                  (Formula.get_var_repr astate.AbductiveDomain.path_condition (fst dest))
+                  (Formula.get_var_repr astate.AbductiveDomain.path_condition
+                     (ValueOrigin.value ref) ) ->
+          Some (addr, index, false)
+      | _ ->
+          None )
+    | InMemory _ | Unknown _ ->
+        None
+  in
+  match array_origin with
+  | Some (addr, index, initialize_backing) ->
       (* A subscript store can initialize a scalar passed by address, e.g. [p[0] = 42]. Keep the
-         existing coarse backing-location effect at the actual store, not address computation. *)
-      AbductiveDomain.initialize_array_after_store addr index astate
-  | InMemory _ | OnStack _ | Unknown _ ->
+         existing coarse backing-location effect at the actual store, not address computation.
+         [Lindex] uses [void] in its access key; the SIL store supplies its scalar type. *)
+      AbductiveDomain.initialize_array_after_store ~initialize_backing ~tenv ~element_typ
+        ~get_struct_name:(fun () -> struct_name_at_address proc_desc addr astate)
+        addr index astate
+  | None ->
       astate
 
 
@@ -893,6 +974,39 @@ let realloc_pvar tenv ({PathContext.timestamp} as path) ~set_uninitialized pvar 
 let write_load_id id vo astate = Stack.add (Var.of_id id) vo astate
 
 let write_id id addr_hist astate = Stack.add (Var.of_id id) (ValueOrigin.unknown addr_hist) astate
+
+(* The certificate supplies the erased element type; the applied summary supplies the existing
+   address/index relation. Several distinct indices naming the return address give no proof. *)
+let write_id_indexed_return ~proc_desc ~record_name ~element_typ ~base id dest (astate : t) =
+  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let base_addr = repr (fst base) in
+  let origin =
+    if
+      Option.exists
+        (struct_name_at_address proc_desc base_addr astate)
+        ~f:(Typ.Name.equal record_name)
+    then
+      Memory.fold_edges base_addr astate ~init:`None ~f:(fun found (access, (cell, _)) ->
+          match access with
+          | ArrayAccess (_, index) when AbstractValue.equal (repr cell) (repr (fst dest)) -> (
+            match found with
+            | `None ->
+                `One index
+            | `One previous when AbstractValue.equal (repr previous) (repr index) ->
+                found
+            | `One _ | `Several ->
+                `Several )
+          | _ ->
+              found )
+      |> function
+      | `One index ->
+          ValueOrigin.InMemory {src= base; access= ArrayAccess (element_typ, index); dest}
+      | `None | `Several ->
+          ValueOrigin.unknown dest
+    else ValueOrigin.unknown dest
+  in
+  Stack.add (Var.of_id id) origin astate
+
 
 let read_id id astate = Stack.find_opt (Var.of_id id) astate |> Option.map ~f:ValueOrigin.addr_hist
 

@@ -178,6 +178,81 @@ let find_sentinel_attribute attrs =
         None )
 
 
+(* The heap's untyped subscript key cannot prove the units of a returned reference. Record the
+   original AST element type only for a direct whole-record cast, before that cast is erased. *)
+let scalar_indexed_return tenv (ms : CMethodSignature.t) (fbody : Clang_ast_t.stmt list) =
+  let rec unparen (stmt : Clang_ast_t.stmt) =
+    match stmt with `ParenExpr (_, [inner], _) -> unparen inner | _ -> stmt
+  in
+  let rec returns (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `ReturnStmt (_, [expr]) ->
+        [Some (unparen expr)]
+    | `ReturnStmt _ ->
+        [None]
+    | _ ->
+        let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+        List.concat_map children ~f:returns
+  in
+  let rec integral_index (stmt : Clang_ast_t.stmt) =
+    match unparen stmt with
+    | `ImplicitCastExpr (_, [inner], _, {Clang_ast_t.cei_cast_kind= `LValueToRValue}, _) ->
+        integral_index inner
+    | `DeclRefExpr (_, _, info, {Clang_ast_t.drti_decl_ref= Some decl_ref}) -> (
+      match CType_decl.get_type_from_expr_info info tenv with
+      | {Typ.desc= Tint _} -> (
+        match CAst_utils.get_decl decl_ref.Clang_ast_t.dr_decl_pointer with
+        | Some (Clang_ast_t.ParmVarDecl _) ->
+            true
+        | _ ->
+            false )
+      | _ ->
+          false )
+    | _ ->
+        false
+  in
+  let prove_return expr =
+    match (fst ms.CMethodSignature.ret_type, expr) with
+    | ( { Typ.desc=
+            Tptr (({Typ.desc= Tint _ | Tfloat _ | Tptr _} as element_typ), Pk_lvalue_reference) }
+      , Some (`ArraySubscriptExpr (_, [base; index], info)) )
+      when integral_index index
+           && Typ.equal element_typ (CType_decl.get_type_from_expr_info info tenv) -> (
+      match unparen base with
+      | `CXXReinterpretCastExpr (_, [source], cast_info, _, _, _) -> (
+        match (CType_decl.get_type_from_expr_info cast_info tenv, unparen source) with
+        | {Typ.desc= Tptr (cast_element, Pk_pointer)}, `CXXThisExpr (_, _, source_info)
+          when Typ.equal cast_element element_typ -> (
+          match CType_decl.get_type_from_expr_info source_info tenv with
+          | {Typ.desc= Tptr ({Typ.desc= Tstruct record_name}, Pk_pointer)} ->
+              Some (record_name, element_typ)
+          | _ ->
+              None )
+        | _ ->
+            None )
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  (* Guards such as an assertion do not change the units of the returned subscript. Every
+     return must carry the same proof; a byte-view or unsupported alternative rejects it. *)
+  match (ms.CMethodSignature.class_param, (fst ms.CMethodSignature.ret_type).Typ.desc) with
+  | Some _, Tptr ({Typ.desc= Tint _ | Tfloat _ | Tptr _}, Pk_lvalue_reference) -> (
+    match List.concat_map fbody ~f:returns |> List.map ~f:prove_return with
+    | Some (record_name, element_typ) :: rest
+      when List.for_all rest
+             ~f:
+               (Option.exists ~f:(fun (other_record, other_element) ->
+                    Typ.Name.equal record_name other_record && Typ.equal element_typ other_element )
+               ) ->
+        Some (record_name, element_typ)
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
 let create_attributes_helper ?loc_instantiated ?(set_objc_accessor_attr = false) trans_unit_ctx tenv
     ms fbody captured_mangled_not_formals =
   let defined = not (List.is_empty fbody) in
@@ -226,6 +301,7 @@ let create_attributes_helper ?loc_instantiated ?(set_objc_accessor_attr = false)
   ; is_cpp_const_member_fun= ms.CMethodSignature.is_cpp_const_member_fun
   ; is_cpp_copy_ctor= ms.CMethodSignature.is_cpp_copy_ctor
   ; is_cpp_coroutine= ms.CMethodSignature.is_cpp_coroutine
+  ; cpp_scalar_indexed_return= scalar_indexed_return tenv ms fbody
   ; is_cpp_virtual= ms.CMethodSignature.is_cpp_virtual
   ; is_override= ms.CMethodSignature.is_override
   ; cpp_constructor_is_nothrow= ms.CMethodSignature.cpp_constructor_is_nothrow

@@ -105,6 +105,8 @@ type t =
   ; is_cpp_copy_assignment: bool  (** true if the procedure is a copy assignment *)
   ; is_cpp_copy_ctor: bool  (** true if the procedure is a copy constructor *)
   ; is_cpp_coroutine: bool  (** true if the procedure is a C++ coroutine *)
+  ; cpp_scalar_indexed_return: (Typ.Name.t * Typ.t) option
+        (** capture proof of a scalar subscript reference returned from a whole-record view *)
   ; is_cpp_virtual: bool  (** true if the procedure is a virtual C++ method *)
   ; is_override: bool
         (** clang says this method overrides one it inherits: a non-empty [xmdi_overriden_methods]
@@ -214,6 +216,7 @@ let default translation_unit proc_name =
   ; is_cpp_copy_assignment= false
   ; is_cpp_copy_ctor= false
   ; is_cpp_coroutine= false
+  ; cpp_scalar_indexed_return= None
   ; is_cpp_virtual= false
   ; is_override= false
   ; is_cpp_move_ctor= false
@@ -276,6 +279,7 @@ let pp f
      ; is_cpp_copy_assignment
      ; is_cpp_copy_ctor
      ; is_cpp_coroutine
+     ; cpp_scalar_indexed_return
      ; is_cpp_virtual
      ; is_override
      ; is_cpp_move_ctor
@@ -353,6 +357,9 @@ let pp f
     is_cpp_copy_assignment f () ;
   pp_bool_default ~default:default.is_cpp_copy_ctor "is_cpp_copy_ctor" is_cpp_copy_ctor f () ;
   pp_bool_default ~default:default.is_cpp_coroutine "is_cpp_coroutine" is_cpp_coroutine f () ;
+  Option.iter cpp_scalar_indexed_return ~f:(fun (record_name, element_typ) ->
+      F.fprintf f "@[cpp_scalar_indexed_return: %a, %a@]@," Typ.Name.pp record_name (Typ.pp Pp.text)
+        element_typ ) ;
   pp_bool_default ~default:default.is_cpp_virtual "is_cpp_virtual" is_cpp_virtual f () ;
   pp_bool_default ~default:default.is_override "is_override" is_override f () ;
   pp_bool_default ~default:default.is_cpp_move_ctor "is_cpp_move_ctor" is_cpp_move_ctor f () ;

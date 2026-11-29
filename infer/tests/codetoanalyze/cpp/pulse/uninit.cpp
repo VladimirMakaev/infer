@@ -12,6 +12,348 @@
 
 void get_closure(std::function<int()> closure);
 
+namespace indexed_store_field_initialization {
+
+struct Vec3 {
+  float x, y, z;
+  Vec3() {}
+  Vec3(const Vec3& other) : x(other.x), y(other.y), z(other.z) {}
+  float& operator[](unsigned index) {
+    return reinterpret_cast<float*>(this)[index];
+  }
+};
+
+float loop_write_ok() {
+  Vec3 v;
+  for (unsigned i = 0; i < 3; ++i) {
+    v[i] = static_cast<float>(i + 1);
+  }
+  Vec3 copy(v);
+  copy.x += 1;
+  return copy.x + copy.y + copy.z;
+}
+
+float constant_index_ok() {
+  Vec3 v;
+  v[0] = 1;
+  v[1] = 2;
+  v[2] = 3;
+  Vec3 copy(v);
+  copy.x += 1;
+  return copy.x + copy.y + copy.z;
+}
+
+float named_fields_ok() {
+  Vec3 v;
+  v.x = 1;
+  v.y = 2;
+  v.z = 3;
+  Vec3 copy(v);
+  copy.x += 1;
+  return copy.x + copy.y + copy.z;
+}
+
+float array_loop_ok() {
+  float values[3];
+  for (unsigned i = 0; i < 3; ++i) {
+    values[i] = static_cast<float>(i + 1);
+  }
+  return values[0] + values[1] + values[2];
+}
+
+void init_scalar(float* p) { p[0] = 42; }
+
+float scalar_by_address_ok() {
+  float value;
+  init_scalar(&value);
+  return value;
+}
+
+float partial_index_write_bad() {
+  Vec3 v;
+  v[0] = 1;
+  return v.y;
+}
+
+float partial_index_write_z_bad() {
+  Vec3 v;
+  v[0] = 1;
+  v[1] = 2;
+  return v.z;
+}
+
+float symbolic_index_bad(unsigned i) {
+  Vec3 v;
+  v[i] = 1;
+  return v.x;
+}
+
+float named_partial_bad() {
+  Vec3 v;
+  v.x = 1;
+  v.y = 2;
+  Vec3 copy(v);
+  copy.x += 1;
+  return copy.z;
+}
+
+float uninitialized_bad() {
+  Vec3 v;
+  v[0] = 1;
+  v[1] = 2;
+  Vec3 copy(v);
+  copy.x += 1;
+  return copy.z;
+}
+
+float homog_oob() {
+  Vec3 v;
+  auto* p = reinterpret_cast<float*>(&v);
+  p[7] = 1;
+  return v.x;
+}
+
+// The separate direct-dereference initialization gap is pinned as silent here.
+float FN_star_cast_read_z() {
+  Vec3 v;
+  *reinterpret_cast<float*>(&v) = 1;
+  return v.z;
+}
+
+struct Mixed {
+  int a;
+  float b;
+  Mixed() {}
+};
+
+float FP_mixed_cast() {
+  Mixed v;
+  reinterpret_cast<float*>(&v)[1] = 2;
+  return v.b;
+}
+
+struct Nested {
+  Vec3 inner;
+  float w;
+  Nested() {}
+};
+
+float FP_nest_cast() {
+  Nested v;
+  auto* p = reinterpret_cast<float*>(&v);
+  p[0] = 1;
+  p[1] = 2;
+  p[2] = 3;
+  p[3] = 4;
+  return v.w;
+}
+
+float FP_char_offset() {
+  Vec3 v;
+  auto* bytes = reinterpret_cast<char*>(&v);
+  *reinterpret_cast<float*>(bytes + sizeof(float)) = 2;
+  return v.y;
+}
+
+float FP_fieldptr_offset() {
+  Vec3 v;
+  float* p = &v.x;
+  p[1] = 2;
+  return v.y;
+}
+
+// Same scalar types alone do not prove dense member layout.
+struct Padded {
+  float x;
+  alignas(16) float y;
+  float z;
+  Padded() {}
+};
+
+static_assert(__builtin_offsetof(Padded, y) != sizeof(float));
+
+float padded_member_uninitialized_bad() {
+  Padded v;
+  v.x = 1;
+  reinterpret_cast<float*>(&v)[1] = 2;
+  return v.y;
+}
+
+struct PackedBits {
+  unsigned x : 1;
+  unsigned y : 1;
+  unsigned z : 1;
+  PackedBits() {}
+};
+
+static_assert(sizeof(PackedBits) < 3 * sizeof(unsigned));
+
+unsigned bitfield_layout_bad() {
+  PackedBits v;
+  v.x = 1;
+  reinterpret_cast<unsigned*>(&v)[1] = 2;
+  return v.y;
+}
+
+struct VirtualFields {
+  float x, y, z;
+  VirtualFields() {}
+  virtual void touch() {}
+};
+
+float virtual_layout_bad() {
+  VirtualFields v;
+  reinterpret_cast<float*>(&v)[0] = 2;
+  return v.x;
+}
+
+typedef float AlignedFloat __attribute__((aligned(16)));
+typedef AlignedFloat ChainedAlignedFloat;
+
+struct AlignedTypedefFields {
+  ChainedAlignedFloat x, y, z;
+  AlignedTypedefFields() {}
+};
+
+static_assert(__builtin_offsetof(AlignedTypedefFields, y) != sizeof(float));
+
+float aligned_typedef_uninitialized_bad() {
+  AlignedTypedefFields v;
+  v.x = 1;
+  reinterpret_cast<float*>(&v)[1] = 2;
+  return v.y;
+}
+
+struct UnnamedBitfield {
+  unsigned x;
+  unsigned : 1;
+  unsigned y, z;
+  UnnamedBitfield() {}
+};
+
+static_assert(__builtin_offsetof(UnnamedBitfield, y) != sizeof(unsigned));
+
+unsigned unnamed_bitfield_uninitialized_bad() {
+  UnnamedBitfield v;
+  v.x = 1;
+  reinterpret_cast<unsigned*>(&v)[1] = 2;
+  return v.y;
+}
+
+struct IntPair {
+  int x, y;
+  IntPair() {}
+};
+
+int integer_fields_ok() {
+  IntPair v;
+  auto* p = reinterpret_cast<int*>(&v);
+  p[0] = 1;
+  p[1] = 2;
+  return v.y;
+}
+
+struct PointerPair {
+  int *left, *right;
+  PointerPair() {}
+};
+
+bool pointer_fields_ok(int* left, int* right) {
+  PointerPair v;
+  auto* p = reinterpret_cast<int**>(&v);
+  p[0] = left;
+  p[1] = right;
+  return v.right != nullptr;
+}
+
+struct Vec4 {
+  float x, y, z, w;
+  Vec4() {}
+  float& operator[](unsigned i) { return reinterpret_cast<float*>(this)[i]; }
+};
+
+// Separate loop-analysis cliff: this form currently has no normal Pulse post.
+float FN_four_component_loop_partial_bad() {
+  Vec4 v;
+  for (unsigned i = 0; i < 4; ++i) {
+    if (i < 3) {
+      v[i] = static_cast<float>(i + 1);
+    }
+  }
+  return v.w;
+}
+
+float four_component_constant_ok() {
+  Vec4 v;
+  v[0] = 1;
+  v[1] = 2;
+  v[2] = 3;
+  v[3] = 4;
+  return v.w;
+}
+
+float four_component_partial_bad() {
+  Vec4 v;
+  for (unsigned i = 0; i < 3; ++i) {
+    v[i] = static_cast<float>(i + 1);
+  }
+  return v.w;
+}
+
+struct Short3 {
+  unsigned short x, y, z;
+  Short3() {}
+  unsigned short& byte_reference() {
+    auto* bytes = reinterpret_cast<unsigned char*>(this);
+    return *reinterpret_cast<unsigned short*>(&bytes[sizeof(unsigned short)]);
+  }
+};
+
+// Byte subscript 2 addresses y, not ordinal field z. A returned-reference proof
+// must retain the original subscript type rather than infer it from the store.
+unsigned short returned_byte_view_keeps_uninitialized_z_bad() {
+  Short3 v;
+  v.byte_reference() = 7;
+  return v.z;
+}
+
+struct ConditionalReference {
+  float x, y, z;
+  ConditionalReference() {}
+  float& select(unsigned index, bool next) {
+    return next ? reinterpret_cast<float*>(this)[index + 1]
+                : reinterpret_cast<float*>(this)[index];
+  }
+};
+
+float conditional_return_keeps_uninitialized_z_bad(bool next) {
+  ConditionalReference v;
+  v.select(0, next) = 1;
+  return v.z;
+}
+
+void initialize_loop_via_returned_reference(Vec3& v) {
+  // Materialize named field addresses without reading their uninitialized values.
+  // Keeping the record as a formal also retains the three index edges in the summary.
+  float* x = &v.x;
+  float* y = &v.y;
+  float* z = &v.z;
+  for (unsigned i = 0; i < 3; ++i) {
+    v[i] = static_cast<float>(i + 1);
+  }
+  (void)x;
+  (void)y;
+  (void)z;
+}
+
+float returned_reference_loop_in_callee_ok() {
+  Vec3 v;
+  initialize_loop_via_returned_reference(v);
+  return v.x + v.y + v.z;
+}
+
+} // namespace indexed_store_field_initialization
+
 enum my_enum {
   my_enum_1 = 0,
   my_enum_2 = 1,
