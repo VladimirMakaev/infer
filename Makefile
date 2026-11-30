@@ -55,6 +55,7 @@ BUILD_SYSTEMS_TESTS += \
   tracebugs \
   utf8_in_procname \
   incremental_analysis_add_procedure \
+  incremental_analysis_change_locals \
   incremental_analysis_change_procedure \
   incremental_analysis_change_tenv \
   incremental_analysis_file_level_change \

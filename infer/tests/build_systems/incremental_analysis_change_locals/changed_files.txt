@@ -1,0 +1,3 @@
+src/arrays.c
+src/declarations.c
+src/sizes.h

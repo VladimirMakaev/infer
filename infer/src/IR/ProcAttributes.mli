@@ -36,6 +36,7 @@ type var_data =
   ; tmp_id: Ident.t option
         (** the tmp id used to build the variable name in case of a temp variable, None otherwise.
         *) }
+[@@deriving equal]
 
 type block_as_arg_attributes =
   {passed_to: Procname.t; passed_as_noescape_block: bool; in_outer_block: bool}

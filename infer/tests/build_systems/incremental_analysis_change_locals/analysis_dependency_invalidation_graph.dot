@@ -1,0 +1,30 @@
+
+digraph callgraph {
+  N1 [ label = "__infer_globals_initializer_global_zero\nflag=false" ];
+  N1 -> N11 ;
+
+  N5 [ label = "local_array_grows_ok\nflag=true" ];
+
+  N0 [ label = "__infer_globals_initializer_global_three\nflag=false" ];
+  N0 -> N11 ;
+
+  N7 [ label = "local_array_unchanged_bad\nflag=false" ];
+
+  N6 [ label = "local_array_shrinks_bad\nflag=true" ];
+
+  N4 [ label = "call_with_swapped_formals_bad\nflag=true" ];
+
+  N11 [ label = "swapped_globals_bad\nflag=true" ];
+
+  N2 [ label = "accessed_local_switches_bad\nflag=true" ];
+
+  N10 [ label = "swapped_declarations_ok\nflag=true" ];
+
+  N9 [ label = "swapped_declarations_bad\nflag=true" ];
+
+  N8 [ label = "renamed_local_bad\nflag=false" ];
+
+  N3 [ label = "write_at\nflag=true" ];
+  N3 -> N4 ;
+
+}

@@ -1,0 +1,5 @@
+BUFFER_OVERRUN_L1, no_bucket, src/arrays.c, local_array_shrinks_bad, 2
+BUFFER_OVERRUN_L1, no_bucket, src/declarations.c, swapped_declarations_bad, 3
+BUFFER_OVERRUN_L1, no_bucket, src/declarations.c, accessed_local_switches_bad, 3
+BUFFER_OVERRUN_L1, no_bucket, src/declarations.c, call_with_swapped_formals_bad, 0
+BUFFER_OVERRUN_L1, no_bucket, src/declarations.c, swapped_globals_bad, 2
