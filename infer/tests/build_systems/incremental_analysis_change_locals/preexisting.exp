@@ -1,0 +1,2 @@
+BUFFER_OVERRUN_L1, no_bucket, src/arrays.c, local_array_unchanged_bad, 2
+BUFFER_OVERRUN_L1, no_bucket, src/declarations.c, renamed_local_bad, 2

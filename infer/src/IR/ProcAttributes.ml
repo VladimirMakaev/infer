@@ -51,7 +51,7 @@ type var_data =
   ; is_structured_binding: bool
   ; has_cleanup_attribute: bool
   ; tmp_id: Ident.t option }
-[@@deriving compare]
+[@@deriving compare, equal]
 
 let default_var_data pvar typ =
   { name= Pvar.get_name pvar

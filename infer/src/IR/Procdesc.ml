@@ -1072,6 +1072,14 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
   let node_map = ref NodeMap.empty in
   (* Formals are compared by type only *)
   let formals_eq = List.equal (fun (_, typ, _) (_, typ', _) -> Typ.equal typ typ') in
+  (* Locals are compared by position, on their type and flags but not their names, since the
+     instructions are compared up to renaming of program variables (see [seed_exp_map]). A local's
+     type can change without any instruction changing, e.g. the length of a local array coming from
+     a macro. *)
+  let locals_eq =
+    List.equal (fun (local : ProcAttributes.var_data) (local' : ProcAttributes.var_data) ->
+        ProcAttributes.equal_var_data {local with name= local'.name; tmp_id= local'.tmp_id} local' )
+  in
   (* two nodes are the same if they have the same ID, instructions, and succs/preds up to renaming with [exp_map] and [node_map] *)
   let node_eq n n' =
     let equal_id n n' =
@@ -1104,13 +1112,40 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
   in
   let old_attrs = get_attributes old_pdesc in
   let new_attrs = get_attributes new_pdesc in
+  (* The renaming under which the instructions are compared must agree with the declarations: a
+     formal or a local can only be renamed to the one declared at the same position, whose type is
+     compared above, and a global cannot be renamed. Otherwise swapping two declarations, or using
+     another variable of the same type, would go unnoticed. Called once the formals and the locals
+     are known to have the same lengths. *)
+  let seed_exp_map () =
+    let add_pair pvar pvar' = exp_map := Exp.Map.add (Exp.Lvar pvar) (Exp.Lvar pvar') !exp_map in
+    List.iter2_exn (ProcAttributes.get_pvar_formals old_attrs)
+      (ProcAttributes.get_pvar_formals new_attrs) ~f:(fun (pvar, _) (pvar', _) ->
+        add_pair pvar pvar' ) ;
+    List.iter2_exn old_attrs.locals new_attrs.locals
+      ~f:(fun (local : ProcAttributes.var_data) (local' : ProcAttributes.var_data) ->
+        add_pair (Pvar.mk local.name old_attrs.proc_name) (Pvar.mk local'.name new_attrs.proc_name) )
+  in
+  let globals_not_renamed () =
+    Exp.Map.for_all
+      (fun exp exp' ->
+        match ((exp : Exp.t), (exp' : Exp.t)) with
+        | Lvar pvar, Lvar pvar' when Pvar.is_global pvar || Pvar.is_global pvar' ->
+            Pvar.equal pvar pvar'
+        | _ ->
+            true )
+      !exp_map
+  in
   let is_structurally_equal =
     Bool.equal old_attrs.is_defined new_attrs.is_defined
     && Typ.equal old_attrs.ret_type new_attrs.ret_type
     && formals_eq old_attrs.formals new_attrs.formals
     && [%equal: int list] old_attrs.unused_formals new_attrs.unused_formals
     && [%equal: (Pvar.t * Typ.t) list] old_attrs.globals new_attrs.globals
-    && nodes_eq (get_nodes old_pdesc) (get_nodes new_pdesc)
+    && locals_eq old_attrs.locals new_attrs.locals
+    && ( seed_exp_map () ;
+         nodes_eq (get_nodes old_pdesc) (get_nodes new_pdesc) )
+    && globals_not_renamed ()
   in
   let changed =
     (* in continue_capture mode keep the old changed bit *)
