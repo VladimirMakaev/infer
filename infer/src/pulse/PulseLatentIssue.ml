@@ -94,6 +94,26 @@ let add_call call_and_loc call_substs astate latent_issue =
   add_call_to_calling_context call_and_loc latent_issue
 
 
+(** The null being dereferenced is a callee's null output that the current procedure cannot have
+    tested ([PulseLostGuard]): the dereferenced pointer has the history of that output, and the path
+    has no test of a known null in the current procedure. Any other null, such as one created here
+    or another output of the same call, keeps the manifest decision. *)
+let is_untested_callee_null (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.t) =
+  match diagnostic with
+  | AccessToInvalidAddress {access_trace}
+    when Language.curr_language_is Clang
+         && IssueType.equal
+              (Diagnostic.get_issue_type ~latent:false diagnostic)
+              (IssueType.nullptr_dereference ~latent:false) ->
+      let astate = (astate :> AbductiveDomain.t) in
+      (not (PulseFormula.has_tested_null astate.AbductiveDomain.path_condition))
+      &&
+      let history = match access_trace with Immediate {history} | ViaCall {history} -> history in
+      AbductiveDomain.is_lost_guard_witnessed astate history
+  | _ ->
+      false
+
+
 (* require a summary because we don't want to stop reporting because some non-abducible condition is
    not true as calling context cannot possibly influence such conditions *)
 let should_report (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.t) =
@@ -120,7 +140,8 @@ let should_report (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.
          decision yet *)
       `ReportNow
   | AccessToInvalidAddress latent ->
-      if PulseArithmetic.is_manifest astate then `ReportNow
+      if PulseArithmetic.is_manifest astate && not (is_untested_callee_null astate diagnostic) then
+        `ReportNow
       else `DelayReport (AccessToInvalidAddress latent)
   | ErlangError latent ->
       if PulseArithmetic.is_manifest astate then `ReportNow else `DelayReport (ErlangError latent)

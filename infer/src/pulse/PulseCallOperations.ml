@@ -377,6 +377,35 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
      value for the same inputs *)
   let is_pure = ref true in
   let callee_attrs = lazy (Option.bind callee_pname_opt ~f:IRAttributes.load) in
+  (* a C/C++ call with no body or model, or a virtual call: the pointers it returns by value or
+     writes through a typed output argument are opaque outputs, see [PulseLostGuard] *)
+  let opaque_pointer_output =
+    lazy
+      ( Language.curr_language_is Clang
+      &&
+      match reason with
+      | SkippedKnownCall _ | SkippedUnknownCall _ ->
+          Option.for_all callee_pname_opt ~f:(fun proc_name ->
+              not (Procname.is_constructor proc_name) )
+          && Option.value_map (Lazy.force callee_attrs) ~default:true
+               ~f:(fun (attrs : ProcAttributes.t) ->
+                 (not attrs.is_defined) || attrs.is_cpp_virtual )
+      | _ ->
+          false )
+  in
+  let astate =
+    match (snd ret).Typ.desc with
+    | Tptr (_, Pk_pointer)
+      when Lazy.force opaque_pointer_output
+           && Option.for_all (Lazy.force callee_attrs) ~f:(fun (attrs : ProcAttributes.t) ->
+               (not attrs.has_added_return_param)
+               && match attrs.ret_type.Typ.desc with Tptr (_, Pk_pointer) -> true | _ -> false ) ->
+        AbductiveDomain.set_path_condition
+          (Formula.mark_fresh_value ret_val astate.AbductiveDomain.path_condition)
+          astate
+    | _ ->
+        astate
+  in
   (* Whether the receiver of the call is a local variable of the current procedure: a container
      there dies with the function, so storing a copy in it keeps nothing alive past the call. *)
   let receiver_is_function_local =
@@ -499,7 +528,15 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                       astate ) )
         in
         let astate =
-          AbductiveDomain.apply_unknown_effect hist actual astate
+          let fresh_pointer_output =
+            ( match actual_typ.Typ.desc with
+              | Tptr ({desc= Tptr (_, Pk_pointer)}, Pk_pointer) ->
+                  true
+              | _ ->
+                  false )
+            && Lazy.force opaque_pointer_output
+          in
+          AbductiveDomain.apply_unknown_effect ~fresh_pointer_output hist actual astate
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))

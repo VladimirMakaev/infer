@@ -76,7 +76,8 @@ type t = private
   ; loop_invariant_under_inference: loop_invariant_under_inference option
   ; unknown_values: bool  (** did we generate at least one unknown abstract value on this path? *)
   ; skipped_calls: SkippedCalls.t  (** metadata: procedure calls for which no summary was found *)
-  }
+  ; lost_guards: PulseLostGuard.t [@ignore]
+        (** metadata: null outputs that callers cannot have tested, see [PulseLostGuard] *) }
 
 and loop_invariant_under_inference =
   {header: Procdesc.Node.id; previous_astate_at_header: t list; astate_entry: t option}
@@ -389,6 +390,7 @@ val should_havoc_if_unknown : unit -> [> `ShouldHavoc | `ShouldOnlyHavocResource
 
 val apply_unknown_effect :
      ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
+  -> ?fresh_pointer_output:bool
   -> ValueHistory.t
   -> AbstractValue.t
   -> t
@@ -524,6 +526,14 @@ val set_post_cell :
   PathContext.t -> AbstractValue.t * ValueHistory.t -> BaseDomain.cell -> Location.t -> t -> t
 (** directly set the edges and attributes for the given address, bypassing abduction altogether *)
 
+val add_lost_guard_witness :
+  location:Location.t -> timestamp:Timestamp.t -> in_call:ValueHistory.t -> t -> t
+(** the call at [location] and [timestamp] gave a null output, of history [in_call] in the callee,
+    that this procedure cannot have tested *)
+
+val is_lost_guard_witnessed : t -> ValueHistory.t -> bool
+(** whether a value of this history in the current procedure is such an output *)
+
 val fold_pointer_targets :
      ?filter_name:(Typ.name -> bool)
   -> ?filter_field:(Fieldname.t -> bool)
@@ -578,6 +588,22 @@ module Summary : sig
   type summary = private t [@@deriving compare, equal, yojson_of]
 
   val add_need_dynamic_type_specialization : AbstractValue.t -> summary -> summary
+
+  val get_lost_guard_exports : summary -> PulseLostGuard.export list
+  (** the null outputs of this disjunct that its callers may not have tested *)
+
+  val get_lost_guard_null_paths : summary -> PulseLostGuard.OutputPath.t list
+  (** all null outputs of this disjunct, until [restrict_lost_guard_exports] *)
+
+  val restrict_lost_guard_exports :
+    others:PulseLostGuard.OutputPath.t list list -> summary -> summary
+  (** keep the exports that are not null in one of [others], the null outputs of the other disjuncts
+      of the summary that continue normally; forget the rest *)
+
+  val clear_lost_guards : summary -> summary
+
+  val find_output_history : summary -> PulseLostGuard.OutputPath.t -> ValueHistory.t option
+  (** the history of the post edge at the end of the path *)
 
   val of_post :
        ProcAttributes.t

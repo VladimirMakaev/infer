@@ -89,7 +89,8 @@ type t =
   ; loop_header_info: (PulseLoopHeaderInfo.t[@yojson.opaque])
   ; loop_invariant_under_inference: (loop_invariant_under_inference option[@yojson.opaque])
   ; unknown_values: bool
-  ; skipped_calls: SkippedCalls.t }
+  ; skipped_calls: SkippedCalls.t
+  ; lost_guards: (PulseLostGuard.t[@yojson.opaque] [@ignore]) }
 
 and loop_invariant_under_inference =
   { header: (Procdesc.Node.id[@yojson.opaque])
@@ -110,10 +111,15 @@ let pp_ ~is_summary f
      ; loop_header_info
      ; loop_invariant_under_inference
      ; unknown_values
-     ; skipped_calls }
+     ; skipped_calls
+     ; lost_guards }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_decompiler f =
     if Config.debug_level_analysis >= 3 then F.fprintf f "decompiler=%a;@;" Decompiler.pp decompiler
+  in
+  let pp_lost_guards f =
+    if not (PulseLostGuard.is_empty lost_guards) then
+      F.fprintf f "lost_guards=%a@;" PulseLostGuard.pp lost_guards
   in
   (* print pre then post if it's a summary, other print the post (aka current abstract state) first
      *)
@@ -135,13 +141,13 @@ let pp_ ~is_summary f
      loop_header_info=%a@;\
      %tunknown_values=%b@;\
      skipped_calls=%a@;\
-     Topl=%a@;\
+     %tTopl=%a@;\
      TreeBorrows=%a@]"
     Formula.pp path_condition pp_pre_post pp_decompiler AbstractValue.Set.pp
     need_dynamic_type_specialization TransitiveInfo.pp transitive_info PulseMutualRecursion.Set.pp
     recursive_calls PulseLoopHeaderInfo.pp loop_header_info pp_loop_invariant_under_inference
-    unknown_values SkippedCalls.pp skipped_calls PulseTopl.pp_state topl PulseTreeBorrows.pp
-    tree_borrows
+    unknown_values SkippedCalls.pp skipped_calls pp_lost_guards PulseTopl.pp_state topl
+    PulseTreeBorrows.pp tree_borrows
 
 
 let pp = pp_ ~is_summary:false
@@ -151,6 +157,12 @@ let get_tree_borrows {tree_borrows} = tree_borrows
 let set_tree_borrows tree_borrows astate = {astate with tree_borrows}
 
 let set_path_condition path_condition astate = {astate with path_condition}
+
+(** a write to [addr] settles a pending opaque pointer output there *)
+let clear_fresh_pointer_cell addr astate =
+  let path_condition = Formula.clear_fresh_pointer_cell addr astate.path_condition in
+  if phys_equal path_condition astate.path_condition then astate else {astate with path_condition}
+
 
 let forget_function_applications_equal_to v astate =
   set_path_condition (Formula.forget_function_applications_equal_to v astate.path_condition) astate
@@ -884,6 +896,13 @@ module Internal = struct
 
 
     let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
+      let astate =
+        match (access : Access.t) with
+        | Dereference ->
+            clear_fresh_pointer_cell (downcast addr) astate
+        | FieldAccess _ | ArrayAccess _ ->
+            astate
+      in
       map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
       |> SafeAttributes.map_post_attrs
            ~f:
@@ -902,7 +921,7 @@ module Internal = struct
         match find_edge_opt `Post addr_src access astate with
         | Some addr_hist_dst ->
             (astate, addr_hist_dst)
-        | None ->
+        | None -> (
             let addr_dst = CanonValue.mk_fresh () in
             let pre_heap, post_hist =
               if
@@ -1045,6 +1064,24 @@ module Internal = struct
                 post= PostDomain.update astate.post ~heap:post_heap
               ; pre= PreDomain.update astate.pre ~heap:pre_heap }
             , addr_hist_dst )
+            |> fun (astate, addr_hist_dst) ->
+            match (access : Access.t) with
+            | Dereference
+              when Formula.is_fresh_pointer_cell (downcast addr_src) astate.path_condition ->
+                (* reading an opaque pointer output gives an opaque pointer *)
+                ( { astate with
+                    path_condition=
+                      Formula.mark_fresh_value (downcast addr_dst) astate.path_condition }
+                , addr_hist_dst )
+            | _ ->
+                (astate, addr_hist_dst) )
+      in
+      let astate =
+        match (access : Access.t) with
+        | Dereference ->
+            clear_fresh_pointer_cell (downcast addr_src) astate
+        | FieldAccess _ | ArrayAccess _ ->
+            astate
       in
       let astate =
         map_decompiler astate ~f:(fun decompiler ->
@@ -1832,7 +1869,8 @@ let empty =
   ; loop_header_info= PulseLoopHeaderInfo.empty
   ; loop_invariant_under_inference= None
   ; unknown_values= false
-  ; skipped_calls= SkippedCalls.empty }
+  ; skipped_calls= SkippedCalls.empty
+  ; lost_guards= PulseLostGuard.empty }
 
 
 let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_post, attrs_post)
@@ -1850,7 +1888,8 @@ let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_
   ; loop_header_info
   ; loop_invariant_under_inference= None
   ; unknown_values
-  ; skipped_calls }
+  ; skipped_calls
+  ; lost_guards= PulseLostGuard.empty }
 
 
 let canon_pointer_source' astate = function
@@ -2654,7 +2693,13 @@ let filter_for_summary proc_name location astate0 =
     CanonValue.Set.union pre_live_addresses post_live_addresses |> CanonValue.downcast_set
   in
   let+ path_condition, live_via_arithmetic, new_eqs =
-    Formula.simplify ~precondition_vocabulary ~keep:live_addresses astate.path_condition
+    let is_allocated v =
+      let v = CanonValue.canon' astate_before_filter v in
+      is_heap_allocated astate_before_filter (downcast v)
+      || Option.is_some (SafeAttributes.get_must_be_valid v astate_before_filter)
+    in
+    Formula.simplify ~is_allocated ~precondition_vocabulary ~keep:live_addresses
+      astate.path_condition
   in
   let path_condition = raise_depth_of_shared_constants astate0 astate.pre path_condition in
   (* [unsafe_cast_set] is safe because a) all the values are actually canon_values in disguise,
@@ -2681,8 +2726,11 @@ let should_havoc_if_unknown () =
       `ShouldHavoc
 
 
-let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
+let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) ?(fresh_pointer_output = false) hist x
+    astate =
   let x = CanonValue.canon' astate x in
+  let fresh_values = ref AbstractValue.Set.empty in
+  let path_condition = ref astate.path_condition in
   let havoc_accesses hist addr heap =
     match BaseMemory.find_opt addr heap with
     | None ->
@@ -2692,7 +2740,13 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
           SafeBaseMemory.Edges.mapi astate edges ~f:(fun access value ->
               if havoc_filter (downcast addr) (downcast_access access) (downcast_fst value) then (
                 L.d_printfln_escaped "havoc'ing access %a" BaseMemory.Access.pp access ;
-                (AbstractValue.mk_fresh (), hist) )
+                let value = AbstractValue.mk_fresh () in
+                ( match (access : BaseMemory.Access.t) with
+                | Dereference when fresh_pointer_output && CanonValue.equal addr x ->
+                    fresh_values := AbstractValue.Set.add value !fresh_values
+                | _ ->
+                    () ) ;
+                (value, hist) )
               else downcast_fst value )
         in
         BaseMemory.add addr edges heap
@@ -2704,6 +2758,7 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~f:(fun (heap, attrs) addr _edges ->
         match should_havoc_if_unknown () with
         | `ShouldHavoc ->
+            path_condition := Formula.clear_fresh_pointer_cell (downcast addr) !path_condition ;
             let attrs =
               BaseAddressAttributes.remove_allocation_attr addr attrs
               |> BaseAddressAttributes.initialize addr
@@ -2728,7 +2783,14 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~finish:Fn.id
     |> snd
   in
-  {astate with post= PostDomain.update ~attrs ~heap astate.post}
+  let path_condition =
+    AbstractValue.Set.fold Formula.mark_fresh_value !fresh_values !path_condition
+  in
+  let path_condition =
+    if fresh_pointer_output then Formula.mark_fresh_pointer_cell (downcast x) path_condition
+    else path_condition
+  in
+  {astate with post= PostDomain.update ~attrs ~heap astate.post; path_condition}
 
 
 (** An unknown callee that receives the ownership of what [x] reaches releases this procedure from
@@ -2777,6 +2839,7 @@ let overwrite_contents ?(havoc_filter = fun _ -> true) ?keep_allocations_within 
   let rec visit ((visited, old_values, written, copied_away, astate) as acc) (addr, typ_opt) =
     if CanonValue.Set.mem addr visited then acc
     else
+      let astate = clear_fresh_pointer_cell (downcast addr) astate in
       let copied_away = copied_away || is_copied_somewhere_unseen addr astate in
       let astate =
         SafeAttributes.map_post_attrs astate ~f:(fun attrs ->
@@ -2877,6 +2940,19 @@ let add_need_dynamic_type_specialization receiver_addr astate =
 
 
 let set_post_edges addr edges astate =
+  let writes_pointee =
+    RawMemory.Edges.exists edges ~f:(fun (access, _) ->
+        match (access : RawMemory.Access.t) with
+        | Dereference ->
+            true
+        | FieldAccess _ | ArrayAccess _ ->
+            false )
+  in
+  let astate =
+    (* only a written pointee settles a pending opaque pointer output: copying a callee's empty
+       edge map onto it must not, or a wrapped output would differ from a direct one *)
+    if writes_pointee then clear_fresh_pointer_cell addr astate else astate
+  in
   if RawMemory.Edges.is_empty edges then astate
   else SafeMemory.map_post_heap astate ~f:(BaseMemory.add (CanonValue.canon' astate addr) edges)
 
@@ -2893,6 +2969,90 @@ let set_post_cell {PathContext.timestamp} (addr, history) (edges, attr_set) loca
         (WrittenTo (timestamp, Trace.Immediate {location; history}))
         attrs
       |> BaseAddressAttributes.add addr attr_set )
+
+
+let add_lost_guard_witness ~location ~timestamp ~in_call astate =
+  { astate with
+    lost_guards= PulseLostGuard.add_witness ~location ~timestamp ~in_call astate.lost_guards }
+
+
+let is_lost_guard_witnessed astate hist = PulseLostGuard.is_witnessed astate.lost_guards hist
+
+(** the outputs of a summary: the null values its callers can read, by their path from a variable of
+    the post stack (formals, the return value), with the history of the edge that holds them *)
+let null_outputs astate =
+  let post = (astate.post :> BaseDomain.t) in
+  let max_steps = 4 in
+  let rec visit root rev_steps depth addr acc =
+    if depth >= max_steps then acc
+    else
+      match BaseMemory.find_opt addr post.heap with
+      | None ->
+          acc
+      | Some edges ->
+          BaseMemory.Edges.fold edges ~init:acc ~f:(fun acc (access, (value, hist)) ->
+              let step : PulseLostGuard.OutputPath.step option =
+                match (access : BaseMemory.Access.t) with
+                | Dereference ->
+                    Some Deref
+                | FieldAccess fieldname ->
+                    Some (Field fieldname)
+                | ArrayAccess _ ->
+                    None
+              in
+              match step with
+              | None ->
+                  acc
+              | Some step ->
+                  let value = CanonValue.canon astate value in
+                  let rev_steps = step :: rev_steps in
+                  let acc =
+                    match step with
+                    | Deref when Formula.is_null astate.path_condition (downcast value) ->
+                        ({PulseLostGuard.OutputPath.root; steps= List.rev rev_steps}, hist) :: acc
+                    | Deref | Field _ ->
+                        acc
+                  in
+                  visit root rev_steps (depth + 1) value acc )
+  in
+  BaseStack.fold
+    (fun root vo acc -> visit root [] 0 (CanonValue.canon astate (ValueOrigin.value vo)) acc)
+    post.stack []
+
+
+(** On a summary of one disjunct: its null outputs, and among them those its callers cannot have
+    tested ([PulseLostGuard]). A null output that came from such an output of a callee is [Self].
+    Otherwise, when the disjunct tested values of its pre against null, any of them may explain the
+    null, so it is untested only in a caller that passes fresh opaque pointers for all of them
+    ([IfFresh]); when it tested none but dropped a null test of a fresh opaque pointer of its own,
+    the null is [Self]. The witnesses stay for the report decision on this summary. *)
+let record_lost_guard_exports astate =
+  if not (Language.curr_language_is Clang) then astate
+  else
+    let outputs = null_outputs astate in
+    let exports =
+      if List.is_empty outputs then []
+      else
+        let qualifier =
+          lazy
+            ( match
+                Formula.null_tested_values astate.path_condition |> AbstractValue.Set.elements
+              with
+            | _ :: _ as values ->
+                Some (PulseLostGuard.IfFresh values)
+            | [] ->
+                Option.some_if (Formula.has_lost_guard astate.path_condition) PulseLostGuard.Self )
+        in
+        List.filter_map outputs ~f:(fun (path, hist) ->
+            if is_lost_guard_witnessed astate hist then Some {PulseLostGuard.path; qualifier= Self}
+            else
+              Option.map (Lazy.force qualifier) ~f:(fun qualifier ->
+                  {PulseLostGuard.path; qualifier} ) )
+    in
+    { astate with
+      lost_guards=
+        PulseLostGuard.set_exports ~exports ~null_paths:(List.map outputs ~f:fst) astate.lost_guards
+    }
 
 
 module Summary = struct
@@ -2952,6 +3112,44 @@ module Summary = struct
     |> Option.value ~default:summary
 
 
+  let get_lost_guard_exports {lost_guards} = PulseLostGuard.get_exports lost_guards
+
+  let get_lost_guard_null_paths {lost_guards} = PulseLostGuard.get_null_paths lost_guards
+
+  let restrict_lost_guard_exports ~others summary =
+    if PulseLostGuard.is_empty summary.lost_guards then summary
+    else
+      { summary with
+        lost_guards= PulseLostGuard.keep_exports_null_on_some_paths_only ~others summary.lost_guards
+      }
+
+
+  let clear_lost_guards summary =
+    if PulseLostGuard.is_empty summary.lost_guards then summary
+    else {summary with lost_guards= PulseLostGuard.empty}
+
+
+  let find_output_history summary {PulseLostGuard.OutputPath.root; steps} =
+    let post = (summary.post :> BaseDomain.t) in
+    let rec walk addr hist (steps : PulseLostGuard.OutputPath.step list) =
+      match steps with
+      | [] ->
+          Some hist
+      | step :: steps -> (
+          let access : BaseMemory.Access.t =
+            match step with Deref -> Dereference | Field fieldname -> FieldAccess fieldname
+          in
+          match BaseMemory.find_edge_opt addr access post.heap with
+          | None ->
+              None
+          | Some (value, hist) ->
+              walk (CanonValue.canon summary value) hist steps )
+    in
+    BaseStack.find_opt root post.stack
+    |> Option.bind ~f:(fun vo ->
+        walk (CanonValue.canon summary (ValueOrigin.value vo)) ValueHistory.epoch steps )
+
+
   let of_post_ (proc_attrs : ProcAttributes.t) location astate0 =
     let open SatUnsat.Import in
     let astate = astate0 in
@@ -2963,6 +3161,7 @@ module Summary = struct
       filter_for_summary (ProcAttributes.get_proc_name proc_attrs) location astate
     in
     let+ astate, error = incorporate_new_eqs astate new_eqs in
+    let astate = record_lost_guard_exports astate in
     match error with
     | None -> (
       (* NOTE: it's important for correctness that we check leaks last because we are going to carry

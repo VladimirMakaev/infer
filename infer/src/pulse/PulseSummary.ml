@@ -385,6 +385,46 @@ let exit_conditions_of_posts proc_desc pre_post_list =
             else None ) )
 
 
+(* A null output that every disjunct continuing normally has is not explained by the test that
+   tells one of them from the others: only the exports that some sibling disjunct does not share
+   stay. The stored summaries keep nothing else of [PulseLostGuard]. *)
+let restrict_lost_guard_exports pre_post_list =
+  let null_paths =
+    List.filter_mapi pre_post_list ~f:(fun i (exec_summary : ExecutionDomain.summary) ->
+        match exec_summary with
+        | ContinueProgram astate ->
+            Some (i, AbductiveDomain.Summary.get_lost_guard_null_paths astate)
+        | ExceptionRaised _ | Stopped _ ->
+            None )
+  in
+  List.mapi pre_post_list ~f:(fun i (exec_summary : ExecutionDomain.summary) ->
+      match exec_summary with
+      | ContinueProgram astate ->
+          let others =
+            List.filter_map null_paths ~f:(fun (j, paths) ->
+                Option.some_if (not (Int.equal i j)) paths )
+          in
+          ContinueProgram (AbductiveDomain.Summary.restrict_lost_guard_exports ~others astate)
+      | ExceptionRaised astate ->
+          ExceptionRaised (AbductiveDomain.Summary.clear_lost_guards astate)
+      | Stopped stopped ->
+          let clear = AbductiveDomain.Summary.clear_lost_guards in
+          Stopped
+            ( match stopped with
+            | ExitProgram ({astate} as exit) ->
+                ExitProgram {exit with astate= clear astate}
+            | AbortProgram ({astate} as abort) ->
+                AbortProgram {abort with astate= clear astate}
+            | LatentAbortProgram ({astate} as latent) ->
+                LatentAbortProgram {latent with astate= clear astate}
+            | LatentInvalidAccess ({astate} as latent) ->
+                LatentInvalidAccess {latent with astate= clear astate}
+            | LatentSpecializedTypeIssue ({astate} as latent) ->
+                LatentSpecializedTypeIssue {latent with astate= clear astate}
+            | ConditionalManifestIssue ({astate} as issue) ->
+                ConditionalManifestIssue {issue with astate= clear astate} ) )
+
+
 let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specialization location posts
     non_disj =
   let pre_post_list =
@@ -398,6 +438,7 @@ let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specializati
           ~exception_raised:(fun astate -> ExceptionRaised astate)
         |> SatUnsat.sat )
   in
+  let pre_post_list = restrict_lost_guard_exports pre_post_list in
   { pre_post_list
   ; non_disj= NonDisjDomain.make_summary (Procdesc.get_attributes proc_desc) location non_disj
   ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list }

@@ -173,7 +173,10 @@ module Unsafe : sig
     ; aliases: HeapPath.Set.t HeapPath.Map.t
           (** if an alias was detected between a [addr_callee] and [addr_callee'] with heap path
               accesses [path] nad [path'], then [aliases[addr_callee]] contains [addr_callee'],
-              where [rev_subst[addr_caller] = (addr_callee, path)]. *) }
+              where [rev_subst[addr_caller] = (addr_callee, path)]. *)
+    ; untested_exports: PulseLostGuard.export list
+          (** the callee's null outputs that the caller cannot have tested, see
+              [select_untested_exports] *) }
 
   val to_caller_value_ :
        AbductiveDomain.t
@@ -245,7 +248,8 @@ end = struct
     ; call_location: Location.t
     ; callee_proc_name: Procname.t
     ; callee_summary: AbductiveDomain.Summary.t
-    ; aliases: HeapPath.Set.t HeapPath.Map.t }
+    ; aliases: HeapPath.Set.t HeapPath.Map.t
+    ; untested_exports: PulseLostGuard.export list }
 
   let to_caller_value call_state x = to_caller_value_ call_state.astate call_state.subst x
 
@@ -308,7 +312,8 @@ let pp_call_state fmt
      ; call_location= _
      ; callee_proc_name= _
      ; callee_summary= _
-     ; aliases }
+     ; aliases
+     ; untested_exports= _ }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_value_and_path fmt (value, path) =
     F.fprintf fmt "[value %a from %a]" AbstractValue.pp value LazyHeapPath.pp path
@@ -1008,13 +1013,44 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
+(** The callee's null outputs (see [PulseLostGuard]) that this call leaves untested here: those
+    whose test the callee dropped itself, and those it gets after testing values of its pre that are
+    all fresh opaque pointers here, neither null nor tested by the caller. This is decided before
+    the callee's conditions are added: on the callee's path where such a value is null, it is equal
+    to every other null of the caller. *)
+let select_untested_exports call_state =
+  match AbductiveDomain.Summary.get_lost_guard_exports call_state.callee_summary with
+  | [] ->
+      call_state
+  | exports ->
+      let formula = call_state.astate.AbductiveDomain.path_condition in
+      let untested_fresh v_callee =
+        match to_caller_value call_state v_callee with
+        | Some (v, _) ->
+            Formula.is_fresh_value formula v
+            && (not (Formula.is_null formula v))
+            && not (Formula.is_tested_locally formula v)
+        | None ->
+            false
+      in
+      let untested_exports =
+        List.filter exports ~f:(fun {PulseLostGuard.qualifier} ->
+            match (qualifier : PulseLostGuard.qualifier) with
+            | Self ->
+                true
+            | IfFresh values ->
+                List.for_all values ~f:untested_fresh )
+      in
+      {call_state with untested_exports}
+
+
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
-    >>= materialize_pre_for_globals path
+    >>= materialize_pre_for_globals path >>| select_untested_exports
     >>=
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
@@ -1328,8 +1364,12 @@ let apply_unknown_effects call_state =
             addresses have the [UnknownEffect] attribute and share important parts of the memory
             graph (unlikely) *)
          L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
+         let fresh_pointer_output =
+           Formula.is_fresh_pointer_cell (CanonValue.downcast addr_callee)
+             (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
+         in
          let astate =
-           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
+           AbductiveDomain.apply_unknown_effect ~fresh_pointer_output havoc_hist addr_caller astate
              ~havoc_filter:(fun addr_caller access _ ->
                (* havoc only fields that haven't been havoc'd already during the call *)
                not (is_modified_by_call addr_caller access) )
@@ -1469,6 +1509,26 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+(** Record the outputs [select_untested_exports] kept: a null dereference in the caller stays latent
+    when the dereferenced pointer has the history of one of them. *)
+let record_lost_guard_witnesses {PathContext.timestamp} call_state =
+  match call_state.untested_exports with
+  | [] ->
+      call_state
+  | exports ->
+      let astate =
+        List.fold exports ~init:call_state.astate ~f:(fun astate {PulseLostGuard.path} ->
+            match AbductiveDomain.Summary.find_output_history call_state.callee_summary path with
+            | None ->
+                astate
+            | Some in_call ->
+                L.d_printfln "null output %a is untested here" PulseLostGuard.OutputPath.pp path ;
+                AbductiveDomain.add_lost_guard_witness ~location:call_state.call_location ~timestamp
+                  ~in_call astate )
+      in
+      {call_state with astate}
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
@@ -1480,7 +1540,7 @@ let apply_post analysis_data path call_state =
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data
-    >>| read_return_value path
+    >>| record_lost_guard_witnesses path >>| read_return_value path
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;
   r
@@ -1732,7 +1792,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; call_location
       ; callee_proc_name
       ; callee_summary
-      ; aliases= HeapPath.Map.empty }
+      ; aliases= HeapPath.Map.empty
+      ; untested_exports= [] }
     in
     (* read the precondition *)
     match

@@ -61,6 +61,10 @@ type t =
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
             Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
             them so normalization w.r.t. [phi] would make them trivially true most of the time. *)
+  ; fresh_values: (Var.Set.t[@yojson.opaque] [@ignore])
+  ; fresh_pointer_cells: (Var.Set.t[@yojson.opaque] [@ignore])
+  ; lost_guard: (bool[@yojson.opaque] [@ignore])
+  ; tested_null: bool
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
@@ -111,6 +115,34 @@ type new_eqs = new_eq RevList.t
 
 val ttrue : t
 
+val mark_fresh_value : Var.t -> t -> t
+(** Record direct opaque pointer-output provenance without adding an execution constraint. *)
+
+val mark_fresh_pointer_cell : Var.t -> t -> t
+
+val is_fresh_pointer_cell : Var.t -> t -> bool
+
+val clear_fresh_pointer_cell : Var.t -> t -> t
+
+val is_fresh_value : t -> Var.t -> bool
+(** whether the value is an opaque pointer output (see [mark_fresh_value]), read or not *)
+
+val has_lost_guard : t -> bool
+(** on a formula returned by [simplify]: a test against null of a fresh value of the current
+    procedure was dropped because callers cannot influence it *)
+
+val has_tested_null : t -> bool
+(** the current procedure tested a value already known to be null on this path *)
+
+val is_tested_locally : t -> Var.t -> bool
+(** the current procedure itself has a condition on the value *)
+
+val null_tested_values : t -> Var.Set.t
+(** the values with a condition [v = 0] or [v != 0] *)
+
+val is_null : t -> Var.t -> bool
+(** the value is known to be 0 *)
+
 val and_equal : operand -> operand -> t -> (t * new_eqs) SatUnsat.t
 
 val and_equal_vars : Var.t -> Var.t -> t -> (t * new_eqs) SatUnsat.t
@@ -156,7 +188,11 @@ val prune_binop :
 (** {3 Operations} *)
 
 val simplify :
-  precondition_vocabulary:Var.Set.t -> keep:Var.Set.t -> t -> (t * Var.Set.t * new_eqs) SatUnsat.t
+     ?is_allocated:(Var.t -> bool)
+  -> precondition_vocabulary:Var.Set.t
+  -> keep:Var.Set.t
+  -> t
+  -> (t * Var.Set.t * new_eqs) SatUnsat.t
 
 val is_known_zero : t -> Var.t -> bool
 
