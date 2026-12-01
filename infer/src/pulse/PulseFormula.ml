@@ -45,6 +45,16 @@ type t =
             Each condition is associated with the *call depth* at which the condition was added: 0
             if the condition is from the current function, 1 if it's in a direct callee, N if the
             condition appears after a call chain of length N. *)
+  ; fresh_values: (Var.Set.t[@yojson.opaque])
+        (** provenance only: direct opaque pointer outputs, never execution constraints *)
+  ; fresh_pointer_cells: (Var.Set.t[@yojson.opaque])
+        (** direct opaque pointer outputs not read yet; ordinary writes clear this provenance *)
+  ; lost_guard_witnesses: (int Var.Map.t[@yojson.opaque])
+        (** null values kept by a summary whose disjunct lost a qualifying guard during
+            simplification, each with the bounded relative depth of that guard: 0 if the guard was
+            in the current procedure, 1 if it came from a callee *)
+  ; locally_tested: (Var.Set.t[@yojson.opaque])
+        (** values the current procedure itself tested against null; never exported by summaries *)
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
@@ -69,7 +79,64 @@ let add_conditions (atoms, depth) conditions =
       add_condition (atom, depth) conditions )
 
 
-let ttrue = {conditions= Atom.Map.empty; phi= Formula.ttrue}
+let ttrue =
+  { conditions= Atom.Map.empty
+  ; fresh_values= Var.Set.empty
+  ; fresh_pointer_cells= Var.Set.empty
+  ; lost_guard_witnesses= Var.Map.empty
+  ; locally_tested= Var.Set.empty
+  ; phi= Formula.ttrue }
+
+
+let mark_fresh_value v formula =
+  if Language.curr_language_is Clang then
+    {formula with fresh_values= Var.Set.add v formula.fresh_values}
+  else formula
+
+
+let mark_fresh_pointer_cell v formula =
+  if Language.curr_language_is Clang then
+    {formula with fresh_pointer_cells= Var.Set.add v formula.fresh_pointer_cells}
+  else formula
+
+
+let is_fresh_pointer_cell v formula =
+  let repr v = (Formula.get_repr formula.phi v :> Var.t) in
+  Var.Set.exists (fun cell -> Var.equal (repr cell) (repr v)) formula.fresh_pointer_cells
+
+
+let clear_fresh_pointer_cell v formula =
+  let repr v = (Formula.get_repr formula.phi v :> Var.t) in
+  let fresh_pointer_cells =
+    Var.Set.filter (fun cell -> not (Var.equal (repr cell) (repr v))) formula.fresh_pointer_cells
+  in
+  {formula with fresh_pointer_cells}
+
+
+let add_lost_guard_witness ~depth v witnesses =
+  let depth = Int.min 1 depth in
+  Var.Map.update v
+    (fun previous -> Some (Option.value_map previous ~default:depth ~f:(Int.min depth)))
+    witnesses
+
+
+let may_lose_guards formula =
+  not (Var.Set.is_empty formula.fresh_values && Var.Map.is_empty formula.lost_guard_witnesses)
+
+
+let is_lost_guard_witness formula v =
+  let repr v = (Formula.get_repr formula.phi v :> Var.t) in
+  let v = repr v in
+  let depth =
+    Var.Map.fold
+      (fun witness depth acc ->
+        if Var.equal (repr witness) v then
+          Some (Option.value_map acc ~default:depth ~f:(Int.min depth))
+        else acc )
+      formula.lost_guard_witnesses None
+  in
+  Option.exists depth ~f:(fun depth -> Int.equal depth 1)
+
 
 (* added pulse-infinite *)
 let extract_path_cond (var : t) : int Atom.Map.t = var.conditions
@@ -78,7 +145,7 @@ let extract_term_cond (var : t) = Formula.get_terminal_conds var.phi
 
 let extract_term_cond2 (var : t) = Formula.get_terminal_terms var.phi
 
-let pp_with_pp_var pp_var fmt {conditions; phi} =
+let pp_with_pp_var pp_var fmt {conditions; phi; _} =
   let pp_conditions fmt conditions =
     if Atom.Map.is_empty conditions then F.pp_print_string fmt "(empty)"
     else pp_conditions pp_var fmt conditions
@@ -336,7 +403,7 @@ let prune_atom ~depth atom (formula, new_eqs) ~add_term =
     List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
         add_condition (atom, depth) conditions )
   in
-  let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
+  let+ formula = Intervals.incorporate_new_eqs new_eqs {formula with phi; conditions} in
   (formula, new_eqs)
 
 
@@ -356,6 +423,59 @@ let infinite_loop_checker_prune_binop bop tx ty t formula =
   {formula with phi}
 
 
+let is_known_zero formula v =
+  Var.Map.find_opt v formula.phi.intervals |> Option.exists ~f:CItv.is_equal_to_zero
+  || Var.Map.find_opt (VarUF.find formula.phi.var_eqs v :> Var.t) formula.phi.linear_eqs
+     |> Option.exists ~f:LinArith.is_zero
+
+
+(** A test of a witness at [depth] is a test of that null at [depth]: a local test of a callee's
+    returned null keeps reporting, even when the test is already decided and adds no condition. *)
+let settle_tested_witnesses ~depth operands formula =
+  if Var.Map.is_empty formula.lost_guard_witnesses then formula
+  else
+    let repr v = (Formula.get_repr formula.phi v :> Var.t) in
+    let tested =
+      List.filter_map operands ~f:(function
+        | Term.AbstractValueOperand v ->
+            Some (repr v)
+        | _ ->
+            None )
+    in
+    if List.is_empty tested then formula
+    else
+      let lost_guard_witnesses =
+        Var.Map.mapi
+          (fun witness witness_depth ->
+            if List.mem tested (repr witness) ~equal:Var.equal then Int.min witness_depth depth
+            else witness_depth )
+          formula.lost_guard_witnesses
+      in
+      {formula with lost_guard_witnesses}
+
+
+(** [v == 0] or [v != 0] in the current procedure: the null [v] may hold is one this procedure
+    checked itself, so it must not be taken for a callee's untested null *)
+let record_local_null_test (bop : Binop.t) x y formula =
+  let is_zero = function Term.ConstOperand (Cint i) -> IntLit.iszero i | _ -> false in
+  let tested =
+    match (bop, x, y) with
+    | (Eq | Ne), Term.AbstractValueOperand v, other when is_zero other ->
+        Some v
+    | (Eq | Ne), other, Term.AbstractValueOperand v when is_zero other ->
+        Some v
+    | _ ->
+        None
+  in
+  match tested with
+  | Some v when Language.curr_language_is Clang && is_known_zero formula v ->
+      (* testing a value already known to be null checks a null this procedure got back; testing an
+         unknown value is the guard itself, which summaries may lose *)
+      {formula with locally_tested= Var.Set.add v formula.locally_tested}
+  | _ ->
+      formula
+
+
 let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y formula =
   let tx = Term.of_operand x in
   let ty = Term.of_operand y in
@@ -365,6 +485,8 @@ let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y f
       infinite_loop_checker_prune_binop bop tx ty t formula
     else formula
   in
+  let formula = settle_tested_witnesses ~depth [x; y] formula in
+  let formula = if Int.equal depth 0 then record_local_null_test bop x y formula else formula in
   let atoms =
     Option.value_exn
       (Atom.atoms_of_term ~is_neq_zero:(Formula.is_neq_zero formula.phi) ~force_to_atom:true
@@ -376,12 +498,6 @@ let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y f
      4]. *)
   prune_atoms ~depth atoms (formula, RevList.empty)
   >>= Intervals.and_binop ~negated bop x y ~need_atom
-
-
-let is_known_zero formula v =
-  Var.Map.find_opt v formula.phi.intervals |> Option.exists ~f:CItv.is_equal_to_zero
-  || Var.Map.find_opt (VarUF.find formula.phi.var_eqs v :> Var.t) formula.phi.linear_eqs
-     |> Option.exists ~f:LinArith.is_zero
 
 
 module DynamicTypes = struct
@@ -445,7 +561,7 @@ type dynamic_type_data = InstanceOf.dynamic_type_data =
 
 let get_dynamic_type = DynamicTypes.get_dynamic_type
 
-let add_dynamic_type_unsafe v t ?source_file _location {conditions; phi} =
+let add_dynamic_type_unsafe v t ?source_file _location ({phi; _} as formula) =
   let v = (Formula.get_repr phi v :> Var.t) in
   let tenv = PulseContext.tenv_exn () in
   let t = Tenv.expand_hack_alias_in_typ tenv t in
@@ -460,11 +576,11 @@ let add_dynamic_type_unsafe v t ?source_file _location {conditions; phi} =
         (Typ.pp_full Pp.text) t Var.pp v
         (Pp.option InstanceOf.pp_instance_fact)
         prev_fact ) ;
-  {conditions; phi}
+  {formula with phi}
 
 
-let copy_type_constraints v_src v_target {conditions; phi} =
-  {conditions; phi= Formula.copy_type_constraints v_src v_target phi}
+let copy_type_constraints v_src v_target formula =
+  {formula with phi= Formula.copy_type_constraints v_src v_target formula.phi}
 
 
 let and_equal_instanceof v1 v2 t ~nullable formula =
@@ -724,6 +840,23 @@ end = struct
       Sat
         { conditions=
             subst_var_atoms_for_conditions ~precondition_vocabulary subst formula.conditions
+        ; fresh_values=
+            Var.Set.fold
+              (fun v values -> Var.Set.add (Term.subst_f subst v) values)
+              formula.fresh_values Var.Set.empty
+        ; fresh_pointer_cells=
+            Var.Set.fold
+              (fun v values -> Var.Set.add (Term.subst_f subst v) values)
+              formula.fresh_pointer_cells Var.Set.empty
+        ; lost_guard_witnesses=
+            Var.Map.fold
+              (fun v depth witnesses ->
+                add_lost_guard_witness ~depth (Term.subst_f subst v) witnesses )
+              formula.lost_guard_witnesses Var.Map.empty
+        ; locally_tested=
+            Var.Set.fold
+              (fun v values -> Var.Set.add (Term.subst_f subst v) values)
+              formula.locally_tested Var.Set.empty
         ; phi= subst_var_phi subst formula.phi }
     with Contradiction unsat_info -> Unsat unsat_info
 end
@@ -869,7 +1002,7 @@ module DeadVariables = struct
 
       HACK: since this only used for summary creation we take the opportunity to also get rid of
       redundant facts in the formula. *)
-  let eliminate ~precondition_vocabulary ~keep formula =
+  let eliminate ~is_allocated ~precondition_vocabulary ~keep formula =
     let var_graph = build_var_graph formula.phi in
     (* INVARIANT: [vars_to_keep] contains a var in an atom of the formula (a linear eq or term eq
        or actual atom) iff it contains all vars in that atom, except for term eqs [t = v] where [t]
@@ -936,19 +1069,78 @@ module DeadVariables = struct
         ~term_eqs_occurrences:Var.Map.empty ~atoms_occurrences:Var.Map.empty
     in
     let phi = simplify_phi formula.phi in
-    let conditions =
+    let conditions, lost_guard_depth_opt =
       (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
          contain variables related to variables in the pre *)
       let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
       L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
-      Atom.Map.filter
-        (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
-        formula.conditions
+      let qualifies atom =
+        match (atom : Atom.t) with
+        | Equal (t, Const q) | Equal (Const q, t) | NotEqual (t, Const q) | NotEqual (Const q, t) ->
+            Q.equal q Q.zero
+            && Term.get_as_var t |> Option.exists ~f:(fun v -> Var.Set.mem v formula.fresh_values)
+        | _ ->
+            false
+      in
+      let allocated_or_ground atom =
+        (not (Atom.has_var_notin Var.Set.empty atom))
+        ||
+        match Atom.get_as_var_neq_zero atom with
+        | Some v ->
+            is_allocated v
+        | None -> (
+          match Atom.get_as_disequal_vars atom with
+          | Some (v, w) ->
+              is_allocated v && is_allocated w
+          | None ->
+              false )
+      in
+      Atom.Map.fold
+        (fun atom depth (conditions, lost_guard_depth_opt) ->
+          if not (Atom.has_var_notin closed_prunable_vars atom) then
+            (Atom.Map.add atom depth conditions, lost_guard_depth_opt)
+          else if qualifies atom && not (allocated_or_ground atom) then (
+            L.d_printfln "Discarded qualifying guard at relative depth %d: %a" depth
+              (Atom.pp_with_pp_var Var.pp) atom ;
+            let depth = Int.min 1 depth in
+            ( conditions
+            , Some (Option.value_map lost_guard_depth_opt ~default:depth ~f:(Int.max depth)) ) )
+          else (conditions, lost_guard_depth_opt) )
+        formula.conditions (Atom.Map.empty, None)
     in
-    Sat ({conditions; phi}, vars_to_keep)
+    let fresh_values = Var.Set.inter formula.fresh_values vars_to_keep in
+    let fresh_pointer_cells = Var.Set.inter formula.fresh_pointer_cells vars_to_keep in
+    let lost_guard_witnesses =
+      (* a witness is a null value the summary keeps; only those can explain a null dereference in
+         a caller, and only they are tied to the guard this disjunct lost *)
+      let inherited =
+        Var.Map.filter (fun v _depth -> Var.Set.mem v vars_to_keep) formula.lost_guard_witnesses
+      in
+      let repr v = (Formula.get_repr formula.phi v :> Var.t) in
+      let tested =
+        Var.Set.fold
+          (fun v tested -> Var.Set.add (repr v) tested)
+          formula.locally_tested Var.Set.empty
+      in
+      Option.value_map lost_guard_depth_opt ~default:inherited ~f:(fun depth ->
+          Var.Set.fold
+            (fun v witnesses ->
+              if is_known_zero formula v && not (Var.Set.mem (repr v) tested) then
+                add_lost_guard_witness ~depth v witnesses
+              else witnesses )
+            vars_to_keep inherited )
+    in
+    Sat
+      ( { conditions
+        ; lost_guard_witnesses
+        ; locally_tested= Var.Set.empty
+        ; fresh_values
+        ; fresh_pointer_cells
+        ; phi }
+      , vars_to_keep )
 end
 
-let simplify ~precondition_vocabulary ~keep formula =
+let simplify ?(is_allocated = fun _ -> false) ~precondition_vocabulary ~keep formula =
   let open SatUnsat.Import in
   L.d_printfln_escaped "@[Simplifying %a@ wrt %a (keep),@ with prunables=%a@]" pp formula
     Var.Set.pp_hov keep Var.Set.pp_hov precondition_vocabulary ;
@@ -956,7 +1148,9 @@ let simplify ~precondition_vocabulary ~keep formula =
   let* formula = QuantifierElimination.eliminate_vars ~precondition_vocabulary ~keep formula in
   (* TODO: doing [QuantifierElimination.eliminate_vars; DeadVariables.eliminate] a few times may
      eliminate even more variables *)
-  let+ formula, live_vars = DeadVariables.eliminate ~precondition_vocabulary ~keep formula in
+  let+ formula, live_vars =
+    DeadVariables.eliminate ~is_allocated ~precondition_vocabulary ~keep formula
+  in
   (formula, live_vars, RevList.empty)
 
 
@@ -1294,6 +1488,31 @@ let subst_find_or_new ~default subst addr_callee =
 
 
 let and_callee_formula ~default ~subst formula ~callee:formula_callee =
+  let subst, fresh_pointer_cells =
+    Var.Set.fold
+      (fun v (subst, cells) ->
+        let subst, v = subst_find_or_new ~default subst v in
+        (subst, Var.Set.add v cells) )
+      formula_callee.fresh_pointer_cells
+      (subst, formula.fresh_pointer_cells)
+  in
+  let subst, fresh_values =
+    Var.Set.fold
+      (fun v (subst, values) ->
+        let subst, v = subst_find_or_new ~default subst v in
+        (subst, Var.Set.add v values) )
+      formula_callee.fresh_values (subst, formula.fresh_values)
+  in
+  let subst, lost_guard_witnesses =
+    (* a callee's witness is at relative depth 1 in the caller, whatever its depth in the callee *)
+    Var.Map.fold
+      (fun v _depth (subst, witnesses) ->
+        let subst, v = subst_find_or_new ~default subst v in
+        (subst, add_lost_guard_witness ~depth:1 v witnesses) )
+      formula_callee.lost_guard_witnesses
+      (subst, formula.lost_guard_witnesses)
+  in
+  let formula = {formula with fresh_values; fresh_pointer_cells; lost_guard_witnesses} in
   let* subst, formula, new_eqs =
     and_conditions_fold_subst_variables formula ~up_to_f:formula_callee
       ~f:(subst_find_or_new ~default) ~init:subst
@@ -1305,7 +1524,7 @@ let and_callee_formula ~default ~subst formula ~callee:formula_callee =
   (subst, formula, RevList.append new_eqs' new_eqs)
 
 
-let fold_variables {conditions; phi} ~init ~f =
+let fold_variables {conditions; phi; _} ~init ~f =
   let init =
     let f atom _depth acc = Atom.fold_variables atom ~init:acc ~f in
     Atom.Map.fold f conditions init
@@ -1460,14 +1679,53 @@ let forget_function_applications_equal_to v formula =
    their valuation doesn't matter for the formula where they don't belong. Instead, we rely on
    conditions to tell which variables need to be forgotten about but that is over-approximate (and
    fragile: it could be that some consequences are not completely cleaned up this way). *)
-let join {conditions= conditions_lhs; phi= phi_lhs} {conditions= conditions_rhs; phi= phi_rhs} =
+let join ({conditions= conditions_lhs; phi= phi_lhs; _} as lhs)
+    ({conditions= conditions_rhs; phi= phi_rhs; _} as rhs) =
   let conditions_join, killed_conditions_lhs, killed_conditions_rhs =
     join_conditions conditions_lhs conditions_rhs
   in
   let phi_lhs = Formula.remove_conditions_for_join killed_conditions_lhs phi_lhs phi_rhs in
   let phi_rhs = Formula.remove_conditions_for_join killed_conditions_rhs phi_rhs phi_lhs in
   let phi_join = Formula.join phi_lhs phi_rhs in
-  {conditions= conditions_join; phi= phi_join}
+  let lost_guard_witnesses =
+    (* a manifest null on either side must survive the join: keep only shared witnesses *)
+    let canonical_witnesses formula =
+      Var.Map.fold
+        (fun v depth witnesses -> add_lost_guard_witness ~depth (get_var_repr formula v) witnesses)
+        formula.lost_guard_witnesses Var.Map.empty
+    in
+    Var.Map.merge
+      (fun _ left right ->
+        match (left, right) with Some left, Some right -> Some (Int.min left right) | _ -> None )
+      (canonical_witnesses lhs) (canonical_witnesses rhs)
+  in
+  let canonical_values formula =
+    Var.Set.fold
+      (fun v values -> Var.Set.add (get_var_repr formula v) values)
+      formula.fresh_values Var.Set.empty
+  in
+  let fresh_values = Var.Set.inter (canonical_values lhs) (canonical_values rhs) in
+  let canonical_cells formula =
+    Var.Set.fold
+      (fun v cells -> Var.Set.add (get_var_repr formula v) cells)
+      formula.fresh_pointer_cells Var.Set.empty
+  in
+  let fresh_pointer_cells = Var.Set.inter (canonical_cells lhs) (canonical_cells rhs) in
+  let locally_tested =
+    (* a local test on either side keeps reporting *)
+    let canonical formula =
+      Var.Set.fold
+        (fun v values -> Var.Set.add (get_var_repr formula v) values)
+        formula.locally_tested Var.Set.empty
+    in
+    Var.Set.union (canonical lhs) (canonical rhs)
+  in
+  { conditions= conditions_join
+  ; fresh_values
+  ; fresh_pointer_cells
+  ; lost_guard_witnesses
+  ; locally_tested
+  ; phi= phi_join }
 
 
 type path_stamp = {path_cond: int Atom.Map.t; atom_set: Atom.Set.t; term_set: Term.Set.t}

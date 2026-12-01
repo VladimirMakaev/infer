@@ -389,6 +389,7 @@ val should_havoc_if_unknown : unit -> [> `ShouldHavoc | `ShouldOnlyHavocResource
 
 val apply_unknown_effect :
      ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
+  -> ?fresh_pointer_output:bool
   -> ValueHistory.t
   -> AbstractValue.t
   -> t
@@ -580,7 +581,10 @@ module Summary : sig
   val add_need_dynamic_type_specialization : AbstractValue.t -> summary -> summary
 
   val of_post :
-       ProcAttributes.t
+       ?keep_extra:AbstractValue.t list
+         (** values whose arithmetic facts the summary keeps although no root reaches them, such as
+             the address of the invalid access the summary is made for *)
+    -> ProcAttributes.t
     -> Location.t
     -> t
     -> ( summary

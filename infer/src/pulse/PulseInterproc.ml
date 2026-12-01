@@ -1328,8 +1328,12 @@ let apply_unknown_effects call_state =
             addresses have the [UnknownEffect] attribute and share important parts of the memory
             graph (unlikely) *)
          L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
+         let fresh_pointer_output =
+           Formula.is_fresh_pointer_cell (CanonValue.downcast addr_callee)
+             (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
+         in
          let astate =
-           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
+           AbductiveDomain.apply_unknown_effect ~fresh_pointer_output havoc_hist addr_caller astate
              ~havoc_filter:(fun addr_caller access _ ->
                (* havoc only fields that haven't been havoc'd already during the call *)
                not (is_modified_by_call addr_caller access) )

@@ -24,7 +24,21 @@ val pp : F.formatter -> t -> unit
 
 val to_diagnostic : t -> Diagnostic.t
 
-val should_report : AbductiveDomain.Summary.t -> Diagnostic.t -> [> `DelayReport of t | `ReportNow]
+val witness_summary :
+     ProcAttributes.t
+  -> Location.t
+  -> AbductiveDomain.t
+  -> Diagnostic.t
+  -> AbductiveDomain.Summary.t option
+(** for a C/C++ null dereference in a state that can carry witnesses of lost callee guards: a
+    summary of [astate] that also keeps the dereferenced address, used only to decide whether that
+    null is such a witness; the summary that is stored is unchanged *)
+
+val should_report :
+     ?witness_summary:AbductiveDomain.Summary.t
+  -> AbductiveDomain.Summary.t
+  -> Diagnostic.t
+  -> [> `DelayReport of t | `ReportNow]
 
 val add_call :
      CallEvent.t * Location.t

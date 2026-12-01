@@ -862,7 +862,7 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
         )
   | PotentialInvalidSpecializedCall {specialized_type; trace} ->
       Some (Stopped (LatentSpecializedTypeIssue {astate= summary; specialized_type; trace}))
-  | ReportableError {diagnostic} -> (
+  | ReportableError {diagnostic; astate} -> (
       let is_nullptr_dereference =
         match diagnostic with AccessToInvalidAddress _ -> true | _ -> false
       in
@@ -874,7 +874,12 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
         is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_without_invalidation
           ~is_optional_empty
       in
-      match LatentIssue.should_report summary diagnostic with
+      let witness_summary =
+        LatentIssue.witness_summary
+          (Procdesc.get_attributes proc_desc)
+          (Procdesc.get_loc proc_desc) astate diagnostic
+      in
+      match LatentIssue.should_report ?witness_summary summary diagnostic with
       | `ReportNow -> (
           let trace_to_issue =
             Trace.Immediate {location= Procdesc.get_loc proc_desc; history= ValueHistory.epoch}

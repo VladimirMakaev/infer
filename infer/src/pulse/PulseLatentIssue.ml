@@ -94,9 +94,35 @@ let add_call call_and_loc call_substs astate latent_issue =
   add_call_to_calling_context call_and_loc latent_issue
 
 
+let lost_guard_candidate (diagnostic : Diagnostic.t) =
+  match diagnostic with
+  | AccessToInvalidAddress {invalid_address}
+    when Language.curr_language_is Clang
+         && IssueType.equal
+              (Diagnostic.get_issue_type ~latent:false diagnostic)
+              (IssueType.nullptr_dereference ~latent:false) ->
+      DecompilerExpr.abstract_value_of_expr invalid_address
+  | _ ->
+      None
+
+
 (* require a summary because we don't want to stop reporting because some non-abducible condition is
    not true as calling context cannot possibly influence such conditions *)
-let should_report (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.t) =
+let witness_summary proc_attrs location astate diagnostic =
+  match lost_guard_candidate diagnostic with
+  | Some address when PulseFormula.may_lose_guards astate.AbductiveDomain.path_condition -> (
+    (* a summary that keeps the address only to decide; the summary that is stored stays as it was *)
+    match AbductiveDomain.Summary.of_post ~keep_extra:[address] proc_attrs location astate with
+    | Sat (Ok summary) ->
+        Some summary
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+let should_report ?witness_summary (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.t)
+    =
   match diagnostic with
   | AssertionError _
   | ConfigUsage _
@@ -120,7 +146,16 @@ let should_report (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.
          decision yet *)
       `ReportNow
   | AccessToInvalidAddress latent ->
-      if PulseArithmetic.is_manifest astate then `ReportNow
+      let lost_guard =
+        (* the null being dereferenced is the one a callee returned after it lost a test of an
+           opaque pointer; any other null (created or tested here) keeps the manifest decision *)
+        Option.both (lost_guard_candidate diagnostic) witness_summary
+        |> Option.exists ~f:(fun (address, summary) ->
+            PulseFormula.is_lost_guard_witness
+              (AbductiveDomain.Summary.get_path_condition summary)
+              address )
+      in
+      if PulseArithmetic.is_manifest astate && not lost_guard then `ReportNow
       else `DelayReport (AccessToInvalidAddress latent)
   | ErlangError latent ->
       if PulseArithmetic.is_manifest astate then `ReportNow else `DelayReport (ErlangError latent)

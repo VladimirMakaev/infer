@@ -884,6 +884,15 @@ module Internal = struct
 
 
     let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
+      let astate =
+        match (access : Access.t) with
+        | Dereference ->
+            { astate with
+              path_condition= Formula.clear_fresh_pointer_cell (downcast addr) astate.path_condition
+            }
+        | FieldAccess _ | ArrayAccess _ ->
+            astate
+      in
       map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
       |> SafeAttributes.map_post_attrs
            ~f:
@@ -1045,6 +1054,27 @@ module Internal = struct
                 post= PostDomain.update astate.post ~heap:post_heap
               ; pre= PreDomain.update astate.pre ~heap:pre_heap }
             , addr_hist_dst )
+            |> fun (astate, addr_hist_dst) ->
+            let path_condition =
+              match (access : Access.t) with
+              | Dereference
+                when Formula.is_fresh_pointer_cell (downcast addr_src) astate.path_condition ->
+                  Formula.mark_fresh_value (downcast addr_dst) astate.path_condition
+              | _ ->
+                  astate.path_condition
+            in
+            ({astate with path_condition}, addr_hist_dst)
+      in
+      let astate =
+        match (access : Access.t) with
+        | Dereference when Formula.is_fresh_pointer_cell (downcast addr_src) astate.path_condition
+          ->
+            let path_condition =
+              Formula.clear_fresh_pointer_cell (downcast addr_src) astate.path_condition
+            in
+            {astate with path_condition}
+        | _ ->
+            astate
       in
       let astate =
         map_decompiler astate ~f:(fun decompiler ->
@@ -2626,7 +2656,7 @@ let raise_depth_of_shared_constants astate0 pre path_condition =
       else Formula.raise_depth_of_conditions_on v ~depth:(depth_of_cells v) path_condition )
 
 
-let filter_for_summary proc_name location astate0 =
+let filter_for_summary ?(keep_extra = []) proc_name location astate0 =
   let open SatUnsat.Import in
   L.d_printfln "state *before* calling canonicalize:" ;
   L.d_printfln "%a" pp astate0 ;
@@ -2654,7 +2684,16 @@ let filter_for_summary proc_name location astate0 =
     CanonValue.Set.union pre_live_addresses post_live_addresses |> CanonValue.downcast_set
   in
   let+ path_condition, live_via_arithmetic, new_eqs =
-    Formula.simplify ~precondition_vocabulary ~keep:live_addresses astate.path_condition
+    let is_allocated v =
+      let v = CanonValue.canon' astate_before_filter v in
+      is_heap_allocated astate_before_filter (downcast v)
+      || Option.is_some (SafeAttributes.get_must_be_valid v astate_before_filter)
+    in
+    let keep =
+      List.fold keep_extra ~init:live_addresses ~f:(fun keep v ->
+          AbstractValue.Set.add (downcast (CanonValue.canon' astate_before_filter v)) keep )
+    in
+    Formula.simplify ~is_allocated ~precondition_vocabulary ~keep astate.path_condition
   in
   let path_condition = raise_depth_of_shared_constants astate0 astate.pre path_condition in
   (* [unsafe_cast_set] is safe because a) all the values are actually canon_values in disguise,
@@ -2681,8 +2720,11 @@ let should_havoc_if_unknown () =
       `ShouldHavoc
 
 
-let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
+let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) ?(fresh_pointer_output = false) hist x
+    astate =
   let x = CanonValue.canon' astate x in
+  let fresh_values = ref AbstractValue.Set.empty in
+  let path_condition = ref astate.path_condition in
   let havoc_accesses hist addr heap =
     match BaseMemory.find_opt addr heap with
     | None ->
@@ -2692,7 +2734,13 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
           SafeBaseMemory.Edges.mapi astate edges ~f:(fun access value ->
               if havoc_filter (downcast addr) (downcast_access access) (downcast_fst value) then (
                 L.d_printfln_escaped "havoc'ing access %a" BaseMemory.Access.pp access ;
-                (AbstractValue.mk_fresh (), hist) )
+                let value = AbstractValue.mk_fresh () in
+                ( match (access : BaseMemory.Access.t) with
+                | Dereference when fresh_pointer_output && CanonValue.equal addr x ->
+                    fresh_values := AbstractValue.Set.add value !fresh_values
+                | _ ->
+                    () ) ;
+                (value, hist) )
               else downcast_fst value )
         in
         BaseMemory.add addr edges heap
@@ -2704,6 +2752,7 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~f:(fun (heap, attrs) addr _edges ->
         match should_havoc_if_unknown () with
         | `ShouldHavoc ->
+            path_condition := Formula.clear_fresh_pointer_cell (downcast addr) !path_condition ;
             let attrs =
               BaseAddressAttributes.remove_allocation_attr addr attrs
               |> BaseAddressAttributes.initialize addr
@@ -2728,7 +2777,14 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~finish:Fn.id
     |> snd
   in
-  {astate with post= PostDomain.update ~attrs ~heap astate.post}
+  let path_condition =
+    AbstractValue.Set.fold Formula.mark_fresh_value !fresh_values !path_condition
+  in
+  let path_condition =
+    if fresh_pointer_output then Formula.mark_fresh_pointer_cell (downcast x) path_condition
+    else path_condition
+  in
+  {astate with post= PostDomain.update ~attrs ~heap astate.post; path_condition}
 
 
 (** An unknown callee that receives the ownership of what [x] reaches releases this procedure from
@@ -2777,6 +2833,10 @@ let overwrite_contents ?(havoc_filter = fun _ -> true) ?keep_allocations_within 
   let rec visit ((visited, old_values, written, copied_away, astate) as acc) (addr, typ_opt) =
     if CanonValue.Set.mem addr visited then acc
     else
+      let astate =
+        { astate with
+          path_condition= Formula.clear_fresh_pointer_cell (downcast addr) astate.path_condition }
+      in
       let copied_away = copied_away || is_copied_somewhere_unseen addr astate in
       let astate =
         SafeAttributes.map_post_attrs astate ~f:(fun attrs ->
@@ -2877,6 +2937,21 @@ let add_need_dynamic_type_specialization receiver_addr astate =
 
 
 let set_post_edges addr edges astate =
+  let writes_pointee =
+    RawMemory.Edges.exists edges ~f:(fun (access, _) ->
+        match (access : RawMemory.Access.t) with
+        | Dereference ->
+            true
+        | FieldAccess _ | ArrayAccess _ ->
+            false )
+  in
+  let astate =
+    (* only a written pointee settles a pending opaque pointer output: copying a callee's empty
+       edge map onto it must not, or a wrapped output would differ from a direct one *)
+    if writes_pointee then
+      {astate with path_condition= Formula.clear_fresh_pointer_cell addr astate.path_condition}
+    else astate
+  in
   if RawMemory.Edges.is_empty edges then astate
   else SafeMemory.map_post_heap astate ~f:(BaseMemory.add (CanonValue.canon' astate addr) edges)
 
@@ -2952,7 +3027,7 @@ module Summary = struct
     |> Option.value ~default:summary
 
 
-  let of_post_ (proc_attrs : ProcAttributes.t) location astate0 =
+  let of_post_ ?keep_extra (proc_attrs : ProcAttributes.t) location astate0 =
     let open SatUnsat.Import in
     let astate = astate0 in
     let astate_before_filter = astate in
@@ -2960,7 +3035,7 @@ module Summary = struct
        marking it invalid *)
     let astate = {astate with decompiler= Decompiler.invalid} in
     let* astate, live_addresses, dead_addresses, new_eqs =
-      filter_for_summary (ProcAttributes.get_proc_name proc_attrs) location astate
+      filter_for_summary ?keep_extra (ProcAttributes.get_proc_name proc_attrs) location astate
     in
     let+ astate, error = incorporate_new_eqs astate new_eqs in
     match error with
@@ -3022,8 +3097,8 @@ module Summary = struct
              , must_be_valid ) )
 
 
-  let of_post proc_attrs location astate0 =
-    let summary_sat = of_post_ proc_attrs location astate0 in
+  let of_post ?keep_extra proc_attrs location astate0 =
+    let summary_sat = of_post_ ?keep_extra proc_attrs location astate0 in
     match summary_sat with
     | Sat _ ->
         summary_sat

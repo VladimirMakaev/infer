@@ -1010,3 +1010,253 @@ let%test_module "implication" =
       test_implies_conditions (x = i 1 && y = i 4) (x =. i 1 && i 0 >. y) ;
       [%expect {| Not implied atom: y < 0 |}]
   end )
+
+
+let%test_module "discarded fresh guards" =
+  ( module struct
+    let with_clang f =
+      let previous = Language.get_language () in
+      Language.set_language Clang ;
+      Exn.protect ~f ~finally:(fun () -> Language.set_language previous)
+
+
+    let guard ?(depth = 0) ?(op = Binop.Eq) ~marked () =
+      let value = Var.mk_fresh () in
+      let formula = if marked then PulseFormula.mark_fresh_value value ttrue else ttrue in
+      let formula, _ =
+        PulseFormula.prune_binop ~depth ~negated:false op (AbstractValueOperand value)
+          (ConstOperand (Cint IntLit.zero)) formula
+        |> assert_sat
+      in
+      (value, formula)
+
+
+    let equal_const value const formula =
+      PulseFormula.and_equal (AbstractValueOperand value)
+        (ConstOperand (Cint (IntLit.of_int const)))
+        formula
+      |> assert_sat |> fst
+
+
+    let summarize ?(pre = Var.Set.empty) ?(keep = Var.Set.empty) ?(is_allocated = fun _ -> false)
+        formula =
+      PulseFormula.simplify ~is_allocated ~precondition_vocabulary:pre ~keep formula
+      |> assert_sat |> fst3
+
+
+    let apply ?(subst = Var.Map.empty) caller callee =
+      PulseFormula.and_callee_formula ~default:() ~subst caller ~callee |> assert_sat |> snd3
+
+
+    let same_execution (left : PulseFormula.t) (right : PulseFormula.t) =
+      assert (PulseFormulaPhi.equal left.phi right.phi) ;
+      assert (Atom.Map.equal Int.equal left.conditions right.conditions)
+
+
+    let no_witness (formula : PulseFormula.t) = Var.Map.is_empty formula.lost_guard_witnesses
+
+    (** a callee that tests an opaque pointer, loses the test from its summary and returns that
+        null; the caller sees the returned value as [actual] *)
+    let returned_after_lost_guard ?(caller = ttrue) () =
+      let value, callee = guard ~marked:true () in
+      let callee = summarize ~keep:(Var.Set.singleton value) callee in
+      let actual = Var.mk_fresh () in
+      (actual, apply ~subst:(Var.Map.singleton value (actual, ())) caller callee)
+
+
+    let%test_unit "narrow policy excludes non-null comparisons" =
+      with_clang (fun () ->
+          let value, formula = guard ~depth:1 ~op:Lt ~marked:true () in
+          assert (no_witness (summarize ~keep:(Var.Set.singleton value) formula)) )
+
+
+    let%test_unit "pending pointer output does not constrain execution" =
+      with_clang (fun () ->
+          let cell = Var.mk_fresh () in
+          let formula = mark_fresh_pointer_cell cell ttrue in
+          assert (is_fresh_pointer_cell cell formula) ;
+          assert (no_witness formula) ;
+          same_execution formula ttrue )
+
+
+    let%test_unit "writes clear pointer output provenance through aliases" =
+      with_clang (fun () ->
+          let cell = Var.mk_fresh () in
+          let alias = Var.mk_fresh () in
+          let formula = mark_fresh_pointer_cell cell ttrue in
+          let formula, _ = PulseFormula.and_equal_vars cell alias formula |> assert_sat in
+          assert (is_fresh_pointer_cell alias formula) ;
+          let formula = clear_fresh_pointer_cell alias formula in
+          assert (not (is_fresh_pointer_cell cell formula)) )
+
+
+    let%test_unit "pending output follows the caller substitution" =
+      with_clang (fun () ->
+          let formal = Var.mk_fresh () in
+          let actual = Var.mk_fresh () in
+          let callee = mark_fresh_pointer_cell formal ttrue in
+          let callee =
+            summarize ~pre:(Var.Set.singleton formal) ~keep:(Var.Set.singleton formal) callee
+          in
+          let caller = apply ~subst:(Var.Map.singleton formal (actual, ())) ttrue callee in
+          assert (is_fresh_pointer_cell actual caller) )
+
+
+    let%test_unit "unreachable pending output does not keep a variable alive" =
+      with_clang (fun () ->
+          let cell = Var.mk_fresh () in
+          let formula = summarize (mark_fresh_pointer_cell cell ttrue) in
+          assert (Var.Set.is_empty formula.fresh_pointer_cells) ;
+          same_execution formula ttrue )
+
+
+    let%test_unit "the kept null is a local witness, then a callee witness in callers" =
+      with_clang (fun () ->
+          let value, formula = guard ~marked:true () in
+          let local = summarize ~keep:(Var.Set.singleton value) formula in
+          assert (Option.equal Int.equal (Var.Map.find_opt value local.lost_guard_witnesses) (Some 0) ) ;
+          assert (not (is_lost_guard_witness local value)) ;
+          let actual = Var.mk_fresh () in
+          let caller = apply ~subst:(Var.Map.singleton value (actual, ())) ttrue local in
+          assert (is_lost_guard_witness caller actual) ;
+          let caller = summarize ~keep:(Var.Set.singleton actual) caller in
+          let outer = Var.mk_fresh () in
+          let ancestor = apply ~subst:(Var.Map.singleton actual (outer, ())) ttrue caller in
+          assert (is_lost_guard_witness ancestor outer) )
+
+
+    let%test_unit "metadata does not change execution constraints or liveness" =
+      with_clang (fun () ->
+          let _, formula = guard ~marked:true () in
+          let baseline = {formula with fresh_values= Var.Set.empty} in
+          let get formula =
+            PulseFormula.simplify ~precondition_vocabulary:Var.Set.empty ~keep:Var.Set.empty formula
+            |> assert_sat
+          in
+          let candidate, candidate_live, _ = get formula in
+          let baseline, baseline_live, _ = get baseline in
+          same_execution candidate baseline ;
+          assert (Var.Set.equal candidate_live baseline_live) ;
+          same_execution (apply ttrue candidate) (apply ttrue baseline) )
+
+
+    let%test_unit "the returned null stays a witness through the caller's summary" =
+      with_clang (fun () ->
+          let actual, caller = returned_after_lost_guard () in
+          assert (is_lost_guard_witness caller actual) ;
+          let summary = summarize ~keep:(Var.Set.singleton actual) caller in
+          assert (is_lost_guard_witness summary actual) )
+
+
+    let%test_unit "a lost guard with no kept null records no witness" =
+      with_clang (fun () ->
+          (* [int classify() { return opaque() == nullptr ? 1 : 2; }]: the result is not a null *)
+          let _, formula = guard ~marked:true () in
+          let result = Var.mk_fresh () in
+          let formula = equal_const result 1 formula in
+          let callee = summarize ~keep:(Var.Set.singleton result) formula in
+          assert (no_witness callee) ;
+          let caller = apply ttrue callee in
+          let local = Var.mk_fresh () in
+          let caller = equal_const local 0 caller in
+          assert (not (is_lost_guard_witness caller local)) )
+
+
+    let%test_unit "a local test of the returned null keeps the manifest decision" =
+      with_clang (fun () ->
+          let actual, caller = returned_after_lost_guard () in
+          (* already decided: the test adds no condition, but it still settles the witness *)
+          let caller =
+            PulseFormula.prune_binop ~depth:0 ~negated:false Eq (AbstractValueOperand actual)
+              (ConstOperand (Cint IntLit.zero)) caller
+            |> assert_sat |> fst
+          in
+          assert (not (is_lost_guard_witness caller actual)) ;
+          let summary = summarize ~keep:(Var.Set.singleton actual) caller in
+          assert (not (is_lost_guard_witness summary actual)) )
+
+
+    let%test_unit "simplifying a discarded guard twice is idempotent" =
+      with_clang (fun () ->
+          let value, formula = guard ~marked:true () in
+          let keep = Var.Set.singleton value in
+          let once = summarize ~keep formula in
+          assert (PulseFormula.equal once (summarize ~keep once)) )
+
+
+    let%test_unit "unclassified origin keeps baseline reporting" =
+      with_clang (fun () ->
+          let value, formula = guard ~depth:1 ~marked:false () in
+          assert (no_witness (summarize ~keep:(Var.Set.singleton value) formula)) )
+
+
+    let%test_unit "reachable formal guard is not discarded" =
+      with_clang (fun () ->
+          let value, formula = guard ~marked:true () in
+          let values = Var.Set.singleton value in
+          let summary = summarize ~pre:values ~keep:values formula in
+          assert (no_witness summary) ;
+          assert (not (Atom.Map.is_empty summary.conditions)) )
+
+
+    let%test_unit "known-null calling context remains a manifest witness" =
+      with_clang (fun () ->
+          let formal, callee = guard ~marked:false () in
+          let callee = summarize ~pre:(Var.Set.singleton formal) callee in
+          let actual = Var.mk_fresh () in
+          let caller = equal_const actual 0 ttrue in
+          let caller = apply ~subst:(Var.Map.singleton formal (actual, ())) caller callee in
+          let summary = summarize ~keep:(Var.Set.singleton actual) caller in
+          assert (not (is_lost_guard_witness summary actual)) ;
+          assert (PulseFormula.is_manifest ~is_allocated:(fun _ -> false) summary) )
+
+
+    let%test_unit "allocated pointer exemption is saved before discarding variables" =
+      with_clang (fun () ->
+          let value, formula = guard ~depth:1 ~op:Ne ~marked:true () in
+          let summary = summarize ~is_allocated:(Var.equal value) formula in
+          assert (no_witness summary) )
+
+
+    let%test_unit "separate allocations retain their existing exemption" =
+      with_clang (fun () ->
+          let left = Var.mk_fresh () in
+          let right = Var.mk_fresh () in
+          let formula = ttrue |> mark_fresh_value left |> mark_fresh_value right in
+          let formula, _ =
+            PulseFormula.prune_binop ~depth:1 ~negated:false Ne (AbstractValueOperand left)
+              (AbstractValueOperand right) formula
+            |> assert_sat
+          in
+          let summary = summarize ~is_allocated:(fun _ -> true) formula in
+          assert (no_witness summary) )
+
+
+    let%test_unit "independent manifest witness survives a join" =
+      with_clang (fun () ->
+          let actual, conditional = returned_after_lost_guard () in
+          let combined = PulseFormula.join conditional ttrue in
+          assert (not (is_lost_guard_witness combined actual)) ;
+          assert (no_witness combined) )
+
+
+    let%test_unit "joining two conditional witnesses keeps their dependence" =
+      with_clang (fun () ->
+          let shared = Var.mk_fresh () in
+          let side () =
+            let value, callee = guard ~marked:true () in
+            let callee = summarize ~keep:(Var.Set.singleton value) callee in
+            apply ~subst:(Var.Map.singleton value (shared, ())) ttrue callee
+          in
+          assert (is_lost_guard_witness (PulseFormula.join (side ()) (side ())) shared) )
+
+
+    let%test_unit "provenance follows a live representative during elimination" =
+      with_clang (fun () ->
+          let value, formula = guard ~marked:true () in
+          let live = Var.mk_fresh () in
+          let formula, _ = PulseFormula.and_equal_vars value live formula |> assert_sat in
+          let summary = summarize ~keep:(Var.Set.singleton live) formula in
+          assert (Var.Map.mem live summary.lost_guard_witnesses) ;
+          assert (Var.Set.mem live summary.fresh_values) )
+  end )

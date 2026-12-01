@@ -322,6 +322,36 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
   let astate = Decompiler.add_call_source ret_val reason actuals astate in
   let astate = AbductiveDomain.declare_unknown_values astate in
+  let pointer_return =
+    let pointer_by_value typ =
+      match typ.Typ.desc with Tptr (_, Pk_pointer) -> true | _ -> false
+    in
+    match Option.bind callee_pname_opt ~f:IRAttributes.load with
+    | Some attrs ->
+        (not attrs.ProcAttributes.has_added_return_param) && pointer_by_value attrs.ret_type
+    | None ->
+        pointer_by_value (snd ret)
+  in
+  let opaque_pointer_output =
+    match reason with
+    | SkippedKnownCall _ | SkippedUnknownCall _ ->
+        Option.value_map callee_pname_opt ~default:true ~f:(fun proc_name ->
+            (not (Procname.is_constructor proc_name))
+            && Option.value_map (IRAttributes.load proc_name) ~default:true
+                 ~f:(fun (attrs : ProcAttributes.t) ->
+                   (not attrs.is_defined) || attrs.is_cpp_virtual ) )
+    | _ ->
+        false
+  in
+  let astate =
+    match (snd ret).Typ.desc with
+    | Tptr (_, Pk_pointer) when opaque_pointer_output && pointer_return ->
+        AbductiveDomain.set_path_condition
+          (Formula.mark_fresh_value ret_val astate.AbductiveDomain.path_condition)
+          astate
+    | _ ->
+        astate
+  in
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
   let is_pure = ref true in
@@ -405,7 +435,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                       astate ) )
         in
         let astate =
-          AbductiveDomain.apply_unknown_effect hist actual astate
+          let fresh_pointer_output =
+            opaque_pointer_output
+            &&
+            match actual_typ.Typ.desc with
+            | Tptr ({desc= Tptr (_, Pk_pointer)}, Pk_pointer) ->
+                true
+            | _ ->
+                false
+          in
+          AbductiveDomain.apply_unknown_effect ~fresh_pointer_output hist actual astate
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
@@ -882,7 +921,12 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
                   astate_post_call latent_issue
               in
               let diagnostic = LatentIssue.to_diagnostic latent_issue in
-              match LatentIssue.should_report astate_summary diagnostic with
+              let witness_summary =
+                LatentIssue.witness_summary
+                  (Procdesc.get_attributes proc_desc)
+                  call_loc astate_post_call diagnostic
+              in
+              match LatentIssue.should_report ?witness_summary astate_summary diagnostic with
               | `DelayReport latent_issue ->
                   L.d_printfln ~color:Orange "issue is still latent, recording a LatentAbortProgram" ;
                   Sat (Ok (Stopped (LatentAbortProgram {astate= astate_summary; latent_issue})))

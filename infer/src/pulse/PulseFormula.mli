@@ -61,6 +61,10 @@ type t =
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
             Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
             them so normalization w.r.t. [phi] would make them trivially true most of the time. *)
+  ; fresh_values: (Var.Set.t[@yojson.opaque])
+  ; fresh_pointer_cells: (Var.Set.t[@yojson.opaque])
+  ; lost_guard_witnesses: (int Var.Map.t[@yojson.opaque])
+  ; locally_tested: (Var.Set.t[@yojson.opaque])
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
@@ -111,6 +115,23 @@ type new_eqs = new_eq RevList.t
 
 val ttrue : t
 
+val mark_fresh_value : Var.t -> t -> t
+(** Record direct opaque pointer-output provenance without adding an execution constraint. *)
+
+val mark_fresh_pointer_cell : Var.t -> t -> t
+
+val is_fresh_pointer_cell : Var.t -> t -> bool
+
+val clear_fresh_pointer_cell : Var.t -> t -> t
+
+val may_lose_guards : t -> bool
+(** Whether a summary of this state can have witnesses of lost guards: it carries opaque pointer
+    provenance or inherited witnesses. *)
+
+val is_lost_guard_witness : t -> Var.t -> bool
+(** Whether the value is a null that a callee kept in its summary after that disjunct lost a
+    qualifying guard. A null this procedure creates, or tests itself, is not a witness. *)
+
 val and_equal : operand -> operand -> t -> (t * new_eqs) SatUnsat.t
 
 val and_equal_vars : Var.t -> Var.t -> t -> (t * new_eqs) SatUnsat.t
@@ -156,7 +177,11 @@ val prune_binop :
 (** {3 Operations} *)
 
 val simplify :
-  precondition_vocabulary:Var.Set.t -> keep:Var.Set.t -> t -> (t * Var.Set.t * new_eqs) SatUnsat.t
+     ?is_allocated:(Var.t -> bool)
+  -> precondition_vocabulary:Var.Set.t
+  -> keep:Var.Set.t
+  -> t
+  -> (t * Var.Set.t * new_eqs) SatUnsat.t
 
 val is_known_zero : t -> Var.t -> bool
 
