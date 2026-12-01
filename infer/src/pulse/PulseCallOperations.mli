@@ -9,6 +9,10 @@ open! IStd
 open PulseBasicInterface
 open PulseDomainInterface
 
+val unknown_call_log_message :
+  ?summary_fields:(string * Yojson.Safe.t) list -> CallEvent.t -> string
+(** Observation formatter; no symbolic-state operations. Also exercised by logging unit tests. *)
+
 val call :
      ?disjunct_limit:int
   -> PulseSummary.t InterproceduralAnalysis.t
