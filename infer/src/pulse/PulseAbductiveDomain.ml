@@ -1886,7 +1886,14 @@ let is_closed_scalar_array pvar elt =
         |> Option.is_none
 
 
-let rec fold_pointer_targets tenv timestamp src typ location ?(fields_prefix = RevList.empty) ~f
+module PointerTargetSet = PrettyPrintable.MakePPSet (struct
+  type t = CanonValue.t * Typ.t [@@deriving compare]
+
+  let pp = Pp.pair ~fst:CanonValue.pp ~snd:(Typ.pp Pp.text)
+end)
+
+let rec fold_pointer_targets tenv timestamp src typ location ?(visited = PointerTargetSet.empty)
+    ?(visited_types = Typ.Name.Set.empty) ?(fields_prefix = RevList.empty) ~f
     ?(filter_name = fun _ -> true) ?(filter_struct = fun _ -> true) astate =
   match typ.Typ.desc with
   | Tint _ | Tfloat _ | Tptr _ ->
@@ -1902,32 +1909,42 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(fields_prefix = R
         astate
     | Some {fields} ->
         let astate, addr_hist = get_pointer_target timestamp src location astate in
-        List.fold fields ~init:astate ~f:(fun astate {Struct.name= field; typ= field_typ} ->
-            if Fieldname.is_internal field || Fieldname.is_capture_field_in_closure field then
-              astate
-            else
-              let field_access = Access.FieldAccess field in
-              let fields = RevList.cons field fields_prefix in
-              let astate, (field_addr, history) =
-                match SafeMemory.find_edge_opt `Post (fst addr_hist) field_access astate with
-                | Some field ->
-                    (astate, field)
-                | None ->
-                    let field_addr = CanonValue.mk_fresh () in
-                    let history =
-                      ValueHistory.singleton
-                        (StructFieldAddressCreated (fields, location, timestamp))
-                    in
-                    let heap =
-                      BaseMemory.add_edge (fst addr_hist) field_access
-                        (downcast field_addr, history)
-                        (astate.post :> base_domain).heap
-                    in
-                    ({astate with post= PostDomain.update ~heap astate.post}, (field_addr, history))
-              in
-              fold_pointer_targets tenv timestamp
-                (`Malloc (field_addr, history))
-                field_typ location ~fields_prefix:fields astate ~f ~filter_name ~filter_struct ) )
+        let target = (fst addr_hist, typ) in
+        (* Track storage and type along this path, so shared types on sibling paths are still
+           visited. A type cycle with fresh child addresses also needs the by-value layout
+           guard; such a layout cannot have a finite size. *)
+        if PointerTargetSet.mem target visited || Typ.Name.Set.mem name visited_types then astate
+        else
+          let visited = PointerTargetSet.add target visited in
+          let visited_types = Typ.Name.Set.add name visited_types in
+          List.fold fields ~init:astate ~f:(fun astate {Struct.name= field; typ= field_typ} ->
+              if Fieldname.is_internal field || Fieldname.is_capture_field_in_closure field then
+                astate
+              else
+                let field_access = Access.FieldAccess field in
+                let fields = RevList.cons field fields_prefix in
+                let astate, (field_addr, history) =
+                  match SafeMemory.find_edge_opt `Post (fst addr_hist) field_access astate with
+                  | Some field ->
+                      (astate, field)
+                  | None ->
+                      let field_addr = CanonValue.mk_fresh () in
+                      let history =
+                        ValueHistory.singleton
+                          (StructFieldAddressCreated (fields, location, timestamp))
+                      in
+                      let heap =
+                        BaseMemory.add_edge (fst addr_hist) field_access
+                          (downcast field_addr, history)
+                          (astate.post :> base_domain).heap
+                      in
+                      ( {astate with post= PostDomain.update ~heap astate.post}
+                      , (field_addr, history) )
+                in
+                fold_pointer_targets tenv timestamp
+                  (`Malloc (field_addr, history))
+                  field_typ location ~visited ~visited_types ~fields_prefix:fields astate ~f
+                  ~filter_name ~filter_struct ) )
   | Tarray _ | Tvoid | Tfun _ | TVar _ ->
       (* We ignore tricky types to mark uninitialized addresses. *)
       astate
