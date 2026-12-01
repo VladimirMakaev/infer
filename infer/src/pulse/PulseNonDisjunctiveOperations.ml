@@ -188,26 +188,48 @@ let is_known_cheap_copy tenv typ =
 
 (* NOTE: While we calculate width of class here for detecting small types to ignore, this function
    is NOT for precisely calculating the size in general. *)
-let rec get_fixed_size integer_widths tenv name =
-  match Tenv.lookup tenv name with
-  | Some {fields; dummy= false} ->
-      let open IOption.Let_syntax in
-      List.fold fields ~init:(Some 0) ~f:(fun acc ({Struct.typ= {Typ.desc}} : Struct.field) ->
-          let* acc in
-          let+ size =
-            match desc with
-            | Tint ikind ->
-                Some (IntegerWidths.width_of_ikind integer_widths ikind)
-            | Tfloat fkind ->
-                Some (match fkind with FFloat -> 32 | FDouble -> 64 | FLongDouble -> 128)
-            | Tstruct name ->
-                get_fixed_size integer_widths tenv name
-            | Tvoid | Tfun _ | Tptr _ | TVar _ | Tarray _ ->
+let get_fixed_size integer_widths tenv name =
+  (* The tenv and integer widths are fixed for this query. A local memo avoids repeated DAG
+     traversal without retaining stale results across tenv updates or target-width changes. *)
+  let memo = Typ.Name.Hash.create 32 in
+  let rec visit visited name =
+    if Typ.Name.Set.mem name visited then
+      (* A cyclic layout has no known finite width; a partial size could look cheap to copy. *)
+      None
+    else
+      match Typ.Name.Hash.find_opt memo name with
+      | Some size ->
+          size
+      | None ->
+          let visited = Typ.Name.Set.add name visited in
+          let size =
+            match Tenv.lookup tenv name with
+            | Some {fields; dummy= false} ->
+                let open IOption.Let_syntax in
+                List.fold fields ~init:(Some 0)
+                  ~f:(fun acc ({Struct.typ= {Typ.desc}} : Struct.field) ->
+                    let* acc in
+                    let+ size =
+                      match desc with
+                      | Tint ikind ->
+                          Some (IntegerWidths.width_of_ikind integer_widths ikind)
+                      | Tfloat fkind ->
+                          Some (match fkind with FFloat -> 32 | FDouble -> 64 | FLongDouble -> 128)
+                      | Tstruct name ->
+                          visit visited name
+                      | Tvoid | Tfun _ | Tptr _ | TVar _ | Tarray _ ->
+                          None
+                    in
+                    acc + size )
+            | Some {dummy= true} | None ->
                 None
           in
-          acc + size )
-  | Some {dummy= true} | None ->
-      None
+          (* Cache only completed results, including unknown widths. Shared fields still add
+             the cached width once per occurrence; a cycle never caches a partial sum. *)
+          Typ.Name.Hash.replace memo name size ;
+          size
+  in
+  visit Typ.Name.Set.empty name
 
 
 let is_smaller_than_64_bits integer_type_widths tenv typ =
