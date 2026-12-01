@@ -654,11 +654,13 @@ let eval_const_shallow_ t0 =
     let+ i2 = conv2 c2 in
     f i1 i2 |> conv_back
   in
-  let map_i64_i64 = conv2 Q.to_int64 Q.to_int64 Q.of_int64 in
+  (* the shift count, and only it, still goes through a machine integer *)
   let map_i64_i = conv2 Q.to_int64 Q.to_int Q.of_int64 in
   let map_z_z_opt q1 q2 f =
     conv2 Q.to_bigint Q.to_bigint (Option.map ~f:Q.of_bigint) q1 q2 f |> Option.join
   in
+  (* for operations that are total on integers, unlike division *)
+  let map_z_z q1 q2 f = map_z_z_opt q1 q2 (fun i1 i2 -> Some (f i1 i2)) in
   let exception Undefined in
   let or_raise = function Some q -> q | None -> raise_notrace LinArith.NotRepresentable in
   let eval_const_shallow_or_raise t0 =
@@ -683,9 +685,10 @@ let eval_const_shallow_ t0 =
     | Add (t1, t2) ->
         q_map2 t1 t2 Q.add
     | BitNot t' ->
+        (* [Z] for the same reason as the binary bitwise operators below *)
         q_map t' (fun c ->
             let open Option.Monad_infix in
-            Q.to_int64 c >>| Int64.bit_not >>| Q.of_int64 |> or_raise )
+            Q.to_bigint c >>| Z.lognot >>| Q.of_bigint |> or_raise )
     | Mult (t1, t2) ->
         q_map2 t1 t2 Q.mul
     | DivI (t1, t2) | DivF (t1, t2) ->
@@ -725,16 +728,20 @@ let eval_const_shallow_ t0 =
     | BitXor (t1, t2) ->
         q_map2 t1 t2 (fun c1 c2 ->
             match[@warning "-partial-match"] t0 with
+            (* [Z] and not [Int64]: an unsigned 64-bit mask such as [~(align - 1)] written out
+               as [0xFFFFFFFFFFFFFFFC] has no [Int64], so converting through one abandons a
+               fold whose result is a small exact integer. [Z] is two's complement over the
+               integers, so it agrees with [Int64] wherever [Int64] has an answer. *)
             | BitAnd _ ->
-                map_i64_i64 c1 c2 Int64.bit_and |> or_raise
+                map_z_z c1 c2 Z.logand |> or_raise
             | BitOr _ ->
-                map_i64_i64 c1 c2 Int64.bit_or |> or_raise
+                map_z_z c1 c2 Z.logor |> or_raise
             | BitShiftLeft _ ->
                 map_i64_i c1 c2 Int64.shift_left |> or_raise
             | BitShiftRight _ ->
                 map_i64_i c1 c2 Int64.shift_right |> or_raise
             | BitXor _ ->
-                map_i64_i64 c1 c2 Int64.bit_xor |> or_raise )
+                map_z_z c1 c2 Z.logxor |> or_raise )
     | StringConcat (String s1, String s2) ->
         String (s1 ^ s2)
     | StringConcat _ ->

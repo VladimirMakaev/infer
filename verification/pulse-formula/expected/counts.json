@@ -50,7 +50,7 @@
     "Mod with a non-integer operand": 7000,
     "bitwise operand outside int64": 30000,
     "division by zero": 1500,
-    "left unfolded (sound abstention)": 7000,
+    "left unfolded (sound abstention)": 1500,
     "shift amount outside [0,63]": 15000
    },
    "violations": {}
@@ -82,7 +82,7 @@
     "Mod with a non-integer operand": 700,
     "bitwise operand outside int64": 3000,
     "division by zero": 150,
-    "left unfolded (sound abstention)": 700,
+    "left unfolded (sound abstention)": 150,
     "shift amount outside [0,63]": 1500
    },
    "violations": {}

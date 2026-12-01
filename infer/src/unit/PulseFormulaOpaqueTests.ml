@@ -130,10 +130,26 @@ let tests =
          assert_bool "old variable survived substitution"
            (not (List.mem variables x ~equal:Var.equal)) ;
          assert_bool "substituted variable was hidden" (List.mem variables y ~equal:Var.equal) )
-       ; ( "uint64 bitwise folding"
+       ; ( "a uint64 bitwise operand is folded, not abandoned"
          >:: fun _ ->
+         (* this used to assert the opposite -- that the term went opaque -- because the fold
+            converted through an Int64 and an unsigned 64-bit operand has none. The answer is
+            an exact small integer and the operands are both constants, so giving up on it
+            left an unconstrained value where a 1 belonged. *)
          let maximum = Z.(shift_left one 64 - one) |> Q.of_bigint in
-         assert_fixpoint (Term.BitAnd (Term.Const maximum, Term.one)) |> ignore )
+         assert_equal ~cmp:Term.equal
+           ~printer:(F.asprintf "%a" (Term.pp_no_paren Var.pp))
+           Term.one
+           (normalize (Term.BitAnd (Term.Const maximum, Term.one))) )
+       ; ( "an align-up mask folds to zero"
+         >:: fun _ ->
+         (* the shape the false positive was found in: (0 + 3) & ~3 is 0, and the mask as a
+            std::size_t is 2^64 - 4 *)
+         let mask = Z.(shift_left one 64 - of_int 4) |> Q.of_bigint in
+         assert_equal ~cmp:Term.equal
+           ~printer:(F.asprintf "%a" (Term.pp_no_paren Var.pp))
+           Term.zero
+           (normalize (Term.BitAnd (Term.Const (Q.of_int 3), Term.Const mask))) )
        ; ( "capped substitution calls each stateful callback once"
          >:: fun _ ->
          let x = Var.mk_fresh () in
