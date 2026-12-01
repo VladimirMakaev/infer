@@ -25,6 +25,34 @@ open PulseOperationResult.Import
    only failure mode is occasional duplicate log events, not a crash. *)
 let logged_unknown_callees = Procname.HashSet.create 256
 
+let unknown_call_log_message ?(summary_fields = []) call =
+  let reason, callee_id, callee_name =
+    match call with
+    | CallEvent.SkippedKnownCall (proc, cause) ->
+        let reason =
+          match cause with
+          | NoSummary ->
+              "NoSummary"
+          | ArityMismatch ->
+              "ArityMismatch"
+          | SummaryNotApplicable ->
+              "SummaryNotApplicable"
+          | ForceContinue ->
+              "ForceContinue"
+        in
+        (reason, Procname.to_unique_id proc, F.asprintf "%a" Procname.pp_without_templates proc)
+    | CallEvent.SkippedUnknownCall exp ->
+        ("Unknown", F.asprintf "expression:%a" Exp.pp exp, "<unresolved>")
+    | _ ->
+        ("Unknown", F.asprintf "%a" CallEvent.pp call, "<unknown>")
+  in
+  let observation =
+    `Assoc (("reason", `String reason) :: ("callee_id", `String callee_id) :: summary_fields)
+    |> Yojson.Safe.to_string
+  in
+  F.asprintf "Unmodeled Function[Pulse] : %s\tcall_observation=%s" callee_name observation
+
+
 let callable_destructor_classes =
   QualifiedCppName.Match.of_fuzzy_qual_names
     ["std::function"; "std::_Function_base"; "folly::Function"]
@@ -493,27 +521,45 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   in
   L.d_printfln ~color:Orange "skipping unknown procedure %a" (Pp.option Procname.pp)
     callee_pname_opt ;
-  ( match (actuals, formals_opt) with
-    | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
-        (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
+  let++ astate =
+    ( match (actuals, formals_opt) with
+      | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
+          (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
          only *)
-        let formal_opt = Option.bind formals_opt ~f:List.hd in
-        havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
-    | _, None ->
-        havoc_actuals_without_typ_info astate
-    | _, Some formals -> (
-        let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
-        match
-          List.fold2 actuals formals ~init:(0, astate) ~f:(fun (index, astate) actual_typ formal ->
-              (index + 1, havoc_actual_if_ptr ~index actual_typ (Some formal) astate) )
-        with
-        | Unequal_lengths ->
-            print_arity_mismatch_message callee_pname_opt ~formals ~actuals ;
-            havoc_actuals_without_typ_info astate
-        | Ok (_, result) ->
-            result ) )
-  |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
-  |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+          let formal_opt = Option.bind formals_opt ~f:List.hd in
+          havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
+      | _, None ->
+          havoc_actuals_without_typ_info astate
+      | _, Some formals -> (
+          let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+          match
+            List.fold2 actuals formals ~init:(0, astate)
+              ~f:(fun (index, astate) actual_typ formal ->
+                (index + 1, havoc_actual_if_ptr ~index actual_typ (Some formal) astate) )
+          with
+          | Unequal_lengths ->
+              print_arity_mismatch_message callee_pname_opt ~formals ~actuals ;
+              havoc_actuals_without_typ_info astate
+          | Ok (_, result) ->
+              result ) )
+    |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
+    |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+  in
+  ( match reason with
+  | SkippedUnknownCall _ ->
+      if Config.pulse_log_unknown_calls then
+        StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
+          ~loc:(F.asprintf "%a" Location.pp_file_pos call_loc)
+          ~message:(unknown_call_log_message reason) ;
+      Option.iter Config.pulse_log_unknown_calls_sampled ~f:(fun sample_rate ->
+          StatsLogging.log_message_with_location_sampled
+            ~label:(lazy "unmodeled_function_operation_pulse")
+            ~loc:(lazy (F.asprintf "%a" Location.pp_file_pos call_loc))
+            ~message:(lazy (unknown_call_log_message reason))
+            ~sample_rate )
+  | _ ->
+      () ) ;
+  astate
 
 
 type implicit_copy = {class_name: Typ.Name.t; is_trivial: bool}
@@ -1112,9 +1158,9 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
   else Ok astate
 
 
-let call_aux_unknown ~cause limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
-    callee_pname ~ret ~actuals ~formals_opt call_kind call_flags (astate : AbductiveDomain.t)
-    non_disj_caller =
+let call_aux_unknown ?(summary_fields = []) ~cause limit
+    ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
+    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   PulseReport.note_unknown_actuals tenv actuals astate ;
   let arg_values = List.map actuals ~f:(fun ((value, _), _) -> value) in
   let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
@@ -1130,8 +1176,7 @@ let call_aux_unknown ~cause limit ({InterproceduralAnalysis.tenv} as analysis_da
   if Config.pulse_log_unknown_calls then
     StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
       ~loc:(F.asprintf "%a" Location.pp_file_pos call_loc)
-      ~message:
-        (Format.asprintf "Unmodeled Function[Pulse] : %a" Procname.pp_without_templates callee_pname) ;
+      ~message:(unknown_call_log_message ~summary_fields (SkippedKnownCall (callee_pname, cause))) ;
   if
     Config.pulse_log_unknown_callees
     && not (Procname.HashSet.mem logged_unknown_callees callee_pname)
@@ -1146,9 +1191,7 @@ let call_aux_unknown ~cause limit ({InterproceduralAnalysis.tenv} as analysis_da
         ~label:(lazy "unmodeled_function_operation_pulse")
         ~loc:(lazy (F.asprintf "%a" Location.pp_file_pos call_loc))
         ~message:
-          ( lazy
-            (Format.asprintf "Unmodeled Function[Pulse] : %a" Procname.pp_without_templates
-               callee_pname ) )
+          (lazy (unknown_call_log_message ~summary_fields (SkippedKnownCall (callee_pname, cause))))
         ~sample_rate ) ;
   if Procname.is_objc_instance_method callee_pname then
     (* a special case for objc nil messaging *)
@@ -1369,10 +1412,15 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   let record_direct_call ?(specialization = Specialization.Pulse.bottom) non_disj =
     NonDisjDomain.add_specialized_direct_callee callee_pname specialization call_loc non_disj
   in
-  let call_as_unknown cause =
+  let selected_summary_fields =
+    if Config.pulse_log_unknown_calls || Option.is_some Config.pulse_log_unknown_calls_sampled then
+      Some (ref (lazy []))
+    else None
+  in
+  let call_as_unknown ?(summary_fields = []) cause =
     let results, (non_disj, contradiction) =
-      call_aux_unknown ~cause disjunct_limit analysis_data path call_loc callee_pname ~ret ~actuals
-        ~formals_opt call_kind call_flags astate non_disj_caller
+      call_aux_unknown ~summary_fields ~cause disjunct_limit analysis_data path call_loc
+        callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
     in
     if Option.is_some contradiction then (
       L.debug Analysis Verbose
@@ -1392,6 +1440,28 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   in
   let call_specialized specialization
       {PulseSummary.pre_post_list= exec_states; non_disj= non_disj_callee} astate =
+    Option.iter selected_summary_fields ~f:(fun fields ->
+        fields :=
+          lazy
+            (let normal, exceptional, stopped =
+               List.fold exec_states ~init:(0, 0, 0)
+                 ~f:(fun (normal, exceptional, stopped) -> function
+                 | ContinueProgram _ ->
+                     (normal + 1, exceptional, stopped)
+                 | ExceptionRaised _ ->
+                     (normal, exceptional + 1, stopped)
+                 | Stopped _ ->
+                     (normal, exceptional, stopped + 1) )
+             in
+             let specialization = F.asprintf "%a" Specialization.Pulse.pp specialization in
+             [ ("summary_key", `String (Procname.to_unique_id callee_pname ^ "\n" ^ specialization))
+             ; ("summary_specialization", `String specialization)
+             ; ("empty_summary", `Bool (List.is_empty exec_states))
+             ; ( "dropped_summary"
+               , `Bool (NonDisjDomain.Summary.has_dropped_disjuncts non_disj_callee) )
+             ; ("normal_posts", `Int normal)
+             ; ("exception_posts", `Int exceptional)
+             ; ("stopped_posts", `Int stopped) ] ) ) ;
     if not (Specialization.Pulse.is_bottom specialization) then
       List.iter exec_states ~f:(function
         | Stopped (ConditionalManifestIssue {report}) ->
@@ -1667,7 +1737,13 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           L.d_printfln_escaped ~color:Orange
             "No disjuncts of type ContinueProgram, treating the call to %a as unknown" Procname.pp
             callee_pname ;
-          let unknown_results, non_disj = call_as_unknown ForceContinue in
+          let unknown_results, non_disj =
+            let summary_fields =
+              Option.value_map selected_summary_fields ~default:[] ~f:(fun fields ->
+                  Lazy.force !fields )
+            in
+            call_as_unknown ~summary_fields ForceContinue
+          in
           (unknown_results @ res, non_disj) )
         else (res, non_disj)
       in
