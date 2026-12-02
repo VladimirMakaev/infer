@@ -22,4 +22,7 @@ val get_integer_type_widths : Procname.t -> IntegerWidths.t
 
 val clear_caches : unit -> unit
 
+val clear_caches_except : SourceFile.t -> unit
+(** like [clear_caches] but keeps what is cached for the given source file *)
+
 val set_lru_limit : lru_limit:int option -> unit
