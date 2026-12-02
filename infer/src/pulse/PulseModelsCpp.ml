@@ -1261,7 +1261,7 @@ module ConditionVariable = struct
 end
 
 module Std = struct
-  let make_move_iterator vector : model_no_non_disj =
+  let make_move_iterator_legacy vector : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let<+> astate, (backing_array, _) =
       PulseOperations.eval_deref_access path NoAccess location vector
@@ -1277,7 +1277,7 @@ module Std = struct
      temporary of its own to fill in and it is that temporary, not the return value, that the
      caller goes on to use. Writing only the return value leaves the temporary unconstrained,
      and the wrapped iterator's link to the range it came from is lost. *)
-  let make_move_iterator_into vector result : model_no_non_disj =
+  let make_move_iterator_into_legacy vector result : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let event = Hist.call_event path location "std::make_move_iterator" in
     let astate_with_result =
@@ -1290,7 +1290,106 @@ module Std = struct
       | FatalError _ ->
           astate
     in
-    make_move_iterator vector model_data astate_with_result
+    make_move_iterator_legacy vector model_data astate_with_result
+
+
+  let move_iterator_type = QualifiedCppName.Match.of_fuzzy_qual_names ["std::move_iterator"]
+
+  let pointer_field tenv (typ : Typ.t) =
+    let rec class_name (typ : Typ.t) =
+      match typ.desc with
+      | Typ.Tstruct name ->
+          Some name
+      | Typ.Tptr (typ, _) ->
+          class_name typ
+      | _ ->
+          None
+    in
+    class_name typ
+    |> Option.filter ~f:(fun name ->
+        QualifiedCppName.Match.match_qualifiers move_iterator_type (Typ.Name.qual_name name) )
+    |> Option.bind ~f:(function
+      | Typ.CppClass
+          { template_spec_info=
+              Typ.Template {args= Typ.TType ({desc= Typ.Tptr (_, Typ.Pk_pointer)} as iterator) :: _}
+          } as name ->
+          Tenv.lookup tenv name
+          |> Option.bind ~f:(fun {Struct.fields} ->
+              match
+                List.filter fields ~f:(fun ({typ} : Struct.field) ->
+                    Typ.equal_ignore_quals typ iterator )
+              with
+              | [{Struct.name}] ->
+                  Some name
+              | _ ->
+                  None )
+      | _ ->
+          None )
+
+
+  let pointer_initializer (iterator : _ FuncArg.t)
+      ({analysis_data= {tenv}; path; location; callee_procname} : model_data) =
+    let raw_pointer astate = Ok (astate, iterator.arg_payload) in
+    if not (Procname.is_constructor callee_procname) then Some raw_pointer
+    else
+      match List.nth (IRAttributes.load_formal_types callee_procname) 1 with
+      | Some typ when Typ.is_reference typ ->
+          pointer_field tenv iterator.typ
+          |> Option.map ~f:(fun field astate ->
+              PulseOperations.eval_deref_access path Read location iterator.arg_payload
+                (FieldAccess field) astate )
+      | Some {desc= Typ.Tptr (_, Typ.Pk_pointer)} ->
+          Some raw_pointer
+      | _ ->
+          (* Without the declared parameter type, a source adaptor address must not be
+             mistaken for its wrapped pointer. Keep the existing model in that case. *)
+          None
+
+
+  (* Pointer iterators are values, not addresses of iterator objects. Store the value in the
+     actual payload field: the translated iterator methods retain its identity and validity.
+     Neither construction nor copying reads the pointee. *)
+  let initialize_pointer_iterator init_pointer result field : model_no_non_disj =
+   fun {path; location; ret= ret_id, _} astate ->
+    let event = Hist.call_event path location "std::make_move_iterator" in
+    let<*> astate, pointer = init_pointer astate in
+    let<+> astate =
+      PulseOperations.write_deref_field path location ~ref:result field
+        ~obj:(fst pointer, Hist.add_event event (snd pointer))
+        astate
+    in
+    PulseOperations.write_id ret_id (fst result, Hist.add_event event (snd result)) astate
+
+
+  let make_move_iterator_into (iterator : _ FuncArg.t) (result : _ FuncArg.t) : model_no_non_disj =
+   fun ({analysis_data= {tenv}} as model_data) astate ->
+    match (pointer_field tenv result.typ, pointer_initializer iterator model_data) with
+    | Some field, Some init_pointer ->
+        initialize_pointer_iterator init_pointer result.arg_payload field model_data astate
+    | _ ->
+        make_move_iterator_into_legacy iterator.arg_payload result.arg_payload model_data astate
+
+
+  let make_move_iterator (iterator : _ FuncArg.t) : model_no_non_disj =
+   fun ({analysis_data= {tenv}; path; location; callee_procname; ret= _, ret_typ} as model_data)
+       astate ->
+    let field =
+      match pointer_field tenv ret_typ with
+      | Some _ as field ->
+          field
+      | None ->
+          IRAttributes.load callee_procname
+          |> Option.bind ~f:(fun {ProcAttributes.ret_type} -> pointer_field tenv ret_type)
+    in
+    match (field, pointer_initializer iterator model_data) with
+    | Some field, Some init_pointer ->
+        let result =
+          (AbstractValue.mk_fresh (), Hist.single_call path location "std::make_move_iterator")
+        in
+        let<**> astate = PulseArithmetic.and_positive (fst result) astate in
+        initialize_pointer_iterator init_pointer result field model_data astate
+    | _ ->
+        make_move_iterator_legacy iterator.arg_payload model_data astate
 end
 
 (** [std::distance], [std::next], [std::prev] and [std::advance] on raw pointers are pointer
@@ -5614,16 +5713,15 @@ let simple_matchers =
     ; -"std" &:: "move_if_noexcept" $ capt_arg_payload
       $--> Basic.id_first_arg ~desc:"std::move_if_noexcept()"
       |> with_non_disj
-    ; -"std" &:: "make_move_iterator" $ capt_arg_payload $+ capt_arg_payload
-      $--> Std.make_move_iterator_into |> with_non_disj
+    ; -"std" &:: "make_move_iterator" $ capt_arg $+ capt_arg $--> Std.make_move_iterator_into
+      |> with_non_disj
       (* The adaptor is also spelled by naming its constructor, which the helper above does not
          cover: [std::move_iterator<It>(it)]. Same meaning, so same model, with the object
          under construction playing the part of the temporary the helper fills in. *)
-    ; -"std" &:: "move_iterator" &:: "move_iterator" <>$ capt_arg_payload $+ capt_arg_payload
+    ; -"std" &:: "move_iterator" &:: "move_iterator" <>$ capt_arg $+ capt_arg
       $--> (fun result wrapped -> Std.make_move_iterator_into wrapped result)
       |> with_non_disj
-    ; -"std" &:: "make_move_iterator" $ capt_arg_payload $+...$--> Std.make_move_iterator
-      |> with_non_disj
+    ; -"std" &:: "make_move_iterator" $ capt_arg $+...$--> Std.make_move_iterator |> with_non_disj
     ; -"std" &:: "make_pair" < capt_typ &+ capt_typ >$ capt_arg_payload $+ capt_arg_payload
       $+ capt_arg_payload $--> Pair.make_pair |> with_non_disj
     ; -"std" &:: "vector" &:: "vector" $ capt_arg_payload
