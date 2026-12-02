@@ -132,6 +132,65 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
   Basic.ok_continue astate
 
 
+module TypeInfo = struct
+  let name_field =
+    Fieldname.make
+      (Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
+         (QualifiedCppName.of_list ["std"; "type_info"]) )
+      "__type_name"
+
+
+  let typeid type_exp operand : model_no_non_disj =
+   fun ({path; location; ret= ret_id, _} as model_data) astate ->
+    (* The frontend only passes an evaluated glvalue operand. Checking it before producing the
+       descriptor preserves invalid/null polymorphic-pointer diagnostics. No argument is havoced
+       and no ownership is transferred to this builtin. *)
+    let<*> astate =
+      Option.value_map operand ~default:(Ok astate) ~f:(fun operand ->
+          PulseOperations.check_addr_access path Read location operand astate )
+    in
+    (* The descriptor can be an implementation-specific subclass of std::type_info. Giving this
+       allocation sizeof(std::type_info) would assert that as its exact dynamic type. *)
+    let<**> astate =
+      Basic.alloc_no_leak_not_null ~initialize:true ~desc:"typeid" None model_data astate
+    in
+    let descriptor = PulseOperations.read_id ret_id astate |> Option.value_exn in
+    let astate =
+      match (type_exp : Exp.t) with
+      | Sizeof {typ= {desc= Tstruct class_name}} ->
+          AbductiveDomain.AddressAttributes.add_static_type model_data.analysis_data.tenv class_name
+            (fst descriptor) location astate
+      | _ ->
+          astate
+    in
+    let name_addr = AbstractValue.mk_fresh () in
+    let name = (name_addr, Hist.single_call path location "typeid name storage") in
+    let<**> astate = PulseArithmetic.and_positive name_addr astate in
+    let<+> astate =
+      PulseOperations.write_deref_field path location ~ref:descriptor name_field ~obj:name astate
+    in
+    astate
+
+
+  let name this : model_no_non_disj =
+   fun {path; location; ret= ret_id, _} astate ->
+    let<*> astate, name =
+      PulseOperations.eval_deref_access path Read location this (FieldAccess name_field) astate
+    in
+    PulseOperations.write_id ret_id name astate |> Basic.ok_continue
+
+
+  let equal this other : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let<*> astate = PulseOperations.check_addr_access path Read location this astate in
+    let<*> astate = PulseOperations.check_addr_access path Read location other astate in
+    (* Distinct descriptor addresses need not denote distinct types; even evaluations of typeid
+       for the same type need not refer to the same object. Keep their type identity opaque. *)
+    if AbductiveDomain.is_known_equal astate (fst this) (fst other) then
+      Basic.return_int ~desc:"std::type_info::operator==" Int64.one model_data astate
+    else Basic.nondet ~desc:"std::type_info::operator==" model_data astate
+end
+
 module AtomicInteger = struct
   let internal_int =
     Fieldname.make
@@ -5631,6 +5690,17 @@ let simple_matchers =
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_structured_binding)
       <>$ capt_exp $+ capt_arg $--> infer_structured_binding |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __cxx_typeid)
+      <>$ capt_exp
+      $--> (fun type_exp -> TypeInfo.typeid type_exp None)
+      |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __cxx_typeid)
+      <>$ capt_exp $+ capt_arg_payload
+      $--> (fun type_exp operand -> TypeInfo.typeid type_exp (Some operand))
+      |> with_non_disj
+    ; -"std" &:: "type_info" &:: "name" $ capt_arg_payload $--> TypeInfo.name |> with_non_disj
+    ; -"std" &:: "type_info" &:: "operator==" $ capt_arg_payload $+ capt_arg_payload
+      $--> TypeInfo.equal |> with_non_disj
     ; +BuiltinDecl.(match_builtin __new) <>$ capt_exp $--> new_
     ; +BuiltinDecl.(match_builtin __new_array) <>$ capt_exp $--> new_array |> with_non_disj
     ; +BuiltinDecl.(match_builtin __placement_new) &++> placement_new

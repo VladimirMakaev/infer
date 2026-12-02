@@ -5690,15 +5690,62 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
   and cxxTypeidExpr_trans trans_state stmt_info stmts expr_info =
     let tenv = trans_state.context.CContext.tenv in
-    let typ = CType_decl.get_type_from_expr_info expr_info tenv in
+    let type_info_typ = CType_decl.get_type_from_expr_info expr_info tenv in
+    let typ = add_reference_if_glvalue type_info_typ expr_info in
     let sil_loc =
       CLocation.location_of_stmt_info trans_state.context.translation_unit_context.source_file
         stmt_info
     in
     let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
+    (* Only a polymorphic glvalue is evaluated by typeid. Inspect the AST declarations, including
+       inherited virtual methods; missing declarations are not a proof that an operand is
+       unevaluated. The depth bound is conservative and avoids malformed inheritance cycles. *)
+    let rec record_is_polymorphic depth decl =
+      if Int.equal depth 0 then None
+      else
+        match CType_decl.get_record_definition decl with
+        | Clang_ast_t.CXXRecordDecl (_, _, _, decls, _, _, record_info, class_info)
+        | ClassTemplateSpecializationDecl (_, _, _, decls, _, _, record_info, class_info, _, _, _)
+          ->
+            if not record_info.rdi_is_complete_definition then None
+            else if List.exists decls ~f:CMethodProperties.is_cpp_virtual then Some true
+            else
+              List.fold (class_info.xrdi_bases @ class_info.xrdi_vbases) ~init:(Some false)
+                ~f:(fun acc base ->
+                  let base_is_polymorphic =
+                    Option.bind
+                      (CAst_utils.get_decl_from_typ_ptr base)
+                      ~f:(record_is_polymorphic (depth - 1))
+                  in
+                  match (acc, base_is_polymorphic) with
+                  | Some true, _ | _, Some true ->
+                      Some true
+                  | Some false, Some false ->
+                      Some false
+                  | _ ->
+                      None )
+        | _ ->
+            None
+    in
+    let is_evaluated_operand stmt =
+      match Clang_ast_proj.get_expr_tuple stmt with
+      | Some (_, _, {Clang_ast_t.ei_value_kind= `RValue}) ->
+          false
+      | Some (_, _, operand_info) -> (
+        match (CType_decl.get_type_from_expr_info operand_info tenv).Typ.desc with
+        | Tstruct _ ->
+            Option.bind
+              (CAst_utils.get_decl_from_typ_ptr operand_info.ei_qual_type.qt_type_ptr)
+              ~f:(record_is_polymorphic 64)
+            |> Option.value ~default:true
+        | _ ->
+            false )
+      | None ->
+          true
+    in
     let res_trans_subexpr =
       match stmts with
-      | [stmt] ->
+      | [stmt] when is_evaluated_operand stmt ->
           let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
           Some (instruction trans_state_param stmt)
       | _ ->
@@ -5709,18 +5756,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let ret_id = Ident.create_fresh Ident.knormal in
     let void_typ = StdTyp.void in
     let type_info_objc =
-      ( Exp.Sizeof {typ; nbytes= None; dynamic_length= None; subtype= Subtype.exact; nullable= false}
+      ( Exp.Sizeof
+          { typ= type_info_typ
+          ; nbytes= None
+          ; dynamic_length= None
+          ; subtype= Subtype.exact
+          ; nullable= false }
       , void_typ )
     in
-    let class_tname =
-      Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
-        (QualifiedCppName.of_list ["std"; "type_info"])
-    in
-    let field_name = Fieldname.make class_tname "__type_name" in
     let ret_exp = Exp.Var ret_id in
-    let field_exp = Exp.Lfield ({exp= ret_exp; is_implicit= false}, field_name, typ) in
     let args =
-      type_info_objc :: (field_exp, void_typ)
+      type_info_objc
       :: Option.value_map ~default:[] res_trans_subexpr ~f:(fun trans_result ->
           [trans_result.return] )
     in
