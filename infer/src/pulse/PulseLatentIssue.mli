@@ -18,11 +18,16 @@ module Diagnostic = PulseDiagnostic
 type t =
   | AccessToInvalidAddress of Diagnostic.access_to_invalid_address
   | ErlangError of Diagnostic.ErlangError.t
-[@@deriving compare, equal, yojson_of]
+[@@deriving compare, equal, yojson_of, variants]
 
 val pp : F.formatter -> t -> unit
 
 val to_diagnostic : t -> Diagnostic.t
+
+val aborts_execution : Diagnostic.PathContext.t -> t -> bool
+(** whether the issue, once it happens, stops the program on that path. A latent issue becomes a
+    stopped state whether or not it aborts, so code that treats a latent stop as the end of its path
+    must ask this rather than assume it. *)
 
 val should_report : AbductiveDomain.Summary.t -> Diagnostic.t -> [> `DelayReport of t | `ReportNow]
 

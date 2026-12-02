@@ -45,6 +45,7 @@ let () =
         ; ProcCfgTests.tests
         ; IntegerConversionsTests.tests
         ; PulseFormulaOpaqueTests.tests
+        ; PulseLatentIssueTests.tests
         ; RestartSchedulerTests.tests
         ; SchedulerTests.tests
         ; SeverityTests.tests
