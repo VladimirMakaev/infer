@@ -134,4 +134,17 @@ val get_this : t -> Pvar.t option
 
 val pp_block_as_arg_attributes : F.formatter -> block_as_arg_attributes -> unit
 
+val encode_pb : IRCodec.Enc.t -> t -> CaptureProto.Capture_row.proc_attributes
+(** protobuf encoding, with references into the tables of [IRCodec.Enc.t] *)
+
+val to_protobuf : t -> string
+(** the stored protobuf form, whatever [--capture-format] says *)
+
+val of_protobuf : string -> t
+(** dies on a malformed value *)
+
+val decode_protobuf : IRCodecDirect.dec -> IRCodecDirect.cur -> t
+(** the [ProcAttributes] message at the cursor of a protobuf row; raises [IRCodecTypes.Malformed] *)
+
+(** Marshal or protobuf ([--capture-format]); [deserialize] reads both *)
 module SQLite : SqliteUtils.Data with type t = t

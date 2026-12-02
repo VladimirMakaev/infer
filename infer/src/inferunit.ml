@@ -33,6 +33,8 @@ let () =
       ( [ AbstractInterpreterTests.tests
         ; AccessTreeTests.tests
         ; AddressTakenTests.tests
+        ; CaptureCodecTests.tests
+        ; CaptureTenvTests.tests
         ; DifferentialFiltersTests.tests
         ; DifferentialTests.tests
         ; FileDiffTests.tests

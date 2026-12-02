@@ -205,3 +205,21 @@ let hashqueue_of_sequence ?init s =
       let (_ : [`Key_already_present | `Ok]) = HashQueue.enqueue_back q id () in
       () ) ;
   q
+
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type name_repr = Name.t = Primed | Normal | Footprint | Spec | FromString of string
+
+  type kind_repr = kind = KNone | KFootprint | KNormal | KPrimed
+
+  type repr = t = {kind: kind_repr; name: name_repr; stamp: int}
+
+  let name_to_repr (n : name) : name_repr = n
+
+  let name_of_repr (n : name_repr) : name = n
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

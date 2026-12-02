@@ -96,3 +96,13 @@ let is_anonymous_inner_class_name t = get_user_defined_class_if_anonymous_inner 
 
 let pp_with_verbosity ~verbose fmt t =
   if verbose then pp fmt t else F.pp_print_string fmt (classname t)
+
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t = {classname: string; package: string option}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

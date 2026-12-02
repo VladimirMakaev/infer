@@ -28,3 +28,17 @@ val is_known_subtype : Tenv.t -> Typ.Name.t -> Typ.Name.t -> bool
     imply that [is_known_not_subtype tenv c1 c2 == true] *)
 
 val is_instof : t -> bool [@@warning "-unused-value-declaration"]
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type subtypes_repr = Exact | Subtypes of Typ.Name.t list
+
+  type kind_repr = CAST | INSTOF | NORMAL
+
+  type repr = subtypes_repr * kind_repr
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

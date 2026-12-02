@@ -52,3 +52,13 @@ val is_underscore : t -> bool
 
 (** Set of Mangled. *)
 module Set : PrettyPrintable.PPSet with type elt = t
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type repr = {plain: string; mangled: string option}
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

@@ -96,6 +96,14 @@ module Implementation : DBWriterS.S = struct
     |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
 
 
+  (** [a < b] in the tie-break between two rows of a procedure, of which the greater is kept: a
+      protobuf capture compares the format-independent keys of the attributes
+      ({!CaptureFormat.attributes_order_key}), a Marshal capture the stored bytes *)
+  let attributes_less a b =
+    if CaptureFormat.write_protobuf () then Printf.sprintf "attr_key(%s) < attr_key(%s)" a b
+    else Printf.sprintf "%s < %s" a b
+
+
   let merge_procedures_table ~db ~to_db ~db_file =
     (* Do the merge purely in SQL for great speed. The query works by doing a left join between the
        sub-table and the main one, and applying the same "more defined" logic as in [replace_attributes] in the
@@ -122,9 +130,10 @@ module Implementation : DBWriterS.S = struct
                   OR
                   (main.cfg IS NOT NULL) < (sub.cfg IS NOT NULL)
                   OR
-                  ((main.cfg IS NULL) = (sub.cfg IS NULL) AND main.proc_attributes < sub.proc_attributes)
+                  ((main.cfg IS NULL) = (sub.cfg IS NULL) AND %s)
               |}
-              to_db to_db )
+              to_db to_db
+              (attributes_less "main.proc_attributes" "sub.proc_attributes") )
 
 
   let merge_captures ~root ~infer_deps_file =
@@ -244,10 +253,11 @@ module Implementation : DBWriterS.S = struct
             AND (
                   (:cfg IS NOT NULL) < (cfg IS NOT NULL)
                   OR
-                  ((:cfg IS NOT NULL) = (cfg IS NOT NULL) AND :pattr < proc_attributes)
+                  ((:cfg IS NOT NULL) = (cfg IS NOT NULL) AND %s)
             )
           )
         |}
+        (attributes_less ":pattr" "proc_attributes")
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in

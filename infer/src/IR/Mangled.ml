@@ -56,3 +56,12 @@ module Set = PrettyPrintable.MakePPSet (struct
 
   let pp = pp
 end)
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t = {plain: string; mangled: string option}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

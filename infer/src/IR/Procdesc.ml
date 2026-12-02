@@ -966,10 +966,590 @@ let is_too_big checker ~max_cfg_size pdesc =
   else false
 
 
+type procdesc = t
+
+(** protobuf encoding of a procedure ([--capture-format protobuf]) *)
+module ProtobufCodec = struct
+  module PR = CaptureProto.Capture_row
+  open Node
+
+  let destruction_kind_name : destruction_kind -> string = function
+    | DestrBreakStmt ->
+        "DestrBreakStmt"
+    | DestrContinueStmt ->
+        "DestrContinueStmt"
+    | DestrFields ->
+        "DestrFields"
+    | DestrGotoStmt ->
+        "DestrGotoStmt"
+    | DestrReturnStmt ->
+        "DestrReturnStmt"
+    | DestrScope ->
+        "DestrScope"
+    | DestrTemporariesCleanup ->
+        "DestrTemporariesCleanup"
+    | DestrVirtualBase ->
+        "DestrVirtualBase"
+
+
+  let destruction_kind_of_name : string -> destruction_kind = function
+    | "DestrBreakStmt" ->
+        DestrBreakStmt
+    | "DestrContinueStmt" ->
+        DestrContinueStmt
+    | "DestrFields" ->
+        DestrFields
+    | "DestrGotoStmt" ->
+        DestrGotoStmt
+    | "DestrReturnStmt" ->
+        DestrReturnStmt
+    | "DestrScope" ->
+        DestrScope
+    | "DestrTemporariesCleanup" ->
+        DestrTemporariesCleanup
+    | "DestrVirtualBase" ->
+        DestrVirtualBase
+    | s ->
+        IRCodec.malformed "destruction kind %S" s
+
+
+  (** constructor name and payload *)
+  let stmt_nodekind_to_pb : stmt_nodekind -> string * string option = function
+    | AssertionFailure ->
+        ("AssertionFailure", None)
+    | AtomicCompareExchangeBranch ->
+        ("AtomicCompareExchangeBranch", None)
+    | AtomicExpr ->
+        ("AtomicExpr", None)
+    | BetweenJoinAndExit ->
+        ("BetweenJoinAndExit", None)
+    | BinaryConditionalStmtInit ->
+        ("BinaryConditionalStmtInit", None)
+    | BinaryOperatorStmt s ->
+        ("BinaryOperatorStmt", Some s)
+    | Call s ->
+        ("Call", Some s)
+    | CallObjCNew ->
+        ("CallObjCNew", None)
+    | CaseStmt ->
+        ("CaseStmt", None)
+    | ClassCastException ->
+        ("ClassCastException", None)
+    | CompoundStmt ->
+        ("CompoundStmt", None)
+    | ConditionalStmtBranch ->
+        ("ConditionalStmtBranch", None)
+    | ConstructorInit ->
+        ("ConstructorInit", None)
+    | CXXDynamicCast ->
+        ("CXXDynamicCast", None)
+    | CXXNewExpr ->
+        ("CXXNewExpr", None)
+    | CXXStdInitializerListExpr ->
+        ("CXXStdInitializerListExpr", None)
+    | CXXTemporaryMarkerSet ->
+        ("CXXTemporaryMarkerSet", None)
+    | CXXTry ->
+        ("CXXTry", None)
+    | CXXTypeidExpr ->
+        ("CXXTypeidExpr", None)
+    | DeclStmt ->
+        ("DeclStmt", None)
+    | DefineBody ->
+        ("DefineBody", None)
+    | Destruction d ->
+        ("Destruction", Some (destruction_kind_name d))
+    | Erlang ->
+        ("Erlang", None)
+    | ExceptionHandler ->
+        ("ExceptionHandler", None)
+    | ExceptionsSink ->
+        ("ExceptionsSink", None)
+    | ExprWithCleanups ->
+        ("ExprWithCleanups", None)
+    | FinallyBranch ->
+        ("FinallyBranch", None)
+    | GCCAsmStmt ->
+        ("GCCAsmStmt", None)
+    | GenericSelectionExpr ->
+        ("GenericSelectionExpr", None)
+    | IfStmtBranch ->
+        ("IfStmtBranch", None)
+    | InitializeDynamicArrayLength ->
+        ("InitializeDynamicArrayLength", None)
+    | InitListExp ->
+        ("InitListExp", None)
+    | LoopBody ->
+        ("LoopBody", None)
+    | LoopIterIncr ->
+        ("LoopIterIncr", None)
+    | LoopIterInit ->
+        ("LoopIterInit", None)
+    | MessageCall s ->
+        ("MessageCall", Some s)
+    | MethodBody ->
+        ("MethodBody", None)
+    | MonitorEnter ->
+        ("MonitorEnter", None)
+    | MonitorExit ->
+        ("MonitorExit", None)
+    | ObjCCPPThrow ->
+        ("ObjCCPPThrow", None)
+    | ObjCIndirectCopyRestoreExpr ->
+        ("ObjCIndirectCopyRestoreExpr", None)
+    | OutOfBound ->
+        ("OutOfBound", None)
+    | ReturnStmt ->
+        ("ReturnStmt", None)
+    | Scope s ->
+        ("Scope", Some s)
+    | Skip ->
+        ("Skip", None)
+    | SwitchStmt ->
+        ("SwitchStmt", None)
+    | ThisNotNull ->
+        ("ThisNotNull", None)
+    | Throw ->
+        ("Throw", None)
+    | ThrowNPE ->
+        ("ThrowNPE", None)
+    | UnaryOperator ->
+        ("UnaryOperator", None)
+
+
+  let stmt_nodekind_of_pb (name : string) (arg : string option) : stmt_nodekind =
+    let payload () = IRCodec.get ("payload of " ^ name) arg in
+    let none (k : stmt_nodekind) =
+      if Option.is_some arg then IRCodec.malformed "node kind %s carries a payload" name ;
+      k
+    in
+    match name with
+    | "AssertionFailure" ->
+        none AssertionFailure
+    | "AtomicCompareExchangeBranch" ->
+        none AtomicCompareExchangeBranch
+    | "AtomicExpr" ->
+        none AtomicExpr
+    | "BetweenJoinAndExit" ->
+        none BetweenJoinAndExit
+    | "BinaryConditionalStmtInit" ->
+        none BinaryConditionalStmtInit
+    | "BinaryOperatorStmt" ->
+        BinaryOperatorStmt (payload ())
+    | "Call" ->
+        Call (payload ())
+    | "CallObjCNew" ->
+        none CallObjCNew
+    | "CaseStmt" ->
+        none CaseStmt
+    | "ClassCastException" ->
+        none ClassCastException
+    | "CompoundStmt" ->
+        none CompoundStmt
+    | "ConditionalStmtBranch" ->
+        none ConditionalStmtBranch
+    | "ConstructorInit" ->
+        none ConstructorInit
+    | "CXXDynamicCast" ->
+        none CXXDynamicCast
+    | "CXXNewExpr" ->
+        none CXXNewExpr
+    | "CXXStdInitializerListExpr" ->
+        none CXXStdInitializerListExpr
+    | "CXXTemporaryMarkerSet" ->
+        none CXXTemporaryMarkerSet
+    | "CXXTry" ->
+        none CXXTry
+    | "CXXTypeidExpr" ->
+        none CXXTypeidExpr
+    | "DeclStmt" ->
+        none DeclStmt
+    | "DefineBody" ->
+        none DefineBody
+    | "Destruction" ->
+        Destruction (destruction_kind_of_name (payload ()))
+    | "Erlang" ->
+        none Erlang
+    | "ExceptionHandler" ->
+        none ExceptionHandler
+    | "ExceptionsSink" ->
+        none ExceptionsSink
+    | "ExprWithCleanups" ->
+        none ExprWithCleanups
+    | "FinallyBranch" ->
+        none FinallyBranch
+    | "GCCAsmStmt" ->
+        none GCCAsmStmt
+    | "GenericSelectionExpr" ->
+        none GenericSelectionExpr
+    | "IfStmtBranch" ->
+        none IfStmtBranch
+    | "InitializeDynamicArrayLength" ->
+        none InitializeDynamicArrayLength
+    | "InitListExp" ->
+        none InitListExp
+    | "LoopBody" ->
+        none LoopBody
+    | "LoopIterIncr" ->
+        none LoopIterIncr
+    | "LoopIterInit" ->
+        none LoopIterInit
+    | "MessageCall" ->
+        MessageCall (payload ())
+    | "MethodBody" ->
+        none MethodBody
+    | "MonitorEnter" ->
+        none MonitorEnter
+    | "MonitorExit" ->
+        none MonitorExit
+    | "ObjCCPPThrow" ->
+        none ObjCCPPThrow
+    | "ObjCIndirectCopyRestoreExpr" ->
+        none ObjCIndirectCopyRestoreExpr
+    | "OutOfBound" ->
+        none OutOfBound
+    | "ReturnStmt" ->
+        none ReturnStmt
+    | "Scope" ->
+        Scope (payload ())
+    | "Skip" ->
+        none Skip
+    | "SwitchStmt" ->
+        none SwitchStmt
+    | "ThisNotNull" ->
+        none ThisNotNull
+    | "Throw" ->
+        none Throw
+    | "ThrowNPE" ->
+        none ThrowNPE
+    | "UnaryOperator" ->
+        none UnaryOperator
+    | s ->
+        IRCodec.malformed "node kind %S" s
+
+
+  let prune_node_kind_code = function
+    | PruneNodeKind_ExceptionHandler ->
+        0
+    | PruneNodeKind_FalseBranch ->
+        1
+    | PruneNodeKind_InBound ->
+        2
+    | PruneNodeKind_IsInstance ->
+        3
+    | PruneNodeKind_MethodBody ->
+        4
+    | PruneNodeKind_NotNull ->
+        5
+    | PruneNodeKind_TrueBranch ->
+        6
+
+
+  let prune_node_kind_of_code = function
+    | 0 ->
+        PruneNodeKind_ExceptionHandler
+    | 1 ->
+        PruneNodeKind_FalseBranch
+    | 2 ->
+        PruneNodeKind_InBound
+    | 3 ->
+        PruneNodeKind_IsInstance
+    | 4 ->
+        PruneNodeKind_MethodBody
+    | 5 ->
+        PruneNodeKind_NotNull
+    | 6 ->
+        PruneNodeKind_TrueBranch
+    | n ->
+        IRCodec.malformed "prune node kind %d" n
+
+
+  let encode_nodekind : nodekind -> PR.node_kind = function
+    | Start_node ->
+        Start_node true
+    | Exit_node ->
+        Exit_node true
+    | Stmt_node k ->
+        let kind, arg = stmt_nodekind_to_pb k in
+        Stmt_node (PR.make_stmt_node_kind ~kind ?arg ())
+    | Join_node ->
+        Join_node true
+    | Prune_node (branch, if_kind, kind) ->
+        Prune_node
+          (PR.make_prune_node_kind ~branch
+             ~if_kind:(IRCodec.ix (IRCodec.if_kind_code if_kind))
+             ~kind:(IRCodec.ix (prune_node_kind_code kind))
+             () )
+    | Skip_node s ->
+        Skip_node s
+
+
+  let encode_node enc (n : Node.t) : PR.node =
+    let open IRCodec in
+    let ids nodes = List.map nodes ~f:(fun (n : Node.t) -> i64 n.id) in
+    PR.make_node ~id:(i64 n.id) ?dist_exit:(Option.map n.dist_exit ~f:i64)
+      ~wto_index:(i64 n.wto_index) ~exn:(ids n.exn)
+      ~instrs:
+        ( Instrs.get_underlying_not_reversed n.instrs
+        |> Array.to_list
+        |> List.map ~f:(encode_instr enc) )
+      ~kind:(encode_nodekind n.kind) ~loc:(encode_location enc n.loc) ~preds:(ids n.preds)
+      ~pname:(encode_procname enc n.pname) ~succs:(ids n.succs)
+      ?code_block_exit:(Option.map n.code_block_exit ~f:(fun (n : Node.t) -> i64 n.id))
+      ()
+
+
+  let encode enc (pdesc : procdesc) : PR.procdesc =
+    let open IRCodec in
+    let in_list = Stdlib.Hashtbl.create 64 in
+    List.iter pdesc.nodes ~f:(fun (n : Node.t) ->
+        if Stdlib.Hashtbl.mem in_list n.id then
+          L.die InternalError "%a has two nodes with id %d, which protobuf cannot encode"
+            Procname.pp pdesc.attributes.proc_name n.id ;
+        Stdlib.Hashtbl.replace in_list n.id n ) ;
+    let reference (n : Node.t) =
+      match Stdlib.Hashtbl.find_opt in_list n.id with
+      | Some n' when phys_equal n n' ->
+          (i64 n.id, None)
+      | _ ->
+          (i64 n.id, Some (encode_node enc n))
+    in
+    let start_node, start_node_detached = reference pdesc.start_node in
+    let exit_node, exit_node_detached = reference pdesc.exit_node in
+    PR.make_procdesc
+      ~attributes:(ProcAttributes.encode_pb enc pdesc.attributes)
+      ~nodes:(List.map pdesc.nodes ~f:(encode_node enc))
+      ~nodes_num:(i64 pdesc.nodes_num) ~start_node ~exit_node ?start_node_detached
+      ?exit_node_detached ()
+
+
+  (** decoding: straight from the protobuf bytes into Infer's values ({!IRCodecDirect}) *)
+  module Decode = struct
+    open IRCodecDirect
+    module S = IRCodecDirectSil
+
+    (** a node without its edges, and the ids of its edges *)
+    type shell = {node: Node.t; exn: int list; preds: int list; succs: int list; cbe: int option}
+
+    let nodekind c : nodekind =
+      nested c (fun c ->
+          one_case c ~what:"node kind" (fun key : nodekind ->
+              match key with
+              | 8 ->
+                  ignore (bool c) ;
+                  Start_node
+              | 16 ->
+                  ignore (bool c) ;
+                  Exit_node
+              | 26 ->
+                  let kind = ref "" and arg = ref None in
+                  nested c (fun c ->
+                      iter_fields c (fun key ->
+                          if Int.equal key (k_len 1) then kind := string c
+                          else if Int.equal key (k_len 2) then arg := Some (string c)
+                          else other c ~what:"statement node kind" ~max_field:2 key ) ) ;
+                  Stmt_node (stmt_nodekind_of_pb !kind !arg)
+              | 32 ->
+                  ignore (bool c) ;
+                  Join_node
+              | 42 ->
+                  let branch = ref false and ik = ref 0 and kind = ref 0 in
+                  nested c (fun c ->
+                      iter_fields c (fun key ->
+                          if Int.equal key (k_var 1) then branch := bool c
+                          else if Int.equal key (k_var 2) then ik := uint c
+                          else if Int.equal key (k_var 3) then kind := uint c
+                          else other c ~what:"prune node kind" ~max_field:3 key ) ) ;
+                  Prune_node (!branch, IRCodec.if_kind_of_code !ik, prune_node_kind_of_code !kind)
+              | 50 ->
+                  Skip_node (string c)
+              | key ->
+                  unknown_case ~what:"node kind" key ) )
+
+
+    let node d c : shell =
+      let id = ref 0
+      and dist_exit = ref None
+      and wto = ref 0
+      and exn = ref []
+      and instrs = ref []
+      and kind = ref None
+      and loc = ref None
+      and preds = ref []
+      and pname = ref 0
+      and succs = ref []
+      and cbe = ref None in
+      nested c (fun c ->
+          iter_fields c (fun key ->
+              match key lsr 3 with
+              | 1 when Int.equal key (k_var 1) ->
+                  id := sint c
+              | 2 when Int.equal key (k_var 2) ->
+                  dist_exit := Some (sint c)
+              | 3 when Int.equal key (k_var 3) ->
+                  wto := sint c
+              | 4 ->
+                  exn := rev_varints c key !exn ~read:sint
+              | 5 when Int.equal key (k_len 5) ->
+                  instrs := S.instr d c :: !instrs
+              | 6 when Int.equal key (k_len 6) ->
+                  kind := Some (nodekind c)
+              | 7 when Int.equal key (k_len 7) ->
+                  loc := Some (location d c)
+              | 8 ->
+                  preds := rev_varints c key !preds ~read:sint
+              | 9 when Int.equal key (k_var 9) ->
+                  pname := uint c
+              | 10 ->
+                  succs := rev_varints c key !succs ~read:sint
+              | 11 when Int.equal key (k_var 11) ->
+                  cbe := Some (sint c)
+              | _ ->
+                  other c ~what:"node" ~max_field:11 key ) ) ;
+      let node : Node.t =
+        { id= !id
+        ; dist_exit= !dist_exit
+        ; wto_index= !wto
+        ; exn= []
+        ; instrs= Instrs.of_list (List.rev !instrs)
+        ; kind= required "node kind" !kind
+        ; loc= required "node location" !loc
+        ; preds= []
+        ; pname= procname d !pname
+        ; succs= []
+        ; code_block_exit= None }
+      in
+      {node; exn= List.rev !exn; preds= List.rev !preds; succs= List.rev !succs; cbe= !cbe}
+
+
+    let procdesc d c : procdesc =
+      let attributes = ref None
+      and nodes = ref []
+      and nodes_num = ref 0
+      and start_id = ref 0
+      and exit_id = ref 0
+      and start_det = ref None
+      and exit_det = ref None in
+      nested c (fun c ->
+          iter_fields c (fun key ->
+              if Int.equal key (k_len 1) then
+                attributes := Some (ProcAttributes.decode_protobuf d c)
+              else if Int.equal key (k_len 2) then nodes := node d c :: !nodes
+              else if Int.equal key (k_var 3) then nodes_num := sint c
+              else if Int.equal key (k_var 4) then start_id := sint c
+              else if Int.equal key (k_var 5) then exit_id := sint c
+              else if Int.equal key (k_len 6) then start_det := Some (node d c)
+              else if Int.equal key (k_len 7) then exit_det := Some (node d c)
+              else other c ~what:"procdesc" ~max_field:7 key ) ) ;
+      let nodes = List.rev !nodes in
+      let table = Stdlib.Hashtbl.create (List.length nodes) in
+      List.iter nodes ~f:(fun sh ->
+          if Stdlib.Hashtbl.mem table sh.node.id then malformed "two nodes with id %d" sh.node.id ;
+          Stdlib.Hashtbl.replace table sh.node.id sh.node ) ;
+      let check what id = function
+        | Some sh when not (Int.equal sh.node.id id) ->
+            malformed "%s node id mismatch" what
+        | _ ->
+            ()
+      in
+      check "start" !start_id !start_det ;
+      check "exit" !exit_id !exit_det ;
+      let find id =
+        match (!start_det, !exit_det) with
+        | Some sh, _ when Int.equal sh.node.id id ->
+            sh.node
+        | _, Some sh when Int.equal sh.node.id id ->
+            sh.node
+        | _ -> (
+          match Stdlib.Hashtbl.find_opt table id with
+          | Some n ->
+              n
+          | None ->
+              malformed "no node with id %d" id )
+      in
+      let link sh =
+        let ids l = List.map l ~f:find in
+        sh.node.exn <- ids sh.exn ;
+        sh.node.preds <- ids sh.preds ;
+        sh.node.succs <- ids sh.succs ;
+        Option.iter sh.cbe ~f:(fun id -> sh.node.code_block_exit <- Some (find id))
+      in
+      List.iter nodes ~f:link ;
+      Option.iter !start_det ~f:link ;
+      Option.iter !exit_det ~f:link ;
+      let endpoint what id det =
+        match det with
+        | Some sh ->
+            sh.node
+        | None -> (
+          match Stdlib.Hashtbl.find_opt table id with
+          | Some n ->
+              n
+          | None ->
+              malformed "%s node %d" what id )
+      in
+      { attributes= required "procedure attributes" !attributes
+      ; nodes= List.map nodes ~f:(fun sh -> sh.node)
+      ; nodes_num= !nodes_num
+      ; start_node= endpoint "start" !start_id !start_det
+      ; exit_node= endpoint "exit" !exit_id !exit_det
+      ; loop_heads= None
+      ; wto= None }
+
+
+    let of_bytes s =
+      guard Cfg (fun () ->
+          let span = ref None in
+          let d =
+            row Cfg s ~f:(fun c key ->
+                if Int.equal key (k_len 3) then (
+                  let start = c.pos in
+                  c.pos <- len_end c ;
+                  span := Some start )
+                else other c ~what:"cfg row" ~max_field:3 key )
+          in
+          let pdesc = procdesc d {s; pos= required "procdesc" !span; lim= String.length s} in
+          validate_unread d ;
+          pdesc )
+  end
+
+  let to_bytes pdesc =
+    let enc = IRCodec.Enc.create () in
+    let procdesc = encode enc pdesc in
+    IRCodec.to_bytes Cfg PR.encode_pb_cfg_row
+      (PR.make_cfg_row ~schema_minor:(IRCodec.ix IRCodec.schema_minor)
+         ~tables:(IRCodec.Enc.tables enc) ~procdesc () )
+end
+
+let to_protobuf = ProtobufCodec.to_bytes
+
+let of_protobuf = ProtobufCodec.Decode.of_bytes
+
+let equal_for_codec (p1 : t) (p2 : t) =
+  (* an acyclic view of every field the codec stores: nodes refer to each other by id *)
+  let view (p : t) =
+    let ids nodes = List.map nodes ~f:(fun (n : Node.t) -> n.id) in
+    let node (n : Node.t) =
+      ( (n.id, n.dist_exit, n.wto_index, ids n.exn)
+      , Instrs.get_underlying_not_reversed n.instrs
+      , (n.kind, n.loc, ids n.preds, n.pname, ids n.succs)
+      , Option.map n.code_block_exit ~f:(fun (n : Node.t) -> n.id) )
+    in
+    (p.attributes, List.map p.nodes ~f:node, p.nodes_num, node p.start_node, node p.exit_node)
+  in
+  (* polymorphic comparison: it sees the fields that the derived comparisons ignore, and takes a nan
+     constant to be equal to itself *)
+  Int.equal (Stdlib.compare (view p1) (view p2)) 0
+
+
+let has_codec_caches (p : t) = Option.is_some p.wto || Option.is_some p.loop_heads
+
 module SQLite = struct
-  include SqliteUtils.MarshalledNullableDataNOTForComparison (struct
+  module Marshalled = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
     type nonrec t = t
   end)
+
+  type nonrec t = t option
 
   let serialize t_opt =
     Option.iter t_opt ~f:(fun t ->
@@ -977,7 +1557,21 @@ module SQLite = struct
         (* cfg is now normalized and significant repetition of instructions across cfgs is
            unlikely, so clear hashtables to avoid memory leaks *)
         HashNormalizer.reset_all_normalizers () ) ;
-    serialize t_opt
+    match t_opt with
+    | Some pdesc when CaptureFormat.write_protobuf () ->
+        let s = ProtobufCodec.to_bytes pdesc in
+        if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
+        Sqlite3.Data.BLOB s
+    | _ ->
+        Marshalled.serialize t_opt
+
+
+  let deserialize (data : Sqlite3.Data.t) =
+    match data with
+    | BLOB s when CaptureFormat.is_protobuf s ->
+        Some (of_protobuf s)
+    | data ->
+        Marshalled.deserialize data
 end
 
 let load_uid_ =
@@ -1071,7 +1665,7 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     let proc_uid = Procname.to_unique_id pname in
     let proc_attributes = ProcAttributes.SQLite.serialize new_attrs in
     let cfg = SQLite.serialize (Some new_pdesc) in
-    let callees = get_static_callees new_pdesc |> Procname.SQLiteList.serialize in
+    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis:true )
 
 

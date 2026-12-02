@@ -98,7 +98,7 @@ let get_sourcefile_and_callees =
         SqliteUtils.result_option db ~finalize:false ~log:"get_sourcefile_and_callees" select_stmt
           ~read_row:(fun stmt ->
             let attributes = Sqlite3.column stmt 0 |> ProcAttributes.SQLite.deserialize in
-            let callees = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
+            let callees = Sqlite3.column stmt 1 |> IRCodec.ProcnameList.deserialize in
             (attributes.translation_unit, callees) ) )
 
 

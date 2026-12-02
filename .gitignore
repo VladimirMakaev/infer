@@ -35,6 +35,9 @@ duplicates.txt
 /infer/tests/build_systems/buck_flavors_diff/src/hello.c
 /infer/tests/build_systems/buck_clang_test_determinator/diff.mod.test
 /infer/tests/build_systems/buck_export_changed_functions/diff.mod.test
+/infer/tests/build_systems/capture_protobuf/roundtrip.test
+/infer/tests/build_systems/capture_protobuf_rows/*.test
+/infer/tests/build_systems/capture_protobuf_rows/rows-work/
 /infer/tests/build_systems/clang_compilation_db_escaped/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_failures/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_relpath/compile_commands.json

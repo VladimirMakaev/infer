@@ -1,0 +1,100 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// Protobuf encoding of the capture database: procedure names (Tables.procnames entries).
+// Compatibility policy: see capture_typ.proto.
+
+syntax = "proto3";
+
+package infer.capture.v1;
+
+import "capture_typ.proto";
+
+message Procname {
+  oneof p {
+    ObjcBlockSig block = 1;
+    CFunctionSig c = 2;
+    JavaLikeProc csharp = 3;
+    ErlangProc erlang = 4;
+    HackProc hack = 5;
+    JavaLikeProc java = 6;
+    ObjcCppProc objc_cpp = 7;
+    PythonProc python = 8;
+    CFunctionSig rust = 9;
+    SwiftProc swift = 10;
+  }
+}
+
+// Procname.Java.t and Procname.CSharp.t have the same shape
+message JavaLikeProc {
+  bytes method_name = 1;
+  repeated uint32 parameters = 2;  // indices into Tables.types
+  uint32 class_name = 3;  // index into Tables.names
+  optional uint32 return_type = 4;  // index into Tables.types
+  bool is_static = 5;
+}
+
+message ErlangProc {
+  bytes module_name = 1;
+  bytes function_name = 2;
+  sint64 arity = 3;
+}
+
+message HackProc {
+  HackClassName class_name = 1;  // absent = None
+  bytes function_name = 2;
+  optional sint64 arity = 3;
+}
+
+message ObjcCppProc {
+  uint32 class_name = 1;  // index into Tables.names
+  ObjcCppKind kind = 2;
+  bytes method_name = 3;
+  repeated ClangParameter parameters = 4;
+  TemplateSpec template_args = 5;
+}
+
+message ObjcCppKind {
+  oneof k {
+    MangledOpt cpp_method = 1;
+    MangledOpt cpp_constructor = 2;
+    MangledOpt cpp_destructor = 3;
+    bool objc_class_method = 4;
+    bool objc_instance_method = 5;
+  }
+}
+
+message MangledOpt {
+  optional bytes mangled = 1;
+}
+
+message ClangParameter {
+  optional uint32 name = 1;  // index into Tables.names; absent = None
+}
+
+message PythonProc {
+  oneof p {
+    bytes builtin = 1;  // constructor name
+    PythonRegular regular = 2;
+  }
+}
+
+message PythonRegular {
+  PythonClassName module_name = 1;
+  bytes function_name = 2;
+}
+
+message SwiftProc {
+  oneof s {
+    SwiftClassMethod class_method = 1;
+    Mangled func = 2;
+    bytes builtin = 3;  // constructor name
+  }
+}
+
+message SwiftClassMethod {
+  uint32 class_name = 1;  // index into Tables.names
+  Mangled method_name = 2;
+}

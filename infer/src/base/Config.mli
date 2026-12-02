@@ -34,6 +34,8 @@ type build_system =
 
 type scheduler = File | Restart | SyntacticCallGraph [@@deriving equal]
 
+type capture_format = CaptureMarshal | CaptureProtobuf [@@deriving equal]
+
 val string_of_scheduler : scheduler -> string
 
 val build_system_of_exe_name : string -> build_system
@@ -183,6 +185,10 @@ val buck_targets_block_list : string list
 val capture : bool
 
 val capture_block_list : string * Yojson.Safe.t
+
+val capture_format : capture_format
+
+val capture_roundtrip : bool
 
 val capture_llair : string option
 

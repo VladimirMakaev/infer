@@ -939,3 +939,14 @@ let rec is_java_type t =
       is_java_type elt
   | _ ->
       false
+
+
+(** Representations for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type quals_repr = type_quals =
+    {is_const: bool; is_reference: bool; is_restrict: bool; is_volatile: bool}
+
+  let quals_to_repr (q : type_quals) : quals_repr = q
+
+  let quals_of_repr (q : quals_repr) : type_quals = q
+end

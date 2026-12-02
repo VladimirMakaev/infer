@@ -23,7 +23,7 @@ let get_existing_data source_file =
       SqliteUtils.result_option ~finalize:false db ~log:"looking for pre-existing source file data"
         stmt ~read_row:(fun stmt ->
           let tenv = Sqlite3.column stmt 0 |> Tenv.SQLite.deserialize
-          and proc_names = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
+          and proc_names = Sqlite3.column stmt 1 |> IRCodec.ProcnameList.deserialize in
           (tenv, proc_names) ) )
 
 
@@ -40,7 +40,7 @@ let proc_names_of_source =
           |> SqliteUtils.check_result_code db ~log:"load bind source file" ;
           SqliteUtils.result_single_column_option ~finalize:false db
             ~log:"SourceFiles.proc_names_of_source" stmt
-          |> Option.map ~f:Procname.SQLiteList.deserialize )
+          |> Option.map ~f:IRCodec.ProcnameList.deserialize )
     in
     match res_opt with
     | None ->
@@ -97,7 +97,7 @@ let add ?textual source_file cfg tenv integer_type_widths =
     ~source_file:(SourceFile.SQLite.serialize source_file)
     ~tenv:(Tenv.SQLite.serialize tenv)
     ~integer_type_widths:(IntegerWidths.SQLite.serialize integer_type_widths)
-    ~proc_names:(Procname.SQLiteList.serialize proc_names)
+    ~proc_names:(IRCodec.ProcnameList.serialize proc_names)
     ~textual:
       (* When --dump-textual or --store-textual is used, the caller passes the textual SIL string.
          Otherwise NULL is stored, which has no storage cost in SQLite. *)
@@ -192,7 +192,7 @@ let pp_all ~filter ~type_environment ~procedure_names ~freshly_captured fmt () =
     F.fprintf fmt "%a@,%a%a%a" SourceFile.pp source_file
       (pp_if stmt "type_environment" type_environment Tenv.SQLite.deserialize Tenv.pp_per_file)
       1
-      (pp_if stmt "procedure_names" procedure_names Procname.SQLiteList.deserialize pp_procnames)
+      (pp_if stmt "procedure_names" procedure_names IRCodec.ProcnameList.deserialize pp_procnames)
       2
       (pp_if stmt "freshly_captured" freshly_captured deserialize_freshly_captured
          Format.pp_print_bool )

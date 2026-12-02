@@ -34,6 +34,7 @@ depends: [
   "ocamlfind" {build}
   "ocamlgraph"
   "ounit" {>="2.0.5"}
+  "pbrt" {>= "4.1" & < "5"}
   "ppx_blob"
   "ppx_compare" {>= "v0.17" & < "v0.18"}
   "ppx_deriving" {>="4.1"}

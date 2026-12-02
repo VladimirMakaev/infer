@@ -33,3 +33,13 @@ val swift_alloc_unknown_type : t
 (** placeholder class name for Swift heap allocations whose dynamic type the frontend could not
     recover (e.g. unmodelled [swift_allocObject] calls without a [Sizeof] size argument). Used as a
     stable type token so PulseRefCounting can classify edges through the object. *)
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type repr = {mangled: string; plain_name: string option; args: t list}
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

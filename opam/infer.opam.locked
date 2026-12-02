@@ -99,6 +99,7 @@ depends: [
   "ounit" {= "2.2.7"}
   "ounit2" {= "2.2.7"}
   "parsexp" {= "v0.17.0"}
+  "pbrt" {= "4.1"}
   "ppx_assert" {= "v0.17.0"}
   "ppx_base" {= "v0.17.0"}
   "ppx_bench" {= "v0.17.1"}

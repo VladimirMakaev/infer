@@ -39,6 +39,10 @@ type build_system =
 
 type scheduler = File | Restart | SyntacticCallGraph [@@deriving equal]
 
+type capture_format = CaptureMarshal | CaptureProtobuf [@@deriving equal]
+
+let capture_format_symbols = [("marshal", CaptureMarshal); ("protobuf", CaptureProtobuf)]
+
 (** association list used to both pretty-print and parse symbols from the command line *)
 let scheduler_symbols = [("file", File); ("restart", Restart); ("callgraph", SyntacticCallGraph)]
 
@@ -997,6 +1001,24 @@ and capture_block_list =
       ~in_help:InferCommand.[(Capture, manual_generic); (Run, manual_generic)]
       "Matcher or list of matchers for names of files that should not be captured, hence not \
        analyzed either. Clang, Java, and Hack only." )
+
+
+and capture_format =
+  CLOpt.mk_symbol ~long:"capture-format" ~default:CaptureMarshal ~eq:equal_capture_format
+    ~in_help:InferCommand.[(Capture, manual_generic); (Run, manual_generic)]
+    ~symbols:capture_format_symbols
+    "Encoding of what capture stores in the capture database for the analysis:\n\
+     - marshal: OCaml values, readable only by the Infer binary that wrote them\n\
+     - protobuf: the versioned protobuf schema of $(b,infer/src/captureproto)\n\
+     The analysis reads both, row by row, so a database may mix them."
+
+
+and capture_roundtrip =
+  CLOpt.mk_bool ~long:"capture-roundtrip"
+    ~in_help:InferCommand.[(Debug, manual_debug_procedures)]
+    "Check that every value of the capture database, and the global type environment, decodes to \
+     the same value after a round trip through the protobuf capture format, and that values stored \
+     in protobuf re-encode to the same bytes. Fails if any does not."
 
 
 and capture_llair =
@@ -4143,6 +4165,10 @@ and buck_targets_block_list = RevList.to_list !buck_targets_block_list
 and capture = !capture
 
 and capture_block_list = match capture_block_list with k, r -> (k, !r)
+
+and capture_format = !capture_format
+
+and capture_roundtrip = !capture_roundtrip
 
 and capture_llair = !capture_llair
 

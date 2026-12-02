@@ -101,3 +101,16 @@ let subtypes_cast = (all_subtypes, CAST)
 let subtypes_instof = (all_subtypes, INSTOF)
 
 let is_instof t = equal_kind (snd t) INSTOF
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type subtypes_repr = t' = Exact | Subtypes of Typ.Name.t list
+
+  type kind_repr = kind = CAST | INSTOF | NORMAL
+
+  type repr = subtypes_repr * kind_repr
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

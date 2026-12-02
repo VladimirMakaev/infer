@@ -40,3 +40,12 @@ let of_string ?plain_name ?(args = []) mangled =
 
 
 let swift_alloc_unknown_type = of_string "__infer_swift_alloc_unknown_type"
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t = {mangled: string; plain_name: string option; args: t list}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

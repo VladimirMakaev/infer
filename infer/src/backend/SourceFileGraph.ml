@@ -29,7 +29,7 @@ module Loader = struct
         let source_file = Sqlite3.column stmt 0 |> SourceFile.SQLite.deserialize in
         if SourceFile.is_invalid source_file then ()
         else
-          let procedure_names = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
+          let procedure_names = Sqlite3.column stmt 1 |> IRCodec.ProcnameList.deserialize in
           SourceFile.Hash.replace source_index source_file procedure_names ;
           List.iter procedure_names ~f:(fun proc_name ->
               Procname.Hash.replace proc_index proc_name source_file ) ;

@@ -1,0 +1,339 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// Protobuf encoding of the capture database: SIL expressions, instructions and structs.
+// Compatibility policy: see capture_typ.proto.
+
+syntax = "proto3";
+
+package infer.capture.v1;
+
+import "capture_typ.proto";
+
+message IdentName {
+  oneof n {
+    bool primed = 1;
+    bool normal = 2;
+    bool footprint = 3;
+    bool spec = 4;
+    bytes from_string = 5;
+  }
+}
+
+message Ident {
+  uint32 kind = 1;  // Ident.kind code
+  IdentName name = 2;
+  sint64 stamp = 3;
+}
+
+message Pvar {
+  sint64 pv_hash = 1;
+  Mangled pv_name = 2;
+  PvarKind pv_kind = 3;
+  Ident pv_tmp_id = 4;  // absent = None
+  bool pv_is_syntactic = 5;
+}
+
+message PvarKind {
+  oneof k {
+    uint32 local_var = 1;  // index into Tables.procnames
+    uint32 callee_var = 2;  // index into Tables.procnames
+    AbducedRetvar abduced_retvar = 3;
+    AbducedRefParam abduced_ref_param = 4;
+    GlobalVar global_var = 5;
+    bool seed_var = 6;
+  }
+}
+
+message AbducedRetvar {
+  uint32 proc = 1;
+  Location loc = 2;
+}
+
+message AbducedRefParam {
+  uint32 proc = 1;
+  sint64 index = 2;
+  Location loc = 3;
+}
+
+message GlobalVar {
+  optional uint32 translation_unit = 1;  // index into Tables.files
+  TemplateSpec template_args = 2;
+  bool is_constexpr = 3;
+  bool is_ice = 4;
+  bool is_pod = 5;
+  bool is_static_local = 6;
+  bool is_static_global = 7;
+  bool is_constant_array = 8;
+  bool is_const = 9;
+}
+
+message Fieldname {
+  uint32 class_name = 1;  // index into Tables.names
+  bytes field_name = 2;
+  CapturedData captured_data = 3;  // absent = None
+  optional bool is_weak = 4;
+}
+
+message CapturedData {
+  uint32 capture_mode = 1;
+  bool is_function_pointer = 2;
+}
+
+message CapturedVar {
+  Pvar pvar = 1;
+  uint32 typ = 2;
+  uint32 capture_mode = 3;
+  CapturedInfo captured_from = 4;  // absent = None
+  ContextInfo context_info = 5;  // absent = None
+}
+
+message CapturedInfo {
+  Location loc = 1;
+  optional uint32 is_formal = 2;  // index into Tables.procnames
+}
+
+message ContextInfo {
+  bool is_checked_for_null = 1;
+  optional uint32 is_internal_pointer_of = 2;  // index into Tables.types
+}
+
+message Const {
+  oneof c {
+    IntLit cint = 1;
+    uint32 cfun = 2;  // index into Tables.procnames
+    bytes cstr = 3;
+    fixed64 cfloat = 4;  // IEEE-754 bits, exact
+    IdentName cclass = 5;
+  }
+}
+
+message Exp {
+  oneof e {
+    Ident var = 1;
+    UnOp unop = 2;
+    BinOp binop = 3;
+    Exp exn = 4;
+    Closure closure = 5;
+    Const const = 6;
+    Cast cast = 7;
+    Pvar lvar = 8;
+    Lfield lfield = 9;
+    Lindex lindex = 10;
+    Sizeof sizeof = 11;
+  }
+}
+
+message UnOp {
+  uint32 op = 1;  // Unop code
+  Exp arg = 2;
+  optional uint32 typ = 3;
+}
+
+message Binop {
+  uint32 code = 1;
+  optional uint32 ikind = 2;  // PlusA/MinusA/Mult only
+}
+
+message BinOp {
+  Binop op = 1;
+  Exp lhs = 2;
+  Exp rhs = 3;
+}
+
+message Closure {
+  uint32 name = 1;  // index into Tables.procnames
+  repeated ClosureCapture captured_vars = 2;
+}
+
+message ClosureCapture {
+  Exp exp = 1;
+  CapturedVar var = 2;
+}
+
+message Cast {
+  uint32 typ = 1;
+  Exp arg = 2;
+}
+
+message Lfield {
+  Exp obj = 1;
+  bool is_implicit = 2;
+  Fieldname field = 3;
+  uint32 typ = 4;
+}
+
+message Lindex {
+  Exp arr = 1;
+  Exp index = 2;
+}
+
+message Subtype {
+  SubtypeT t = 1;
+  uint32 kind = 2;  // Subtype.kind code
+}
+
+message SubtypeT {
+  oneof s {
+    bool exact = 1;
+    NameList subtypes = 2;
+  }
+}
+
+message NameList {
+  repeated uint32 names = 1;
+}
+
+message Sizeof {
+  uint32 typ = 1;
+  optional sint64 nbytes = 2;
+  Exp dynamic_length = 3;  // absent = None
+  Subtype subtype = 4;
+  bool nullable = 5;
+}
+
+message CallFlags {
+  bool cf_assign_last_arg = 1;
+  bool cf_injected_destructor = 2;
+  bool cf_interface = 3;
+  bool cf_is_objc_block = 4;
+  bool cf_is_objc_getter_setter = 5;
+  bool cf_virtual = 6;
+  bool cf_return_null_checked = 7;
+  AnnotItem cf_caller_ret_annots = 8;
+}
+
+message Var {
+  oneof v {
+    Ident logical_var = 1;
+    Pvar program_var = 2;
+  }
+}
+
+message Instr {
+  oneof i {
+    Load load = 1;
+    Store store = 2;
+    Prune prune = 3;
+    Call call = 4;
+    Metadata metadata = 5;
+  }
+}
+
+message Load {
+  Ident id = 1;
+  Exp addr = 2;
+  uint32 typ = 3;
+  Location loc = 4;
+}
+
+message Store {
+  Exp lhs = 1;
+  uint32 typ = 2;
+  Exp rhs = 3;
+  Location loc = 4;
+}
+
+message Prune {
+  Exp cond = 1;
+  Location loc = 2;
+  bool is_then_branch = 3;
+  uint32 if_kind = 4;
+}
+
+message CallArg {
+  Exp exp = 1;
+  uint32 typ = 2;
+}
+
+message Call {
+  Ident ret_id = 1;
+  uint32 ret_typ = 2;
+  Exp callee = 3;
+  repeated CallArg args = 4;
+  Location loc = 5;
+  CallFlags flags = 6;
+}
+
+message Metadata {
+  oneof m {
+    Location abstract = 1;
+    TryLoc catch_entry = 2;
+    ExitScope exit_scope = 3;
+    Nullify nullify = 4;
+    sint64 loop_back_edge = 5;
+    sint64 loop_entry = 6;
+    sint64 loop_exit = 7;
+    bool skip = 8;
+    TryLoc try_entry = 9;
+    TryLoc try_exit = 10;
+    VariableLifetimeBegins variable_lifetime_begins = 11;
+  }
+}
+
+message TryLoc {
+  sint64 try_id = 1;
+  Location loc = 2;
+}
+
+message ExitScope {
+  repeated Var vars = 1;
+  Location loc = 2;
+}
+
+message Nullify {
+  Pvar pvar = 1;
+  Location loc = 2;
+}
+
+message VariableLifetimeBegins {
+  Pvar pvar = 1;
+  uint32 typ = 2;
+  Location loc = 3;
+  bool is_cpp_structured_binding = 4;
+}
+
+message StructField {
+  Fieldname name = 1;
+  uint32 typ = 2;
+  AnnotItem annot = 3;
+  repeated uint32 objc_property_attributes = 4;
+}
+
+message ClassInfo {
+  oneof c {
+    bool no_info = 1;
+    CppClassInfo cpp_class_info = 2;
+    JavaClassInfo java_class_info = 3;
+    uint32 hack_class_info = 4;  // hack_class_kind code
+  }
+}
+
+message CppClassInfo {
+  bool is_trivially_copyable = 1;
+}
+
+message JavaClassInfo {
+  uint32 kind = 1;  // java_class_kind code
+  Location loc = 2;  // absent = None
+}
+
+message TenvMethod {
+  uint32 name = 1;  // index into Tables.procnames
+  optional sint64 llvm_offset = 2;
+}
+
+message StructDef {
+  repeated StructField fields = 1;
+  repeated StructField statics = 2;
+  repeated uint32 supers = 3;
+  repeated uint32 objc_protocols = 4;
+  repeated TenvMethod methods = 5;
+  repeated uint32 exported_objc_methods = 6;
+  AnnotItem annots = 7;
+  ClassInfo class_info = 8;
+  bool dummy = 9;
+  optional uint32 source_file = 10;
+}

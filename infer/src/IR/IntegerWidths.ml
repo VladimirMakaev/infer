@@ -15,9 +15,53 @@ type t = {char_width: int; short_width: int; int_width: int; long_width: int; lo
 
 let java = {char_width= 16; short_width= 16; int_width= 32; long_width= 64; longlong_width= 64}
 
-module SQLite = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
-  type nonrec t = t
-end)
+module SQLite = struct
+  module Marshalled = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
+    type nonrec t = t
+  end)
+
+  type nonrec t = t option
+
+  let to_protobuf {char_width; short_width; int_width; long_width; longlong_width} =
+    let open IRCodecTypes in
+    to_bytes IntegerWidths CaptureProto.Capture_row.encode_pb_integer_widths_row
+      (CaptureProto.Capture_row.make_integer_widths_row ~schema_minor:(ix schema_minor)
+         ~char_width:(i64 char_width) ~short_width:(i64 short_width) ~int_width:(i64 int_width)
+         ~long_width:(i64 long_width) ~longlong_width:(i64 longlong_width) () )
+
+
+  let of_protobuf s =
+    let open IRCodecDirect in
+    guard IntegerWidths (fun () ->
+        let w = Array.create ~len:7 0 in
+        ignore
+          ( row IntegerWidths s ~f:(fun c key ->
+                let f = key lsr 3 in
+                if f >= 2 && f <= 6 && Int.equal (key land 7) wt_varint then w.(f) <- sint c
+                else other c ~what:"integer widths row" ~max_field:6 key )
+            : dec ) ;
+        { char_width= w.(2)
+        ; short_width= w.(3)
+        ; int_width= w.(4)
+        ; long_width= w.(5)
+        ; longlong_width= w.(6) } )
+
+
+  let serialize (widths : t) =
+    match widths with
+    | Some widths when CaptureFormat.write_protobuf () ->
+        Sqlite3.Data.BLOB (to_protobuf widths)
+    | _ ->
+        Marshalled.serialize widths
+
+
+  let deserialize (data : Sqlite3.Data.t) : t =
+    match data with
+    | BLOB s when CaptureFormat.is_protobuf s ->
+        Some (of_protobuf s)
+    | data ->
+        Marshalled.deserialize data
+end
 
 let load =
   let load_statement =

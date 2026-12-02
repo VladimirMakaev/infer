@@ -183,6 +183,19 @@ val expand_hack_alias : t -> Typ.name -> Typ.name option [@@warning "-unused-val
 
 val expand_hack_alias_in_typ : t -> Typ.t -> Typ.t
 
+val to_protobuf : CaptureFormat.kind -> t -> string
+(** the stored protobuf form of a per-file ([Tenv]) or global ([GlobalTenv]) type environment,
+    whatever [--capture-format] says; bindings are sorted by [Typ.Name.compare] *)
+
+val of_protobuf : CaptureFormat.kind -> string -> t
+(** Dies on a row whose wire structure does not match the schema, which is scanned as a whole at
+    load. Lazy: a struct is decoded, and its values checked, when first looked up (see {!force}); of
+    entries with equal names, the last one is the struct of that name. *)
+
+val force : t -> unit
+(** decode whatever a type environment read from a protobuf row has not decoded yet *)
+
+(** Marshal or protobuf ([--capture-format]); [deserialize] reads both *)
 module SQLite : SqliteUtils.Data with type t = per_file
 
 val normalize : per_file -> per_file

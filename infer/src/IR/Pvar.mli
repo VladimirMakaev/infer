@@ -160,3 +160,35 @@ val materialized_cpp_temporary : string
 module Set : PrettyPrintable.PPSet with type elt = t
 
 module Map : PrettyPrintable.PPMap with type key = t
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type kind_repr =
+    | Local_var of Procname.t
+    | Callee_var of Procname.t
+    | Abduced_retvar of Procname.t * Location.t
+    | Abduced_ref_param of Procname.t * int * Location.t
+    | Global_var of
+        { translation_unit: translation_unit
+        ; template_args: Typ.template_spec_info
+        ; is_constexpr: bool
+        ; is_ice: bool
+        ; is_pod: bool
+        ; is_static_local: bool
+        ; is_static_global: bool
+        ; is_constant_array: bool
+        ; is_const: bool }
+    | Seed_var
+
+  type repr =
+    { pv_hash: int
+    ; pv_name: Mangled.t
+    ; pv_kind: kind_repr
+    ; pv_tmp_id: Ident.t option
+    ; pv_is_syntactic: bool }
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end
