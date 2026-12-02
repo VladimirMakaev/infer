@@ -13,6 +13,47 @@ open PulseDomainInterface
 open PulseOperationResult.Import
 module CallGlobalForStats = PulseCallOperations.GlobalForStats
 
+let virtual_call_log_message ~caller ~callee_pname ~resolved_callee ~devirtualization_status
+    ~call_as_unknown ~receiver_exp ~receiver_has_dynamic_type ~receiver_is_stack_local
+    ~named_method_is_defined ~specialization_requested =
+  let receiver_exp_kind =
+    match (receiver_exp : Exp.t) with
+    | Lvar _ ->
+        "Lvar"
+    | Lfield _ ->
+        "Lfield"
+    | Lindex _ ->
+        "Lindex"
+    | Var _ ->
+        "Var"
+    | _ ->
+        "Other"
+  in
+  let proc_id proc = `String (Procname.to_unique_id proc) in
+  let observation =
+    `Assoc
+      [ ("record_kind", `String "virtual_lookup")
+      ; ("caller_id", proc_id caller)
+      ; ("callee_id", Option.value_map callee_pname ~default:`Null ~f:proc_id)
+      ; ("resolved_callee_id", Option.value_map resolved_callee ~default:`Null ~f:proc_id)
+      ; ("devirtualization_status", `String devirtualization_status)
+      ; ("call_as_unknown", `Bool call_as_unknown)
+      ; ("receiver_exp_kind", `String receiver_exp_kind)
+      ; ("receiver_has_dynamic_type", `Bool receiver_has_dynamic_type)
+      ; ("receiver_is_stack_local", `Bool receiver_is_stack_local)
+      ; ( "named_method_is_defined"
+        , Option.value_map named_method_is_defined ~default:`Null ~f:(fun defined -> `Bool defined)
+        )
+      ; ("specialization_requested", `Bool specialization_requested) ]
+    |> Yojson.Safe.to_string
+  in
+  let callee_name =
+    Option.value_map callee_pname ~default:"<unresolved>"
+      ~f:(F.asprintf "%a" Procname.pp_without_templates)
+  in
+  F.asprintf "Virtual Call[Pulse] : %s\tcall_observation=%s" callee_name observation
+
+
 (** raised when we detect that pulse is using too much memory to stop the analysis of the current
     procedure *)
 exception AboutToOOM
@@ -1323,6 +1364,34 @@ module PulseTransferFunctions = struct
   let lookup_virtual_method_info {InterproceduralAnalysis.tenv; proc_desc} path func_args call_loc
       astate callee_pname default_info =
     let caller = Procdesc.get_proc_name proc_desc in
+    (* A separate record kind/label keeps resolved lookups out of the unknown-call census. It can
+       be joined to the skip-reason record by caller, location and resolved callee. All additional
+       state/attribute reads and formatting are gated by the existing logging options. *)
+    let log_resolution astate receiver receiver_exp devirtualization_status resolved_callee
+        ~call_as_unknown ~specialization_requested =
+      if Config.pulse_log_unknown_calls || Option.is_some Config.pulse_log_unknown_calls_sampled
+      then (
+        let message =
+          lazy
+            (virtual_call_log_message ~caller ~callee_pname ~resolved_callee
+               ~devirtualization_status ~call_as_unknown ~receiver_exp
+               ~receiver_has_dynamic_type:
+                 (Option.is_some (PulseArithmetic.get_dynamic_type receiver astate))
+               ~receiver_is_stack_local:(AbductiveDomain.is_address_of_local astate receiver)
+               ~named_method_is_defined:
+                 ( Option.bind callee_pname ~f:IRAttributes.load
+                 |> Option.map ~f:(fun {ProcAttributes.is_defined} -> is_defined) )
+               ~specialization_requested )
+        in
+        let loc = lazy (F.asprintf "%a" Location.pp_file_pos call_loc) in
+        if Config.pulse_log_unknown_calls then
+          StatsLogging.log_message_with_location ~label:"virtual_call_resolution_pulse"
+            ~loc:(Lazy.force loc) ~message:(Lazy.force message) ;
+        Option.iter Config.pulse_log_unknown_calls_sampled ~f:(fun sample_rate ->
+            StatsLogging.log_message_with_location_sampled
+              ~label:(lazy "virtual_call_resolution_pulse")
+              ~loc ~message ~sample_rate ) )
+    in
     let record_call_resolution_if_closure resolution astate =
       if
         Config.pulse_monitor_transitive_callees
@@ -1352,6 +1421,9 @@ module PulseTransferFunctions = struct
             record_call_resolution_if_closure ResolvedUsingDynamicType astate
             |> AbductiveDomain.add_missed_captures missed_captures
           in
+          log_resolution astate (ValueOrigin.value receiver) receiver_exp "hack_function_reference"
+            (Some (Tenv.MethodInfo.get_proc_name info))
+            ~call_as_unknown:false ~specialization_requested:false ;
           (Option.first_some unresolved_reason1 unresolved_reason2, Some info, astate, false)
       | Some (info, ExactDevirtualization, {missed_captures; unresolved_reason}) ->
           L.d_printfln "virtual call is fully resolved" ;
@@ -1359,6 +1431,9 @@ module PulseTransferFunctions = struct
             record_call_resolution_if_closure ResolvedUsingDynamicType astate
             |> AbductiveDomain.add_missed_captures missed_captures
           in
+          log_resolution astate (ValueOrigin.value receiver) receiver_exp "exact"
+            (Some (Tenv.MethodInfo.get_proc_name info))
+            ~call_as_unknown:false ~specialization_requested:false ;
           (unresolved_reason, Some info, astate, false)
       | Some (info, ApproxDevirtualization, {missed_captures; unresolved_reason}) ->
           L.d_printfln "virtual call is approximately resolved" ;
@@ -1382,10 +1457,16 @@ module PulseTransferFunctions = struct
               astate
             else need_dynamic_type_specialization astate (ValueOrigin.value receiver)
           in
+          log_resolution astate (ValueOrigin.value receiver) receiver_exp "approximate"
+            (Some proc_name) ~call_as_unknown
+            ~specialization_requested:
+              (not (Procname.is_cpp_method proc_name && not call_as_unknown)) ;
           (unresolved_reason, Some info, astate, call_as_unknown)
       | None ->
           L.d_printfln "virtual call is unresolved" ;
           let astate = record_call_resolution_if_closure Unresolved astate in
+          log_resolution astate (ValueOrigin.value receiver) receiver_exp "unresolved" None
+            ~call_as_unknown:false ~specialization_requested:false ;
           (None, None, astate, false) )
 
 
