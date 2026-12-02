@@ -310,7 +310,7 @@ let pp_per_file fmt = function
       F.fprintf fmt "FileLocal @[<v>%a@]" pp tenv
 
 
-(** protobuf encoding of a type environment ([--capture-format protobuf]) *)
+(** protobuf encoding of a type environment *)
 module ProtobufCodec = struct
   module PR = CaptureProto.Capture_row
 
@@ -374,50 +374,42 @@ let equal_for_codec t1 t2 =
   Int.equal (Stdlib.compare (bindings t1) (bindings t2)) 0
 
 
+(** [decoded], read lazily from a row, holds the bindings of [original]: each struct looked up by
+    name, before anything else is decoded, and then all of them once forced *)
+let equal_lazily original decoded =
+  fold original ~init:true ~f:(fun name def ok ->
+      ok
+      &&
+      match find_opt decoded name with
+      | Some d ->
+          Int.equal (Stdlib.compare d def) 0
+      | None ->
+          false )
+  && equal_for_codec original decoded
+
+
+let store kind ~key tenv =
+  IRCodecDirect.store kind ~key ~encode:(ProtobufCodec.encode kind)
+    ~decode:(ProtobufCodec.decode kind) ~equal:equal_lazily tenv
+
+
 module SQLite = struct
-  module Serializer = SqliteUtils.MarshalledDataNOTForComparison (struct
-    type nonrec t = Struct.t Typ.Name.Hash.t
-  end)
-
-  type t = per_file
-
   let global_string = "global"
 
-  let serialize = function
+  let serialize ~source_file = function
     | Global ->
         Sqlite3.Data.TEXT global_string
-    | FileLocal tenv when CaptureFormat.write_protobuf () ->
-        let s = ProtobufCodec.encode Tenv tenv in
-        if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
-        Sqlite3.Data.BLOB s
     | FileLocal tenv ->
-        force tenv ;
-        TypenameHash.with_hashtable Serializer.serialize tenv.table
+        store Tenv ~key:source_file tenv
 
 
   let deserialize = function
     | Sqlite3.Data.TEXT g when String.equal g global_string ->
         Global
-    | Sqlite3.Data.BLOB s when CaptureFormat.is_protobuf s ->
+    | Sqlite3.Data.BLOB s ->
         FileLocal (ProtobufCodec.decode Tenv s)
-    | blob ->
-        FileLocal (Serializer.deserialize blob |> TypenameHash.wrap_hashtable |> of_table)
-
-
-  let check_codec ~source_file = function
-    | Global ->
-        ()
-    | FileLocal tenv ->
-        let read_back stored =
-          match deserialize stored with
-          | FileLocal tenv ->
-              tenv
-          | Global ->
-              L.die InternalError "a stored type environment reads back as the global one"
-        in
-        IRCodecTypes.check_codec ~column:"type environment" ~key:source_file ~equal:equal_for_codec
-          ~protobuf:(fun tenv -> read_back (BLOB (ProtobufCodec.encode Tenv tenv)))
-          tenv
+    | data ->
+        IRCodecDirect.not_a_row Tenv data
 end
 
 let merge ~src ~dst =
@@ -464,17 +456,11 @@ let store_debug_file_for_source source_file tenv =
 let write tenv tenv_filename =
   let tenv_path = DB.filename_to_string tenv_filename in
   force tenv ;
-  IRCodecTypes.check_codec ~column:"global type environment" ~key:tenv_path ~equal:equal_for_codec
-    ~protobuf:(fun tenv -> ProtobufCodec.decode GlobalTenv (ProtobufCodec.encode GlobalTenv tenv))
-    tenv ;
-  TypenameHash.with_hashtable
-    (fun hashtable ->
-      Utils.with_intermediate_temp_file_out ~retry:Sys.win32 tenv_path ~f:(fun outc ->
-          if CaptureFormat.write_protobuf () then
-            Out_channel.output_string outc
-              (ProtobufCodec.encode GlobalTenv (of_table (TypenameHash.wrap_hashtable hashtable)))
-          else Marshal.to_channel outc hashtable [] ) )
-    tenv.table ;
+  let stored = ProtobufCodec.encode GlobalTenv tenv in
+  IRCodecDirect.check_codec GlobalTenv ~key:tenv_path ~encode:(ProtobufCodec.encode GlobalTenv)
+    ~decode:(ProtobufCodec.decode GlobalTenv) ~equal:equal_lazily stored tenv ;
+  Utils.with_intermediate_temp_file_out ~retry:Sys.win32 tenv_path ~f:(fun outc ->
+      Out_channel.output_string outc stored ) ;
   if Config.debug_mode then store_debug_file tenv tenv_filename ;
   let lstat = DB.filename_to_string tenv_filename |> Unix.lstat in
   let size = lstat.st_size in
@@ -501,16 +487,7 @@ end
 let read filename =
   try
     DB.filename_to_string filename
-    |> Utils.with_file_in ~f:(fun inc ->
-        (* the whole protobuf magic, so that a Marshal file is never misread as protobuf *)
-        let start = Bytes.create 4 in
-        let is_protobuf =
-          Option.is_some (In_channel.really_input inc ~buf:start ~pos:0 ~len:4)
-          && CaptureFormat.is_protobuf (Bytes.to_string start)
-        in
-        In_channel.seek inc 0L ;
-        if is_protobuf then ProtobufCodec.decode GlobalTenv (In_channel.input_all inc)
-        else Marshal.from_channel inc |> TypenameHash.wrap_hashtable |> of_table )
+    |> Utils.with_file_in ~f:(fun inc -> ProtobufCodec.decode GlobalTenv (In_channel.input_all inc))
     |> Option.some
   with Sys_error _ -> None
 

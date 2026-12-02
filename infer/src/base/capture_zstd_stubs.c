@@ -12,6 +12,7 @@
    parameters (checksum) together with digested dictionaries. */
 
 #include <pthread.h>
+#include <stdlib.h>
 #include <zstd.h>
 
 #include <caml/alloc.h>
@@ -61,10 +62,17 @@ value capture_zstd_compress(value vid, value vdict, value vsrc) {
   if (id > 0) check(ZSTD_CCtx_refCDict(cctx, cdicts[id]));
   size_t n = caml_string_length(vsrc);
   size_t bound = ZSTD_compressBound(n);
-  out = caml_alloc_string(bound);
-  size_t got = ZSTD_compress2(cctx, (char*)Bytes_val(out), bound, String_val(vsrc), n);
-  check(got);
-  CAMLreturn(caml_alloc_initialized_string(got, (const char*)Bytes_val(out)));
+  /* into a C buffer: an OCaml one could move while the result is allocated */
+  char* buf = malloc(bound);
+  if (!buf) caml_failwith("capture zstd: out of memory");
+  size_t got = ZSTD_compress2(cctx, buf, bound, String_val(vsrc), n);
+  if (ZSTD_isError(got)) {
+    free(buf);
+    caml_failwith(ZSTD_getErrorName(got));
+  }
+  out = caml_alloc_initialized_string(got, buf);
+  free(buf);
+  CAMLreturn(out);
 }
 
 /* capture_zstd_frame_dictionary src pos: the dictionary id the frame at src[pos..] names, -1 if

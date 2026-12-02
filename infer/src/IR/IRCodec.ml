@@ -455,31 +455,20 @@ let encode_instr enc : Sil.instr -> PS.instr = function
 
 let decode_procname_list = IRCodecDirect.procname_list
 
-(** SQLite column of procedure names, in either format: protobuf in the capture database when
-    capture asks for it *)
+(** SQLite column of procedure names, protobuf *)
 module ProcnameList = struct
   type t = Procname.t list
 
-  let serialize db procnames =
-    if write_protobuf_to db then (
-      let s = encode_procname_list procnames in
-      if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
-      Sqlite3.Data.BLOB s )
-    else Procname.SQLiteList.serialize procnames
+  (** [key]: the procedure or source file the names belong to, for [--capture-check-codec] *)
+  let serialize ~key procnames =
+    IRCodecDirect.store ProcnameList ~key ~encode:encode_procname_list ~decode:decode_procname_list
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      procnames
 
 
-  let deserialize (data : Sqlite3.Data.t) =
-    match data with
-    | BLOB s when CaptureFormat.is_protobuf s ->
+  let deserialize : Sqlite3.Data.t -> t = function
+    | BLOB s ->
         decode_procname_list s
     | data ->
-        Procname.SQLiteList.deserialize data
-
-
-  (** [--capture-check-codec] on the procedure names about to be stored in [column] for [key] *)
-  let check_codec ~column ~key procnames =
-    check_codec ~column ~key
-      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
-      ~protobuf:(fun l -> deserialize (BLOB (encode_procname_list l)))
-      procnames
+        IRCodecDirect.not_a_row ProcnameList data
 end

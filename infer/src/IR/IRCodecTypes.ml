@@ -756,29 +756,6 @@ let to_bytes kind encode_pb row =
   CaptureFormat.wrap kind (Pbrt.Encoder.to_string e)
 
 
-(** whether a value written to [db] is stored in protobuf: the analysis database keeps Marshal,
-    whatever [--capture-format] says *)
-let write_protobuf_to (db : Database.id) =
-  match db with CaptureDatabase -> CaptureFormat.write_protobuf () | AnalysisDatabase -> false
-
-
-(** [--capture-check-codec]: [protobuf value] stores [value] in protobuf and reads it back with the
-    analysis's reader; dies, naming the [column] and its [key], unless that gives back [value] *)
-let check_codec ~column ~key ~equal ~protobuf value =
-  if Config.capture_check_codec then
-    match protobuf value with
-    | decoded ->
-        if not (equal value decoded) then
-          L.die InternalError
-            "--capture-check-codec: the %s of %s does not read back from protobuf as the value \
-             written"
-            column key
-    | exception e ->
-        L.die InternalError
-          "--capture-check-codec: the %s of %s does not read back from protobuf: %s" column key
-          (Exn.to_string e)
-
-
 let encode_procname_list (procnames : Procname.t list) =
   let enc = Enc.create () in
   let procnames = List.map procnames ~f:(encode_procname enc) in

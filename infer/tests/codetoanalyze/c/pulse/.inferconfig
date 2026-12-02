@@ -1,5 +1,4 @@
 {
-  "capture-format": "protobuf",
   "capture-check-codec": true,
   "pulse-model-free-pattern": "^my_free$",
   "pulse-model-malloc-pattern": "\\(my\\|a\\)_malloc",

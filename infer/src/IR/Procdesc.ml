@@ -968,7 +968,7 @@ let is_too_big checker ~max_cfg_size pdesc =
 
 type procdesc = t
 
-(** protobuf encoding of a procedure ([--capture-format protobuf]) *)
+(** protobuf encoding of a procedure *)
 module ProtobufCodec = struct
   module PR = CaptureProto.Capture_row
   open Node
@@ -1588,47 +1588,45 @@ let equal_for_codec (p1 : t) (p2 : t) =
 let has_codec_caches (p : t) = Option.is_some p.wto || Option.is_some p.loop_heads
 
 module SQLite = struct
-  module Marshalled = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
-    type nonrec t = t
-  end)
+  type nonrec t = t option
 
-  let serialize db t_opt =
+  let serialize t_opt =
     Option.iter t_opt ~f:(fun t ->
         let _changed = replace_instrs t ~f:(fun _node instr -> Sil.hash_normalize_instr instr) in
         (* cfg is now normalized and significant repetition of instructions across cfgs is
            unlikely, so clear hashtables to avoid memory leaks *)
         HashNormalizer.reset_all_normalizers () ) ;
     match t_opt with
-    | Some pdesc when IRCodecTypes.write_protobuf_to db ->
-        let s = ProtobufCodec.to_bytes pdesc in
-        if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
-        Sqlite3.Data.BLOB s
-    | _ ->
-        Marshalled.serialize t_opt
+    | None ->
+        Sqlite3.Data.NULL
+    | Some pdesc ->
+        IRCodecDirect.store Cfg
+          ~key:(Procname.to_unique_id (get_proc_name pdesc))
+          ~encode:ProtobufCodec.to_bytes ~decode:of_protobuf ~equal:equal_for_codec pdesc
 
 
-  let deserialize (data : Sqlite3.Data.t) =
-    match data with
-    | BLOB s when CaptureFormat.is_protobuf s ->
+  let deserialize : Sqlite3.Data.t -> t = function
+    | NULL ->
+        None
+    | BLOB s ->
         Some (of_protobuf s)
     | data ->
-        Marshalled.deserialize data
-
-
-  let check_codec pdesc =
-    let read_back stored =
-      match deserialize stored with
-      | Some pdesc ->
-          pdesc
-      | None ->
-          L.die InternalError "a stored CFG reads back as none"
-    in
-    IRCodecTypes.check_codec ~column:"cfg"
-      ~key:(Procname.to_unique_id (get_proc_name pdesc))
-      ~equal:equal_for_codec
-      ~protobuf:(fun p -> read_back (BLOB (ProtobufCodec.to_bytes p)))
-      pdesc
+        IRCodecDirect.not_a_row Cfg data
 end
+
+let () =
+  CaptureFormat.canonical_body :=
+    fun ~cfg ~callees ->
+      let cfg =
+        Option.value_map (SQLite.deserialize cfg) ~default:"" ~f:(fun pdesc ->
+            CaptureFormat.payload Cfg (ProtobufCodec.to_bytes pdesc) )
+      and callees =
+        CaptureFormat.payload ProcnameList
+          (IRCodec.encode_procname_list (IRCodec.ProcnameList.deserialize callees))
+      in
+      (* the length first, so that no CFG and callees read as another pair *)
+      Printf.sprintf "%010d" (String.length cfg) ^ cfg ^ callees
+
 
 let load_uid_ =
   let load_statement db =
@@ -1719,9 +1717,9 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     new_attrs.changed <- changed ;
     let pname = new_attrs.proc_name in
     let proc_uid = Procname.to_unique_id pname in
-    let proc_attributes = ProcAttributes.SQLite.serialize AnalysisDatabase new_attrs in
-    let cfg = SQLite.serialize AnalysisDatabase (Some new_pdesc) in
-    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize AnalysisDatabase in
+    let proc_attributes = ProcAttributes.SQLite.serialize new_attrs in
+    let cfg = SQLite.serialize (Some new_pdesc) in
+    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize ~key:proc_uid in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis:true )
 
 

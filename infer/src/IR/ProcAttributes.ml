@@ -744,32 +744,21 @@ let of_protobuf s =
 
 
 module SQLite = struct
-  module Marshalled = SqliteUtils.MarshalledDataNOTForComparison (struct
-    type nonrec t = t
-  end)
+  type nonrec t = t
 
-  let serialize db attributes =
-    if IRCodecTypes.write_protobuf_to db then (
-      let s = to_protobuf attributes in
-      if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
-      Sqlite3.Data.BLOB s )
-    else Marshalled.serialize attributes
+  let serialize attributes =
+    IRCodecDirect.store ProcAttributes
+      ~key:(Procname.to_unique_id attributes.proc_name)
+      ~encode:to_protobuf ~decode:of_protobuf
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      attributes
 
 
-  let deserialize (data : Sqlite3.Data.t) =
-    match data with
-    | BLOB s when CaptureFormat.is_protobuf s ->
+  let deserialize : Sqlite3.Data.t -> t = function
+    | BLOB s ->
         of_protobuf s
     | data ->
-        Marshalled.deserialize data
-
-
-  let check_codec attributes =
-    IRCodecTypes.check_codec ~column:"attributes"
-      ~key:(Procname.to_unique_id attributes.proc_name)
-      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
-      ~protobuf:(fun a -> deserialize (BLOB (to_protobuf a)))
-      attributes
+        IRCodecDirect.not_a_row ProcAttributes data
 end
 
 let () =

@@ -96,16 +96,14 @@ module Implementation : DBWriterS.S = struct
     |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
 
 
-  (** [a < b] in the tie-break between the attributes of two rows of a procedure that both have a
-      CFG or both have none, of which the greater is kept: in the capture database of a protobuf
-      capture, their canonical keys ({!CaptureFormat.canonical_attributes}); otherwise, and in the
-      analysis database, whose rows are Marshal, the stored bytes *)
-  let attributes_less (db : Database.id) a b =
-    match db with
-    | CaptureDatabase when CaptureFormat.write_protobuf () ->
-        Printf.sprintf "attr_key(%s) < attr_key(%s)" a b
-    | CaptureDatabase | AnalysisDatabase ->
-        Printf.sprintf "%s < %s" a b
+  (** [a < b] in the tie-break between two rows of a procedure that both have a CFG or both have
+      none, of which the greater is kept; each row is [(attributes, cfg, callees)]: the canonical
+      keys of the attributes, then of the bodies ({!CaptureFormat.canonical_attributes}) *)
+  let row_less (a_attrs, a_cfg, a_callees) (b_attrs, b_cfg, b_callees) =
+    Printf.sprintf
+      "(attr_key(%s) < attr_key(%s) OR (attr_key(%s) = attr_key(%s) AND body_key(%s, %s) < \
+       body_key(%s, %s)))"
+      a_attrs b_attrs a_attrs b_attrs a_cfg a_callees b_cfg b_callees
 
 
   let merge_procedures_table ~db ~to_db ~db_file =
@@ -137,7 +135,9 @@ module Implementation : DBWriterS.S = struct
                   ((main.cfg IS NULL) = (sub.cfg IS NULL) AND %s)
               |}
               to_db to_db
-              (attributes_less db "main.proc_attributes" "sub.proc_attributes") )
+              (row_less
+                 ("main.proc_attributes", "main.cfg", "main.callees")
+                 ("sub.proc_attributes", "sub.cfg", "sub.callees") ) )
 
 
   let merge_captures ~root ~infer_deps_file =
@@ -239,7 +239,7 @@ module Implementation : DBWriterS.S = struct
       (* The innermost SELECT returns 1 iff there is a row with the same procedure uid but which is strictly
          more defined than the one we are trying to store. This is either because the stored proc has a CFG
          and ours doesn't, or because the procedures are equally (un)defined but the attributes of the stored
-         one are greater ([attributes_less]). The latter is used purely to impose determinism.
+         one are greater ([row_less]). The latter is used purely to impose determinism.
 
          The outermost operation will insert or replace the given values only if the innermost query returns
          nothing. *)
@@ -261,7 +261,7 @@ module Implementation : DBWriterS.S = struct
             )
           )
         |}
-        (attributes_less db ":pattr" "proc_attributes")
+        (row_less (":pattr", ":cfg", ":callees") ("proc_attributes", "cfg", "callees"))
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in

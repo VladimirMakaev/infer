@@ -185,7 +185,7 @@ val expand_hack_alias_in_typ : t -> Typ.t -> Typ.t
 
 val to_protobuf : CaptureFormat.kind -> t -> string
 (** the stored protobuf form of a per-file ([Tenv]) or global ([GlobalTenv]) type environment,
-    whatever [--capture-format] says; readers must not depend on the order of the bindings *)
+    readers must not depend on the order of the bindings *)
 
 val of_protobuf : CaptureFormat.kind -> string -> t
 (** Dies on a row whose header or zstd frame (content size, checksum) is wrong, which covers every
@@ -200,12 +200,12 @@ val equal_for_codec : t -> t -> bool
 val force : t -> unit
 (** decode whatever a type environment read from a protobuf row has not decoded yet *)
 
-(** Marshal or protobuf ([--capture-format]); [deserialize] reads both *)
+(** the stored form, protobuf *)
 module SQLite : sig
-  include SqliteUtils.Data with type t = per_file
+  val serialize : source_file:string -> per_file -> Sqlite3.Data.t
+  (** [source_file]: the source file of the type environment, for [--capture-check-codec] *)
 
-  val check_codec : source_file:string -> t -> unit
-  (** [--capture-check-codec] on a type environment about to be stored *)
+  val deserialize : Sqlite3.Data.t -> per_file
 end
 
 val normalize : per_file -> per_file

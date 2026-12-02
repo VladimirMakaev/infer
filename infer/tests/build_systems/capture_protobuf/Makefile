@@ -3,10 +3,10 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# While capture has two formats, every test captures in protobuf and checks both codecs on every
-# value it stores (--capture-check-codec), through the .inferconfig files of the test tree. This
-# test fails if one of them does not say so, or if a capture made with the test configuration
-# stores anything but protobuf; and the analysis reports the same issues as clang_multiple_files.
+# Every test checks the capture codec on every value it stores (--capture-check-codec), through the
+# .inferconfig files of the test tree. This test fails if one of them does not say so, or if a
+# capture made with the test configuration did not run the check; and the analysis reports the same
+# issues as clang_multiple_files.
 
 TESTS_DIR = ../..
 

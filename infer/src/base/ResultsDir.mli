@@ -10,6 +10,10 @@ open! IStd
 module RunState : sig
   val add_run_to_sequence : unit -> unit
   (** add an entry with the current run date *)
+
+  val check_compatible : results_dir:string -> unit
+  (** dies unless the results directory [results_dir], about to be merged into this one, has this
+      build's format (database schema, capture schema major) *)
 end
 
 val get_path : ResultsDirEntryName.id -> string

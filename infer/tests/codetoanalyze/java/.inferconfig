@@ -1,5 +1,4 @@
 {
-  "capture-format": "protobuf",
   "capture-check-codec": true,
   "pulse-default-taint-config": true,
   "force-delete-results-dir": true,

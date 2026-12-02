@@ -118,7 +118,7 @@ def capture_suites():
 
 
 def train(out_dir, work):
-    samples = {i: 0 for i in DICTIONARIES}
+    collected = {i: [] for i in DICTIONARIES}
     for results_dir in capture_suites():
         for dict_id, (_, sources) in DICTIONARIES.items():
             by_dictionary = {}
@@ -128,12 +128,18 @@ def train(out_dir, work):
                         sys.exit(f"train.py: a value in {results_dir} is not protobuf")
                     frame = value[HEADER:]
                     by_dictionary.setdefault(frame_dictionary(frame), []).append(frame)
-            d = os.path.join(work, str(dict_id))
-            os.makedirs(d, exist_ok=True)
-            for payload in (p for i, fs in sorted(by_dictionary.items()) for p in payloads(i, fs)):
-                with open(os.path.join(d, str(samples[dict_id])), "wb") as f:
-                    f.write(payload)
-                samples[dict_id] += 1
+            for i, fs in sorted(by_dictionary.items()):
+                collected[dict_id].extend(payloads(i, fs))
+    samples = {}
+    for dict_id, payload_list in collected.items():
+        # in a fixed order: the order rows are stored in depends on the capture's parallelism, and
+        # the trained dictionary depends on the order of its samples
+        d = os.path.join(work, str(dict_id))
+        os.makedirs(d, exist_ok=True)
+        for n, payload in enumerate(sorted(payload_list)):
+            with open(os.path.join(d, "%08d" % n), "wb") as f:
+                f.write(payload)
+        samples[dict_id] = len(payload_list)
     for dict_id, (name, _) in DICTIONARIES.items():
         subprocess.run(
             ["zstd", "--train", "-q", "-T1", "-r", os.path.join(work, str(dict_id)),

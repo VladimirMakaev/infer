@@ -121,15 +121,7 @@ let canonical_attributes_key _ =
   in
   assert_bool "the two encodings differ" (not (String.equal stored swapped)) ;
   let key s = !CaptureFormat.canonical_attributes (Sqlite3.Data.BLOB s) in
-  assert_equal ~msg:"fields in another order, same key" (key stored) (key swapped) ;
-  let marshal =
-    match ProcAttributes.SQLite.serialize AnalysisDatabase attributes with
-    | BLOB s ->
-        s
-    | _ ->
-        assert_failure "attributes stored as a BLOB"
-  in
-  assert_equal ~msg:"Marshal, same key" (key stored) (key marshal)
+  assert_equal ~msg:"fields in another order, same key" (key stored) (key swapped)
 
 
 (* {2 Type environments} *)

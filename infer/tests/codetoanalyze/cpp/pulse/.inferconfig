@@ -1,5 +1,4 @@
 {
-  "capture-format": "protobuf",
   "capture-check-codec": true,
   "pulse-model-abort": ["ns1::ns2::fun_abort"],
   "pulse-model-cheap-copy-type":  "my_proj::CheapToCopy",

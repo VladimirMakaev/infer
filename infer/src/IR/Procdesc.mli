@@ -380,8 +380,8 @@ val is_too_big : Checker.t -> max_cfg_size:int -> t -> bool
     error and returns true. *)
 
 val to_protobuf : t -> string
-(** the stored protobuf form, whatever [--capture-format] says; the weak topological order and loop
-    heads are caches and are not stored *)
+(** the stored protobuf form; the weak topological order and loop heads are caches and are not
+    stored *)
 
 val of_protobuf : string -> t
 (** dies on a malformed value *)
@@ -395,17 +395,7 @@ val has_codec_caches : t -> bool
 
 (** per-procedure CFGs are stored in the SQLite "procedures" table as NULL if the procedure has no
     CFG *)
-module SQLite : sig
-  val serialize : Database.id -> t option -> Sqlite3.Data.t
-  (** for the given database: protobuf in the capture database if [--capture-format protobuf],
-      Marshal otherwise *)
-
-  val deserialize : Sqlite3.Data.t -> t option
-  (** either format *)
-
-  val check_codec : t -> unit
-  (** [--capture-check-codec] on a CFG that [serialize] has stored *)
-end
+module SQLite : SqliteUtils.Data with type t = t option
 
 val load : Procname.t -> t option
 (** CFG for the given proc name. [None] when the source code for the procedure was not captured (eg

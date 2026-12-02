@@ -101,8 +101,6 @@ external zstd_frame_dictionary : string -> int -> int = "capture_zstd_frame_dict
 
 external zstd_decompress : int -> string -> string -> int -> string = "capture_zstd_decompress"
 
-let write_protobuf () = Config.equal_capture_format Config.capture_format CaptureProtobuf
-
 let is_protobuf s = String.is_prefix s ~prefix:magic
 
 let wrap kind payload =
@@ -125,7 +123,8 @@ let die_malformed kind what =
 
 let payload kind s =
   let n = String.length s in
-  if not (is_protobuf s) then die_malformed kind "missing protobuf header" ;
+  if not (is_protobuf s) then
+    die_malformed kind "no protobuf header: captured by an older Infer, or not by Infer; recapture" ;
   if n < header_length then die_malformed kind (Printf.sprintf "truncated header (%d bytes)" n) ;
   let pos = String.length magic in
   let row_major = Char.to_int s.[pos] and row_minor = Char.to_int s.[pos + 1] in
@@ -156,5 +155,11 @@ let canonical_attributes : (Sqlite3.Data.t -> string) ref =
   ref (fun _ -> L.die InternalError "no canonical key registered for procedure attributes")
 
 
+let canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref =
+  ref (fun ~cfg:_ ~callees:_ ->
+      L.die InternalError "no canonical key registered for procedure bodies" )
+
+
 let register_sqlite_functions db =
-  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes))
+  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes)) ;
+  Sqlite3.create_fun2 db "body_key" (fun cfg callees -> BLOB (!canonical_body ~cfg ~callees))

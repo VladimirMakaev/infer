@@ -1,5 +1,4 @@
 {
-  "capture-format": "protobuf",
   "capture-check-codec": true,
   "annotation-reachability": true,
   "annotation-reachability-custom-pairs": [

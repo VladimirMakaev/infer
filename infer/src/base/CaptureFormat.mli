@@ -9,8 +9,8 @@ open! IStd
 
 (** The on-disk format of what capture stores for the analysis.
 
-    A value is stored either as an OCaml [Marshal] blob, readable only by the Infer binary that
-    wrote it, or as a protobuf message preceded by a header and compressed into one zstd frame:
+    Every value is stored as a protobuf message preceded by a header and compressed into one zstd
+    frame:
 
     {v
     "\000IPB" <schema major: 1 byte> <schema minor: 1 byte> <payload kind: 1 byte> <zstd frame>
@@ -18,17 +18,15 @@ open! IStd
 
     The frame records its content size and a checksum of its content, which the reader verifies, and
     names the dictionary it was compressed with (infer/src/captureproto/dict; 0 for none). A reader
-    refuses another major version and a newer minor one.
+    refuses another schema major version, a newer minor one and a dictionary it does not have, but
+    never another Infer binary: a capture can be analysed by a rebuilt Infer. A value without the
+    header (a Marshal blob of an older Infer) is refused.
 
-    A [Marshal] blob always starts with byte [0x84], so the first byte tells the two formats apart
-    and a database may mix them row by row.
-
-    When two rows of the capture database compete for one procedure and both or neither have a CFG,
-    the database keeps the one whose attributes compare greater (see [DBWriter]). A Marshal capture
-    compares the stored bytes, as it always has. A protobuf capture compares
-    {!canonical_attributes}, the protobuf payload of the decoded attributes, so the row kept depends
-    neither on the format each row was stored in nor on its bytes; it may differ from the row a
-    Marshal capture keeps. *)
+    When two rows of a database compete for one procedure, the one with a CFG wins; if both or
+    neither have one, the one whose attributes have the greater canonical key
+    ({!canonical_attributes}), then the one whose body has the greater canonical key
+    ({!canonical_body}). So the row kept depends neither on the order of the captures nor on the
+    bytes of the rows (see [DBWriter]). *)
 
 (** What a stored value holds; a value decoded as the wrong kind is refused. *)
 type kind = ProcAttributes | Cfg | ProcnameList | Tenv | IntegerWidths | GlobalTenv
@@ -47,11 +45,8 @@ val schema_digest : string
 val protos_digest : string
 (** the digest of the .proto files this build was compiled from *)
 
-val write_protobuf : unit -> bool
-(** whether capture stores protobuf ([--capture-format protobuf]) *)
-
 val is_protobuf : string -> bool
-(** whether a stored value is in the protobuf format, judged from its first bytes *)
+(** whether a stored value starts with the protobuf header *)
 
 val wrap : kind -> string -> string
 (** the stored form of a protobuf payload *)
@@ -66,9 +61,13 @@ val die_malformed : kind -> string -> 'a
 (** dies with a uniform message for a payload that does not decode *)
 
 val canonical_attributes : (Sqlite3.Data.t -> string) ref
-(** the duplicate-row tie-break key of stored procedure attributes, in either format: the protobuf
-    payload of the attributes they decode to, so it depends on neither the format nor the bytes they
-    were stored in; set by [ProcAttributes], which depends on this module *)
+(** the duplicate-row tie-break key of stored procedure attributes: the protobuf payload of the
+    attributes they decode to, so it does not depend on the bytes they were stored in; set by
+    [ProcAttributes], which depends on this module *)
+
+val canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref
+(** the same for a stored CFG (possibly NULL) and its callees, compared when the attributes are
+    equal; set by [Procdesc] *)
 
 val register_sqlite_functions : Sqlite3.db -> unit
-(** registers [attr_key(proc_attributes)] = {!canonical_attributes} on a connection *)
+(** registers [attr_key(proc_attributes)] and [body_key(cfg, callees)] on a connection *)

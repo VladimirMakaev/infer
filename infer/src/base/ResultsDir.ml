@@ -17,9 +17,9 @@ module RunState = struct
     let open Runstate_t in
     { run_sequence= []
     ; results_dir_format=
-        Printf.sprintf "db_filename: %s\ndb_schema: %s"
+        Printf.sprintf "db_filename: %s\ndb_schema: %s\ncapture_schema: %d"
           (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
-          Database.schema_hum }
+          Database.schema_hum CaptureFormat.major }
 
 
   let state : Runstate_t.t ref = ref state0
@@ -60,6 +60,25 @@ module RunState = struct
 
 
   let reset () = state := state0
+
+  let check_compatible ~results_dir =
+    let path = ResultsDirEntryName.get_path ~results_dir RunState in
+    match Atdgen_runtime.Util.Json.from_file Runstate_j.read_t path with
+    | {Runstate_t.results_dir_format} when String.equal results_dir_format state0.results_dir_format
+      ->
+        ()
+    | {Runstate_t.results_dir_format} ->
+        L.die UserError
+          "Cannot merge '%s': its format is@\n\
+          \  %s@\n\
+           but this Infer reads@\n\
+          \  %s@\n\
+           Recapture it with this Infer.@."
+          results_dir results_dir_format state0.results_dir_format
+    | exception e ->
+        L.die UserError "Cannot merge '%s': no readable results directory state '%s' (%s).@."
+          results_dir path (Exn.to_string e)
+
 
   let add_run_to_sequence () =
     let run =

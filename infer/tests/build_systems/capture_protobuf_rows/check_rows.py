@@ -169,7 +169,9 @@ def run(label, args, want_fail, diagnostic):
     r = subprocess.run([infer] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = r.stdout.decode(errors="replace")
     if want_fail:
-        check(r.returncode != 0 and diagnostic in out, f"{label}: exit {r.returncode}, diagnostic {diagnostic!r}")
+        # [diagnostic]: a string, or a tuple of acceptable ones
+        ok = any(d in out for d in (diagnostic if isinstance(diagnostic, tuple) else (diagnostic,)))
+        check(r.returncode != 0 and ok, f"{label}: exit {r.returncode}, diagnostic {diagnostic!r}")
     else:
         check(r.returncode == 0, f"{label}: exit {r.returncode}")
 
@@ -237,7 +239,7 @@ TENV = "malformed protobuf Tenv in the capture database"
 dst = corrupt("tenv-unknown-case", "source_files", "source_file", source, "type_environment", with_class_info(b"\xa0\x06\x01"))
 run("tenv unknown case: infer debug --capture-roundtrip", ["debug", "-o", str(dst), "--capture-roundtrip"], True, TENV)
 run("tenv unknown case: infer analyze", ["analyze", "-o", str(dst)], True, TENV)
-run("tenv unknown case: diagnostic", ["debug", "-o", str(dst), "--capture-roundtrip"], True, "no ClassInfo case 100 with wire type 0")
+run("tenv unknown case: diagnostic", ["debug", "-o", str(dst), "--capture-roundtrip"], True, "no class info case 100 with wire type 0")
 dst = corrupt("tenv-truncated-field", "source_files", "source_file", source, "type_environment", with_class_info(b"\x12\x05\x08\x01"))
 run("tenv nested message running past its parent: infer debug --capture-roundtrip", ["debug", "-o", str(dst), "--capture-roundtrip"], True, TENV)
 
@@ -291,11 +293,14 @@ def must_pass(label, column, key, value):
 for f in (4, 5, 24, 31, 34, 37, 38, 41):
     bad = enc_varint(f << 3) + b"\x01"
     must_fail(f"attributes field {f} as a varint, in a CFG", "cfg", uid,
-              attrs_rewrite(row, "cfg", lambda a: a + bad), CFG, f"procedure attributes: no field {f} with wire type 0")
+              attrs_rewrite(row, "cfg", lambda a: a + bad), CFG,
+              (f"procedure attributes: no field {f} with wire type 0", f"field {f} repeated"))
     must_fail(f"attributes field {f} as a varint, attributes row", "proc_attributes", attr_uid,
-              attrs_rewrite(attr_row, "attrs", lambda a: a + bad), ATTRS, f"procedure attributes: no field {f} with wire type 0")
+              attrs_rewrite(attr_row, "attrs", lambda a: a + bad), ATTRS,
+              (f"procedure attributes: no field {f} with wire type 0", f"field {f} repeated"))
 must_fail("attributes bool field 3 length-delimited, attributes row", "proc_attributes", attr_uid,
-          attrs_rewrite(attr_row, "attrs", lambda a: a + b"\x1a\x00"), ATTRS, "procedure attributes: no field 3 with wire type 2")
+          attrs_rewrite(attr_row, "attrs", lambda a: a + b"\x1a\x00"), ATTRS,
+          ("procedure attributes: no field 3 with wire type 2", "field 3 repeated"))
 
 # field keys: field number 0, 2^29 (one past the maximum), wire type 3; a field the schema does not
 # have, even with the largest field number, is malformed (rows of a newer minor are refused by their
@@ -311,7 +316,8 @@ must_fail("largest field number, unknown", "cfg", uid, append(row, enc_varint(((
 must_fail("schema_minor, now reserved", "cfg", uid, append(row, b"\x08\x01"), CFG, "no field 1 with wire type 0")
 procdesc = [v for n, w, v in fields(payload_of(row)) if n == 3][0]
 must_fail("a singular field twice", "cfg", uid, append(row, pack([(3, 2, procdesc)])), CFG, "field 3 repeated")
-must_fail("length past the row", "cfg", uid, with_payload(row, enc_varint((3 << 3) | 2) + b"\x7f" + payload_of(row)),
+must_fail("length past the row", "cfg", uid,
+          with_payload(row, enc_varint((3 << 3) | 2) + enc_varint(len(payload_of(row)) + 100) + payload_of(row)),
           CFG, "runs past its message")
 
 # the header and the frame: schema version, payload kind, dictionary, checksum, one whole frame
@@ -336,6 +342,8 @@ must_fail("wrong checksum", "cfg", uid, frame_edit(row, lambda f: bytes(f[:-1] +
 must_fail("truncated frame", "cfg", uid, row[:-5], CFG, "malformed protobuf Cfg")
 must_fail("bytes after the frame", "cfg", uid, row + b"\x00", CFG, "not exactly one zstd frame")
 must_fail("no frame", "cfg", uid, row[:HEADER], CFG, "no zstd frame after the header")
+must_fail("a Marshal value (an older Infer)", "cfg", uid, b"\x84\x95\xa6\xbe" + bytes(20), CFG,
+          "no protobuf header: captured by an older Infer")
 
 # an intern-table entry nobody refers to, malformed inside (Tables.types = 1, Typ.desc = 1 announcing
 # one missing byte): the analysis never decodes it, the round-trip check decodes every entry

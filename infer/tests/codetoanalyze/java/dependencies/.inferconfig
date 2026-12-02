@@ -1,5 +1,4 @@
 {
-  "capture-format": "protobuf",
   "capture-check-codec": true,
     "fragment-retains-view": false,
     "inefficient-keyset-iterator": false,

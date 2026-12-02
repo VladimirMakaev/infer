@@ -692,16 +692,24 @@ let procname_samples =
   { p_block= Block block_sig
   ; p_c= C c_function_sig
   ; p_csharp=
-      Procname.make_csharp ~class_name:name_samples.n_csharp_class ~return_type:(Some int_typ)
-        ~method_name:"M" ~parameters:[int_typ; struct_typ] ~kind:Static
+      (* C# procedure names take C# types only *)
+      Procname.make_csharp ~class_name:name_samples.n_csharp_class
+        ~return_type:(Some (Typ.mk (Tint IInt)))
+        ~method_name:"M"
+        ~parameters:[Typ.mk (Tint IInt); Typ.mk_ptr (Typ.mk_struct name_samples.n_csharp_class)]
+        ~kind:Static
   ; p_erlang= Procname.make_erlang ~module_name:"mod" ~function_name:"fn" ~arity:2
   ; p_hack=
       Procname.make_hack
         ~class_name:(Some (HackClassName.make ~namespace:"ns" "H"))
         ~function_name:"fn" ~arity:(Some 3)
   ; p_java=
-      Procname.make_java ~class_name:name_samples.n_java_class ~return_type:(Some ptr_typ)
-        ~method_name:"m" ~parameters:[int_typ; struct_typ] ~kind:Static
+      (* Java procedure names take Java types only *)
+      Procname.make_java ~class_name:name_samples.n_java_class
+        ~return_type:(Some (Typ.mk_ptr (Typ.mk_struct name_samples.n_java_class)))
+        ~method_name:"m"
+        ~parameters:[Typ.mk (Tint IInt); Typ.mk_ptr (Typ.mk_struct name_samples.n_java_class)]
+        ~kind:Static
   ; p_objc_cpp=
       ObjC_Cpp
         (Procname.ObjC_Cpp.make class_name "Klass" (CPPConstructor (Some "_ZN2ns5KlassC1Ev"))
