@@ -66,6 +66,7 @@ module SQLite = struct
   let check_codec ~source_file (widths : t) =
     Option.iter widths ~f:(fun widths ->
         IRCodecTypes.check_codec ~column:"integer widths" ~key:source_file ~equal:equal
+          ~marshal:(fun w -> Option.value_exn (deserialize (Marshalled.serialize (Some w))))
           ~protobuf:(fun w -> Option.value_exn (deserialize (BLOB (to_protobuf w))))
           widths )
 end

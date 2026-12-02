@@ -153,5 +153,10 @@ let canonical_attributes : (Sqlite3.Data.t -> string) ref =
   ref (fun _ -> L.die InternalError "no canonical key registered for procedure attributes")
 
 
+let canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref =
+  ref (fun ~cfg:_ ~callees:_ -> L.die InternalError "no canonical key registered for procedure bodies")
+
+
 let register_sqlite_functions db =
-  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes))
+  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes)) ;
+  Sqlite3.create_fun2 db "body_key" (fun cfg callees -> BLOB (!canonical_body ~cfg ~callees))

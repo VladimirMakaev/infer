@@ -14,6 +14,7 @@ MAKE_SOURCE = $(MAKE) -C $(SRC_DIR)
 ifeq ($(BUILD_C_ANALYZERS),yes)
 BUILD_SYSTEMS_TESTS += \
   backtrack_level \
+  capture_mixed_formats \
   capture_protobuf \
   capture_protobuf_rows \
   clang_compilation_db_escaped clang_compilation_db_failures clang_compilation_db_relpath \

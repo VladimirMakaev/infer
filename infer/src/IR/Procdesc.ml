@@ -1624,9 +1624,23 @@ module SQLite = struct
     IRCodecTypes.check_codec ~column:"cfg"
       ~key:(Procname.to_unique_id (get_proc_name pdesc))
       ~equal:equal_for_codec
+      ~marshal:(fun p -> read_back (Marshalled.serialize (Some p)))
       ~protobuf:(fun p -> read_back (BLOB (ProtobufCodec.to_bytes p)))
       pdesc
 end
+
+let () =
+  CaptureFormat.canonical_body :=
+    fun ~cfg ~callees ->
+      let cfg =
+        Option.value_map (SQLite.deserialize cfg) ~default:"" ~f:(fun pdesc ->
+            CaptureFormat.payload Cfg (ProtobufCodec.to_bytes pdesc) )
+      and callees =
+        CaptureFormat.payload ProcnameList
+          (IRCodec.encode_procname_list (IRCodec.ProcnameList.deserialize callees))
+      in
+      (* the length first, so that no CFG and callees read as another pair *)
+      Printf.sprintf "%010d" (String.length cfg) ^ cfg ^ callees
 
 let load_uid_ =
   let load_statement db =

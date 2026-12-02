@@ -755,20 +755,22 @@ let write_protobuf_to (db : Database.id) =
   match db with CaptureDatabase -> CaptureFormat.write_protobuf () | AnalysisDatabase -> false
 
 
-(** [--capture-check-codec]: [protobuf value] stores [value] in protobuf and reads it back with the
-    analysis's reader; dies, naming the [column] and its [key], unless that gives back [value] *)
-let check_codec ~column ~key ~equal ~protobuf value =
+(** [--capture-check-codec]: [marshal value] and [protobuf value] store [value] in each format and
+    read it back with the analysis's reader; dies, naming the [column] and its [key], unless both
+    give back [value] *)
+let check_codec ~column ~key ~equal ~marshal ~protobuf value =
   if Config.capture_check_codec then
-    match protobuf value with
-    | decoded ->
-        if not (equal value decoded) then
-          L.die InternalError
-            "--capture-check-codec: the %s of %s does not read back from protobuf as the value \
-             written"
-            column key
-    | exception e ->
-        L.die InternalError "--capture-check-codec: the %s of %s does not read back from protobuf: %s"
-          column key (Exn.to_string e)
+    List.iter [("Marshal", marshal); ("protobuf", protobuf)] ~f:(fun (format, roundtrip) ->
+        match roundtrip value with
+        | decoded ->
+            if not (equal value decoded) then
+              L.die InternalError
+                "--capture-check-codec: the %s of %s does not read back from %s as the value \
+                 written"
+                column key format
+        | exception e ->
+            L.die InternalError "--capture-check-codec: the %s of %s does not read back from %s: %s"
+              column key format (Exn.to_string e) )
 
 
 let encode_procname_list (procnames : Procname.t list) =

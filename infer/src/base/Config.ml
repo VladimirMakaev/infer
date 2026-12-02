@@ -1016,9 +1016,9 @@ and capture_format =
 and capture_check_codec =
   CLOpt.mk_bool ~long:"capture-check-codec"
     "While capturing, encode every value stored in the capture database, and the global type \
-     environment, in protobuf, decode it with the analysis's reader, and fail unless that gives \
-     back the value written. The tests turn this on, so that the protobuf codec is checked on every \
-     value every test captures."
+     environment, in both capture formats, decode each with the analysis's reader, and fail unless \
+     both give back the value written. The tests turn this on so that both formats are checked on \
+     every test capture."
 
 
 and capture_roundtrip =

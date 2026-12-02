@@ -21,12 +21,11 @@ open! IStd
     A [Marshal] blob always starts with byte [0x84], so the first byte tells the two formats apart
     and a database may mix them row by row.
 
-    When two rows of the capture database compete for one procedure and both or neither have a CFG,
-    the database keeps the one whose attributes compare greater (see [DBWriter]). A Marshal capture
-    compares the stored bytes, as it always has. A protobuf capture compares
-    {!canonical_attributes}, the protobuf payload of the decoded attributes, so the row kept depends
-    neither on the format each row was stored in nor on its bytes; it may differ from the row a
-    Marshal capture keeps. *)
+    When two rows of the capture database compete for one procedure, the one with a CFG wins; if
+    both or neither have one, the one whose attributes have the greater canonical key
+    ({!canonical_attributes}), then the one whose body has the greater canonical key
+    ({!canonical_body}). So the row kept depends neither on the format each row was stored in, nor
+    on the order of the captures, nor on the Infer binary (see [DBWriter]). *)
 
 (** What a stored value holds; a value decoded as the wrong kind is refused. *)
 type kind = ProcAttributes | Cfg | ProcnameList | Tenv | IntegerWidths | GlobalTenv
@@ -68,5 +67,9 @@ val canonical_attributes : (Sqlite3.Data.t -> string) ref
     payload of the attributes they decode to, so it depends on neither the format nor the bytes they
     were stored in; set by [ProcAttributes], which depends on this module *)
 
+val canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref
+(** the same for a stored CFG (possibly NULL) and its callees, compared when the attributes are
+    equal; set by [Procdesc] *)
+
 val register_sqlite_functions : Sqlite3.db -> unit
-(** registers [attr_key(proc_attributes)] = {!canonical_attributes} on a connection *)
+(** registers [attr_key(proc_attributes)] and [body_key(cfg, callees)] on a connection *)

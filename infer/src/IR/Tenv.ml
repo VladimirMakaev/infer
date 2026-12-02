@@ -415,6 +415,9 @@ module SQLite = struct
               L.die InternalError "a stored type environment reads back as the global one"
         in
         IRCodecTypes.check_codec ~column:"type environment" ~key:source_file ~equal:equal_for_codec
+          ~marshal:(fun tenv ->
+            force tenv ;
+            read_back (TypenameHash.with_hashtable Serializer.serialize tenv.table) )
           ~protobuf:(fun tenv -> read_back (BLOB (ProtobufCodec.encode Tenv tenv)))
           tenv
 end
@@ -464,6 +467,9 @@ let write tenv tenv_filename =
   let tenv_path = DB.filename_to_string tenv_filename in
   force tenv ;
   IRCodecTypes.check_codec ~column:"global type environment" ~key:tenv_path ~equal:equal_for_codec
+    ~marshal:(fun tenv ->
+      TypenameHash.with_hashtable (fun h -> Marshal.to_string h []) tenv.table
+      |> fun s -> of_table (TypenameHash.wrap_hashtable (Marshal.from_string s 0)) )
     ~protobuf:(fun tenv -> ProtobufCodec.decode GlobalTenv (ProtobufCodec.encode GlobalTenv tenv))
     tenv ;
   TypenameHash.with_hashtable

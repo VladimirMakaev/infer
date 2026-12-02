@@ -473,6 +473,7 @@ module ProcnameList = struct
   let check_codec ~column ~key procnames =
     check_codec ~column ~key
       ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      ~marshal:(fun l -> deserialize (Procname.SQLiteList.serialize l))
       ~protobuf:(fun l -> deserialize (BLOB (encode_procname_list l)))
       procnames
 end

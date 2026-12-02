@@ -770,6 +770,7 @@ module SQLite = struct
     IRCodecTypes.check_codec ~column:"attributes"
       ~key:(Procname.to_unique_id attributes.proc_name)
       ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      ~marshal:(fun a -> deserialize (Marshalled.serialize a))
       ~protobuf:(fun a -> deserialize (BLOB (to_protobuf a)))
       attributes
 end

@@ -38,6 +38,7 @@ duplicates.txt
 /infer/tests/build_systems/capture_protobuf/config.test
 /infer/tests/build_systems/capture_protobuf_rows/*.test
 /infer/tests/build_systems/capture_protobuf_rows/rows-work/
+/infer/tests/build_systems/capture_mixed_formats/mixed.test
 /infer/tests/build_systems/clang_compilation_db_escaped/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_failures/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_relpath/compile_commands.json
