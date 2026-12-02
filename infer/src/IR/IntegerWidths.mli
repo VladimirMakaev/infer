@@ -18,7 +18,15 @@ val java : t
 val load : SourceFile.t -> t option
 
 module SQLite : sig
+  val to_protobuf : t -> string
+  (** the stored protobuf form *)
+
+  val of_protobuf : string -> t
+  (** dies on a malformed value *)
+
   val serialize : t option -> Sqlite3.Data.t
+
+  val deserialize : Sqlite3.Data.t -> t option
 end
 
 val width_of_ikind : t -> Typ.ikind -> int

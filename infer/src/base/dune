@@ -52,7 +52,13 @@
    ppx_variants_conv
    ppx_yojson_conv
    inferppx))
+ (foreign_stubs
+  (language c)
+  (names capture_zstd_stubs))
+ (c_library_flags -lzstd)
  (preprocessor_deps
+  (glob_files ../captureproto/dict/*.zdict)
+  (glob_files ../captureproto/*.proto)
   (glob_files ../../documentation/checkers/*.md)
   (glob_files ../../documentation/issues/*.md)))
 

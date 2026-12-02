@@ -1395,3 +1395,41 @@ module UnitCache = struct
     let cache_set pname value = cache := Some (pname, value) in
     (cache_get, cache_set)
 end
+
+(** Representations for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type java_repr = Java.t =
+    { method_name: string
+    ; parameters: Typ.t list
+    ; class_name: Typ.Name.t
+    ; return_type: Typ.t option
+    ; kind: Java.kind }
+
+  type csharp_repr = CSharp.t =
+    { method_name: string
+    ; parameters: Typ.t list
+    ; class_name: Typ.Name.t
+    ; return_type: Typ.t option
+    ; kind: CSharp.kind }
+
+  type erlang_repr = Erlang.t = {module_name: string; function_name: string; arity: int}
+
+  type hack_repr = Hack.t =
+    {class_name: HackClassName.t option; function_name: string; arity: int option}
+
+  let java_to_repr (x : Java.t) : java_repr = x
+
+  let java_of_repr (x : java_repr) : Java.t = x
+
+  let csharp_to_repr (x : CSharp.t) : csharp_repr = x
+
+  let csharp_of_repr (x : csharp_repr) : CSharp.t = x
+
+  let erlang_to_repr (x : Erlang.t) : erlang_repr = x
+
+  let erlang_of_repr (x : erlang_repr) : Erlang.t = x
+
+  let hack_to_repr (x : Hack.t) : hack_repr = x
+
+  let hack_of_repr (x : hack_repr) : Hack.t = x
+end

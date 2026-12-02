@@ -46,3 +46,13 @@ let classname {classname} = classname
 
 let pp_with_verbosity ~verbose fmt t =
   if verbose then pp fmt t else F.pp_print_string fmt (classname t)
+
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t = {classname: string; namespace: string option}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

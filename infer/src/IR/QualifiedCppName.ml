@@ -124,3 +124,12 @@ module Match = struct
     let normalized_qualifiers = strip_template_args quals in
     Str.string_match matcher (to_separated_string ~sep:matching_separator normalized_qualifiers) 0
 end
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

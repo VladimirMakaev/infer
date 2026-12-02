@@ -1,0 +1,193 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// Protobuf encoding of the capture database: one envelope message per stored column. A stored
+// value is the CaptureFormat header (magic, major version, payload kind, payload length) followed
+// by one of the *Row messages below. Compatibility policy: see capture_typ.proto.
+
+syntax = "proto3";
+
+package infer.capture.v1;
+
+import "capture_typ.proto";
+import "capture_procname.proto";
+import "capture_sil.proto";
+
+// Per-row intern tables: protobuf has no sharing, so values that repeat within a row are stored
+// once and referenced by index. An entry only references entries of the same row.
+message Tables {
+  repeated Typ types = 1;
+  repeated TypName names = 2;
+  repeated Procname procnames = 3;
+  repeated bytes files = 4;  // SourceFile.t in its existing tagged text form
+}
+
+message Formal {
+  Mangled name = 1;
+  uint32 typ = 2;
+  AnnotItem annot = 3;
+}
+
+message VarData {
+  Mangled name = 1;
+  uint32 typ = 2;
+  bool modify_in_block = 3;
+  Ident tmp_id = 4;  // absent = None
+  bool is_constexpr = 5;
+  bool is_declared_unused = 6;
+  bool is_structured_binding = 7;
+  bool has_cleanup_attribute = 8;
+}
+
+message BlockAsArg {
+  uint32 passed_to = 1;  // index into Tables.procnames
+  bool passed_as_noescape_block = 2;
+  bool in_outer_block = 3;
+}
+
+message ObjcAccessor {
+  oneof a {
+    StructField objc_getter = 1;
+    StructField objc_setter = 2;
+  }
+}
+
+message SentinelAttr {
+  sint64 first = 1;
+  sint64 second = 2;
+}
+
+message ProcAttributes {
+  uint32 access = 1;
+  repeated CapturedVar captured = 2;
+  bool changed = 3;
+  repeated bytes exceptions = 4;
+  repeated Formal formals = 5;
+  repeated sint64 const_formals = 6;
+  repeated sint64 reference_formals = 7;
+  bool is_abstract = 8;
+  bool is_bridge_method = 9;
+  bool is_cpp_const_member_fun = 10;
+  bool is_cpp_copy_assignment = 11;
+  bool is_cpp_copy_ctor = 12;
+  bool is_cpp_move_ctor = 13;
+  bool is_static_ctor = 14;
+  bool is_cpp_deleted = 15;
+  bool is_cpp_implicit = 16;
+  bool is_defined = 17;
+  bool is_java_synchronized_method = 18;
+  bool is_csharp_synchronized_method = 19;
+  bool is_async = 20;
+  bool is_closure_wrapper = 21;
+  bool swift_captures_self_weakly = 22;
+  bool is_hack_wrapper = 23;
+  BlockAsArg block_as_arg_attributes = 24;  // absent = None
+  bool is_no_return = 25;
+  bool is_objc_arc_on = 26;
+  bool is_specialized = 27;
+  bool is_synthetic_method = 28;
+  bool is_clang_variadic = 29;
+  optional sint64 hack_variadic_position = 30;
+  repeated bytes python_args = 31;
+  SentinelAttr sentinel_attr = 32;  // absent = None
+  uint32 clang_method_kind = 33;
+  Location loc = 34;
+  Location loc_instantiated = 35;  // absent = None
+  uint32 translation_unit = 36;  // index into Tables.files
+  repeated VarData locals = 37;
+  ObjcAccessor objc_accessor = 38;  // absent = None
+  uint32 proc_name = 39;  // index into Tables.procnames
+  uint32 ret_type = 40;
+  AnnotItem ret_annots = 41;
+  bool has_added_return_param = 42;
+  bool is_ret_type_pod = 43;
+  bool is_ret_constexpr = 44;
+}
+
+message StmtNodeKind {
+  bytes kind = 1;  // constructor name
+  optional bytes arg = 2;  // payload of the constructors that carry a string or a destruction kind
+}
+
+message PruneNodeKind {
+  bool branch = 1;
+  uint32 if_kind = 2;
+  uint32 kind = 3;  // prune_node_kind code
+}
+
+message NodeKind {
+  oneof k {
+    bool start_node = 1;
+    bool exit_node = 2;
+    StmtNodeKind stmt_node = 3;
+    bool join_node = 4;
+    PruneNodeKind prune_node = 5;
+    bytes skip_node = 6;
+  }
+}
+
+message Node {
+  sint64 id = 1;
+  optional sint64 dist_exit = 2;
+  sint64 wto_index = 3;
+  repeated sint64 exn = 4;
+  repeated Instr instrs = 5;
+  NodeKind kind = 6;
+  Location loc = 7;
+  repeated sint64 preds = 8;
+  uint32 pname = 9;  // index into Tables.procnames
+  repeated sint64 succs = 10;
+  optional sint64 code_block_exit = 11;
+}
+
+message Procdesc {
+  ProcAttributes attributes = 1;
+  repeated Node nodes = 2;  // in Procdesc order
+  sint64 nodes_num = 3;
+  // start and exit nodes: the id of a node of [nodes], or the node itself when it is not one of them
+  sint64 start_node = 4;
+  sint64 exit_node = 5;
+  Node start_node_detached = 6;
+  Node exit_node_detached = 7;
+}
+
+message ProcAttributesRow {
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
+  Tables tables = 2;
+  ProcAttributes attributes = 3;
+}
+
+message CfgRow {
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
+  Tables tables = 2;
+  Procdesc procdesc = 3;
+}
+
+message ProcnameListRow {
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
+  Tables tables = 2;
+  repeated uint32 procnames = 3;
+}
+
+message TenvEntry {
+  uint32 name = 1;  // index into Tables.names
+  StructDef def = 2;
+}
+
+// a per-file type environment, and the global type environment file
+message TenvRow {
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
+  Tables tables = 2;
+  repeated TenvEntry entries = 3;  // sorted by Typ.Name.compare
+}
+
+message IntegerWidthsRow {
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
+  sint64 char_width = 2;
+  sint64 short_width = 3;
+  sint64 int_width = 4;
+  sint64 long_width = 5;
+  sint64 longlong_width = 6;
+}

@@ -394,3 +394,13 @@ val is_csharp_type : t -> bool
 
 val is_java_type : t -> bool
 (** is [t] a type produced by the Java frontend? *)
+
+(** Representations for the protobuf capture codec ([IRCodec]) only: the codec must rebuild values
+    exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type quals_repr = {is_const: bool; is_reference: bool; is_restrict: bool; is_volatile: bool}
+
+  val quals_to_repr : type_quals -> quals_repr
+
+  val quals_of_repr : quals_repr -> type_quals
+end

@@ -23,3 +23,13 @@ val pp_with_verbosity : verbose:bool -> Format.formatter -> t -> unit
 (** if [verbose] then print namespace if present, otherwise only print class *)
 
 val classname : t -> string
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type repr = {classname: string; namespace: string option}
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

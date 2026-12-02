@@ -183,6 +183,23 @@ val expand_hack_alias : t -> Typ.name -> Typ.name option [@@warning "-unused-val
 
 val expand_hack_alias_in_typ : t -> Typ.t -> Typ.t
 
+val to_protobuf : CaptureFormat.kind -> t -> string
+(** the stored protobuf form of a per-file ([Tenv]) or global ([GlobalTenv]) type environment,
+    readers must not depend on the order of the bindings *)
+
+val of_protobuf : CaptureFormat.kind -> string -> t
+(** Dies on a row whose header or zstd frame (content size, checksum) is wrong, which covers every
+    byte of the row. Lazy: a struct is decoded strictly, and its values checked, when first looked
+    up (see {!force}), so a malformed struct that is never looked up is not reported;
+    [--capture-check-codec] decodes them all before capture stores the row. Of entries with equal
+    names, the last one is the struct of that name, under its own name. *)
+
+val equal_for_codec : t -> t -> bool
+(** the same bindings, compared structurally, including the fields the derived comparisons ignore *)
+
+val force : t -> unit
+(** decode whatever a type environment read from a protobuf row has not decoded yet *)
+
 module SQLite : SqliteUtils.Data with type t = per_file
 
 val normalize : per_file -> per_file

@@ -108,3 +108,17 @@ val to_string : t -> string
 val two : t
 
 val zero : t
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type signedness_repr = Signed | Unsigned
+
+  type pointerness_repr = NotPointer | Pointer
+
+  type repr = {signedness: signedness_repr; i: Z.t; pointerness: pointerness_repr}
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

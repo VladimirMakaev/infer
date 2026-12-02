@@ -71,3 +71,17 @@ val patterns_match : Str.regexp list -> t -> bool
 
 val pp : F.formatter -> t -> unit
 (** Pretty print a field name. *)
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type repr =
+    { class_name: Typ.Name.t
+    ; field_name: string
+    ; captured_data: captured_data option
+    ; is_weak: bool option }
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

@@ -104,3 +104,21 @@ val to_string : t -> string
 (** Convert an identifier to a string. *)
 
 val hashqueue_of_sequence : ?init:unit HashQueue.t -> t Sequence.t -> unit HashQueue.t
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only: the codec must
+    rebuild values exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type name_repr = Primed | Normal | Footprint | Spec | FromString of string
+
+  type kind_repr = KNone | KFootprint | KNormal | KPrimed
+
+  type repr = {kind: kind_repr; name: name_repr; stamp: int}
+
+  val name_to_repr : name -> name_repr
+
+  val name_of_repr : name_repr -> name
+
+  val to_repr : t -> repr
+
+  val of_repr : repr -> t
+end

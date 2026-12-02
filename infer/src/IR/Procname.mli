@@ -492,3 +492,41 @@ val is_hack_invoke : t -> bool
 val is_hack_late_binding : t -> bool
 
 val is_hack_xinit : t -> bool
+
+(** Representations for the protobuf capture codec ([IRCodec]) only: the codec must rebuild values
+    exactly, including fields that comparison ignores. *)
+module Codec : sig
+  type java_repr =
+    { method_name: string
+    ; parameters: Typ.t list
+    ; class_name: Typ.Name.t
+    ; return_type: Typ.t option
+    ; kind: Java.kind }
+
+  type csharp_repr =
+    { method_name: string
+    ; parameters: Typ.t list
+    ; class_name: Typ.Name.t
+    ; return_type: Typ.t option
+    ; kind: CSharp.kind }
+
+  type erlang_repr = {module_name: string; function_name: string; arity: int}
+
+  type hack_repr = {class_name: HackClassName.t option; function_name: string; arity: int option}
+
+  val java_to_repr : Java.t -> java_repr
+
+  val java_of_repr : java_repr -> Java.t
+
+  val csharp_to_repr : CSharp.t -> csharp_repr
+
+  val csharp_of_repr : csharp_repr -> CSharp.t
+
+  val erlang_to_repr : Erlang.t -> erlang_repr
+
+  val erlang_of_repr : erlang_repr -> Erlang.t
+
+  val hack_to_repr : Hack.t -> hack_repr
+
+  val hack_of_repr : hack_repr -> Hack.t
+end

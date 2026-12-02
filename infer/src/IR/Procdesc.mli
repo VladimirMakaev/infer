@@ -379,6 +379,20 @@ val is_too_big : Checker.t -> max_cfg_size:int -> t -> bool
 (** Check if the CFG of the procedure is too big to analyze. If it is too big, it logs an internal
     error and returns true. *)
 
+val to_protobuf : t -> string
+(** the stored protobuf form; the weak topological order and loop heads are caches and are not
+    stored *)
+
+val of_protobuf : string -> t
+(** dies on a malformed value *)
+
+val equal_for_codec : t -> t -> bool
+(** structural equality of everything the protobuf codec stores, including the fields that the
+    derived comparisons ignore *)
+
+val has_codec_caches : t -> bool
+(** whether the weak topological order or the loop heads, which the codec does not store, are set *)
+
 (** per-procedure CFGs are stored in the SQLite "procedures" table as NULL if the procedure has no
     CFG *)
 module SQLite : SqliteUtils.Data with type t = t option

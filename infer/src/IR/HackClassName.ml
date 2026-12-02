@@ -66,3 +66,13 @@ let extract_curry_info {classname} =
   let sep1_end = sep1_start + String.length sep1 in
   let shortprocname = String.sub classname ~pos:sep1_end ~len:(sep2_start - sep1_end) in
   Some (typename, shortprocname)
+
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type repr = t = {namespace: string option; classname: string}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

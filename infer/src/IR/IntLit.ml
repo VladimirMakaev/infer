@@ -170,3 +170,16 @@ let pp f intlit = if isnull intlit then F.pp_print_string f "null" else Z.pp_pri
 let to_string i = F.asprintf "%a" pp i
 
 let equal i1 i2 = eq i1 i2
+
+(** The representation of [t], for the protobuf capture codec ([IRCodec]) only. *)
+module Codec = struct
+  type signedness_repr = signedness = Signed | Unsigned
+
+  type pointerness_repr = pointerness = NotPointer | Pointer
+
+  type repr = t = {signedness: signedness_repr; i: Z.t; pointerness: pointerness_repr}
+
+  let to_repr (x : t) : repr = x
+
+  let of_repr (x : repr) : t = x
+end

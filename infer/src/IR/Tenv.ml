@@ -13,17 +13,127 @@ open Option.Monad_infix
 
 module TypenameHash = Concurrent.MakeHashtbl (Typ.Name.Hash)
 
-type t = Struct.t TypenameHash.t
+(** A type environment read from a protobuf row keeps the structs it has not decoded yet, and finds
+    them by name: by a hash of the parts of their qualified names ([by_key]; names decoded only to
+    tell candidates apart), or for the other kinds of names by their decoded names ([by_name]).
+
+    A row may hold several entries with equal names. As when every entry is decoded in order into a
+    hashtable, the last of them is the struct of that name, whatever is looked up, replaced or
+    forced first: a lookup decodes the last entry of the name and retires the others, and forcing
+    decodes the remaining entries in order. *)
+type lazy_src =
+  { row: IRCodecDirect.tenv_row
+  ; kind: CaptureFormat.kind
+  ; by_name: int list Typ.Name.Hash.t
+  ; by_key: (int, int list) Stdlib.Hashtbl.t
+  ; consumed: Bytes.t  (** entries decoded into [table], or superseded *)
+  ; mutable remaining: int
+  ; mutex: IMutex.t }
+
+type t = {table: Struct.t TypenameHash.t; mutable src: lazy_src option}
+
+let of_table table = {table; src= None}
+
+let entry_name src i = IRCodecDirect.tenv_entry_name src.kind src.row src.row.entries.(i)
+
+let entry_struct src i = IRCodecDirect.tenv_entry_struct src.kind src.row src.row.entries.(i)
+
+let live src i = Char.equal (Bytes.get src.consumed i) '\000'
+
+let consume t src i =
+  if live src i then (
+    Bytes.set src.consumed i '\001' ;
+    src.remaining <- src.remaining - 1 ;
+    if Int.equal src.remaining 0 then t.src <- None )
+
+
+(** the pending entries named [name], under [src.mutex] *)
+let pending_entries src name =
+  let named =
+    Option.value (Typ.Name.Hash.find_opt src.by_name name) ~default:[] |> List.filter ~f:(live src)
+  in
+  let keyed =
+    match IRCodecDirect.query_key name with
+    | None ->
+        []
+    | Some k ->
+        Option.value (Stdlib.Hashtbl.find_opt src.by_key k) ~default:[]
+        |> List.filter ~f:(fun i -> live src i && Typ.Name.equal (entry_name src i) name)
+  in
+  named @ keyed
+
+
+(** decode every pending struct; afterwards [t.table] is the whole type environment *)
+let force t =
+  match t.src with
+  | None ->
+      ()
+  | Some src ->
+      IMutex.critical_section src.mutex ~f:(fun () ->
+          if Option.is_some t.src then
+            for i = 0 to Array.length src.row.entries - 1 do
+              if live src i then (
+                TypenameHash.replace t.table (entry_name src i) (entry_struct src i) ;
+                consume t src i )
+            done )
+
+
+let find_opt t name =
+  match TypenameHash.find_opt t.table name with
+  | Some _ as found ->
+      found
+  | None -> (
+    match t.src with
+    | None ->
+        None
+    | Some src ->
+        IMutex.critical_section src.mutex ~f:(fun () ->
+            match pending_entries src name with
+            | [] ->
+                (* decoded meanwhile by another domain, or not in this type environment *)
+                TypenameHash.find_opt t.table name
+            | i :: _ as entries ->
+                let last = List.fold entries ~init:i ~f:max in
+                let s = entry_struct src last in
+                (* under the row's own name, as [force] would: [name] may be only equal to it for the
+                   analysis (e.g. not in [is_union]). Inserted before marking consumed, so that a
+                   concurrent reader finds it in one of them. *)
+                TypenameHash.replace t.table (entry_name src last) s ;
+                List.iter entries ~f:(consume t src) ;
+                Some s ) )
+
+
+let replace t name s =
+  match t.src with
+  | None ->
+      TypenameHash.replace t.table name s
+  | Some src ->
+      (* both under the mutex, the table first: a concurrent [find_opt] that misses [t.table] then
+         waits for the mutex and finds [s], never a retired pending entry *)
+      IMutex.critical_section src.mutex ~f:(fun () ->
+          TypenameHash.replace t.table name s ;
+          List.iter (pending_entries src name) ~f:(consume t src) )
+
 
 let pp fmt (tenv : t) =
-  TypenameHash.iter (fun name typ -> F.fprintf fmt "%a@\n@," (Struct.pp Pp.text name) typ) tenv
+  force tenv ;
+  TypenameHash.iter
+    (fun name typ -> F.fprintf fmt "%a@\n@," (Struct.pp Pp.text name) typ)
+    tenv.table
 
 
-let length tenv = TypenameHash.length tenv
+let length tenv =
+  (* entries with equal names count once: decode them all *)
+  force tenv ;
+  TypenameHash.length tenv.table
 
-let fold tenv ~init ~f = TypenameHash.fold f tenv init
 
-let create () = TypenameHash.create 1000
+let fold tenv ~init ~f =
+  force tenv ;
+  TypenameHash.fold f tenv.table init
+
+
+let create () = of_table (TypenameHash.create 1000)
 
 (** Construct a struct type in a type environment *)
 let mk_struct tenv ?default ?fields ?statics ?methods ?exported_objc_methods ?supers ?objc_protocols
@@ -36,24 +146,23 @@ let mk_struct tenv ?default ?fields ?statics ?methods ?exported_objc_methods ?su
         Struct.internal_mk_struct ?default ?fields ?statics ?methods ?exported_objc_methods ?supers
           ?objc_protocols ?annots ?class_info ?dummy ?source_file name
       in
-      TypenameHash.replace tenv name struct_typ ;
+      replace tenv name struct_typ ;
       struct_typ
 
 
 (** Look up a name in the given type environment. *)
 let lookup tenv name : Struct.t option =
   let result =
-    match TypenameHash.find_opt tenv name with
+    match find_opt tenv name with
     | Some _ as some_s ->
         some_s
     | None -> (
       (* ToDo: remove the following additional lookups once C/C++ interop is resolved *)
       match (name : Typ.Name.t) with
       | CStruct m ->
-          TypenameHash.find_opt tenv
-            (CppClass {name= m; template_spec_info= NoTemplate; is_union= false})
+          find_opt tenv (CppClass {name= m; template_spec_info= NoTemplate; is_union= false})
       | CppClass {name= m; template_spec_info= NoTemplate} ->
-          TypenameHash.find_opt tenv (CStruct m)
+          find_opt tenv (CStruct m)
       | _ ->
           None )
   in
@@ -201,6 +310,70 @@ let pp_per_file fmt = function
       F.fprintf fmt "FileLocal @[<v>%a@]" pp tenv
 
 
+(** protobuf encoding of a type environment *)
+module ProtobufCodec = struct
+  module PR = CaptureProto.Capture_row
+
+  let encode kind (tenv : t) =
+    let enc = IRCodecTypes.Enc.create () in
+    let entries =
+      fold tenv ~init:[] ~f:(fun name def acc -> (name, def) :: acc)
+      |> List.sort ~compare:(fun (name1, _) (name2, _) -> Typ.Name.compare name1 name2)
+      |> List.map ~f:(fun (name, def) ->
+          let name = IRCodecTypes.encode_name enc name in
+          let def = IRCodecTypes.encode_struct enc def in
+          PR.make_tenv_entry ~name ~def () )
+    in
+    IRCodecTypes.to_bytes kind PR.encode_pb_tenv_row
+      (PR.make_tenv_row ~tables:(IRCodecTypes.Enc.tables enc) ~entries ())
+
+
+  (** The row's frame is verified at load (size and checksum, {!CaptureFormat.payload}); a struct is
+      decoded strictly, and checked, when it is decoded. Decoding is lazy: the structs are decoded
+      when first looked up, and the names of C, C++ and Objective-C structs are not decoded at load
+      either: they are found by a hash of the parts of their qualified names
+      ({!IRCodecDirect.entry_name_key}). *)
+  let decode kind s : t =
+    let row = IRCodecDirect.tenv_row kind s in
+    let n = Array.length row.entries in
+    let by_name = Typ.Name.Hash.create 16 in
+    let by_key = Stdlib.Hashtbl.create n in
+    Array.iteri row.entries ~f:(fun i ((name_ix, _, _) as e) ->
+        match IRCodecDirect.guard kind (fun () -> IRCodecDirect.entry_name_key row.dec name_ix) with
+        | Some k ->
+            Stdlib.Hashtbl.replace by_key k
+              (i :: Option.value (Stdlib.Hashtbl.find_opt by_key k) ~default:[])
+        | None ->
+            let name = IRCodecDirect.tenv_entry_name kind row e in
+            Typ.Name.Hash.replace by_name name
+              (i :: Option.value (Typ.Name.Hash.find_opt by_name name) ~default:[]) ) ;
+    { table= TypenameHash.create (max 16 (n / 8))
+    ; src=
+        ( if Int.equal n 0 then None
+          else
+            Some
+              { row
+              ; kind
+              ; by_name
+              ; by_key
+              ; consumed= Bytes.make n '\000'
+              ; remaining= n
+              ; mutex= IMutex.create () } ) }
+end
+
+let to_protobuf = ProtobufCodec.encode
+
+let of_protobuf = ProtobufCodec.decode
+
+let equal_for_codec t1 t2 =
+  let bindings t =
+    fold t ~init:[] ~f:(fun name def acc -> (name, def) :: acc)
+    |> List.sort ~compare:(fun (n1, _) (n2, _) -> Typ.Name.compare n1 n2)
+  in
+  (* polymorphic comparison: it sees the fields that the derived comparisons ignore *)
+  Int.equal (Stdlib.compare (bindings t1) (bindings t2)) 0
+
+
 module SQLite : SqliteUtils.Data with type t = per_file = struct
   module Serializer = SqliteUtils.MarshalledDataNOTForComparison (struct
     type nonrec t = Struct.t Typ.Name.Hash.t
@@ -214,27 +387,30 @@ module SQLite : SqliteUtils.Data with type t = per_file = struct
     | Global ->
         Sqlite3.Data.TEXT global_string
     | FileLocal tenv ->
-        TypenameHash.with_hashtable Serializer.serialize tenv
+        force tenv ;
+        TypenameHash.with_hashtable Serializer.serialize tenv.table
 
 
   let deserialize = function
     | Sqlite3.Data.TEXT g when String.equal g global_string ->
         Global
     | blob ->
-        FileLocal (Serializer.deserialize blob |> TypenameHash.wrap_hashtable)
+        FileLocal (Serializer.deserialize blob |> TypenameHash.wrap_hashtable |> of_table)
 end
 
 let merge ~src ~dst =
+  force src ;
+  force dst ;
   let merge_internal typename newer =
-    match TypenameHash.find_opt dst typename with
+    match TypenameHash.find_opt dst.table typename with
     | None ->
-        TypenameHash.replace dst typename newer
+        TypenameHash.replace dst.table typename newer
     | Some current ->
         let merged_struct = Struct.merge typename ~newer ~current in
         if not (phys_equal merged_struct current) then
-          TypenameHash.replace dst typename merged_struct
+          TypenameHash.replace dst.table typename merged_struct
   in
-  TypenameHash.iter merge_internal src
+  TypenameHash.iter merge_internal src.table
 
 
 let merge_per_file ~src ~dst =
@@ -265,11 +441,12 @@ let store_debug_file_for_source source_file tenv =
 
 let write tenv tenv_filename =
   let tenv_path = DB.filename_to_string tenv_filename in
+  force tenv ;
   TypenameHash.with_hashtable
     (fun hashtable ->
       Utils.with_intermediate_temp_file_out ~retry:Sys.win32 tenv_path ~f:(fun outc ->
           Marshal.to_channel outc hashtable [] ) )
-    tenv ;
+    tenv.table ;
   if Config.debug_mode then store_debug_file tenv tenv_filename ;
   let lstat = DB.filename_to_string tenv_filename |> Unix.lstat in
   let size = lstat.st_size in
@@ -281,6 +458,8 @@ let write tenv tenv_filename =
 
 module Normalizer = struct
   let normalize tenv =
+    force tenv ;
+    let tenv = tenv.table in
     let new_tenv = TypenameHash.create (TypenameHash.length tenv) in
     let normalize_mapping name tstruct =
       let name = Typ.Name.hash_normalize name in
@@ -288,14 +467,14 @@ module Normalizer = struct
       TypenameHash.replace new_tenv name tstruct
     in
     TypenameHash.iter normalize_mapping tenv ;
-    new_tenv
+    of_table new_tenv
 end
 
 let read filename =
   try
     DB.filename_to_string filename
     |> Utils.with_file_in ~f:Marshal.from_channel
-    |> TypenameHash.wrap_hashtable |> Option.some
+    |> TypenameHash.wrap_hashtable |> of_table |> Option.some
   with Sys_error _ -> None
 
 
