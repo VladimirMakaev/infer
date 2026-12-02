@@ -20,6 +20,81 @@ let field name json = Yojson.Safe.Util.member name json
 
 let proc = Procname.from_string_c_fun "observed_function"
 
+let summary_call_name proc =
+  let trace = PulseTrace.Immediate {location= Location.dummy; history= PulseValueHistory.epoch} in
+  let calls = PulseSkippedCalls.singleton proc trace in
+  let printed = Format.asprintf "%a" PulseSkippedCalls.pp calls in
+  let entry = String.strip printed |> String.chop_prefix_exn ~prefix:"{" |> String.strip in
+  match String.substr_index entry ~pattern:" -> " with
+  | Some index ->
+      String.prefix entry index
+  | None ->
+      assert false
+
+
+let check_summary_name proc cause =
+  let message = PulseCallOperations.unknown_call_log_message (SkippedKnownCall (proc, cause)) in
+  let json = observation message in
+  assert (
+    String.equal (field "callee_name" json |> Yojson.Safe.Util.to_string) (summary_call_name proc) ) ;
+  assert (
+    String.equal (field "callee_id" json |> Yojson.Safe.Util.to_string) (Procname.to_unique_id proc) ) ;
+  match String.lsplit2 message ~on:'\t' with
+  | Some (prefix, _) ->
+      assert (
+        String.equal prefix
+          (Format.asprintf "Unmodeled Function[Pulse] : %a" Procname.pp_without_templates proc) )
+  | None ->
+      assert false
+
+
+let%test_unit "template call names match the summary for every skip reason" =
+  let proc = Procname.from_string_c_fun "probe::lookup<Box<int>>" in
+  assert (
+    not
+      (String.equal (summary_call_name proc)
+         (Format.asprintf "%a" Procname.pp_without_templates proc) ) ) ;
+  List.iter
+    [ CallEvent.NoSummary
+    ; CallEvent.ArityMismatch
+    ; CallEvent.SummaryNotApplicable
+    ; CallEvent.ForceContinue ]
+    ~f:(check_summary_name proc)
+
+
+let%test_unit "method call names keep class and method template spelling" =
+  let class_name =
+    Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
+      (QualifiedCppName.of_qual_string "probe::Box<int>")
+  in
+  let proc =
+    Procname.ObjC_Cpp
+      (Procname.ObjC_Cpp.make class_name "lookup<Value>"
+         (Procname.ObjC_Cpp.CPPMethod (Some "method_identity")) Typ.NoTemplate [None] )
+  in
+  assert (String.equal (summary_call_name proc) "probe::Box<int>::lookup<Value>") ;
+  check_summary_name proc CallEvent.NoSummary
+
+
+let%test_unit "matching display names do not replace exact procedure identities" =
+  let make mangled =
+    Procname.C
+      (Procname.C.c (QualifiedCppName.of_qual_string "probe::overloaded") ~mangled Typ.NoTemplate)
+  in
+  let first = make "first_overload" and second = make "second_overload" in
+  assert (String.equal (summary_call_name first) (summary_call_name second)) ;
+  assert (not (String.equal (Procname.to_unique_id first) (Procname.to_unique_id second))) ;
+  List.iter [first; second] ~f:(fun proc -> check_summary_name proc CallEvent.NoSummary)
+
+
+let%test_unit "unresolved expressions and model placeholders have no summary callee name" =
+  let exp = Exp.Var (Ident.create_fresh Ident.knormal) in
+  let unknown = PulseCallOperations.unknown_call_log_message (SkippedUnknownCall exp) in
+  let model = PulseCallOperations.fnptr_model_log_message BuiltinDecl.__call_c_function_ptr in
+  List.iter [unknown; model] ~f:(fun message ->
+      assert (Yojson.Safe.equal (field "callee_name" (observation message)) `Null) )
+
+
 let%test_unit "known skip reasons retain exact procedure identity" =
   List.iter
     [ (CallEvent.NoSummary, "NoSummary")

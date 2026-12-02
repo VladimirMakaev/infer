@@ -34,6 +34,14 @@ let call_observation_log_message ~reason ~callee_id ~callee_name ~summary_fields
 
 
 let unknown_call_log_message ?(summary_fields = []) call =
+  let summary_fields =
+    match call with
+    | CallEvent.SkippedKnownCall (proc, _) ->
+        (* Keep the summary's spelling as well as the legacy template-free log prefix. *)
+        ("callee_name", `String (Procname.to_string proc)) :: summary_fields
+    | _ ->
+        summary_fields
+  in
   let reason, callee_id, callee_name =
     match call with
     | CallEvent.SkippedKnownCall (proc, cause) ->
