@@ -232,8 +232,10 @@ module Basic = struct
   (** Pretend the function call is a call to an "unknown" function, i.e. a function for which we
       don't have the implementation. This triggers a bunch of heuristics, e.g. to havoc arguments we
       suspect are passed by reference. *)
-  let unknown_call_without_formals ?(force_pure = false) skip_reason actuals : model_no_non_disj =
+  let unknown_call_without_formals ?(force_pure = false) ?(unresolved_callee = false) skip_reason
+      actuals : model_no_non_disj =
    fun {path; callee_procname; analysis_data= {tenv}; location; ret} astate ->
+    if unresolved_callee then PulseCallOperations.log_fnptr_model location callee_procname ;
     let formals_opt =
       IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
     in
@@ -248,9 +250,10 @@ module Basic = struct
     astate
 
 
-  let unknown_call ?(force_pure = false) skip_reason args : model_no_non_disj =
+  let unknown_call ?(force_pure = false) ?(unresolved_callee = false) skip_reason args :
+      model_no_non_disj =
     let actuals = List.map args ~f:(fun {FuncArg.arg_payload= actual; typ} -> (actual, typ)) in
-    unknown_call_without_formals ~force_pure skip_reason actuals
+    unknown_call_without_formals ~force_pure ~unresolved_callee skip_reason actuals
 
 
   let skipped_known_call args : model_no_non_disj =

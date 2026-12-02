@@ -13,6 +13,26 @@ int no_summary_ok(int value) { return declared_only(value); }
 
 int unresolved_ok(int (*call)(int), int value) { return call(value); }
 
+int identity(int value) { return value; }
+
+int resolved_function_pointer_ok(int value) {
+  int (*call)(int) = identity;
+  return call(value);
+}
+
+// With --pulse-intraprocedural-only this reaches SkippedUnknownCall, not a
+// placeholder model. Without that flag identity has an ordinary summary.
+int generic_unknown_control_ok(int value) { return identity(value); }
+
+struct CallbackTarget {
+  int method(int value) { return value; }
+};
+
+int unresolved_member_pointer_ok(CallbackTarget* target, int (CallbackTarget::*call)(int),
+                                 int value) {
+  return (target->*call)(value);
+}
+
 struct Item {
   int value;
 };

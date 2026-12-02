@@ -188,6 +188,7 @@ module Basic : sig
 
   val unknown_call :
        ?force_pure:bool
+    -> ?unresolved_callee:bool
     -> string
     -> (AbstractValue.t * ValueHistory.t) FuncArg.t list
     -> model_no_non_disj
@@ -198,6 +199,7 @@ module Basic : sig
 
   val unknown_call_without_formals :
        ?force_pure:bool
+    -> ?unresolved_callee:bool
     -> string
     -> ((AbstractValue.t * ValueHistory.t) * Typ.t) list
     -> model_no_non_disj

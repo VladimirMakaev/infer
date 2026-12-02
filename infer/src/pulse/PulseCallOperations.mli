@@ -13,6 +13,12 @@ val unknown_call_log_message :
   ?summary_fields:(string * Yojson.Safe.t) list -> CallEvent.t -> string
 (** Observation formatter; no symbolic-state operations. Also exercised by logging unit tests. *)
 
+val fnptr_model_log_message : Procname.t -> string
+(** Observation of a model standing in for an unresolved callee; identifies the model only. *)
+
+val log_fnptr_model : Location.t -> Procname.t -> unit
+(** Uses the existing full/sampled unknown-call log settings; formatting is lazy when disabled. *)
+
 val call :
      ?disjunct_limit:int
   -> PulseSummary.t InterproceduralAnalysis.t

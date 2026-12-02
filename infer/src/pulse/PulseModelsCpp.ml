@@ -5627,7 +5627,7 @@ let simple_matchers =
       &++> (fun _args -> Basic.skip)
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_ptr_to_member_call)
-      &++> Basic.unknown_call "__infer_ptr_to_member_call"
+      &++> Basic.unknown_call ~unresolved_callee:true "__infer_ptr_to_member_call"
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_structured_binding)
       <>$ capt_exp $+ capt_arg $--> infer_structured_binding |> with_non_disj

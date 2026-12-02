@@ -25,6 +25,14 @@ open PulseOperationResult.Import
    only failure mode is occasional duplicate log events, not a crash. *)
 let logged_unknown_callees = Procname.HashSet.create 256
 
+let call_observation_log_message ~reason ~callee_id ~callee_name ~summary_fields =
+  let observation =
+    `Assoc (("reason", `String reason) :: ("callee_id", `String callee_id) :: summary_fields)
+    |> Yojson.Safe.to_string
+  in
+  F.asprintf "Unmodeled Function[Pulse] : %s\tcall_observation=%s" callee_name observation
+
+
 let unknown_call_log_message ?(summary_fields = []) call =
   let reason, callee_id, callee_name =
     match call with
@@ -46,11 +54,31 @@ let unknown_call_log_message ?(summary_fields = []) call =
     | _ ->
         ("Unknown", F.asprintf "%a" CallEvent.pp call, "<unknown>")
   in
-  let observation =
-    `Assoc (("reason", `String reason) :: ("callee_id", `String callee_id) :: summary_fields)
-    |> Yojson.Safe.to_string
-  in
-  F.asprintf "Unmodeled Function[Pulse] : %s\tcall_observation=%s" callee_name observation
+  call_observation_log_message ~reason ~callee_id ~callee_name ~summary_fields
+
+
+let fnptr_model_log_message model_proc =
+  (* This identifies the placeholder model, not a resolved indirect-call target. *)
+  call_observation_log_message ~reason:"FnPtrModel"
+    ~callee_id:("model:" ^ Procname.to_unique_id model_proc)
+    ~callee_name:(F.asprintf "%a" Procname.pp_without_templates model_proc)
+    ~summary_fields:[]
+
+
+let log_call_observation call_loc message =
+  if Config.pulse_log_unknown_calls then
+    StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
+      ~loc:(F.asprintf "%a" Location.pp_file_pos call_loc)
+      ~message:(Lazy.force message) ;
+  Option.iter Config.pulse_log_unknown_calls_sampled ~f:(fun sample_rate ->
+      StatsLogging.log_message_with_location_sampled
+        ~label:(lazy "unmodeled_function_operation_pulse")
+        ~loc:(lazy (F.asprintf "%a" Location.pp_file_pos call_loc))
+        ~message ~sample_rate )
+
+
+let log_fnptr_model call_loc model_proc =
+  log_call_observation call_loc (lazy (fnptr_model_log_message model_proc))
 
 
 let callable_destructor_classes =
@@ -547,16 +575,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   in
   ( match reason with
   | SkippedUnknownCall _ ->
-      if Config.pulse_log_unknown_calls then
-        StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
-          ~loc:(F.asprintf "%a" Location.pp_file_pos call_loc)
-          ~message:(unknown_call_log_message reason) ;
-      Option.iter Config.pulse_log_unknown_calls_sampled ~f:(fun sample_rate ->
-          StatsLogging.log_message_with_location_sampled
-            ~label:(lazy "unmodeled_function_operation_pulse")
-            ~loc:(lazy (F.asprintf "%a" Location.pp_file_pos call_loc))
-            ~message:(lazy (unknown_call_log_message reason))
-            ~sample_rate )
+      log_call_observation call_loc (lazy (unknown_call_log_message reason))
   | _ ->
       () ) ;
   astate
