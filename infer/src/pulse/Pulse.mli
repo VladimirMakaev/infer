@@ -7,6 +7,20 @@
 
 open! IStd
 
+val virtual_call_log_message :
+     caller:Procname.t
+  -> callee_pname:Procname.t option
+  -> resolved_callee:Procname.t option
+  -> devirtualization_status:string
+  -> call_as_unknown:bool
+  -> receiver_exp:Exp.t
+  -> receiver_has_dynamic_type:bool
+  -> receiver_is_stack_local:bool
+  -> named_method_is_defined:bool option
+  -> specialization_requested:bool
+  -> string
+(** Observation formatter only; does not resolve calls or modify symbolic state. *)
+
 val checker :
      ?specialization:PulseSummary.t * Specialization.t
   -> PulseSummary.t InterproceduralAnalysis.t
