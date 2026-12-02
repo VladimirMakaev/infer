@@ -42,7 +42,7 @@ let ident c : Ident.t =
           if Int.equal key (k_var 1) then kind := uint c
           else if Int.equal key (k_len 2) then name_ := Some (ident_name c)
           else if Int.equal key (k_var 3) then stamp := sint c
-          else other c ~what:"ident" ~max_field:3 key ) ) ;
+          else other ~what:"ident" key ) ) ;
   Ident.Codec.of_repr
     { kind= IRCodec.ident_kind_of_code !kind
     ; name= Ident.Codec.name_to_repr (required "ident name" !name_)
@@ -62,7 +62,7 @@ let global_var d c : Pvar.Codec.kind_repr =
           if Int.equal key (k_var 1) then tu := Some (uint c)
           else if Int.equal key (k_len 2) then targs := Some (template_spec d c)
           else if f >= 3 && f <= 9 && Int.equal (key land 7) wt_varint then b.(f) <- bool c
-          else other c ~what:"global variable" ~max_field:9 key ) ) ;
+          else other ~what:"global variable" key ) ) ;
   Global_var
     { translation_unit= Option.map !tu ~f:(file d)
     ; template_args= required "global template args" !targs
@@ -89,7 +89,7 @@ let pvar_kind d c : Pvar.Codec.kind_repr =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then p := uint c
                       else if Int.equal key (k_len 2) then loc := Some (location d c)
-                      else other c ~what:"abduced retvar" ~max_field:2 key ) ) ;
+                      else other ~what:"abduced retvar" key ) ) ;
               Abduced_retvar (procname d !p, required "pvar location" !loc)
           | 34 ->
               let p = ref 0 and index = ref 0 and loc = ref None in
@@ -98,7 +98,7 @@ let pvar_kind d c : Pvar.Codec.kind_repr =
                       if Int.equal key (k_var 1) then p := uint c
                       else if Int.equal key (k_var 2) then index := sint c
                       else if Int.equal key (k_len 3) then loc := Some (location d c)
-                      else other c ~what:"abduced ref param" ~max_field:3 key ) ) ;
+                      else other ~what:"abduced ref param" key ) ) ;
               Abduced_ref_param (procname d !p, !index, required "pvar location" !loc)
           | 42 ->
               global_var d c
@@ -110,22 +110,16 @@ let pvar_kind d c : Pvar.Codec.kind_repr =
 
 
 let pvar d c : Pvar.t =
-  let hash = ref 0
-  and pv_name = ref None
-  and kind = ref None
-  and tmp = ref None
-  and syn = ref false in
+  let pv_name = ref None and kind = ref None and tmp = ref None and syn = ref false in
   nested c (fun c ->
       iter_fields c (fun key ->
-          if Int.equal key (k_var 1) then hash := sint c
-          else if Int.equal key (k_len 2) then pv_name := Some (mangled c)
+          if Int.equal key (k_len 2) then pv_name := Some (mangled c)
           else if Int.equal key (k_len 3) then kind := Some (pvar_kind d c)
           else if Int.equal key (k_len 4) then tmp := Some (ident c)
           else if Int.equal key (k_var 5) then syn := bool c
-          else other c ~what:"pvar" ~max_field:5 key ) ) ;
+          else other ~what:"pvar" key ) ) ;
   Pvar.Codec.of_repr
-    { pv_hash= !hash
-    ; pv_name= required "pvar name" !pv_name
+    { pv_name= required "pvar name" !pv_name
     ; pv_kind= required "pvar kind" !kind
     ; pv_tmp_id= !tmp
     ; pv_is_syntactic= !syn }
@@ -144,7 +138,7 @@ let captured_var d c : CapturedVar.t =
                 iter_fields c (fun key ->
                     if Int.equal key (k_len 1) then loc := Some (location d c)
                     else if Int.equal key (k_var 2) then is_formal := Some (uint c)
-                    else other c ~what:"captured info" ~max_field:2 key ) ) ;
+                    else other ~what:"captured info" key ) ) ;
             from :=
               Some
                 ( { loc= required "captured location" !loc
@@ -156,12 +150,12 @@ let captured_var d c : CapturedVar.t =
                 iter_fields c (fun key ->
                     if Int.equal key (k_var 1) then checked := bool c
                     else if Int.equal key (k_var 2) then ip := Some (uint c)
-                    else other c ~what:"context info" ~max_field:2 key ) ) ;
+                    else other ~what:"context info" key ) ) ;
             ctx :=
               Some
                 ( {is_checked_for_null= !checked; is_internal_pointer_of= Option.map !ip ~f:(typ d)}
                   : CapturedVar.context_info ) )
-          else other c ~what:"captured var" ~max_field:5 key ) ) ;
+          else other ~what:"captured var" key ) ) ;
   { pvar= required "captured pvar" !pv
   ; typ= typ d !t
   ; capture_mode= IRCodecTypes.capture_mode_of_code !mode
@@ -211,23 +205,31 @@ let rec exp d c : Exp.t =
                       if Int.equal key (k_var 1) then op := uint c
                       else if Int.equal key (k_len 2) then arg := Some (exp d c)
                       else if Int.equal key (k_var 3) then t := Some (uint c)
-                      else other c ~what:"unary operation" ~max_field:3 key ) ) ;
+                      else other ~what:"unary operation" key ) ) ;
               UnOp (IRCodec.unop_of_code !op, required "expression" !arg, Option.map !t ~f:(typ d))
           | 26 ->
-              let code = ref 0 and ik = ref None and lhs = ref None and rhs = ref None in
+              let op = ref None and lhs = ref None and rhs = ref None in
               nested c (fun c ->
                   iter_fields c (fun key ->
-                      if Int.equal key (k_len 1) then
+                      if Int.equal key (k_len 1) then (
+                        (* the operator and its integer kind, read together: nothing carries over
+                           from another occurrence *)
+                        let code = ref 0
+                        and ik = ref None in
                         nested c (fun c ->
                             iter_fields c (fun key ->
                                 if Int.equal key (k_var 1) then code := uint c
                                 else if Int.equal key (k_var 2) then ik := Some (uint c)
-                                else other c ~what:"binop" ~max_field:2 key ) )
+                                else other ~what:"binop" key ) ) ;
+                        op :=
+                          Some
+                            (IRCodec.binop_of_code !code
+                               (Option.map !ik ~f:IRCodecTypes.ikind_of_code) ) )
                       else if Int.equal key (k_len 2) then lhs := Some (exp d c)
                       else if Int.equal key (k_len 3) then rhs := Some (exp d c)
-                      else other c ~what:"binary operation" ~max_field:3 key ) ) ;
+                      else other ~what:"binary operation" key ) ) ;
               BinOp
-                ( IRCodec.binop_of_code !code (Option.map !ik ~f:IRCodecTypes.ikind_of_code)
+                ( required "binary operator" !op
                 , required "expression" !lhs
                 , required "expression" !rhs )
           | 34 ->
@@ -235,7 +237,7 @@ let rec exp d c : Exp.t =
           | 42 ->
               let p = ref 0 and caps = ref [] in
               nested c (fun c ->
-                  iter_fields c (fun key ->
+                  iter_fields ~repeated:(1 lsl 2) c (fun key ->
                       if Int.equal key (k_var 1) then p := uint c
                       else if Int.equal key (k_len 2) then (
                         let e = ref None and v = ref None in
@@ -243,10 +245,10 @@ let rec exp d c : Exp.t =
                             iter_fields c (fun key ->
                                 if Int.equal key (k_len 1) then e := Some (exp d c)
                                 else if Int.equal key (k_len 2) then v := Some (captured_var d c)
-                                else other c ~what:"closure capture" ~max_field:2 key ) ) ;
+                                else other ~what:"closure capture" key ) ) ;
                         caps :=
                           (required "expression" !e, required "closure captured var" !v) :: !caps )
-                      else other c ~what:"closure" ~max_field:2 key ) ) ;
+                      else other ~what:"closure" key ) ) ;
               Closure {name= procname d !p; captured_vars= List.rev !caps}
           | 50 ->
               Const (const d c)
@@ -256,7 +258,7 @@ let rec exp d c : Exp.t =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then t := uint c
                       else if Int.equal key (k_len 2) then arg := Some (exp d c)
-                      else other c ~what:"cast" ~max_field:2 key ) ) ;
+                      else other ~what:"cast" key ) ) ;
               Cast (typ d !t, required "expression" !arg)
           | 66 ->
               Lvar (pvar d c)
@@ -268,7 +270,7 @@ let rec exp d c : Exp.t =
                       else if Int.equal key (k_var 2) then implicit := bool c
                       else if Int.equal key (k_len 3) then field := Some (fieldname d c)
                       else if Int.equal key (k_var 4) then t := uint c
-                      else other c ~what:"field access" ~max_field:4 key ) ) ;
+                      else other ~what:"field access" key ) ) ;
               Lfield
                 ( {exp= required "expression" !obj; is_implicit= !implicit}
                 , required "field name" !field
@@ -279,7 +281,7 @@ let rec exp d c : Exp.t =
                   iter_fields c (fun key ->
                       if Int.equal key (k_len 1) then arr := Some (exp d c)
                       else if Int.equal key (k_len 2) then index := Some (exp d c)
-                      else other c ~what:"index access" ~max_field:2 key ) ) ;
+                      else other ~what:"index access" key ) ) ;
               Lindex (required "expression" !arr, required "expression" !index)
           | 90 ->
               sizeof d c
@@ -315,21 +317,21 @@ and sizeof d c : Exp.t =
                                    | 18 ->
                                        let names = ref [] in
                                        nested c (fun c ->
-                                           iter_fields c (fun key ->
+                                           iter_fields ~repeated:(1 lsl 1) c (fun key ->
                                                if Int.equal (key lsr 3) 1 then
                                                  names := rev_varints c key !names ~read:uint
-                                               else other c ~what:"name list" ~max_field:1 key ) ) ;
+                                               else other ~what:"name list" key ) ) ;
                                        Subtypes (List.rev_map !names ~f:(name d))
                                    | key ->
                                        unknown_case ~what:"sizeof subtypes" key ) ) )
                     else if Int.equal key (k_var 2) then kind := uint c
-                    else other c ~what:"subtype" ~max_field:2 key ) ) ;
+                    else other ~what:"subtype" key ) ) ;
             sub :=
               Some
                 (Subtype.Codec.of_repr
                    (required "sizeof subtypes" !st, IRCodec.subtype_kind_of_code !kind) ) )
           else if Int.equal key (k_var 5) then nullable := bool c
-          else other c ~what:"sizeof" ~max_field:5 key ) ) ;
+          else other ~what:"sizeof" key ) ) ;
   Sizeof
     { typ= typ d !t
     ; nbytes= !nbytes
@@ -345,7 +347,7 @@ let call_flags d c : CallFlags.t =
           let f = key lsr 3 in
           if f >= 1 && f <= 7 && Int.equal (key land 7) wt_varint then b.(f) <- bool c
           else if Int.equal key (k_len 8) then annots := Some (annot_item d c)
-          else other c ~what:"call flags" ~max_field:8 key ) ) ;
+          else other ~what:"call flags" key ) ) ;
   { cf_assign_last_arg= b.(1)
   ; cf_injected_destructor= b.(2)
   ; cf_interface= b.(3)
@@ -374,7 +376,7 @@ let try_loc d c ~what =
       iter_fields c (fun key ->
           if Int.equal key (k_var 1) then id := sint c
           else if Int.equal key (k_len 2) then loc := Some (location d c)
-          else other c ~what ~max_field:2 key ) ) ;
+          else other ~what key ) ) ;
   (!id, required what !loc)
 
 
@@ -390,10 +392,10 @@ let metadata d c : Sil.instr_metadata =
           | 26 ->
               let vars = ref [] and loc = ref None in
               nested c (fun c ->
-                  iter_fields c (fun key ->
+                  iter_fields ~repeated:(1 lsl 1) c (fun key ->
                       if Int.equal key (k_len 1) then vars := var d c :: !vars
                       else if Int.equal key (k_len 2) then loc := Some (location d c)
-                      else other c ~what:"exit scope" ~max_field:2 key ) ) ;
+                      else other ~what:"exit scope" key ) ) ;
               ExitScope (List.rev !vars, required "exit scope location" !loc)
           | 34 ->
               let pv = ref None and loc = ref None in
@@ -401,7 +403,7 @@ let metadata d c : Sil.instr_metadata =
                   iter_fields c (fun key ->
                       if Int.equal key (k_len 1) then pv := Some (pvar d c)
                       else if Int.equal key (k_len 2) then loc := Some (location d c)
-                      else other c ~what:"nullify" ~max_field:2 key ) ) ;
+                      else other ~what:"nullify" key ) ) ;
               Nullify (required "nullify pvar" !pv, required "nullify location" !loc)
           | 40 ->
               LoopBackEdge {header_id= sint c}
@@ -426,7 +428,7 @@ let metadata d c : Sil.instr_metadata =
                       else if Int.equal key (k_var 2) then t := uint c
                       else if Int.equal key (k_len 3) then loc := Some (location d c)
                       else if Int.equal key (k_var 4) then sb := bool c
-                      else other c ~what:"variable lifetime" ~max_field:4 key ) ) ;
+                      else other ~what:"variable lifetime" key ) ) ;
               VariableLifetimeBegins
                 { pvar= required "lifetime pvar" !pv
                 ; typ= typ d !t
@@ -448,7 +450,7 @@ let instr d c : Sil.instr =
                       else if Int.equal key (k_len 2) then addr := Some (exp d c)
                       else if Int.equal key (k_var 3) then t := uint c
                       else if Int.equal key (k_len 4) then loc := Some (location d c)
-                      else other c ~what:"load" ~max_field:4 key ) ) ;
+                      else other ~what:"load" key ) ) ;
               Load
                 { id= required "load ident" !id
                 ; e= required "expression" !addr
@@ -462,7 +464,7 @@ let instr d c : Sil.instr =
                       else if Int.equal key (k_var 2) then t := uint c
                       else if Int.equal key (k_len 3) then rhs := Some (exp d c)
                       else if Int.equal key (k_len 4) then loc := Some (location d c)
-                      else other c ~what:"store" ~max_field:4 key ) ) ;
+                      else other ~what:"store" key ) ) ;
               Store
                 { e1= required "expression" !lhs
                 ; typ= typ d !t
@@ -476,7 +478,7 @@ let instr d c : Sil.instr =
                       else if Int.equal key (k_len 2) then loc := Some (location d c)
                       else if Int.equal key (k_var 3) then then_ := bool c
                       else if Int.equal key (k_var 4) then ik := uint c
-                      else other c ~what:"prune" ~max_field:4 key ) ) ;
+                      else other ~what:"prune" key ) ) ;
               Prune
                 ( required "expression" !cond
                 , required "prune location" !loc
@@ -490,7 +492,7 @@ let instr d c : Sil.instr =
               and loc = ref None
               and flags = ref None in
               nested c (fun c ->
-                  iter_fields c (fun key ->
+                  iter_fields ~repeated:(1 lsl 4) c (fun key ->
                       if Int.equal key (k_len 1) then ret_id := Some (ident c)
                       else if Int.equal key (k_var 2) then ret_t := uint c
                       else if Int.equal key (k_len 3) then callee := Some (exp d c)
@@ -500,11 +502,11 @@ let instr d c : Sil.instr =
                             iter_fields c (fun key ->
                                 if Int.equal key (k_len 1) then e := Some (exp d c)
                                 else if Int.equal key (k_var 2) then t := uint c
-                                else other c ~what:"call argument" ~max_field:2 key ) ) ;
+                                else other ~what:"call argument" key ) ) ;
                         args := (required "expression" !e, typ d !t) :: !args )
                       else if Int.equal key (k_len 5) then loc := Some (location d c)
                       else if Int.equal key (k_len 6) then flags := Some (call_flags d c)
-                      else other c ~what:"call" ~max_field:6 key ) ) ;
+                      else other ~what:"call" key ) ) ;
               Call
                 ( (required "call return ident" !ret_id, typ d !ret_t)
                 , required "expression" !callee

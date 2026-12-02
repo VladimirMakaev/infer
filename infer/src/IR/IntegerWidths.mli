@@ -28,6 +28,9 @@ module SQLite : sig
   val serialize : t option -> Sqlite3.Data.t
 
   val deserialize : Sqlite3.Data.t -> t option
+
+  val check_codec : source_file:string -> t option -> unit
+  (** [--capture-check-codec] on integer widths about to be stored *)
 end
 
 val width_of_ikind : t -> Typ.ikind -> int

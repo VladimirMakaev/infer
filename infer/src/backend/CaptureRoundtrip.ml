@@ -29,12 +29,17 @@ let forced tenv =
 let tenv_of_protobuf kind s = forced (Tenv.of_protobuf kind s)
 
 (** decode [stored], encode the value in protobuf, decode that, and compare; a value stored in
-    protobuf must also re-encode to the same bytes *)
-let check counts ~what ~key ~(stored : string) ~decode ~to_protobuf ~of_protobuf ~equal =
+    protobuf must also re-encode to the same payload (compressed bytes may depend on the zstd
+    library) *)
+let check counts ~kind ~what ~key ~(stored : string) ~decode ~to_protobuf ~of_protobuf ~equal =
   counts.values <- counts.values + 1 ;
   let is_protobuf = CaptureFormat.is_protobuf stored in
   if is_protobuf then counts.protobuf <- counts.protobuf + 1 ;
-  match decode () with
+  match
+    (* also the intern-table entries the value does not refer to *)
+    if is_protobuf then IRCodecDirect.decode_every_entry kind stored ;
+    decode ()
+  with
   | exception e ->
       fail counts "%s of %s: does not decode: %s" what key (Exn.to_string e)
   | value -> (
@@ -42,9 +47,12 @@ let check counts ~what ~key ~(stored : string) ~decode ~to_protobuf ~of_protobuf
     | exception e ->
         fail counts "%s of %s: does not encode: %s" what key (Exn.to_string e)
     | bytes -> (
-        if is_protobuf && not (String.equal bytes stored) then
-          fail counts "%s of %s: re-encoding is not byte-identical (%d vs %d bytes)" what key
-            (String.length bytes) (String.length stored) ;
+        ( if is_protobuf then
+            let payload = CaptureFormat.payload kind bytes
+            and stored_payload = CaptureFormat.payload kind stored in
+            if not (String.equal payload stored_payload) then
+              fail counts "%s of %s: re-encoding is not byte-identical (%d vs %d bytes)" what key
+                (String.length payload) (String.length stored_payload) ) ;
         match of_protobuf bytes with
         | exception e ->
             fail counts "%s of %s: its encoding does not decode: %s" what key (Exn.to_string e)
@@ -52,13 +60,6 @@ let check counts ~what ~key ~(stored : string) ~decode ~to_protobuf ~of_protobuf
             if not (equal value value') then
               fail counts "%s of %s: round trip changes the value" what key ) )
 
-
-let sorted_bindings tenv =
-  Tenv.fold tenv ~init:[] ~f:(fun name def acc -> (name, def) :: acc)
-  |> List.sort ~compare:(fun (n1, _) (n2, _) -> Typ.Name.compare n1 n2)
-
-
-let same_tenv t1 t2 = same (sorted_bindings t1) (sorted_bindings t2)
 
 let check_procedures counts db_id =
   let db = Database.get_database db_id in
@@ -75,7 +76,7 @@ let check_procedures counts db_id =
       let key = F.asprintf "%s procedure %s" db_name (Sqlite3.column_text stmt 0) in
       ( match Sqlite3.column stmt 1 with
       | BLOB stored as data ->
-          check counts ~what:"attributes" ~key ~stored
+          check counts ~kind:CaptureFormat.ProcAttributes ~what:"attributes" ~key ~stored
             ~decode:(fun () -> ProcAttributes.SQLite.deserialize data)
             ~to_protobuf:ProcAttributes.to_protobuf ~of_protobuf:ProcAttributes.of_protobuf
             ~equal:same
@@ -83,7 +84,7 @@ let check_procedures counts db_id =
           fail counts "attributes of %s: not a BLOB" key ) ;
       ( match Sqlite3.column stmt 2 with
       | BLOB stored as data ->
-          check counts ~what:"cfg" ~key ~stored
+          check counts ~kind:CaptureFormat.Cfg ~what:"cfg" ~key ~stored
             ~decode:(fun () ->
               match Procdesc.SQLite.deserialize data with
               | Some pdesc ->
@@ -100,7 +101,7 @@ let check_procedures counts db_id =
           fail counts "cfg of %s: neither a BLOB nor NULL" key ) ;
       match Sqlite3.column stmt 3 with
       | BLOB stored as data ->
-          check counts ~what:"callees" ~key ~stored
+          check counts ~kind:CaptureFormat.ProcnameList ~what:"callees" ~key ~stored
             ~decode:(fun () -> IRCodec.ProcnameList.deserialize data)
             ~to_protobuf:IRCodec.encode_procname_list ~of_protobuf:IRCodec.decode_procname_list
             ~equal:same
@@ -119,7 +120,7 @@ let check_source_files counts =
       let key = "source file " ^ Sqlite3.column_text stmt 0 in
       ( match Sqlite3.column stmt 1 with
       | BLOB stored as data ->
-          check counts ~what:"type environment" ~key ~stored
+          check counts ~kind:CaptureFormat.Tenv ~what:"type environment" ~key ~stored
             ~decode:(fun () ->
               match Tenv.SQLite.deserialize data with
               | FileLocal tenv ->
@@ -127,7 +128,7 @@ let check_source_files counts =
               | Global ->
                   L.die InternalError "a BLOB type environment decoded to the global one" )
             ~to_protobuf:(Tenv.to_protobuf Tenv) ~of_protobuf:(tenv_of_protobuf Tenv)
-            ~equal:same_tenv
+            ~equal:Tenv.equal_for_codec
       | TEXT _ ->
           (* the "global" sentinel, the same in both formats *)
           ()
@@ -135,7 +136,7 @@ let check_source_files counts =
           fail counts "type environment of %s: neither a BLOB nor TEXT" key ) ;
       ( match Sqlite3.column stmt 2 with
       | BLOB stored as data ->
-          check counts ~what:"integer widths" ~key ~stored
+          check counts ~kind:CaptureFormat.IntegerWidths ~what:"integer widths" ~key ~stored
             ~decode:(fun () ->
               match IntegerWidths.SQLite.deserialize data with
               | Some widths ->
@@ -150,7 +151,7 @@ let check_source_files counts =
           fail counts "integer widths of %s: neither a BLOB nor NULL" key ) ;
       match Sqlite3.column stmt 3 with
       | BLOB stored as data ->
-          check counts ~what:"procedure names" ~key ~stored
+          check counts ~kind:CaptureFormat.ProcnameList ~what:"procedure names" ~key ~stored
             ~decode:(fun () -> IRCodec.ProcnameList.deserialize data)
             ~to_protobuf:IRCodec.encode_procname_list ~of_protobuf:IRCodec.decode_procname_list
             ~equal:same
@@ -162,7 +163,7 @@ let check_global_tenv counts =
   let path = ResultsDir.get_path GlobalTypeEnvironment in
   if ISys.file_exists path then
     let stored = In_channel.read_all path in
-    check counts ~what:"global type environment" ~key:path ~stored
+    check counts ~kind:CaptureFormat.GlobalTenv ~what:"global type environment" ~key:path ~stored
       ~decode:(fun () ->
         match Tenv.Global.read () with
         | Some tenv ->
@@ -170,7 +171,7 @@ let check_global_tenv counts =
         | None ->
             L.die InternalError "the global type environment file does not read" )
       ~to_protobuf:(Tenv.to_protobuf GlobalTenv) ~of_protobuf:(tenv_of_protobuf GlobalTenv)
-      ~equal:same_tenv
+      ~equal:Tenv.equal_for_codec
 
 
 let run () =

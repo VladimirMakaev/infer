@@ -66,15 +66,10 @@ let pack fs =
          ^ if Int.equal wt 2 then varint_bytes (String.length raw) ^ raw else raw ) )
 
 
-let header_length = 10
+(** the protobuf payload of a type environment row, and the row of a payload *)
+let payload row = CaptureFormat.payload Tenv row
 
-let payload row = String.sub row ~pos:header_length ~len:(String.length row - header_length)
-
-let with_payload row p =
-  let n = String.length p in
-  let len = String.init 4 ~f:(fun i -> Char.of_int_exn ((n lsr (8 * (3 - i))) land 0xff)) in
-  String.sub row ~pos:0 ~len:6 ^ len ^ p
-
+let with_payload _row p = CaptureFormat.wrap Tenv p
 
 let map_field num f fs = List.map fs ~f:(fun x -> if Int.equal x.num num then f x else x)
 
@@ -135,6 +130,15 @@ let check_against ~what original row =
       let forced = lazy_of row in
       Tenv.force forced ;
       assert_lookup ~what:(what ^ " after force") forced name (Some def) )
+
+
+(** forcing the type environment of [row] dies *)
+let assert_malformed ~what row =
+  match Tenv.force (lazy_of row) with
+  | () ->
+      assert_failure (what ^ ": accepted")
+  | exception _ ->
+      ()
 
 
 let every_kind_of_name _ =
@@ -201,12 +205,13 @@ let non_canonical_encodings _ =
   let original = mk_tenv names in
   let row = row_of original in
   List.iter ["c_struct"; "Klass"; "Vec"; "ObjcClass"; "ObjcProtocol"; "c_union"] ~f:(fun part ->
-      (* a field this reader does not know, inside the qualified name *)
+      (* a field the schema does not have, inside the qualified name: malformed, since a row of a
+         newer schema minor is refused by its header *)
       let unknown_field =
         map_tables row
           (rewrite_qual_name ~part (fun qs -> pack (qs @ [{num= 100; wt= 0; raw= "\001"}])))
       in
-      check_against ~what:("unknown field in the name of " ^ part) original unknown_field ;
+      assert_malformed ~what:("unknown field in the name of " ^ part) unknown_field ;
       (* every part length encoded on two bytes (a redundant 0x00 continuation byte) *)
       let long_length =
         map_tables row

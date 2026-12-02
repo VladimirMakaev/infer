@@ -1,4 +1,6 @@
 {
+  "capture-format": "protobuf",
+  "capture-check-codec": true,
   "scheduler": "callgraph",
   "pulse-specialization-partial": true,
   "pulse-taint-short-traces": true,

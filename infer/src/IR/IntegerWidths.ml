@@ -25,9 +25,9 @@ module SQLite = struct
   let to_protobuf {char_width; short_width; int_width; long_width; longlong_width} =
     let open IRCodecTypes in
     to_bytes IntegerWidths CaptureProto.Capture_row.encode_pb_integer_widths_row
-      (CaptureProto.Capture_row.make_integer_widths_row ~schema_minor:(ix schema_minor)
-         ~char_width:(i64 char_width) ~short_width:(i64 short_width) ~int_width:(i64 int_width)
-         ~long_width:(i64 long_width) ~longlong_width:(i64 longlong_width) () )
+      (CaptureProto.Capture_row.make_integer_widths_row ~char_width:(i64 char_width)
+         ~short_width:(i64 short_width) ~int_width:(i64 int_width) ~long_width:(i64 long_width)
+         ~longlong_width:(i64 longlong_width) () )
 
 
   let of_protobuf s =
@@ -38,7 +38,7 @@ module SQLite = struct
           ( row IntegerWidths s ~f:(fun c key ->
                 let f = key lsr 3 in
                 if f >= 2 && f <= 6 && Int.equal (key land 7) wt_varint then w.(f) <- sint c
-                else other c ~what:"integer widths row" ~max_field:6 key )
+                else other ~what:"integer widths row" key )
             : dec ) ;
         { char_width= w.(2)
         ; short_width= w.(3)
@@ -61,6 +61,13 @@ module SQLite = struct
         Some (of_protobuf s)
     | data ->
         Marshalled.deserialize data
+
+
+  let check_codec ~source_file (widths : t) =
+    Option.iter widths ~f:(fun widths ->
+        IRCodecTypes.check_codec ~column:"integer widths" ~key:source_file ~equal
+          ~protobuf:(fun w -> Option.value_exn (deserialize (BLOB (to_protobuf w))))
+          widths )
 end
 
 let load =

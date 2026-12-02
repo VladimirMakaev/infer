@@ -95,17 +95,24 @@ let find_opt t name =
             | i :: _ as entries ->
                 let last = List.fold entries ~init:i ~f:max in
                 let s = entry_struct src last in
-                (* insert before marking consumed: a concurrent reader finds it in one of them *)
-                TypenameHash.replace t.table name s ;
+                (* under the row's own name, as [force] would: [name] may be only equal to it for the
+                   analysis (e.g. not in [is_union]). Inserted before marking consumed, so that a
+                   concurrent reader finds it in one of them. *)
+                TypenameHash.replace t.table (entry_name src last) s ;
                 List.iter entries ~f:(consume t src) ;
                 Some s ) )
 
 
 let replace t name s =
-  Option.iter t.src ~f:(fun src ->
+  match t.src with
+  | None ->
+      TypenameHash.replace t.table name s
+  | Some src ->
+      (* both under the mutex, the table first: a concurrent [find_opt] that misses [t.table] then
+         waits for the mutex and finds [s], never a retired pending entry *)
       IMutex.critical_section src.mutex ~f:(fun () ->
-          List.iter (pending_entries src name) ~f:(consume t src) ) ) ;
-  TypenameHash.replace t.table name s
+          TypenameHash.replace t.table name s ;
+          List.iter (pending_entries src name) ~f:(consume t src) )
 
 
 let pp fmt (tenv : t) =
@@ -318,15 +325,13 @@ module ProtobufCodec = struct
           PR.make_tenv_entry ~name ~def () )
     in
     IRCodecTypes.to_bytes kind PR.encode_pb_tenv_row
-      (PR.make_tenv_row
-         ~schema_minor:(IRCodecTypes.ix IRCodecTypes.schema_minor)
-         ~tables:(IRCodecTypes.Enc.tables enc) ~entries () )
+      (PR.make_tenv_row ~tables:(IRCodecTypes.Enc.tables enc) ~entries ())
 
 
-  (** The whole row is scanned against the wire schema at load ({!IRCodecDirect.row}); the values of
-      a struct are checked when it is decoded. Decoding is lazy: the structs are decoded when first
-      looked up, and the names of C, C++ and Objective-C structs are not decoded at load either:
-      they are found by a hash of the parts of their qualified names
+  (** The row's frame is verified at load (size and checksum, {!CaptureFormat.payload}); a struct is
+      decoded strictly, and checked, when it is decoded. Decoding is lazy: the structs are decoded
+      when first looked up, and the names of C, C++ and Objective-C structs are not decoded at load
+      either: they are found by a hash of the parts of their qualified names
       ({!IRCodecDirect.entry_name_key}). *)
   let decode kind s : t =
     let row = IRCodecDirect.tenv_row kind s in
@@ -334,7 +339,7 @@ module ProtobufCodec = struct
     let by_name = Typ.Name.Hash.create 16 in
     let by_key = Stdlib.Hashtbl.create n in
     Array.iteri row.entries ~f:(fun i ((name_ix, _, _) as e) ->
-        match IRCodecDirect.entry_name_key row.dec name_ix with
+        match IRCodecDirect.guard kind (fun () -> IRCodecDirect.entry_name_key row.dec name_ix) with
         | Some k ->
             Stdlib.Hashtbl.replace by_key k
               (i :: Option.value (Stdlib.Hashtbl.find_opt by_key k) ~default:[])
@@ -360,7 +365,16 @@ let to_protobuf = ProtobufCodec.encode
 
 let of_protobuf = ProtobufCodec.decode
 
-module SQLite : SqliteUtils.Data with type t = per_file = struct
+let equal_for_codec t1 t2 =
+  let bindings t =
+    fold t ~init:[] ~f:(fun name def acc -> (name, def) :: acc)
+    |> List.sort ~compare:(fun (n1, _) (n2, _) -> Typ.Name.compare n1 n2)
+  in
+  (* polymorphic comparison: it sees the fields that the derived comparisons ignore *)
+  Int.equal (Stdlib.compare (bindings t1) (bindings t2)) 0
+
+
+module SQLite = struct
   module Serializer = SqliteUtils.MarshalledDataNOTForComparison (struct
     type nonrec t = Struct.t Typ.Name.Hash.t
   end)
@@ -388,6 +402,22 @@ module SQLite : SqliteUtils.Data with type t = per_file = struct
         FileLocal (ProtobufCodec.decode Tenv s)
     | blob ->
         FileLocal (Serializer.deserialize blob |> TypenameHash.wrap_hashtable |> of_table)
+
+
+  let check_codec ~source_file = function
+    | Global ->
+        ()
+    | FileLocal tenv ->
+        let read_back stored =
+          match deserialize stored with
+          | FileLocal tenv ->
+              tenv
+          | Global ->
+              L.die InternalError "a stored type environment reads back as the global one"
+        in
+        IRCodecTypes.check_codec ~column:"type environment" ~key:source_file ~equal:equal_for_codec
+          ~protobuf:(fun tenv -> read_back (BLOB (ProtobufCodec.encode Tenv tenv)))
+          tenv
 end
 
 let merge ~src ~dst =
@@ -434,6 +464,9 @@ let store_debug_file_for_source source_file tenv =
 let write tenv tenv_filename =
   let tenv_path = DB.filename_to_string tenv_filename in
   force tenv ;
+  IRCodecTypes.check_codec ~column:"global type environment" ~key:tenv_path ~equal:equal_for_codec
+    ~protobuf:(fun tenv -> ProtobufCodec.decode GlobalTenv (ProtobufCodec.encode GlobalTenv tenv))
+    tenv ;
   TypenameHash.with_hashtable
     (fun hashtable ->
       Utils.with_intermediate_temp_file_out ~retry:Sys.win32 tenv_path ~f:(fun outc ->
@@ -469,11 +502,14 @@ let read filename =
   try
     DB.filename_to_string filename
     |> Utils.with_file_in ~f:(fun inc ->
-        (* the protobuf header and the Marshal magic differ in their first byte *)
-        let first = In_channel.input_byte inc in
+        (* the whole protobuf magic, so that a Marshal file is never misread as protobuf *)
+        let start = Bytes.create 4 in
+        let is_protobuf =
+          Option.is_some (In_channel.really_input inc ~buf:start ~pos:0 ~len:4)
+          && CaptureFormat.is_protobuf (Bytes.to_string start)
+        in
         In_channel.seek inc 0L ;
-        if Option.exists first ~f:(Int.equal 0) then
-          ProtobufCodec.decode GlobalTenv (In_channel.input_all inc)
+        if is_protobuf then ProtobufCodec.decode GlobalTenv (In_channel.input_all inc)
         else Marshal.from_channel inc |> TypenameHash.wrap_hashtable |> of_table )
     |> Option.some
   with Sys_error _ -> None

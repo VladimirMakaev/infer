@@ -96,12 +96,16 @@ module Implementation : DBWriterS.S = struct
     |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
 
 
-  (** [a < b] in the tie-break between two rows of a procedure, of which the greater is kept: a
-      protobuf capture compares the format-independent keys of the attributes
-      ({!CaptureFormat.attributes_order_key}), a Marshal capture the stored bytes *)
-  let attributes_less a b =
-    if CaptureFormat.write_protobuf () then Printf.sprintf "attr_key(%s) < attr_key(%s)" a b
-    else Printf.sprintf "%s < %s" a b
+  (** [a < b] in the tie-break between the attributes of two rows of a procedure that both have a
+      CFG or both have none, of which the greater is kept: in the capture database of a protobuf
+      capture, their canonical keys ({!CaptureFormat.canonical_attributes}); otherwise, and in the
+      analysis database, whose rows are Marshal, the stored bytes *)
+  let attributes_less (db : Database.id) a b =
+    match db with
+    | CaptureDatabase when CaptureFormat.write_protobuf () ->
+        Printf.sprintf "attr_key(%s) < attr_key(%s)" a b
+    | CaptureDatabase | AnalysisDatabase ->
+        Printf.sprintf "%s < %s" a b
 
 
   let merge_procedures_table ~db ~to_db ~db_file =
@@ -133,7 +137,7 @@ module Implementation : DBWriterS.S = struct
                   ((main.cfg IS NULL) = (sub.cfg IS NULL) AND %s)
               |}
               to_db to_db
-              (attributes_less "main.proc_attributes" "sub.proc_attributes") )
+              (attributes_less db "main.proc_attributes" "sub.proc_attributes") )
 
 
   let merge_captures ~root ~infer_deps_file =
@@ -235,7 +239,7 @@ module Implementation : DBWriterS.S = struct
       (* The innermost SELECT returns 1 iff there is a row with the same procedure uid but which is strictly
          more defined than the one we are trying to store. This is either because the stored proc has a CFG
          and ours doesn't, or because the procedures are equally (un)defined but the attributes of the stored
-         one are lexicographically smaller. The latter is used purely to impose determinism.
+         one are greater ([attributes_less]). The latter is used purely to impose determinism.
 
          The outermost operation will insert or replace the given values only if the innermost query returns
          nothing. *)
@@ -257,7 +261,7 @@ module Implementation : DBWriterS.S = struct
             )
           )
         |}
-        (attributes_less ":pattr" "proc_attributes")
+        (attributes_less db ":pattr" "proc_attributes")
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in

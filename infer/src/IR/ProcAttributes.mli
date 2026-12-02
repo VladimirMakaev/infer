@@ -146,5 +146,14 @@ val of_protobuf : string -> t
 val decode_protobuf : IRCodecDirect.dec -> IRCodecDirect.cur -> t
 (** the [ProcAttributes] message at the cursor of a protobuf row; raises [IRCodecTypes.Malformed] *)
 
-(** Marshal or protobuf ([--capture-format]); [deserialize] reads both *)
-module SQLite : SqliteUtils.Data with type t = t
+module SQLite : sig
+  val serialize : Database.id -> t -> Sqlite3.Data.t
+  (** for the given database: protobuf in the capture database if [--capture-format protobuf],
+      Marshal otherwise *)
+
+  val deserialize : Sqlite3.Data.t -> t
+  (** either format *)
+
+  val check_codec : t -> unit
+  (** [--capture-check-codec] on attributes about to be stored *)
+end

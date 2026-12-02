@@ -394,8 +394,18 @@ val has_codec_caches : t -> bool
 (** whether the weak topological order or the loop heads, which the codec does not store, are set *)
 
 (** per-procedure CFGs are stored in the SQLite "procedures" table as NULL if the procedure has no
-    CFG; Marshal or protobuf ([--capture-format]), [deserialize] reads both *)
-module SQLite : SqliteUtils.Data with type t = t option
+    CFG *)
+module SQLite : sig
+  val serialize : Database.id -> t option -> Sqlite3.Data.t
+  (** for the given database: protobuf in the capture database if [--capture-format protobuf],
+      Marshal otherwise *)
+
+  val deserialize : Sqlite3.Data.t -> t option
+  (** either format *)
+
+  val check_codec : t -> unit
+  (** [--capture-check-codec] on a CFG that [serialize] has stored *)
+end
 
 val load : Procname.t -> t option
 (** CFG for the given proc name. [None] when the source code for the procedure was not captured (eg

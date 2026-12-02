@@ -16,7 +16,22 @@ let magic = "\000IPB"
 
 let major = 1
 
-let header_length = String.length magic + 1 + 1 + 4
+let minor = 0
+
+(** The schema [major].[minor] names, pinned: a digest of infer/src/captureproto/*.proto. *)
+let schema_digest = "112e301c0d6d77b2434dabb17f7e379e"
+
+let protos_digest =
+  Md5.to_hex
+    (Md5.digest_string
+       (String.concat
+          [ [%blob "../captureproto/capture_typ.proto"]
+          ; [%blob "../captureproto/capture_procname.proto"]
+          ; [%blob "../captureproto/capture_sil.proto"]
+          ; [%blob "../captureproto/capture_row.proto"] ] ) )
+
+
+let header_length = String.length magic + 1 + 1 + 1
 
 let code_of_kind = function
   | ProcAttributes ->
@@ -50,23 +65,57 @@ let kind_of_code = function
       None
 
 
+(** The zstd dictionaries, by id. Each is the file <id>-<name>.zdict of infer/src/captureproto/dict,
+    trained by train.py there. The list is append-only: a frame names the dictionary it was
+    compressed with, so a dictionary never changes once it has shipped and a retrained one gets a
+    new id. *)
+let dictionaries =
+  [ (1, [%blob "../captureproto/dict/1-attributes.zdict"])
+  ; (2, [%blob "../captureproto/dict/2-cfg.zdict"])
+  ; (3, [%blob "../captureproto/dict/3-procnames.zdict"])
+  ; (4, [%blob "../captureproto/dict/4-tenv.zdict"]) ]
+
+
+(** the dictionary this build compresses each kind with; the global type environment has the same
+    schema as the per-file ones, and the integer widths are a few bytes *)
+let dictionary_of_kind = function
+  | ProcAttributes ->
+      1
+  | Cfg ->
+      2
+  | ProcnameList ->
+      3
+  | Tenv | GlobalTenv ->
+      4
+  | IntegerWidths ->
+      0
+
+
+let dictionary id =
+  if Int.equal id 0 then Some "" else List.Assoc.find dictionaries ~equal:Int.equal id
+
+
+external zstd_compress : int -> string -> string -> string = "capture_zstd_compress"
+
+external zstd_frame_dictionary : string -> int -> int = "capture_zstd_frame_dictionary"
+
+external zstd_decompress : int -> string -> string -> int -> string = "capture_zstd_decompress"
+
 let write_protobuf () = Config.equal_capture_format Config.capture_format CaptureProtobuf
 
 let is_protobuf s = String.is_prefix s ~prefix:magic
 
 let wrap kind payload =
-  let len = String.length payload in
-  if len > 0x7fff_ffff then
-    L.die InternalError "protobuf %a payload of %d bytes does not fit the header" pp_kind kind len ;
-  let b = Bytes.create (header_length + len) in
+  let id = dictionary_of_kind kind in
+  let frame = zstd_compress id (Option.value_exn (dictionary id)) payload in
+  let b = Bytes.create (header_length + String.length frame) in
   Bytes.From_string.blit ~src:magic ~src_pos:0 ~dst:b ~dst_pos:0 ~len:(String.length magic) ;
   let pos = String.length magic in
   Bytes.set b pos (Char.of_int_exn major) ;
-  Bytes.set b (pos + 1) (Char.of_int_exn (code_of_kind kind)) ;
-  for i = 0 to 3 do
-    Bytes.set b (pos + 2 + i) (Char.of_int_exn ((len lsr (8 * (3 - i))) land 0xff))
-  done ;
-  Bytes.From_string.blit ~src:payload ~src_pos:0 ~dst:b ~dst_pos:header_length ~len ;
+  Bytes.set b (pos + 1) (Char.of_int_exn minor) ;
+  Bytes.set b (pos + 2) (Char.of_int_exn (code_of_kind kind)) ;
+  Bytes.From_string.blit ~src:frame ~src_pos:0 ~dst:b ~dst_pos:header_length
+    ~len:(String.length frame) ;
   Bytes.unsafe_to_string ~no_mutation_while_string_reachable:b
 
 
@@ -74,18 +123,18 @@ let die_malformed kind what =
   L.die InternalError "malformed protobuf %a in the capture database: %s" pp_kind kind what
 
 
-let payload_bounds kind s =
+let payload kind s =
   let n = String.length s in
   if not (is_protobuf s) then die_malformed kind "missing protobuf header" ;
   if n < header_length then die_malformed kind (Printf.sprintf "truncated header (%d bytes)" n) ;
   let pos = String.length magic in
-  let row_major = Char.to_int s.[pos] in
-  if row_major <> major then
+  let row_major = Char.to_int s.[pos] and row_minor = Char.to_int s.[pos + 1] in
+  if row_major <> major || row_minor > minor then
     die_malformed kind
       (Printf.sprintf
-         "schema major version %d, this Infer reads only version %d; recapture with this Infer"
-         row_major major ) ;
-  let row_kind = Char.to_int s.[pos + 1] in
+         "written with schema %d.%d, this Infer reads %d.0 to %d.%d; recapture with this Infer"
+         row_major row_minor major major minor ) ;
+  let row_kind = Char.to_int s.[pos + 2] in
   ( match kind_of_code row_kind with
   | Some k when equal_kind k kind ->
       ()
@@ -93,30 +142,19 @@ let payload_bounds kind s =
       die_malformed kind (F.asprintf "the value holds a %a" pp_kind k)
   | None ->
       die_malformed kind (Printf.sprintf "unknown payload kind %d" row_kind) ) ;
-  let len = ref 0 in
-  for i = 0 to 3 do
-    len := (!len lsl 8) lor Char.to_int s.[pos + 2 + i]
-  done ;
-  if !len <> n - header_length then
-    die_malformed kind
-      (Printf.sprintf "the header announces %d payload bytes, the value has %d" !len
-         (n - header_length) ) ;
-  (header_length, n)
+  let id = zstd_frame_dictionary s header_length in
+  if id < 0 then die_malformed kind "no zstd frame after the header" ;
+  match dictionary id with
+  | None ->
+      die_malformed kind
+        (Printf.sprintf "compressed with zstd dictionary %d, which this Infer does not have" id)
+  | Some dict -> (
+    try zstd_decompress id dict s header_length with Failure what -> die_malformed kind what )
 
 
-let marshal_attributes_to_protobuf : (string -> string) ref =
-  ref (fun _ -> L.die InternalError "no codec registered for Marshal procedure attributes")
-
-
-let attributes_order_key s =
-  let s = if is_protobuf s then s else !marshal_attributes_to_protobuf s in
-  let start, stop = payload_bounds ProcAttributes s in
-  String.sub s ~pos:start ~len:(stop - start)
+let canonical_attributes : (Sqlite3.Data.t -> string) ref =
+  ref (fun _ -> L.die InternalError "no canonical key registered for procedure attributes")
 
 
 let register_sqlite_functions db =
-  Sqlite3.create_fun1 db "attr_key" (function
-    | Sqlite3.Data.BLOB s ->
-        Sqlite3.Data.BLOB (attributes_order_key s)
-    | data ->
-        data )
+  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes))

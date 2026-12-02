@@ -12,23 +12,27 @@
    message: a CFG node kind and a type environment struct are rewritten in copies of the results
    directory, and `infer debug` and `infer analyze` must exit non-zero with the diagnostic.
 4. The same for known attribute fields with the wrong wire type (in CFGs and in attribute rows),
-   field keys and varints past their limits, and an intern-table entry nobody refers to; and the
-   valid limits (largest field number, 10-byte varint, largest uint32, a uint32 in 10 bytes) still
-   read.
+   field keys past their limits, fields the schema does not have, a second occurrence of a singular
+   field, and the row header and zstd frame (schema version, dictionary, checksum, truncation).
+5. An intern-table entry nobody refers to is not decoded by the analysis, but `infer debug
+   --capture-roundtrip` decodes it and reports it.
+
+Rows are decompressed and recompressed with the zstd command-line tool and the dictionaries of the
+schema (infer/src/captureproto/dict).
 
 Usage: check_rows.py INFER RESULTS_DIR PROTO_DIR WORK_DIR
 """
 
 import re
 import shutil
+import tempfile
 import sqlite3
-import struct
 import subprocess
 import sys
 from pathlib import Path
 
 infer, results, proto_dir, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
-HEADER = 10  # "\0IPB", major, kind, 4-byte big-endian payload length
+HEADER = 7  # "\0IPB", schema major, schema minor, payload kind; then one zstd frame
 failures = []
 
 
@@ -86,8 +90,36 @@ def pack(fs):
     return out
 
 
+def frame_dictionary(frame):
+    """the dictionary id a zstd frame header names (RFC 8878, 3.1.1.1), 0 for none"""
+    fhd = frame[4]
+    size = [0, 1, 2, 4][fhd & 3]
+    pos = 5 + (0 if (fhd >> 5) & 1 else 1)
+    return int.from_bytes(frame[pos : pos + size], "little")
+
+
+def dictionary_args(dict_id):
+    if dict_id == 0:
+        return []
+    (path,) = (proto_dir / "dict").glob(f"{dict_id}-*.zdict")
+    return ["-D", str(path)]
+
+
+def zstd(args, data):
+    with tempfile.NamedTemporaryFile() as f:  # a file, so that the frame records the content size
+        f.write(data)
+        f.flush()
+        return subprocess.run(["zstd", "-q", "-c"] + args + [f.name], check=True, stdout=subprocess.PIPE).stdout
+
+
+def payload_of(stored):
+    return zstd(["-d"] + dictionary_args(frame_dictionary(stored[HEADER:])), stored[HEADER:])
+
+
 def with_payload(stored, payload):
-    return stored[:6] + struct.pack(">I", len(payload)) + payload
+    """[stored] with its payload replaced, compressed as capture compresses it"""
+    args = ["-3", "--check"] + dictionary_args(frame_dictionary(stored[HEADER:]))
+    return stored[:HEADER] + zstd(args, payload)
 
 
 def rewrite(fs, num, f):
@@ -129,7 +161,7 @@ def cfg_of(name):
 # 2. the literals, byte for byte
 for name, literal in (("not_utf8_ok", b"\xff\x80"), ("embedded_nul_ok", b"a\x00b\xfe")):
     _, row = cfg_of(name)
-    check(row.startswith(b"\x00IPB") and literal in set(length_delimited_values(row[HEADER:])),
+    check(row.startswith(b"\x00IPB") and literal in set(length_delimited_values(payload_of(row))),
           f"{name}: the CFG row holds the literal {literal!r} as a field value")
 
 
@@ -167,7 +199,7 @@ def with_start_kind(kind):
     def procdesc(p):
         return pack(rewrite(fields(p), 2, node))
 
-    out = with_payload(row, pack(rewrite(fields(row[HEADER:]), 3, procdesc)))
+    out = with_payload(row, pack(rewrite(fields(payload_of(row)), 3, procdesc)))
     assert out != row or kind == START
     return out
 
@@ -198,7 +230,7 @@ def with_class_info(info):
     def entry(e):
         return pack(rewrite(fields(e), 2, lambda d: pack(rewrite(fields(d), 8, lambda _: info))))
 
-    return with_payload(tenv, pack(rewrite(fields(tenv[HEADER:]), 3, entry)))
+    return with_payload(tenv, pack(rewrite(fields(payload_of(tenv)), 3, entry)))
 
 
 TENV = "malformed protobuf Tenv in the capture database"
@@ -215,16 +247,16 @@ run("tenv nested message running past its parent: infer debug --capture-roundtri
 
 def append(stored, extra):
     """[stored] with [extra] bytes (encoded fields) appended to its payload"""
-    return with_payload(stored, stored[HEADER:] + extra)
+    return with_payload(stored, payload_of(stored) + extra)
 
 
 def attrs_rewrite(stored, outer, f):
     """the ProcAttributes message of a row ([outer]: a CFG row, or an attributes row) rewritten by
     [f] on its bytes"""
     if outer == "cfg":  # CfgRow.procdesc = 3, Procdesc.attributes = 1
-        return with_payload(stored, pack(rewrite(fields(stored[HEADER:]), 3,
+        return with_payload(stored, pack(rewrite(fields(payload_of(stored)), 3,
                                                  lambda p: pack(rewrite(fields(p), 1, f)))))
-    return with_payload(stored, pack(rewrite(fields(stored[HEADER:]), 3, f)))  # ProcAttributesRow
+    return with_payload(stored, pack(rewrite(fields(payload_of(stored)), 3, f)))  # ProcAttributesRow
 
 
 db = sqlite3.connect(results / "capture.db")
@@ -259,43 +291,67 @@ def must_pass(label, column, key, value):
 for f in (4, 5, 24, 31, 34, 37, 38, 41):
     bad = enc_varint(f << 3) + b"\x01"
     must_fail(f"attributes field {f} as a varint, in a CFG", "cfg", uid,
-              attrs_rewrite(row, "cfg", lambda a: a + bad), CFG, f"procedure attributes field {f} with wire type 0")
+              attrs_rewrite(row, "cfg", lambda a: a + bad), CFG, f"procedure attributes: no field {f} with wire type 0")
     must_fail(f"attributes field {f} as a varint, attributes row", "proc_attributes", attr_uid,
-              attrs_rewrite(attr_row, "attrs", lambda a: a + bad), ATTRS, f"procedure attributes field {f} with wire type 0")
+              attrs_rewrite(attr_row, "attrs", lambda a: a + bad), ATTRS, f"procedure attributes: no field {f} with wire type 0")
 must_fail("attributes bool field 3 length-delimited, attributes row", "proc_attributes", attr_uid,
-          attrs_rewrite(attr_row, "attrs", lambda a: a + b"\x1a\x00"), ATTRS, "procedure attributes field 3 with wire type 2")
+          attrs_rewrite(attr_row, "attrs", lambda a: a + b"\x1a\x00"), ATTRS, "procedure attributes: no field 3 with wire type 2")
 
-# field keys: field number 0, 2^29 (one past the maximum); the maximum itself is a valid unknown field
+# field keys: field number 0, 2^29 (one past the maximum), wire type 3; a field the schema does not
+# have, even with the largest field number, is malformed (rows of a newer minor are refused by their
+# header); a singular field may not occur twice. The varint and uint32 limits are unit tests.
 must_fail("field number 0", "cfg", uid, append(row, b"\x00\x01"), CFG, "field number 0")
 must_fail("field number 2 to the 29 (its key is past uint32)", "cfg", uid,
           append(row, enc_varint((1 << 29) << 3) + b"\x01"), CFG, "out of range")
-must_pass("largest field number, unknown", "cfg", uid, append(row, enc_varint(((1 << 29) - 1) << 3) + b"\x01"))
 must_fail("wire type 3 (group)", "cfg", uid, append(row, enc_varint((100 << 3) | 3)), CFG, "field 100 with wire type 3")
+must_fail("unknown field", "cfg", uid, append(row, enc_varint(100 << 3) + b"\x01"), CFG,
+          "cfg row: no field 100 with wire type 0")
+must_fail("largest field number, unknown", "cfg", uid, append(row, enc_varint(((1 << 29) - 1) << 3) + b"\x01"),
+          CFG, "no field 536870911 with wire type 0")
+must_fail("schema_minor, now reserved", "cfg", uid, append(row, b"\x08\x01"), CFG, "no field 1 with wire type 0")
+procdesc = [v for n, w, v in fields(payload_of(row)) if n == 3][0]
+must_fail("a singular field twice", "cfg", uid, append(row, pack([(3, 2, procdesc)])), CFG, "field 3 repeated")
+must_fail("length past the row", "cfg", uid, with_payload(row, enc_varint((3 << 3) | 2) + b"\x7f" + payload_of(row)),
+          CFG, "runs past its message")
 
-# varints: a 10-byte varint is valid when its tenth byte only carries bit 63, an overflowing one is
-# not; uint32 fields stop at 2^32 - 1 (schema_minor = field 1 of the row)
-must_pass("10-byte varint, unknown field", "cfg", uid, append(row, enc_varint(100 << 3) + b"\x80" * 9 + b"\x01"))
-must_fail("varint overflowing 64 bits", "cfg", uid, append(row, b"\x08" + b"\x80" * 9 + b"\x02"), CFG,
-          "varint overflows 64 bits")
-must_pass("largest uint32", "cfg", uid, append(row, b"\x08" + enc_varint((1 << 32) - 1)))
-must_pass("uint32 in a 10-byte varint", "cfg", uid, append(row, b"\x08\x81" + b"\x80" * 8 + b"\x00"))
-must_fail("uint32 one past the largest", "cfg", uid, append(row, b"\x08" + enc_varint(1 << 32)), CFG, "out of range")
-must_fail("truncated varint", "cfg", uid, append(row, b"\x08\x80"), CFG, "truncated")
-must_fail("length past the row", "cfg", uid, append(row, enc_varint((100 << 3) | 2) + b"\x7f\x00"), CFG,
-          "runs past its message")
+# the header and the frame: schema version, payload kind, dictionary, checksum, one whole frame
+def frame_edit(stored, f):
+    return stored[:HEADER] + f(bytearray(stored[HEADER:]))
+
+
+def with_dictionary(frame, dict_id):
+    fhd = frame[4]
+    assert fhd & 3 == 1, "a one-byte dictionary id"
+    frame[5 + (0 if (fhd >> 5) & 1 else 1)] = dict_id
+    return bytes(frame)
+
+
+must_fail("newer schema minor", "cfg", uid, row[:5] + b"\x01" + row[6:], CFG, "written with schema 1.1")
+must_fail("other schema major", "cfg", uid, row[:4] + b"\x02" + row[5:], CFG, "written with schema 2.0")
+must_fail("payload of another kind", "cfg", uid, row[:6] + b"\x01" + row[7:], CFG, "the value holds a ProcAttributes")
+must_fail("unknown zstd dictionary", "cfg", uid, frame_edit(row, lambda f: with_dictionary(f, 99)), CFG,
+          "zstd dictionary 99, which this Infer does not have")
+must_fail("wrong checksum", "cfg", uid, frame_edit(row, lambda f: bytes(f[:-1] + bytes([f[-1] ^ 1]))), CFG,
+          "checksum")
+must_fail("truncated frame", "cfg", uid, row[:-5], CFG, "malformed protobuf Cfg")
+must_fail("bytes after the frame", "cfg", uid, row + b"\x00", CFG, "not exactly one zstd frame")
+must_fail("no frame", "cfg", uid, row[:HEADER], CFG, "no zstd frame after the header")
 
 # an intern-table entry nobody refers to, malformed inside (Tables.types = 1, Typ.desc = 1 announcing
-# one missing byte): in a CFG row, and in a type environment row
+# one missing byte): the analysis never decodes it, the round-trip check decodes every entry
 UNUSED = enc_varint((1 << 3) | 2) + b"\x02\x0a\x01"
 
 
 def with_unused_type(stored):
-    return with_payload(stored, pack(rewrite(fields(stored[HEADER:]), 2, lambda t: t + UNUSED)))
+    return with_payload(stored, pack(rewrite(fields(payload_of(stored)), 2, lambda t: t + UNUSED)))
 
 
-must_fail("unused malformed type-table entry, CFG", "cfg", uid, with_unused_type(row), CFG, "runs past its message")
-must_fail("unused malformed type-table entry, tenv", "type_environment", source, with_unused_type(tenv), TENV,
-          "runs past its message")
+for label, column, key, stored in (("CFG", "cfg", uid, row), ("tenv", "type_environment", source, tenv)):
+    table, key_column = ("source_files", "source_file") if column == "type_environment" else ("procedures", "proc_uid")
+    dst = corrupt(f"unused-entry-{label}", table, key_column, key, column, with_unused_type(stored))
+    run(f"unused malformed type-table entry, {label}: infer analyze", ["analyze", "-o", str(dst)], False, "")
+    run(f"unused malformed type-table entry, {label}: infer debug --capture-roundtrip",
+        ["debug", "-o", str(dst), "--capture-roundtrip"], True, "runs past its message")
 
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

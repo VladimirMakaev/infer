@@ -1,4 +1,6 @@
-{  "capture-block-list": [
+{
+  "capture-format": "protobuf",
+  "capture-check-codec": true,  "capture-block-list": [
     {
       "source_contains": "@generated",
       "source_not_contains": "@Immutable"

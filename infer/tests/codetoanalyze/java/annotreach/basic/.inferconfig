@@ -1,4 +1,6 @@
 {
+  "capture-format": "protobuf",
+  "capture-check-codec": true,
   "force-delete-results-dir": true,
   "annotation-reachability-expensive": true,
   "annotation-reachability-no-allocation": true,

@@ -1,4 +1,6 @@
 {
+  "capture-format": "protobuf",
+  "capture-check-codec": true,
   "pulse-taint-policies": [
     {
       "short_description": "User-controlled Input to Vulnerable Sink",

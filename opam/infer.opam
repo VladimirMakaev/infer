@@ -18,6 +18,7 @@ depends: [
   "conf-autoconf" {build}
   "conf-sqlite3" {build}
   "conf-zlib" {build}
+  "conf-zstd" {build}
   "charon"
   "containers" {>="3.15"}
   "containers-data" {>="3.15"}

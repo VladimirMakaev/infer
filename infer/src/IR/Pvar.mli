@@ -181,12 +181,9 @@ module Codec : sig
         ; is_const: bool }
     | Seed_var
 
+  (** the stored form: the hash is derived from the name, by [of_repr] *)
   type repr =
-    { pv_hash: int
-    ; pv_name: Mangled.t
-    ; pv_kind: kind_repr
-    ; pv_tmp_id: Ident.t option
-    ; pv_is_syntactic: bool }
+    {pv_name: Mangled.t; pv_kind: kind_repr; pv_tmp_id: Ident.t option; pv_is_syntactic: bool}
 
   val to_repr : t -> repr
 
