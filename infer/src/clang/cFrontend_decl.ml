@@ -403,6 +403,48 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
     (not (never_translate_decl dec)) && translate_location
 
 
+  (** Member templates are not instantiated with their class: their specializations come from other
+      uses in the translation unit, and their template arguments can be local to it. *)
+  let rec has_member_template_specializations (decls : Clang_ast_t.decl list) =
+    let open Clang_ast_t in
+    List.exists decls ~f:(fun (decl : decl) ->
+        match decl with
+        | ClassTemplateDecl (_, _, {tdi_specializations= _ :: _})
+        | FunctionTemplateDecl (_, _, {tdi_specializations= _ :: _}) ->
+            true
+        | CXXRecordDecl (_, _, _, members, _, _, _, _) ->
+            has_member_template_specializations members
+        | _ ->
+            false )
+
+
+  (** An explicit instantiation definition that follows an explicit instantiation declaration
+      ([extern template]) is an empty redeclaration: Clang keeps the instantiated members on the
+      definition that the declaration created. Return those members so that they are traversed as
+      the members of [dec], unless the definition is translated in its own right. Only a
+      specialization visible outside the translation unit qualifies, without member template
+      specializations: a translation-unit-local procedure has the same name as unrelated ones in
+      other translation units, and capturing its body here could replace the body that their callers
+      use. *)
+  let explicit_instantiation_members trans_unit_ctx decl_trans_context (dec : Clang_ast_t.decl) =
+    let open Clang_ast_t in
+    match dec with
+    | ClassTemplateSpecializationDecl (di, _, _, _, _, _, rdi, _, _, _, tsi)
+      when tsi.tsi_is_explicit_instantiation_definition && tsi.tsi_is_externally_visible
+           && not rdi.rdi_is_complete_definition -> (
+      match CType_decl.get_record_definition dec with
+      | ClassTemplateSpecializationDecl (definition_di, _, _, members, _, _, _, _, _, _, _) as
+        definition
+        when definition_di.di_pointer <> di.di_pointer
+             && (not (should_translate_decl trans_unit_ctx definition decl_trans_context))
+             && not (has_member_template_specializations members) ->
+          members
+      | _ ->
+          [] )
+    | _ ->
+        []
+
+
   let is_method_decl (decl : Clang_ast_t.decl) =
     match decl with
     | CXXMethodDecl _
@@ -601,6 +643,9 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
       | CXXRecordDecl (di, _, _, decl_list, _, _, rdi, _)
       | RecordDecl (di, _, _, decl_list, _, _, rdi)
         when (not di.di_is_implicit) || rdi.rdi_is_complete_definition ->
+          let decl_list =
+            decl_list @ explicit_instantiation_members trans_unit_ctx decl_trans_context dec
+          in
           let method_decls, no_method_decls = List.partition_tf ~f:is_method_decl decl_list in
           List.iter ~f:translate no_method_decls ;
           CFrontend_errors.protect

@@ -417,8 +417,11 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   void dumpNestedNameSpecifierLoc(NestedNameSpecifierLoc NNS);
   void dumpTemplateArgument(const TemplateArgument &Arg);
   void dumpTemplateArguments(const TemplateArgumentList &Args);
-  void dumpTemplateSpecialization(const TemplateDecl *D,
-                                  const TemplateArgumentList &Args);
+  void dumpTemplateSpecialization(
+      const TemplateDecl *D,
+      const TemplateArgumentList &Args,
+      bool IsExplicitInstantiationDefinition = false,
+      bool IsExternallyVisible = false);
   void dumpCXXBaseSpecifier(const CXXBaseSpecifier &Base);
 
 #define DECLARE_VISITOR(NAME) \
@@ -2415,21 +2418,38 @@ void ASTExporter<ATDWriter>::dumpTemplateArguments(
   }
 }
 
+// The two flags are only set for class template specializations.
+// is_explicit_instantiation_definition: such a specialization can be an empty
+// redeclaration: after an explicit instantiation declaration, Clang keeps the
+// instantiated members on the declaration that the definition points to.
+// is_externally_visible: set with is_explicit_instantiation_definition when the
+// linkage of the specialization, which accounts for its template arguments, is
+// visible outside the translation unit.
 //@atd type template_specialization_info = {
 //@atd   template_decl : pointer;
 //@atd   ~specialization_args : template_instantiation_arg_info list;
+//@atd   ~is_explicit_instantiation_definition : bool;
+//@atd   ~is_externally_visible : bool;
 //@atd } <ocaml field_prefix="tsi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::dumpTemplateSpecialization(
-    const TemplateDecl *D, const TemplateArgumentList &Args) {
+    const TemplateDecl *D,
+    const TemplateArgumentList &Args,
+    bool IsExplicitInstantiationDefinition,
+    bool IsExternallyVisible) {
   bool HasTemplateArgs = Args.size() > 0;
-  ObjectScope oScope(OF, 1 + HasTemplateArgs);
+  ObjectScope oScope(OF,
+                     1 + HasTemplateArgs + IsExplicitInstantiationDefinition +
+                         IsExternallyVisible);
   OF.emitTag("template_decl");
   dumpPointer(D);
   if (HasTemplateArgs) {
     OF.emitTag("specialization_args");
     dumpTemplateArguments(Args);
   }
+  OF.emitFlag("is_explicit_instantiation_definition",
+              IsExplicitInstantiationDefinition);
+  OF.emitFlag("is_externally_visible", IsExternallyVisible);
 }
 
 template <class ATDWriter>
@@ -2454,7 +2474,13 @@ void ASTExporter<ATDWriter>::VisitClassTemplateSpecializationDecl(
     OF.emitString("");
   }
   dumpSourceLocation(D->getPointOfInstantiation());
-  dumpTemplateSpecialization(D->getSpecializedTemplate(), D->getTemplateArgs());
+  bool IsExplicitInstantiationDefinition =
+      D->getSpecializationKind() == TSK_ExplicitInstantiationDefinition;
+  dumpTemplateSpecialization(D->getSpecializedTemplate(),
+                             D->getTemplateArgs(),
+                             IsExplicitInstantiationDefinition,
+                             IsExplicitInstantiationDefinition &&
+                                 D->isExternallyVisible());
 }
 
 template <class ATDWriter>
