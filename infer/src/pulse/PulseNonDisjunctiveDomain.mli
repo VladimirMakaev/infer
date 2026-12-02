@@ -77,6 +77,9 @@ module Summary : sig
 
   val has_dropped_disjuncts : t -> bool
 
+  val ended_on_an_error : t -> bool
+  (** see [mark_ended_on_an_error] *)
+
   val get_pre_post : t -> AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
 
   val set_move_operation_copies : bool -> t -> t
@@ -203,11 +206,26 @@ val is_lifetime_extended : Var.t -> t -> bool
 val remember_dropped_disjuncts : (ExecutionDomain.t * PathContext.t) list -> t -> t
 
 val bottom_keeping_dropped_disjuncts : t -> t
+(** [bottom], but keeping whether disjuncts were dropped and whether a path ended on an error *)
+
+val bottom_keeping_source_uses : t -> t
+(** as [bottom_keeping_dropped_disjuncts], but also keeping what the state recorded about uses of
+    variables (loads, stores, calls they were passed to, moves, reads through a copy) and the
+    suspensions and opaque callbacks: a copy needs no state from a path that stops, but its source
+    being read there still forbids moving from it, and a callback there still makes a copy read
+    after it a snapshot *)
 
 val top_keeping_dropped_disjuncts : t -> t
-(** [top], but recording dropped disjuncts only if the argument does: having only exited disjuncts
-    after a call to a function that does not return is not a reason to treat that call as unknown
-    with [--pulse-force-continue] *)
+(** [top], but recording dropped disjuncts and paths ended on an error only if the argument does:
+    having only exited disjuncts after a call to a function that does not return is not a reason to
+    treat that call as unknown with [--pulse-force-continue] *)
+
+val mark_ended_on_an_error : t -> t
+(** record that every disjunct at some program point had stopped, not all of them by exiting. Such a
+    point used to make the state [top], which also counted as dropped disjuncts, and so made
+    [--pulse-force-continue] treat a call to the procedure as unknown when none of its outcomes
+    continues. The state is now kept precise there for the paths that continue, and this flag
+    carries that signal alone, without silencing the copies that dropped disjuncts gate. *)
 
 val add_specialized_direct_callee : Procname.t -> Specialization.Pulse.t -> Location.t -> t -> t
 

@@ -40,13 +40,17 @@ let add_call_to_access_to_invalid_address (call_event, location) (call_subst, hi
 type t =
   | AccessToInvalidAddress of Diagnostic.access_to_invalid_address
   | ErlangError of Diagnostic.ErlangError.t
-[@@deriving compare, equal, yojson_of]
+[@@deriving compare, equal, yojson_of, variants]
 
 let to_diagnostic = function
   | AccessToInvalidAddress access_to_invalid_address ->
       Diagnostic.AccessToInvalidAddress access_to_invalid_address
   | ErlangError erlang_error ->
       Diagnostic.ErlangError erlang_error
+
+
+let aborts_execution path latent_issue =
+  Diagnostic.aborts_execution path (to_diagnostic latent_issue)
 
 
 let pp fmt latent_issue = Diagnostic.pp fmt (to_diagnostic latent_issue)

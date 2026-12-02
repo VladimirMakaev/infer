@@ -1755,6 +1755,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         else if
           Config.pulse_force_continue
           && ( PulseNonDisjunctiveDomain.Summary.has_dropped_disjuncts summary_used.non_disj
+             || PulseNonDisjunctiveDomain.Summary.ended_on_an_error summary_used.non_disj
              || List.is_empty summary_used.pre_post_list )
           && not has_continue_program
         then (

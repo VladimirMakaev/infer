@@ -2917,6 +2917,27 @@ module PulseTransferFunctions = struct
 
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
 
+  (** whether this disjunct's path ends here for good, so that, like an exit, it never reaches the
+      next join. No wildcard: a new kind of stopped state must be classified, not swept in. *)
+  let ends_its_path ((exec_state : ExecutionDomain.t), path) =
+    match exec_state with
+    | ContinueProgram _ | ExceptionRaised _ ->
+        false
+    | Stopped (ExitProgram _) | Stopped (LatentInvalidAccess _) ->
+        true
+    | Stopped (AbortProgram {diagnostic}) ->
+        Diagnostic.aborts_execution path diagnostic
+    | Stopped (ConditionalManifestIssue {report}) ->
+        Diagnostic.aborts_execution path report.ExecutionDomain.diagnostic
+    | Stopped (LatentAbortProgram {latent_issue}) ->
+        (* a latent issue becomes a stopped state whether or not it aborts, so ask *)
+        LatentIssue.aborts_execution path latent_issue
+    | Stopped (LatentSpecializedTypeIssue _) ->
+        (* not an error, only a call that may be wrong for some specialization: the path may
+           well continue *)
+        false
+
+
   let non_disj_of_non_executable disjuncts non_disj =
     if
       List.for_all disjuncts ~f:(function
@@ -2929,6 +2950,23 @@ module PulseTransferFunctions = struct
       if Config.pulse_non_disj_bottom_after_exit then
         NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
       else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
+    else if List.for_all disjuncts ~f:ends_its_path then
+      (* the same holds for paths that stop on an error that aborts execution, latent or not, alone
+         or mixed with exits. Not all of them exited, so record it for [--pulse-force-continue],
+         which used to learn it from the [top] such a point got. *)
+      let non_disj = NonDisjDomain.mark_ended_on_an_error non_disj in
+      if
+        Config.pulse_non_disj_bottom_after_exit
+        || not
+             (List.exists disjuncts ~f:(function
+               | ExecutionDomain.Stopped (ExitProgram _), _ ->
+                   true
+               | _ ->
+                   false ))
+      then NonDisjDomain.bottom_keeping_source_uses non_disj
+      else
+        (* exits are among them and bottom after an exit was turned off: as for exits alone *)
+        NonDisjDomain.top_keeping_dropped_disjuncts non_disj
     else NonDisjDomain.top
 
 
