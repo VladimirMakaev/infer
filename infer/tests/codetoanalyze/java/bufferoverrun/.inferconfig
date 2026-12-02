@@ -1,3 +1,4 @@
 {
+  "capture-check-codec": true,
    "external-java-packages": ["external."]
 }

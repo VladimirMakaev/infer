@@ -1188,6 +1188,69 @@ let decode_every_entry kind stored =
       done )
 
 
+(** {2 Storing a value} *)
+
+(** the column of [kind] in a database, for messages *)
+let column : CaptureFormat.kind -> string = function
+  | ProcAttributes ->
+      "attributes"
+  | Cfg ->
+      "cfg"
+  | ProcnameList ->
+      "procedure names"
+  | Tenv ->
+      "type environment"
+  | IntegerWidths ->
+      "integer widths"
+  | GlobalTenv ->
+      "global type environment"
+
+
+let checked_codec = ref false
+
+(** [--capture-check-codec] on the stored form [stored] of [value], about to be written: the
+    production reader gives back [value] ([equal]), re-encoding that gives the same payload, and
+    every intern-table entry decodes, used or not. Dies, naming the column and [key], otherwise. *)
+let check_codec kind ~key ~encode ~decode ~equal stored value =
+  if Config.capture_check_codec then
+    let fail fmt =
+      F.kasprintf
+        (fun what ->
+          L.die InternalError "--capture-check-codec: the %s of %s %s" (column kind) key what )
+        fmt
+    in
+    match decode stored with
+    | exception e ->
+        fail "does not read back: %s" (Exn.to_string e)
+    | decoded ->
+        if not (equal value decoded) then fail "does not read back as the value written" ;
+        if
+          not
+            (String.equal
+               (CaptureFormat.payload kind (encode decoded))
+               (CaptureFormat.payload kind stored) )
+        then fail "does not re-encode to the same payload" ;
+        decode_every_entry kind stored ;
+        if not !checked_codec then (
+          (* once per process, in infer-out/stats: the tests assert that the check ran *)
+          checked_codec := true ;
+          StatsLogging.log_count ~label:"capture_check_codec" ~value:1 )
+
+
+(** the stored form of [value], [encode value], checked by {!check_codec} *)
+let store kind ~key ~encode ~decode ~equal value =
+  let stored = encode value in
+  if String.length stored >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
+  check_codec kind ~key ~encode ~decode ~equal stored value ;
+  Sqlite3.Data.BLOB stored
+
+
+(** a stored value that is not a BLOB *)
+let not_a_row kind (data : Sqlite3.Data.t) =
+  CaptureFormat.die_malformed kind
+    (Printf.sprintf "a %s value where a BLOB was expected" (Sqlite3.Data.to_string_debug data))
+
+
 (** {2 A name index over a type environment row}
 
     The struct names of C/C++/ObjC type environments are keyed, without decoding them, by an FNV-1a

@@ -17,6 +17,7 @@ val java : t
 
 val load : SourceFile.t -> t option
 
+(** the stored form, protobuf *)
 module SQLite : sig
   val to_protobuf : t -> string
   (** the stored protobuf form *)
@@ -24,7 +25,8 @@ module SQLite : sig
   val of_protobuf : string -> t
   (** dies on a malformed value *)
 
-  val serialize : t option -> Sqlite3.Data.t
+  val serialize : source_file:string -> t option -> Sqlite3.Data.t
+  (** [source_file]: the source file the widths belong to, for [--capture-check-codec] *)
 
   val deserialize : Sqlite3.Data.t -> t option
 end

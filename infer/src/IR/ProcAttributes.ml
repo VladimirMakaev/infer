@@ -743,10 +743,20 @@ let of_protobuf s =
       decode_protobuf d {s= d.src; pos= start; lim= String.length d.src} )
 
 
-module SQLite = SqliteUtils.MarshalledDataNOTForComparison (struct
+module SQLite = struct
   type nonrec t = t
-end)
 
-let () =
-  CaptureFormat.attributes_payload :=
-    fun stored -> CaptureFormat.payload ProcAttributes (to_protobuf (SQLite.deserialize stored))
+  let serialize attributes =
+    IRCodecDirect.store ProcAttributes
+      ~key:(Procname.to_unique_id attributes.proc_name)
+      ~encode:to_protobuf ~decode:of_protobuf
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      attributes
+
+
+  let deserialize : Sqlite3.Data.t -> t = function
+    | BLOB s ->
+        of_protobuf s
+    | data ->
+        IRCodecDirect.not_a_row ProcAttributes data
+end

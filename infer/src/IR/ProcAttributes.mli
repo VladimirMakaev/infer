@@ -146,4 +146,5 @@ val of_protobuf : string -> t
 val decode_protobuf : IRCodecDirect.dec -> IRCodecDirect.cur -> t
 (** the [ProcAttributes] message at the cursor of a protobuf row; raises [IRCodecTypes.Malformed] *)
 
+(** the stored form, protobuf, in the capture and analysis databases *)
 module SQLite : SqliteUtils.Data with type t = t

@@ -1,3 +1,4 @@
 {
+  "capture-check-codec": true,
   "force-delete-results-dir": true
 }

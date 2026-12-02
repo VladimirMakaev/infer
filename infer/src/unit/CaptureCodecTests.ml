@@ -106,8 +106,8 @@ let varint_limits _ =
 
 (* {2 The tie-break key} *)
 
-(** the key of stored attributes is the protobuf payload of the attributes they decode to, and
-    encoding is deterministic: the same attributes always get the same key *)
+(** the key of stored attributes is their decompressed payload, and encoding is deterministic: the
+    same attributes always get the same key *)
 let attributes_key _ =
   let attributes =
     { (ProcAttributes.default (SourceFile.invalid __FILE__) (Procname.from_string_c_fun "keyed")) with
@@ -115,12 +115,13 @@ let attributes_key _ =
         [(Mangled.from_string "x", Typ.mk_struct (class_name 1 ~is_union:true), Annot.Item.empty)]
     }
   in
-  let key = !CaptureFormat.attributes_payload (ProcAttributes.SQLite.serialize attributes) in
-  assert_equal ~msg:"the protobuf payload of the stored attributes"
-    (CaptureFormat.payload ProcAttributes (ProcAttributes.to_protobuf attributes))
-    key ;
-  assert_equal ~msg:"storing twice, same key" key
-    (!CaptureFormat.attributes_payload (ProcAttributes.SQLite.serialize attributes))
+  let stored = ProcAttributes.to_protobuf attributes in
+  let key s = CaptureFormat.attributes_key (Sqlite3.Data.BLOB s) in
+  assert_equal ~msg:"the decompressed payload"
+    (CaptureFormat.payload ProcAttributes stored)
+    (key stored) ;
+  assert_equal ~msg:"encoding twice, same key" (key stored)
+    (key (ProcAttributes.to_protobuf attributes))
 
 
 (* {2 Type environments} *)

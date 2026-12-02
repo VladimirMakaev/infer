@@ -16,9 +16,7 @@ type t = {char_width: int; short_width: int; int_width: int; long_width: int; lo
 let java = {char_width= 16; short_width= 16; int_width= 32; long_width= 64; longlong_width= 64}
 
 module SQLite = struct
-  include SqliteUtils.MarshalledNullableDataNOTForComparison (struct
-    type nonrec t = t
-  end)
+  type nonrec t = t option
 
   let to_protobuf {char_width; short_width; int_width; long_width; longlong_width} =
     let open IRCodecTypes in
@@ -43,6 +41,25 @@ module SQLite = struct
         ; int_width= w.(4)
         ; long_width= w.(5)
         ; longlong_width= w.(6) } )
+
+
+  (** [source_file]: the source file the widths belong to, for [--capture-check-codec] *)
+  let serialize ~source_file (widths : t) =
+    match widths with
+    | None ->
+        Sqlite3.Data.NULL
+    | Some widths ->
+        IRCodecDirect.store IntegerWidths ~key:source_file ~encode:to_protobuf ~decode:of_protobuf
+          ~equal widths
+
+
+  let deserialize : Sqlite3.Data.t -> t = function
+    | NULL ->
+        None
+    | BLOB s ->
+        Some (of_protobuf s)
+    | data ->
+        IRCodecDirect.not_a_row IntegerWidths data
 end
 
 let load =

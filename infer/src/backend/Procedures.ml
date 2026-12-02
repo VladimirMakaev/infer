@@ -108,7 +108,7 @@ let pp_all ~filter ~proc_name:proc_name_cond ~defined ~source_file:source_file_c
       (pp_column_if stmt ~new_line:true proc_cfg "control-flow graph" Procdesc.SQLite.deserialize
          dump_cfg )
       3
-      (pp_column_if stmt ~new_line:false callees "callees" Procname.SQLiteList.deserialize
+      (pp_column_if stmt ~new_line:false callees "callees" IRCodec.ProcnameList.deserialize
          (Pp.seq ~sep:", " Procname.pp) )
       4
   in

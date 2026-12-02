@@ -20,6 +20,11 @@ val schema_hum : string
 
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
+val check_capture_marker : Sqlite3.db -> schema:string -> what:string -> unit
+(** dies unless the database attached as [schema] on [db] (["main"] for [db] itself) carries the
+    capture compatibility marker of this build: the same capture schema major and a minor no newer.
+    [what] names the database in the message. *)
+
 val get_database : id -> Sqlite3.db
 (** You should always use this function to access the database, as the connection to it may change
     during the execution (see [new_database_connection]). *)

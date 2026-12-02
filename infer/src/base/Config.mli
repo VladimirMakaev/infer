@@ -184,6 +184,8 @@ val capture : bool
 
 val capture_block_list : string * Yojson.Safe.t
 
+val capture_check_codec : bool
+
 val capture_llair : string option
 
 val capture_textual : string list

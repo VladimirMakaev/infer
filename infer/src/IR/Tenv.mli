@@ -200,7 +200,13 @@ val equal_for_codec : t -> t -> bool
 val force : t -> unit
 (** decode whatever a type environment read from a protobuf row has not decoded yet *)
 
-module SQLite : SqliteUtils.Data with type t = per_file
+(** the stored form, protobuf *)
+module SQLite : sig
+  val serialize : source_file:string -> per_file -> Sqlite3.Data.t
+  (** [source_file]: the source file of the type environment, for [--capture-check-codec] *)
+
+  val deserialize : Sqlite3.Data.t -> per_file
+end
 
 val normalize : per_file -> per_file
 (** Produce an equivalent type environment that has maximal sharing between its structures. *)

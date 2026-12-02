@@ -1,4 +1,5 @@
 {
+  "capture-check-codec": true,
   "scope-leakage-config": {
     "annot-classname" : "ScopeType",
     "scopes": [

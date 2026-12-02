@@ -999,6 +999,14 @@ and capture_block_list =
        analyzed either. Clang, Java, and Hack only." )
 
 
+and capture_check_codec =
+  CLOpt.mk_bool ~long:"capture-check-codec"
+    "While capturing, encode every value stored in the capture database, and the global type \
+     environment, in protobuf, decode it with the analysis's reader, and fail unless that gives \
+     back the value written. The tests turn this on, so that the protobuf codec is checked on \
+     every value every test captures."
+
+
 and capture_llair =
   CLOpt.mk_path_opt ~long:"capture-llair" ~meta:"path"
     "Generate a SIL program from a Llair program obtained from running sledge, for example with \
@@ -4143,6 +4151,8 @@ and buck_targets_block_list = RevList.to_list !buck_targets_block_list
 and capture = !capture
 
 and capture_block_list = match capture_block_list with k, r -> (k, !r)
+
+and capture_check_codec = !capture_check_codec
 
 and capture_llair = !capture_llair
 

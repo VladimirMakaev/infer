@@ -67,7 +67,7 @@ let load, clear_cache, store, set_lru_limit =
     let proc_attributes = ProcAttributes.SQLite.serialize attr in
     let callees =
       Option.value_map proc_desc ~f:Procdesc.get_static_callees ~default:[]
-      |> Procname.SQLiteList.serialize
+      |> IRCodec.ProcnameList.serialize ~key:proc_uid
     in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ;
     Cache.remove cache pname

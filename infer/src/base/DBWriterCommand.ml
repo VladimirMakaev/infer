@@ -97,8 +97,8 @@ module Implementation : DBWriterS.S = struct
 
 
   (** [a < b] in the tie-break between two rows of a procedure that both have a CFG or both have
-      none, of which the greater is kept; each row is [(attributes, cfg, callees)]: the protobuf
-      payloads of the attributes, then of the bodies ({!CaptureFormat.attributes_payload}) *)
+      none, of which the greater is kept; each row is [(attributes, cfg, callees)]: the keys of the
+      attributes, then of the bodies ({!CaptureFormat.attributes_key}) *)
   let row_less (a_attrs, a_cfg, a_callees) (b_attrs, b_cfg, b_callees) =
     Printf.sprintf
       "(attr_key(%s) < attr_key(%s) OR (attr_key(%s) = attr_key(%s) AND body_key(%s, %s) < \
@@ -158,6 +158,8 @@ module Implementation : DBWriterS.S = struct
         L.die InternalError "Tried to merge in DB at %s but path does not exist.@\n" db_file ;
       let main_db = Database.get_database CaptureDatabase in
       SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+          Database.check_capture_marker main_db ~schema:"attached"
+            ~what:(Printf.sprintf "The database '%s' to merge" db_file) ;
           merge_procedures_table ~db:CaptureDatabase ~to_db:"memdb" ~db_file ;
           merge_source_files_table ~db_file )
     in
@@ -229,6 +231,8 @@ module Implementation : DBWriterS.S = struct
     List.iter infer_outs ~f:(fun results_dir ->
         let db_file = ResultsDirEntryName.get_path ~results_dir AnalysisDB in
         SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+            Database.check_capture_marker main_db ~schema:"attached"
+              ~what:(Printf.sprintf "The database '%s' to merge" db_file) ;
             merge_procedures_table ~db:AnalysisDatabase ~to_db:"main" ~db_file ;
             merge_specs_table ~db_file ;
             merge_issues_table ~db_file ) )

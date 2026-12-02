@@ -454,3 +454,21 @@ let encode_instr enc : Sil.instr -> PS.instr = function
 
 
 let decode_procname_list = IRCodecDirect.procname_list
+
+(** SQLite column of procedure names, protobuf *)
+module ProcnameList = struct
+  type t = Procname.t list
+
+  (** [key]: the procedure or source file the names belong to, for [--capture-check-codec] *)
+  let serialize ~key procnames =
+    IRCodecDirect.store ProcnameList ~key ~encode:encode_procname_list ~decode:decode_procname_list
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      procnames
+
+
+  let deserialize : Sqlite3.Data.t -> t = function
+    | BLOB s ->
+        decode_procname_list s
+    | data ->
+        IRCodecDirect.not_a_row ProcnameList data
+end

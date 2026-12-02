@@ -1588,9 +1588,7 @@ let equal_for_codec (p1 : t) (p2 : t) =
 let has_codec_caches (p : t) = Option.is_some p.wto || Option.is_some p.loop_heads
 
 module SQLite = struct
-  include SqliteUtils.MarshalledNullableDataNOTForComparison (struct
-    type nonrec t = t
-  end)
+  type nonrec t = t option
 
   let serialize t_opt =
     Option.iter t_opt ~f:(fun t ->
@@ -1598,22 +1596,23 @@ module SQLite = struct
         (* cfg is now normalized and significant repetition of instructions across cfgs is
            unlikely, so clear hashtables to avoid memory leaks *)
         HashNormalizer.reset_all_normalizers () ) ;
-    serialize t_opt
+    match t_opt with
+    | None ->
+        Sqlite3.Data.NULL
+    | Some pdesc ->
+        IRCodecDirect.store Cfg
+          ~key:(Procname.to_unique_id (get_proc_name pdesc))
+          ~encode:ProtobufCodec.to_bytes ~decode:of_protobuf ~equal:equal_for_codec pdesc
+
+
+  let deserialize : Sqlite3.Data.t -> t = function
+    | NULL ->
+        None
+    | BLOB s ->
+        Some (of_protobuf s)
+    | data ->
+        IRCodecDirect.not_a_row Cfg data
 end
-
-let () =
-  CaptureFormat.body_payload :=
-    fun ~cfg ~callees ->
-      let cfg =
-        Option.value_map (SQLite.deserialize cfg) ~default:"" ~f:(fun pdesc ->
-            CaptureFormat.payload Cfg (ProtobufCodec.to_bytes pdesc) )
-      and callees =
-        CaptureFormat.payload ProcnameList
-          (IRCodec.encode_procname_list (Procname.SQLiteList.deserialize callees))
-      in
-      (* the length first, so that no CFG and callees read as another pair *)
-      Printf.sprintf "%010d" (String.length cfg) ^ cfg ^ callees
-
 
 let load_uid_ =
   let load_statement db =
@@ -1706,7 +1705,7 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     let proc_uid = Procname.to_unique_id pname in
     let proc_attributes = ProcAttributes.SQLite.serialize new_attrs in
     let cfg = SQLite.serialize (Some new_pdesc) in
-    let callees = get_static_callees new_pdesc |> Procname.SQLiteList.serialize in
+    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize ~key:proc_uid in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis:true )
 
 

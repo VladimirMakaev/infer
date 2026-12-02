@@ -1,4 +1,5 @@
-{  "capture-block-list": [
+{
+  "capture-check-codec": true,  "capture-block-list": [
     {
       "source_contains": "@generated",
       "source_not_contains": "@Immutable"

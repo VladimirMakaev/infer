@@ -18,7 +18,7 @@ let iter_captured_procs_and_callees f =
       let proc_name =
         Sqlite3.column stmt 0 |> ProcAttributes.SQLite.deserialize |> ProcAttributes.get_proc_name
       in
-      let callees : Procname.t list = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
+      let callees : Procname.t list = Sqlite3.column stmt 1 |> IRCodec.ProcnameList.deserialize in
       f proc_name callees )
 
 
