@@ -139,22 +139,16 @@ type procdesc = {
 }
 
 type proc_attributes_row = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable attributes : proc_attributes option;
 }
 
 type cfg_row = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable procdesc : procdesc option;
 }
 
 type procname_list_row = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable procnames : int32 list;
 }
@@ -166,15 +160,12 @@ type tenv_entry = {
 }
 
 type tenv_row = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable entries : tenv_entry list;
 }
 
 type integer_widths_row = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 6 fields *)
-  mutable schema_minor : int32;
+  mutable _presence: Pbrt.Bitfield.t; (** presence for 5 fields *)
   mutable char_width : int64;
   mutable short_width : int64;
   mutable int_width : int64;
@@ -324,24 +315,18 @@ let default_procdesc (): procdesc =
 
 let default_proc_attributes_row (): proc_attributes_row =
 {
-  _presence=Pbrt.Bitfield.empty;
-  schema_minor=0l;
   tables=None;
   attributes=None;
 }
 
 let default_cfg_row (): cfg_row =
 {
-  _presence=Pbrt.Bitfield.empty;
-  schema_minor=0l;
   tables=None;
   procdesc=None;
 }
 
 let default_procname_list_row (): procname_list_row =
 {
-  _presence=Pbrt.Bitfield.empty;
-  schema_minor=0l;
   tables=None;
   procnames=[];
 }
@@ -355,8 +340,6 @@ let default_tenv_entry (): tenv_entry =
 
 let default_tenv_row (): tenv_row =
 {
-  _presence=Pbrt.Bitfield.empty;
-  schema_minor=0l;
   tables=None;
   entries=[];
 }
@@ -364,7 +347,6 @@ let default_tenv_row (): tenv_row =
 let default_integer_widths_row (): integer_widths_row =
 {
   _presence=Pbrt.Bitfield.empty;
-  schema_minor=0l;
   char_width=0L;
   short_width=0L;
   int_width=0L;
@@ -1036,29 +1018,22 @@ let make_procdesc
   | Some v -> procdesc_set_exit_node_detached _res v);
   _res
 
-let[@inline] proc_attributes_row_has_schema_minor (self:proc_attributes_row) : bool = (Pbrt.Bitfield.get self._presence 0)
 let[@inline] proc_attributes_row_has_tables (self:proc_attributes_row) : bool = self.tables != None
 let[@inline] proc_attributes_row_has_attributes (self:proc_attributes_row) : bool = self.attributes != None
 
-let[@inline] proc_attributes_row_set_schema_minor (self:proc_attributes_row) (x:int32) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.schema_minor <- x
 let[@inline] proc_attributes_row_set_tables (self:proc_attributes_row) (x:tables) : unit =
   self.tables <- Some x
 let[@inline] proc_attributes_row_set_attributes (self:proc_attributes_row) (x:proc_attributes) : unit =
   self.attributes <- Some x
 
 let copy_proc_attributes_row (self:proc_attributes_row) : proc_attributes_row =
-  { self with schema_minor = self.schema_minor }
+  { self with tables = self.tables }
 
 let make_proc_attributes_row 
-  ?(schema_minor:int32 option)
   ?(tables:tables option)
   ?(attributes:proc_attributes option)
   () : proc_attributes_row  =
   let _res = default_proc_attributes_row () in
-  (match schema_minor with
-  | None -> ()
-  | Some v -> proc_attributes_row_set_schema_minor _res v);
   (match tables with
   | None -> ()
   | Some v -> proc_attributes_row_set_tables _res v);
@@ -1067,29 +1042,22 @@ let make_proc_attributes_row
   | Some v -> proc_attributes_row_set_attributes _res v);
   _res
 
-let[@inline] cfg_row_has_schema_minor (self:cfg_row) : bool = (Pbrt.Bitfield.get self._presence 0)
 let[@inline] cfg_row_has_tables (self:cfg_row) : bool = self.tables != None
 let[@inline] cfg_row_has_procdesc (self:cfg_row) : bool = self.procdesc != None
 
-let[@inline] cfg_row_set_schema_minor (self:cfg_row) (x:int32) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.schema_minor <- x
 let[@inline] cfg_row_set_tables (self:cfg_row) (x:tables) : unit =
   self.tables <- Some x
 let[@inline] cfg_row_set_procdesc (self:cfg_row) (x:procdesc) : unit =
   self.procdesc <- Some x
 
 let copy_cfg_row (self:cfg_row) : cfg_row =
-  { self with schema_minor = self.schema_minor }
+  { self with tables = self.tables }
 
 let make_cfg_row 
-  ?(schema_minor:int32 option)
   ?(tables:tables option)
   ?(procdesc:procdesc option)
   () : cfg_row  =
   let _res = default_cfg_row () in
-  (match schema_minor with
-  | None -> ()
-  | Some v -> cfg_row_set_schema_minor _res v);
   (match tables with
   | None -> ()
   | Some v -> cfg_row_set_tables _res v);
@@ -1098,28 +1066,21 @@ let make_cfg_row
   | Some v -> cfg_row_set_procdesc _res v);
   _res
 
-let[@inline] procname_list_row_has_schema_minor (self:procname_list_row) : bool = (Pbrt.Bitfield.get self._presence 0)
 let[@inline] procname_list_row_has_tables (self:procname_list_row) : bool = self.tables != None
 
-let[@inline] procname_list_row_set_schema_minor (self:procname_list_row) (x:int32) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.schema_minor <- x
 let[@inline] procname_list_row_set_tables (self:procname_list_row) (x:tables) : unit =
   self.tables <- Some x
 let[@inline] procname_list_row_set_procnames (self:procname_list_row) (x:int32 list) : unit =
   self.procnames <- x
 
 let copy_procname_list_row (self:procname_list_row) : procname_list_row =
-  { self with schema_minor = self.schema_minor }
+  { self with tables = self.tables }
 
 let make_procname_list_row 
-  ?(schema_minor:int32 option)
   ?(tables:tables option)
   ?(procnames=[])
   () : procname_list_row  =
   let _res = default_procname_list_row () in
-  (match schema_minor with
-  | None -> ()
-  | Some v -> procname_list_row_set_schema_minor _res v);
   (match tables with
   | None -> ()
   | Some v -> procname_list_row_set_tables _res v);
@@ -1150,59 +1111,48 @@ let make_tenv_entry
   | Some v -> tenv_entry_set_def _res v);
   _res
 
-let[@inline] tenv_row_has_schema_minor (self:tenv_row) : bool = (Pbrt.Bitfield.get self._presence 0)
 let[@inline] tenv_row_has_tables (self:tenv_row) : bool = self.tables != None
 
-let[@inline] tenv_row_set_schema_minor (self:tenv_row) (x:int32) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.schema_minor <- x
 let[@inline] tenv_row_set_tables (self:tenv_row) (x:tables) : unit =
   self.tables <- Some x
 let[@inline] tenv_row_set_entries (self:tenv_row) (x:tenv_entry list) : unit =
   self.entries <- x
 
 let copy_tenv_row (self:tenv_row) : tenv_row =
-  { self with schema_minor = self.schema_minor }
+  { self with tables = self.tables }
 
 let make_tenv_row 
-  ?(schema_minor:int32 option)
   ?(tables:tables option)
   ?(entries=[])
   () : tenv_row  =
   let _res = default_tenv_row () in
-  (match schema_minor with
-  | None -> ()
-  | Some v -> tenv_row_set_schema_minor _res v);
   (match tables with
   | None -> ()
   | Some v -> tenv_row_set_tables _res v);
   tenv_row_set_entries _res entries;
   _res
 
-let[@inline] integer_widths_row_has_schema_minor (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 0)
-let[@inline] integer_widths_row_has_char_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 1)
-let[@inline] integer_widths_row_has_short_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 2)
-let[@inline] integer_widths_row_has_int_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 3)
-let[@inline] integer_widths_row_has_long_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 4)
-let[@inline] integer_widths_row_has_longlong_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 5)
+let[@inline] integer_widths_row_has_char_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 0)
+let[@inline] integer_widths_row_has_short_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 1)
+let[@inline] integer_widths_row_has_int_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 2)
+let[@inline] integer_widths_row_has_long_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 3)
+let[@inline] integer_widths_row_has_longlong_width (self:integer_widths_row) : bool = (Pbrt.Bitfield.get self._presence 4)
 
-let[@inline] integer_widths_row_set_schema_minor (self:integer_widths_row) (x:int32) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.schema_minor <- x
 let[@inline] integer_widths_row_set_char_width (self:integer_widths_row) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 1); self.char_width <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.char_width <- x
 let[@inline] integer_widths_row_set_short_width (self:integer_widths_row) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 2); self.short_width <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 1); self.short_width <- x
 let[@inline] integer_widths_row_set_int_width (self:integer_widths_row) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 3); self.int_width <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 2); self.int_width <- x
 let[@inline] integer_widths_row_set_long_width (self:integer_widths_row) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 4); self.long_width <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 3); self.long_width <- x
 let[@inline] integer_widths_row_set_longlong_width (self:integer_widths_row) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 5); self.longlong_width <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 4); self.longlong_width <- x
 
 let copy_integer_widths_row (self:integer_widths_row) : integer_widths_row =
-  { self with schema_minor = self.schema_minor }
+  { self with char_width = self.char_width }
 
 let make_integer_widths_row 
-  ?(schema_minor:int32 option)
   ?(char_width:int64 option)
   ?(short_width:int64 option)
   ?(int_width:int64 option)
@@ -1210,9 +1160,6 @@ let make_integer_widths_row
   ?(longlong_width:int64 option)
   () : integer_widths_row  =
   let _res = default_integer_widths_row () in
-  (match schema_minor with
-  | None -> ()
-  | Some v -> integer_widths_row_set_schema_minor _res v);
   (match char_width with
   | None -> ()
   | Some v -> integer_widths_row_set_char_width _res v);
@@ -1685,10 +1632,6 @@ let rec encode_pb_procdesc (v:procdesc) encoder =
   ()
 
 let rec encode_pb_proc_attributes_row (v:proc_attributes_row) encoder = 
-  if proc_attributes_row_has_schema_minor v then (
-    Pbrt.Encoder.int32_as_varint v.schema_minor encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   begin match v.tables with
   | Some x -> 
     Pbrt.Encoder.nested encode_pb_tables x encoder;
@@ -1704,10 +1647,6 @@ let rec encode_pb_proc_attributes_row (v:proc_attributes_row) encoder =
   ()
 
 let rec encode_pb_cfg_row (v:cfg_row) encoder = 
-  if cfg_row_has_schema_minor v then (
-    Pbrt.Encoder.int32_as_varint v.schema_minor encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   begin match v.tables with
   | Some x -> 
     Pbrt.Encoder.nested encode_pb_tables x encoder;
@@ -1723,10 +1662,6 @@ let rec encode_pb_cfg_row (v:cfg_row) encoder =
   ()
 
 let rec encode_pb_procname_list_row (v:procname_list_row) encoder = 
-  if procname_list_row_has_schema_minor v then (
-    Pbrt.Encoder.int32_as_varint v.schema_minor encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   begin match v.tables with
   | Some x -> 
     Pbrt.Encoder.nested encode_pb_tables x encoder;
@@ -1755,10 +1690,6 @@ let rec encode_pb_tenv_entry (v:tenv_entry) encoder =
   ()
 
 let rec encode_pb_tenv_row (v:tenv_row) encoder = 
-  if tenv_row_has_schema_minor v then (
-    Pbrt.Encoder.int32_as_varint v.schema_minor encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   begin match v.tables with
   | Some x -> 
     Pbrt.Encoder.nested encode_pb_tables x encoder;
@@ -1772,10 +1703,6 @@ let rec encode_pb_tenv_row (v:tenv_row) encoder =
   ()
 
 let rec encode_pb_integer_widths_row (v:integer_widths_row) encoder = 
-  if integer_widths_row_has_schema_minor v then (
-    Pbrt.Encoder.int32_as_varint v.schema_minor encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   if integer_widths_row_has_char_width v then (
     Pbrt.Encoder.int64_as_zigzag v.char_width encoder;
     Pbrt.Encoder.key 2 Pbrt.Varint encoder; 

@@ -1,1 +1,3 @@
-{}
+{
+  "capture-format": "protobuf",
+  "capture-check-codec": true}

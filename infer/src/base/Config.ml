@@ -1013,6 +1013,14 @@ and capture_format =
      The analysis reads both, row by row, so a database may mix them."
 
 
+and capture_check_codec =
+  CLOpt.mk_bool ~long:"capture-check-codec"
+    "While capturing, encode every value stored in the capture database, and the global type \
+     environment, in protobuf, decode it with the analysis's reader, and fail unless that gives \
+     back the value written. The tests turn this on, so that the protobuf codec is checked on every \
+     value every test captures."
+
+
 and capture_roundtrip =
   CLOpt.mk_bool ~long:"capture-roundtrip"
     ~in_help:InferCommand.[(Debug, manual_debug_procedures)]
@@ -4167,6 +4175,8 @@ and capture = !capture
 and capture_block_list = match capture_block_list with k, r -> (k, !r)
 
 and capture_format = !capture_format
+
+and capture_check_codec = !capture_check_codec
 
 and capture_roundtrip = !capture_roundtrip
 

@@ -29,7 +29,7 @@ message Ident {
 }
 
 message Pvar {
-  sint64 pv_hash = 1;
+  reserved 1;  // the hash, derived from the name
   Mangled pv_name = 2;
   PvarKind pv_kind = 3;
   Ident pv_tmp_id = 4;  // absent = None

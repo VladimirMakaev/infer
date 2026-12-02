@@ -49,8 +49,7 @@ type pvar_kind =
   | Seed_var of bool
 
 type pvar = {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 2 fields *)
-  mutable pv_hash : int64;
+  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
   mutable pv_name : Capture_typ.mangled option;
   mutable pv_kind : pvar_kind option;
   mutable pv_tmp_id : ident option;
@@ -373,7 +372,6 @@ let default_pvar_kind (): pvar_kind = Local_var (0l)
 let default_pvar (): pvar =
 {
   _presence=Pbrt.Bitfield.empty;
-  pv_hash=0L;
   pv_name=None;
   pv_kind=None;
   pv_tmp_id=None;
@@ -805,14 +803,11 @@ let make_global_var
   | Some v -> global_var_set_is_const _res v);
   _res
 
-let[@inline] pvar_has_pv_hash (self:pvar) : bool = (Pbrt.Bitfield.get self._presence 0)
 let[@inline] pvar_has_pv_name (self:pvar) : bool = self.pv_name != None
 let[@inline] pvar_has_pv_kind (self:pvar) : bool = self.pv_kind != None
 let[@inline] pvar_has_pv_tmp_id (self:pvar) : bool = self.pv_tmp_id != None
-let[@inline] pvar_has_pv_is_syntactic (self:pvar) : bool = (Pbrt.Bitfield.get self._presence 1)
+let[@inline] pvar_has_pv_is_syntactic (self:pvar) : bool = (Pbrt.Bitfield.get self._presence 0)
 
-let[@inline] pvar_set_pv_hash (self:pvar) (x:int64) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.pv_hash <- x
 let[@inline] pvar_set_pv_name (self:pvar) (x:Capture_typ.mangled) : unit =
   self.pv_name <- Some x
 let[@inline] pvar_set_pv_kind (self:pvar) (x:pvar_kind) : unit =
@@ -820,22 +815,18 @@ let[@inline] pvar_set_pv_kind (self:pvar) (x:pvar_kind) : unit =
 let[@inline] pvar_set_pv_tmp_id (self:pvar) (x:ident) : unit =
   self.pv_tmp_id <- Some x
 let[@inline] pvar_set_pv_is_syntactic (self:pvar) (x:bool) : unit =
-  self._presence <- (Pbrt.Bitfield.set self._presence 1); self.pv_is_syntactic <- x
+  self._presence <- (Pbrt.Bitfield.set self._presence 0); self.pv_is_syntactic <- x
 
 let copy_pvar (self:pvar) : pvar =
-  { self with pv_hash = self.pv_hash }
+  { self with pv_name = self.pv_name }
 
 let make_pvar 
-  ?(pv_hash:int64 option)
   ?(pv_name:Capture_typ.mangled option)
   ?(pv_kind:pvar_kind option)
   ?(pv_tmp_id:ident option)
   ?(pv_is_syntactic:bool option)
   () : pvar  =
   let _res = default_pvar () in
-  (match pv_hash with
-  | None -> ()
-  | Some v -> pvar_set_pv_hash _res v);
   (match pv_name with
   | None -> ()
   | Some v -> pvar_set_pv_name _res v);
@@ -1961,10 +1952,6 @@ let rec encode_pb_pvar_kind (v:pvar_kind) encoder =
   end
 
 let rec encode_pb_pvar (v:pvar) encoder = 
-  if pvar_has_pv_hash v then (
-    Pbrt.Encoder.int64_as_zigzag v.pv_hash encoder;
-    Pbrt.Encoder.key 1 Pbrt.Varint encoder; 
-  );
   begin match v.pv_name with
   | Some x -> 
     Pbrt.Encoder.nested Capture_typ.encode_pb_mangled x encoder;

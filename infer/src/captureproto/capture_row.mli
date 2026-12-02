@@ -146,22 +146,16 @@ type procdesc = private {
 }
 
 type proc_attributes_row = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable attributes : proc_attributes option;
 }
 
 type cfg_row = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable procdesc : procdesc option;
 }
 
 type procname_list_row = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable procnames : int32 list;
 }
@@ -173,15 +167,12 @@ type tenv_entry = private {
 }
 
 type tenv_row = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
-  mutable schema_minor : int32;
   mutable tables : tables option;
   mutable entries : tenv_entry list;
 }
 
 type integer_widths_row = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 6 fields *)
-  mutable schema_minor : int32;
+  mutable _presence: Pbrt.Bitfield.t; (** presence for 5 fields *)
   mutable char_width : int64;
   mutable short_width : int64;
   mutable int_width : int64;
@@ -881,7 +872,6 @@ val procdesc_set_exit_node_detached : procdesc -> node -> unit
   (** set field exit_node_detached in procdesc *)
 
 val make_proc_attributes_row : 
-  ?schema_minor:int32 ->
   ?tables:tables ->
   ?attributes:proc_attributes ->
   unit ->
@@ -889,12 +879,6 @@ val make_proc_attributes_row :
 (** [make_proc_attributes_row … ()] is a builder for type [proc_attributes_row] *)
 
 val copy_proc_attributes_row : proc_attributes_row -> proc_attributes_row
-
-val proc_attributes_row_has_schema_minor : proc_attributes_row -> bool
-  (** presence of field "schema_minor" in [proc_attributes_row] *)
-
-val proc_attributes_row_set_schema_minor : proc_attributes_row -> int32 -> unit
-  (** set field schema_minor in proc_attributes_row *)
 
 val proc_attributes_row_has_tables : proc_attributes_row -> bool
   (** presence of field "tables" in [proc_attributes_row] *)
@@ -909,7 +893,6 @@ val proc_attributes_row_set_attributes : proc_attributes_row -> proc_attributes 
   (** set field attributes in proc_attributes_row *)
 
 val make_cfg_row : 
-  ?schema_minor:int32 ->
   ?tables:tables ->
   ?procdesc:procdesc ->
   unit ->
@@ -917,12 +900,6 @@ val make_cfg_row :
 (** [make_cfg_row … ()] is a builder for type [cfg_row] *)
 
 val copy_cfg_row : cfg_row -> cfg_row
-
-val cfg_row_has_schema_minor : cfg_row -> bool
-  (** presence of field "schema_minor" in [cfg_row] *)
-
-val cfg_row_set_schema_minor : cfg_row -> int32 -> unit
-  (** set field schema_minor in cfg_row *)
 
 val cfg_row_has_tables : cfg_row -> bool
   (** presence of field "tables" in [cfg_row] *)
@@ -937,7 +914,6 @@ val cfg_row_set_procdesc : cfg_row -> procdesc -> unit
   (** set field procdesc in cfg_row *)
 
 val make_procname_list_row : 
-  ?schema_minor:int32 ->
   ?tables:tables ->
   ?procnames:int32 list ->
   unit ->
@@ -945,12 +921,6 @@ val make_procname_list_row :
 (** [make_procname_list_row … ()] is a builder for type [procname_list_row] *)
 
 val copy_procname_list_row : procname_list_row -> procname_list_row
-
-val procname_list_row_has_schema_minor : procname_list_row -> bool
-  (** presence of field "schema_minor" in [procname_list_row] *)
-
-val procname_list_row_set_schema_minor : procname_list_row -> int32 -> unit
-  (** set field schema_minor in procname_list_row *)
 
 val procname_list_row_has_tables : procname_list_row -> bool
   (** presence of field "tables" in [procname_list_row] *)
@@ -983,7 +953,6 @@ val tenv_entry_set_def : tenv_entry -> Capture_sil.struct_def -> unit
   (** set field def in tenv_entry *)
 
 val make_tenv_row : 
-  ?schema_minor:int32 ->
   ?tables:tables ->
   ?entries:tenv_entry list ->
   unit ->
@@ -991,12 +960,6 @@ val make_tenv_row :
 (** [make_tenv_row … ()] is a builder for type [tenv_row] *)
 
 val copy_tenv_row : tenv_row -> tenv_row
-
-val tenv_row_has_schema_minor : tenv_row -> bool
-  (** presence of field "schema_minor" in [tenv_row] *)
-
-val tenv_row_set_schema_minor : tenv_row -> int32 -> unit
-  (** set field schema_minor in tenv_row *)
 
 val tenv_row_has_tables : tenv_row -> bool
   (** presence of field "tables" in [tenv_row] *)
@@ -1008,7 +971,6 @@ val tenv_row_set_entries : tenv_row -> tenv_entry list -> unit
   (** set field entries in tenv_row *)
 
 val make_integer_widths_row : 
-  ?schema_minor:int32 ->
   ?char_width:int64 ->
   ?short_width:int64 ->
   ?int_width:int64 ->
@@ -1019,12 +981,6 @@ val make_integer_widths_row :
 (** [make_integer_widths_row … ()] is a builder for type [integer_widths_row] *)
 
 val copy_integer_widths_row : integer_widths_row -> integer_widths_row
-
-val integer_widths_row_has_schema_minor : integer_widths_row -> bool
-  (** presence of field "schema_minor" in [integer_widths_row] *)
-
-val integer_widths_row_set_schema_minor : integer_widths_row -> int32 -> unit
-  (** set field schema_minor in integer_widths_row *)
 
 val integer_widths_row_has_char_width : integer_widths_row -> bool
   (** presence of field "char_width" in [integer_widths_row] *)

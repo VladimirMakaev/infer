@@ -16,6 +16,7 @@ is required to compile everything from source.
 
 - opam >= 2.0.0 (instructions [here](https://opam.ocaml.org/doc/Install.html#OSX))
 - sqlite
+- zstd
 - pkg-config
 - Java >= 21 (only needed for the Java analysis)
 - CMake (only needed for the C/Objective-C analysis)
@@ -33,7 +34,7 @@ You can install some of these dependencies using
 [Homebrew](http://brew.sh/):
 
 ```sh
-brew install autoconf automake cmake opam pkg-config sqlite gmp mpfr java
+brew install autoconf automake cmake opam pkg-config sqlite gmp mpfr java zstd
 ```
 
 
@@ -114,7 +115,7 @@ dependencies needed to build Infer on Debian 9 (stretch).
 ## Build from source on Fedora 42
 
 ```sh
-dnf install -y pkgconf-pkg-config opam java-latest-openjdk-devel cmake ninja-build autoconf automake rsync gmp-devel sqlite-devel libffi-devel which zlib-ng-compat-devel perl-Digest-SHA patch g++
+dnf install -y pkgconf-pkg-config opam java-latest-openjdk-devel cmake ninja-build autoconf automake rsync gmp-devel sqlite-devel libzstd-devel libffi-devel which zlib-ng-compat-devel perl-Digest-SHA patch g++
 ./build-infer.sh -y -- --disable-swift-analyzers
 ```
 

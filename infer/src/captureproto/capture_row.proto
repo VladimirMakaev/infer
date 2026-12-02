@@ -154,19 +154,19 @@ message Procdesc {
 }
 
 message ProcAttributesRow {
-  uint32 schema_minor = 1;
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
   Tables tables = 2;
   ProcAttributes attributes = 3;
 }
 
 message CfgRow {
-  uint32 schema_minor = 1;
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
   Tables tables = 2;
   Procdesc procdesc = 3;
 }
 
 message ProcnameListRow {
-  uint32 schema_minor = 1;
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
   Tables tables = 2;
   repeated uint32 procnames = 3;
 }
@@ -178,13 +178,13 @@ message TenvEntry {
 
 // a per-file type environment, and the global type environment file
 message TenvRow {
-  uint32 schema_minor = 1;
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
   Tables tables = 2;
   repeated TenvEntry entries = 3;  // sorted by Typ.Name.compare
 }
 
 message IntegerWidthsRow {
-  uint32 schema_minor = 1;
+  reserved 1;  // the schema version is in the row header (CaptureFormat)
   sint64 char_width = 2;
   sint64 short_width = 3;
   sint64 int_width = 4;

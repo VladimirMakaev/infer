@@ -296,7 +296,8 @@ let encode_file (enc : Enc.t) sf =
       i
 
 
-let encode_location enc ({file; line; col; macro_file_opt; macro_line} : Location.t) =
+let encode_location enc
+    (({file; line; col; macro_file_opt; macro_line} [@warning "+missing-record-field-pattern"]) : Location.t) =
   PT.make_location ~file:(encode_file enc file) ~line:(i64 line) ~col:(i64 col)
     ?macro_file:(Option.map macro_file_opt ~f:(encode_file enc))
     ~macro_line:(i64 macro_line) ()
@@ -304,13 +305,13 @@ let encode_location enc ({file; line; col; macro_file_opt; macro_line} : Locatio
 
 (** {2 Types and type names} *)
 
-let rec encode_typ (enc : Enc.t) (t : Typ.t) : int32 =
+let rec encode_typ (enc : Enc.t) (({desc; quals} [@warning "+missing-record-field-pattern"] as t) : Typ.t) : int32 =
   match TypH.find_opt enc.types t with
   | Some i ->
       i
   | None ->
       let desc : PT.typ_desc =
-        match t.desc with
+        match desc with
         | Tint ik ->
             Tint (ix (ikind_code ik))
         | Tfloat fk ->
@@ -337,7 +338,7 @@ let rec encode_typ (enc : Enc.t) (t : Typ.t) : int32 =
                  () )
       in
       let {Typ.Codec.is_const; is_reference; is_restrict; is_volatile} =
-        Typ.Codec.quals_to_repr t.quals
+        Typ.Codec.quals_to_repr quals
       in
       let quals = PT.make_type_quals ~is_const ~is_reference ~is_restrict ~is_volatile () in
       let i = ix enc.ntypes in
@@ -482,7 +483,7 @@ and encode_swift_class s =
 
 (** {2 Annotations} *)
 
-let rec encode_annot enc ({class_name; parameters} : Annot.t) : PT.annot =
+let rec encode_annot enc (({class_name; parameters} [@warning "+missing-record-field-pattern"]) : Annot.t) : PT.annot =
   PT.make_annot ~class_name
     ~parameters:
       (List.map parameters ~f:(fun ({name; value} : Annot.parameter) ->
@@ -688,7 +689,8 @@ let hack_class_kind_of_code : int -> Struct.hack_class_kind = function
       malformed "hack class kind %d" n
 
 
-let encode_struct_field enc ({name; typ; annot; objc_property_attributes} : Struct.field) =
+let encode_struct_field enc
+    (({name; typ; annot; objc_property_attributes} [@warning "+missing-record-field-pattern"]) : Struct.field) =
   PS.make_struct_field ~name:(encode_fieldname enc name) ~typ:(encode_typ enc typ)
     ~annot:(encode_annot_item enc annot)
     ~objc_property_attributes:
@@ -696,9 +698,21 @@ let encode_struct_field enc ({name; typ; annot; objc_property_attributes} : Stru
     ()
 
 
-let encode_struct enc (s : Struct.t) : PS.struct_def =
+let encode_struct enc
+    ( ( { fields
+        ; statics
+        ; supers
+        ; objc_protocols
+        ; methods
+        ; exported_objc_methods
+        ; annots
+        ; class_info
+        ; dummy
+        ; source_file }
+      [@warning "+missing-record-field-pattern"] ) :
+      Struct.t ) : PS.struct_def =
   let class_info : PS.class_info =
-    match s.class_info with
+    match class_info with
     | NoInfo ->
         No_info true
     | CppClassInfo {is_trivially_copyable} ->
@@ -713,23 +727,21 @@ let encode_struct enc (s : Struct.t) : PS.struct_def =
         Hack_class_info (ix (hack_class_kind_code k))
   in
   PS.make_struct_def
-    ~fields:(List.map s.fields ~f:(encode_struct_field enc))
-    ~statics:(List.map s.statics ~f:(encode_struct_field enc))
-    ~supers:(List.map s.supers ~f:(encode_name enc))
-    ~objc_protocols:(List.map s.objc_protocols ~f:(encode_name enc))
+    ~fields:(List.map fields ~f:(encode_struct_field enc))
+    ~statics:(List.map statics ~f:(encode_struct_field enc))
+    ~supers:(List.map supers ~f:(encode_name enc))
+    ~objc_protocols:(List.map objc_protocols ~f:(encode_name enc))
     ~methods:
-      (List.map s.methods ~f:(fun ({name; llvm_offset} : Struct.tenv_method) ->
+      (List.map methods ~f:(fun (({name; llvm_offset} [@warning "+missing-record-field-pattern"]) : Struct.tenv_method) ->
            PS.make_tenv_method ~name:(encode_procname enc name)
              ?llvm_offset:(Option.map llvm_offset ~f:i64) () ) )
-    ~exported_objc_methods:(List.map s.exported_objc_methods ~f:(encode_procname enc))
-    ~annots:(encode_annot_item enc s.annots) ~class_info ~dummy:s.dummy
-    ?source_file:(Option.map s.source_file ~f:(encode_file enc))
+    ~exported_objc_methods:(List.map exported_objc_methods ~f:(encode_procname enc))
+    ~annots:(encode_annot_item enc annots) ~class_info ~dummy:dummy
+    ?source_file:(Option.map source_file ~f:(encode_file enc))
     ()
 
 
 (** {2 Rows} *)
-
-let schema_minor = 0
 
 let to_bytes kind encode_pb row =
   let e = Pbrt.Encoder.create () in
@@ -737,9 +749,31 @@ let to_bytes kind encode_pb row =
   CaptureFormat.wrap kind (Pbrt.Encoder.to_string e)
 
 
+(** whether a value written to [db] is stored in protobuf: the analysis database keeps Marshal,
+    whatever [--capture-format] says *)
+let write_protobuf_to (db : Database.id) =
+  match db with CaptureDatabase -> CaptureFormat.write_protobuf () | AnalysisDatabase -> false
+
+
+(** [--capture-check-codec]: [protobuf value] stores [value] in protobuf and reads it back with the
+    analysis's reader; dies, naming the [column] and its [key], unless that gives back [value] *)
+let check_codec ~column ~key ~equal ~protobuf value =
+  if Config.capture_check_codec then
+    match protobuf value with
+    | decoded ->
+        if not (equal value decoded) then
+          L.die InternalError
+            "--capture-check-codec: the %s of %s does not read back from protobuf as the value \
+             written"
+            column key
+    | exception e ->
+        L.die InternalError "--capture-check-codec: the %s of %s does not read back from protobuf: %s"
+          column key (Exn.to_string e)
+
+
 let encode_procname_list (procnames : Procname.t list) =
   let enc = Enc.create () in
   let procnames = List.map procnames ~f:(encode_procname enc) in
   to_bytes ProcnameList PR.encode_pb_procname_list_row
-    (PR.make_procname_list_row ~schema_minor:(ix schema_minor) ~tables:(Enc.tables enc) ~procnames
+    (PR.make_procname_list_row ~tables:(Enc.tables enc) ~procnames
        () )

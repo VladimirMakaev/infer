@@ -363,14 +363,19 @@ module Codec = struct
         ; is_const: bool }
     | Seed_var
 
-  type repr = t =
-    { pv_hash: int
-    ; pv_name: Mangled.t
+  type repr =
+    { pv_name: Mangled.t
     ; pv_kind: kind_repr
     ; pv_tmp_id: Ident.t option
     ; pv_is_syntactic: bool }
 
-  let to_repr (x : t) : repr = x
+  let to_repr
+      ({pv_hash= _ (* derived from the name *); pv_name; pv_kind; pv_tmp_id; pv_is_syntactic}
+       [@warning "+missing-record-field-pattern"] :
+        t ) : repr =
+    {pv_name; pv_kind; pv_tmp_id; pv_is_syntactic}
 
-  let of_repr (x : repr) : t = x
+
+  let of_repr ({pv_name; pv_kind; pv_tmp_id; pv_is_syntactic} : repr) : t =
+    {pv_hash= name_hash pv_name; pv_name; pv_kind; pv_tmp_id; pv_is_syntactic}
 end

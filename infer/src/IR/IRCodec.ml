@@ -112,7 +112,7 @@ let encode_ident (id : Ident.t) : PS.ident =
 
 
 let encode_pvar enc (pv : Pvar.t) : PS.pvar =
-  let {Pvar.Codec.pv_hash; pv_name; pv_kind; pv_tmp_id; pv_is_syntactic} = Pvar.Codec.to_repr pv in
+  let {Pvar.Codec.pv_name; pv_kind; pv_tmp_id; pv_is_syntactic} = Pvar.Codec.to_repr pv in
   let pv_kind : PS.pvar_kind =
     match pv_kind with
     | Local_var p ->
@@ -145,23 +145,26 @@ let encode_pvar enc (pv : Pvar.t) : PS.pvar =
     | Seed_var ->
         Seed_var true
   in
-  PS.make_pvar ~pv_hash:(i64 pv_hash) ~pv_name:(encode_mangled pv_name) ~pv_kind
+  PS.make_pvar ~pv_name:(encode_mangled pv_name) ~pv_kind
     ?pv_tmp_id:(Option.map pv_tmp_id ~f:encode_ident)
     ~pv_is_syntactic ()
 
 
-let encode_captured_var enc ({pvar; typ; capture_mode; captured_from; context_info} : CapturedVar.t)
-    =
+let encode_captured_var enc
+    (({pvar; typ; capture_mode; captured_from; context_info} [@warning "+missing-record-field-pattern"]) : CapturedVar.t) =
   PS.make_captured_var ~pvar:(encode_pvar enc pvar) ~typ:(encode_typ enc typ)
     ~capture_mode:(ix (capture_mode_code capture_mode))
     ?captured_from:
-      (Option.map captured_from ~f:(fun ({loc; is_formal} : CapturedVar.captured_info) ->
+      (Option.map captured_from ~f:(fun (({loc; is_formal} [@warning "+missing-record-field-pattern"]) : CapturedVar.captured_info) ->
            PS.make_captured_info ~loc:(encode_location enc loc)
              ?is_formal:(Option.map is_formal ~f:(encode_procname enc))
              () ) )
     ?context_info:
       (Option.map context_info
-         ~f:(fun ({is_checked_for_null; is_internal_pointer_of} : CapturedVar.context_info) ->
+         ~f:(fun
+             ( ({is_checked_for_null; is_internal_pointer_of} [@warning "+missing-record-field-pattern"]) :
+               CapturedVar.context_info )
+           ->
            PS.make_context_info ~is_checked_for_null
              ?is_internal_pointer_of:(Option.map is_internal_pointer_of ~f:(encode_typ enc))
              () ) )
@@ -359,12 +362,20 @@ let rec encode_exp enc : Exp.t -> PS.exp = function
            ~nullable () )
 
 
-let encode_call_flags enc (f : CallFlags.t) : PS.call_flags =
-  PS.make_call_flags ~cf_assign_last_arg:f.cf_assign_last_arg
-    ~cf_injected_destructor:f.cf_injected_destructor ~cf_interface:f.cf_interface
-    ~cf_is_objc_block:f.cf_is_objc_block ~cf_is_objc_getter_setter:f.cf_is_objc_getter_setter
-    ~cf_virtual:f.cf_virtual ~cf_return_null_checked:f.cf_return_null_checked
-    ~cf_caller_ret_annots:(encode_annot_item enc f.cf_caller_ret_annots)
+let encode_call_flags enc
+    ( ( { cf_assign_last_arg
+        ; cf_injected_destructor
+        ; cf_interface
+        ; cf_is_objc_block
+        ; cf_is_objc_getter_setter
+        ; cf_virtual
+        ; cf_return_null_checked
+        ; cf_caller_ret_annots }
+        [@warning "+missing-record-field-pattern"] ) :
+      CallFlags.t ) : PS.call_flags =
+  PS.make_call_flags ~cf_assign_last_arg ~cf_injected_destructor ~cf_interface ~cf_is_objc_block
+    ~cf_is_objc_getter_setter ~cf_virtual ~cf_return_null_checked
+    ~cf_caller_ret_annots:(encode_annot_item enc cf_caller_ret_annots)
     ()
 
 
@@ -437,12 +448,13 @@ let encode_instr enc : Sil.instr -> PS.instr = function
 
 let decode_procname_list = IRCodecDirect.procname_list
 
-(** SQLite column of procedure names, in either format; protobuf when capture asks for it *)
+(** SQLite column of procedure names, in either format: protobuf in the capture database when
+    capture asks for it *)
 module ProcnameList = struct
   type t = Procname.t list
 
-  let serialize procnames =
-    if CaptureFormat.write_protobuf () then (
+  let serialize db procnames =
+    if write_protobuf_to db then (
       let s = encode_procname_list procnames in
       if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
       Sqlite3.Data.BLOB s )
@@ -455,4 +467,12 @@ module ProcnameList = struct
         decode_procname_list s
     | data ->
         Procname.SQLiteList.deserialize data
+
+
+  (** [--capture-check-codec] on the procedure names about to be stored in [column] for [key] *)
+  let check_codec ~column ~key procnames =
+    check_codec ~column ~key
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      ~protobuf:(fun l -> deserialize (BLOB (encode_procname_list l)))
+      procnames
 end

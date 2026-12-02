@@ -188,6 +188,8 @@ val capture_block_list : string * Yojson.Safe.t
 
 val capture_format : capture_format
 
+val capture_check_codec : bool
+
 val capture_roundtrip : bool
 
 val capture_llair : string option

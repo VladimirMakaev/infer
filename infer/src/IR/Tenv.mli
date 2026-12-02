@@ -185,18 +185,28 @@ val expand_hack_alias_in_typ : t -> Typ.t -> Typ.t
 
 val to_protobuf : CaptureFormat.kind -> t -> string
 (** the stored protobuf form of a per-file ([Tenv]) or global ([GlobalTenv]) type environment,
-    whatever [--capture-format] says; bindings are sorted by [Typ.Name.compare] *)
+    whatever [--capture-format] says; readers must not depend on the order of the bindings *)
 
 val of_protobuf : CaptureFormat.kind -> string -> t
-(** Dies on a row whose wire structure does not match the schema, which is scanned as a whole at
-    load. Lazy: a struct is decoded, and its values checked, when first looked up (see {!force}); of
-    entries with equal names, the last one is the struct of that name. *)
+(** Dies on a row whose header or zstd frame (content size, checksum) is wrong, which covers every
+    byte of the row. Lazy: a struct is decoded strictly, and its values checked, when first looked
+    up (see {!force}), so a malformed struct that is never looked up is not reported; [infer debug
+    --capture-roundtrip] decodes them all. Of entries with equal names, the last one is the struct
+    of that name, under its own name. *)
+
+val equal_for_codec : t -> t -> bool
+(** the same bindings, compared structurally, including the fields the derived comparisons ignore *)
 
 val force : t -> unit
 (** decode whatever a type environment read from a protobuf row has not decoded yet *)
 
 (** Marshal or protobuf ([--capture-format]); [deserialize] reads both *)
-module SQLite : SqliteUtils.Data with type t = per_file
+module SQLite : sig
+  include SqliteUtils.Data with type t = per_file
+
+  val check_codec : source_file:string -> t -> unit
+  (** [--capture-check-codec] on a type environment about to be stored *)
+end
 
 val normalize : per_file -> per_file
 (** Produce an equivalent type environment that has maximal sharing between its structures. *)

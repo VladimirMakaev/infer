@@ -63,12 +63,17 @@ let load, clear_cache, store, set_lru_limit =
         ProcAttributes.pp attr (Pp.option Procdesc.pp_signature) proc_desc ;
     let pname = attr.proc_name in
     let proc_uid = Procname.to_unique_id pname in
-    let cfg = Procdesc.SQLite.serialize proc_desc in
-    let proc_attributes = ProcAttributes.SQLite.serialize attr in
-    let callees =
-      Option.value_map proc_desc ~f:Procdesc.get_static_callees ~default:[]
-      |> IRCodec.ProcnameList.serialize
-    in
+    (* the analysis database keeps Marshal *)
+    let db : Database.id = if analysis then AnalysisDatabase else CaptureDatabase in
+    let cfg = Procdesc.SQLite.serialize db proc_desc in
+    let proc_attributes = ProcAttributes.SQLite.serialize db attr in
+    let callees = Option.value_map proc_desc ~f:Procdesc.get_static_callees ~default:[] in
+    if not analysis then (
+      (* after [serialize], which normalizes the CFG it stores *)
+      Option.iter proc_desc ~f:Procdesc.SQLite.check_codec ;
+      ProcAttributes.SQLite.check_codec attr ;
+      IRCodec.ProcnameList.check_codec ~column:"callees" ~key:proc_uid callees ) ;
+    let callees = IRCodec.ProcnameList.serialize db callees in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ;
     Cache.remove cache pname
   in

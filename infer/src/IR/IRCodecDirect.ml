@@ -11,31 +11,29 @@ module L = Logging
 
 (** The reader of the capture protobuf schema (captureproto/*.proto), hand-written and straight into
     Infer's values: the generated code is used to encode only. Decoding into the generated records
-    first and converting them would allocate and promote a full intermediate copy of each row, and
-    the generated decoders do not validate what they read. It checks three things, at different
-    times:
+    first and converting them would allocate and promote a full intermediate copy of each row.
 
-    - Decoding is strict, as below, for everything it decodes. Procedure attributes, CFGs, procedure
-      lists and integer widths are decoded entirely when read.
-    - A wire-schema scan ({!Schema}) checks field numbers, wire types and nesting, but not the
-      values (enumeration codes, table indices) of what decoding does not visit: a type environment
-      row as a whole when it is loaded, and the intern-table entries an eagerly decoded row never
-      refers to.
-    - The semantic checks of a struct of a type environment run when it is first decoded, on lookup.
+    What a stored row guarantees, and when:
 
-    So validation of malformed rows is incomplete: a wire-valid entry or struct that is never
-    decoded may hold an invalid value, and an earlier occurrence of a nested message overwritten by
-    a later one is not checked in eagerly decoded rows. Decoding is strict in that:
+    - At load, its header and its zstd frame: the schema version (another major or a newer minor is
+      refused), the kind of payload, and the frame's content size and checksum, which cover every
+      byte of the payload, including the parts that are never decoded ({!CaptureFormat.payload}).
+    - Everything that is decoded is decoded strictly:
+      - field numbers are those of the schema, with their wire types; any other field is malformed,
+        since a row of a newer minor version is refused before it is decoded;
+      - a singular field occurs at most once ({!iter_fields});
+      - uint32 values are at most 2^32 - 1, varints at most 64 bits;
+      - a nested message is consumed exactly and may not run past its parent;
+      - a message made of one oneof holds exactly one case;
+      - the message fields the decoders need are present, and values (enumeration codes, table
+        indices) are checked as they are decoded.
+    - Procedure attributes, CFGs, procedure lists and integer widths are decoded entirely when read.
+      Type environments are decoded lazily: a struct is decoded, and checked, when it is looked up,
+      and an intern-table entry when something decoded refers to it.
 
-    - field numbers are 1 to 2^29 - 1, wire types those of proto3, uint32 values at most 2^32 - 1
-      and varints at most 64 bits;
-    - a known field with the wrong wire type is malformed;
-    - a nested message must be consumed exactly, and may not run past its parent;
-    - a message made of one oneof must hold exactly one known case: no case, an unknown case or a
-      second case (before or after a known one) is malformed;
-    - the message fields the decoders need are present;
-    - other unknown fields are skipped (fields added by a later minor version of the schema); a
-      repeated singular field keeps its last value, as in protobuf.
+    So a malformed value that nothing ever decodes (an unused intern entry, a struct never looked up)
+    is not reported by the analysis. [infer debug --capture-roundtrip] and [--capture-check-codec]
+    are the full validators: they decode every entry of every row.
 
     Intern tables are indexed, not decoded: entry [i] of a table is decoded on its first use only.
     So a reader that touches part of a row (one struct of a type environment) decodes only what that
@@ -190,13 +188,9 @@ let[@inline] nested c f =
   v
 
 
-(** a field this decoder does not know: skipped, unless its number is known (then its wire type is
-    wrong) *)
-let other c ~what ~max_field key =
-  let field = key lsr 3 in
-  if field >= 1 && field <= max_field then
-    malformed "%s field %d with wire type %d" what field (key land 7)
-  else skip c (key land 7)
+(** a field the schema does not have, or with another wire type: rows of a newer schema minor are
+    refused before they are decoded (see {!CaptureFormat.payload}), so it is malformed *)
+let other ~what key = malformed "%s: no field %d with wire type %d" what (key lsr 3) (key land 7)
 
 
 let max_field = (1 lsl 29) - 1
@@ -211,10 +205,21 @@ let[@inline] field_key c =
   key
 
 
-(** [iter_fields c f]: [f key] for each field of the message up to the limit *)
-let[@inline] iter_fields c f =
+(** [iter_fields c f]: [f key] for each field of the message up to the limit. A field number may
+    occur more than once only if it is in the bit set [repeated] (bit [n] for field [n]): a second
+    occurrence of a singular field is malformed, so that no occurrence escapes the decoders. Field
+    numbers are below 63 (see captureproto/*.proto); a larger one is not in the schema and the
+    decoder refuses it. *)
+let[@inline] iter_fields ?(repeated = 0) c f =
+  let seen = ref 0 in
   while c.pos < c.lim do
-    f (field_key c)
+    let key = field_key c in
+    let field = key lsr 3 in
+    if field < 63 then (
+      let bit = 1 lsl field in
+      if !seen land bit <> 0 && Int.equal (repeated land bit) 0 then malformed "field %d repeated" field ;
+      seen := !seen lor bit ) ;
+    f key
   done
 
 
@@ -254,461 +259,6 @@ let[@inline] k_len f = key f wt_len
 let[@inline] k_var f = key f wt_varint
 
 let required what = function Some x -> x | None -> malformed "missing %s" what
-
-(** {2 Wire-schema scan}
-
-    [validate msg c] checks the message at the cursor, and everything nested in it, against the
-    schema of captureproto/*.proto, without building any value: the wire type of every known field,
-    every nested message consumed exactly, one known case in a message made of one oneof, and the
-    presence of the message fields the decoders require. Unknown fields of other messages are
-    skipped (fields added by a later minor version). It does not check values (enumeration codes,
-    table indices): those are checked by the decoders, when a part is decoded. It scans a type
-    environment row at load and the intern-table entries an eagerly decoded row did not use, so a
-    wire-level problem there is reported even when the part is never decoded. *)
-module Schema = struct
-  type field =
-    | Varint  (** bool, or an enumeration code: any varint *)
-    | U32  (** uint32: at most 2^32 - 1 *)
-    | Sint  (** sint64 *)
-    | Bytes
-    | F64
-    | Packed_u32  (** repeated uint32, packed or not *)
-    | Packed_sint  (** repeated sint64, packed or not *)
-    | Msg of string
-    | Req of string  (** a message field the decoders require *)
-
-  type msg = {oneof: bool; fields: field option array  (** by field number *)}
-
-  let mk ?(oneof = false) l =
-    let n = List.fold l ~init:0 ~f:(fun m (f, _) -> max m f) in
-    let fields = Array.create ~len:(n + 1) None in
-    List.iter l ~f:(fun (f, k) -> fields.(f) <- Some k) ;
-    {oneof; fields}
-
-
-  let range a b k = List.init (b - a + 1) ~f:(fun i -> (a + i, k))
-
-  let msgs : (string, msg) Stdlib.Hashtbl.t = Stdlib.Hashtbl.create 128
-
-  let def ?oneof name l = Stdlib.Hashtbl.replace msgs name (mk ?oneof l)
-
-  let () =
-    (* capture_typ.proto *)
-    def "Typ" [(1, Req "TypDesc"); (2, Req "TypeQuals")] ;
-    def "TypeQuals" (range 1 4 Varint) ;
-    def ~oneof:true "TypDesc"
-      [ (1, U32)
-      ; (2, U32)
-      ; (3, Varint)
-      ; (4, Msg "FunProto")
-      ; (5, Varint)
-      ; (6, Msg "TPtr")
-      ; (7, U32)
-      ; (8, Bytes)
-      ; (9, Msg "TArray") ] ;
-    def "FunProto" [(1, Packed_u32); (2, U32)] ;
-    def "TPtr" [(1, U32); (2, U32)] ;
-    def "TArray" [(1, U32); (2, Msg "IntLit"); (3, Msg "IntLit")] ;
-    def "IntLit" [(1, Req "IntLitValue"); (2, Varint); (3, Varint)] ;
-    def ~oneof:true "IntLitValue" [(1, Sint); (2, Bytes)] ;
-    def "Mangled" [(1, Bytes); (2, Bytes)] ;
-    def "QualName" [(1, Bytes)] ;
-    def "Location" [(1, U32); (2, Sint); (3, Sint); (4, U32); (5, Sint)] ;
-    def ~oneof:true "TemplateSpec" [(1, Varint); (2, Msg "Template")] ;
-    def "Template" [(1, Bytes); (2, Msg "TemplateArg")] ;
-    def ~oneof:true "TemplateArg" [(1, U32); (2, Sint); (3, Varint); (4, Varint); (5, Varint)] ;
-    def ~oneof:true "TypName"
-      [ (1, Msg "QualName")
-      ; (2, Msg "QualName")
-      ; (3, Msg "CppClassName")
-      ; (4, Msg "CSharpClassName")
-      ; (5, Msg "ErlangTypeName")
-      ; (6, Msg "HackClassName")
-      ; (7, Msg "JavaClassName")
-      ; (8, Msg "QualName")
-      ; (9, Msg "QualName")
-      ; (10, Msg "PythonClassName")
-      ; (11, Msg "SwiftClassName")
-      ; (12, Msg "ObjcBlockSig")
-      ; (13, Msg "CFunctionSig")
-      ; (14, Msg "Mangled") ] ;
-    def "CppClassName" [(1, Req "QualName"); (2, Req "TemplateSpec"); (3, Varint)] ;
-    def "JavaClassName" [(1, Bytes); (2, Bytes)] ;
-    def "CSharpClassName" [(1, Bytes); (2, Bytes)] ;
-    def "HackClassName" [(1, Bytes); (2, Bytes)] ;
-    def ~oneof:true "PythonClassName"
-      ( range 1 4 Bytes
-      @ [ (5, Msg "PyModuleClass")
-        ; (6, Msg "PyModuleClass")
-        ; (7, Msg "PyModuleAttr")
-        ; (8, Bytes)
-        ; (9, Bytes)
-        ; (10, Varint) ] ) ;
-    def "PyModuleClass" [(1, Bytes); (2, Bytes)] ;
-    def "PyModuleAttr" [(1, Bytes); (2, Bytes)] ;
-    def "SwiftClassName" [(1, Bytes); (2, Bytes); (3, Msg "SwiftClassName")] ;
-    def ~oneof:true "ErlangTypeName"
-      (range 1 5 Varint @ [(6, Sint); (7, Msg "GenServerPid"); (8, Varint); (9, Varint)]) ;
-    def "GenServerPid" [(1, Bytes)] ;
-    def "ObjcBlockSig" [(1, U32); (2, Bytes); (3, Bytes)] ;
-    def "CFunctionSig" [(1, Req "QualName"); (2, Bytes); (3, Req "TemplateSpec")] ;
-    def "Annot" [(1, Bytes); (2, Msg "AnnotParam")] ;
-    def "AnnotParam" [(1, Bytes); (2, Req "AnnotValue")] ;
-    def ~oneof:true "AnnotValue"
-      [ (1, Bytes)
-      ; (2, Varint)
-      ; (3, Msg "AnnotEnum")
-      ; (4, Msg "AnnotArray")
-      ; (5, U32)
-      ; (6, Msg "Annot") ] ;
-    def "AnnotEnum" [(1, U32); (2, Bytes)] ;
-    def "AnnotArray" [(1, Msg "AnnotValue")] ;
-    def "AnnotItem" [(1, Msg "Annot")] ;
-    (* capture_procname.proto *)
-    def ~oneof:true "Procname"
-      [ (1, Msg "ObjcBlockSig")
-      ; (2, Msg "CFunctionSig")
-      ; (3, Msg "JavaLikeProc")
-      ; (4, Msg "ErlangProc")
-      ; (5, Msg "HackProc")
-      ; (6, Msg "JavaLikeProc")
-      ; (7, Msg "ObjcCppProc")
-      ; (8, Msg "PythonProc")
-      ; (9, Msg "CFunctionSig")
-      ; (10, Msg "SwiftProc") ] ;
-    def "JavaLikeProc" [(1, Bytes); (2, Packed_u32); (3, U32); (4, U32); (5, Varint)] ;
-    def "ErlangProc" [(1, Bytes); (2, Bytes); (3, Sint)] ;
-    def "HackProc" [(1, Msg "HackClassName"); (2, Bytes); (3, Sint)] ;
-    def "ObjcCppProc"
-      [ (1, U32)
-      ; (2, Req "ObjcCppKind")
-      ; (3, Bytes)
-      ; (4, Msg "ClangParameter")
-      ; (5, Req "TemplateSpec") ] ;
-    def ~oneof:true "ObjcCppKind"
-      [(1, Msg "MangledOpt"); (2, Msg "MangledOpt"); (3, Msg "MangledOpt"); (4, Varint); (5, Varint)] ;
-    def "MangledOpt" [(1, Bytes)] ;
-    def "ClangParameter" [(1, U32)] ;
-    def ~oneof:true "PythonProc" [(1, Bytes); (2, Msg "PythonRegular")] ;
-    def "PythonRegular" [(1, Req "PythonClassName"); (2, Bytes)] ;
-    def ~oneof:true "SwiftProc" [(1, Msg "SwiftClassMethod"); (2, Msg "Mangled"); (3, Bytes)] ;
-    def "SwiftClassMethod" [(1, U32); (2, Req "Mangled")] ;
-    (* capture_sil.proto *)
-    def ~oneof:true "IdentName" (range 1 4 Varint @ [(5, Bytes)]) ;
-    def "Ident" [(1, U32); (2, Req "IdentName"); (3, Sint)] ;
-    def "Pvar" [(1, Sint); (2, Req "Mangled"); (3, Req "PvarKind"); (4, Msg "Ident"); (5, Varint)] ;
-    def ~oneof:true "PvarKind"
-      [ (1, U32)
-      ; (2, U32)
-      ; (3, Msg "AbducedRetvar")
-      ; (4, Msg "AbducedRefParam")
-      ; (5, Msg "GlobalVar")
-      ; (6, Varint) ] ;
-    def "AbducedRetvar" [(1, U32); (2, Req "Location")] ;
-    def "AbducedRefParam" [(1, U32); (2, Sint); (3, Req "Location")] ;
-    def "GlobalVar" ([(1, U32); (2, Req "TemplateSpec")] @ range 3 9 Varint) ;
-    def "Fieldname" [(1, U32); (2, Bytes); (3, Msg "CapturedData"); (4, Varint)] ;
-    def "CapturedData" [(1, U32); (2, Varint)] ;
-    def "CapturedVar"
-      [(1, Req "Pvar"); (2, U32); (3, U32); (4, Msg "CapturedInfo"); (5, Msg "ContextInfo")] ;
-    def "CapturedInfo" [(1, Req "Location"); (2, U32)] ;
-    def "ContextInfo" [(1, Varint); (2, U32)] ;
-    def ~oneof:true "Const" [(1, Msg "IntLit"); (2, U32); (3, Bytes); (4, F64); (5, Msg "IdentName")] ;
-    def ~oneof:true "Exp"
-      [ (1, Msg "Ident")
-      ; (2, Msg "UnOp")
-      ; (3, Msg "BinOp")
-      ; (4, Msg "Exp")
-      ; (5, Msg "Closure")
-      ; (6, Msg "Const")
-      ; (7, Msg "Cast")
-      ; (8, Msg "Pvar")
-      ; (9, Msg "Lfield")
-      ; (10, Msg "Lindex")
-      ; (11, Msg "Sizeof") ] ;
-    def "UnOp" [(1, U32); (2, Req "Exp"); (3, U32)] ;
-    def "Binop" [(1, U32); (2, U32)] ;
-    def "BinOp" [(1, Req "Binop"); (2, Req "Exp"); (3, Req "Exp")] ;
-    def "Closure" [(1, U32); (2, Msg "ClosureCapture")] ;
-    def "ClosureCapture" [(1, Req "Exp"); (2, Req "CapturedVar")] ;
-    def "Cast" [(1, U32); (2, Req "Exp")] ;
-    def "Lfield" [(1, Req "Exp"); (2, Varint); (3, Req "Fieldname"); (4, U32)] ;
-    def "Lindex" [(1, Req "Exp"); (2, Req "Exp")] ;
-    def "Subtype" [(1, Req "SubtypeT"); (2, U32)] ;
-    def ~oneof:true "SubtypeT" [(1, Varint); (2, Msg "NameList")] ;
-    def "NameList" [(1, Packed_u32)] ;
-    def "Sizeof" [(1, U32); (2, Sint); (3, Msg "Exp"); (4, Req "Subtype"); (5, Varint)] ;
-    def "CallFlags" (range 1 7 Varint @ [(8, Req "AnnotItem")]) ;
-    def ~oneof:true "Var" [(1, Msg "Ident"); (2, Msg "Pvar")] ;
-    def ~oneof:true "Instr"
-      [(1, Msg "Load"); (2, Msg "Store"); (3, Msg "Prune"); (4, Msg "Call"); (5, Msg "Metadata")] ;
-    def "Load" [(1, Req "Ident"); (2, Req "Exp"); (3, U32); (4, Req "Location")] ;
-    def "Store" [(1, Req "Exp"); (2, U32); (3, Req "Exp"); (4, Req "Location")] ;
-    def "Prune" [(1, Req "Exp"); (2, Req "Location"); (3, Varint); (4, U32)] ;
-    def "CallArg" [(1, Req "Exp"); (2, U32)] ;
-    def "Call"
-      [ (1, Req "Ident")
-      ; (2, U32)
-      ; (3, Req "Exp")
-      ; (4, Msg "CallArg")
-      ; (5, Req "Location")
-      ; (6, Req "CallFlags") ] ;
-    def ~oneof:true "Metadata"
-      [ (1, Msg "Location")
-      ; (2, Msg "TryLoc")
-      ; (3, Msg "ExitScope")
-      ; (4, Msg "Nullify")
-      ; (5, Sint)
-      ; (6, Sint)
-      ; (7, Sint)
-      ; (8, Varint)
-      ; (9, Msg "TryLoc")
-      ; (10, Msg "TryLoc")
-      ; (11, Msg "VariableLifetimeBegins") ] ;
-    def "TryLoc" [(1, Sint); (2, Req "Location")] ;
-    def "ExitScope" [(1, Msg "Var"); (2, Req "Location")] ;
-    def "Nullify" [(1, Req "Pvar"); (2, Req "Location")] ;
-    def "VariableLifetimeBegins" [(1, Req "Pvar"); (2, U32); (3, Req "Location"); (4, Varint)] ;
-    def "StructField" [(1, Req "Fieldname"); (2, U32); (3, Req "AnnotItem"); (4, Packed_u32)] ;
-    def ~oneof:true "ClassInfo"
-      [(1, Varint); (2, Msg "CppClassInfo"); (3, Msg "JavaClassInfo"); (4, U32)] ;
-    def "CppClassInfo" [(1, Varint)] ;
-    def "JavaClassInfo" [(1, U32); (2, Msg "Location")] ;
-    def "TenvMethod" [(1, U32); (2, Sint)] ;
-    def "StructDef"
-      [ (1, Msg "StructField")
-      ; (2, Msg "StructField")
-      ; (3, Packed_u32)
-      ; (4, Packed_u32)
-      ; (5, Msg "TenvMethod")
-      ; (6, Packed_u32)
-      ; (7, Req "AnnotItem")
-      ; (8, Req "ClassInfo")
-      ; (9, Varint)
-      ; (10, U32) ] ;
-    (* capture_row.proto *)
-    def "Tables" [(1, Msg "Typ"); (2, Msg "TypName"); (3, Msg "Procname"); (4, Bytes)] ;
-    def "Formal" [(1, Req "Mangled"); (2, U32); (3, Req "AnnotItem")] ;
-    def "VarData" ([(1, Req "Mangled"); (2, U32); (3, Varint); (4, Msg "Ident")] @ range 5 8 Varint) ;
-    def "BlockAsArg" [(1, U32); (2, Varint); (3, Varint)] ;
-    def ~oneof:true "ObjcAccessor" [(1, Msg "StructField"); (2, Msg "StructField")] ;
-    def "SentinelAttr" [(1, Sint); (2, Sint)] ;
-    def "ProcAttributes"
-      ( [ (1, U32)
-        ; (2, Msg "CapturedVar")
-        ; (3, Varint)
-        ; (4, Bytes)
-        ; (5, Msg "Formal")
-        ; (6, Packed_sint)
-        ; (7, Packed_sint) ]
-      @ range 8 23 Varint
-      @ [(24, Msg "BlockAsArg")]
-      @ range 25 29 Varint
-      @ [ (30, Sint)
-        ; (31, Bytes)
-        ; (32, Msg "SentinelAttr")
-        ; (33, U32)
-        ; (34, Req "Location")
-        ; (35, Msg "Location")
-        ; (36, U32)
-        ; (37, Msg "VarData")
-        ; (38, Msg "ObjcAccessor")
-        ; (39, U32)
-        ; (40, U32)
-        ; (41, Req "AnnotItem") ]
-      @ range 42 44 Varint ) ;
-    def "StmtNodeKind" [(1, Bytes); (2, Bytes)] ;
-    def "PruneNodeKind" [(1, Varint); (2, U32); (3, U32)] ;
-    def ~oneof:true "NodeKind"
-      [ (1, Varint)
-      ; (2, Varint)
-      ; (3, Msg "StmtNodeKind")
-      ; (4, Varint)
-      ; (5, Msg "PruneNodeKind")
-      ; (6, Bytes) ] ;
-    def "Node"
-      [ (1, Sint)
-      ; (2, Sint)
-      ; (3, Sint)
-      ; (4, Packed_sint)
-      ; (5, Msg "Instr")
-      ; (6, Req "NodeKind")
-      ; (7, Req "Location")
-      ; (8, Packed_sint)
-      ; (9, U32)
-      ; (10, Packed_sint)
-      ; (11, Sint) ] ;
-    def "Procdesc"
-      [ (1, Req "ProcAttributes")
-      ; (2, Msg "Node")
-      ; (3, Sint)
-      ; (4, Sint)
-      ; (5, Sint)
-      ; (6, Msg "Node")
-      ; (7, Msg "Node") ] ;
-    def "ProcAttributesRow" [(1, U32); (2, Msg "Tables"); (3, Req "ProcAttributes")] ;
-    def "CfgRow" [(1, U32); (2, Msg "Tables"); (3, Req "Procdesc")] ;
-    def "ProcnameListRow" [(1, U32); (2, Msg "Tables"); (3, Packed_u32)] ;
-    def "TenvEntry" [(1, U32); (2, Req "StructDef")] ;
-    def "TenvRow" [(1, U32); (2, Msg "Tables"); (3, Msg "TenvEntry")] ;
-    def "IntegerWidthsRow" ([(1, U32)] @ range 2 6 Sint)
-
-
-  (** the schema compiled: messages refer to each other directly, field kinds by number *)
-  type kind =
-    | KVarint
-    | KU32
-    | KBytes
-    | KF64
-    | KPacked_u32
-    | KPacked_sint
-    | KMsg of compiled
-    | KUnknown
-
-  and compiled =
-    {cname: string; coneof: bool; mutable kinds: kind array; mutable required: int  (** bit mask *)}
-
-  let compiled : (string, compiled) Stdlib.Hashtbl.t =
-    let tbl = Stdlib.Hashtbl.create 128 in
-    Stdlib.Hashtbl.iter
-      (fun name (m : msg) ->
-        Stdlib.Hashtbl.replace tbl name {cname= name; coneof= m.oneof; kinds= [||]; required= 0} )
-      msgs ;
-    let resolve name =
-      match Stdlib.Hashtbl.find_opt tbl name with
-      | Some m ->
-          m
-      | None ->
-          L.die InternalError "capture schema: no message %s" name
-    in
-    Stdlib.Hashtbl.iter
-      (fun name (m : msg) ->
-        let c = resolve name in
-        c.kinds <-
-          Array.map m.fields ~f:(function
-            | None ->
-                KUnknown
-            | Some (Varint | Sint) ->
-                KVarint
-            | Some U32 ->
-                KU32
-            | Some Bytes ->
-                KBytes
-            | Some F64 ->
-                KF64
-            | Some Packed_u32 ->
-                KPacked_u32
-            | Some Packed_sint ->
-                KPacked_sint
-            | Some (Msg sub | Req sub) ->
-                KMsg (resolve sub) ) ;
-        Array.iteri m.fields ~f:(fun f k ->
-            match k with Some (Req _) -> c.required <- c.required lor (1 lsl f) | _ -> () ) )
-      msgs ;
-    tbl
-
-
-  (** a varint, skipped: at most 10 bytes, the tenth carrying bit 63 only *)
-  let skip_varint c =
-    let n = ref 0 in
-    while
-      let b = byte c in
-      incr n ;
-      if !n >= 10 && (!n > 10 || b > 1) then malformed "varint overflows 64 bits (at %d)" (c.pos - 1) ;
-      b >= 0x80
-    do
-      ()
-    done
-
-
-  let wrong ~name f wt = malformed "%s field %d with wire type %d" name f wt
-
-  let rec validate m c =
-    let seen = ref 0 and present = ref 0 in
-    while c.pos < c.lim do
-      let key = field_key c in
-      let f = key lsr 3 and wt = key land 7 in
-      incr seen ;
-      ( match if f < Array.length m.kinds then Array.unsafe_get m.kinds f else KUnknown with
-      | KUnknown ->
-          if m.coneof then malformed "no %s case %d with wire type %d" m.cname f wt else skip c wt
-      | KVarint ->
-          if wt <> wt_varint then wrong ~name:m.cname f wt ;
-          skip_varint c
-      | KU32 ->
-          if wt <> wt_varint then wrong ~name:m.cname f wt ;
-          ignore (uint c)
-      | KBytes ->
-          if wt <> wt_len then wrong ~name:m.cname f wt ;
-          c.pos <- len_end c
-      | KF64 ->
-          if wt <> 1 then wrong ~name:m.cname f wt ;
-          skip c 1
-      | KPacked_u32 ->
-          if Int.equal wt wt_len then (
-            let stop = len_end c in
-            let lim = c.lim in
-            c.lim <- stop ;
-            while c.pos < stop do
-              ignore (uint c)
-            done ;
-            c.lim <- lim )
-          else if Int.equal wt wt_varint then ignore (uint c)
-          else wrong ~name:m.cname f wt
-      | KPacked_sint ->
-          if Int.equal wt wt_len then (
-            let stop = len_end c in
-            let lim = c.lim in
-            c.lim <- stop ;
-            while c.pos < stop do
-              skip_varint c
-            done ;
-            c.lim <- lim )
-          else if Int.equal wt wt_varint then skip_varint c
-          else wrong ~name:m.cname f wt
-      | KMsg sub ->
-          if wt <> wt_len then wrong ~name:m.cname f wt ;
-          present := !present lor (1 lsl f) ;
-          let stop = len_end c in
-          let lim = c.lim in
-          c.lim <- stop ;
-          validate sub c ;
-          c.lim <- lim ) ;
-      if m.coneof && !seen > 1 then malformed "%s with a second case (field %d)" m.cname f
-    done ;
-    if m.coneof && Int.equal !seen 0 then malformed "%s without a case" m.cname ;
-    let missing = m.required land lnot !present in
-    if not (Int.equal missing 0) then missing_field m missing
-
-
-  and missing_field m missing =
-    Array.iteri m.kinds ~f:(fun f k ->
-        match k with
-        | KMsg sub when missing land (1 lsl f) <> 0 ->
-            malformed "%s without its field %d (%s)" m.cname f sub.cname
-        | _ ->
-            () )
-
-
-  let find name =
-    match Stdlib.Hashtbl.find_opt compiled name with
-    | Some m ->
-        m
-    | None ->
-        L.die InternalError "capture schema: no message %s" name
-
-
-  let tenv_row = find "TenvRow"
-
-  let typ = find "Typ"
-
-  let typ_name = find "TypName"
-
-  let procname = find "Procname"
-
-  (** the message [name] up to the cursor's limit *)
-  let message name c = validate (find name) c
-end
 
 (** {2 Intern tables, indexed} *)
 
@@ -771,14 +321,14 @@ let read_tables c src =
   let types = Spans.create () and names = Spans.create () and procnames = Spans.create () in
   let files = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:((1 lsl 1) lor (1 lsl 2) lor (1 lsl 3) lor (1 lsl 4)) c (fun key ->
           if Int.equal key (k_len 1) || Int.equal key (k_len 2) || Int.equal key (k_len 3) then (
             let stop = len_end c in
             Spans.add (match key lsr 3 with 1 -> types | 2 -> names | _ -> procnames) c.pos stop ;
             c.pos <- stop )
           else if Int.equal key (k_len 4) then
             files := SourceFile.SQLite.deserialize (TEXT (string c)) :: !files
-          else other c ~what:"tables" ~max_field:4 key ) ) ;
+          else other ~what:"tables" key ) ) ;
   { src
   ; types= table "type" types
   ; names= table "type name" names
@@ -799,9 +349,9 @@ let empty_dec src =
 let qual_name c =
   let parts = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 1) c (fun key ->
           if Int.equal key (k_len 1) then parts := string c :: !parts
-          else other c ~what:"qualified name" ~max_field:1 key ) ) ;
+          else other ~what:"qualified name" key ) ) ;
   QualifiedCppName.Codec.of_repr (List.rev !parts)
 
 
@@ -811,7 +361,7 @@ let mangled c =
       iter_fields c (fun key ->
           if Int.equal key (k_len 1) then plain := string c
           else if Int.equal key (k_len 2) then mangled := Some (string c)
-          else other c ~what:"mangled" ~max_field:2 key ) ) ;
+          else other ~what:"mangled" key ) ) ;
   Mangled.Codec.of_repr {plain= !plain; mangled= !mangled}
 
 
@@ -835,7 +385,7 @@ let int_lit c =
                          else unknown_case ~what:"int literal value" key ) ) )
           else if Int.equal key (k_var 2) then is_unsigned := bool c
           else if Int.equal key (k_var 3) then is_pointer := bool c
-          else other c ~what:"int literal" ~max_field:3 key ) ) ;
+          else other ~what:"int literal" key ) ) ;
   IntLit.Codec.of_repr
     { signedness= (if !is_unsigned then Unsigned else Signed)
     ; i= required "int literal value" !value
@@ -855,7 +405,7 @@ let location d c : Location.t =
           else if Int.equal key (k_var 3) then col := sint c
           else if Int.equal key (k_var 4) then macro_file := Some (uint c)
           else if Int.equal key (k_var 5) then macro_line := sint c
-          else other c ~what:"location" ~max_field:5 key ) ) ;
+          else other ~what:"location" key ) ) ;
   { file= file d !file_
   ; line= !line
   ; col= !col
@@ -891,7 +441,7 @@ let erlang_type c : ErlangTypeName.t =
               nested c (fun c ->
                   iter_fields c (fun key ->
                       if Int.equal key (k_len 1) then module_name := Some (string c)
-                      else other c ~what:"gen_server pid" ~max_field:1 key ) ) ;
+                      else other ~what:"gen_server pid" key ) ) ;
               GenServerPid {module_name= !module_name}
           | 64 ->
               ignore (bool c) ;
@@ -909,7 +459,7 @@ let hack_class c =
       iter_fields c (fun key ->
           if Int.equal key (k_len 1) then namespace := Some (string c)
           else if Int.equal key (k_len 2) then classname := string c
-          else other c ~what:"hack class name" ~max_field:2 key ) ) ;
+          else other ~what:"hack class name" key ) ) ;
   HackClassName.Codec.of_repr {namespace= !namespace; classname= !classname}
 
 
@@ -919,7 +469,7 @@ let two_strings c ~what =
       iter_fields c (fun key ->
           if Int.equal key (k_len 1) then a := string c
           else if Int.equal key (k_len 2) then b := string c
-          else other c ~what ~max_field:2 key ) ) ;
+          else other ~what key ) ) ;
   (!a, !b)
 
 
@@ -962,11 +512,11 @@ let python_class c : PythonClassName.t =
 let rec swift_class c =
   let mangled = ref "" and plain_name = ref None and args = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 3) c (fun key ->
           if Int.equal key (k_len 1) then mangled := string c
           else if Int.equal key (k_len 2) then plain_name := Some (string c)
           else if Int.equal key (k_len 3) then args := swift_class c :: !args
-          else other c ~what:"swift class name" ~max_field:3 key ) ) ;
+          else other ~what:"swift class name" key ) ) ;
   SwiftClassName.Codec.of_repr {mangled= !mangled; plain_name= !plain_name; args= List.rev !args}
 
 
@@ -987,7 +537,7 @@ and typ_entry d c : Typ.t =
                 else if Int.equal key (k_var 2) then is_reference := bool c
                 else if Int.equal key (k_var 3) then is_restrict := bool c
                 else if Int.equal key (k_var 4) then is_volatile := bool c
-                else other c ~what:"type qualifiers" ~max_field:4 key ) ) ;
+                else other ~what:"type qualifiers" key ) ) ;
         quals :=
           Some
             (Typ.Codec.quals_of_repr
@@ -995,7 +545,7 @@ and typ_entry d c : Typ.t =
                ; is_reference= !is_reference
                ; is_restrict= !is_restrict
                ; is_volatile= !is_volatile } ) )
-      else other c ~what:"type" ~max_field:2 key ) ;
+      else other ~what:"type" key ) ;
   {Typ.desc= required "type desc" !desc; quals= required "type qualifiers" !quals}
 
 
@@ -1012,10 +562,10 @@ and typ_desc d c : Typ.desc =
       | 34 (* 4, len *) ->
           let params = ref [] and ret = ref 0 in
           nested c (fun c ->
-              iter_fields c (fun key ->
+              iter_fields ~repeated:(1 lsl 1) c (fun key ->
                   if Int.equal (key lsr 3) 1 then params := rev_varints c key !params ~read:uint
                   else if Int.equal key (k_var 2) then ret := uint c
-                  else other c ~what:"function prototype" ~max_field:2 key ) ) ;
+                  else other ~what:"function prototype" key ) ) ;
           let params_type = List.rev_map !params ~f:(typ d) in
           Tfun (Some {params_type; return_type= typ d !ret})
       | 40 ->
@@ -1027,7 +577,7 @@ and typ_desc d c : Typ.desc =
               iter_fields c (fun key ->
                   if Int.equal key (k_var 1) then elt := uint c
                   else if Int.equal key (k_var 2) then kind := uint c
-                  else other c ~what:"pointer type" ~max_field:2 key ) ) ;
+                  else other ~what:"pointer type" key ) ) ;
           Tptr (typ d !elt, C.ptr_kind_of_code !kind)
       | 56 ->
           Tstruct (name d (uint c))
@@ -1040,7 +590,7 @@ and typ_desc d c : Typ.desc =
                   if Int.equal key (k_var 1) then elt := uint c
                   else if Int.equal key (k_len 2) then length := Some (int_lit c)
                   else if Int.equal key (k_len 3) then stride := Some (int_lit c)
-                  else other c ~what:"array type" ~max_field:3 key ) ) ;
+                  else other ~what:"array type" key ) ) ;
           Tarray {elt= typ d !elt; length= !length; stride= !stride}
       | key ->
           unknown_case ~what:"type desc" key )
@@ -1062,7 +612,7 @@ and name_entry d c : Typ.Name.t =
                   if Int.equal key (k_len 1) then qname := Some (qual_name c)
                   else if Int.equal key (k_len 2) then tsi := Some (template_spec d c)
                   else if Int.equal key (k_var 3) then is_union := bool c
-                  else other c ~what:"C++ class name" ~max_field:3 key ) ) ;
+                  else other ~what:"C++ class name" key ) ) ;
           CppClass
             { name= required "C++ class name" !qname
             ; template_spec_info= required "template spec" !tsi
@@ -1102,7 +652,7 @@ and two_opt_strings c ~what =
       iter_fields c (fun key ->
           if Int.equal key (k_len 1) then a := string c
           else if Int.equal key (k_len 2) then b := Some (string c)
-          else other c ~what ~max_field:2 key ) ) ;
+          else other ~what key ) ) ;
   (!a, !b)
 
 
@@ -1116,10 +666,10 @@ and template_spec d c : Typ.template_spec_info =
           | 18 ->
               let mangled = ref None and args = ref [] in
               nested c (fun c ->
-                  iter_fields c (fun key ->
+                  iter_fields ~repeated:(1 lsl 2) c (fun key ->
                       if Int.equal key (k_len 1) then mangled := Some (string c)
                       else if Int.equal key (k_len 2) then args := template_arg d c :: !args
-                      else other c ~what:"template" ~max_field:2 key ) ) ;
+                      else other ~what:"template" key ) ) ;
               Template {mangled= !mangled; args= List.rev !args}
           | key ->
               unknown_case ~what:"template spec" key ) )
@@ -1153,7 +703,7 @@ and objc_block_sig d c : Typ.objc_block_sig =
           if Int.equal key (k_var 1) then class_name := Some (uint c)
           else if Int.equal key (k_len 2) then name_ := string c
           else if Int.equal key (k_len 3) then mangled := string c
-          else other c ~what:"objc block signature" ~max_field:3 key ) ) ;
+          else other ~what:"objc block signature" key ) ) ;
   {class_name= Option.map !class_name ~f:(name d); name= !name_; mangled= !mangled}
 
 
@@ -1164,7 +714,7 @@ and c_function_sig d c : Typ.c_function_sig =
           if Int.equal key (k_len 1) then c_name := Some (qual_name c)
           else if Int.equal key (k_len 2) then c_mangled := Some (string c)
           else if Int.equal key (k_len 3) then c_template_args := Some (template_spec d c)
-          else other c ~what:"C function signature" ~max_field:3 key ) ) ;
+          else other ~what:"C function signature" key ) ) ;
   { c_name= required "C function name" !c_name
   ; c_mangled= !c_mangled
   ; c_template_args= required "C template args" !c_template_args }
@@ -1175,7 +725,7 @@ and c_function_sig d c : Typ.c_function_sig =
 let rec annot d c : Annot.t =
   let class_name = ref "" and params = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 2) c (fun key ->
           if Int.equal key (k_len 1) then class_name := string c
           else if Int.equal key (k_len 2) then (
             let pname = ref None and value = ref None in
@@ -1183,11 +733,11 @@ let rec annot d c : Annot.t =
                 iter_fields c (fun key ->
                     if Int.equal key (k_len 1) then pname := Some (string c)
                     else if Int.equal key (k_len 2) then value := Some (annot_value d c)
-                    else other c ~what:"annotation parameter" ~max_field:2 key ) ) ;
+                    else other ~what:"annotation parameter" key ) ) ;
             params :=
               ({name= !pname; value= required "annotation value" !value} : Annot.parameter)
               :: !params )
-          else other c ~what:"annotation" ~max_field:2 key ) ) ;
+          else other ~what:"annotation" key ) ) ;
   {class_name= !class_name; parameters= List.rev !params}
 
 
@@ -1205,14 +755,14 @@ and annot_value d c : Annot.value =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then t := uint c
                       else if Int.equal key (k_len 2) then value := string c
-                      else other c ~what:"annotation enum" ~max_field:2 key ) ) ;
+                      else other ~what:"annotation enum" key ) ) ;
               Enum {class_typ= typ d !t; value= !value}
           | 34 ->
               let values = ref [] in
               nested c (fun c ->
-                  iter_fields c (fun key ->
+                  iter_fields ~repeated:(1 lsl 1) c (fun key ->
                       if Int.equal key (k_len 1) then values := annot_value d c :: !values
-                      else other c ~what:"annotation array" ~max_field:1 key ) ) ;
+                      else other ~what:"annotation array" key ) ) ;
               Array (List.rev !values)
           | 40 ->
               Class (typ d (uint c))
@@ -1225,9 +775,9 @@ and annot_value d c : Annot.value =
 let annot_item d c : Annot.Item.t =
   let annots = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 1) c (fun key ->
           if Int.equal key (k_len 1) then annots := annot d c :: !annots
-          else other c ~what:"annotation item" ~max_field:1 key ) ) ;
+          else other ~what:"annotation item" key ) ) ;
   List.rev !annots
 
 
@@ -1240,13 +790,13 @@ let java_like d c ~what =
   and return_type = ref None
   and is_static = ref false in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 2) c (fun key ->
           if Int.equal key (k_len 1) then method_name := string c
           else if Int.equal (key lsr 3) 2 then params := rev_varints c key !params ~read:uint
           else if Int.equal key (k_var 3) then class_name := uint c
           else if Int.equal key (k_var 4) then return_type := Some (uint c)
           else if Int.equal key (k_var 5) then is_static := bool c
-          else other c ~what ~max_field:5 key ) ) ;
+          else other ~what key ) ) ;
   ( !method_name
   , List.rev_map !params ~f:(typ d)
   , name d !class_name
@@ -1259,7 +809,7 @@ let mangled_opt c =
   nested c (fun c ->
       iter_fields c (fun key ->
           if Int.equal key (k_len 1) then m := Some (string c)
-          else other c ~what:"optional mangled name" ~max_field:1 key ) ) ;
+          else other ~what:"optional mangled name" key ) ) ;
   !m
 
 
@@ -1308,7 +858,7 @@ let procname_entry d c : Procname.t =
                   if Int.equal key (k_len 1) then module_name := string c
                   else if Int.equal key (k_len 2) then function_name := string c
                   else if Int.equal key (k_var 3) then arity := sint c
-                  else other c ~what:"erlang procedure" ~max_field:3 key ) ) ;
+                  else other ~what:"erlang procedure" key ) ) ;
           Erlang
             (Procname.Codec.erlang_of_repr
                {module_name= !module_name; function_name= !function_name; arity= !arity} )
@@ -1319,7 +869,7 @@ let procname_entry d c : Procname.t =
                   if Int.equal key (k_len 1) then class_name := Some (hack_class c)
                   else if Int.equal key (k_len 2) then function_name := string c
                   else if Int.equal key (k_var 3) then arity := Some (sint c)
-                  else other c ~what:"hack procedure" ~max_field:3 key ) ) ;
+                  else other ~what:"hack procedure" key ) ) ;
           Hack
             (Procname.Codec.hack_of_repr
                {class_name= !class_name; function_name= !function_name; arity= !arity} )
@@ -1341,7 +891,7 @@ let procname_entry d c : Procname.t =
           and params = ref []
           and template_args = ref None in
           nested c (fun c ->
-              iter_fields c (fun key ->
+              iter_fields ~repeated:(1 lsl 4) c (fun key ->
                   if Int.equal key (k_var 1) then class_name := uint c
                   else if Int.equal key (k_len 2) then kind := Some (objc_cpp_kind c)
                   else if Int.equal key (k_len 3) then method_name := string c
@@ -1350,10 +900,10 @@ let procname_entry d c : Procname.t =
                     nested c (fun c ->
                         iter_fields c (fun key ->
                             if Int.equal key (k_var 1) then n := Some (uint c)
-                            else other c ~what:"clang parameter" ~max_field:1 key ) ) ;
+                            else other ~what:"clang parameter" key ) ) ;
                     params := !n :: !params )
                   else if Int.equal key (k_len 5) then template_args := Some (template_spec d c)
-                  else other c ~what:"ObjC/C++ procedure" ~max_field:5 key ) ) ;
+                  else other ~what:"ObjC/C++ procedure" key ) ) ;
           ObjC_Cpp
             { class_name= name d !class_name
             ; kind= required "ObjC/C++ method kind" !kind
@@ -1379,7 +929,7 @@ let procname_entry d c : Procname.t =
                           iter_fields c (fun key ->
                               if Int.equal key (k_len 1) then module_name := Some (python_class c)
                               else if Int.equal key (k_len 2) then function_name := string c
-                              else other c ~what:"python regular procedure" ~max_field:2 key ) ) ;
+                              else other ~what:"python regular procedure" key ) ) ;
                       Procname.Python
                         (Regular
                            { module_name= required "python module" !module_name
@@ -1398,7 +948,7 @@ let procname_entry d c : Procname.t =
                           iter_fields c (fun key ->
                               if Int.equal key (k_var 1) then class_name := uint c
                               else if Int.equal key (k_len 2) then method_name := Some (mangled c)
-                              else other c ~what:"swift class method" ~max_field:2 key ) ) ;
+                              else other ~what:"swift class method" key ) ) ;
                       Procname.Swift
                         (ClassMethod
                            { class_name= name d !class_name
@@ -1435,13 +985,13 @@ let fieldname d c : Fieldname.t =
                 iter_fields c (fun key ->
                     if Int.equal key (k_var 1) then mode := uint c
                     else if Int.equal key (k_var 2) then fp := bool c
-                    else other c ~what:"captured data" ~max_field:2 key ) ) ;
+                    else other ~what:"captured data" key ) ) ;
             captured_data :=
               Some
                 ( {capture_mode= C.capture_mode_of_code !mode; is_function_pointer= !fp}
                   : Fieldname.captured_data ) )
           else if Int.equal key (k_var 4) then is_weak := Some (bool c)
-          else other c ~what:"field name" ~max_field:4 key ) ) ;
+          else other ~what:"field name" key ) ) ;
   Fieldname.Codec.of_repr
     { class_name= name d !class_name
     ; field_name= !field_name
@@ -1452,12 +1002,12 @@ let fieldname d c : Fieldname.t =
 let struct_field d c : Struct.field =
   let fname = ref None and t = ref 0 and annot = ref None and attrs = ref [] in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:(1 lsl 4) c (fun key ->
           if Int.equal key (k_len 1) then fname := Some (fieldname d c)
           else if Int.equal key (k_var 2) then t := uint c
           else if Int.equal key (k_len 3) then annot := Some (annot_item d c)
           else if Int.equal (key lsr 3) 4 then attrs := rev_varints c key !attrs ~read:uint
-          else other c ~what:"struct field" ~max_field:4 key ) ) ;
+          else other ~what:"struct field" key ) ) ;
   { name= required "struct field name" !fname
   ; typ= typ d !t
   ; annot= required "annotation item" !annot
@@ -1476,7 +1026,7 @@ let class_info d c : Struct.ClassInfo.t =
               nested c (fun c ->
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then tc := bool c
-                      else other c ~what:"C++ class info" ~max_field:1 key ) ) ;
+                      else other ~what:"C++ class info" key ) ) ;
               CppClassInfo {is_trivially_copyable= !tc}
           | 26 ->
               let kind = ref 0 and loc = ref None in
@@ -1484,7 +1034,7 @@ let class_info d c : Struct.ClassInfo.t =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then kind := uint c
                       else if Int.equal key (k_len 2) then loc := Some (location d c)
-                      else other c ~what:"java class info" ~max_field:2 key ) ) ;
+                      else other ~what:"java class info" key ) ) ;
               JavaClassInfo {kind= C.java_class_kind_of_code !kind; loc= !loc}
           | 32 ->
               HackClassInfo (C.hack_class_kind_of_code (uint c))
@@ -1505,7 +1055,7 @@ let struct_def d c : Struct.t =
   and dummy = ref false
   and source_file = ref None in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:((1 lsl 1) lor (1 lsl 2) lor (1 lsl 3) lor (1 lsl 4) lor (1 lsl 5) lor (1 lsl 6)) c (fun key ->
           match key lsr 3 with
           | 1 when Int.equal key (k_len 1) ->
               fields := struct_field d c :: !fields
@@ -1521,7 +1071,7 @@ let struct_def d c : Struct.t =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then m := uint c
                       else if Int.equal key (k_var 2) then off := Some (sint c)
-                      else other c ~what:"tenv method" ~max_field:2 key ) ) ;
+                      else other ~what:"tenv method" key ) ) ;
               methods := (!m, !off) :: !methods
           | 6 ->
               exported := rev_varints c key !exported ~read:uint
@@ -1534,7 +1084,7 @@ let struct_def d c : Struct.t =
           | 10 when Int.equal key (k_var 10) ->
               source_file := Some (uint c)
           | _ ->
-              other c ~what:"struct" ~max_field:10 key ) ) ;
+              other ~what:"struct" key ) ) ;
   let names l = List.rev_map l ~f:(name d) in
   { fields= List.rev !fields
   ; statics= List.rev !statics
@@ -1552,46 +1102,16 @@ let struct_def d c : Struct.t =
 
 (** {2 Rows} *)
 
-(** Rows of the kinds decoded lazily (type environments) are scanned as a whole against the wire
-    schema before anything is decoded from them. Rows of the other kinds are decoded entirely by the
-    strict decoders, which then scan the intern-table entries nobody referred to
-    ({!validate_unread}). *)
-let validate_whole : CaptureFormat.kind -> bool = function
-  | Tenv | GlobalTenv ->
-      true
-  | ProcAttributes | Cfg | ProcnameList | IntegerWidths ->
-      false
-
-
-(** read the stored row [s] of [kind]: its header is checked, its [Tables] (field 2) indexed and its
-    schema minor (field 1) skipped; [f c key] reads every other field. Returns the tables. *)
-let row kind s ~f =
-  let start, stop = CaptureFormat.payload_bounds kind s in
-  let whole = validate_whole kind in
-  (* decoded lazily: the whole row, against the wire schema, now *)
-  if whole then Schema.validate Schema.tenv_row {s; pos= start; lim= stop} ;
-  let c = {s; pos= start; lim= stop} in
+(** read the stored row [stored] of [kind]: its header and frame are checked, its payload
+    decompressed and its [Tables] (field 2) indexed; [f c key] reads every other field, of which
+    those in [repeated] may occur more than once. Returns the tables, whose [src] is the payload. *)
+let row ?repeated kind stored ~f =
+  let s = CaptureFormat.payload kind stored in
+  let c = {s; pos= 0; lim= String.length s} in
   let dec = ref None in
-  iter_fields c (fun key ->
-      if Int.equal key (k_var 1) then ignore (uint c) (* schema_minor: any minor of this major *)
-      else if Int.equal key (k_len 2) then dec := Some (read_tables c s)
-      else f c key ) ;
+  iter_fields ?repeated c (fun key ->
+      if Int.equal key (k_len 2) then dec := Some (read_tables c s) else f c key ) ;
   Option.value !dec ~default:(empty_dec s)
-
-
-(** scan, against the wire schema, the intern-table entries no decoder has read: after a row is
-    decoded entirely, so that the wire structure of an entry nobody refers to is checked too, and an
-    entry already decoded (and so checked) is not parsed twice *)
-let validate_unread (d : dec) =
-  let check (t : _ table) schema =
-    for i = 0 to t.spans.n - 1 do
-      if Option.is_none (Array.unsafe_get t.memo i) then
-        Schema.validate schema {s= d.src; pos= t.spans.a.(2 * i); lim= t.spans.a.((2 * i) + 1)}
-    done
-  in
-  check d.types Schema.typ ;
-  check d.names Schema.typ_name ;
-  check d.procnames Schema.procname
 
 
 let guard kind f =
@@ -1605,7 +1125,7 @@ let tenv_row kind s =
   guard kind (fun () ->
       let entries = ref [] in
       let dec =
-        row kind s ~f:(fun c key ->
+        row ~repeated:(1 lsl 3) kind s ~f:(fun c key ->
             if Int.equal key (k_len 3) then (
               let nm = ref None and def = ref None in
               nested c (fun c ->
@@ -1617,10 +1137,11 @@ let tenv_row kind s =
                         (* the span includes the length prefix: [struct_def] reads it *)
                         def := Some (start, stop) ;
                         c.pos <- stop )
-                      else other c ~what:"tenv entry" ~max_field:2 key ) ) ;
+                      else other ~what:"tenv entry" key ) ) ;
               let start, stop = required "tenv struct" !def in
-              entries := (required "tenv entry name" !nm, start, stop) :: !entries )
-            else other c ~what:"tenv row" ~max_field:3 key )
+              (* proto3 writers omit a name index of 0 *)
+              entries := (Option.value !nm ~default:0, start, stop) :: !entries )
+            else other ~what:"tenv row" key )
       in
       {dec; entries= Array.of_list_rev !entries} )
 
@@ -1637,13 +1158,27 @@ let procname_list s =
   guard ProcnameList (fun () ->
       let ixs = ref [] in
       let dec =
-        row ProcnameList s ~f:(fun c key ->
+        row ~repeated:(1 lsl 3) ProcnameList s ~f:(fun c key ->
             if Int.equal (key lsr 3) 3 then ixs := rev_varints c key !ixs ~read:uint
-            else other c ~what:"procedure name list row" ~max_field:3 key )
+            else other ~what:"procedure name list row" key )
       in
-      let procnames = List.rev_map !ixs ~f:(procname dec) in
-      validate_unread dec ;
-      procnames )
+      List.rev_map !ixs ~f:(procname dec) )
+
+
+(** decode every intern-table entry of a stored row, whether anything refers to it or not: the full
+    check of [infer debug --capture-roundtrip], beyond what the analysis decodes *)
+let decode_every_entry kind stored =
+  guard kind (fun () ->
+      let d = row ~repeated:(-1) kind stored ~f:(fun c key -> skip c (key land 7)) in
+      for i = 0 to d.types.spans.n - 1 do
+        ignore (typ d i : Typ.t)
+      done ;
+      for i = 0 to d.names.spans.n - 1 do
+        ignore (name d i : Typ.Name.t)
+      done ;
+      for i = 0 to d.procnames.spans.n - 1 do
+        ignore (procname d i : Procname.t)
+      done )
 
 
 (** {2 A name index over a type environment row}
@@ -1712,7 +1247,7 @@ let entry_name_key d i =
   let qual_name_parts ~tag =
     let h = ref (fnv fnv_init tag) in
     nested c (fun c ->
-        iter_fields c (fun key ->
+        iter_fields ~repeated:(1 lsl 1) c (fun key ->
             if Int.equal key (k_len 1) then (
               let stop = len_end c in
               h := fnv !h (k_len 1) ;

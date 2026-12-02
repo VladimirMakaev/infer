@@ -18,6 +18,7 @@ RUN apt-get update && \
       libgmp-dev \
       libmpfr-dev \
       libsqlite3-dev \
+      libzstd-dev \
       sqlite3 \
       make \
       opam \
@@ -56,7 +57,7 @@ RUN cd /infer && \
 
 FROM debian:bullseye-slim AS executor
 
-RUN apt-get update && apt-get install --yes --no-install-recommends sqlite3
+RUN apt-get update && apt-get install --yes --no-install-recommends sqlite3 libzstd1
 
 # Get the infer release
 COPY --from=compilator /infer-release/usr/local /infer

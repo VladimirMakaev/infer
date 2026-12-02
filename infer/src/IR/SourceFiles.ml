@@ -93,11 +93,16 @@ let add ?textual source_file cfg tenv integer_type_widths =
               DBWriter.delete_attributes ~proc_uid:(Procname.to_unique_id pname) ) ) ;
   let tenv = Tenv.normalize tenv in
   Cfg.store source_file cfg ;
+  let key = SourceFile.to_string source_file in
+  let tenv_data = Tenv.SQLite.serialize tenv in
+  Tenv.SQLite.check_codec ~source_file:key tenv ;
+  IntegerWidths.SQLite.check_codec ~source_file:key integer_type_widths ;
+  IRCodec.ProcnameList.check_codec ~column:"procedure names" ~key proc_names ;
   DBWriter.add_source_file
     ~source_file:(SourceFile.SQLite.serialize source_file)
-    ~tenv:(Tenv.SQLite.serialize tenv)
+    ~tenv:tenv_data
     ~integer_type_widths:(IntegerWidths.SQLite.serialize integer_type_widths)
-    ~proc_names:(IRCodec.ProcnameList.serialize proc_names)
+    ~proc_names:(IRCodec.ProcnameList.serialize CaptureDatabase proc_names)
     ~textual:
       (* When --dump-textual or --store-textual is used, the caller passes the textual SIL string.
          Otherwise NULL is stored, which has no storage cost in SQLite. *)

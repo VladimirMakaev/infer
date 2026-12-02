@@ -56,8 +56,7 @@ type pvar_kind =
   | Seed_var of bool
 
 type pvar = private {
-  mutable _presence: Pbrt.Bitfield.t; (** presence for 2 fields *)
-  mutable pv_hash : int64;
+  mutable _presence: Pbrt.Bitfield.t; (** presence for 1 fields *)
   mutable pv_name : Capture_typ.mangled option;
   mutable pv_kind : pvar_kind option;
   mutable pv_tmp_id : ident option;
@@ -625,7 +624,6 @@ val global_var_set_is_const : global_var -> bool -> unit
   (** set field is_const in global_var *)
 
 val make_pvar : 
-  ?pv_hash:int64 ->
   ?pv_name:Capture_typ.mangled ->
   ?pv_kind:pvar_kind ->
   ?pv_tmp_id:ident ->
@@ -635,12 +633,6 @@ val make_pvar :
 (** [make_pvar … ()] is a builder for type [pvar] *)
 
 val copy_pvar : pvar -> pvar
-
-val pvar_has_pv_hash : pvar -> bool
-  (** presence of field "pv_hash" in [pvar] *)
-
-val pvar_set_pv_hash : pvar -> int64 -> unit
-  (** set field pv_hash in pvar *)
 
 val pvar_has_pv_name : pvar -> bool
   (** presence of field "pv_name" in [pvar] *)

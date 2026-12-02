@@ -1284,28 +1284,40 @@ module ProtobufCodec = struct
         Skip_node s
 
 
-  let encode_node enc (n : Node.t) : PR.node =
+  let encode_node enc
+      ( ( {id; dist_exit; wto_index; exn; instrs; kind; loc; preds; pname; succs; code_block_exit}
+        [@warning "+missing-record-field-pattern"] ) :
+        Node.t ) : PR.node =
     let open IRCodec in
     let ids nodes = List.map nodes ~f:(fun (n : Node.t) -> i64 n.id) in
-    PR.make_node ~id:(i64 n.id) ?dist_exit:(Option.map n.dist_exit ~f:i64)
-      ~wto_index:(i64 n.wto_index) ~exn:(ids n.exn)
+    PR.make_node ~id:(i64 id) ?dist_exit:(Option.map dist_exit ~f:i64) ~wto_index:(i64 wto_index)
+      ~exn:(ids exn)
       ~instrs:
-        ( Instrs.get_underlying_not_reversed n.instrs
+        ( Instrs.get_underlying_not_reversed instrs
         |> Array.to_list
         |> List.map ~f:(encode_instr enc) )
-      ~kind:(encode_nodekind n.kind) ~loc:(encode_location enc n.loc) ~preds:(ids n.preds)
-      ~pname:(encode_procname enc n.pname) ~succs:(ids n.succs)
-      ?code_block_exit:(Option.map n.code_block_exit ~f:(fun (n : Node.t) -> i64 n.id))
+      ~kind:(encode_nodekind kind) ~loc:(encode_location enc loc) ~preds:(ids preds)
+      ~pname:(encode_procname enc pname) ~succs:(ids succs)
+      ?code_block_exit:(Option.map code_block_exit ~f:(fun (n : Node.t) -> i64 n.id))
       ()
 
 
-  let encode enc (pdesc : procdesc) : PR.procdesc =
+  let encode enc
+      ( ( { attributes
+          ; nodes
+          ; nodes_num
+          ; start_node
+          ; exit_node
+          ; loop_heads= _ (* a cache, recomputed *)
+          ; wto= _ (* a cache, recomputed *) }
+          [@warning "+missing-record-field-pattern"] ) :
+        procdesc ) : PR.procdesc =
     let open IRCodec in
     let in_list = Stdlib.Hashtbl.create 64 in
-    List.iter pdesc.nodes ~f:(fun (n : Node.t) ->
+    List.iter nodes ~f:(fun (n : Node.t) ->
         if Stdlib.Hashtbl.mem in_list n.id then
           L.die InternalError "%a has two nodes with id %d, which protobuf cannot encode"
-            Procname.pp pdesc.attributes.proc_name n.id ;
+            Procname.pp attributes.proc_name n.id ;
         Stdlib.Hashtbl.replace in_list n.id n ) ;
     let reference (n : Node.t) =
       match Stdlib.Hashtbl.find_opt in_list n.id with
@@ -1314,13 +1326,12 @@ module ProtobufCodec = struct
       | _ ->
           (i64 n.id, Some (encode_node enc n))
     in
-    let start_node, start_node_detached = reference pdesc.start_node in
-    let exit_node, exit_node_detached = reference pdesc.exit_node in
+    let start_node, start_node_detached = reference start_node in
+    let exit_node, exit_node_detached = reference exit_node in
     PR.make_procdesc
-      ~attributes:(ProcAttributes.encode_pb enc pdesc.attributes)
-      ~nodes:(List.map pdesc.nodes ~f:(encode_node enc))
-      ~nodes_num:(i64 pdesc.nodes_num) ~start_node ~exit_node ?start_node_detached
-      ?exit_node_detached ()
+      ~attributes:(ProcAttributes.encode_pb enc attributes)
+      ~nodes:(List.map nodes ~f:(encode_node enc))
+      ~nodes_num:(i64 nodes_num) ~start_node ~exit_node ?start_node_detached ?exit_node_detached ()
 
 
   (** decoding: straight from the protobuf bytes into Infer's values ({!IRCodecDirect}) *)
@@ -1347,7 +1358,7 @@ module ProtobufCodec = struct
                       iter_fields c (fun key ->
                           if Int.equal key (k_len 1) then kind := string c
                           else if Int.equal key (k_len 2) then arg := Some (string c)
-                          else other c ~what:"statement node kind" ~max_field:2 key ) ) ;
+                          else other ~what:"statement node kind" key ) ) ;
                   Stmt_node (stmt_nodekind_of_pb !kind !arg)
               | 32 ->
                   ignore (bool c) ;
@@ -1359,7 +1370,7 @@ module ProtobufCodec = struct
                           if Int.equal key (k_var 1) then branch := bool c
                           else if Int.equal key (k_var 2) then ik := uint c
                           else if Int.equal key (k_var 3) then kind := uint c
-                          else other c ~what:"prune node kind" ~max_field:3 key ) ) ;
+                          else other ~what:"prune node kind" key ) ) ;
                   Prune_node (!branch, IRCodec.if_kind_of_code !ik, prune_node_kind_of_code !kind)
               | 50 ->
                   Skip_node (string c)
@@ -1380,7 +1391,7 @@ module ProtobufCodec = struct
       and succs = ref []
       and cbe = ref None in
       nested c (fun c ->
-          iter_fields c (fun key ->
+          iter_fields ~repeated:((1 lsl 4) lor (1 lsl 5) lor (1 lsl 8) lor (1 lsl 10)) c (fun key ->
               match key lsr 3 with
               | 1 when Int.equal key (k_var 1) ->
                   id := sint c
@@ -1405,7 +1416,7 @@ module ProtobufCodec = struct
               | 11 when Int.equal key (k_var 11) ->
                   cbe := Some (sint c)
               | _ ->
-                  other c ~what:"node" ~max_field:11 key ) ) ;
+                  other ~what:"node" key ) ) ;
       let node : Node.t =
         { id= !id
         ; dist_exit= !dist_exit
@@ -1431,7 +1442,7 @@ module ProtobufCodec = struct
       and start_det = ref None
       and exit_det = ref None in
       nested c (fun c ->
-          iter_fields c (fun key ->
+          iter_fields ~repeated:(1 lsl 2) c (fun key ->
               if Int.equal key (k_len 1) then
                 attributes := Some (ProcAttributes.decode_protobuf d c)
               else if Int.equal key (k_len 2) then nodes := node d c :: !nodes
@@ -1440,7 +1451,7 @@ module ProtobufCodec = struct
               else if Int.equal key (k_var 5) then exit_id := sint c
               else if Int.equal key (k_len 6) then start_det := Some (node d c)
               else if Int.equal key (k_len 7) then exit_det := Some (node d c)
-              else other c ~what:"procdesc" ~max_field:7 key ) ) ;
+              else other ~what:"procdesc" key ) ) ;
       let nodes = List.rev !nodes in
       let table = Stdlib.Hashtbl.create (List.length nodes) in
       List.iter nodes ~f:(fun sh ->
@@ -1454,8 +1465,20 @@ module ProtobufCodec = struct
       in
       check "start" !start_id !start_det ;
       check "exit" !exit_id !exit_det ;
+      (* a detached endpoint may not share its id with a node of the list: references to that id
+         would be ambiguous *)
+      let detached what =
+        Option.iter ~f:(fun sh ->
+            if Stdlib.Hashtbl.mem table sh.node.id then
+              malformed "the detached %s node has the id %d of a node of the procedure" what
+                sh.node.id )
+      in
+      detached "start" !start_det ;
+      detached "exit" !exit_det ;
       let find id =
         match (!start_det, !exit_det) with
+        | Some s, Some e when Int.equal s.node.id id && Int.equal e.node.id id ->
+            malformed "node id %d names both the detached start and exit nodes" id
         | Some sh, _ when Int.equal sh.node.id id ->
             sh.node
         | _, Some sh when Int.equal sh.node.id id ->
@@ -1506,18 +1529,16 @@ module ProtobufCodec = struct
                   let start = c.pos in
                   c.pos <- len_end c ;
                   span := Some start )
-                else other c ~what:"cfg row" ~max_field:3 key )
+                else other ~what:"cfg row" key )
           in
-          let pdesc = procdesc d {s; pos= required "procdesc" !span; lim= String.length s} in
-          validate_unread d ;
-          pdesc )
+          procdesc d {s= d.src; pos= required "procdesc" !span; lim= String.length d.src} )
   end
 
   let to_bytes pdesc =
     let enc = IRCodec.Enc.create () in
     let procdesc = encode enc pdesc in
     IRCodec.to_bytes Cfg PR.encode_pb_cfg_row
-      (PR.make_cfg_row ~schema_minor:(IRCodec.ix IRCodec.schema_minor)
+      (PR.make_cfg_row
          ~tables:(IRCodec.Enc.tables enc) ~procdesc () )
 end
 
@@ -1527,15 +1548,35 @@ let of_protobuf = ProtobufCodec.Decode.of_bytes
 
 let equal_for_codec (p1 : t) (p2 : t) =
   (* an acyclic view of every field the codec stores: nodes refer to each other by id *)
-  let view (p : t) =
+  let view
+      ( { attributes
+        ; nodes
+        ; nodes_num
+        ; start_node
+        ; exit_node
+        ; loop_heads= _ (* a cache, not stored *)
+        ; wto= _ (* a cache, not stored *) }
+        [@warning "+missing-record-field-pattern"] ) =
     let ids nodes = List.map nodes ~f:(fun (n : Node.t) -> n.id) in
-    let node (n : Node.t) =
-      ( (n.id, n.dist_exit, n.wto_index, ids n.exn)
-      , Instrs.get_underlying_not_reversed n.instrs
-      , (n.kind, n.loc, ids n.preds, n.pname, ids n.succs)
-      , Option.map n.code_block_exit ~f:(fun (n : Node.t) -> n.id) )
+    let node
+        ( { Node.id
+          ; dist_exit
+          ; wto_index
+          ; exn
+          ; instrs
+          ; kind
+          ; loc
+          ; preds
+          ; pname
+          ; succs
+          ; code_block_exit }
+          [@warning "+missing-record-field-pattern"] ) =
+      ( (id, dist_exit, wto_index, ids exn)
+      , Instrs.get_underlying_not_reversed instrs
+      , (kind, loc, ids preds, pname, ids succs)
+      , Option.map code_block_exit ~f:(fun (n : Node.t) -> n.id) )
     in
-    (p.attributes, List.map p.nodes ~f:node, p.nodes_num, node p.start_node, node p.exit_node)
+    (attributes, List.map nodes ~f:node, nodes_num, node start_node, node exit_node)
   in
   (* polymorphic comparison: it sees the fields that the derived comparisons ignore, and takes a nan
      constant to be equal to itself *)
@@ -1549,16 +1590,14 @@ module SQLite = struct
     type nonrec t = t
   end)
 
-  type nonrec t = t option
-
-  let serialize t_opt =
+  let serialize db t_opt =
     Option.iter t_opt ~f:(fun t ->
         let _changed = replace_instrs t ~f:(fun _node instr -> Sil.hash_normalize_instr instr) in
         (* cfg is now normalized and significant repetition of instructions across cfgs is
            unlikely, so clear hashtables to avoid memory leaks *)
         HashNormalizer.reset_all_normalizers () ) ;
     match t_opt with
-    | Some pdesc when CaptureFormat.write_protobuf () ->
+    | Some pdesc when IRCodecTypes.write_protobuf_to db ->
         let s = ProtobufCodec.to_bytes pdesc in
         if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
         Sqlite3.Data.BLOB s
@@ -1572,6 +1611,21 @@ module SQLite = struct
         Some (of_protobuf s)
     | data ->
         Marshalled.deserialize data
+
+
+  let check_codec pdesc =
+    let read_back stored =
+      match deserialize stored with
+      | Some pdesc ->
+          pdesc
+      | None ->
+          L.die InternalError "a stored CFG reads back as none"
+    in
+    IRCodecTypes.check_codec ~column:"cfg"
+      ~key:(Procname.to_unique_id (get_proc_name pdesc))
+      ~equal:equal_for_codec
+      ~protobuf:(fun p -> read_back (BLOB (ProtobufCodec.to_bytes p)))
+      pdesc
 end
 
 let load_uid_ =
@@ -1663,9 +1717,9 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     new_attrs.changed <- changed ;
     let pname = new_attrs.proc_name in
     let proc_uid = Procname.to_unique_id pname in
-    let proc_attributes = ProcAttributes.SQLite.serialize new_attrs in
-    let cfg = SQLite.serialize (Some new_pdesc) in
-    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize in
+    let proc_attributes = ProcAttributes.SQLite.serialize AnalysisDatabase new_attrs in
+    let cfg = SQLite.serialize AnalysisDatabase (Some new_pdesc) in
+    let callees = get_static_callees new_pdesc |> IRCodec.ProcnameList.serialize AnalysisDatabase in
     DBWriter.replace_attributes ~proc_uid ~proc_attributes ~cfg ~callees ~analysis:true )
 
 

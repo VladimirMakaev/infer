@@ -29,7 +29,7 @@ jobs:
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install automake coreutils zlib
+        run: brew install automake coreutils zlib zstd
 
       - name: Setup Java SDK
         uses: actions/setup-java@v5
@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Windows'
         # autogen.sh needs autoconf and automake, which opam's internal Cygwin does not include. The
         # other packages are the system dependencies of infer's opam dependencies (gmp, sqlite3,
-        # zlib, pkg-config), which opam would otherwise install itself, from a Cygwin shell.
+        # zlib, zstd, pkg-config), which opam would otherwise install itself, from a Cygwin shell.
         # Cygwin's installer runs from PowerShell so that no Cygwin process is running meanwhile.
         shell: pwsh
         run: |
@@ -60,7 +60,7 @@ jobs:
           }
           $packages = @(
             'autoconf', 'automake', 'make', 'pkgconf', 'mingw64-x86_64-gmp', 'mingw64-i686-gmp',
-            'mingw64-x86_64-sqlite3', 'mingw64-x86_64-zlib'
+            'mingw64-x86_64-sqlite3', 'mingw64-x86_64-zlib', 'mingw64-x86_64-zstd'
           ) -join ','
           & $setup --quiet-mode --no-shortcuts --no-admin --root (Join-Path $cygwin root) `
             --local-package-dir (Join-Path $cygwin cache) `

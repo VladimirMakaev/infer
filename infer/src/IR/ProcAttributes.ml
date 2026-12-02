@@ -427,80 +427,125 @@ let clang_method_kind_of_code : int -> ClangMethodKind.t = function
       IRCodec.malformed "clang method kind %d" n
 
 
-let encode_pb enc (a : t) : PR.proc_attributes =
+let encode_pb enc
+    ( { access
+     ; captured
+     ; changed
+     ; exceptions
+     ; formals
+     ; const_formals
+     ; reference_formals
+     ; is_abstract
+     ; is_bridge_method
+     ; is_cpp_const_member_fun
+     ; is_cpp_copy_assignment
+     ; is_cpp_copy_ctor
+     ; is_cpp_move_ctor
+     ; is_static_ctor
+     ; is_cpp_deleted
+     ; is_cpp_implicit
+     ; is_defined
+     ; is_java_synchronized_method
+     ; is_csharp_synchronized_method
+     ; is_async
+     ; is_closure_wrapper
+     ; swift_captures_self_weakly
+     ; is_hack_wrapper
+     ; block_as_arg_attributes
+     ; is_no_return
+     ; is_objc_arc_on
+     ; is_specialized
+     ; is_synthetic_method
+     ; is_clang_variadic
+     ; hack_variadic_position
+     ; python_args
+     ; sentinel_attr
+     ; clang_method_kind
+     ; loc
+     ; loc_instantiated
+     ; translation_unit
+     ; locals
+     ; objc_accessor
+     ; proc_name
+     ; ret_type
+     ; ret_annots
+     ; has_added_return_param
+     ; is_ret_type_pod
+     ; is_ret_constexpr }
+      [@warning "+missing-record-field-pattern"] :
+      t ) : PR.proc_attributes =
   let open IRCodec in
   let ints l = List.map l ~f:i64 in
   PR.make_proc_attributes
-    ~access:(ix (access_code a.access))
-    ~captured:(List.map a.captured ~f:(encode_captured_var enc))
-    ~changed:a.changed ~exceptions:a.exceptions
+    ~access:(ix (access_code access))
+    ~captured:(List.map captured ~f:(encode_captured_var enc))
+    ~changed:changed ~exceptions:exceptions
     ~formals:
-      (List.map a.formals ~f:(fun (name, typ, annot) ->
+      (List.map formals ~f:(fun (name, typ, annot) ->
            PR.make_formal ~name:(encode_mangled name) ~typ:(encode_typ enc typ)
              ~annot:(encode_annot_item enc annot) () ) )
-    ~const_formals:(ints a.const_formals) ~reference_formals:(ints a.reference_formals)
-    ~is_abstract:a.is_abstract ~is_bridge_method:a.is_bridge_method
-    ~is_cpp_const_member_fun:a.is_cpp_const_member_fun
-    ~is_cpp_copy_assignment:a.is_cpp_copy_assignment ~is_cpp_copy_ctor:a.is_cpp_copy_ctor
-    ~is_cpp_move_ctor:a.is_cpp_move_ctor ~is_static_ctor:a.is_static_ctor
-    ~is_cpp_deleted:a.is_cpp_deleted ~is_cpp_implicit:a.is_cpp_implicit ~is_defined:a.is_defined
-    ~is_java_synchronized_method:a.is_java_synchronized_method
-    ~is_csharp_synchronized_method:a.is_csharp_synchronized_method ~is_async:a.is_async
-    ~is_closure_wrapper:a.is_closure_wrapper
-    ~swift_captures_self_weakly:a.swift_captures_self_weakly ~is_hack_wrapper:a.is_hack_wrapper
+    ~const_formals:(ints const_formals) ~reference_formals:(ints reference_formals)
+    ~is_abstract:is_abstract ~is_bridge_method:is_bridge_method
+    ~is_cpp_const_member_fun:is_cpp_const_member_fun
+    ~is_cpp_copy_assignment:is_cpp_copy_assignment ~is_cpp_copy_ctor:is_cpp_copy_ctor
+    ~is_cpp_move_ctor:is_cpp_move_ctor ~is_static_ctor:is_static_ctor
+    ~is_cpp_deleted:is_cpp_deleted ~is_cpp_implicit:is_cpp_implicit ~is_defined:is_defined
+    ~is_java_synchronized_method:is_java_synchronized_method
+    ~is_csharp_synchronized_method:is_csharp_synchronized_method ~is_async:is_async
+    ~is_closure_wrapper:is_closure_wrapper
+    ~swift_captures_self_weakly:swift_captures_self_weakly ~is_hack_wrapper:is_hack_wrapper
     ?block_as_arg_attributes:
-      (Option.map a.block_as_arg_attributes
-         ~f:(fun {passed_to; passed_as_noescape_block; in_outer_block} ->
+      (Option.map block_as_arg_attributes
+         ~f:(fun ({passed_to; passed_as_noescape_block; in_outer_block}
+                 [@warning "+missing-record-field-pattern"] ) ->
            PR.make_block_as_arg ~passed_to:(encode_procname enc passed_to) ~passed_as_noescape_block
              ~in_outer_block () ) )
-    ~is_no_return:a.is_no_return ~is_objc_arc_on:a.is_objc_arc_on ~is_specialized:a.is_specialized
-    ~is_synthetic_method:a.is_synthetic_method ~is_clang_variadic:a.is_clang_variadic
-    ?hack_variadic_position:(Option.map a.hack_variadic_position ~f:i64)
-    ~python_args:a.python_args
+    ~is_no_return:is_no_return ~is_objc_arc_on:is_objc_arc_on ~is_specialized:is_specialized
+    ~is_synthetic_method:is_synthetic_method ~is_clang_variadic:is_clang_variadic
+    ?hack_variadic_position:(Option.map hack_variadic_position ~f:i64)
+    ~python_args:python_args
     ?sentinel_attr:
-      (Option.map a.sentinel_attr ~f:(fun (first, second) ->
+      (Option.map sentinel_attr ~f:(fun (first, second) ->
            PR.make_sentinel_attr ~first:(i64 first) ~second:(i64 second) () ) )
-    ~clang_method_kind:(ix (clang_method_kind_code a.clang_method_kind))
-    ~loc:(encode_location enc a.loc)
-    ?loc_instantiated:(Option.map a.loc_instantiated ~f:(encode_location enc))
-    ~translation_unit:(encode_file enc a.translation_unit)
+    ~clang_method_kind:(ix (clang_method_kind_code clang_method_kind))
+    ~loc:(encode_location enc loc)
+    ?loc_instantiated:(Option.map loc_instantiated ~f:(encode_location enc))
+    ~translation_unit:(encode_file enc translation_unit)
     ~locals:
-      (List.map a.locals
+      (List.map locals
          ~f:(fun
-             { name
-             ; typ
-             ; modify_in_block
-             ; is_constexpr
-             ; is_declared_unused
-             ; is_structured_binding
-             ; has_cleanup_attribute
-             ; tmp_id }
+             ( { name
+               ; typ
+               ; modify_in_block
+               ; is_constexpr
+               ; is_declared_unused
+               ; is_structured_binding
+               ; has_cleanup_attribute
+               ; tmp_id }
+               [@warning "+missing-record-field-pattern"] )
            ->
            PR.make_var_data ~name:(encode_mangled name) ~typ:(encode_typ enc typ) ~modify_in_block
              ?tmp_id:(Option.map tmp_id ~f:encode_ident)
              ~is_constexpr ~is_declared_unused ~is_structured_binding ~has_cleanup_attribute () ) )
     ?objc_accessor:
-      (Option.map a.objc_accessor ~f:(function
+      (Option.map objc_accessor ~f:(function
         | Objc_getter f ->
             PR.Objc_getter (encode_struct_field enc f)
         | Objc_setter f ->
             PR.Objc_setter (encode_struct_field enc f) ))
-    ~proc_name:(encode_procname enc a.proc_name) ~ret_type:(encode_typ enc a.ret_type)
-    ~ret_annots:(encode_annot_item enc a.ret_annots)
-    ~has_added_return_param:a.has_added_return_param ~is_ret_type_pod:a.is_ret_type_pod
-    ~is_ret_constexpr:a.is_ret_constexpr ()
+    ~proc_name:(encode_procname enc proc_name) ~ret_type:(encode_typ enc ret_type)
+    ~ret_annots:(encode_annot_item enc ret_annots)
+    ~has_added_return_param:has_added_return_param ~is_ret_type_pod:is_ret_type_pod
+    ~is_ret_constexpr:is_ret_constexpr ()
 
 
 let to_protobuf attributes =
   let enc = IRCodec.Enc.create () in
   let attributes = encode_pb enc attributes in
   IRCodec.to_bytes ProcAttributes PR.encode_pb_proc_attributes_row
-    (PR.make_proc_attributes_row ~schema_minor:(IRCodec.ix IRCodec.schema_minor)
+    (PR.make_proc_attributes_row
        ~tables:(IRCodec.Enc.tables enc) ~attributes () )
 
-
-let () =
-  CaptureFormat.marshal_attributes_to_protobuf := fun s -> to_protobuf (Marshal.from_string s 0 : t)
 
 
 (** the bool fields of [ProcAttributes] (capture_row.proto) *)
@@ -533,7 +578,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
   and ret_type = ref 0
   and ret_annots = ref None in
   nested c (fun c ->
-      iter_fields c (fun key ->
+      iter_fields ~repeated:((1 lsl 2) lor (1 lsl 4) lor (1 lsl 5) lor (1 lsl 6) lor (1 lsl 7) lor (1 lsl 31) lor (1 lsl 37)) c (fun key ->
           let f = key lsr 3 and wt = key land 7 in
           match f with
           | 1 when Int.equal wt wt_varint ->
@@ -549,7 +594,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
                       if Int.equal key (k_len 1) then fname := Some (mangled c)
                       else if Int.equal key (k_var 2) then t := uint c
                       else if Int.equal key (k_len 3) then annot := Some (annot_item d c)
-                      else other c ~what:"formal" ~max_field:3 key ) ) ;
+                      else other ~what:"formal" key ) ) ;
               formals :=
                 (required "formal name" !fname, typ d !t, required "annotation item" !annot)
                 :: !formals
@@ -564,7 +609,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
                       if Int.equal key (k_var 1) then p := uint c
                       else if Int.equal key (k_var 2) then noescape := bool c
                       else if Int.equal key (k_var 3) then outer := bool c
-                      else other c ~what:"block as argument" ~max_field:3 key ) ) ;
+                      else other ~what:"block as argument" key ) ) ;
               block_as_arg :=
                 Some
                   { passed_to= procname d !p
@@ -580,7 +625,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
                   iter_fields c (fun key ->
                       if Int.equal key (k_var 1) then first := sint c
                       else if Int.equal key (k_var 2) then second := sint c
-                      else other c ~what:"sentinel" ~max_field:2 key ) ) ;
+                      else other ~what:"sentinel" key ) ) ;
               sentinel := Some (!first, !second)
           | 33 when Int.equal wt wt_varint ->
               clang_kind := uint c
@@ -604,7 +649,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
                       else if
                         (Int.equal f 3 || (f >= 5 && f <= 8)) && Int.equal (key land 7) wt_varint
                       then vb.(f) <- bool c
-                      else other c ~what:"local variable" ~max_field:8 key ) ) ;
+                      else other ~what:"local variable" key ) ) ;
               locals :=
                 { name= required "local name" !vname
                 ; typ= typ d !t
@@ -636,7 +681,7 @@ let decode_protobuf (d : IRCodecDirect.dec) c : t =
           | f when is_bool_field f && Int.equal wt wt_varint ->
               b.(f) <- bool c
           | _ ->
-              other c ~what:"procedure attributes" ~max_field:44 key ) ) ;
+              other ~what:"procedure attributes" key ) ) ;
   { access= access_of_code !access
   ; captured= List.rev !captured
   ; changed= b.(3)
@@ -694,13 +739,10 @@ let of_protobuf s =
               let stop = len_end c in
               span := Some start ;
               c.pos <- stop )
-            else other c ~what:"attributes row" ~max_field:3 key )
+            else other ~what:"attributes row" key )
       in
       let start = required "attributes" !span in
-      let c = {s; pos= start; lim= String.length s} in
-      let attributes = decode_protobuf d c in
-      validate_unread d ;
-      attributes )
+      decode_protobuf d {s= d.src; pos= start; lim= String.length d.src} )
 
 
 module SQLite = struct
@@ -708,10 +750,8 @@ module SQLite = struct
     type nonrec t = t
   end)
 
-  type nonrec t = t
-
-  let serialize attributes =
-    if CaptureFormat.write_protobuf () then (
+  let serialize db attributes =
+    if IRCodecTypes.write_protobuf_to db then (
       let s = to_protobuf attributes in
       if String.length s >= Config.sqlite_max_blob_size then raise SqliteUtils.DataTooBig ;
       Sqlite3.Data.BLOB s )
@@ -724,4 +764,17 @@ module SQLite = struct
         of_protobuf s
     | data ->
         Marshalled.deserialize data
+
+
+  let check_codec attributes =
+    IRCodecTypes.check_codec ~column:"attributes"
+      ~key:(Procname.to_unique_id attributes.proc_name)
+      ~equal:(fun a b -> Int.equal (Stdlib.compare a b) 0)
+      ~protobuf:(fun a -> deserialize (BLOB (to_protobuf a)))
+      attributes
 end
+
+
+let () =
+  CaptureFormat.canonical_attributes :=
+    fun stored -> CaptureFormat.payload ProcAttributes (to_protobuf (SQLite.deserialize stored))

@@ -3,27 +3,25 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# Capture in the protobuf format: the analysis reads it and reports what it reports from the
-# default format (same issues as clang_multiple_files), and every stored value is protobuf and
-# survives a round trip.
+# While capture has two formats, every test captures in protobuf and checks both codecs on every
+# value it stores (--capture-check-codec), through the .inferconfig files of the test tree. This
+# test fails if one of them does not say so, or if a capture made with the test configuration
+# stores anything but protobuf; and the analysis reports the same issues as clang_multiple_files.
 
 TESTS_DIR = ../..
 
 CLANG_OPTIONS = -c
-INFER_OPTIONS = --project-root ../codetoanalyze --capture-format protobuf
+INFER_OPTIONS = --project-root ../codetoanalyze
 INFERPRINT_OPTIONS = --issues-tests
 
 SOURCES = ../codetoanalyze/hello.c ../codetoanalyze/hello2.c
 
-CLEAN_EXTRA += roundtrip.test
+CLEAN_EXTRA += config.test
 
 include $(TESTS_DIR)/clang.make
 
-issues.exp.test$(TEST_SUFFIX): roundtrip.test
+issues.exp.test$(TEST_SUFFIX): config.test
 
-# fails if any value does not survive the round trip, if none was checked, or if one is not protobuf
-roundtrip.test: $(INFER_OUT)/report.json
-	$(QUIET)$(INFER_BIN) debug --results-dir $(INFER_OUT) --capture-roundtrip > $@
-	$(QUIET)awk '/^CAPTURE ROUNDTRIP:/ { found = 1; if ($$3 == 0 || $$3 != $$6) bad = 1 } \
-	  END { exit !(found && !bad) }' $@ || \
-	  (printf 'not every captured value is protobuf: %s\n' "$$(cat $@)" >&2; exit 1)
+config.test: $(INFER_OUT)/report.json check_test_config.py
+	$(QUIET)python3 ./check_test_config.py $(INFER_BIN) $(INFER_OUT) $(TESTS_DIR) > $@ || \
+	  (cat $@ >&2; exit 1)
