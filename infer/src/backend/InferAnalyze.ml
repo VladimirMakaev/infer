@@ -13,13 +13,25 @@ module F = Format
 module L = Logging
 open TaskSchedulerTypes
 
-let clear_caches () =
+let clear_caches ?keep_tenv_of () =
   if not Config.multicore then (
     Summary.OnDisk.clear_cache () ;
     Attributes.clear_cache () ;
     BufferOverrunUtils.clear_cache () ;
-    Exe_env.clear_caches () ) ;
+    match keep_tenv_of with
+    | None ->
+        Exe_env.clear_caches ()
+    | Some source_file ->
+        Exe_env.clear_caches_except source_file ) ;
   Dependencies.clear ()
+
+
+let source_file_of_target = function
+  | File source_file ->
+      Some source_file
+  | Procname {proc_name} ->
+      Attributes.load proc_name
+      |> Option.map ~f:(fun attributes -> attributes.ProcAttributes.translation_unit)
 
 
 let useful_time = DLS.new_key (fun () -> ExecutionDuration.zero)
@@ -61,9 +73,13 @@ let analyze_target :
       | File source_file ->
           analyze_source_file source_file
     in
-    (* clear cache for each source file to avoid it growing unboundedly; we do it here to
-       release memory before potentially going idle *)
-    clear_caches () ;
+    (* clear caches after each target to avoid them growing unboundedly; we do it here to release
+       memory before potentially going idle. The type environment of the target's own source file
+       is kept: the next target is usually a procedure of the same file, and decoding that type
+       environment again for every procedure can dominate the analysis of a large file. Multicore
+       mode bounds its caches with LRU limits instead and needs no source file. *)
+    let keep_tenv_of = if Config.multicore then None else source_file_of_target target in
+    clear_caches ?keep_tenv_of () ;
     Utils.with_dls useful_time ~f:(fun useful_time ->
         ExecutionDuration.add_duration_since useful_time start ) ;
     result
