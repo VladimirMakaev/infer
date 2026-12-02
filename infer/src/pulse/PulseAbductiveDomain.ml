@@ -329,6 +329,32 @@ module Internal = struct
       BaseStack.mem var (astate.pre :> base_domain).stack || Var.is_global var
 
 
+    let constrain_fresh_global_address var addr astate =
+      match var with
+      | Var.ProgramVar pvar
+        when Language.curr_language_is Clang && Pvar.is_global pvar && not (Pvar.is_weak pvar) ->
+          (* This is the storage cell, not its Dereference-edge value. A weak symbol may be
+             unresolved, but ordinary C/C++ global storage (including static members) exists.
+             Constrain it here so both local evaluation and callee-global introduction agree. *)
+          let constrain phi =
+            match
+              Formula.and_not_equal
+                (AbstractValueOperand (downcast addr))
+                (ConstOperand (Cint IntLit.zero)) phi
+            with
+            | SatUnsat.Sat (phi, new_eqs) when RevList.is_empty new_eqs ->
+                phi
+            | SatUnsat.Sat _ | SatUnsat.Unsat _ ->
+                (* [addr] was just created and occurs in no formula yet. Its disequality to
+                   zero cannot contradict a formula or induce equalities of existing values. *)
+                L.die InternalError "Unexpected constraint on a fresh global storage address"
+          in
+          set_path_condition (constrain astate.path_condition) astate
+          |> map_loop_header_formulas ~f:constrain
+      | _ ->
+          astate
+
+
     (** [astate] with [astate.post.stack = f astate.post.stack] *)
     let map_post_stack ~f astate =
       let new_post = PostDomain.update astate.post ~stack:(f (astate.post :> base_domain).stack) in
@@ -342,6 +368,7 @@ module Internal = struct
             (astate, CanonValue.canon_value_origin astate vo)
         | None ->
             let addr = CanonValue.mk_fresh () in
+            let astate = constrain_fresh_global_address var addr astate in
             let vo = ValueOrigin.Unknown (addr, origin) in
             let post_stack =
               BaseStack.add var (downcast_value_origin vo) (astate.post :> base_domain).stack
