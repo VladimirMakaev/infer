@@ -379,6 +379,18 @@ val is_too_big : Checker.t -> max_cfg_size:int -> t -> bool
 (** Check if the CFG of the procedure is too big to analyze. If it is too big, it logs an internal
     error and returns true. *)
 
+(** the hand-written capture codec of a CFG *)
+module Capture : sig
+  val encode_body : CaptureWire.Enc.t -> t -> unit
+
+  val decode_body : CaptureWire.Dec.t -> t
+
+  val equal : t -> t -> bool
+  (** the CFG oracle: node for node, edge for edge *)
+
+  val capture_descriptor : CaptureWire.Desc.t Lazy.t
+end
+
 (** per-procedure CFGs are stored in the SQLite "procedures" table as NULL if the procedure has no
     CFG *)
 module SQLite : SqliteUtils.Data with type t = t option

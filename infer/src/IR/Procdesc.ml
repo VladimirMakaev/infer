@@ -28,15 +28,15 @@ module Node = struct
   let unsafe_int_to_id id = id
 
   type destruction_kind =
-    | DestrBreakStmt
-    | DestrContinueStmt
-    | DestrFields
-    | DestrGotoStmt
-    | DestrReturnStmt
-    | DestrScope
-    | DestrTemporariesCleanup
-    | DestrVirtualBase
-  [@@deriving compare, equal]
+    | DestrBreakStmt [@pb 0]
+    | DestrContinueStmt [@pb 1]
+    | DestrFields [@pb 2]
+    | DestrGotoStmt [@pb 3]
+    | DestrReturnStmt [@pb 4]
+    | DestrScope [@pb 5]
+    | DestrTemporariesCleanup [@pb 6]
+    | DestrVirtualBase [@pb 7]
+  [@@deriving compare, equal, capture]
 
   let string_of_destruction_kind = function
     | DestrBreakStmt ->
@@ -58,77 +58,77 @@ module Node = struct
 
 
   type stmt_nodekind =
-    | AssertionFailure
-    | AtomicCompareExchangeBranch
-    | AtomicExpr
-    | BetweenJoinAndExit
-    | BinaryConditionalStmtInit
-    | BinaryOperatorStmt of string
-    | Call of string
-    | CallObjCNew
-    | CaseStmt
-    | ClassCastException
-    | CompoundStmt
-    | ConditionalStmtBranch
-    | ConstructorInit
-    | CXXDynamicCast
-    | CXXNewExpr
-    | CXXStdInitializerListExpr
-    | CXXTemporaryMarkerSet
-    | CXXTry
-    | CXXTypeidExpr
-    | DeclStmt
-    | DefineBody
-    | Destruction of destruction_kind
-    | Erlang
-    | ExceptionHandler
-    | ExceptionsSink
-    | ExprWithCleanups
-    | FinallyBranch
-    | GCCAsmStmt
-    | GenericSelectionExpr
-    | IfStmtBranch
-    | InitializeDynamicArrayLength
-    | InitListExp
-    | LoopBody
-    | LoopIterIncr
-    | LoopIterInit
-    | MessageCall of string
-    | MethodBody
-    | MonitorEnter
-    | MonitorExit
-    | ObjCCPPThrow
-    | ObjCIndirectCopyRestoreExpr
-    | OutOfBound
-    | ReturnStmt
-    | Scope of string
-    | Skip
-    | SwitchStmt
-    | ThisNotNull
-    | Throw
-    | ThrowNPE
-    | UnaryOperator
-  [@@deriving compare, equal]
+    | AssertionFailure [@pb 1]
+    | AtomicCompareExchangeBranch [@pb 2]
+    | AtomicExpr [@pb 3]
+    | BetweenJoinAndExit [@pb 4]
+    | BinaryConditionalStmtInit [@pb 5]
+    | BinaryOperatorStmt of string [@pb 6]
+    | Call of string [@pb 7]
+    | CallObjCNew [@pb 8]
+    | CaseStmt [@pb 9]
+    | ClassCastException [@pb 10]
+    | CompoundStmt [@pb 11]
+    | ConditionalStmtBranch [@pb 12]
+    | ConstructorInit [@pb 13]
+    | CXXDynamicCast [@pb 14]
+    | CXXNewExpr [@pb 15]
+    | CXXStdInitializerListExpr [@pb 16]
+    | CXXTemporaryMarkerSet [@pb 17]
+    | CXXTry [@pb 18]
+    | CXXTypeidExpr [@pb 19]
+    | DeclStmt [@pb 20]
+    | DefineBody [@pb 21]
+    | Destruction of destruction_kind [@pb 22]
+    | Erlang [@pb 23]
+    | ExceptionHandler [@pb 24]
+    | ExceptionsSink [@pb 25]
+    | ExprWithCleanups [@pb 26]
+    | FinallyBranch [@pb 27]
+    | GCCAsmStmt [@pb 28]
+    | GenericSelectionExpr [@pb 29]
+    | IfStmtBranch [@pb 30]
+    | InitializeDynamicArrayLength [@pb 31]
+    | InitListExp [@pb 32]
+    | LoopBody [@pb 33]
+    | LoopIterIncr [@pb 34]
+    | LoopIterInit [@pb 35]
+    | MessageCall of string [@pb 36]
+    | MethodBody [@pb 37]
+    | MonitorEnter [@pb 38]
+    | MonitorExit [@pb 39]
+    | ObjCCPPThrow [@pb 40]
+    | ObjCIndirectCopyRestoreExpr [@pb 41]
+    | OutOfBound [@pb 42]
+    | ReturnStmt [@pb 43]
+    | Scope of string [@pb 44]
+    | Skip [@pb 45]
+    | SwitchStmt [@pb 46]
+    | ThisNotNull [@pb 47]
+    | Throw [@pb 48]
+    | ThrowNPE [@pb 49]
+    | UnaryOperator [@pb 50]
+  [@@deriving compare, equal, capture]
 
   type prune_node_kind =
-    | PruneNodeKind_ExceptionHandler
-    | PruneNodeKind_FalseBranch
-    | PruneNodeKind_InBound
-    | PruneNodeKind_IsInstance
-    | PruneNodeKind_MethodBody
-    | PruneNodeKind_NotNull
-    | PruneNodeKind_TrueBranch
-  [@@deriving compare, equal]
+    | PruneNodeKind_ExceptionHandler [@pb 0]
+    | PruneNodeKind_FalseBranch [@pb 1]
+    | PruneNodeKind_InBound [@pb 2]
+    | PruneNodeKind_IsInstance [@pb 3]
+    | PruneNodeKind_MethodBody [@pb 4]
+    | PruneNodeKind_NotNull [@pb 5]
+    | PruneNodeKind_TrueBranch [@pb 6]
+  [@@deriving compare, equal, capture]
 
   type nodekind =
-    | Start_node
-    | Exit_node
-    | Stmt_node of stmt_nodekind
-    | Join_node
-    | Prune_node of bool * Sil.if_kind * prune_node_kind
-        (** (true/false branch, if_kind, comment) *)
-    | Skip_node of string
-  [@@deriving compare, equal]
+    | Start_node [@pb 1]
+    | Exit_node [@pb 2]
+    | Stmt_node of stmt_nodekind [@pb 3]
+    | Join_node [@pb 4]
+    | Prune_node of bool * Sil.if_kind * prune_node_kind [@pb 5]
+        [@pb.tuple ["branch"; "if_kind"; "kind"]]  (** (true/false branch, if_kind, comment) *)
+    | Skip_node of string [@pb 6]
+  [@@deriving compare, equal, capture]
 
   (** a node *)
   type t =
@@ -965,6 +965,216 @@ let is_too_big checker ~max_cfg_size pdesc =
     true )
   else false
 
+
+(** {2 Capture codec}
+
+    Hand-written: the CFG is a graph. Nodes are referred to by their position in the node list (the
+    detached start and exit nodes, when they are not in the list, take the positions [n] and [n+1]),
+    never by [Node.id], which need not be unique. The [loop_heads] and [wto] caches are not stored.
+*)
+type procdesc_ = t
+
+module Capture = struct
+  module W = CaptureWire
+  open Node
+
+  let encode_node e (index : Node.t -> int)
+      ({id; dist_exit; wto_index; exn; instrs; kind; loc; preds; pname; succs; code_block_exit} :
+        Node.t ) =
+    let refs l = List.map l ~f:index in
+    W.CInt.capture_encode_opt e 11 (Option.map code_block_exit ~f:index) ;
+    W.CInt.capture_encode_list e 10 (refs succs) ;
+    Procname.capture_encode_field e 9 pname ;
+    W.CInt.capture_encode_list e 8 (refs preds) ;
+    Location.capture_encode_field e 7 loc ;
+    Node.capture_encode_field_nodekind e 6 kind ;
+    Sil.capture_encode_list_instr e 5 (Array.to_list (Instrs.get_underlying_not_reversed instrs)) ;
+    W.CInt.capture_encode_list e 4 (refs exn) ;
+    W.CInt.capture_encode_field e 3 wto_index ;
+    W.CInt.capture_encode_opt e 2 dist_exit ;
+    W.CInt.capture_encode_field e 1 id
+
+
+  (** the wire position of every node: list position, then the detached endpoints *)
+  let indexer ~nodes ~start_node ~exit_node =
+    let tbl = Core.Hashtbl.create (module Int) in
+    List.iteri nodes ~f:(fun i (n : Node.t) -> Core.Hashtbl.add_multi tbl ~key:n.id ~data:(n, i)) ;
+    let find (node : Node.t) =
+      List.find_map (Core.Hashtbl.find_multi tbl node.id) ~f:(fun (m, i) ->
+          if phys_equal m node then Some i else None )
+    in
+    let n = List.length nodes in
+    let start_detached = Option.is_none (find start_node) in
+    let exit_detached = Option.is_none (find exit_node) in
+    let index (node : Node.t) =
+      match find node with
+      | Some i ->
+          i
+      | None ->
+          if start_detached && phys_equal node start_node then n
+          else if exit_detached && phys_equal node exit_node then n + 1
+          else
+            L.die InternalError "capture: an edge of %a leads to node %a outside the CFG"
+              Procname.pp start_node.pname Node.pp_id node.id
+    in
+    (index, start_detached, exit_detached)
+
+
+  let encode_body e
+      ({attributes; nodes; nodes_num; start_node; exit_node; loop_heads= _; wto= _} : procdesc_) =
+    let index, start_detached, exit_detached = indexer ~nodes ~start_node ~exit_node in
+    let node_body e nd = encode_node e index nd in
+    if exit_detached then W.Msg.enc_field node_body e 7 exit_node ;
+    if start_detached then W.Msg.enc_field node_body e 6 start_node ;
+    W.CInt.capture_encode_field e 5 (index exit_node) ;
+    W.CInt.capture_encode_field e 4 (index start_node) ;
+    W.CInt.capture_encode_field e 3 nodes_num ;
+    W.Msg.enc_list node_body e 2 nodes ;
+    ProcAttributes.capture_encode_field e 1 attributes
+
+
+  type shell = {node: Node.t; exn: int list; preds: int list; succs: int list; cbe: int option}
+
+  let decode_node d : shell =
+    let id = W.CInt.capture_decode_req d 1 in
+    let dist_exit = W.CInt.capture_decode_opt d 2 in
+    let wto_index = W.CInt.capture_decode_req d 3 in
+    let exn = W.CInt.capture_decode_list d 4 in
+    let instrs = Sil.capture_decode_list_instr d 5 in
+    let kind = Node.capture_decode_req_nodekind d 6 in
+    let loc = Location.capture_decode_req d 7 in
+    let preds = W.CInt.capture_decode_list d 8 in
+    let pname = Procname.capture_decode_req d 9 in
+    let succs = W.CInt.capture_decode_list d 10 in
+    let cbe = W.CInt.capture_decode_opt d 11 in
+    { node=
+        { id
+        ; dist_exit
+        ; wto_index
+        ; exn= []
+        ; instrs= Instrs.of_list instrs
+        ; kind
+        ; loc
+        ; preds= []
+        ; pname
+        ; succs= []
+        ; code_block_exit= None }
+    ; exn
+    ; preds
+    ; succs
+    ; cbe }
+
+
+  let decode_body d : procdesc_ =
+    let attributes = ProcAttributes.capture_decode_req d 1 in
+    let nodes = W.Msg.dec_list decode_node d 2 in
+    let nodes_num = W.CInt.capture_decode_req d 3 in
+    let start_i = W.CInt.capture_decode_req d 4 in
+    let exit_i = W.CInt.capture_decode_req d 5 in
+    let start_det = W.Msg.dec_opt decode_node d 6 in
+    let exit_det = W.Msg.dec_opt decode_node d 7 in
+    let n = List.length nodes in
+    let all = Array.of_list nodes in
+    let lookup i =
+      if i >= 0 && i < n then all.(i).node
+      else if Int.equal i n then
+        match start_det with Some sh -> sh.node | None -> W.Dec.fail d "no detached start node"
+      else if Int.equal i (n + 1) then
+        match exit_det with Some sh -> sh.node | None -> W.Dec.fail d "no detached exit node"
+      else W.Dec.fail d "node reference %d out of %d nodes" i n
+    in
+    let link sh =
+      sh.node.exn <- List.map sh.exn ~f:lookup ;
+      sh.node.preds <- List.map sh.preds ~f:lookup ;
+      sh.node.succs <- List.map sh.succs ~f:lookup ;
+      sh.node.code_block_exit <- Option.map sh.cbe ~f:lookup
+    in
+    Array.iter all ~f:link ;
+    Option.iter start_det ~f:link ;
+    Option.iter exit_det ~f:link ;
+    if
+      (Option.is_some start_det && not (Int.equal start_i n))
+      || (Option.is_some exit_det && not (Int.equal exit_i (n + 1)))
+    then W.Dec.fail d "detached endpoint at the wrong position" ;
+    { attributes
+    ; nodes= List.map nodes ~f:(fun sh -> sh.node)
+    ; nodes_num
+    ; start_node= lookup start_i
+    ; exit_node= lookup exit_i
+    ; loop_heads= None
+    ; wto= None }
+
+
+  (** the CFG oracle: the decoded graph corresponds to the original one node for node, edge for
+      edge, by wire position (so sharing and edge targets are checked, not just [Node.id]) *)
+  let equal (p1 : procdesc_) (p2 : procdesc_) =
+    let i1, s1, e1 = indexer ~nodes:p1.nodes ~start_node:p1.start_node ~exit_node:p1.exit_node in
+    let i2, s2, e2 = indexer ~nodes:p2.nodes ~start_node:p2.start_node ~exit_node:p2.exit_node in
+    let same x y = Int.equal (Poly.compare x y) 0 in
+    let same_node (a : Node.t) (b : Node.t) =
+      let refs i l = List.map l ~f:i in
+      Int.equal a.id b.id && same a.dist_exit b.dist_exit && Int.equal a.wto_index b.wto_index
+      && same
+           (Instrs.get_underlying_not_reversed a.instrs)
+           (Instrs.get_underlying_not_reversed b.instrs)
+      && same a.kind b.kind && same a.loc b.loc && same a.pname b.pname
+      && same (refs i1 a.exn) (refs i2 b.exn)
+      && same (refs i1 a.preds) (refs i2 b.preds)
+      && same (refs i1 a.succs) (refs i2 b.succs)
+      && same (Option.map a.code_block_exit ~f:i1) (Option.map b.code_block_exit ~f:i2)
+    in
+    same p1.attributes p2.attributes
+    && Int.equal p1.nodes_num p2.nodes_num
+    && Int.equal (List.length p1.nodes) (List.length p2.nodes)
+    && List.for_all2_exn p1.nodes p2.nodes ~f:same_node
+    && Bool.equal s1 s2 && Bool.equal e1 e2
+    && Int.equal (i1 p1.start_node) (i2 p2.start_node)
+    && Int.equal (i1 p1.exit_node) (i2 p2.exit_node)
+    && ((not s1) || same_node p1.start_node p2.start_node)
+    && ((not e1) || same_node p1.exit_node p2.exit_node)
+
+
+  let capture_descriptor =
+    let pos = "Procdesc.ml:Capture" in
+    let f fname number card ty = {W.Desc.fname; number; card; ty; derived= false} in
+    let int = W.CInt.capture_descriptor in
+    let node =
+      lazy
+        { W.Desc.name= "ProcdescNode"
+        ; pos
+        ; kind=
+            W.Desc.Message
+              { fields=
+                  [ f "id" 1 Req int
+                  ; f "dist_exit" 2 Opt int
+                  ; f "wto_index" 3 Req int
+                  ; f "exn" 4 List int
+                  ; f "instrs" 5 List Sil.capture_descriptor_instr
+                  ; f "kind" 6 Req Node.capture_descriptor_nodekind
+                  ; f "loc" 7 Req Location.capture_descriptor
+                  ; f "preds" 8 List int
+                  ; f "pname" 9 Req Procname.capture_descriptor
+                  ; f "succs" 10 List int
+                  ; f "code_block_exit" 11 Opt int ]
+              ; oneof= false
+              ; reserved= [] } }
+    in
+    lazy
+      { W.Desc.name= "Procdesc"
+      ; pos
+      ; kind=
+          W.Desc.Message
+            { fields=
+                [ f "attributes" 1 Req ProcAttributes.capture_descriptor
+                ; f "nodes" 2 List node
+                ; f "nodes_num" 3 Req int
+                ; f "start_node" 4 Req int
+                ; f "exit_node" 5 Req int
+                ; f "start_detached" 6 Opt node
+                ; f "exit_detached" 7 Opt node ]
+            ; oneof= false
+            ; reserved= [] } }
+end
 
 module SQLite = struct
   include SqliteUtils.MarshalledNullableDataNOTForComparison (struct

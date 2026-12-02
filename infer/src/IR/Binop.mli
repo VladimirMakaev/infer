@@ -34,7 +34,7 @@ type t =
   | BOr  (** inclusive-or *)
   | LAnd  (** logical and. Does not always evaluate both operands. *)
   | LOr  (** logical or. Does not always evaluate both operands. *)
-[@@deriving compare, hash, normalize, yojson_of]
+[@@deriving compare, hash, normalize, yojson_of, capture]
 
 val str : Pp.env -> t -> string
 

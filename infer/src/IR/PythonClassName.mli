@@ -9,10 +9,10 @@ open! IStd
 module F = Format
 
 type builtin_type = PyBool | PyDict | PyInt | PyNone | PyObject | PyString | PyTuple
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 type builtin_closure = AwaitAsyncDecorator | DictFun | IntFun | StrFun | TypeFun
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 type t =
   | Builtin of builtin_type
@@ -25,7 +25,7 @@ type t =
   | Filename of string
   | Package of string
   | Wildcard
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val classname : t -> string
 

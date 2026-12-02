@@ -12,10 +12,10 @@ open! IStd
 
 (** Unary operations *)
 type t =
-  | Neg  (** Unary minus *)
-  | BNot  (** Bitwise complement (~) *)
-  | LNot  (** Logical Not (!) *)
-[@@deriving compare, equal, hash, normalize, yojson_of]
+  | Neg [@pb 0]  (** Unary minus *)
+  | BNot [@pb 1]  (** Bitwise complement (~) *)
+  | LNot [@pb 2]  (** Logical Not (!) *)
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 (** String representation of unary operator. *)
 let to_string = function Neg -> "-" | BNot -> "~" | LNot -> "!"

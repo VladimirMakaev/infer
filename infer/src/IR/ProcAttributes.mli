@@ -94,6 +94,7 @@ type t =
   ; is_ret_type_pod: bool  (** whether or not the return type is POD *)
   ; is_ret_constexpr: bool  (** whether the (C++) function or method is declared as [constexpr] *)
   }
+[@@deriving capture]
 
 val default : SourceFile.t -> Procname.t -> t
 (** Create a proc_attributes with default values. *)

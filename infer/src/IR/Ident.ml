@@ -13,8 +13,13 @@ module Hashtbl = Stdlib.Hashtbl
 module F = Format
 
 module Name = struct
-  type t = Primed | Normal | Footprint | Spec | FromString of string
-  [@@deriving compare, yojson_of, equal, sexp, hash, normalize]
+  type t =
+    | Primed [@pb 1]
+    | Normal [@pb 2]
+    | Footprint [@pb 3]
+    | Spec [@pb 4]
+    | FromString of string [@pb 5]
+  [@@deriving compare, yojson_of, equal, sexp, hash, normalize, capture]
 
   let primed = "t"
 
@@ -39,17 +44,17 @@ module Name = struct
         s
 end
 
-type name = Name.t [@@deriving compare, equal, sexp, hash, normalize, yojson_of]
+type name = Name.t [@@deriving compare, equal, sexp, hash, normalize, yojson_of, capture]
 
 type kind =
-  | KNone
+  | KNone [@pb 0]
       (** special kind of "null ident" (basically, a more compact way of implementing an ident
           option). useful for situations when an instruction requires an id, but no one should read
           the result. *)
-  | KFootprint
-  | KNormal
-  | KPrimed
-[@@deriving compare, yojson_of, equal, sexp, hash, normalize]
+  | KFootprint [@pb 1]
+  | KNormal [@pb 2]
+  | KPrimed [@pb 3]
+[@@deriving compare, yojson_of, equal, sexp, hash, normalize, capture]
 
 let kfootprint = KFootprint
 
@@ -59,8 +64,8 @@ let kprimed = KPrimed
 
 let knone = KNone
 
-type t = {kind: kind; name: Name.t; stamp: int}
-[@@deriving compare, yojson_of, sexp, hash, equal, normalize]
+type t = {kind: kind [@pb 1]; name: Name.t [@pb 2]; stamp: int [@pb 3]}
+[@@deriving compare, yojson_of, sexp, hash, equal, normalize, capture]
 
 (* most unlikely first *)
 let equal i1 i2 =

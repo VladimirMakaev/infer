@@ -197,7 +197,7 @@ type t =
   | Python of PythonProcname.t
   | Rust of C.t
   | Swift of SwiftProcname.t
-[@@deriving compare, yojson_of, sexp, hash, normalize]
+[@@deriving compare, yojson_of, sexp, hash, normalize, capture]
 
 val compare_name : t -> t -> int
 (** Similar to compare, but compares only names, except parameter types and template arguments. *)

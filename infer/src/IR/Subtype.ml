@@ -16,13 +16,17 @@ let list_to_string list =
   else "- {" ^ String.concat ~sep:", " (List.map ~f:Typ.Name.name list) ^ "}"
 
 
-type t' = Exact  (** denotes the current type only *) | Subtypes of Typ.Name.t list
-[@@deriving compare, equal, hash, normalize, yojson_of]
+type t' =
+  | Exact [@pb 1]  (** denotes the current type only *)
+  | Subtypes of Typ.Name.t list [@pb 2]
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 (** denotes the current type and a list of types that are not their subtypes *)
-type kind = CAST | INSTOF | NORMAL [@@deriving compare, equal, hash, normalize, yojson_of]
+type kind = CAST [@pb 0] | INSTOF [@pb 1] | NORMAL [@pb 2]
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
-type t = t' * kind [@@deriving compare, equal, hash, normalize, yojson_of]
+type t = t' * kind
+[@@deriving compare, equal, hash, normalize, yojson_of, capture] [@@pb.tuple ["t"; "kind"]]
 
 type result = No | Unknown | Yes [@@deriving compare, equal]
 

@@ -14,7 +14,7 @@ module F = Format
 (** Type to represent an [@Annotation] with potentially complex parameter values such as arrays or
     other annotations. *)
 type t = {class_name: string  (** name of the annotation *); parameters: parameter list}
-[@@deriving compare, equal, normalize]
+[@@deriving compare, equal, normalize, capture]
 
 and parameter = {name: string option; value: value} [@@deriving compare]
 
@@ -55,7 +55,7 @@ val pp : F.formatter -> t -> unit
 
 module Item : sig
   (** Annotation for one item: a list of annotations with visibility. *)
-  type nonrec t = t list [@@deriving compare, equal, hash, normalize]
+  type nonrec t = t list [@@deriving compare, equal, hash, normalize, capture]
 
   val pp : F.formatter -> t -> unit
   (** Pretty print an item annotation. *)

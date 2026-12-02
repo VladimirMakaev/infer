@@ -16,7 +16,7 @@ type t =
   | Map
   | GenServerPid of {module_name: string option}
   | ModuleInfo
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val pp : Format.formatter -> t -> unit
 

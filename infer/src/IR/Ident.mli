@@ -11,19 +11,19 @@
 open! IStd
 
 (** Program and logical variables. *)
-type t [@@deriving compare, yojson_of, sexp, hash, normalize]
+type t [@@deriving compare, yojson_of, sexp, hash, normalize, capture]
 
 val equal : t -> t -> bool
 (** Equality for identifiers. *)
 
 (** Names used to replace strings. *)
-type name [@@deriving compare, hash, normalize, yojson_of]
+type name [@@deriving compare, hash, normalize, yojson_of, capture]
 
 val equal_name : name -> name -> bool
 (** Equality for names. *)
 
 (** Kind of identifiers. *)
-type kind [@@deriving compare]
+type kind [@@deriving compare, capture]
 
 (** Set for identifiers. *)
 module Set : Stdlib.Set.S with type elt = t

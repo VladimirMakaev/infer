@@ -8,8 +8,8 @@ open! IStd
 module F = Format
 module L = Logging
 
-type t = {mangled: string; plain_name: string option [@ignore]; args: t list}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t = {mangled: string [@pb 1]; plain_name: string option [@ignore] [@pb 2]; args: t list [@pb 3]}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let mangled {mangled} = mangled
 

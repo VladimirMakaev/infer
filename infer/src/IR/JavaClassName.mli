@@ -7,7 +7,7 @@
 
 open! IStd
 
-type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val make : package:string option -> classname:string -> t
 (** [make ~package:(Some "java.lang") "Object"] creates a value representing [java.lang.Object] *)

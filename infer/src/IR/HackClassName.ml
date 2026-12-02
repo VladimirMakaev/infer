@@ -8,8 +8,8 @@
 open! IStd
 module F = Format
 
-type t = {namespace: string option; classname: string}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t = {namespace: string option [@pb 1]; classname: string [@pb 2]}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let make ?namespace classname = {namespace; classname}
 

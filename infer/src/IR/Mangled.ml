@@ -11,8 +11,8 @@
 open! IStd
 module F = Format
 
-type t = {plain: string; mangled: string option}
-[@@deriving compare, yojson_of, equal, sexp, hash, normalize]
+type t = {plain: string [@pb 1]; mangled: string option [@pb 2]}
+[@@deriving compare, yojson_of, equal, sexp, hash, normalize, capture]
 
 (** Convert a string to a mangled name *)
 let from_string (s : string) = {plain= s; mangled= None}

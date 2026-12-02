@@ -9,147 +9,147 @@ open! IStd
 module F = Format
 
 type builtin =
-  | AsyncGenValueWrapperNew
-  | AttributesOfMatchClass
-  | BinaryAdd
-  | BinaryAnd
-  | BinaryFloorDivide
-  | BinaryLshift
-  | BinaryMatrixMultiply
-  | BinaryModulo
-  | BinaryMultiply
-  | BinaryOr
-  | BinaryPower
-  | BinaryRshift
-  | BinarySlice
-  | BinarySubstract
-  | BinaryTrueDivide
-  | BinaryXor
-  | BoolFalse
-  | BoolOfMatchClass
-  | Bool
-  | BoolTrue
-  | BuildClass
-  | BuildFrozenSet
-  | BuildList
-  | BuildMap
-  | BuildSet
-  | BuildSlice
-  | BuildString
-  | BuildTuple
-  | BuildUnpackList
-  | BuildUnpackMap
-  | BuildUnpackSet
-  | BuildUnpackTuple
-  | Call
-  | CallFunctionEx
-  | CallMethod
-  | CompareBad
-  | CompareEq
-  | CompareException
-  | CompareGe
-  | CompareGt
-  | CompareIn
-  | CompareIs
-  | CompareIsNot
-  | CompareLe
-  | CompareLt
-  | CompareNeq
-  | CompareNotIn
-  | CopyFreeVars
-  | DeleteAttr
-  | DeleteDeref
-  | DeleteFast
-  | DeleteGlobal
-  | DeleteName
-  | DeleteSubscr
-  | DictMerge
-  | DictSetItem
-  | DictUpdate
-  | Format
-  | FormatFnAscii
-  | FormatFnRepr
-  | FormatFnStr
-  | GenStartAsyncGenerator
-  | GenStartCoroutine
-  | GenStartGenerator
-  | GetAiter
-  | GetAttr
-  | GetAwaitable
-  | GetIter
-  | GetLen
-  | GetPreviousException
-  | GetYieldFromIter
-  | HasNextIter
-  | ImportFrom
-  | ImportName
-  | ImportStar
-  | InplaceAdd
-  | InplaceAnd
-  | InplaceFloorDivide
-  | InplaceLshift
-  | InplaceMatrixMultiply
-  | InplaceModulo
-  | InplaceMultiply
-  | InplaceOr
-  | InplacePower
-  | InplaceRshift
-  | InplaceSubstract
-  | InplaceTrueDivide
-  | InplaceXor
-  | InvalidUnicode
-  | IterData
-  | ListAppend
-  | ListExtend
-  | ListToTuple
-  | LoadAssertionError
-  | LoadClassDeref
-  | LoadClosure
-  | LoadDeref
-  | LoadFast
-  | LoadFastAndClear
-  | LoadFastCheck
-  | LoadFromDictOrDeref
-  | LoadGlobal
-  | LoadName
-  | LoadLocals
-  | LoadSuperAttr
-  | MakeBytes
-  | MakeComplex
-  | MakeCell
-  | MakeFloat
-  | MakeFunction
-  | MakeInt
-  | MakeNone
-  | MakeString
-  | MatchClass
-  | MatchSequence
-  | NextIter
-  | NullifyLocals
-  | PrepReraiseStar
-  | SetAdd
-  | SetAttr
-  | SetUpdate
-  | SetupAnnotations
-  | StoreDeref
-  | StoreFast
-  | StoreGlobal
-  | StoreName
-  | StoreSlice
-  | StoreSubscript
-  | Subscript
-  | SetFunctionTypeParams
-  | TypevarWithBound
-  | TypevarWithConstraints
-  | UnaryInvert
-  | UnaryNegative
-  | UnaryNot
-  | UnaryPos
-  | UnaryPositive
-  | UnpackEx
-  | Yield
-  | YieldFrom
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate]
+  | AsyncGenValueWrapperNew [@pb 0]
+  | AttributesOfMatchClass [@pb 1]
+  | BinaryAdd [@pb 2]
+  | BinaryAnd [@pb 3]
+  | BinaryFloorDivide [@pb 4]
+  | BinaryLshift [@pb 5]
+  | BinaryMatrixMultiply [@pb 6]
+  | BinaryModulo [@pb 7]
+  | BinaryMultiply [@pb 8]
+  | BinaryOr [@pb 9]
+  | BinaryPower [@pb 10]
+  | BinaryRshift [@pb 11]
+  | BinarySlice [@pb 12]
+  | BinarySubstract [@pb 13]
+  | BinaryTrueDivide [@pb 14]
+  | BinaryXor [@pb 15]
+  | BoolFalse [@pb 16]
+  | BoolOfMatchClass [@pb 17]
+  | Bool [@pb 18]
+  | BoolTrue [@pb 19]
+  | BuildClass [@pb 20]
+  | BuildFrozenSet [@pb 21]
+  | BuildList [@pb 22]
+  | BuildMap [@pb 23]
+  | BuildSet [@pb 24]
+  | BuildSlice [@pb 25]
+  | BuildString [@pb 26]
+  | BuildTuple [@pb 27]
+  | BuildUnpackList [@pb 28]
+  | BuildUnpackMap [@pb 29]
+  | BuildUnpackSet [@pb 30]
+  | BuildUnpackTuple [@pb 31]
+  | Call [@pb 32]
+  | CallFunctionEx [@pb 33]
+  | CallMethod [@pb 34]
+  | CompareBad [@pb 35]
+  | CompareEq [@pb 36]
+  | CompareException [@pb 37]
+  | CompareGe [@pb 38]
+  | CompareGt [@pb 39]
+  | CompareIn [@pb 40]
+  | CompareIs [@pb 41]
+  | CompareIsNot [@pb 42]
+  | CompareLe [@pb 43]
+  | CompareLt [@pb 44]
+  | CompareNeq [@pb 45]
+  | CompareNotIn [@pb 46]
+  | CopyFreeVars [@pb 47]
+  | DeleteAttr [@pb 48]
+  | DeleteDeref [@pb 49]
+  | DeleteFast [@pb 50]
+  | DeleteGlobal [@pb 51]
+  | DeleteName [@pb 52]
+  | DeleteSubscr [@pb 53]
+  | DictMerge [@pb 54]
+  | DictSetItem [@pb 55]
+  | DictUpdate [@pb 56]
+  | Format [@pb 57]
+  | FormatFnAscii [@pb 58]
+  | FormatFnRepr [@pb 59]
+  | FormatFnStr [@pb 60]
+  | GenStartAsyncGenerator [@pb 61]
+  | GenStartCoroutine [@pb 62]
+  | GenStartGenerator [@pb 63]
+  | GetAiter [@pb 64]
+  | GetAttr [@pb 65]
+  | GetAwaitable [@pb 66]
+  | GetIter [@pb 67]
+  | GetLen [@pb 68]
+  | GetPreviousException [@pb 69]
+  | GetYieldFromIter [@pb 70]
+  | HasNextIter [@pb 71]
+  | ImportFrom [@pb 72]
+  | ImportName [@pb 73]
+  | ImportStar [@pb 74]
+  | InplaceAdd [@pb 75]
+  | InplaceAnd [@pb 76]
+  | InplaceFloorDivide [@pb 77]
+  | InplaceLshift [@pb 78]
+  | InplaceMatrixMultiply [@pb 79]
+  | InplaceModulo [@pb 80]
+  | InplaceMultiply [@pb 81]
+  | InplaceOr [@pb 82]
+  | InplacePower [@pb 83]
+  | InplaceRshift [@pb 84]
+  | InplaceSubstract [@pb 85]
+  | InplaceTrueDivide [@pb 86]
+  | InplaceXor [@pb 87]
+  | InvalidUnicode [@pb 88]
+  | IterData [@pb 89]
+  | ListAppend [@pb 90]
+  | ListExtend [@pb 91]
+  | ListToTuple [@pb 92]
+  | LoadAssertionError [@pb 93]
+  | LoadClassDeref [@pb 94]
+  | LoadClosure [@pb 95]
+  | LoadDeref [@pb 96]
+  | LoadFast [@pb 97]
+  | LoadFastAndClear [@pb 98]
+  | LoadFastCheck [@pb 99]
+  | LoadFromDictOrDeref [@pb 100]
+  | LoadGlobal [@pb 101]
+  | LoadName [@pb 102]
+  | LoadLocals [@pb 103]
+  | LoadSuperAttr [@pb 104]
+  | MakeBytes [@pb 105]
+  | MakeComplex [@pb 106]
+  | MakeCell [@pb 107]
+  | MakeFloat [@pb 108]
+  | MakeFunction [@pb 109]
+  | MakeInt [@pb 110]
+  | MakeNone [@pb 111]
+  | MakeString [@pb 112]
+  | MatchClass [@pb 113]
+  | MatchSequence [@pb 114]
+  | NextIter [@pb 115]
+  | NullifyLocals [@pb 116]
+  | PrepReraiseStar [@pb 117]
+  | SetAdd [@pb 118]
+  | SetAttr [@pb 119]
+  | SetUpdate [@pb 120]
+  | SetupAnnotations [@pb 121]
+  | StoreDeref [@pb 122]
+  | StoreFast [@pb 123]
+  | StoreGlobal [@pb 124]
+  | StoreName [@pb 125]
+  | StoreSlice [@pb 126]
+  | StoreSubscript [@pb 127]
+  | Subscript [@pb 128]
+  | SetFunctionTypeParams [@pb 129]
+  | TypevarWithBound [@pb 130]
+  | TypevarWithConstraints [@pb 131]
+  | UnaryInvert [@pb 132]
+  | UnaryNegative [@pb 133]
+  | UnaryNot [@pb 134]
+  | UnaryPos [@pb 135]
+  | UnaryPositive [@pb 136]
+  | UnpackEx [@pb 137]
+  | Yield [@pb 138]
+  | YieldFrom [@pb 139]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate, capture]
 
 let show_builtin = function
   | AsyncGenValueWrapperNew ->
@@ -440,8 +440,10 @@ let builtin_from_string =
   fun str -> IString.Hash.find_opt tbl str
 
 
-type t = Builtin of builtin | Regular of {module_name: PythonClassName.t; function_name: string}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t =
+  | Builtin of builtin [@pb 1]
+  | Regular of {module_name: PythonClassName.t [@pb 1]; function_name: string [@pb 2]} [@pb 2]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let get_module_type_name = function
   | Builtin _ ->

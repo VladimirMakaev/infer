@@ -7,8 +7,14 @@
 
 open! IStd
 
-type t = CPP_INSTANCE | OBJC_INSTANCE | CPP_CLASS | OBJC_CLASS | BLOCK | C_FUNCTION
-[@@deriving compare, equal]
+type t =
+  | CPP_INSTANCE [@pb 0]
+  | OBJC_INSTANCE [@pb 1]
+  | CPP_CLASS [@pb 2]
+  | OBJC_CLASS [@pb 3]
+  | BLOCK [@pb 4]
+  | C_FUNCTION [@pb 5]
+[@@deriving compare, equal, capture]
 
 let to_string = function
   | CPP_INSTANCE ->

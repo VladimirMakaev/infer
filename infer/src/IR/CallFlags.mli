@@ -30,7 +30,7 @@ type t =
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
             the callee's [ret_annots] when checkers consult nullability. *) }
-[@@deriving compare, equal, hash, normalize]
+[@@deriving compare, equal, hash, normalize, capture]
 
 val pp : F.formatter -> t -> unit
 

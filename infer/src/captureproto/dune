@@ -1,0 +1,81 @@
+; Copyright (c) Facebook, Inc. and its affiliates.
+;
+; This source code is licensed under the MIT license found in the
+; LICENSE file in the root directory of this source tree.
+
+(library
+ (name CaptureSchema)
+ (modules CaptureSchema)
+ (flags
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+ (libraries core IStdlib ATDGenerated IBase IR))
+
+(executable
+ (name CaptureProtoGen)
+ (modules CaptureProtoGen)
+ (flags
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+ (libraries core IStdlib ATDGenerated IBase IR CaptureSchema))
+
+(executable
+ (name CaptureTests)
+ (modules CaptureTests)
+ (flags
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+ (libraries core IStdlib ATDGenerated IBase IR CaptureSchema)
+ (preprocess
+  (pps inferppx)))
+
+; the committed schema: capture.proto and the append-only manifest, kept fresh by diff rules on the
+; default alias (dune promote updates them; CaptureProtoGen refuses an incompatible change)
+
+(rule
+ (targets capture.proto.gen)
+ (deps VERSION)
+ (action
+  (with-stdout-to
+   capture.proto.gen
+   (setenv
+    CAPTURE_PROTOGEN
+    proto
+    (setenv
+     CAPTURE_VERSION
+     %{dep:VERSION}
+     (run %{exe:CaptureProtoGen.exe}))))))
+
+(rule
+ (targets capture.manifest.gen)
+ (deps VERSION capture.manifest)
+ (action
+  (with-stdout-to
+   capture.manifest.gen
+   (setenv
+    CAPTURE_PROTOGEN
+    manifest
+    (setenv
+     CAPTURE_VERSION
+     %{dep:VERSION}
+     (setenv
+      CAPTURE_MANIFEST
+      %{dep:capture.manifest}
+      (run %{exe:CaptureProtoGen.exe})))))))
+
+(rule
+ (alias default)
+ (action
+  (diff capture.proto capture.proto.gen)))
+
+(rule
+ (alias default)
+ (action
+  (diff capture.manifest capture.manifest.gen)))
+
+(rule
+ (alias runtest)
+ (action
+  (diff capture.proto capture.proto.gen)))
+
+(rule
+ (alias runtest)
+ (action
+  (diff capture.manifest capture.manifest.gen)))

@@ -8,14 +8,15 @@
 open! IStd
 module F = Format
 
-type objc_property_attribute = Copy | Strong | Weak [@@deriving compare, equal, hash, normalize]
+type objc_property_attribute = Copy [@pb 0] | Strong [@pb 1] | Weak [@pb 2]
+[@@deriving compare, equal, hash, normalize, capture]
 
 type field =
-  { name: Fieldname.t
-  ; typ: Typ.t
-  ; annot: Annot.Item.t
-  ; objc_property_attributes: objc_property_attribute list }
-[@@deriving compare, equal, hash, normalize]
+  { name: Fieldname.t [@pb 1]
+  ; typ: Typ.t [@pb 2]
+  ; annot: Annot.Item.t [@pb 3]
+  ; objc_property_attributes: objc_property_attribute list [@pb 4] }
+[@@deriving compare, equal, hash, normalize, capture]
 
 let mk_field ?(annot = Annot.Item.empty) ?(objc_property_attributes = []) name typ =
   {name; typ; annot; objc_property_attributes}

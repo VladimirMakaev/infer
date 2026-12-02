@@ -13,18 +13,20 @@ module L = Logging
 let _ = HashNormalizer.reset_all_normalizers
 
 type t =
-  | HashedBuckOut of string
+  | HashedBuckOut of string [@pb 1]
       (** source file only exists during build under some non-deterministic prefix; however, the
           value here has been post processed to remove non-determinism *)
-  | Invalid of {ml_source_file: string}
-  | Absolute of string
-  | RelativeProjectRoot of string  (** path of the source file relative to the project root *)
+  | Invalid of {ml_source_file: string [@pb 1]} [@pb 2]
+  | Absolute of string [@pb 3]
+  | RelativeProjectRoot of string [@pb 4]
+      (** path of the source file relative to the project root *)
   | RelativeProjectRootAndWorkspace of
-      { workspace_rel_root: string
+      { workspace_rel_root: string [@pb 1]
             (** path relative to the workspace of the project root with respect to which the source
                 file was captured *)
-      ; rel_path: string  (** path of the source file relative to the project root *) }
-[@@deriving compare, equal, sexp, hash, normalize, show, yojson_of]
+      ; rel_path: string [@pb 2]  (** path of the source file relative to the project root *) }
+      [@pb 5]
+[@@deriving compare, equal, sexp, hash, normalize, show, yojson_of, capture] [@@pb.interned "files"]
 
 module T = struct
   type nonrec t = t [@@deriving compare, equal, hash, sexp, show]

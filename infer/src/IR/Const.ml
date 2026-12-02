@@ -12,12 +12,12 @@ open! IStd
 module F = Format
 
 type t =
-  | Cint of IntLit.t  (** integer constants *)
-  | Cfun of Procname.t  (** function names *)
-  | Cstr of string  (** string constants *)
-  | Cfloat of float  (** float constants *)
-  | Cclass of Ident.name  (** class constant *)
-[@@deriving compare, equal, hash, normalize, yojson_of]
+  | Cint of IntLit.t [@pb 1]  (** integer constants *)
+  | Cfun of Procname.t [@pb 2]  (** function names *)
+  | Cstr of string [@pb 3]  (** string constants *)
+  | Cfloat of float [@pb 4]  (** float constants *)
+  | Cclass of Ident.name [@pb 5]  (** class constant *)
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 let pp pe f = function
   | Cint i ->

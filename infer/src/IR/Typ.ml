@@ -15,21 +15,21 @@ module F = Format
 
 (** Kinds of integers *)
 type ikind =
-  | IChar  (** [char] *)
-  | ISChar  (** [signed char] *)
-  | IUChar  (** [unsigned char] *)
-  | IBool  (** [bool] *)
-  | IInt  (** [int] *)
-  | IUInt  (** [unsigned int] *)
-  | IShort  (** [short] *)
-  | IUShort  (** [unsigned short] *)
-  | ILong  (** [long] *)
-  | IULong  (** [unsigned long] *)
-  | ILongLong  (** [long long] (or [_int64] on Microsoft Visual C) *)
-  | IULongLong  (** [unsigned long long] (or [unsigned int64_] on Microsoft Visual C) *)
-  | I128  (** [__int128_t] *)
-  | IU128  (** [__uint128_t] *)
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize, yojson_of]
+  | IChar [@pb 0]  (** [char] *)
+  | ISChar [@pb 1]  (** [signed char] *)
+  | IUChar [@pb 2]  (** [unsigned char] *)
+  | IBool [@pb 3]  (** [bool] *)
+  | IInt [@pb 4]  (** [int] *)
+  | IUInt [@pb 5]  (** [unsigned int] *)
+  | IShort [@pb 6]  (** [short] *)
+  | IUShort [@pb 7]  (** [unsigned short] *)
+  | ILong [@pb 8]  (** [long] *)
+  | IULong [@pb 9]  (** [unsigned long] *)
+  | ILongLong [@pb 10]  (** [long long] (or [_int64] on Microsoft Visual C) *)
+  | IULongLong [@pb 11]  (** [unsigned long long] (or [unsigned int64_] on Microsoft Visual C) *)
+  | I128 [@pb 12]  (** [__int128_t] *)
+  | IU128 [@pb 13]  (** [__uint128_t] *)
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, yojson_of, capture]
 
 let ikind_to_string = function
   | IChar ->
@@ -72,8 +72,11 @@ let ikind_is_unsigned = function
 let ikind_is_char = function IChar | ISChar | IUChar -> true | _ -> false
 
 (** Kinds of floating-point numbers *)
-type fkind = FFloat  (** [float] *) | FDouble  (** [double] *) | FLongDouble  (** [long double] *)
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type fkind =
+  | FFloat [@pb 0]  (** [float] *)
+  | FDouble [@pb 1]  (** [double] *)
+  | FLongDouble [@pb 2]  (** [long double] *)
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let fkind_to_string = function
   | FFloat ->
@@ -86,15 +89,15 @@ let fkind_to_string = function
 
 (** kind of pointer *)
 type ptr_kind =
-  | Pk_pointer  (** C/C++, Java, Objc standard/__strong pointer *)
-  | Pk_lvalue_reference  (** C++ lvalue reference *)
-  | Pk_rvalue_reference  (** C++ rvalue reference *)
-  | Pk_objc_weak  (** Obj-C __weak pointer *)
-  | Pk_objc_unsafe_unretained  (** Obj-C __unsafe_unretained pointer *)
-  | Pk_objc_autoreleasing  (** Obj-C __autoreleasing pointer *)
-  | Pk_objc_nullable_block  (** Obj-C block annotated with nullable *)
-  | Pk_objc_nonnull_block  (** Obj-C block annotated with nonnull *)
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  | Pk_pointer [@pb 0]  (** C/C++, Java, Objc standard/__strong pointer *)
+  | Pk_lvalue_reference [@pb 1]  (** C++ lvalue reference *)
+  | Pk_rvalue_reference [@pb 2]  (** C++ rvalue reference *)
+  | Pk_objc_weak [@pb 3]  (** Obj-C __weak pointer *)
+  | Pk_objc_unsafe_unretained [@pb 4]  (** Obj-C __unsafe_unretained pointer *)
+  | Pk_objc_autoreleasing [@pb 5]  (** Obj-C __autoreleasing pointer *)
+  | Pk_objc_nullable_block [@pb 6]  (** Obj-C block annotated with nullable *)
+  | Pk_objc_nonnull_block [@pb 7]  (** Obj-C block annotated with nonnull *)
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let ptr_kind_string = function
   | Pk_lvalue_reference ->
@@ -118,59 +121,70 @@ let ptr_kind_string = function
 (* Note that [is_trivially_copyable] is ignored when compare/equal-ing, since it can be
    inconsistent for the same type depending on compilation units. *)
 type type_quals =
-  { is_const: bool
-  ; is_reference: bool
+  { is_const: bool [@pb 1]
+  ; is_reference: bool [@pb 2]
         (** on the source level - ignoring the additional references Infer's frontend adds *)
-  ; is_restrict: bool
-  ; is_volatile: bool }
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  ; is_restrict: bool [@pb 3]
+  ; is_volatile: bool [@pb 4] }
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 (** types for sil (structured) expressions *)
-type t = {desc: desc; quals: type_quals}
+type t = {desc: desc [@pb 1]; quals: type_quals [@pb 2]} [@@pb.interned "types"]
 
-and function_prototype = {params_type: t list; return_type: t}
+and function_prototype = {params_type: t list [@pb 1]; return_type: t [@pb 2]}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 and desc =
-  | Tint of ikind  (** integer type *)
-  | Tfloat of fkind  (** float type *)
-  | Tvoid  (** void type *)
-  | Tfun of function_prototype option  (** function type *)
-  | Tptr of t * ptr_kind  (** pointer type *)
-  | Tstruct of name  (** structured value type name *)
-  | TVar of string  (** type variable (ie. C++ template variables) *)
-  | Tarray of {elt: t; length: IntLit.t option; stride: IntLit.t option}
-      (** array type with statically fixed length and stride *)
+  | Tint of ikind [@pb 1]  (** integer type *)
+  | Tfloat of fkind [@pb 2]  (** float type *)
+  | Tvoid [@pb 3]  (** void type *)
+  | Tfun of function_prototype option [@pb 4]  (** function type *)
+  | Tptr of t * ptr_kind [@pb 5] [@pb.tuple ["elt"; "kind"]]  (** pointer type *)
+  | Tstruct of name [@pb 6]  (** structured value type name *)
+  | TVar of string [@pb 7]  (** type variable (ie. C++ template variables) *)
+  | Tarray of {elt: t [@pb 1]; length: IntLit.t option [@pb 2]; stride: IntLit.t option [@pb 3]}
+      [@pb 8]  (** array type with statically fixed length and stride *)
 
-and objc_block_sig = {class_name: name option; name: string; mangled: string}
+and objc_block_sig = {class_name: name option [@pb 1]; name: string [@pb 2]; mangled: string [@pb 3]}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 and c_function_sig =
-  {c_name: QualifiedCppName.t; c_mangled: string option; c_template_args: template_spec_info}
+  { c_name: QualifiedCppName.t [@pb 1]
+  ; c_mangled: string option [@pb 2]
+  ; c_template_args: template_spec_info [@pb 3] }
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 and name =
-  | CStruct of QualifiedCppName.t
-  | CUnion of QualifiedCppName.t
+  | CStruct of QualifiedCppName.t [@pb 1]
+  | CUnion of QualifiedCppName.t [@pb 2]
   | CppClass of
-      {name: QualifiedCppName.t; template_spec_info: template_spec_info; is_union: bool [@ignore]}
-  | CSharpClass of CSharpClassName.t
-  | ErlangType of ErlangTypeName.t
-  | HackClass of HackClassName.t
-  | JavaClass of JavaClassName.t
-  | ObjcClass of QualifiedCppName.t
-  | ObjcProtocol of QualifiedCppName.t
-  | PythonClass of PythonClassName.t
-  | SwiftClass of SwiftClassName.t
-  | ObjcBlock of objc_block_sig
-  | CFunction of c_function_sig
-  | SwiftClosure of Mangled.t
-[@@deriving hash, sexp, compare, equal, yojson_of]
+      { name: QualifiedCppName.t [@pb 1]
+      ; template_spec_info: template_spec_info [@pb 2]
+      ; is_union: bool [@ignore] [@pb 3] } [@pb 3]
+  | CSharpClass of CSharpClassName.t [@pb 4]
+  | ErlangType of ErlangTypeName.t [@pb 5]
+  | HackClass of HackClassName.t [@pb 6]
+  | JavaClass of JavaClassName.t [@pb 7]
+  | ObjcClass of QualifiedCppName.t [@pb 8]
+  | ObjcProtocol of QualifiedCppName.t [@pb 9]
+  | PythonClass of PythonClassName.t [@pb 10]
+  | SwiftClass of SwiftClassName.t [@pb 11]
+  | ObjcBlock of objc_block_sig [@pb 12]
+  | CFunction of c_function_sig [@pb 13]
+  | SwiftClosure of Mangled.t [@pb 14]
+[@@deriving hash, sexp, compare, equal, yojson_of] [@@pb.interned "names"]
 
-and template_arg = TType of t | TInt of int64 | TNull | TNullPtr | TOpaque
+and template_arg =
+  | TType of t [@pb 1]
+  | TInt of int64 [@pb 2]
+  | TNull [@pb 3]
+  | TNullPtr [@pb 4]
+  | TOpaque [@pb 5]
 
-and template_spec_info = NoTemplate | Template of {mangled: string option; args: template_arg list}
-[@@deriving compare, equal, yojson_of, hash, normalize]
+and template_spec_info =
+  | NoTemplate [@pb 1]
+  | Template of {mangled: string option [@pb 1]; args: template_arg list [@pb 2]} [@pb 2]
+[@@deriving compare, equal, yojson_of, hash, normalize, capture]
 
 let is_const {is_const} = is_const
 
@@ -431,7 +445,7 @@ let is_template_spec_info_empty = function
 
 
 module Name = struct
-  type t = name [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type t = name [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let compare_name x y =
     match (x, y) with

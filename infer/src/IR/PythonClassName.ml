@@ -12,24 +12,36 @@ module F = Format
    - module names
    - nested classes
 *)
-type builtin_type = PyBool | PyDict | PyInt | PyNone | PyObject | PyString | PyTuple
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize, show]
+type builtin_type =
+  | PyBool [@pb 0]
+  | PyDict [@pb 1]
+  | PyInt [@pb 2]
+  | PyNone [@pb 3]
+  | PyObject [@pb 4]
+  | PyString [@pb 5]
+  | PyTuple [@pb 6]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, show, capture]
 
-type builtin_closure = AwaitAsyncDecorator | DictFun | IntFun | StrFun | TypeFun
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type builtin_closure =
+  | AwaitAsyncDecorator [@pb 0]
+  | DictFun [@pb 1]
+  | IntFun [@pb 2]
+  | StrFun [@pb 3]
+  | TypeFun [@pb 4]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 type t =
-  | Builtin of builtin_type
-  | Globals of string
-  | Closure of string
-  | BuiltinClosure of builtin_closure
-  | ClassCompanion of {module_name: string; class_name: string}
-  | ClassInstance of {module_name: string; class_name: string}
-  | ModuleAttribute of {module_name: string; attr_name: string}
-  | Filename of string
-  | Package of string
-  | Wildcard
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  | Builtin of builtin_type [@pb 1]
+  | Globals of string [@pb 2]
+  | Closure of string [@pb 3]
+  | BuiltinClosure of builtin_closure [@pb 4]
+  | ClassCompanion of {module_name: string [@pb 1]; class_name: string [@pb 2]} [@pb 5]
+  | ClassInstance of {module_name: string [@pb 1]; class_name: string [@pb 2]} [@pb 6]
+  | ModuleAttribute of {module_name: string [@pb 1]; attr_name: string [@pb 2]} [@pb 7]
+  | Filename of string [@pb 8]
+  | Package of string [@pb 9]
+  | Wildcard [@pb 10]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let builtin_type_to_string = show_builtin_type
 

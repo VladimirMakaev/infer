@@ -12,13 +12,13 @@ open! IStd
 module F = Format
 
 (* reverse the natural order on Var *)
-type ident_ = Ident.t [@@deriving equal, hash, normalize, yojson_of]
+type ident_ = Ident.t [@@deriving equal, hash, normalize, yojson_of, capture]
 
 let compare_ident_ x y = Ident.compare y x
 
-type closure = {name: Procname.t; captured_vars: captured_var list}
+type closure = {name: Procname.t [@pb 1]; captured_vars: captured_var list [@pb 2]}
 
-and captured_var = t * CapturedVar.t [@@deriving yojson_of]
+and captured_var = t * CapturedVar.t [@@deriving yojson_of] [@@pb.tuple ["exp"; "var"]]
 
 (** This records information about a [sizeof(typ)] expression.
 
@@ -31,25 +31,31 @@ and captured_var = t * CapturedVar.t [@@deriving yojson_of]
 
     If [typ] is a struct type, the [dynamic_length] is that of the final extensible array, if any.*)
 and sizeof_data =
-  {typ: Typ.t; nbytes: int option; dynamic_length: t option; subtype: Subtype.t; nullable: bool}
+  { typ: Typ.t [@pb 1]
+  ; nbytes: int option [@pb 2]
+  ; dynamic_length: t option [@pb 3]
+  ; subtype: Subtype.t [@pb 4]
+  ; nullable: bool [@pb 5] }
 
-and lfield_obj_data = {exp: t; is_implicit: bool}
+and lfield_obj_data = {exp: t [@pb 1]; is_implicit: bool [@pb 2]}
 
 (** Program expressions. *)
 and t =
-  | Var of ident_  (** Pure variable: it is not an lvalue *)
-  | UnOp of Unop.t * t * Typ.t option  (** Unary operator with type of the result if known *)
-  | BinOp of Binop.t * t * t  (** Binary operator *)
-  | Exn of t  (** Exception *)
-  | Closure of closure  (** Anonymous function *)
-  | Const of Const.t  (** Constants *)
-  | Cast of Typ.t * t  (** Type cast *)
-  | Lvar of Pvar.t  (** The address of a program variable *)
-  | Lfield of lfield_obj_data * Fieldname.t * Typ.t
+  | Var of ident_ [@pb 1]  (** Pure variable: it is not an lvalue *)
+  | UnOp of Unop.t * t * Typ.t option [@pb 2] [@pb.tuple ["op"; "arg"; "typ"]]
+      (** Unary operator with type of the result if known *)
+  | BinOp of Binop.t * t * t [@pb 3] [@pb.tuple ["op"; "lhs"; "rhs"]]  (** Binary operator *)
+  | Exn of t [@pb 4]  (** Exception *)
+  | Closure of closure [@pb 5]  (** Anonymous function *)
+  | Const of Const.t [@pb 6]  (** Constants *)
+  | Cast of Typ.t * t [@pb 7] [@pb.tuple ["typ"; "arg"]]  (** Type cast *)
+  | Lvar of Pvar.t [@pb 8]  (** The address of a program variable *)
+  | Lfield of lfield_obj_data * Fieldname.t * Typ.t [@pb 9] [@pb.tuple ["obj"; "field"; "typ"]]
       (** A field offset, the type is the surrounding struct type *)
-  | Lindex of t * t  (** An array index offset: [exp1[exp2]] *)
-  | Sizeof of sizeof_data
-[@@deriving compare, equal, hash, normalize, yojson_of]
+  | Lindex of t * t [@pb 10] [@pb.tuple ["arr"; "index"]]
+      (** An array index offset: [exp1[exp2]] *)
+  | Sizeof of sizeof_data [@pb 11]
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 module Set = Stdlib.Set.Make (struct
   type nonrec t = t [@@deriving compare]

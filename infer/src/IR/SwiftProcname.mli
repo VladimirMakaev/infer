@@ -33,13 +33,13 @@ type builtin =
   | SwiftAlloc  (** Swift class allocation, takes a single [sizeof typ] arg. *)
   | SwiftGetDynamicType
   | MetadataEquals  (** Used to compare metadata of two types. *)
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate, capture]
 
 type t =
   | ClassMethod of {class_name: Typ.Name.t; method_name: Mangled.t}
   | Function of {function_name: Mangled.t}
   | Builtin of builtin
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val mk_function : Mangled.t -> t
 

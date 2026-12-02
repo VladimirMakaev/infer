@@ -20,15 +20,16 @@ let remove_templates name =
 
 
 module CSharp = struct
-  type kind = Non_Static | Static [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type kind = Non_Static [@pb 0] | Static [@pb 1]
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   type t =
-    { method_name: string
-    ; parameters: Typ.t list
-    ; class_name: Typ.Name.t
-    ; return_type: Typ.t option (* option because constructors have no return type *)
-    ; kind: kind }
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+    { method_name: string [@pb 1]
+    ; parameters: Typ.t list [@pb 2]
+    ; class_name: Typ.Name.t [@pb 3]
+    ; return_type: Typ.t option [@pb 4] (* option because constructors have no return type *)
+    ; kind: kind [@pb 5] }
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let ensure_csharp_type t =
     if not (Typ.is_csharp_type t) then
@@ -109,19 +110,19 @@ end
 
 module Java = struct
   type kind =
-    | Non_Static
+    | Non_Static [@pb 0]
         (** in Java, procedures called with invokevirtual, invokespecial, and invokeinterface *)
-    | Static  (** in Java, procedures called with invokestatic *)
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+    | Static [@pb 1]  (** in Java, procedures called with invokestatic *)
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   (** Type of java procedure names. *)
   type t =
-    { method_name: string
-    ; parameters: Typ.t list
-    ; class_name: Typ.Name.t
-    ; return_type: Typ.t option (* option because constructors have no return type *)
-    ; kind: kind }
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+    { method_name: string [@pb 1]
+    ; parameters: Typ.t list [@pb 2]
+    ; class_name: Typ.Name.t [@pb 3]
+    ; return_type: Typ.t option [@pb 4] (* option because constructors have no return type *)
+    ; kind: kind [@pb 5] }
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let ensure_java_type t =
     if not (Typ.is_java_type t) then
@@ -253,7 +254,7 @@ module Parameter = struct
       struct, with [name] being the name of the struct, [None] means the parameter is of some other
       type. *)
   type clang_parameter = Typ.Name.t option
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   (** Type for parameters in procnames, for java and clang. *)
   type t =
@@ -292,23 +293,24 @@ module Parameter = struct
 end
 
 module ObjC_Cpp = struct
-  type mangled = string option [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type mangled = string option
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   type kind =
-    | CPPMethod of mangled
-    | CPPConstructor of mangled
-    | CPPDestructor of mangled
-    | ObjCClassMethod
-    | ObjCInstanceMethod
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+    | CPPMethod of mangled [@pb 1]
+    | CPPConstructor of mangled [@pb 2]
+    | CPPDestructor of mangled [@pb 3]
+    | ObjCClassMethod [@pb 4]
+    | ObjCInstanceMethod [@pb 5]
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   type t =
-    { class_name: Typ.Name.t
-    ; kind: kind
-    ; method_name: string
-    ; parameters: Parameter.clang_parameter list
-    ; template_args: Typ.template_spec_info }
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+    { class_name: Typ.Name.t [@pb 1]
+    ; kind: kind [@pb 2]
+    ; method_name: string [@pb 3]
+    ; parameters: Parameter.clang_parameter list [@pb 4]
+    ; template_args: Typ.template_spec_info [@pb 5] }
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let make class_name method_name kind template_args parameters =
     {class_name; method_name; kind; template_args; parameters}
@@ -404,7 +406,7 @@ end
 
 module C = struct
   (** Type of c procedure names. *)
-  type t = Typ.c_function_sig [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type t = Typ.c_function_sig [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let c c_name ?mangled template_args =
     {Typ.c_name; c_mangled= mangled; c_template_args= template_args}
@@ -446,8 +448,8 @@ module C = struct
 end
 
 module Erlang = struct
-  type t = {module_name: string; function_name: string; arity: int}
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type t = {module_name: string [@pb 1]; function_name: string [@pb 2]; arity: int [@pb 3]}
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let pp_general arity_sep verbosity fmt {module_name; function_name; arity} =
     match verbosity with
@@ -503,7 +505,7 @@ end
 module Block = struct
   (** Type of Objective C block names. *)
 
-  type t = Typ.objc_block_sig [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type t = Typ.objc_block_sig [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let pp verbosity fmt (bsig : Typ.objc_block_sig) =
     match verbosity with
@@ -521,8 +523,11 @@ module Block = struct
 end
 
 module Hack = struct
-  type t = {class_name: HackClassName.t option; function_name: string; arity: int option}
-  [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  type t =
+    { class_name: HackClassName.t option [@pb 1]
+    ; function_name: string [@pb 2]
+    ; arity: int option [@pb 3] }
+  [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
   let get_class_type_name {class_name} = Option.map class_name ~f:(fun cn -> Typ.HackClass cn)
 
@@ -592,17 +597,17 @@ end
 
 (** Type of procedure names. *)
 type t =
-  | Block of Block.t
-  | C of C.t
-  | CSharp of CSharp.t
-  | Erlang of Erlang.t
-  | Hack of Hack.t
-  | Java of Java.t
-  | ObjC_Cpp of ObjC_Cpp.t
-  | Python of PythonProcname.t
-  | Rust of C.t (* we might want to refine that later *)
-  | Swift of SwiftProcname.t
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  | Block of Block.t [@pb 1]
+  | C of C.t [@pb 2]
+  | CSharp of CSharp.t [@pb 3]
+  | Erlang of Erlang.t [@pb 4]
+  | Hack of Hack.t [@pb 5]
+  | Java of Java.t [@pb 6]
+  | ObjC_Cpp of ObjC_Cpp.t [@pb 7]
+  | Python of PythonProcname.t [@pb 8]
+  | Rust of C.t [@pb 9] (* we might want to refine that later *)
+  | Swift of SwiftProcname.t [@pb 10]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture] [@@pb.interned "procnames"]
 
 let is_c = function C _ -> true | _ -> false
 

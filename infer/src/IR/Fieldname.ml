@@ -8,15 +8,16 @@
 open! IStd
 module F = Format
 
-type captured_data = {capture_mode: CapturedVar.capture_mode; is_function_pointer: bool}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type captured_data =
+  {capture_mode: CapturedVar.capture_mode [@pb 1]; is_function_pointer: bool [@pb 2]}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 type t =
-  { class_name: Typ.Name.t
-  ; field_name: string
-  ; captured_data: captured_data option
-  ; is_weak: bool option [@ignore] }
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  { class_name: Typ.Name.t [@pb 1]
+  ; field_name: string [@pb 2]
+  ; captured_data: captured_data option [@pb 3]
+  ; is_weak: bool option [@ignore] [@pb 4] }
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let string_of_capture_mode = function
   | CapturedVar.ByReference ->

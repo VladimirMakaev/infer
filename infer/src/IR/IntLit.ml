@@ -9,19 +9,73 @@ open! IStd
 module F = Format
 module L = Logging
 
-type signedness = Signed | Unsigned [@@deriving compare, sexp, hash, equal, normalize]
+type signedness = Signed [@pb 0] | Unsigned [@pb 1]
+[@@deriving compare, sexp, hash, equal, normalize, capture]
 
 let join_signedness signedness1 signedness2 =
   match (signedness1, signedness2) with Signed, Signed -> Signed | _ -> Unsigned
 
 
-type pointerness = NotPointer | Pointer [@@deriving sexp, hash, equal, normalize]
+type pointerness = NotPointer [@pb 0] | Pointer [@pb 1]
+[@@deriving sexp, hash, equal, normalize, capture]
 
 let join_pointerness pointerness1 pointerness2 =
   match (pointerness1, pointerness2) with NotPointer, NotPointer -> NotPointer | _ -> Pointer
 
 
 let compare_pointerness _ _ = 0
+
+(** the capture field contract of [Z.t]: bytes, the minimal big-endian unsigned encoding of the
+    zigzag of the value; zero is the empty string *)
+module ZCapture = CaptureWire.MakeScalar (struct
+  type t = Z.t
+
+  let name = "Z"
+
+  let proto = "bytes"
+
+  let wt = CaptureWire.wt_len
+
+  let default = Z.zero
+
+  let is_default x = Z.equal x Z.zero
+
+  let small = 1 lsl 55
+
+  let write e x =
+    if Z.fits_int x && Int.abs (Z.to_int x) < small then (
+      let n = Z.to_int x in
+      let u = ref ((n lsl 1) lxor (n asr 62)) in
+      let len = ref 0 in
+      while !u <> 0 do
+        CaptureWire.Enc.byte e (!u land 0xff) ;
+        u := !u lsr 8 ;
+        incr len
+      done ;
+      CaptureWire.Enc.varint e !len )
+    else
+      let z = if Z.sign x >= 0 then Z.shift_left x 1 else Z.pred (Z.neg (Z.shift_left x 1)) in
+      let le = Z.to_bits z in
+      let n = ref (String.length le) in
+      while !n > 0 && Char.equal le.[!n - 1] '\000' do
+        decr n
+      done ;
+      let be = String.init !n ~f:(fun i -> le.[!n - 1 - i]) in
+      CaptureWire.Enc.string e be
+
+
+  let read d =
+    let s = CaptureWire.Dec.string d in
+    let len = String.length s in
+    if len > 0 && Char.equal s.[0] '\000' then CaptureWire.Dec.fail d "non-minimal integer" ;
+    if len <= 7 then (
+      let u = ref 0 in
+      String.iter s ~f:(fun c -> u := (!u lsl 8) lor Char.to_int c) ;
+      Z.of_int ((!u lsr 1) lxor -(!u land 1)) )
+    else
+      let z = Z.of_bits (String.rev s) in
+      if Z.is_even z then Z.shift_right z 1 else Z.neg (Z.shift_right (Z.succ z) 1)
+end)
 
 module Z = struct
   include Z
@@ -37,11 +91,13 @@ module Z = struct
 
     let normalize = Fn.id
   end)
+
+  include ZCapture
 end
 
 (** signed and unsigned integer literals *)
-type t = {signedness: signedness; i: Z.t; pointerness: pointerness}
-[@@deriving compare, sexp, hash, equal, normalize]
+type t = {signedness: signedness [@pb 1]; i: Z.t [@pb 2]; pointerness: pointerness [@pb 3]}
+[@@deriving compare, sexp, hash, equal, normalize, capture]
 
 let yojson_of_t {i} = [%yojson_of: string] (Z.to_string i)
 

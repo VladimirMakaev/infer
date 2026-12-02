@@ -12,35 +12,39 @@ open! IStd
 module L = Logging
 module F = Format
 
-type translation_unit = SourceFile.t option [@@deriving compare, equal, sexp, hash, normalize]
+type translation_unit = SourceFile.t option
+[@@deriving compare, equal, sexp, hash, normalize, capture]
 
 type pvar_kind =
-  | Local_var of Procname.t  (** local variable belonging to a function *)
-  | Callee_var of Procname.t  (** local variable belonging to a callee *)
-  | Abduced_retvar of Procname.t * Location.t  (** synthetic variable to represent return value *)
-  | Abduced_ref_param of Procname.t * int * Location.t
+  | Local_var of Procname.t [@pb 1]  (** local variable belonging to a function *)
+  | Callee_var of Procname.t [@pb 2]  (** local variable belonging to a callee *)
+  | Abduced_retvar of Procname.t * Location.t [@pb 3] [@pb.tuple ["proc"; "loc"]]
+      (** synthetic variable to represent return value *)
+  | Abduced_ref_param of Procname.t * int * Location.t [@pb 4] [@pb.tuple ["proc"; "index"; "loc"]]
       (** synthetic variable to represent param passed by reference *)
   | Global_var of
-      { translation_unit: translation_unit
-      ; template_args: Typ.template_spec_info
-      ; is_constexpr: bool  (** is it compile constant? *)
-      ; is_ice: bool  (** is it integral constant expression? *)
-      ; is_pod: bool
-      ; is_static_local: bool
-      ; is_static_global: bool
-      ; is_constant_array: bool
-      ; is_const: bool }  (** global variable *)
-  | Seed_var  (** variable used to store the initial value of formal parameters *)
-[@@deriving compare, equal, sexp, hash, normalize]
+      { translation_unit: translation_unit [@pb 1]
+      ; template_args: Typ.template_spec_info [@pb 2]
+      ; is_constexpr: bool [@pb 3]  (** is it compile constant? *)
+      ; is_ice: bool [@pb 4]  (** is it integral constant expression? *)
+      ; is_pod: bool [@pb 5]
+      ; is_static_local: bool [@pb 6]
+      ; is_static_global: bool [@pb 7]
+      ; is_constant_array: bool [@pb 8]
+      ; is_const: bool [@pb 9] } [@pb 5]  (** global variable *)
+  | Seed_var [@pb 6]  (** variable used to store the initial value of formal parameters *)
+[@@deriving compare, equal, sexp, hash, normalize, capture]
+
+let name_hash (name : Mangled.t) = Mangled.hash name
 
 (** Names for program variables. *)
 type t =
-  { pv_hash: int
-  ; pv_name: Mangled.t
-  ; pv_kind: pvar_kind
-  ; pv_tmp_id: Ident.t option [@ignore]
-  ; pv_is_syntactic: bool [@ignore] }
-[@@deriving compare, equal, sexp, hash, normalize]
+  { pv_hash: int [@pb.derived name_hash pv_name]
+  ; pv_name: Mangled.t [@pb 1]
+  ; pv_kind: pvar_kind [@pb 2]
+  ; pv_tmp_id: Ident.t option [@ignore] [@pb 3]
+  ; pv_is_syntactic: bool [@ignore] [@pb 4] }
+[@@deriving compare, equal, sexp, hash, normalize, capture]
 
 let yojson_of_t {pv_name} = [%yojson_of: Mangled.t] pv_name
 
@@ -227,8 +231,6 @@ let pp pe f pv =
 
 
 let equal = [%compare.equal: t]
-
-let name_hash (name : Mangled.t) = Mangled.hash name
 
 (** [mk name proc_name] creates a program var with the given function name *)
 let mk_with_tmp_id ?(is_syntactic = true) ~tmp_id (name : Mangled.t) (proc_name : Procname.t) : t =

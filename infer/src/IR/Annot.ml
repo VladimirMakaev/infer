@@ -13,20 +13,21 @@ module F = Format
 
 (** Type to represent an [@Annotation] with potentially complex parameter values such as arrays or
     other annotations. *)
-type t = {class_name: string  (** name of the annotation *); parameters: parameter list}
-[@@deriving compare, equal, hash, normalize]
+type t =
+  {class_name: string [@pb 1]  (** name of the annotation *); parameters: parameter list [@pb 2]}
+[@@deriving compare, equal, hash, normalize, capture]
 
-and parameter = {name: string option; value: value} [@@deriving compare]
+and parameter = {name: string option [@pb 1]; value: value [@pb 2]} [@@deriving compare]
 
 (** Type to represent possible annotation parameter values. Note that support for numeric parameters
     is missing for now due to an issue with [MaximumSharing] and [int64]. *)
 and value =
-  | Str of string
-  | Bool of bool
-  | Enum of {class_typ: Typ.t; value: string}
-  | Array of value list
-  | Class of Typ.t
-  | Annot of t
+  | Str of string [@pb 1]
+  | Bool of bool [@pb 2]
+  | Enum of {class_typ: Typ.t [@pb 1]; value: string [@pb 2]} [@pb 3]
+  | Array of value list [@pb 4]
+  | Class of Typ.t [@pb 5]
+  | Annot of t [@pb 6]
 
 let abstract = {class_name= "abstract"; parameters= []}
 
@@ -96,10 +97,10 @@ and pp fmt annotation =
 
 module Item = struct
   (* type alias needed to workaround [t] being used in RHS non-recursively for normalization *)
-  type t_ = t [@@deriving compare, equal, hash, normalize]
+  type t_ = t [@@deriving compare, equal, hash, normalize, capture]
 
   (** Annotation for one item: a list of annotations with visibility. *)
-  type t = t_ list [@@deriving compare, equal, hash, normalize]
+  type t = t_ list [@@deriving compare, equal, hash, normalize, capture]
 
   (** Pretty print an item annotation. *)
   let pp fmt ann = F.fprintf fmt "<%a>" (Pp.seq pp) ann

@@ -11,8 +11,8 @@ module L = Logging
 
 (** invariant: if [namespace = Some str] then [not (String.equal str "")]. [classname] appears first
     so that the comparator fails earlier *)
-type t = {classname: string; namespace: string option}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t = {classname: string [@pb 1]; namespace: string option [@pb 2]}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let make ~namespace ~classname =
   match namespace with Some "" -> {namespace= None; classname} | _ -> {namespace; classname}

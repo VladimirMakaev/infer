@@ -8,17 +8,17 @@
 open! IStd
 
 type capture_mode = ByReference | ByValue
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val string_of_capture_mode : capture_mode -> string
 
 val is_captured_by_ref : capture_mode -> bool
 
 type captured_info = {loc: Location.t; is_formal: Procname.t option}
-[@@deriving compare, equal, sexp, hash, normalize]
+[@@deriving compare, equal, sexp, hash, normalize, capture]
 
 type context_info = {is_checked_for_null: bool; is_internal_pointer_of: Typ.t option}
-[@@deriving compare, equal, sexp, hash, normalize]
+[@@deriving compare, equal, sexp, hash, normalize, capture]
 
 (** captured_from and context_info only set for captured variables in Objective-C blocks *)
 type t =
@@ -27,6 +27,6 @@ type t =
   ; capture_mode: capture_mode
   ; captured_from: captured_info option
   ; context_info: context_info option }
-[@@deriving compare, equal, sexp, hash, normalize, yojson_of]
+[@@deriving compare, equal, sexp, hash, normalize, yojson_of, capture]
 
 val pp : Format.formatter -> t -> unit

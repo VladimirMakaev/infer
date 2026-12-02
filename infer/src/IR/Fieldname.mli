@@ -12,7 +12,7 @@ type captured_data = {capture_mode: CapturedVar.capture_mode; is_function_pointe
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 (** Names for fields of class/struct/union *)
-type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val compare_name : t -> t -> int
 (** Similar to compare, but compares only names, except template arguments. *)

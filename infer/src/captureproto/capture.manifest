@@ -1,0 +1,758 @@
+# capture schema manifest, major 1: one line per allocated number, append-only
+CapturedVarCaptureMode.ByReference 0 enum
+CapturedVarCaptureMode.ByValue 1 enum
+ClangMethodKind.CPP_INSTANCE 0 enum
+ClangMethodKind.OBJC_INSTANCE 1 enum
+ClangMethodKind.CPP_CLASS 2 enum
+ClangMethodKind.OBJC_CLASS 3 enum
+ClangMethodKind.BLOCK 4 enum
+ClangMethodKind.C_FUNCTION 5 enum
+IdentKind.KNone 0 enum
+IdentKind.KFootprint 1 enum
+IdentKind.KNormal 2 enum
+IdentKind.KPrimed 3 enum
+IntLitPointerness.NotPointer 0 enum
+IntLitPointerness.Pointer 1 enum
+IntLitSignedness.Signed 0 enum
+IntLitSignedness.Unsigned 1 enum
+ProcAttributesAccess.Default 0 enum
+ProcAttributesAccess.Public 1 enum
+ProcAttributesAccess.Private 2 enum
+ProcAttributesAccess.Protected 3 enum
+ProcdescNodeDestructionKind.DestrBreakStmt 0 enum
+ProcdescNodeDestructionKind.DestrContinueStmt 1 enum
+ProcdescNodeDestructionKind.DestrFields 2 enum
+ProcdescNodeDestructionKind.DestrGotoStmt 3 enum
+ProcdescNodeDestructionKind.DestrReturnStmt 4 enum
+ProcdescNodeDestructionKind.DestrScope 5 enum
+ProcdescNodeDestructionKind.DestrTemporariesCleanup 6 enum
+ProcdescNodeDestructionKind.DestrVirtualBase 7 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_ExceptionHandler 0 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_FalseBranch 1 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_InBound 2 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_IsInstance 3 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_MethodBody 4 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_NotNull 5 enum
+ProcdescNodePruneNodeKind.PruneNodeKind_TrueBranch 6 enum
+ProcnameCSharpKind.Non_Static 0 enum
+ProcnameCSharpKind.Static 1 enum
+ProcnameJavaKind.Non_Static 0 enum
+ProcnameJavaKind.Static 1 enum
+PythonClassNameBuiltinClosure.AwaitAsyncDecorator 0 enum
+PythonClassNameBuiltinClosure.DictFun 1 enum
+PythonClassNameBuiltinClosure.IntFun 2 enum
+PythonClassNameBuiltinClosure.StrFun 3 enum
+PythonClassNameBuiltinClosure.TypeFun 4 enum
+PythonClassNameBuiltinType.PyBool 0 enum
+PythonClassNameBuiltinType.PyDict 1 enum
+PythonClassNameBuiltinType.PyInt 2 enum
+PythonClassNameBuiltinType.PyNone 3 enum
+PythonClassNameBuiltinType.PyObject 4 enum
+PythonClassNameBuiltinType.PyString 5 enum
+PythonClassNameBuiltinType.PyTuple 6 enum
+PythonProcnameBuiltin.AsyncGenValueWrapperNew 0 enum
+PythonProcnameBuiltin.AttributesOfMatchClass 1 enum
+PythonProcnameBuiltin.BinaryAdd 2 enum
+PythonProcnameBuiltin.BinaryAnd 3 enum
+PythonProcnameBuiltin.BinaryFloorDivide 4 enum
+PythonProcnameBuiltin.BinaryLshift 5 enum
+PythonProcnameBuiltin.BinaryMatrixMultiply 6 enum
+PythonProcnameBuiltin.BinaryModulo 7 enum
+PythonProcnameBuiltin.BinaryMultiply 8 enum
+PythonProcnameBuiltin.BinaryOr 9 enum
+PythonProcnameBuiltin.BinaryPower 10 enum
+PythonProcnameBuiltin.BinaryRshift 11 enum
+PythonProcnameBuiltin.BinarySlice 12 enum
+PythonProcnameBuiltin.BinarySubstract 13 enum
+PythonProcnameBuiltin.BinaryTrueDivide 14 enum
+PythonProcnameBuiltin.BinaryXor 15 enum
+PythonProcnameBuiltin.BoolFalse 16 enum
+PythonProcnameBuiltin.BoolOfMatchClass 17 enum
+PythonProcnameBuiltin.Bool 18 enum
+PythonProcnameBuiltin.BoolTrue 19 enum
+PythonProcnameBuiltin.BuildClass 20 enum
+PythonProcnameBuiltin.BuildFrozenSet 21 enum
+PythonProcnameBuiltin.BuildList 22 enum
+PythonProcnameBuiltin.BuildMap 23 enum
+PythonProcnameBuiltin.BuildSet 24 enum
+PythonProcnameBuiltin.BuildSlice 25 enum
+PythonProcnameBuiltin.BuildString 26 enum
+PythonProcnameBuiltin.BuildTuple 27 enum
+PythonProcnameBuiltin.BuildUnpackList 28 enum
+PythonProcnameBuiltin.BuildUnpackMap 29 enum
+PythonProcnameBuiltin.BuildUnpackSet 30 enum
+PythonProcnameBuiltin.BuildUnpackTuple 31 enum
+PythonProcnameBuiltin.Call 32 enum
+PythonProcnameBuiltin.CallFunctionEx 33 enum
+PythonProcnameBuiltin.CallMethod 34 enum
+PythonProcnameBuiltin.CompareBad 35 enum
+PythonProcnameBuiltin.CompareEq 36 enum
+PythonProcnameBuiltin.CompareException 37 enum
+PythonProcnameBuiltin.CompareGe 38 enum
+PythonProcnameBuiltin.CompareGt 39 enum
+PythonProcnameBuiltin.CompareIn 40 enum
+PythonProcnameBuiltin.CompareIs 41 enum
+PythonProcnameBuiltin.CompareIsNot 42 enum
+PythonProcnameBuiltin.CompareLe 43 enum
+PythonProcnameBuiltin.CompareLt 44 enum
+PythonProcnameBuiltin.CompareNeq 45 enum
+PythonProcnameBuiltin.CompareNotIn 46 enum
+PythonProcnameBuiltin.CopyFreeVars 47 enum
+PythonProcnameBuiltin.DeleteAttr 48 enum
+PythonProcnameBuiltin.DeleteDeref 49 enum
+PythonProcnameBuiltin.DeleteFast 50 enum
+PythonProcnameBuiltin.DeleteGlobal 51 enum
+PythonProcnameBuiltin.DeleteName 52 enum
+PythonProcnameBuiltin.DeleteSubscr 53 enum
+PythonProcnameBuiltin.DictMerge 54 enum
+PythonProcnameBuiltin.DictSetItem 55 enum
+PythonProcnameBuiltin.DictUpdate 56 enum
+PythonProcnameBuiltin.Format 57 enum
+PythonProcnameBuiltin.FormatFnAscii 58 enum
+PythonProcnameBuiltin.FormatFnRepr 59 enum
+PythonProcnameBuiltin.FormatFnStr 60 enum
+PythonProcnameBuiltin.GenStartAsyncGenerator 61 enum
+PythonProcnameBuiltin.GenStartCoroutine 62 enum
+PythonProcnameBuiltin.GenStartGenerator 63 enum
+PythonProcnameBuiltin.GetAiter 64 enum
+PythonProcnameBuiltin.GetAttr 65 enum
+PythonProcnameBuiltin.GetAwaitable 66 enum
+PythonProcnameBuiltin.GetIter 67 enum
+PythonProcnameBuiltin.GetLen 68 enum
+PythonProcnameBuiltin.GetPreviousException 69 enum
+PythonProcnameBuiltin.GetYieldFromIter 70 enum
+PythonProcnameBuiltin.HasNextIter 71 enum
+PythonProcnameBuiltin.ImportFrom 72 enum
+PythonProcnameBuiltin.ImportName 73 enum
+PythonProcnameBuiltin.ImportStar 74 enum
+PythonProcnameBuiltin.InplaceAdd 75 enum
+PythonProcnameBuiltin.InplaceAnd 76 enum
+PythonProcnameBuiltin.InplaceFloorDivide 77 enum
+PythonProcnameBuiltin.InplaceLshift 78 enum
+PythonProcnameBuiltin.InplaceMatrixMultiply 79 enum
+PythonProcnameBuiltin.InplaceModulo 80 enum
+PythonProcnameBuiltin.InplaceMultiply 81 enum
+PythonProcnameBuiltin.InplaceOr 82 enum
+PythonProcnameBuiltin.InplacePower 83 enum
+PythonProcnameBuiltin.InplaceRshift 84 enum
+PythonProcnameBuiltin.InplaceSubstract 85 enum
+PythonProcnameBuiltin.InplaceTrueDivide 86 enum
+PythonProcnameBuiltin.InplaceXor 87 enum
+PythonProcnameBuiltin.InvalidUnicode 88 enum
+PythonProcnameBuiltin.IterData 89 enum
+PythonProcnameBuiltin.ListAppend 90 enum
+PythonProcnameBuiltin.ListExtend 91 enum
+PythonProcnameBuiltin.ListToTuple 92 enum
+PythonProcnameBuiltin.LoadAssertionError 93 enum
+PythonProcnameBuiltin.LoadClassDeref 94 enum
+PythonProcnameBuiltin.LoadClosure 95 enum
+PythonProcnameBuiltin.LoadDeref 96 enum
+PythonProcnameBuiltin.LoadFast 97 enum
+PythonProcnameBuiltin.LoadFastAndClear 98 enum
+PythonProcnameBuiltin.LoadFastCheck 99 enum
+PythonProcnameBuiltin.LoadFromDictOrDeref 100 enum
+PythonProcnameBuiltin.LoadGlobal 101 enum
+PythonProcnameBuiltin.LoadName 102 enum
+PythonProcnameBuiltin.LoadLocals 103 enum
+PythonProcnameBuiltin.LoadSuperAttr 104 enum
+PythonProcnameBuiltin.MakeBytes 105 enum
+PythonProcnameBuiltin.MakeComplex 106 enum
+PythonProcnameBuiltin.MakeCell 107 enum
+PythonProcnameBuiltin.MakeFloat 108 enum
+PythonProcnameBuiltin.MakeFunction 109 enum
+PythonProcnameBuiltin.MakeInt 110 enum
+PythonProcnameBuiltin.MakeNone 111 enum
+PythonProcnameBuiltin.MakeString 112 enum
+PythonProcnameBuiltin.MatchClass 113 enum
+PythonProcnameBuiltin.MatchSequence 114 enum
+PythonProcnameBuiltin.NextIter 115 enum
+PythonProcnameBuiltin.NullifyLocals 116 enum
+PythonProcnameBuiltin.PrepReraiseStar 117 enum
+PythonProcnameBuiltin.SetAdd 118 enum
+PythonProcnameBuiltin.SetAttr 119 enum
+PythonProcnameBuiltin.SetUpdate 120 enum
+PythonProcnameBuiltin.SetupAnnotations 121 enum
+PythonProcnameBuiltin.StoreDeref 122 enum
+PythonProcnameBuiltin.StoreFast 123 enum
+PythonProcnameBuiltin.StoreGlobal 124 enum
+PythonProcnameBuiltin.StoreName 125 enum
+PythonProcnameBuiltin.StoreSlice 126 enum
+PythonProcnameBuiltin.StoreSubscript 127 enum
+PythonProcnameBuiltin.Subscript 128 enum
+PythonProcnameBuiltin.SetFunctionTypeParams 129 enum
+PythonProcnameBuiltin.TypevarWithBound 130 enum
+PythonProcnameBuiltin.TypevarWithConstraints 131 enum
+PythonProcnameBuiltin.UnaryInvert 132 enum
+PythonProcnameBuiltin.UnaryNegative 133 enum
+PythonProcnameBuiltin.UnaryNot 134 enum
+PythonProcnameBuiltin.UnaryPos 135 enum
+PythonProcnameBuiltin.UnaryPositive 136 enum
+PythonProcnameBuiltin.UnpackEx 137 enum
+PythonProcnameBuiltin.Yield 138 enum
+PythonProcnameBuiltin.YieldFrom 139 enum
+SilIfKind.Ik_bexp 0 enum
+SilIfKind.Ik_compexch 1 enum
+SilIfKind.Ik_dowhile 2 enum
+SilIfKind.Ik_for 3 enum
+SilIfKind.Ik_if 4 enum
+SilIfKind.Ik_land_lor 5 enum
+SilIfKind.Ik_while 6 enum
+SilIfKind.Ik_switch 7 enum
+StructObjcPropertyAttribute.Copy 0 enum
+StructObjcPropertyAttribute.Strong 1 enum
+StructObjcPropertyAttribute.Weak 2 enum
+SubtypeKind.CAST 0 enum
+SubtypeKind.INSTOF 1 enum
+SubtypeKind.NORMAL 2 enum
+SwiftProcnameBuiltin.DerivedEnumEquals 0 enum
+SwiftProcnameBuiltin.DynamicCall 1 enum
+SwiftProcnameBuiltin.InitTuple 2 enum
+SwiftProcnameBuiltin.Memcpy 3 enum
+SwiftProcnameBuiltin.NonDet 4 enum
+SwiftProcnameBuiltin.ObjcMsgSend 5 enum
+SwiftProcnameBuiltin.ObjcMsgSendSuper2 6 enum
+SwiftProcnameBuiltin.ObjcAllocFromSwift 7 enum
+SwiftProcnameBuiltin.OptionalInitNone 8 enum
+SwiftProcnameBuiltin.OptionalInitSome 9 enum
+SwiftProcnameBuiltin.OptionalInitSg 10 enum
+SwiftProcnameBuiltin.OptionalInitTuple 11 enum
+SwiftProcnameBuiltin.OptionalUnsafelyUnwrapped 12 enum
+SwiftProcnameBuiltin.OptionalForceUnwrapTrap 13 enum
+SwiftProcnameBuiltin.SwiftAlloc 14 enum
+SwiftProcnameBuiltin.SwiftGetDynamicType 15 enum
+SwiftProcnameBuiltin.MetadataEquals 16 enum
+TypFkind.FFloat 0 enum
+TypFkind.FDouble 1 enum
+TypFkind.FLongDouble 2 enum
+TypIkind.IChar 0 enum
+TypIkind.ISChar 1 enum
+TypIkind.IUChar 2 enum
+TypIkind.IBool 3 enum
+TypIkind.IInt 4 enum
+TypIkind.IUInt 5 enum
+TypIkind.IShort 6 enum
+TypIkind.IUShort 7 enum
+TypIkind.ILong 8 enum
+TypIkind.IULong 9 enum
+TypIkind.ILongLong 10 enum
+TypIkind.IULongLong 11 enum
+TypIkind.I128 12 enum
+TypIkind.IU128 13 enum
+TypPtrKind.Pk_pointer 0 enum
+TypPtrKind.Pk_lvalue_reference 1 enum
+TypPtrKind.Pk_rvalue_reference 2 enum
+TypPtrKind.Pk_objc_weak 3 enum
+TypPtrKind.Pk_objc_unsafe_unretained 4 enum
+TypPtrKind.Pk_objc_autoreleasing 5 enum
+TypPtrKind.Pk_objc_nullable_block 6 enum
+TypPtrKind.Pk_objc_nonnull_block 7 enum
+Unop.Neg 0 enum
+Unop.BNot 1 enum
+Unop.LNot 2 enum
+Annot.class_name 1 implicit bytes absent=default
+Annot.parameters 2 repeated AnnotParameter absent=[]
+AnnotParameter.name 1 optional bytes absent=None
+AnnotParameter.value 2 implicit AnnotValue absent=malformed
+AnnotValue.str 1 member bytes oneof absent=-
+AnnotValue.bool 2 member bool oneof absent=-
+AnnotValue.enum 3 member AnnotValueEnum oneof absent=-
+AnnotValue.array 4 member AnnotValueArray oneof absent=-
+AnnotValue.class 5 member uint32 table=types oneof absent=-
+AnnotValue.annot 6 member Annot oneof absent=-
+AnnotValueArray.v 1 repeated AnnotValue absent=[]
+AnnotValueEnum.class_typ 1 implicit uint32 table=types absent=malformed
+AnnotValueEnum.value 2 implicit bytes absent=default
+AttributesRow.tables 1 implicit Tables absent=empty
+AttributesRow.payload 2 implicit ProcAttributes absent=malformed
+Binop.plusA 1 member BinopPlusA oneof absent=-
+Binop.plusPI 2 member bool oneof absent=-
+Binop.minusA 3 member BinopMinusA oneof absent=-
+Binop.minusPI 4 member bool oneof absent=-
+Binop.minusPP 5 member bool oneof absent=-
+Binop.mult 6 member BinopMult oneof absent=-
+Binop.divI 7 member bool oneof absent=-
+Binop.divF 8 member bool oneof absent=-
+Binop.mod 9 member bool oneof absent=-
+Binop.shiftlt 10 member bool oneof absent=-
+Binop.shiftrt 11 member bool oneof absent=-
+Binop.lt 12 member bool oneof absent=-
+Binop.gt 13 member bool oneof absent=-
+Binop.le 14 member bool oneof absent=-
+Binop.ge 15 member bool oneof absent=-
+Binop.eq 16 member bool oneof absent=-
+Binop.ne 17 member bool oneof absent=-
+Binop.bAnd 18 member bool oneof absent=-
+Binop.bXor 19 member bool oneof absent=-
+Binop.bOr 20 member bool oneof absent=-
+Binop.lAnd 21 member bool oneof absent=-
+Binop.lOr 22 member bool oneof absent=-
+BinopMinusA.v 1 optional TypIkind absent=None
+BinopMult.v 1 optional TypIkind absent=None
+BinopPlusA.v 1 optional TypIkind absent=None
+CSharpClassName.classname 1 implicit bytes absent=default
+CSharpClassName.namespace 2 optional bytes absent=None
+CallFlags.cf_assign_last_arg 1 implicit bool absent=default
+CallFlags.cf_injected_destructor 2 implicit bool absent=default
+CallFlags.cf_interface 3 implicit bool absent=default
+CallFlags.cf_is_objc_block 4 implicit bool absent=default
+CallFlags.cf_is_objc_getter_setter 5 implicit bool absent=default
+CallFlags.cf_virtual 6 implicit bool absent=default
+CallFlags.cf_return_null_checked 7 implicit bool absent=default
+CallFlags.cf_caller_ret_annots 8 repeated Annot absent=[]
+CalleesRow.tables 1 implicit Tables absent=empty
+CalleesRow.payload 2 repeated uint32 table=procnames absent=[]
+CapturedVar.pvar 1 implicit Pvar absent=malformed
+CapturedVar.typ 2 implicit uint32 table=types absent=malformed
+CapturedVar.capture_mode 3 implicit CapturedVarCaptureMode absent=default
+CapturedVar.captured_from 4 optional CapturedVarCapturedInfo absent=None
+CapturedVar.context_info 5 optional CapturedVarContextInfo absent=None
+CapturedVarCapturedInfo.loc 1 implicit Location absent=malformed
+CapturedVarCapturedInfo.is_formal 2 implicit uint32 table=procnames absent=None
+CapturedVarContextInfo.is_checked_for_null 1 implicit bool absent=default
+CapturedVarContextInfo.is_internal_pointer_of 2 implicit uint32 table=types absent=None
+CfgRow.tables 1 implicit Tables absent=empty
+CfgRow.payload 2 implicit Procdesc absent=malformed
+Const.cint 1 member IntLit oneof absent=-
+Const.cfun 2 member uint32 table=procnames oneof absent=-
+Const.cstr 3 member bytes oneof absent=-
+Const.cfloat 4 member double oneof absent=-
+Const.cclass 5 member IdentName oneof absent=-
+ErlangTypeName.any 1 member bool oneof absent=-
+ErlangTypeName.atom 2 member bool oneof absent=-
+ErlangTypeName.integer 3 member bool oneof absent=-
+ErlangTypeName.cons 4 member bool oneof absent=-
+ErlangTypeName.nil 5 member bool oneof absent=-
+ErlangTypeName.tuple 6 member sint64 oneof absent=-
+ErlangTypeName.map 7 member bool oneof absent=-
+ErlangTypeName.genServerPid 8 member ErlangTypeNameGenServerPid oneof absent=-
+ErlangTypeName.moduleInfo 9 member bool oneof absent=-
+ErlangTypeNameGenServerPid.module_name 1 optional bytes absent=None
+Exp.var 1 member Ident oneof absent=-
+Exp.unOp 2 member ExpUnOp oneof absent=-
+Exp.binOp 3 member ExpBinOp oneof absent=-
+Exp.exn 4 member Exp oneof absent=-
+Exp.closure 5 member ExpClosure oneof absent=-
+Exp.const 6 member Const oneof absent=-
+Exp.cast 7 member ExpCast oneof absent=-
+Exp.lvar 8 member Pvar oneof absent=-
+Exp.lfield 9 member ExpLfield oneof absent=-
+Exp.lindex 10 member ExpLindex oneof absent=-
+Exp.sizeof 11 member ExpSizeofData oneof absent=-
+ExpBinOp.op 1 implicit Binop absent=malformed
+ExpBinOp.lhs 2 implicit Exp absent=malformed
+ExpBinOp.rhs 3 implicit Exp absent=malformed
+ExpCapturedVar.exp 1 implicit Exp absent=malformed
+ExpCapturedVar.var 2 implicit CapturedVar absent=malformed
+ExpCast.typ 1 implicit uint32 table=types absent=malformed
+ExpCast.arg 2 implicit Exp absent=malformed
+ExpClosure.name 1 implicit uint32 table=procnames absent=malformed
+ExpClosure.captured_vars 2 repeated ExpCapturedVar absent=[]
+ExpLfield.obj 1 implicit ExpLfieldObjData absent=malformed
+ExpLfield.field 2 implicit Fieldname absent=malformed
+ExpLfield.typ 3 implicit uint32 table=types absent=malformed
+ExpLfieldObjData.exp 1 implicit Exp absent=malformed
+ExpLfieldObjData.is_implicit 2 implicit bool absent=default
+ExpLindex.arr 1 implicit Exp absent=malformed
+ExpLindex.index 2 implicit Exp absent=malformed
+ExpSizeofData.typ 1 implicit uint32 table=types absent=malformed
+ExpSizeofData.nbytes 2 optional sint64 absent=None
+ExpSizeofData.dynamic_length 3 optional Exp absent=None
+ExpSizeofData.subtype 4 implicit Subtype absent=malformed
+ExpSizeofData.nullable 5 implicit bool absent=default
+ExpUnOp.op 1 implicit Unop absent=default
+ExpUnOp.arg 2 implicit Exp absent=malformed
+ExpUnOp.typ 3 implicit uint32 table=types absent=None
+Fieldname.class_name 1 implicit uint32 table=names absent=malformed
+Fieldname.field_name 2 implicit bytes absent=default
+Fieldname.captured_data 3 optional FieldnameCapturedData absent=None
+Fieldname.is_weak 4 optional bool absent=None
+FieldnameCapturedData.capture_mode 1 implicit CapturedVarCaptureMode absent=default
+FieldnameCapturedData.is_function_pointer 2 implicit bool absent=default
+HackClassName.namespace 1 optional bytes absent=None
+HackClassName.classname 2 implicit bytes absent=default
+Ident.kind 1 implicit IdentKind absent=default
+Ident.name 2 implicit IdentName absent=malformed
+Ident.stamp 3 implicit sint64 absent=default
+IdentName.primed 1 member bool oneof absent=-
+IdentName.normal 2 member bool oneof absent=-
+IdentName.footprint 3 member bool oneof absent=-
+IdentName.spec 4 member bool oneof absent=-
+IdentName.fromString 5 member bytes oneof absent=-
+IntLit.signedness 1 implicit IntLitSignedness absent=default
+IntLit.i 2 implicit bytes absent=default
+IntLit.pointerness 3 implicit IntLitPointerness absent=default
+JavaClassName.classname 1 implicit bytes absent=default
+JavaClassName.package 2 optional bytes absent=None
+Location.file 1 implicit uint32 table=files absent=malformed
+Location.line 2 implicit sint64 absent=default
+Location.col 3 implicit sint64 absent=default
+Location.macro_file_opt 4 implicit uint32 table=files absent=None
+Location.macro_line 5 implicit sint64 absent=default
+Mangled.plain 1 implicit bytes absent=default
+Mangled.mangled 2 optional bytes absent=None
+ProcAttributes.access 1 implicit ProcAttributesAccess absent=default
+ProcAttributes.captured 2 repeated CapturedVar absent=[]
+ProcAttributes.changed 3 implicit bool absent=default
+ProcAttributes.exceptions 4 repeated bytes absent=[]
+ProcAttributes.formals 5 repeated ProcAttributesFormal absent=[]
+ProcAttributes.const_formals 6 repeated sint64 absent=[]
+ProcAttributes.reference_formals 7 repeated sint64 absent=[]
+ProcAttributes.is_abstract 8 implicit bool absent=default
+ProcAttributes.is_bridge_method 9 implicit bool absent=default
+ProcAttributes.is_cpp_const_member_fun 10 implicit bool absent=default
+ProcAttributes.is_cpp_copy_assignment 11 implicit bool absent=default
+ProcAttributes.is_cpp_copy_ctor 12 implicit bool absent=default
+ProcAttributes.is_cpp_move_ctor 13 implicit bool absent=default
+ProcAttributes.is_static_ctor 14 implicit bool absent=default
+ProcAttributes.is_cpp_deleted 15 implicit bool absent=default
+ProcAttributes.is_cpp_implicit 16 implicit bool absent=default
+ProcAttributes.is_defined 17 implicit bool absent=default
+ProcAttributes.is_java_synchronized_method 18 implicit bool absent=default
+ProcAttributes.is_csharp_synchronized_method 19 implicit bool absent=default
+ProcAttributes.is_async 20 implicit bool absent=default
+ProcAttributes.is_closure_wrapper 21 implicit bool absent=default
+ProcAttributes.swift_captures_self_weakly 22 implicit bool absent=default
+ProcAttributes.is_hack_wrapper 23 implicit bool absent=default
+ProcAttributes.block_as_arg_attributes 24 optional ProcAttributesBlockAsArgAttributes absent=None
+ProcAttributes.is_no_return 25 implicit bool absent=default
+ProcAttributes.is_objc_arc_on 26 implicit bool absent=default
+ProcAttributes.is_specialized 27 implicit bool absent=default
+ProcAttributes.is_synthetic_method 28 implicit bool absent=default
+ProcAttributes.is_clang_variadic 29 implicit bool absent=default
+ProcAttributes.hack_variadic_position 30 optional sint64 absent=None
+ProcAttributes.python_args 31 repeated bytes absent=[]
+ProcAttributes.sentinel_attr 32 optional ProcAttributesSentinel absent=None
+ProcAttributes.clang_method_kind 33 implicit ClangMethodKind absent=default
+ProcAttributes.loc 34 implicit Location absent=malformed
+ProcAttributes.loc_instantiated 35 optional Location absent=None
+ProcAttributes.translation_unit 36 implicit uint32 table=files absent=malformed
+ProcAttributes.locals 37 repeated ProcAttributesVarData absent=[]
+ProcAttributes.objc_accessor 38 optional ProcAttributesObjcAccessorType absent=None
+ProcAttributes.proc_name 39 implicit uint32 table=procnames absent=malformed
+ProcAttributes.ret_type 40 implicit uint32 table=types absent=malformed
+ProcAttributes.ret_annots 41 repeated Annot absent=[]
+ProcAttributes.has_added_return_param 42 implicit bool absent=default
+ProcAttributes.is_ret_type_pod 43 implicit bool absent=default
+ProcAttributes.is_ret_constexpr 44 implicit bool absent=default
+ProcAttributesBlockAsArgAttributes.passed_to 1 implicit uint32 table=procnames absent=malformed
+ProcAttributesBlockAsArgAttributes.passed_as_noescape_block 2 implicit bool absent=default
+ProcAttributesBlockAsArgAttributes.in_outer_block 3 implicit bool absent=default
+ProcAttributesFormal.name 1 implicit Mangled absent=malformed
+ProcAttributesFormal.typ 2 implicit uint32 table=types absent=malformed
+ProcAttributesFormal.annot 3 repeated Annot absent=[]
+ProcAttributesObjcAccessorType.objc_getter 1 member StructField oneof absent=-
+ProcAttributesObjcAccessorType.objc_setter 2 member StructField oneof absent=-
+ProcAttributesSentinel.first 1 implicit sint64 absent=default
+ProcAttributesSentinel.second 2 implicit sint64 absent=default
+ProcAttributesVarData.name 1 implicit Mangled absent=malformed
+ProcAttributesVarData.typ 2 implicit uint32 table=types absent=malformed
+ProcAttributesVarData.modify_in_block 3 implicit bool absent=default
+ProcAttributesVarData.is_constexpr 4 implicit bool absent=default
+ProcAttributesVarData.is_declared_unused 5 implicit bool absent=default
+ProcAttributesVarData.is_structured_binding 6 implicit bool absent=default
+ProcAttributesVarData.has_cleanup_attribute 7 implicit bool absent=default
+ProcAttributesVarData.tmp_id 8 optional Ident absent=None
+Procdesc.attributes 1 implicit ProcAttributes absent=malformed
+Procdesc.nodes 2 repeated ProcdescNode absent=[]
+Procdesc.nodes_num 3 implicit sint64 absent=default
+Procdesc.start_node 4 implicit sint64 absent=default
+Procdesc.exit_node 5 implicit sint64 absent=default
+Procdesc.start_detached 6 optional ProcdescNode absent=None
+Procdesc.exit_detached 7 optional ProcdescNode absent=None
+ProcdescNode.id 1 implicit sint64 absent=default
+ProcdescNode.dist_exit 2 optional sint64 absent=None
+ProcdescNode.wto_index 3 implicit sint64 absent=default
+ProcdescNode.exn 4 repeated sint64 absent=[]
+ProcdescNode.instrs 5 repeated SilInstr absent=[]
+ProcdescNode.kind 6 implicit ProcdescNodeNodekind absent=malformed
+ProcdescNode.loc 7 implicit Location absent=malformed
+ProcdescNode.preds 8 repeated sint64 absent=[]
+ProcdescNode.pname 9 implicit uint32 table=procnames absent=malformed
+ProcdescNode.succs 10 repeated sint64 absent=[]
+ProcdescNode.code_block_exit 11 optional sint64 absent=None
+ProcdescNodeNodekind.start_node 1 member bool oneof absent=-
+ProcdescNodeNodekind.exit_node 2 member bool oneof absent=-
+ProcdescNodeNodekind.stmt_node 3 member ProcdescNodeStmtNodekind oneof absent=-
+ProcdescNodeNodekind.join_node 4 member bool oneof absent=-
+ProcdescNodeNodekind.prune_node 5 member ProcdescNodeNodekindPruneNode oneof absent=-
+ProcdescNodeNodekind.skip_node 6 member bytes oneof absent=-
+ProcdescNodeNodekindPruneNode.branch 1 implicit bool absent=default
+ProcdescNodeNodekindPruneNode.if_kind 2 implicit SilIfKind absent=default
+ProcdescNodeNodekindPruneNode.kind 3 implicit ProcdescNodePruneNodeKind absent=default
+ProcdescNodeStmtNodekind.assertionFailure 1 member bool oneof absent=-
+ProcdescNodeStmtNodekind.atomicCompareExchangeBranch 2 member bool oneof absent=-
+ProcdescNodeStmtNodekind.atomicExpr 3 member bool oneof absent=-
+ProcdescNodeStmtNodekind.betweenJoinAndExit 4 member bool oneof absent=-
+ProcdescNodeStmtNodekind.binaryConditionalStmtInit 5 member bool oneof absent=-
+ProcdescNodeStmtNodekind.binaryOperatorStmt 6 member bytes oneof absent=-
+ProcdescNodeStmtNodekind.call 7 member bytes oneof absent=-
+ProcdescNodeStmtNodekind.callObjCNew 8 member bool oneof absent=-
+ProcdescNodeStmtNodekind.caseStmt 9 member bool oneof absent=-
+ProcdescNodeStmtNodekind.classCastException 10 member bool oneof absent=-
+ProcdescNodeStmtNodekind.compoundStmt 11 member bool oneof absent=-
+ProcdescNodeStmtNodekind.conditionalStmtBranch 12 member bool oneof absent=-
+ProcdescNodeStmtNodekind.constructorInit 13 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXDynamicCast 14 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXNewExpr 15 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXStdInitializerListExpr 16 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXTemporaryMarkerSet 17 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXTry 18 member bool oneof absent=-
+ProcdescNodeStmtNodekind.cXXTypeidExpr 19 member bool oneof absent=-
+ProcdescNodeStmtNodekind.declStmt 20 member bool oneof absent=-
+ProcdescNodeStmtNodekind.defineBody 21 member bool oneof absent=-
+ProcdescNodeStmtNodekind.destruction 22 member ProcdescNodeDestructionKind oneof absent=-
+ProcdescNodeStmtNodekind.erlang 23 member bool oneof absent=-
+ProcdescNodeStmtNodekind.exceptionHandler 24 member bool oneof absent=-
+ProcdescNodeStmtNodekind.exceptionsSink 25 member bool oneof absent=-
+ProcdescNodeStmtNodekind.exprWithCleanups 26 member bool oneof absent=-
+ProcdescNodeStmtNodekind.finallyBranch 27 member bool oneof absent=-
+ProcdescNodeStmtNodekind.gCCAsmStmt 28 member bool oneof absent=-
+ProcdescNodeStmtNodekind.genericSelectionExpr 29 member bool oneof absent=-
+ProcdescNodeStmtNodekind.ifStmtBranch 30 member bool oneof absent=-
+ProcdescNodeStmtNodekind.initializeDynamicArrayLength 31 member bool oneof absent=-
+ProcdescNodeStmtNodekind.initListExp 32 member bool oneof absent=-
+ProcdescNodeStmtNodekind.loopBody 33 member bool oneof absent=-
+ProcdescNodeStmtNodekind.loopIterIncr 34 member bool oneof absent=-
+ProcdescNodeStmtNodekind.loopIterInit 35 member bool oneof absent=-
+ProcdescNodeStmtNodekind.messageCall 36 member bytes oneof absent=-
+ProcdescNodeStmtNodekind.methodBody 37 member bool oneof absent=-
+ProcdescNodeStmtNodekind.monitorEnter 38 member bool oneof absent=-
+ProcdescNodeStmtNodekind.monitorExit 39 member bool oneof absent=-
+ProcdescNodeStmtNodekind.objCCPPThrow 40 member bool oneof absent=-
+ProcdescNodeStmtNodekind.objCIndirectCopyRestoreExpr 41 member bool oneof absent=-
+ProcdescNodeStmtNodekind.outOfBound 42 member bool oneof absent=-
+ProcdescNodeStmtNodekind.returnStmt 43 member bool oneof absent=-
+ProcdescNodeStmtNodekind.scope 44 member bytes oneof absent=-
+ProcdescNodeStmtNodekind.skip 45 member bool oneof absent=-
+ProcdescNodeStmtNodekind.switchStmt 46 member bool oneof absent=-
+ProcdescNodeStmtNodekind.thisNotNull 47 member bool oneof absent=-
+ProcdescNodeStmtNodekind.throw 48 member bool oneof absent=-
+ProcdescNodeStmtNodekind.throwNPE 49 member bool oneof absent=-
+ProcdescNodeStmtNodekind.unaryOperator 50 member bool oneof absent=-
+Procname.block 1 member TypObjcBlockSig oneof absent=-
+Procname.c 2 member TypCFunctionSig oneof absent=-
+Procname.cSharp 3 member ProcnameCSharp oneof absent=-
+Procname.erlang 4 member ProcnameErlang oneof absent=-
+Procname.hack 5 member ProcnameHack oneof absent=-
+Procname.java 6 member ProcnameJava oneof absent=-
+Procname.objC_Cpp 7 member ProcnameObjCCpp oneof absent=-
+Procname.python 8 member PythonProcname oneof absent=-
+Procname.rust 9 member TypCFunctionSig oneof absent=-
+Procname.swift 10 member SwiftProcname oneof absent=-
+ProcnameCSharp.method_name 1 implicit bytes absent=default
+ProcnameCSharp.parameters 2 repeated uint32 table=types absent=[]
+ProcnameCSharp.class_name 3 implicit uint32 table=names absent=malformed
+ProcnameCSharp.return_type 4 implicit uint32 table=types absent=None
+ProcnameCSharp.kind 5 implicit ProcnameCSharpKind absent=default
+ProcnameErlang.module_name 1 implicit bytes absent=default
+ProcnameErlang.function_name 2 implicit bytes absent=default
+ProcnameErlang.arity 3 implicit sint64 absent=default
+ProcnameHack.class_name 1 optional HackClassName absent=None
+ProcnameHack.function_name 2 implicit bytes absent=default
+ProcnameHack.arity 3 optional sint64 absent=None
+ProcnameJava.method_name 1 implicit bytes absent=default
+ProcnameJava.parameters 2 repeated uint32 table=types absent=[]
+ProcnameJava.class_name 3 implicit uint32 table=names absent=malformed
+ProcnameJava.return_type 4 implicit uint32 table=types absent=None
+ProcnameJava.kind 5 implicit ProcnameJavaKind absent=default
+ProcnameObjCCpp.class_name 1 implicit uint32 table=names absent=malformed
+ProcnameObjCCpp.kind 2 implicit ProcnameObjCCppKind absent=malformed
+ProcnameObjCCpp.method_name 3 implicit bytes absent=default
+ProcnameObjCCpp.parameters 4 repeated uint32 table=names absent=[] (0 = None)
+ProcnameObjCCpp.template_args 5 implicit TypTemplateSpecInfo absent=malformed
+ProcnameObjCCppKind.cPPMethod 1 member ProcnameObjCCppKindCPPMethod oneof absent=-
+ProcnameObjCCppKind.cPPConstructor 2 member ProcnameObjCCppKindCPPConstructor oneof absent=-
+ProcnameObjCCppKind.cPPDestructor 3 member ProcnameObjCCppKindCPPDestructor oneof absent=-
+ProcnameObjCCppKind.objCClassMethod 4 member bool oneof absent=-
+ProcnameObjCCppKind.objCInstanceMethod 5 member bool oneof absent=-
+ProcnameObjCCppKindCPPConstructor.v 1 optional bytes absent=None
+ProcnameObjCCppKindCPPDestructor.v 1 optional bytes absent=None
+ProcnameObjCCppKindCPPMethod.v 1 optional bytes absent=None
+Pvar.pv_name 1 implicit Mangled absent=malformed
+Pvar.pv_kind 2 implicit PvarPvarKind absent=malformed
+Pvar.pv_tmp_id 3 optional Ident absent=None
+Pvar.pv_is_syntactic 4 implicit bool absent=default
+PvarPvarKind.local_var 1 member uint32 table=procnames oneof absent=-
+PvarPvarKind.callee_var 2 member uint32 table=procnames oneof absent=-
+PvarPvarKind.abduced_retvar 3 member PvarPvarKindAbducedRetvar oneof absent=-
+PvarPvarKind.abduced_ref_param 4 member PvarPvarKindAbducedRefParam oneof absent=-
+PvarPvarKind.global_var 5 member PvarPvarKindGlobalVar oneof absent=-
+PvarPvarKind.seed_var 6 member bool oneof absent=-
+PvarPvarKindAbducedRefParam.proc 1 implicit uint32 table=procnames absent=malformed
+PvarPvarKindAbducedRefParam.index 2 implicit sint64 absent=default
+PvarPvarKindAbducedRefParam.loc 3 implicit Location absent=malformed
+PvarPvarKindAbducedRetvar.proc 1 implicit uint32 table=procnames absent=malformed
+PvarPvarKindAbducedRetvar.loc 2 implicit Location absent=malformed
+PvarPvarKindGlobalVar.translation_unit 1 implicit uint32 table=files absent=None
+PvarPvarKindGlobalVar.template_args 2 implicit TypTemplateSpecInfo absent=malformed
+PvarPvarKindGlobalVar.is_constexpr 3 implicit bool absent=default
+PvarPvarKindGlobalVar.is_ice 4 implicit bool absent=default
+PvarPvarKindGlobalVar.is_pod 5 implicit bool absent=default
+PvarPvarKindGlobalVar.is_static_local 6 implicit bool absent=default
+PvarPvarKindGlobalVar.is_static_global 7 implicit bool absent=default
+PvarPvarKindGlobalVar.is_constant_array 8 implicit bool absent=default
+PvarPvarKindGlobalVar.is_const 9 implicit bool absent=default
+PythonClassName.builtin 1 member PythonClassNameBuiltinType oneof absent=-
+PythonClassName.globals 2 member bytes oneof absent=-
+PythonClassName.closure 3 member bytes oneof absent=-
+PythonClassName.builtinClosure 4 member PythonClassNameBuiltinClosure oneof absent=-
+PythonClassName.classCompanion 5 member PythonClassNameClassCompanion oneof absent=-
+PythonClassName.classInstance 6 member PythonClassNameClassInstance oneof absent=-
+PythonClassName.moduleAttribute 7 member PythonClassNameModuleAttribute oneof absent=-
+PythonClassName.filename 8 member bytes oneof absent=-
+PythonClassName.package 9 member bytes oneof absent=-
+PythonClassName.wildcard 10 member bool oneof absent=-
+PythonClassNameClassCompanion.module_name 1 implicit bytes absent=default
+PythonClassNameClassCompanion.class_name 2 implicit bytes absent=default
+PythonClassNameClassInstance.module_name 1 implicit bytes absent=default
+PythonClassNameClassInstance.class_name 2 implicit bytes absent=default
+PythonClassNameModuleAttribute.module_name 1 implicit bytes absent=default
+PythonClassNameModuleAttribute.attr_name 2 implicit bytes absent=default
+PythonProcname.builtin 1 member PythonProcnameBuiltin oneof absent=-
+PythonProcname.regular 2 member PythonProcnameRegular oneof absent=-
+PythonProcnameRegular.module_name 1 implicit PythonClassName absent=malformed
+PythonProcnameRegular.function_name 2 implicit bytes absent=default
+SilInstr.load 1 member SilInstrLoad oneof absent=-
+SilInstr.store 2 member SilInstrStore oneof absent=-
+SilInstr.prune 3 member SilInstrPrune oneof absent=-
+SilInstr.call 4 member SilInstrCall oneof absent=-
+SilInstr.metadata 5 member SilInstrMetadata oneof absent=-
+SilInstrCall.ret 1 implicit SilRetVar absent=malformed
+SilInstrCall.callee 2 implicit Exp absent=malformed
+SilInstrCall.args 3 repeated SilParam absent=[]
+SilInstrCall.loc 4 implicit Location absent=malformed
+SilInstrCall.flags 5 implicit CallFlags absent=malformed
+SilInstrLoad.id 1 implicit Ident absent=malformed
+SilInstrLoad.e 2 implicit Exp absent=malformed
+SilInstrLoad.typ 3 implicit uint32 table=types absent=malformed
+SilInstrLoad.loc 4 implicit Location absent=malformed
+SilInstrMetadata.abstract 1 member Location oneof absent=-
+SilInstrMetadata.catchEntry 2 member SilInstrMetadataCatchEntry oneof absent=-
+SilInstrMetadata.exitScope 3 member SilInstrMetadataExitScope oneof absent=-
+SilInstrMetadata.nullify 4 member SilInstrMetadataNullify oneof absent=-
+SilInstrMetadata.loopBackEdge 5 member SilInstrMetadataLoopBackEdge oneof absent=-
+SilInstrMetadata.loopEntry 6 member SilInstrMetadataLoopEntry oneof absent=-
+SilInstrMetadata.loopExit 7 member SilInstrMetadataLoopExit oneof absent=-
+SilInstrMetadata.skip 8 member bool oneof absent=-
+SilInstrMetadata.tryEntry 9 member SilInstrMetadataTryEntry oneof absent=-
+SilInstrMetadata.tryExit 10 member SilInstrMetadataTryExit oneof absent=-
+SilInstrMetadata.variableLifetimeBegins 11 member SilInstrMetadataVariableLifetimeBegins oneof absent=-
+SilInstrMetadataCatchEntry.try_id 1 implicit sint64 absent=default
+SilInstrMetadataCatchEntry.loc 2 implicit Location absent=malformed
+SilInstrMetadataExitScope.vars 1 repeated Var absent=[]
+SilInstrMetadataExitScope.loc 2 implicit Location absent=malformed
+SilInstrMetadataLoopBackEdge.header_id 1 implicit sint64 absent=default
+SilInstrMetadataLoopEntry.header_id 1 implicit sint64 absent=default
+SilInstrMetadataLoopExit.header_id 1 implicit sint64 absent=default
+SilInstrMetadataNullify.pvar 1 implicit Pvar absent=malformed
+SilInstrMetadataNullify.loc 2 implicit Location absent=malformed
+SilInstrMetadataTryEntry.try_id 1 implicit sint64 absent=default
+SilInstrMetadataTryEntry.loc 2 implicit Location absent=malformed
+SilInstrMetadataTryExit.try_id 1 implicit sint64 absent=default
+SilInstrMetadataTryExit.loc 2 implicit Location absent=malformed
+SilInstrMetadataVariableLifetimeBegins.pvar 1 implicit Pvar absent=malformed
+SilInstrMetadataVariableLifetimeBegins.typ 2 implicit uint32 table=types absent=malformed
+SilInstrMetadataVariableLifetimeBegins.loc 3 implicit Location absent=malformed
+SilInstrMetadataVariableLifetimeBegins.is_cpp_structured_binding 4 implicit bool absent=default
+SilInstrPrune.cond 1 implicit Exp absent=malformed
+SilInstrPrune.loc 2 implicit Location absent=malformed
+SilInstrPrune.is_then_branch 3 implicit bool absent=default
+SilInstrPrune.if_kind 4 implicit SilIfKind absent=default
+SilInstrStore.e1 1 implicit Exp absent=malformed
+SilInstrStore.typ 2 implicit uint32 table=types absent=malformed
+SilInstrStore.e2 3 implicit Exp absent=malformed
+SilInstrStore.loc 4 implicit Location absent=malformed
+SilParam.exp 1 implicit Exp absent=malformed
+SilParam.typ 2 implicit uint32 table=types absent=malformed
+SilRetVar.id 1 implicit Ident absent=malformed
+SilRetVar.typ 2 implicit uint32 table=types absent=malformed
+SourceFile.hashedBuckOut 1 member bytes oneof absent=-
+SourceFile.invalid 2 member SourceFileInvalid oneof absent=-
+SourceFile.absolute 3 member bytes oneof absent=-
+SourceFile.relativeProjectRoot 4 member bytes oneof absent=-
+SourceFile.relativeProjectRootAndWorkspace 5 member SourceFileRelativeProjectRootAndWorkspace oneof absent=-
+SourceFileInvalid.ml_source_file 1 implicit bytes absent=default
+SourceFileRelativeProjectRootAndWorkspace.workspace_rel_root 1 implicit bytes absent=default
+SourceFileRelativeProjectRootAndWorkspace.rel_path 2 implicit bytes absent=default
+StructField.name 1 implicit Fieldname absent=malformed
+StructField.typ 2 implicit uint32 table=types absent=malformed
+StructField.annot 3 repeated Annot absent=[]
+StructField.objc_property_attributes 4 repeated StructObjcPropertyAttribute absent=[]
+Subtype.t 1 implicit SubtypeTPrime absent=malformed
+Subtype.kind 2 implicit SubtypeKind absent=default
+SubtypeTPrime.exact 1 member bool oneof absent=-
+SubtypeTPrime.subtypes 2 member SubtypeTPrimeSubtypes oneof absent=-
+SubtypeTPrimeSubtypes.v 1 repeated uint32 table=names absent=[]
+SwiftClassName.mangled 1 implicit bytes absent=default
+SwiftClassName.plain_name 2 optional bytes absent=None
+SwiftClassName.args 3 repeated SwiftClassName absent=[]
+SwiftProcname.classMethod 1 member SwiftProcnameClassMethod oneof absent=-
+SwiftProcname.function 2 member SwiftProcnameFunction oneof absent=-
+SwiftProcname.builtin 3 member SwiftProcnameBuiltin oneof absent=-
+SwiftProcnameClassMethod.class_name 1 implicit uint32 table=names absent=malformed
+SwiftProcnameClassMethod.method_name 2 implicit Mangled absent=malformed
+SwiftProcnameFunction.function_name 1 implicit Mangled absent=malformed
+Tables.types 1 repeated Typ absent=[]
+Tables.names 2 repeated TypName absent=[]
+Tables.procnames 3 repeated Procname absent=[]
+Tables.files 4 repeated SourceFile absent=[]
+Typ.desc 1 implicit TypDesc absent=malformed
+Typ.quals 2 implicit TypTypeQuals absent=malformed
+TypCFunctionSig.c_name 1 repeated bytes absent=[]
+TypCFunctionSig.c_mangled 2 optional bytes absent=None
+TypCFunctionSig.c_template_args 3 implicit TypTemplateSpecInfo absent=malformed
+TypDesc.tint 1 member TypIkind oneof absent=-
+TypDesc.tfloat 2 member TypFkind oneof absent=-
+TypDesc.tvoid 3 member bool oneof absent=-
+TypDesc.tfun 4 member TypDescTfun oneof absent=-
+TypDesc.tptr 5 member TypDescTptr oneof absent=-
+TypDesc.tstruct 6 member uint32 table=names oneof absent=-
+TypDesc.tVar 7 member bytes oneof absent=-
+TypDesc.tarray 8 member TypDescTarray oneof absent=-
+TypDescTarray.elt 1 implicit uint32 table=types absent=malformed
+TypDescTarray.length 2 optional IntLit absent=None
+TypDescTarray.stride 3 optional IntLit absent=None
+TypDescTfun.v 1 optional TypFunctionPrototype absent=None
+TypDescTptr.elt 1 implicit uint32 table=types absent=malformed
+TypDescTptr.kind 2 implicit TypPtrKind absent=default
+TypFunctionPrototype.params_type 1 repeated uint32 table=types absent=[]
+TypFunctionPrototype.return_type 2 implicit uint32 table=types absent=malformed
+TypName.cStruct 1 member TypNameCStruct oneof absent=-
+TypName.cUnion 2 member TypNameCUnion oneof absent=-
+TypName.cppClass 3 member TypNameCppClass oneof absent=-
+TypName.cSharpClass 4 member CSharpClassName oneof absent=-
+TypName.erlangType 5 member ErlangTypeName oneof absent=-
+TypName.hackClass 6 member HackClassName oneof absent=-
+TypName.javaClass 7 member JavaClassName oneof absent=-
+TypName.objcClass 8 member TypNameObjcClass oneof absent=-
+TypName.objcProtocol 9 member TypNameObjcProtocol oneof absent=-
+TypName.pythonClass 10 member PythonClassName oneof absent=-
+TypName.swiftClass 11 member SwiftClassName oneof absent=-
+TypName.objcBlock 12 member TypObjcBlockSig oneof absent=-
+TypName.cFunction 13 member TypCFunctionSig oneof absent=-
+TypName.swiftClosure 14 member Mangled oneof absent=-
+TypNameCStruct.v 1 repeated bytes absent=[]
+TypNameCUnion.v 1 repeated bytes absent=[]
+TypNameCppClass.name 1 repeated bytes absent=[]
+TypNameCppClass.template_spec_info 2 implicit TypTemplateSpecInfo absent=malformed
+TypNameCppClass.is_union 3 implicit bool absent=default
+TypNameObjcClass.v 1 repeated bytes absent=[]
+TypNameObjcProtocol.v 1 repeated bytes absent=[]
+TypObjcBlockSig.class_name 1 implicit uint32 table=names absent=None
+TypObjcBlockSig.name 2 implicit bytes absent=default
+TypObjcBlockSig.mangled 3 implicit bytes absent=default
+TypTemplateArg.tType 1 member uint32 table=types oneof absent=-
+TypTemplateArg.tInt 2 member sint64 oneof absent=-
+TypTemplateArg.tNull 3 member bool oneof absent=-
+TypTemplateArg.tNullPtr 4 member bool oneof absent=-
+TypTemplateArg.tOpaque 5 member bool oneof absent=-
+TypTemplateSpecInfo.noTemplate 1 member bool oneof absent=-
+TypTemplateSpecInfo.template 2 member TypTemplateSpecInfoTemplate oneof absent=-
+TypTemplateSpecInfoTemplate.mangled 1 optional bytes absent=None
+TypTemplateSpecInfoTemplate.args 2 repeated TypTemplateArg absent=[]
+TypTypeQuals.is_const 1 implicit bool absent=default
+TypTypeQuals.is_reference 2 implicit bool absent=default
+TypTypeQuals.is_restrict 3 implicit bool absent=default
+TypTypeQuals.is_volatile 4 implicit bool absent=default
+Var.logicalVar 1 member Ident oneof absent=-
+Var.programVar 2 member Pvar oneof absent=-

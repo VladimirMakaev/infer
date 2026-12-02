@@ -9,16 +9,16 @@ open! IStd
 
 (* TODO: Add other types as they are needed by translation (otherwise it's dead code). *)
 type t =
-  | Any
-  | Atom
-  | Integer
-  | Cons
-  | Nil
-  | Tuple of int
-  | Map
-  | GenServerPid of {module_name: string option}
-  | ModuleInfo
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  | Any [@pb 1]
+  | Atom [@pb 2]
+  | Integer [@pb 3]
+  | Cons [@pb 4]
+  | Nil [@pb 5]
+  | Tuple of int [@pb 6]
+  | Map [@pb 7]
+  | GenServerPid of {module_name: string option [@pb 1]} [@pb 8]
+  | ModuleInfo [@pb 9]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let pp f = function
   | Any ->

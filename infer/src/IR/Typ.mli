@@ -27,7 +27,7 @@ type ikind =
   | IULongLong  (** [unsigned long long] (or [unsigned _int64] on Microsoft Visual C) *)
   | I128  (** [__int128_t] *)
   | IU128  (** [__uint128_t] *)
-[@@deriving compare, equal, hash, normalize, yojson_of]
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 val ikind_is_char : ikind -> bool
 (** Check whether the integer kind is a char *)
@@ -39,7 +39,7 @@ val ikind_to_string : ikind -> string
 
 (** Kinds of floating-point numbers *)
 type fkind = FFloat  (** [float] *) | FDouble  (** [double] *) | FLongDouble  (** [long double] *)
-[@@deriving compare]
+[@@deriving compare, capture]
 
 (** kind of pointer *)
 type ptr_kind =
@@ -51,9 +51,9 @@ type ptr_kind =
   | Pk_objc_autoreleasing  (** Obj-C __autoreleasing pointer *)
   | Pk_objc_nullable_block  (** Obj-C block annotated with nullable *)
   | Pk_objc_nonnull_block  (** Obj-C block annotated with nonnull *)
-[@@deriving compare]
+[@@deriving compare, capture]
 
-type type_quals [@@deriving compare, equal]
+type type_quals [@@deriving compare, equal, capture]
 
 val mk_type_quals :
      ?default:type_quals
@@ -112,7 +112,7 @@ and name =
   | ObjcBlock of objc_block_sig
   | CFunction of c_function_sig
   | SwiftClosure of Mangled.t
-[@@deriving hash, sexp, compare, equal]
+[@@deriving hash, sexp, compare, equal, capture]
 
 and template_arg = TType of t | TInt of Int64.t | TNull | TNullPtr | TOpaque
 
@@ -161,7 +161,7 @@ val is_strong_pointer : t -> bool
 
 module Name : sig
   (** Named types. *)
-  type t = name [@@deriving compare, yojson_of, sexp, hash, normalize, show]
+  type t = name [@@deriving compare, yojson_of, sexp, hash, normalize, show, capture]
 
   val compare_name : t -> t -> int
   (** Similar to compare, but compares only names, except template arguments. *)

@@ -10,15 +10,15 @@ open! IStd
 module F = Format
 
 type if_kind =
-  | Ik_bexp
-  | Ik_compexch
-  | Ik_dowhile
-  | Ik_for
-  | Ik_if
-  | Ik_land_lor
-  | Ik_while
-  | Ik_switch
-[@@deriving compare, equal, hash, normalize, yojson_of]
+  | Ik_bexp [@pb 0]
+  | Ik_compexch [@pb 1]
+  | Ik_dowhile [@pb 2]
+  | Ik_for [@pb 3]
+  | Ik_if [@pb 4]
+  | Ik_land_lor [@pb 5]
+  | Ik_while [@pb 6]
+  | Ik_switch [@pb 7]
+[@@deriving compare, equal, hash, normalize, yojson_of, capture]
 
 let pp_if_kind fmt = function
   | Ik_bexp ->
@@ -40,31 +40,40 @@ let pp_if_kind fmt = function
 
 
 type instr_metadata =
-  | Abstract of Location.t
-  | CatchEntry of {try_id: int; loc: Location.t}
-  | ExitScope of Var.t list * Location.t
-  | Nullify of Pvar.t * Location.t
-  | LoopBackEdge of {header_id: int}
-  | LoopEntry of {header_id: int}
-  | LoopExit of {header_id: int}
-  | Skip
-  | TryEntry of {try_id: int; loc: Location.t}
-  | TryExit of {try_id: int; loc: Location.t}
+  | Abstract of Location.t [@pb 1]
+  | CatchEntry of {try_id: int [@pb 1]; loc: Location.t [@pb 2]} [@pb 2]
+  | ExitScope of Var.t list * Location.t [@pb 3] [@pb.tuple ["vars"; "loc"]]
+  | Nullify of Pvar.t * Location.t [@pb 4] [@pb.tuple ["pvar"; "loc"]]
+  | LoopBackEdge of {header_id: int [@pb 1]} [@pb 5]
+  | LoopEntry of {header_id: int [@pb 1]} [@pb 6]
+  | LoopExit of {header_id: int [@pb 1]} [@pb 7]
+  | Skip [@pb 8]
+  | TryEntry of {try_id: int [@pb 1]; loc: Location.t [@pb 2]} [@pb 9]
+  | TryExit of {try_id: int [@pb 1]; loc: Location.t [@pb 2]} [@pb 10]
   | VariableLifetimeBegins of
-      {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
-[@@deriving compare, equal, hash, normalize]
+      { pvar: Pvar.t [@pb 1]
+      ; typ: Typ.t [@pb 2]
+      ; loc: Location.t [@pb 3]
+      ; is_cpp_structured_binding: bool [@pb 4] } [@pb 11]
+[@@deriving compare, equal, hash, normalize, capture]
 
-type ret_var = Ident.t * Typ.t [@@deriving compare, equal, hash, normalize]
+type ret_var = Ident.t * Typ.t
+[@@deriving compare, equal, hash, normalize, capture] [@@pb.tuple ["id"; "typ"]]
 
-type param = Exp.t * Typ.t [@@deriving compare, equal, hash, normalize]
+type param = Exp.t * Typ.t
+[@@deriving compare, equal, hash, normalize, capture] [@@pb.tuple ["exp"; "typ"]]
 
 type instr =
-  | Load of {id: Ident.t; e: Exp.t; typ: Typ.t; loc: Location.t}
-  | Store of {e1: Exp.t; typ: Typ.t; e2: Exp.t; loc: Location.t}
-  | Prune of Exp.t * Location.t * bool * if_kind
-  | Call of ret_var * Exp.t * param list * Location.t * CallFlags.t
-  | Metadata of instr_metadata
-[@@deriving compare, equal, hash, normalize]
+  | Load of {id: Ident.t [@pb 1]; e: Exp.t [@pb 2]; typ: Typ.t [@pb 3]; loc: Location.t [@pb 4]}
+      [@pb 1]
+  | Store of {e1: Exp.t [@pb 1]; typ: Typ.t [@pb 2]; e2: Exp.t [@pb 3]; loc: Location.t [@pb 4]}
+      [@pb 2]
+  | Prune of Exp.t * Location.t * bool * if_kind [@pb 3]
+      [@pb.tuple ["cond"; "loc"; "is_then_branch"; "if_kind"]]
+  | Call of ret_var * Exp.t * param list * Location.t * CallFlags.t [@pb 4]
+      [@pb.tuple ["ret"; "callee"; "args"; "loc"; "flags"]]
+  | Metadata of instr_metadata [@pb 5]
+[@@deriving compare, equal, hash, normalize, capture]
 
 let skip_instr = Metadata Skip
 

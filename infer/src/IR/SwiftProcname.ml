@@ -10,37 +10,38 @@ module F = Format
 include PpDetailLevel
 
 type builtin =
-  | DerivedEnumEquals
-  | DynamicCall
-  | InitTuple
-  | Memcpy
-  | NonDet
-  | ObjcMsgSend
-  | ObjcMsgSendSuper2
-  | ObjcAllocFromSwift  (** Swift-driven ObjC allocation, takes [(sizeof typ, dynamic class)]. *)
-  | OptionalInitNone  (** Swift [Optional<T>] construction of [.none]. *)
-  | OptionalInitSome  (** Swift [Optional<T>] construction of [.some(payload)]. *)
-  | OptionalInitSg
+  | DerivedEnumEquals [@pb 0]
+  | DynamicCall [@pb 1]
+  | InitTuple [@pb 2]
+  | Memcpy [@pb 3]
+  | NonDet [@pb 4]
+  | ObjcMsgSend [@pb 5]
+  | ObjcMsgSendSuper2 [@pb 6]
+  | ObjcAllocFromSwift [@pb 7]
+      (** Swift-driven ObjC allocation, takes [(sizeof typ, dynamic class)]. *)
+  | OptionalInitNone [@pb 8]  (** Swift [Optional<T>] construction of [.none]. *)
+  | OptionalInitSome [@pb 9]  (** Swift [Optional<T>] construction of [.some(payload)]. *)
+  | OptionalInitSg [@pb 10]
       (** Swift [Optional<T>] construction from a symbolic discriminator, [Sg]-class shape (e.g.
           [Int?]). Path-splits on the tag value: [tag = 1] is [.none], [tag = 0] is [.some]. *)
-  | OptionalInitTuple
+  | OptionalInitTuple [@pb 11]
       (** Swift [Optional<T>] construction from a symbolic discriminator, 2-component
           [__infer_tuple_class<int,int>] shape (e.g. [String?]). Path-splits on the tag value:
           [tag = 0] is [.none], non-zero is [.some]. *)
-  | OptionalUnsafelyUnwrapped  (** Swift [Optional<T>.unsafelyUnwrapped]. *)
-  | OptionalForceUnwrapTrap
+  | OptionalUnsafelyUnwrapped [@pb 12]  (** Swift [Optional<T>.unsafelyUnwrapped]. *)
+  | OptionalForceUnwrapTrap [@pb 13]
       (** Swift Optional force-unwrap (postfix [!]) trap: emitted on the proven-[.none] branch of
           the [if eq(disc, 0) then assert_fail] idiom. *)
-  | SwiftAlloc  (** Swift class allocation, takes a single [sizeof typ] arg. *)
-  | SwiftGetDynamicType
-  | MetadataEquals  (** Used to compare metadata of two types. *)
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate]
+  | SwiftAlloc [@pb 14]  (** Swift class allocation, takes a single [sizeof typ] arg. *)
+  | SwiftGetDynamicType [@pb 15]
+  | MetadataEquals [@pb 16]  (** Used to compare metadata of two types. *)
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, enumerate, capture]
 
 type t =
-  | ClassMethod of {class_name: Typ.Name.t; method_name: Mangled.t}
-  | Function of {function_name: Mangled.t}
-  | Builtin of builtin
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+  | ClassMethod of {class_name: Typ.Name.t [@pb 1]; method_name: Mangled.t [@pb 2]} [@pb 1]
+  | Function of {function_name: Mangled.t [@pb 1]} [@pb 2]
+  | Builtin of builtin [@pb 3]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let mk_function mangled = Function {function_name= mangled}
 

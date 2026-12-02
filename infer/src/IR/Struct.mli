@@ -9,14 +9,15 @@
 open! IStd
 module F = Format
 
-type objc_property_attribute = Copy | Strong | Weak [@@deriving compare, equal, hash, normalize]
+type objc_property_attribute = Copy | Strong | Weak
+[@@deriving compare, equal, hash, normalize, capture]
 
 type field =
   { name: Fieldname.t
   ; typ: Typ.t
   ; annot: Annot.Item.t
   ; objc_property_attributes: objc_property_attribute list }
-[@@deriving compare, equal, hash, normalize]
+[@@deriving compare, equal, hash, normalize, capture]
 
 val mk_field :
      ?annot:Annot.Item.t

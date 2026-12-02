@@ -11,8 +11,8 @@ module L = Logging
 
 (** invariant: if [package = Some str] then [not (String.equal str "")]. [classname] appears first
     so that the comparator fails earlier *)
-type t = {classname: string; package: string option}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t = {classname: string [@pb 1]; package: string option [@pb 2]}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 let make ~package ~classname =
   match package with Some "" -> {package= None; classname} | _ -> {package; classname}

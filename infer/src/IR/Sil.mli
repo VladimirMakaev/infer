@@ -23,7 +23,7 @@ type if_kind =
   | Ik_land_lor  (** obtained from translation of && or || *)
   | Ik_while
   | Ik_switch
-[@@deriving compare, equal, yojson_of]
+[@@deriving compare, equal, yojson_of, capture]
 
 val pp_if_kind : F.formatter -> if_kind -> unit
 
@@ -42,7 +42,7 @@ type instr_metadata =
   | VariableLifetimeBegins of
       {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
       (** stack variable declared *)
-[@@deriving compare]
+[@@deriving compare, capture]
 
 (** An instruction. Syntactic invariants of instructions per-frontend are documented in
     {!Checkers.SilValidation}, where Clang is the most general validator (that is, it properly
@@ -77,7 +77,7 @@ type instr =
   | Metadata of instr_metadata
       (** hints about the program that are not strictly needed to understand its semantics, for
           instance information about its original syntactic structure *)
-[@@deriving compare, equal, normalize]
+[@@deriving compare, equal, normalize, capture]
 
 val equal_structural_instr : instr -> instr -> Exp.t Exp.Map.t -> bool * Exp.t Exp.Map.t
 (** Compare instructions from different procedures without considering [loc]s, [ident]s, [pvar]s, or

@@ -8,7 +8,7 @@
 open! IStd
 module F = Format
 
-type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val pp : F.formatter -> t -> unit
 

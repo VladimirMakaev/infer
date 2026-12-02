@@ -9,14 +9,15 @@ module F = Format
 
 (** Location in the original source file *)
 type t =
-  { file: SourceFile.t  (** The name of the source file *)
-  ; line: int  (** The line number. -1 means "do not know" *)
-  ; col: int  (** The column number. -1 means "do not know" *)
-  ; macro_file_opt: SourceFile.t option
+  { file: SourceFile.t [@pb 1]  (** The name of the source file *)
+  ; line: int [@pb 2]  (** The line number. -1 means "do not know" *)
+  ; col: int [@pb 3]  (** The column number. -1 means "do not know" *)
+  ; macro_file_opt: SourceFile.t option [@pb 4]
         (** If the location is coming from macro expansion, the name of the file macro is defined in
         *)
-  ; macro_line: int  (** If the location is coming from macro expansion, the line number *) }
-[@@deriving compare, equal, sexp, hash, normalize, yojson_of]
+  ; macro_line: int [@pb 5]  (** If the location is coming from macro expansion, the line number *)
+  }
+[@@deriving compare, equal, sexp, hash, normalize, yojson_of, capture]
 
 let get_macro_file_line_opt {macro_file_opt; macro_line} =
   Option.map macro_file_opt ~f:(fun file -> (file, macro_line))

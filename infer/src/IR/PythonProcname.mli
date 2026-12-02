@@ -155,7 +155,7 @@ val show_builtin : builtin -> string
 val builtin_from_string : string -> builtin option
 
 type t = Builtin of builtin | Regular of {module_name: PythonClassName.t; function_name: string}
-[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
 
 val get_module_type_name : t -> Typ.name option
 
