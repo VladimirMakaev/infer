@@ -672,7 +672,7 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
 let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
     ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
-    ~(tb_arg_exps : Exp.t list) ~implicit_copy astate =
+    ~(tb_arg_exps : Exp.t list) ~implicit_copy ~callback_origin ~non_disj_caller astate =
   let open ExecutionDomain in
   let caller_astate = astate in
   (* Keep the argument paths in the state before summary application, which can rename equal
@@ -760,6 +760,23 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     let sat_unsat =
       let** post, return_val_opt, subst, hist_map = sat_unsat in
       let post = unbind_variadic_actuals variadic_globals post in
+      let post =
+        (* Use this applied pre/post's effect, not accumulated caller metadata: repeated calls
+           can import the same skipped callee without adding another map entry. Only a dispatched
+           callable can be a callback; the arguments of a known callee are not. A skipped call of
+           a function declared free of side effects is no unknown effect. *)
+        if
+          Option.is_none callback_origin
+          || SkippedCalls.for_all
+               (fun skipped _ -> PulseNonDisjunctiveOperations.is_declared_side_effect_free skipped)
+               (AbductiveDomain.Summary.get_skipped_calls callee_summary)
+        then post
+        else
+          PulseNonDisjunctiveOperations.record_snapshot_callback ~proc_desc ~direct:false
+            ~callee:(Some callee_proc_name) ~callback:callback_origin
+            ~actuals:(List.map actuals ~f:(fun ((addr, _), typ) -> (addr, typ)))
+            ~before:caller_astate post non_disj_caller
+      in
       let post =
         match (implicit_copy, actuals) with
         | Some {class_name}, ((dst, _), _) :: ((src, _), _) :: _ ->
@@ -1005,8 +1022,8 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
-let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
-    callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
+let call_aux ?callback_origin disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path
+    call_loc callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
     ~(tb_arg_exps : Exp.t list) =
   let formals =
@@ -1065,7 +1082,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           match
             apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
               ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret
-              astate
+              ~callback_origin ~non_disj_caller astate
           with
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
@@ -1086,7 +1103,8 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           match
             apply_callee analysis_data path callee_pname call_loc call_flags
               (ContinueProgram callee_astate_over_approx) ~captured_formals ~captured_actuals
-              ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret astate
+              ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret ~callback_origin ~non_disj_caller
+              astate
           with
           | Sat (Ok (ContinueProgram post)), _new_contradiction ->
               NonBottom (post, path)
@@ -1428,8 +1446,8 @@ let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~re
 
 
 let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path
-    call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
-    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
+    call_loc ?callback_origin ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret
+    ~actuals ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   (* An opaque effect may have changed a string even when the callee did not materialize its
      fields. Withhold old content facts before importing a summary's equality preconditions. *)
   let astate =
@@ -1526,8 +1544,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         (results, non_disj, None)
     | Some attrs ->
         let results, (non_disj, contradiction) =
-          call_aux disjunct_limit analysis_data path call_loc callee_pname ret actuals call_kind
-            call_flags attrs exec_states non_disj_callee astate non_disj_caller ~tb_arg_exps
+          call_aux ?callback_origin disjunct_limit analysis_data path call_loc callee_pname ret
+            actuals call_kind call_flags attrs exec_states non_disj_callee astate non_disj_caller
+            ~tb_arg_exps
         in
         let non_disj = record_direct_call ~specialization non_disj in
         (results, non_disj, contradiction)

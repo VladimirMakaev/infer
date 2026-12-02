@@ -196,11 +196,15 @@ type t =
   | AwaitedAwaitable
   | PropagateTaintFrom of taint_propagation_reason * taint_in list
   | ReturnedFromUnknown of AbstractValue.t list
-  | SourceOriginOfCopy of {source: PulseAbstractValue.t; is_unmovable_source: bool}
+  | SourceOriginOfCopy of
+      {source: PulseAbstractValue.t; is_unmovable_source: bool; callback_may_change_source: bool}
       (** records the source value for a given copy to lookup the appropriate heap in non-disj
           domain; [is_unmovable_source] when the source is a reference to [const] or is not owned by
-          the procedure, so that moving from the copy cannot be replaced by moving from the source
-      *)
+          the procedure, so that moving from the copy cannot be replaced by moving from the source.
+          [callback_may_change_source] is a path-local copy-advice obligation from a callback
+          invocation. Only a later read of this snapshot by a specific model or a load discharges
+          it, by rejecting borrowing advice. It does not havoc memory, is ignored by [compare] and
+          [equal] so it never takes a disjunct of its own, and is never exported in summaries. *)
   | StaticType of Typ.Name.t
       (** type gotten or inferred from types in SIL instructions (only for Hack frontend)*)
   | StdMoved
@@ -287,6 +291,8 @@ module Attributes : sig
   val remove_copied_return : t -> t
 
   val get_source_origin_of_copy : t -> (PulseAbstractValue.t * bool) option
+
+  val callback_may_change_copy_source : t -> bool
 
   val get_allocation : t -> (allocator * Trace.t) option
 

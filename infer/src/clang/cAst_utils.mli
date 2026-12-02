@@ -94,7 +94,8 @@ val sil_annot_of_function_attributes : Clang_ast_t.attribute list -> Annot.Item.
     [Annotations.release_capability] and [Annotations.try_acquire_capability] with the capabilities
     that the function acquires or releases, ["this"] for the object a method is called on. A
     [try_acquire_capability] that succeeds when the function returns [false] has a parameter
-    [Annotations.fails_on_true]. *)
+    [Annotations.fails_on_true]. [Annotations.side_effect_free] if the function is declared [const]
+    or [pure]. *)
 
 val sil_annot_of_field_attributes : Clang_ast_t.attribute list -> Annot.Item.t
 

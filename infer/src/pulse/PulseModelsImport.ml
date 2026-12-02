@@ -15,7 +15,8 @@ open PulseOperationResult.Import
 type model_data =
   { analysis_data: PulseSummary.t InterproceduralAnalysis.t
   ; dispatch_call_eval_args:
-         PulseSummary.t InterproceduralAnalysis.t
+         ?callback_origin:AbstractValue.t
+      -> PulseSummary.t InterproceduralAnalysis.t
       -> PathContext.t
       -> Ident.t * Typ.t
       -> Exp.t

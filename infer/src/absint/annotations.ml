@@ -41,6 +41,8 @@ let nonnull_parameter = "NonnullParameter"
 
 let takes_fd_ownership = "infer_takes_fd_ownership"
 
+let side_effect_free = "infer_side_effect_free"
+
 let no_allocation = "NoAllocation"
 
 let nullable = "Nullable"

@@ -24,6 +24,7 @@ val call :
   -> PulseSummary.t InterproceduralAnalysis.t
   -> PathContext.t
   -> Location.t
+  -> ?callback_origin:AbstractValue.t
   -> ?unresolved_reason:Tenv.unresolved_reason
   -> ?tb_arg_exps:Exp.t list
   -> Procname.t

@@ -122,7 +122,8 @@ let proc_attrs = ProcAttributes.default (SourceFile.invalid "__model_contract__"
 
 let proc_desc = Procdesc.from_proc_attributes proc_attrs
 
-let unsupported_call _data _path _ret _exp _args _loc _flags heap non_disj _callee =
+let unsupported_call ?callback_origin:_ _data _path _ret _exp _args _loc _flags heap non_disj
+    _callee =
   ignore (heap, non_disj) ;
   adapter_refusal "unsupported_direct_callback"
 

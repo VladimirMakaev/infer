@@ -771,8 +771,8 @@ module PulseTransferFunctions = struct
 
 
   let interprocedural_call disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path ret
-      ~unresolved_reason ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate
-      non_disj =
+      ~callback_origin ~unresolved_reason ~call_as_unknown callee_pname call_exp func_args call_loc
+      call_flags astate non_disj =
     let actuals =
       List.map func_args ~f:(fun FuncArg.{arg_payload; typ} ->
           (ValueOrigin.addr_hist arg_payload, typ) )
@@ -793,8 +793,9 @@ module PulseTransferFunctions = struct
         PulseCallOperations.call_as_unknown ~disjunct_limit analysis_data path call_loc callee_pname
           ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
       else
-        PulseCallOperations.call ~disjunct_limit analysis_data path call_loc ?unresolved_reason
-          ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
+        PulseCallOperations.call ~disjunct_limit analysis_data path call_loc ?callback_origin
+          ?unresolved_reason ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind
+          call_flags astate non_disj
     in
     match callee_pname with
     | Some callee_pname when not Config.pulse_intraprocedural_only ->
@@ -1555,9 +1556,19 @@ module PulseTransferFunctions = struct
         astate
 
 
-  let rec dispatch_call_eval_args disjunct_limit
+  let rec dispatch_call_eval_args disjunct_limit ?callback_origin
       ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path ret call_exp func_args
       call_loc call_flags astate non_disj callee_pname =
+    let before_call = astate in
+    let callback_origin =
+      (* the callable value being dispatched, for copy advice; a named callee has none *)
+      Option.first_some callback_origin
+        ( match (call_exp : Exp.t) with
+        | Var id ->
+            Stack.find_opt (Var.of_id id) astate |> Option.map ~f:ValueOrigin.value
+        | _ ->
+            None )
+    in
     let actuals = List.map func_args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)) in
     let astate =
       record_dynamic_type_of_constructed_local tenv proc_desc callee_pname func_args call_loc astate
@@ -1728,8 +1739,9 @@ module PulseTransferFunctions = struct
       | NoModel ->
           PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse interproc call" ())) ;
           let r =
-            interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
-              ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
+            interprocedural_call disjunct_limit analysis_data path ret ~callback_origin
+              ~unresolved_reason ~call_as_unknown callee_pname call_exp func_args call_loc
+              call_flags astate non_disj
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r
@@ -1751,6 +1763,18 @@ module PulseTransferFunctions = struct
         PulseTestObservability.call
           ~caller:(Procdesc.get_proc_name analysis_data.proc_desc)
           ~callee:callee_pname ~loc:call_loc ~route ~reason ) ;
+    let snapshot_actuals =
+      (* for copy advice, typed as the callee declares its formals: the actual of a reference to
+         const is a plain pointer *)
+      lazy
+        (let formals =
+           Option.bind callee_pname ~f:IRAttributes.load
+           |> Option.value_map ~default:[] ~f:ProcAttributes.get_pvar_formals
+         in
+         List.mapi func_args ~f:(fun i FuncArg.{arg_payload; typ} ->
+             ( ValueOrigin.value arg_payload
+             , List.nth formals i |> Option.value_map ~default:typ ~f:snd ) ) )
+    in
     let exec_states_res =
       let one_state exec_state_res =
         let* exec_state = exec_state_res in
@@ -1767,6 +1791,21 @@ module PulseTransferFunctions = struct
               match call_was_unknown with `UnknownCall -> true | `KnownCall -> false
             in
             if call_was_unknown then Stats.incr_pulse_unknown_calls () ;
+            let astate =
+              if call_was_unknown && PulseNonDisjunctiveOperations.has_borrow_snapshots non_disj
+              then
+                PulseNonDisjunctiveOperations.record_snapshot_callback ~proc_desc ~direct:true
+                  ~callee:
+                    ( if
+                        (* an approximate virtual dispatch is no exact target: an override without
+                         the declaration of the base method may run *)
+                        call_as_unknown
+                      then None
+                      else callee_pname )
+                  ~callback:callback_origin ~actuals:(Lazy.force snapshot_actuals)
+                  ~before:before_call astate non_disj
+              else astate
+            in
             let ret_opt = PulseOperations.read_id (fst ret) astate in
             let+ astate =
               let astate_after_call =
@@ -1857,6 +1896,17 @@ module PulseTransferFunctions = struct
               exec_state >>>= exec_object_destructed_in_place path call_loc receiver |> SatUnsat.sat )
       | None ->
           exec_states_res
+    in
+    let non_disj =
+      (* Copy advice: an opaque callee given a snapshot's cells may read them. Models read only
+         where they say so (the collection and iterator models), and a summary that ignores an
+         argument does not, so neither is counted here. *)
+      match call_was_unknown with
+      | `UnknownCall when PulseNonDisjunctiveOperations.has_borrow_snapshots non_disj ->
+          PulseNonDisjunctiveOperations.mark_opaque_invocation ~callee:callee_pname
+            ~actuals:(Lazy.force snapshot_actuals) ~before:before_call exec_states_res non_disj
+      | `UnknownCall | `KnownCall ->
+          non_disj
     in
     ( ( if Option.exists callee_pname ~f:IRAttributes.is_no_return then
           let ignore_leaks = not (Option.exists callee_pname ~f:is_thread_exit) in
@@ -2418,6 +2468,17 @@ module PulseTransferFunctions = struct
              | ( Tptr ({desc= Tstruct (CppClass _)}, (Pk_lvalue_reference | Pk_rvalue_reference))
                , ValueOrigin.InMemory {src= src, _; dest= dst, _} ) ->
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
+             | _ ->
+                 () ) ;
+             ( match (rhs_exp, rhs_vo) with
+             | Lvar _, _ ->
+                 (* Loading an object's address for its destructor is not an observation of its
+                    saved contents. Calls and loads through that address are tracked separately. *)
+                 ()
+             | _, ValueOrigin.InMemory {src= src, _; _} ->
+                 load_non_disj :=
+                   PulseNonDisjunctiveOperations.mark_snapshot_observation ~addresses:[src] astate
+                     !load_non_disj
              | _ ->
                  () ) ;
              and_type_info tenv path loc typ rhs_exp rhs_vo astate

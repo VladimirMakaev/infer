@@ -123,6 +123,15 @@ val mark_copies_into_var_as_modified : Var.t -> t -> t
 val get_unmodified_copy_vars : t -> Var.t list
 (** Variables with a copy snapshot that can still require a modification witness. *)
 
+val fold_unmodified_borrow_copies :
+  t -> init:'a -> f:('a -> Var.t -> AbstractValue.t -> AbstractValue.t -> 'a) -> 'a
+(** Fold over the local borrowing snapshots as (variable, copy address, source address), without
+    building a list. Moving remedies are excluded; addresses distinguish different copies made into
+    the same variable. *)
+
+val has_unmodified_borrow_copies : t -> bool
+(** Whether [fold_unmodified_borrow_copies] has anything to visit; stops at the first one. *)
+
 val mark_copy_as_modified :
      ?reached_end:bool
   -> ?copy_addr:AbstractValue.t

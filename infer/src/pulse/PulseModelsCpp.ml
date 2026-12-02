@@ -966,25 +966,58 @@ module Function = struct
     match callee_proc_name_opt with
     | Some (`CFunction callee_proc_name) ->
         let actuals = List.map actuals ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
-        dispatch_call_eval_args analysis_data path ret (Const (Cfun callee_proc_name)) actuals
-          location CallFlags.default astate non_disj (Some callee_proc_name)
+        dispatch_call_eval_args ~callback_origin:(fst lambda_ptr_hist) analysis_data path ret
+          (Const (Cfun callee_proc_name)) actuals location CallFlags.default astate non_disj
+          (Some callee_proc_name)
     | Some (`CallOperator callee_proc_name) ->
         let actuals =
           (lambda_ptr_hist, typ)
           :: List.map actuals ~f:(fun FuncArg.{arg_payload; typ} -> (arg_payload, typ))
         in
-        let astate, non_disj, _, _ =
-          PulseCallOperations.call analysis_data path location callee_proc_name ~ret ~actuals
-            ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+        let before = astate in
+        let results, non_disj, _, call_was_known =
+          PulseCallOperations.call analysis_data path location
+            ~callback_origin:(fst lambda_ptr_hist) callee_proc_name ~ret ~actuals ~formals_opt:None
+            ResolvedCall CallFlags.default astate non_disj
         in
-        (astate, non_disj)
+        let call_was_unknown =
+          match call_was_known with `KnownCall -> false | `UnknownCall -> true
+        in
+        if call_was_unknown && PulseNonDisjunctiveOperations.has_borrow_snapshots non_disj then
+          let snapshot_actuals =
+            (* copy advice only: typed as the call operator declares its formals, so that a
+               reference to const stays const; the call above keeps the actuals' own types *)
+            let declared = IRAttributes.load_formal_types callee_proc_name in
+            if Int.equal (List.length declared) (List.length actuals) then
+              List.map2_exn actuals declared ~f:(fun ((addr, _), _) typ -> (addr, typ))
+            else List.map actuals ~f:(fun ((addr, _), typ) -> (addr, typ))
+          in
+          let results =
+            List.map results
+              ~f:
+                (PulseResult.map ~f:(function
+                  | ContinueProgram after ->
+                      ContinueProgram
+                        (PulseNonDisjunctiveOperations.record_snapshot_callback
+                           ~proc_desc:analysis_data.proc_desc ~direct:true
+                           ~callee:(Some callee_proc_name)
+                           ~callback:(Some (fst lambda_ptr_hist))
+                           ~actuals:snapshot_actuals ~before after non_disj )
+                  | other ->
+                      other ))
+          in
+          ( results
+          , PulseNonDisjunctiveOperations.mark_opaque_invocation ~callee:(Some callee_proc_name)
+              ~actuals:snapshot_actuals ~before results non_disj )
+        else (results, non_disj)
     | _ ->
         (* we don't know what proc name this lambda resolves to *)
+        let before = astate in
         let desc = "std::function::operator()" in
         let hist = Hist.single_event (Hist.call_event path location desc) in
         let astate = PulseOperations.havoc_id ret_id hist astate in
         let astate = AbductiveDomain.add_need_dynamic_type_specialization lambda astate in
-        let astate =
+        let snapshot_actuals =
           (* the types of the actuals lose the qualifiers that implicit conversions add *)
           let formal_types =
             match IRAttributes.load_formal_types callee_procname with
@@ -994,10 +1027,26 @@ module Function = struct
             | _ ->
                 List.map actuals ~f:(fun {FuncArg.typ} -> typ)
           in
-          PulseModelsC.apply_unknown_callee_effect_on_actuals ~desc hist
-            (List.map2_exn actuals formal_types ~f:(fun FuncArg.{arg_payload= actual, _} typ ->
-                 (actual, typ) ) )
-            astate
+          List.map2_exn actuals formal_types ~f:(fun FuncArg.{arg_payload= actual, _} typ ->
+              (actual, typ) )
+        in
+        let astate =
+          PulseModelsC.apply_unknown_callee_effect_on_actuals ~desc hist snapshot_actuals astate
+        in
+        let astate =
+          (* A no-argument callback can still reach its registration owner through hidden state.
+             Notify copy advice at this unresolved invocation, not every named operator(). *)
+          PulseNonDisjunctiveOperations.record_snapshot_callback ~proc_desc:analysis_data.proc_desc
+            ~direct:true ~callee:None
+            ~callback:(Some (fst lambda_ptr_hist))
+            ~actuals:snapshot_actuals ~before astate non_disj
+        in
+        let non_disj =
+          (* an opaque callee: it may read what it is given, before or after a change of a source;
+             the callable object itself is in use while it runs *)
+          PulseNonDisjunctiveOperations.mark_opaque_invocation ~callee:(Some callee_procname)
+            ~actuals:((fst lambda_ptr_hist, typ) :: snapshot_actuals)
+            ~before [Ok (ContinueProgram astate)] non_disj
         in
         ([Ok (ContinueProgram astate)], non_disj)
 
@@ -5487,6 +5536,11 @@ let log_message_fatal severity : model =
 
 let simple_matchers =
   let open ProcnameDispatcher.Call in
+  (* the [std::vector] models that read the vector's contents, for copy advice *)
+  let reads model vector = GenericArrayBackedCollection.reads_collection vector (model vector) in
+  let reads_at model vector arg =
+    GenericArrayBackedCollection.reads_collection vector (model vector arg)
+  in
   let is_std_string_equality (_tenv, procname) _ =
     match procname with
     | Procname.C
@@ -5675,26 +5729,20 @@ let simple_matchers =
       $+...$--> Vector.invalidate_references_unknown_size Assign
       |> with_non_disj
     ; -"std" &:: "vector" &:: "at" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
-      |> with_non_disj
+      $--> reads_at (Vector.at ~desc:"std::vector::at()")
     ; -"std" &:: "vector" &:: "back" <>$ capt_arg_payload
-      $--> Vector.back ~desc:"std::vector::back()"
-      |> with_non_disj
+      $--> reads (Vector.back ~desc:"std::vector::back()")
       |> observe_matcher ~rule:"std.vector.back.1"
     ; -"std" &:: "vector" &:: "begin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::begin()"
-      |> with_non_disj
+      $--> reads_at (Vector.vector_begin ~desc:"std::vector::begin()")
       |> observe_matcher ~rule:"std.vector.begin.1"
     ; -"std" &:: "vector" &:: "cbegin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::cbegin()"
-      |> with_non_disj
+      $--> reads_at (Vector.vector_begin ~desc:"std::vector::cbegin()")
     ; -"std" &:: "vector" &:: "end" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_end ~desc:"std::vector::end()"
-      |> with_non_disj
+      $--> reads_at (Vector.vector_end ~desc:"std::vector::end()")
       |> observe_matcher ~rule:"std.vector.end.1"
     ; -"std" &:: "vector" &:: "cend" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_end ~desc:"std::vector::cend()"
-      |> with_non_disj
+      $--> reads_at (Vector.vector_end ~desc:"std::vector::cend()")
     ; -"std" &:: "vector" &:: "rbegin" <>$ capt_arg_payload $+ capt_arg
       $--> reverse_begin_or_end Vector.vector_end ~desc:"std::vector::rbegin()"
       |> with_non_disj
@@ -5712,8 +5760,7 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "~vector" <>$ capt_arg_payload $+...$--> Vector.destructor
       |> observe_matcher ~rule:"std.vector.destructor.1"
     ; -"std" &:: "vector" &:: "data" <>$ capt_arg_payload
-      $--> Vector.data ~desc:"std::vector::data()"
-      |> with_non_disj
+      $--> reads (Vector.data ~desc:"std::vector::data()")
       |> observe_matcher ~rule:"std.vector.data.1"
     ; (* [emplace(pos, value)], the one-value form: the element is the value *)
       -"std" &:: "vector" &:: "emplace" $ capt_arg_payload $+ any_arg $+ capt_arg
@@ -5736,8 +5783,7 @@ let simple_matchers =
       $+ capt_arg_payload $--> Vector.erase ~range:true |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.2"
     ; -"std" &:: "vector" &:: "front" <>$ capt_arg_payload
-      $--> Vector.front ~desc:"std::vector::front()"
-      |> with_non_disj
+      $--> reads (Vector.front ~desc:"std::vector::front()")
       |> observe_matcher ~rule:"std.vector.front.1"
     ; -"std" &:: "vector" &:: "insert" $ capt_arg_payload $+ any_arg
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
@@ -5763,8 +5809,7 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "operator=" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.assign
       |> observe_matcher ~rule:"std.vector.assign.1"
     ; -"std" &:: "vector" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
-      |> with_non_disj
+      $--> reads_at (Vector.at ~desc:"std::vector::at()")
       |> observe_matcher ~rule:"std.vector.subscript.1"
     ; -"std" &:: "vector" &:: "shrink_to_fit" <>$ capt_arg_payload
       $--> Vector.invalidate_references ShrinkToFit
@@ -5777,16 +5822,14 @@ let simple_matchers =
       $+...$--> Vector.pop_back ~desc:"std::vector::pop_back()"
       |> observe_matcher ~rule:"std.vector.pop_back.1"
     ; -"std" &:: "vector" &:: "empty" <>$ capt_arg_payload
-      $--> GenericArrayBackedCollection.empty ~desc:"std::vector::is_empty()"
-      |> with_non_disj
+      $--> reads (GenericArrayBackedCollection.empty ~desc:"std::vector::is_empty()")
     ; -"std" &:: "vector" &:: "reserve" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.reserve
       |> observe_matcher ~rule:"std.vector.reserve.1"
     ; -"std" &:: "vector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.resize.1"
     ; -"std" &:: "vector" &:: "size" $ capt_arg_payload
-      $--> GenericArrayBackedCollection.size ~desc:"std::vector::size()"
-      |> with_non_disj
+      $--> reads (GenericArrayBackedCollection.size ~desc:"std::vector::size()")
       |> observe_matcher ~rule:"std.vector.size.1"
       (* [folly::fbvector] is a drop-in replacement for [std::vector] with the same member
          interface, but it was not modelled, so its own storage pointer was analysed instead: a

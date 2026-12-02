@@ -54,6 +54,10 @@ val eval_pointer_to_last_element :
 
 val size : AbstractValue.t * ValueHistory.t -> desc:string -> model_no_non_disj
 
+val reads_collection : AbstractValue.t * ValueHistory.t -> model_no_non_disj -> model
+(** the model reads the contents of the collection: for copy advice, a snapshot whose source a
+    callback may have changed is still needed *)
+
 val increase_size :
      PathContext.t
   -> Location.t

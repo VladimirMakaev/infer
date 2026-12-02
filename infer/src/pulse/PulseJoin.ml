@@ -394,11 +394,19 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       let vs2 = List.sort ~compare:AbstractValue.compare vs2 in
       let vs = List.merge ~compare:AbstractValue.compare vs1 vs2 in
       Some (ReturnedFromUnknown vs)
-  | ( SourceOriginOfCopy {source= source1; is_unmovable_source= unmovable1}
-    , SourceOriginOfCopy {source= source2; is_unmovable_source= unmovable2} ) ->
+  | ( SourceOriginOfCopy
+        {source= source1; is_unmovable_source= unmovable1; callback_may_change_source= callback1}
+    , SourceOriginOfCopy
+        {source= source2; is_unmovable_source= unmovable2; callback_may_change_source= callback2} )
+    ->
       if Bool.equal unmovable1 unmovable2 then
         mk_from_joined_values source1 source2 ~f:(fun source ->
-            SourceOriginOfCopy {source; is_unmovable_source= unmovable1} )
+            (* only when every joined path ran the callback: the join weakens the guards that
+               separated a callback arm from a read arm *)
+            SourceOriginOfCopy
+              { source
+              ; is_unmovable_source= unmovable1
+              ; callback_may_change_source= callback1 && callback2 } )
       else None
   | StaticType t1, StaticType t2 ->
       if Typ.Name.equal t1 t2 then Some attr1 else None

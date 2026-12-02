@@ -190,13 +190,20 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
      ; ret= (ret_id, _) as ret
      ; dispatch_call_eval_args
      ; callee_procname } astate non_disj ->
+  let callable = ValueOrigin.value function_ptr in
   match c_function_of_ptr function_ptr astate with
   | Some callee_proc_name ->
-      dispatch_call_eval_args analysis_data path ret (Const (Cfun callee_proc_name)) actuals
-        location CallFlags.default astate non_disj (Some callee_proc_name)
+      dispatch_call_eval_args ~callback_origin:callable analysis_data path ret
+        (Const (Cfun callee_proc_name)) actuals location CallFlags.default astate non_disj
+        (Some callee_proc_name)
   | None ->
       (* we don't know what procname this function pointer resolves to *)
       PulseCallOperations.log_fnptr_model location callee_procname ;
+      let before = astate in
+      let typed_actuals =
+        List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
+          ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) )
+      in
       let res =
         (* dereference call expression to catch nil issues *)
         let<+> astate, _ =
@@ -207,16 +214,16 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
         let desc = Procname.to_string BuiltinDecl.__call_c_function_ptr in
         let hist = Hist.single_event (Hist.call_event path location desc) in
         let astate = PulseOperations.havoc_id ret_id hist astate in
-        let astate =
-          AbductiveDomain.add_need_dynamic_type_specialization (ValueOrigin.value function_ptr)
-            astate
-        in
-        apply_unknown_callee_effect_on_actuals ~desc hist
-          (List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
-             ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) ) )
-          astate
+        let astate = AbductiveDomain.add_need_dynamic_type_specialization callable astate in
+        let astate = apply_unknown_callee_effect_on_actuals ~desc hist typed_actuals astate in
+        (* copy advice: an invocation of an unknown callable, as an unresolved call *)
+        PulseNonDisjunctiveOperations.record_snapshot_callback ~proc_desc:analysis_data.proc_desc
+          ~direct:true ~callee:None ~callback:(Some callable) ~actuals:typed_actuals ~before astate
+          non_disj
       in
-      (res, non_disj)
+      ( res
+      , PulseNonDisjunctiveOperations.mark_opaque_invocation ~callee:None ~actuals:typed_actuals
+          ~before res non_disj )
 
 
 (* `pthread_once(control, init)` runs the `init` callback exactly once

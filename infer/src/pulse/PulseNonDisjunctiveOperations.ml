@@ -549,7 +549,9 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 in
                 AddressAttributes.add_one source_addr (CopiedInto copy_into) astate
                 |> AddressAttributes.add_one copy_addr
-                     (SourceOriginOfCopy {source= source_addr; is_unmovable_source}) )
+                     (SourceOriginOfCopy
+                        {source= source_addr; is_unmovable_source; callback_may_change_source= false}
+                     ) )
           in
           ( NonDisjDomain.add_var copy_into ~copy_addr
               ~source_addr_opt:(Option.map source_addr_typ_opt ~f:fst3)
@@ -589,7 +591,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                     |> AddressAttributes.add_one copy_addr
                          (SourceOriginOfCopy
                             { source= source_addr
-                            ; is_unmovable_source= Typ.is_const_reference_on_source source_typ } )
+                            ; is_unmovable_source= Typ.is_const_reference_on_source source_typ
+                            ; callback_may_change_source= false } )
                   , Some source_addr
                   , match (source : DecompilerExpr.t) with
                     | SourceExpr (source_expr, _) ->
@@ -759,6 +762,299 @@ let get_copy_addr (copied_into : Attribute.CopiedInto.t) astate =
       None
 
 
+(* A callback obligation lives in its disjunct's copy-origin attribute, rather than a union of
+   call and read timestamps from different paths. Converting it to [Modified] requires an actual
+   observation of the snapshot's storage on a path carrying that obligation. *)
+let fold_local_snapshots astate astate_n ~init ~f =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let equal_address left right = AbstractValue.equal (get_repr left) (get_repr right) in
+  NonDisjDomain.fold_unmodified_borrow_copies astate_n ~init
+    ~f:(fun acc var tracked_copy tracked_source ->
+      if not (is_copy_into_local var) then acc
+      else
+        Stack.find_opt var astate
+        |> Option.value_map ~default:acc ~f:(fun vo ->
+            let copy = ValueOrigin.value vo in
+            AddressAttributes.get_source_origin_of_copy copy astate
+            |> Option.value_map ~default:acc ~f:(fun source ->
+                if equal_address copy tracked_copy && equal_address source tracked_source then
+                  f acc var copy source
+                else acc ) ) )
+
+
+let has_borrow_snapshots = NonDisjDomain.has_unmodified_borrow_copies
+
+let has_callback_obligation copy astate =
+  AddressAttributes.find_opt `Post copy astate
+  |> Option.exists ~f:Attributes.callback_may_change_copy_source
+
+
+(* Library fields through which an object owns memory of its own: the elements of a modelled
+   container or string, the value of an optional, the pointee of a smart pointer. *)
+let owns_pointee field =
+  Fieldname.is_cpp_library_storage field
+  &&
+  match Fieldname.get_field_name field with
+  | "__infer_backing_array"
+  | "__infer_model_backing_string"
+  | "__infer_backing_value"
+  | "__infer_backing_pointer"
+  | "__ptr_" ->
+      true
+  | _ ->
+      false
+
+
+(* The cells only the snapshot owns: the copy, its fields and elements, and what it owns through
+   [owns_pointee] fields. Values stored in those cells (scalars, pointers the program keeps as
+   data) are not cells of the snapshot, and neither is anything the source reaches too: a copy can
+   share values, element fields or a [shared_ptr]'s pointee with its source. *)
+let snapshot_owned_cells astate ~source copy =
+  let path_condition = astate.AbductiveDomain.path_condition in
+  let get_repr = Formula.get_var_repr path_condition in
+  let rec walk owned = function
+    | [] ->
+        owned
+    | (addr, reached_by_field) :: todo ->
+        if AbstractValue.Set.mem addr owned then walk owned todo
+        else
+          let todo =
+            Memory.fold_edges addr astate ~init:todo ~f:(fun todo (access, (dest, _)) ->
+                let dest = get_repr dest in
+                match (access : Access.t) with
+                | FieldAccess field ->
+                    (dest, Some field) :: todo
+                | ArrayAccess _ ->
+                    (dest, None) :: todo
+                | Dereference ->
+                    if
+                      Option.exists reached_by_field ~f:owns_pointee
+                      && not (Formula.is_known_non_pointer path_condition dest)
+                    then (dest, None) :: todo
+                    else todo )
+          in
+          walk (AbstractValue.Set.add addr owned) todo
+  in
+  let shared =
+    AbductiveDomain.reachable_addresses_from (Seq.return source) astate `Post
+    |> AbstractValue.Set.fold
+         (fun addr shared -> AbstractValue.Set.add (get_repr addr) shared)
+         AbstractValue.Set.empty
+  in
+  AbstractValue.Set.diff (walk AbstractValue.Set.empty [(get_repr copy, None)]) shared
+
+
+let mark_observed_snapshots ~is_candidate ~observed astate astate_n =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  fold_local_snapshots astate astate_n ~init:astate_n ~f:(fun astate_n var copy source ->
+      if is_candidate copy && observed (snapshot_owned_cells astate ~source copy) then
+        NonDisjDomain.mark_copy_as_modified ~copy_addr:copy ~get_repr
+          ~copied_into:(get_copied_into var) ~source_addr_opt:(Some source)
+          ~is_modified:(fun _ _ -> true)
+          astate_n
+      else astate_n )
+
+
+let mark_snapshot_observation ~addresses astate astate_n =
+  if List.is_empty addresses || not (has_borrow_snapshots astate_n) then astate_n
+  else
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    mark_observed_snapshots astate astate_n
+      ~is_candidate:(fun copy -> has_callback_obligation copy astate)
+      ~observed:(fun owned ->
+        List.exists addresses ~f:(fun addr -> AbstractValue.Set.mem (get_repr addr) owned) )
+
+
+let pointer_or_object_actuals actuals =
+  List.filter_map actuals ~f:(fun (addr, typ) ->
+      match typ.Typ.desc with Typ.Tptr _ | Typ.Tstruct _ -> Some addr | _ -> None )
+
+
+let observation_roots actuals =
+  List.filter actuals ~f:(fun (_, typ) -> not (Typ.is_pointer_to_function typ))
+  |> pointer_or_object_actuals
+
+
+let mark_snapshot_call ~callee ~actuals astate astate_n =
+  let roots = observation_roots actuals in
+  if
+    List.is_empty roots
+    || Option.exists callee ~f:(fun pname ->
+        Procname.is_destructor pname || Procname.is_std_move pname
+        || Procname.equal pname BuiltinDecl.__infer_skip
+        || Procname.equal pname BuiltinDecl.__infer_skip_discard_value )
+  then astate_n
+  else
+    (* An opaque callee may read whatever its arguments reach. *)
+    let reached =
+      lazy (AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots) astate `Post)
+    in
+    mark_observed_snapshots astate astate_n
+      ~is_candidate:(fun copy -> has_callback_obligation copy astate)
+      ~observed:(fun owned -> not (AbstractValue.Set.disjoint owned (Lazy.force reached)))
+
+
+let mark_snapshot_crossing ~actuals ~before afters astate_n =
+  let roots = observation_roots actuals in
+  if List.is_empty roots then astate_n
+  else
+    (* What the opaque callback was given access to on entry: it can read that after changing
+       the source, so the call recording an obligation also observes the snapshot cells it
+       reaches. *)
+    let reached =
+      lazy (AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots) before `Post)
+    in
+    continue_fold afters ~init:astate_n ~f:(fun astate_n after ->
+        let get_repr = Formula.get_var_repr after.AbductiveDomain.path_condition in
+        fold_local_snapshots after astate_n ~init:astate_n ~f:(fun astate_n var copy source ->
+            if
+              has_callback_obligation copy after
+              && (not (has_callback_obligation copy before))
+              && not
+                   (AbstractValue.Set.disjoint
+                      (snapshot_owned_cells before ~source copy)
+                      (Lazy.force reached) )
+            then
+              NonDisjDomain.mark_copy_as_modified ~copy_addr:copy ~get_repr
+                ~copied_into:(get_copied_into var) ~source_addr_opt:(Some source)
+                ~is_modified:(fun _ _ -> true)
+                astate_n
+            else astate_n ) )
+
+
+let mark_opaque_invocation ~callee ~actuals ~before afters astate_n =
+  if has_borrow_snapshots astate_n then
+    mark_snapshot_call ~callee ~actuals before astate_n
+    |> mark_snapshot_crossing ~actuals ~before (List.filter_map afters ~f:PulseResult.ok)
+  else astate_n
+
+
+(* What a pointer formal pointed to on entry, not its current value: a pointer rebound to a local
+   does not make that local reachable by callers. *)
+let is_reachable_from_incoming_pointer_formals proc_desc source astate =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let source = get_repr source in
+  List.exists (Procdesc.get_pointer_formals proc_desc) ~f:(fun (pvar, _) ->
+      Stack.find_opt ~pre_or_post:`Pre (Var.of_pvar pvar) astate
+      |> Option.exists ~f:(fun slot ->
+          AbductiveDomain.reachable_addresses_from (Seq.return (ValueOrigin.value slot)) astate `Pre
+          |> AbstractValue.Set.exists (fun addr -> AbstractValue.equal (get_repr addr) source) ) )
+
+
+(* Two effects of an unresolved invocation say that a snapshot's source may change while the
+   snapshot is still needed. Either the callable being dispatched was loaded from the snapshot (a
+   registered callback) and hidden state can reach the source, or the invocation's own arguments
+   give it a route to the source. Data the snapshot stores, such as a pointer handed to an opaque
+   function, is evidence of neither. A callee declared free of side effects can do neither. *)
+let is_declared_side_effect_free callee =
+  IRAttributes.load callee
+  |> Option.exists ~f:(fun {ProcAttributes.ret_annots} ->
+      Annotations.ia_has_annotation_with ret_annots (fun {Annot.class_name} ->
+          String.equal class_name Annotations.side_effect_free ) )
+
+
+(* The values the caller provided: everything reachable from the pre-condition's roots. *)
+let caller_values astate =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let roots =
+    Stack.fold ~pre_or_post:`Pre
+      (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+      astate Seq.empty
+  in
+  AbstractValue.Set.fold
+    (fun addr set -> AbstractValue.Set.add (get_repr addr) set)
+    (AbductiveDomain.reachable_addresses_from roots astate `Pre)
+    AbstractValue.Set.empty
+
+
+(* [source] is caller state and still holds what it held on entry: every edge the pre-condition
+   records below it is unchanged. A source cleared and refilled here holds only what this procedure
+   put there. *)
+let holds_entry_state ~caller_values source astate =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  AbstractValue.Set.mem (get_repr source) caller_values
+  && AbductiveDomain.reachable_addresses_from (Seq.return source) astate `Pre
+     |> AbstractValue.Set.for_all (fun addr ->
+         not
+           (Memory.exists_edge ~pre_or_post:`Pre addr astate ~f:(fun (access, (dest, _)) ->
+                match Memory.find_edge_opt addr access astate with
+                | Some (dest', _) ->
+                    not (AbstractValue.equal (get_repr dest) (get_repr dest'))
+                | None ->
+                    true ) ) )
+
+
+let record_snapshot_callback ~proc_desc ~direct ~callee ~callback ~actuals ~before after astate_n =
+  if (not (has_borrow_snapshots astate_n)) || Option.exists callee ~f:is_declared_side_effect_free
+  then after
+  else
+    let context_roots =
+      (* a pointer or reference to const gives no route to change the source *)
+      if direct then
+        List.filter actuals ~f:(fun (_, typ) -> not (Typ.is_pointer_to_const typ))
+        |> pointer_or_object_actuals
+      else []
+    in
+    if Option.is_none callback && List.is_empty context_roots then after
+    else
+      let get_repr = Formula.get_var_repr before.AbductiveDomain.path_condition in
+      let equal_address left right = AbstractValue.equal (get_repr left) (get_repr right) in
+      (* Only an unresolved callee receives its arguments itself. A skipped call inside a summary
+       says nothing about the arguments of the known callee around it. *)
+      let context =
+        lazy
+          (AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq context_roots) before `Post)
+      in
+      (* references cannot be rebound; pointer formals are checked through their incoming value *)
+      let reference_formals =
+        Procdesc.get_passed_by_ref_formals proc_desc
+        |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
+      in
+      let has_unknown_effect addr astate =
+        AddressAttributes.find_opt `Post addr astate
+        |> Option.bind ~f:Attributes.get_unknown_effect
+        |> Option.is_some
+      in
+      let caller_values = lazy (caller_values before) in
+      fold_local_snapshots before astate_n ~init:after ~f:(fun after _var copy source ->
+          let explicit_route () =
+            AbstractValue.Set.exists (equal_address source) (Lazy.force context)
+          in
+          let from_snapshot () =
+            Option.exists callback ~f:(fun callable ->
+                AbductiveDomain.reachable_addresses_from (Seq.return copy) before `Post
+                |> AbstractValue.Set.exists (equal_address callable) )
+          in
+          let escaped () = has_unknown_effect source before || has_unknown_effect source after in
+          let hidden_route () =
+            (* An opaque consumer of the source can retain it; being local syntactically does not
+             make it inaccessible to a subsequent callback. *)
+            escaped ()
+            || is_address_reachable_from_unowned source ~astates_before:[before] reference_formals
+            || is_reachable_from_incoming_pointer_formals proc_desc source before
+          in
+          let from_caller () =
+            (* A target that is not resolved ([callee] is [None]) may be a function registered
+               here that Pulse lost track of: an element read at an unknown position, a pointer
+               to a static member function. It counts as a callback only when it can come from
+               the caller: the callable is a value of the caller, or the source still holds its
+               entry state, or it escaped to opaque code. Otherwise the advice stays. *)
+            Option.is_some callee || escaped ()
+            || Option.exists callback ~f:(fun callable ->
+                AbstractValue.Set.mem (get_repr callable) (Lazy.force caller_values) )
+            || holds_entry_state ~caller_values:(Lazy.force caller_values) source before
+          in
+          if explicit_route () || (from_snapshot () && hidden_route () && from_caller ()) then
+            AddressAttributes.add_one copy
+              (SourceOriginOfCopy
+                 { source
+                 ; is_unmovable_source=
+                     AddressAttributes.is_copied_from_unmovable_source copy before
+                 ; callback_may_change_source= true } )
+              after
+          else after )
+
+
 let mark_written_copy ~address astate astate_n =
   let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
   let address = get_repr address in
@@ -810,7 +1106,9 @@ let add_copied_return node path location pname actuals (astate_n, astate) =
             AddressAttributes.remove_copied_return ret_addr astate
             |> AddressAttributes.add_one source (CopiedInto into)
             |> AddressAttributes.add_one ret_addr
-                 (SourceOriginOfCopy {source; is_unmovable_source= is_const_ref})
+                 (SourceOriginOfCopy
+                    {source; is_unmovable_source= is_const_ref; callback_may_change_source= false}
+                 )
           in
           let astate_n =
             NonDisjDomain.add_var into ~copy_addr:ret_addr ~source_addr_opt:(Some source)

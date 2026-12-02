@@ -35,6 +35,10 @@ val takes_fd_ownership : string
 (** A Clang parameter annotation declaring transfer of a by-value file descriptor on normal return.
 *)
 
+val side_effect_free : string
+(** A Clang return annotation for a function declared [__attribute__((const))] or
+    [__attribute__((pure))]: calling it has no side effects. *)
+
 val performance_critical : string
 
 val prop : string

@@ -388,6 +388,10 @@ let sil_annot_of_function_attributes attributes =
     | _ ->
         [] )
   @ try_acquire_annot
+  @
+  if List.exists attributes ~f:(function `ConstAttr _ | `PureAttr _ -> true | _ -> false) then
+    [{Annot.class_name= Annotations.side_effect_free; parameters= []}]
+  else []
 
 
 (* [capability] and [scoped_lockable] carry no payload the exporter keeps, so only their presence

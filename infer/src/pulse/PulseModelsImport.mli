@@ -13,7 +13,8 @@ open PulseOperationResult.Import
 type model_data =
   { analysis_data: PulseSummary.t InterproceduralAnalysis.t
   ; dispatch_call_eval_args:
-         PulseSummary.t InterproceduralAnalysis.t
+         ?callback_origin:AbstractValue.t
+      -> PulseSummary.t InterproceduralAnalysis.t
       -> PathContext.t
       -> Ident.t * Typ.t
       -> Exp.t
@@ -24,6 +25,8 @@ type model_data =
       -> NonDisjDomain.t
       -> Procname.t option
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+        (** [callback_origin] preserves the callable receiver when a model dispatches its resolved
+            target. A known name may still be treated as unknown when its summary is unavailable. *)
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t

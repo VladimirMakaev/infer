@@ -122,6 +122,16 @@ let size this ~desc : model_no_non_disj =
   PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
 
 
+(* Copy advice: a model that reads its collection's contents still needs a snapshot whose source a
+   callback may have changed. Other models, e.g. identity functions, read nothing. *)
+let observing addresses (model : model_no_non_disj) : model =
+ fun model_data astate non_disj ->
+  ( model model_data astate
+  , PulseNonDisjunctiveOperations.mark_snapshot_observation ~addresses astate non_disj )
+
+
+let reads_collection (collection, _) model = observing [collection] model
+
 module Iterator = struct
   let internal_pointer = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_pointer"
 
@@ -157,6 +167,25 @@ module Iterator = struct
 
   let to_internal_pointer path mode location iterator astate =
     PulseOperations.eval_access path mode location iterator internal_pointer_access astate
+
+
+  (* the backing array of the collection that the iterator points into, see [point_into] *)
+  let collection_array (iter, _) astate =
+    let open IOption.Let_syntax in
+    let* address, _ = Memory.find_edge_opt iter access astate in
+    let+ array, _ = Memory.find_edge_opt address Dereference astate in
+    array
+
+
+  (* Copy advice: using an iterator reads the collection it points into. *)
+  let reads_through iters model : model =
+   fun model_data astate non_disj ->
+    let arrays =
+      if PulseNonDisjunctiveOperations.has_borrow_snapshots non_disj then
+        List.filter_map iters ~f:(fun iter -> collection_array iter astate)
+      else []
+    in
+    observing arrays model model_data astate non_disj
 
 
   let to_internal_pointer_deref path mode location iterator astate =
@@ -517,14 +546,8 @@ module Iterator = struct
 
   let distance ~desc first last : model_no_non_disj =
    fun ({path; location; ret= ret_id, _} as model_data) astate ->
-    let origin iter =
-      let open IOption.Let_syntax in
-      let* address, _ = Memory.find_edge_opt (fst iter) access astate in
-      let+ array, _ = Memory.find_edge_opt address Dereference astate in
-      array
-    in
     let same_origin =
-      match (origin first, origin last) with
+      match (collection_array first astate, collection_array last astate) with
       | Some first_array, Some last_array ->
           PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand first_array)
             (AbstractValueOperand last_array) astate
@@ -706,53 +729,50 @@ let is_std_function_on_modelled_iterators (_tenv, (proc_name : Procname.t)) _ =
       false
 
 
+(* the uses of an iterator: each one reads the collection that the iterator points into *)
+let iterator_use_matchers namespace class_name =
+  let open ProcnameDispatcher.Call in
+  let star ~desc iter = Iterator.reads_through [iter] (Iterator.operator_star ~desc iter) in
+  let step direction ~desc iter =
+    Iterator.reads_through [iter] (Iterator.operator_step direction ~desc iter)
+  in
+  let compare_positions comparison ~desc lhs rhs =
+    Iterator.reads_through [lhs; rhs] (Iterator.operator_compare comparison ~desc lhs rhs)
+  in
+  let iterator () = capt_arg_payload_of_typ (-namespace &:: class_name) in
+  [ -namespace &:: class_name &:: "operator*" <>$ capt_arg_payload
+    $--> star ~desc:"iterator operator*"
+  ; -namespace &:: class_name &:: "operator->" <>$ capt_arg_payload
+    $--> star ~desc:"iterator operator->"
+  ; -namespace &:: class_name &:: "operator++" <>$ capt_arg_payload
+    $--> step `PlusPlus ~desc:"iterator operator++"
+  ; -namespace &:: class_name &:: "operator--" <>$ capt_arg_payload
+    $--> step `MinusMinus ~desc:"iterator operator--"
+  ; -namespace &:: "operator==" $ iterator () $+ iterator ()
+    $--> compare_positions `Equal ~desc:"iterator operator=="
+  ; -namespace &:: "operator!=" $ iterator () $+ iterator ()
+    $--> compare_positions `NotEqual ~desc:"iterator operator!=" ]
+
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
-  [ -"std" &:: "__wrap_iter" &:: "__wrap_iter" $ capt_arg_payload $+ capt_arg_payload
-    $+...$--> Iterator.constructor ~desc:"iterator constructor"
-  ; -"std" &:: "__wrap_iter" &:: "operator=" $ capt_arg_payload $+ capt_arg_payload
-    $--> Iterator.assign ~desc:"iterator operator="
-  ; -"std" &:: "__wrap_iter" &:: "operator*" <>$ capt_arg_payload
-    $--> Iterator.operator_star ~desc:"iterator operator*"
-  ; -"std" &:: "__wrap_iter" &:: "operator->" <>$ capt_arg_payload
-    $--> Iterator.operator_star ~desc:"iterator operator->"
-  ; -"std" &:: "__wrap_iter" &:: "operator++" <>$ capt_arg_payload
-    $--> Iterator.operator_step `PlusPlus ~desc:"iterator operator++"
-  ; -"std" &:: "__wrap_iter" &:: "operator--" <>$ capt_arg_payload
-    $--> Iterator.operator_step `MinusMinus ~desc:"iterator operator--"
-  ; -"std" &:: "operator=="
-    $ capt_arg_payload_of_typ (-"std" &:: "__wrap_iter")
-    $+ capt_arg_payload_of_typ (-"std" &:: "__wrap_iter")
-    $--> Iterator.operator_compare `Equal ~desc:"iterator operator=="
-  ; -"std" &:: "operator!="
-    $ capt_arg_payload_of_typ (-"std" &:: "__wrap_iter")
-    $+ capt_arg_payload_of_typ (-"std" &:: "__wrap_iter")
-    $--> Iterator.operator_compare `NotEqual ~desc:"iterator operator!="
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "__normal_iterator" $ capt_arg_payload
-    $+ capt_arg_payload
-    $+...$--> Iterator.constructor ~desc:"iterator constructor"
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator=" $ capt_arg_payload $+ capt_arg_payload
-    $--> Iterator.assign ~desc:"iterator operator="
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator*" <>$ capt_arg_payload
-    $--> Iterator.operator_star ~desc:"iterator operator*"
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator->" <>$ capt_arg_payload
-    $--> Iterator.operator_star ~desc:"iterator operator->"
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator++" <>$ capt_arg_payload
-    $--> Iterator.operator_step `PlusPlus ~desc:"iterator operator++"
-  ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator--" <>$ capt_arg_payload
-    $--> Iterator.operator_step `MinusMinus ~desc:"iterator operator--"
-  ; -"__gnu_cxx" &:: "operator=="
-    $ capt_arg_payload_of_typ (-"__gnu_cxx" &:: "__normal_iterator")
-    $+ capt_arg_payload_of_typ (-"__gnu_cxx" &:: "__normal_iterator")
-    $--> Iterator.operator_compare `Equal ~desc:"iterator operator=="
-  ; -"__gnu_cxx" &:: "operator!="
-    $ capt_arg_payload_of_typ (-"__gnu_cxx" &:: "__normal_iterator")
-    $+ capt_arg_payload_of_typ (-"__gnu_cxx" &:: "__normal_iterator")
-    $--> Iterator.operator_compare `NotEqual ~desc:"iterator operator!=" ]
-  @ arithmetic_matchers "std" "__wrap_iter"
-  @ arithmetic_matchers "__gnu_cxx" "__normal_iterator"
-  @ iterator_function_matchers @ algorithm_matchers
-  @ [ +is_std_function_on_modelled_iterators
-      &::.*++> Basic.unknown_call "standard library function on modelled iterators" ]
+  iterator_use_matchers "std" "__wrap_iter"
+  @ iterator_use_matchers "__gnu_cxx" "__normal_iterator"
+  @ List.map
+      ~f:(ProcnameDispatcher.Call.map_matcher ~f:lift_model)
+      ( [ -"std" &:: "__wrap_iter" &:: "__wrap_iter" $ capt_arg_payload $+ capt_arg_payload
+          $+...$--> Iterator.constructor ~desc:"iterator constructor"
+        ; -"std" &:: "__wrap_iter" &:: "operator=" $ capt_arg_payload $+ capt_arg_payload
+          $--> Iterator.assign ~desc:"iterator operator="
+        ; -"__gnu_cxx" &:: "__normal_iterator" &:: "__normal_iterator" $ capt_arg_payload
+          $+ capt_arg_payload
+          $+...$--> Iterator.constructor ~desc:"iterator constructor"
+        ; -"__gnu_cxx" &:: "__normal_iterator" &:: "operator=" $ capt_arg_payload
+          $+ capt_arg_payload
+          $--> Iterator.assign ~desc:"iterator operator=" ]
+      @ arithmetic_matchers "std" "__wrap_iter"
+      @ arithmetic_matchers "__gnu_cxx" "__normal_iterator"
+      @ iterator_function_matchers @ algorithm_matchers
+      @ [ +is_std_function_on_modelled_iterators
+          &::.*++> Basic.unknown_call "standard library function on modelled iterators" ] )
   |> List.map ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
-  |> List.map ~f:(ProcnameDispatcher.Call.map_matcher ~f:lift_model)

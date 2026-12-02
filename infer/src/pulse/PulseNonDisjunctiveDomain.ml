@@ -486,6 +486,31 @@ module IntraDomElt = struct
     |> Var.Set.elements
 
 
+  let is_borrow_copy CopyVar.{copied_into; copy_addr_opt; source_addr_opt} (spec : CopySpec.t) =
+    match (copied_into, copy_addr_opt, source_addr_opt, spec) with
+    | IntoVar _, Some _, Some _, Copied {from; node; _} ->
+        not
+          (PulseDiagnostic.unnecessary_copy_remedy_is_a_move ~from ~copied_into
+             ~in_conditional_arm:
+               (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
+                  (Stmt_node ConditionalStmtBranch) ) )
+    | _ ->
+        false
+
+
+  let fold_unmodified_borrow_copies {copy_map} ~init ~f =
+    CopyMap.fold
+      (fun (CopyVar.{copied_into; copy_addr_opt; source_addr_opt} as copy_var) spec acc ->
+        match (copied_into, copy_addr_opt, source_addr_opt) with
+        | IntoVar {copied_var}, Some copy, Some source when is_borrow_copy copy_var spec ->
+            f acc copied_var copy source
+        | _ ->
+            acc )
+      copy_map init
+
+
+  let has_unmodified_borrow_copies {copy_map} = CopyMap.exists is_borrow_copy copy_map
+
   let mark_parameter_as_modified ~is_modified ~var ({parameter_map} as astate_n) =
     let parameter_map =
       match ParameterMap.find_opt var parameter_map with
@@ -1045,6 +1070,12 @@ module IntraDom = struct
 
   let get_unmodified_copy_vars = get ~default:[] IntraDomElt.get_unmodified_copy_vars
 
+  let fold_unmodified_borrow_copies intra ~init ~f =
+    get ~default:init (IntraDomElt.fold_unmodified_borrow_copies ~init ~f) intra
+
+
+  let has_unmodified_borrow_copies = get ~default:false IntraDomElt.has_unmodified_borrow_copies
+
   let mark_parameter_as_modified ~is_modified ~var =
     map (IntraDomElt.mark_parameter_as_modified ~is_modified ~var)
 
@@ -1282,6 +1313,12 @@ let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied
 let mark_copies_into_var_as_modified var = map_intra (IntraDom.mark_copies_into_var_as_modified var)
 
 let get_unmodified_copy_vars {intra} = IntraDom.get_unmodified_copy_vars intra
+
+let fold_unmodified_borrow_copies {intra} ~init ~f =
+  IntraDom.fold_unmodified_borrow_copies intra ~init ~f
+
+
+let has_unmodified_borrow_copies {intra} = IntraDom.has_unmodified_borrow_copies intra
 
 let mark_parameter_as_modified ~is_modified ~var =
   map_intra (IntraDom.mark_parameter_as_modified ~is_modified ~var)

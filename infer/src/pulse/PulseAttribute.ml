@@ -306,7 +306,12 @@ module Attribute = struct
     | ReturnedFromUnknown of AbstractValue.t list
     (* [ret_v -> ReturnedFromUnknown \[v1; ..; vn\]] does not
          retain actuals [v1] to [vn] just like PropagateTaintFrom *)
-    | SourceOriginOfCopy of {source: AbstractValue.t; is_unmovable_source: bool}
+    | SourceOriginOfCopy of
+        { source: AbstractValue.t
+        ; is_unmovable_source: bool
+        ; callback_may_change_source: bool [@compare.ignore] [@equal.ignore] }
+    (* the copy-advice obligation never tells two states apart, so it takes no disjunct of its
+       own; [Attributes.add] replaces the attribute to set it *)
     | StaticType of Typ.Name.t
     | StdMoved
     | StdVectorErased of Trace.t
@@ -552,9 +557,10 @@ module Attribute = struct
           (Pp.seq ~sep:";" pp_taint_in) taints_in
     | ReturnedFromUnknown values ->
         F.fprintf f "ReturnedFromUnknown([%a])" (Pp.seq ~sep:";" AbstractValue.pp) values
-    | SourceOriginOfCopy {source; is_unmovable_source} ->
+    | SourceOriginOfCopy {source; is_unmovable_source; callback_may_change_source} ->
         F.fprintf f "copied of source %a" AbstractValue.pp source ;
-        if is_unmovable_source then F.pp_print_string f " (unmovable)"
+        if is_unmovable_source then F.pp_print_string f " (unmovable)" ;
+        if callback_may_change_source then F.pp_print_string f " (callback may change source)"
     | StaticType type_name ->
         F.fprintf f "StaticType %a" Typ.Name.pp type_name
     | StdMoved ->
@@ -1130,7 +1136,10 @@ module Attributes = struct
             update (FailureOutcome (FailureOriginSet.union_capped new_origins existing)) attrs
       | UnknownEffect _ when Option.is_some (find_rank attrs Attribute.std_vector_capacity_rank) ->
           add (update (StdVectorCapacity None) attrs) value
-      | Invalid (OptionalEmpty, _) | WrittenTo _ | StdVectorCapacity _ ->
+      | Invalid (OptionalEmpty, _)
+      | WrittenTo _
+      | StdVectorCapacity _
+      | SourceOriginOfCopy {callback_may_change_source= true; _} ->
           update value attrs
       | MustBeValid (_, _, Some Invalidation.FileDescriptorRelease)
         when Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
@@ -1290,7 +1299,13 @@ module Attributes = struct
 
   let get_source_origin_of_copy =
     get_by_rank Attribute.copy_origin_rank ~dest:(function[@warning "-partial-match"]
-        | SourceOriginOfCopy {source; is_unmovable_source} -> (source, is_unmovable_source) )
+        | SourceOriginOfCopy {source; is_unmovable_source; _} -> (source, is_unmovable_source) )
+
+
+  let callback_may_change_copy_source attrs =
+    get_by_rank Attribute.copy_origin_rank attrs ~dest:(function[@warning "-partial-match"]
+        | SourceOriginOfCopy {callback_may_change_source; _} -> callback_may_change_source )
+    |> Option.value ~default:false
 
 
   let get_address_of_stack_variable =
