@@ -746,3 +746,7 @@ let of_protobuf s =
 module SQLite = SqliteUtils.MarshalledDataNOTForComparison (struct
   type nonrec t = t
 end)
+
+let () =
+  CaptureFormat.attributes_payload :=
+    fun stored -> CaptureFormat.payload ProcAttributes (to_protobuf (SQLite.deserialize stored))

@@ -52,3 +52,22 @@ val payload : kind -> string -> string
 
 val die_malformed : kind -> string -> 'a
 (** dies with a uniform message for a payload that does not decode *)
+
+(** {2 The duplicate-row tie-break}
+
+    When two rows of a database compete for one procedure, the one with a CFG wins; if both or
+    neither have one, the one whose attributes have the greater protobuf payload, then the one whose
+    body (CFG and callees) has the greater payload, so that the row kept does not depend on the
+    order of the captures (see [DBWriter]). *)
+
+val attributes_payload : (Sqlite3.Data.t -> string) ref
+(** the protobuf payload of stored procedure attributes; set by [ProcAttributes], which depends on
+    this module *)
+
+val body_payload : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref
+(** the same for a stored CFG (possibly NULL) and its callees, the CFG's length first; set by
+    [Procdesc] *)
+
+val register_sqlite_functions : Sqlite3.db -> unit
+(** registers [attr_key(proc_attributes)] = {!attributes_payload} and [body_key(cfg, callees)] =
+    {!body_payload} on a connection *)

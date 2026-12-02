@@ -275,6 +275,8 @@ end = struct
           Sqlite3.db_open ~mode:`NO_CREATE ~cache:`PRIVATE ~mutex ?vfs:Config.sqlite_vfs ~uri:true
             db_path )
     in
+    (* the duplicate-procedure tie-break calls them (see [DBWriterCommand]) *)
+    CaptureFormat.register_sqlite_functions db ;
     Sqlite3.busy_timeout db Config.sqlite_lock_timeout ;
     SqliteUtils.exec db ~log:"mmap"
       ~stmt:(Printf.sprintf "PRAGMA mmap_size=%d" Config.sqlite_mmap_size) ;

@@ -104,6 +104,25 @@ let varint_limits _ =
   refuses "a varint overflowing 64 bits" nonzero (String.make 9 '\x80' ^ "\x02")
 
 
+(* {2 The tie-break key} *)
+
+(** the key of stored attributes is the protobuf payload of the attributes they decode to, and
+    encoding is deterministic: the same attributes always get the same key *)
+let attributes_key _ =
+  let attributes =
+    { (ProcAttributes.default (SourceFile.invalid __FILE__) (Procname.from_string_c_fun "keyed")) with
+      formals=
+        [(Mangled.from_string "x", Typ.mk_struct (class_name 1 ~is_union:true), Annot.Item.empty)]
+    }
+  in
+  let key = !CaptureFormat.attributes_payload (ProcAttributes.SQLite.serialize attributes) in
+  assert_equal ~msg:"the protobuf payload of the stored attributes"
+    (CaptureFormat.payload ProcAttributes (ProcAttributes.to_protobuf attributes))
+    key ;
+  assert_equal ~msg:"storing twice, same key" key
+    (!CaptureFormat.attributes_payload (ProcAttributes.SQLite.serialize attributes))
+
+
 (* {2 Type environments} *)
 
 let union_tenv () =
@@ -172,6 +191,7 @@ let tests =
        ; "attributes_round_trip" >:: attributes_round_trip
        ; "procnames_round_trip" >:: procnames_round_trip
        ; "varint_limits" >:: varint_limits
+       ; "attributes_key" >:: attributes_key
        ; "lookup_keeps_the_row's_name" >:: lookup_keeps_the_row's_name
        ; "absent_entry_name" >:: absent_entry_name
        ; "schema_pinned" >:: schema_pinned ]

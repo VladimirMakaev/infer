@@ -1601,6 +1601,20 @@ module SQLite = struct
     serialize t_opt
 end
 
+let () =
+  CaptureFormat.body_payload :=
+    fun ~cfg ~callees ->
+      let cfg =
+        Option.value_map (SQLite.deserialize cfg) ~default:"" ~f:(fun pdesc ->
+            CaptureFormat.payload Cfg (ProtobufCodec.to_bytes pdesc) )
+      and callees =
+        CaptureFormat.payload ProcnameList
+          (IRCodec.encode_procname_list (Procname.SQLiteList.deserialize callees))
+      in
+      (* the length first, so that no CFG and callees read as another pair *)
+      Printf.sprintf "%010d" (String.length cfg) ^ cfg ^ callees
+
+
 let load_uid_ =
   let load_statement db =
     Database.register_statement db "SELECT cfg FROM procedures WHERE proc_uid = :k"

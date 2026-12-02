@@ -151,3 +151,17 @@ let payload kind s =
         (Printf.sprintf "compressed with zstd dictionary %d, which this Infer does not have" id)
   | Some dict -> (
     try zstd_decompress id dict s header_length with Failure what -> die_malformed kind what )
+
+
+let attributes_payload : (Sqlite3.Data.t -> string) ref =
+  ref (fun _ -> L.die InternalError "no protobuf payload registered for procedure attributes")
+
+
+let body_payload : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref =
+  ref (fun ~cfg:_ ~callees:_ ->
+      L.die InternalError "no protobuf payload registered for procedure bodies" )
+
+
+let register_sqlite_functions db =
+  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!attributes_payload attributes)) ;
+  Sqlite3.create_fun2 db "body_key" (fun cfg callees -> BLOB (!body_payload ~cfg ~callees))
