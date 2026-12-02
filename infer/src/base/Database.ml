@@ -122,6 +122,61 @@ let do_in_db_dir db_path ~f =
   Utils.do_in_dir ~dir ~f:(fun () -> f base_name)
 
 
+(** The capture compatibility marker of a database: [PRAGMA user_version] is the capture schema
+    major version, and the one row of [capture_meta] holds the major and minor versions. *)
+let write_capture_marker db =
+  SqliteUtils.exec db ~log:"capture marker"
+    ~stmt:(Printf.sprintf "PRAGMA user_version=%d" CaptureFormat.major) ;
+  SqliteUtils.exec db ~log:"capture meta"
+    ~stmt:"CREATE TABLE IF NOT EXISTS capture_meta (major INTEGER NOT NULL, minor INTEGER NOT NULL)" ;
+  SqliteUtils.exec db ~log:"capture meta row"
+    ~stmt:
+      (Printf.sprintf "INSERT INTO capture_meta VALUES (%d, %d)" CaptureFormat.major
+         CaptureFormat.minor )
+
+
+let check_capture_marker db ~schema ~what =
+  let single_int sql =
+    let stmt = Sqlite3.prepare db sql in
+    match SqliteUtils.result_single_column_option db ~log:"capture marker" stmt with
+    | Some (INT i) ->
+        Some (Int64.to_int_exn i)
+    | _ ->
+        None
+  in
+  let user_version = single_int (Printf.sprintf "PRAGMA %s.user_version" schema) in
+  let has_meta =
+    Option.exists
+      (single_int
+         (Printf.sprintf
+            "SELECT count(*) FROM %s.sqlite_master WHERE type = 'table' AND name = 'capture_meta'"
+            schema ) )
+      ~f:(Int.equal 1)
+  in
+  let meta =
+    if has_meta then
+      let stmt = Sqlite3.prepare db (Printf.sprintf "SELECT major, minor FROM %s.capture_meta" schema) in
+      SqliteUtils.result_option db ~log:"capture meta" stmt ~read_row:(fun stmt ->
+          ( Sqlite3.column_int stmt 0 , Sqlite3.column_int stmt 1 ) )
+    else None
+  in
+  let refuse found =
+    L.die UserError
+      "%s was not written by a compatible Infer (%s); this Infer reads capture schema %d.0 to %d.%d. \
+       Recapture with this Infer.@."
+      what found CaptureFormat.major CaptureFormat.major CaptureFormat.minor
+  in
+  match (user_version, meta) with
+  | Some v, Some (major, minor)
+    when Int.equal v CaptureFormat.major && Int.equal major CaptureFormat.major
+         && minor <= CaptureFormat.minor ->
+      ()
+  | _, Some (major, minor) ->
+      refuse (Printf.sprintf "capture schema %d.%d" major minor)
+  | _, None ->
+      refuse "no capture schema marker"
+
+
 let create_db location id =
   let final_db_path = get_db_path location id in
   let pid = IUnix.getpid () in
@@ -138,6 +193,7 @@ let create_db location id =
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
   create_tables db id ;
+  write_capture_marker db ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with
@@ -275,6 +331,7 @@ end = struct
           Sqlite3.db_open ~mode:`NO_CREATE ~cache:`PRIVATE ~mutex ?vfs:Config.sqlite_vfs ~uri:true
             db_path )
     in
+    check_capture_marker db ~schema:"main" ~what:(Printf.sprintf "The database '%s'" db_path) ;
     (* the duplicate-procedure tie-break calls them (see [DBWriterCommand]) *)
     CaptureFormat.register_sqlite_functions db ;
     Sqlite3.busy_timeout db Config.sqlite_lock_timeout ;

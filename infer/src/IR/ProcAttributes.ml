@@ -760,7 +760,3 @@ module SQLite = struct
     | data ->
         IRCodecDirect.not_a_row ProcAttributes data
 end
-
-let () =
-  CaptureFormat.canonical_attributes :=
-    fun stored -> CaptureFormat.payload ProcAttributes (to_protobuf (SQLite.deserialize stored))

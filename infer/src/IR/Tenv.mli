@@ -191,7 +191,7 @@ val of_protobuf : CaptureFormat.kind -> string -> t
 (** Dies on a row whose header or zstd frame (content size, checksum) is wrong, which covers every
     byte of the row. Lazy: a struct is decoded strictly, and its values checked, when first looked
     up (see {!force}), so a malformed struct that is never looked up is not reported;
-    [infer debug --capture-roundtrip] decodes them all. Of entries with equal names, the last one is
+    [--capture-check-codec] decodes them all before capture stores the row. Of entries with equal names, the last one is
     the struct of that name, under its own name. *)
 
 val equal_for_codec : t -> t -> bool

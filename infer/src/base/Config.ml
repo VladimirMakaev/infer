@@ -1007,14 +1007,6 @@ and capture_check_codec =
      every value every test captures."
 
 
-and capture_roundtrip =
-  CLOpt.mk_bool ~long:"capture-roundtrip"
-    ~in_help:InferCommand.[(Debug, manual_debug_procedures)]
-    "Check that every value of the capture database, and the global type environment, decodes to \
-     the same value after a round trip through the protobuf capture format, and that values stored \
-     in protobuf re-encode to the same bytes. Fails if any does not."
-
-
 and capture_llair =
   CLOpt.mk_path_opt ~long:"capture-llair" ~meta:"path"
     "Generate a SIL program from a Llair program obtained from running sledge, for example with \
@@ -4161,8 +4153,6 @@ and capture = !capture
 and capture_block_list = match capture_block_list with k, r -> (k, !r)
 
 and capture_check_codec = !capture_check_codec
-
-and capture_roundtrip = !capture_roundtrip
 
 and capture_llair = !capture_llair
 

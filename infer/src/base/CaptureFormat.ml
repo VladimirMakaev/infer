@@ -31,7 +31,7 @@ let protos_digest =
           ; [%blob "../captureproto/capture_row.proto"] ] ) )
 
 
-let header_length = String.length magic + 1 + 1 + 1
+let header_length = String.length magic + 1 + 2 + 1
 
 let code_of_kind = function
   | ProcAttributes ->
@@ -110,8 +110,9 @@ let wrap kind payload =
   Bytes.From_string.blit ~src:magic ~src_pos:0 ~dst:b ~dst_pos:0 ~len:(String.length magic) ;
   let pos = String.length magic in
   Bytes.set b pos (Char.of_int_exn major) ;
-  Bytes.set b (pos + 1) (Char.of_int_exn minor) ;
-  Bytes.set b (pos + 2) (Char.of_int_exn (code_of_kind kind)) ;
+  Bytes.set b (pos + 1) (Char.of_int_exn (minor lsr 8)) ;
+  Bytes.set b (pos + 2) (Char.of_int_exn (minor land 0xff)) ;
+  Bytes.set b (pos + 3) (Char.of_int_exn (code_of_kind kind)) ;
   Bytes.From_string.blit ~src:frame ~src_pos:0 ~dst:b ~dst_pos:header_length
     ~len:(String.length frame) ;
   Bytes.unsafe_to_string ~no_mutation_while_string_reachable:b
@@ -127,13 +128,14 @@ let payload kind s =
     die_malformed kind "no protobuf header: captured by an older Infer, or not by Infer; recapture" ;
   if n < header_length then die_malformed kind (Printf.sprintf "truncated header (%d bytes)" n) ;
   let pos = String.length magic in
-  let row_major = Char.to_int s.[pos] and row_minor = Char.to_int s.[pos + 1] in
+  let row_major = Char.to_int s.[pos]
+  and row_minor = (Char.to_int s.[pos + 1] lsl 8) lor Char.to_int s.[pos + 2] in
   if row_major <> major || row_minor > minor then
     die_malformed kind
       (Printf.sprintf
          "written with schema %d.%d, this Infer reads %d.0 to %d.%d; recapture with this Infer"
          row_major row_minor major major minor ) ;
-  let row_kind = Char.to_int s.[pos + 2] in
+  let row_kind = Char.to_int s.[pos + 3] in
   ( match kind_of_code row_kind with
   | Some k when equal_kind k kind ->
       ()
@@ -151,15 +153,24 @@ let payload kind s =
     try zstd_decompress id dict s header_length with Failure what -> die_malformed kind what )
 
 
-let canonical_attributes : (Sqlite3.Data.t -> string) ref =
-  ref (fun _ -> L.die InternalError "no canonical key registered for procedure attributes")
+(** the tie-break keys: the decompressed payloads, compared as bytes *)
+let attributes_key : Sqlite3.Data.t -> string = function
+  | BLOB s ->
+      payload ProcAttributes s
+  | data ->
+      die_malformed ProcAttributes
+        (Printf.sprintf "a %s value where a BLOB was expected" (Sqlite3.Data.to_string_debug data))
 
 
-let canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref =
-  ref (fun ~cfg:_ ~callees:_ ->
-      L.die InternalError "no canonical key registered for procedure bodies" )
+let body_key ~(cfg : Sqlite3.Data.t) ~(callees : Sqlite3.Data.t) =
+  let cfg = match cfg with NULL -> "" | BLOB s -> payload Cfg s | _ -> die_malformed Cfg "not a BLOB"
+  and callees =
+    match callees with BLOB s -> payload ProcnameList s | _ -> die_malformed ProcnameList "not a BLOB"
+  in
+  (* the length first, so that no CFG and callees read as another pair *)
+  Printf.sprintf "%010d" (String.length cfg) ^ cfg ^ callees
 
 
 let register_sqlite_functions db =
-  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (!canonical_attributes attributes)) ;
-  Sqlite3.create_fun2 db "body_key" (fun cfg callees -> BLOB (!canonical_body ~cfg ~callees))
+  Sqlite3.create_fun1 db "attr_key" (fun attributes -> BLOB (attributes_key attributes)) ;
+  Sqlite3.create_fun2 db "body_key" (fun cfg callees -> BLOB (body_key ~cfg ~callees))

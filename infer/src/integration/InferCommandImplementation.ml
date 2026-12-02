@@ -9,17 +9,11 @@ module L = Logging
 module F = Format
 
 let debug () =
-  if
-    not
-      Config.(
-        global_tenv || procedures || source_files || capture_roundtrip
-        || Option.is_some export_textual )
-  then
+  if not Config.(global_tenv || procedures || source_files || Option.is_some export_textual) then
     L.die UserError
-      "Expected at least one of '--global-tenv', '--procedures', '--source-files', \
-       '--capture-roundtrip' or '--export-textual'.@\n"
+      "Expected at least one of '--global-tenv', '--procedures', '--source-files' or \
+       '--export-textual'.@\n"
   else (
-    if Config.capture_roundtrip then CaptureRoundtrip.run () ;
     ( if Config.global_tenv then
         match Tenv.Global.load () with
         | None ->

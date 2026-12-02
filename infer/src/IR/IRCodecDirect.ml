@@ -33,8 +33,7 @@ module L = Logging
       and an intern-table entry when something decoded refers to it.
 
     So a malformed value that nothing ever decodes (an unused intern entry, a struct never looked
-    up) is not reported by the analysis. [infer debug --capture-roundtrip] and
-    [--capture-check-codec] are the full validators: they decode every entry of every row.
+    up) is not reported by the analysis. [--capture-check-codec] is the full validator: it decodes every entry of every row before capture stores it.
 
     Intern tables are indexed, not decoded: entry [i] of a table is decoded on its first use only.
     So a reader that touches part of a row (one struct of a type environment) decodes only what that
@@ -1173,7 +1172,7 @@ let procname_list s =
 
 
 (** decode every intern-table entry of a stored row, whether anything refers to it or not: the full
-    check of [infer debug --capture-roundtrip], beyond what the analysis decodes *)
+    check of [--capture-check-codec], beyond what the analysis decodes *)
 let decode_every_entry kind stored =
   guard kind (fun () ->
       let d = row ~repeated:(-1) kind stored ~f:(fun c key -> skip c (key land 7)) in

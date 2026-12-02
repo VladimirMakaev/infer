@@ -104,24 +104,20 @@ let varint_limits _ =
   refuses "a varint overflowing 64 bits" nonzero (String.make 9 '\x80' ^ "\x02")
 
 
-(* {2 The tie-break key does not depend on the bytes} *)
+(* {2 The tie-break key} *)
 
-let canonical_attributes_key _ =
+(** the key of stored attributes is their decompressed payload, and encoding is deterministic: the
+    same attributes always get the same key *)
+let attributes_key _ =
   let attributes =
-    { (ProcAttributes.default (SourceFile.invalid __FILE__) (Procname.from_string_c_fun "keyed")) with
-      formals=
-        [(Mangled.from_string "x", Typ.mk_struct (class_name 1 ~is_union:true), Annot.Item.empty)]
+    {(ProcAttributes.default (SourceFile.invalid __FILE__) (Procname.from_string_c_fun "keyed")) with
+      formals= [(Mangled.from_string "x", Typ.mk_struct (class_name 1 ~is_union:true), Annot.Item.empty)]
     }
   in
   let stored = ProcAttributes.to_protobuf attributes in
-  (* the same value with the two fields of the row (tables, attributes) in the other order *)
-  let swapped =
-    CaptureTenvTests.fields (CaptureFormat.payload ProcAttributes stored)
-    |> List.rev |> CaptureTenvTests.pack |> CaptureFormat.wrap ProcAttributes
-  in
-  assert_bool "the two encodings differ" (not (String.equal stored swapped)) ;
-  let key s = !CaptureFormat.canonical_attributes (Sqlite3.Data.BLOB s) in
-  assert_equal ~msg:"fields in another order, same key" (key stored) (key swapped)
+  let key s = CaptureFormat.attributes_key (Sqlite3.Data.BLOB s) in
+  assert_equal ~msg:"the decompressed payload" (CaptureFormat.payload ProcAttributes stored) (key stored) ;
+  assert_equal ~msg:"encoding twice, same key" (key stored) (key (ProcAttributes.to_protobuf attributes))
 
 
 (* {2 Type environments} *)
@@ -192,7 +188,7 @@ let tests =
        ; "attributes_round_trip" >:: attributes_round_trip
        ; "procnames_round_trip" >:: procnames_round_trip
        ; "varint_limits" >:: varint_limits
-       ; "canonical_attributes_key" >:: canonical_attributes_key
+       ; "attributes_key" >:: attributes_key
        ; "lookup_keeps_the_row's_name" >:: lookup_keeps_the_row's_name
        ; "absent_entry_name" >:: absent_entry_name
        ; "schema_pinned" >:: schema_pinned ]

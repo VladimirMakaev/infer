@@ -14,8 +14,8 @@
 4. The same for known attribute fields with the wrong wire type (in CFGs and in attribute rows),
    field keys past their limits, fields the schema does not have, a second occurrence of a singular
    field, and the row header and zstd frame (schema version, dictionary, checksum, truncation).
-5. An intern-table entry nobody refers to is not decoded by the analysis, but `infer debug
-   --capture-roundtrip` decodes it and reports it.
+5. An intern-table entry nobody refers to is not decoded by the analysis (--capture-check-codec
+   decodes every entry when the row is captured).
 
 Rows are decompressed and recompressed with the zstd command-line tool and the dictionaries of the
 schema (infer/src/captureproto/dict).
@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 infer, results, proto_dir, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
-HEADER = 7  # "\0IPB", schema major, schema minor, payload kind; then one zstd frame
+HEADER = 8  # "\0IPB", schema major, schema minor (2 bytes, big endian), payload kind; then a zstd frame
 failures = []
 
 
@@ -237,11 +237,11 @@ def with_class_info(info):
 
 TENV = "malformed protobuf Tenv in the capture database"
 dst = corrupt("tenv-unknown-case", "source_files", "source_file", source, "type_environment", with_class_info(b"\xa0\x06\x01"))
-run("tenv unknown case: infer debug --capture-roundtrip", ["debug", "-o", str(dst), "--capture-roundtrip"], True, TENV)
+run("tenv unknown case: infer debug", ["debug", "-o", str(dst), "--source-files", "--source-files-type-environment"], True, TENV)
 run("tenv unknown case: infer analyze", ["analyze", "-o", str(dst)], True, TENV)
-run("tenv unknown case: diagnostic", ["debug", "-o", str(dst), "--capture-roundtrip"], True, "no class info case 100 with wire type 0")
+run("tenv unknown case: diagnostic", ["debug", "-o", str(dst), "--source-files", "--source-files-type-environment"], True, "no class info case 100 with wire type 0")
 dst = corrupt("tenv-truncated-field", "source_files", "source_file", source, "type_environment", with_class_info(b"\x12\x05\x08\x01"))
-run("tenv nested message running past its parent: infer debug --capture-roundtrip", ["debug", "-o", str(dst), "--capture-roundtrip"], True, TENV)
+run("tenv nested message running past its parent: infer debug", ["debug", "-o", str(dst), "--source-files", "--source-files-type-environment"], True, TENV)
 
 # 4. strictness of every other part of a row (review r2): known fields of the attributes with the
 #    wrong wire type, field keys and varints at and past their limits, an unused intern-table entry
@@ -273,7 +273,7 @@ def must_fail(label, column, key, value, what, diagnostic):
     dst = corrupt(label, table, key_column, key, column, value)
     cmd = (["debug", "-o", str(dst), "--procedures", "--procedures-cfg"] if column == "cfg"
            else ["debug", "-o", str(dst), "--procedures", "--procedures-attributes"] if column == "proc_attributes"
-           else ["debug", "-o", str(dst), "--capture-roundtrip"])
+           else ["debug", "-o", str(dst), "--source-files", "--source-files-type-environment"])
     run(f"{label}: infer debug", cmd, True, what)
     run(f"{label}: infer analyze", ["analyze", "-o", str(dst)], True, what)
     run(f"{label}: diagnostic", cmd, True, diagnostic)
@@ -332,9 +332,9 @@ def with_dictionary(frame, dict_id):
     return bytes(frame)
 
 
-must_fail("newer schema minor", "cfg", uid, row[:5] + b"\x01" + row[6:], CFG, "written with schema 1.1")
+must_fail("newer schema minor", "cfg", uid, row[:5] + b"\x00\x01" + row[7:], CFG, "written with schema 1.1")
 must_fail("other schema major", "cfg", uid, row[:4] + b"\x02" + row[5:], CFG, "written with schema 2.0")
-must_fail("payload of another kind", "cfg", uid, row[:6] + b"\x01" + row[7:], CFG, "the value holds a ProcAttributes")
+must_fail("payload of another kind", "cfg", uid, row[:7] + b"\x01" + row[8:], CFG, "the value holds a ProcAttributes")
 must_fail("unknown zstd dictionary", "cfg", uid, frame_edit(row, lambda f: with_dictionary(f, 99)), CFG,
           "zstd dictionary 99, which this Infer does not have")
 must_fail("wrong checksum", "cfg", uid, frame_edit(row, lambda f: bytes(f[:-1] + bytes([f[-1] ^ 1]))), CFG,
@@ -346,7 +346,7 @@ must_fail("a Marshal value (an older Infer)", "cfg", uid, b"\x84\x95\xa6\xbe" + 
           "no protobuf header: captured by an older Infer")
 
 # an intern-table entry nobody refers to, malformed inside (Tables.types = 1, Typ.desc = 1 announcing
-# one missing byte): the analysis never decodes it, the round-trip check decodes every entry
+# one missing byte): the analysis never decodes it
 UNUSED = enc_varint((1 << 3) | 2) + b"\x02\x0a\x01"
 
 
@@ -358,8 +358,6 @@ for label, column, key, stored in (("CFG", "cfg", uid, row), ("tenv", "type_envi
     table, key_column = ("source_files", "source_file") if column == "type_environment" else ("procedures", "proc_uid")
     dst = corrupt(f"unused-entry-{label}", table, key_column, key, column, with_unused_type(stored))
     run(f"unused malformed type-table entry, {label}: infer analyze", ["analyze", "-o", str(dst)], False, "")
-    run(f"unused malformed type-table entry, {label}: infer debug --capture-roundtrip",
-        ["debug", "-o", str(dst), "--capture-roundtrip"], True, "runs past its message")
 
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

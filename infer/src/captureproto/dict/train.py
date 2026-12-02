@@ -50,7 +50,7 @@ DICTIONARIES = {
 
 MAX_DICT = 112640  # the zstd default
 MAGIC = b"\x00IPB"
-HEADER = len(MAGIC) + 1 + 1 + 1  # magic, schema major, schema minor, payload kind
+HEADER = len(MAGIC) + 1 + 2 + 1  # magic, schema major, schema minor (2 bytes), payload kind
 
 
 def frame_content_size(frame):

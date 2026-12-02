@@ -13,7 +13,7 @@ open! IStd
     frame:
 
     {v
-    "\000IPB" <schema major: 1 byte> <schema minor: 1 byte> <payload kind: 1 byte> <zstd frame>
+    "\000IPB" <schema major: 1 byte> <schema minor: 2 bytes, big endian> <payload kind: 1 byte> <zstd frame>
     v}
 
     The frame records its content size and a checksum of its content, which the reader verifies, and
@@ -23,10 +23,10 @@ open! IStd
     header (a Marshal blob of an older Infer) is refused.
 
     When two rows of a database compete for one procedure, the one with a CFG wins; if both or
-    neither have one, the one whose attributes have the greater canonical key
-    ({!canonical_attributes}), then the one whose body has the greater canonical key
-    ({!canonical_body}). So the row kept depends neither on the order of the captures nor on the
-    bytes of the rows (see [DBWriter]). *)
+    neither have one, the one whose attributes have the greater key ({!attributes_key}), then the
+    one whose body has the greater key ({!body_key}): their decompressed payloads, which this
+    build's encoder writes deterministically. So the row kept does not depend on the order of the
+    captures (see [DBWriter]). *)
 
 (** What a stored value holds; a value decoded as the wrong kind is refused. *)
 type kind = ProcAttributes | Cfg | ProcnameList | Tenv | IntegerWidths | GlobalTenv
@@ -60,14 +60,13 @@ val payload : kind -> string -> string
 val die_malformed : kind -> string -> 'a
 (** dies with a uniform message for a payload that does not decode *)
 
-val canonical_attributes : (Sqlite3.Data.t -> string) ref
-(** the duplicate-row tie-break key of stored procedure attributes: the protobuf payload of the
-    attributes they decode to, so it does not depend on the bytes they were stored in; set by
-    [ProcAttributes], which depends on this module *)
+val attributes_key : Sqlite3.Data.t -> string
+(** the duplicate-row tie-break key of stored procedure attributes: their decompressed payload *)
 
-val canonical_body : (cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string) ref
+val body_key : cfg:Sqlite3.Data.t -> callees:Sqlite3.Data.t -> string
 (** the same for a stored CFG (possibly NULL) and its callees, compared when the attributes are
-    equal; set by [Procdesc] *)
+    equal *)
 
 val register_sqlite_functions : Sqlite3.db -> unit
-(** registers [attr_key(proc_attributes)] and [body_key(cfg, callees)] on a connection *)
+(** registers [attr_key(proc_attributes)] = {!attributes_key} and [body_key(cfg, callees)] =
+    {!body_key} on a connection *)
