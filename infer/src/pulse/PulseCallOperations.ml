@@ -595,6 +595,18 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
         havoc_actual_if_ptr ~index actual_typ None astate )
   in
+  (* The arguments passed in [...] have no formal, so their own static type is all that says what
+     the callee may do with them. A pointer to non-const is handled exactly like one passed to a
+     declared non-const pointer parameter: it may be written through, e.g. as an out-parameter, so
+     what it reaches is havoc'd and the call is no longer taken to return the same value for the
+     same arguments. A pointer to const, such as a [c_str()] handed to a logger, cannot be written
+     through and is left alone, as is anything that is not a pointer. *)
+  let havoc_variadic_actuals ~index variadic_actuals astate =
+    List.foldi variadic_actuals ~init:astate ~f:(fun i astate ((_, typ) as actual_typ) ->
+        if Typ.is_pointer typ && not (Typ.is_ptr_to_const typ) then
+          havoc_actual_if_ptr ~index:(index + i) actual_typ None astate
+        else astate )
+  in
   let forget_file_descriptors_owned_by_result astate =
     (* an object returned by the callee may own the descriptors passed to it, as with
        [BIO_new_socket(fd, BIO_CLOSE)], unlike raw memory such as the result of [mmap] *)
@@ -655,13 +667,24 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     ( match (actuals, formals_opt) with
       | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
           (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
-         only *)
+         only, whether the others are declared parameters or passed in [...] *)
           let formal_opt = Option.bind formals_opt ~f:List.hd in
           havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (
-          let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+          let actuals, variadic_actuals =
+            match Lazy.force callee_attrs with
+            | Some {ProcAttributes.is_clang_variadic= true; is_defined} ->
+                let actuals, variadic_actuals =
+                  split_variadic_actuals callee_pname_opt ~formals ~actuals
+                in
+                (* only a callee without a body: a definition that gets here because its analysis
+                   was skipped or gave no summary is not one whose code is unknown *)
+                (actuals, if is_defined then [] else variadic_actuals)
+            | _ ->
+                (actuals, [])
+          in
           match
             List.fold2 actuals formals ~init:(0, astate)
               ~f:(fun (index, astate) actual_typ formal ->
@@ -670,8 +693,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           | Unequal_lengths ->
               print_arity_mismatch_message callee_pname_opt ~formals ~actuals ;
               havoc_actuals_without_typ_info astate
-          | Ok (_, result) ->
-              result ) )
+          | Ok (_, astate) when List.is_empty variadic_actuals ->
+              astate
+          | Ok (index, astate) ->
+              havoc_variadic_actuals ~index variadic_actuals astate ) )
     |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
     |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
   in
