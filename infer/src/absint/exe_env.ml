@@ -18,6 +18,16 @@ let clear_caches () =
   SourceFile.Cache.clear int_widths_map
 
 
+let clear_caches_except source =
+  let keep_only cache =
+    let kept = SourceFile.Cache.lookup cache source in
+    SourceFile.Cache.clear cache ;
+    Option.iter kept ~f:(SourceFile.Cache.add cache source)
+  in
+  keep_only tenvs_map ;
+  keep_only int_widths_map
+
+
 let[@alert "-tenv"] get_source_tenv source =
   match SourceFile.Cache.lookup tenvs_map source with
   | Some tenv_opt ->
