@@ -184,14 +184,19 @@ let apply_unknown_callee_effect_on_actuals ~desc hist actuals astate =
 
 
 let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_typ} actuals : model =
- fun {path; analysis_data; location; ret= (ret_id, _) as ret; dispatch_call_eval_args} astate
-     non_disj ->
+ fun { path
+     ; analysis_data
+     ; location
+     ; ret= (ret_id, _) as ret
+     ; dispatch_call_eval_args
+     ; callee_procname } astate non_disj ->
   match c_function_of_ptr function_ptr astate with
   | Some callee_proc_name ->
       dispatch_call_eval_args analysis_data path ret (Const (Cfun callee_proc_name)) actuals
         location CallFlags.default astate non_disj (Some callee_proc_name)
   | None ->
       (* we don't know what procname this function pointer resolves to *)
+      PulseCallOperations.log_fnptr_model location callee_procname ;
       let res =
         (* dereference call expression to catch nil issues *)
         let<+> astate, _ =

@@ -48,6 +48,30 @@ let%test_unit "unresolved expression is identified without inventing a callee" =
       (Format.asprintf "expression:%a" Exp.pp exp) )
 
 
+let%test_unit "unresolved models identify their placeholders, not a resolved target" =
+  List.iter
+    BuiltinDecl.[__call_c_function_ptr; __call_objc_block; __infer_ptr_to_member_call]
+    ~f:(fun model_proc ->
+      let json = PulseCallOperations.fnptr_model_log_message model_proc |> observation in
+      assert (String.equal (field "reason" json |> Yojson.Safe.Util.to_string) "FnPtrModel") ;
+      assert (
+        String.equal
+          (field "callee_id" json |> Yojson.Safe.Util.to_string)
+          ("model:" ^ Procname.to_unique_id model_proc) ) )
+
+
+let%test_unit "generic unknown records stay distinct from unresolved models" =
+  let exp = Exp.Var (Ident.create_fresh Ident.knormal) in
+  let unknown =
+    PulseCallOperations.unknown_call_log_message (SkippedUnknownCall exp) |> observation
+  in
+  let model =
+    PulseCallOperations.fnptr_model_log_message BuiltinDecl.__call_c_function_ptr |> observation
+  in
+  assert (String.equal (field "reason" unknown |> Yojson.Safe.Util.to_string) "Unknown") ;
+  assert (not (Yojson.Safe.equal unknown model))
+
+
 let%test_unit "empty and dropped flags remain independent" =
   List.iter
     [(true, false); (false, true); (true, true)]

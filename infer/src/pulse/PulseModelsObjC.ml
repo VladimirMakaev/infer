@@ -225,7 +225,7 @@ let check_arg_not_nil (value, value_hist) ~desc : model_no_non_disj =
 
 
 let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
- fun {path; analysis_data; location; ret= (ret_id, _) as ret} astate non_disj ->
+ fun {path; analysis_data; location; ret= (ret_id, _) as ret; callee_procname} astate non_disj ->
   let block = fst block_ptr_hist in
   let callee_proc_name_opt =
     match PulseArithmetic.get_dynamic_type block astate with
@@ -249,6 +249,7 @@ let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
       (astate, non_disj)
   | _ ->
       (* we don't know what procname this block resolves to *)
+      PulseCallOperations.log_fnptr_model location callee_procname ;
       let res =
         (* dereference call expression to catch nil issues *)
         let<+> astate, _ =
