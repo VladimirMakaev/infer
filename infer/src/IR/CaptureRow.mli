@@ -21,4 +21,15 @@ val encode_callees : Procname.t list -> string
 
 val decode_callees : string -> Procname.t list
 
-val roots : (string * CaptureWire.Desc.card * CaptureWire.Desc.t Lazy.t) list
+type proc = {attributes: ProcAttributes.t; cfg: Procdesc.t option; callees: Procname.t list}
+
+val encode_proc : proc -> string
+(** one row, and so one zstd frame, per procedure *)
+
+val decode_proc : string -> proc
+
+val decode_proc_attributes : string -> ProcAttributes.t
+(** the attributes of a procedure row alone: the CFG and callees are skipped unread, and only the
+    intern entries the attributes reach are decoded *)
+
+val roots : (string * (string * int * CaptureWire.Desc.card * CaptureWire.Desc.t Lazy.t) list) list

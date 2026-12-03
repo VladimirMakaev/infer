@@ -756,3 +756,7 @@ TypTypeQuals.is_restrict 3 implicit bool absent=default
 TypTypeQuals.is_volatile 4 implicit bool absent=default
 Var.logicalVar 1 member Ident oneof absent=-
 Var.programVar 2 member Pvar oneof absent=-
+ProcRow.tables 1 implicit Tables absent=empty
+ProcRow.attributes 2 implicit ProcAttributes absent=malformed
+ProcRow.cfg 3 optional Procdesc absent=None
+ProcRow.callees 4 repeated uint32 table=procnames absent=[]

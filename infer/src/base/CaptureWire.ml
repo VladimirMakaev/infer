@@ -404,6 +404,26 @@ module Dec = struct
 
   let missing d n = fail d "required field %d is missing" n
 
+  (** skip every remaining field of the current message, unread: a partial read (an attributes-only
+      read of a procedure row) *)
+  let skip_rest d =
+    while d.key <> -1 do
+      ( match wt d with
+      | 0 ->
+          ignore (varint64 d)
+      | 1 ->
+          if d.pos + 8 > d.limit then fail d "truncated fixed64" ;
+          d.pos <- d.pos + 8
+      | 2 ->
+          let len = varint d in
+          if len < 0 || d.pos + len > d.limit then fail d "length %d past the end" len ;
+          d.pos <- d.pos + len
+      | w ->
+          fail d "field %d: wire type %d" (num d) w ) ;
+      read_key d
+    done
+
+
   let finish d what =
     if d.key <> -1 then fail d "%s: field %d out of order, duplicated or unknown" what (num d)
     else if d.pos <> d.limit then fail d "%s: trailing bytes" what

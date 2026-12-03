@@ -45,7 +45,7 @@ let upper_snake s =
 
 
 (** walk the descriptors from the roots, collecting messages and enums *)
-let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
+let build (roots : (string * (string * int * D.card * D.t Lazy.t) list) list) : schema =
   let messages = Hashtbl.create (module String) in
   let enums = Hashtbl.create (module String) in
   let order = ref [] in
@@ -187,20 +187,24 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
     {name= f.fname; number= f.number; label; ptype; table; absent}
   in
   let table_fields = ref [] in
-  List.iter roots ~f:(fun (row, card, payload) ->
-      let label, ptype, table, absent =
-        type_of ~parent:row ~fname:"payload" card (Lazy.force payload)
+  List.iter roots ~f:(fun (row, payloads) ->
+      let payload_fields =
+        List.map payloads ~f:(fun (name, number, card, payload) ->
+            let label, ptype, table, absent =
+              type_of ~parent:row ~fname:name card (Lazy.force payload)
+            in
+            {name; number; label; ptype; table; absent} )
       in
       add_message
         { mname= row
         ; fields=
-            [ { name= "tables"
-              ; number= 1
-              ; label= Implicit
-              ; ptype= "Tables"
-              ; table= None
-              ; absent= "empty" }
-            ; {name= "payload"; number= 2; label; ptype; table; absent} ]
+            { name= "tables"
+            ; number= 1
+            ; label= Implicit
+            ; ptype= "Tables"
+            ; table= None
+            ; absent= "empty" }
+            :: payload_fields
         ; oneof= false
         ; mpos= "CaptureRow" } ) ;
   Array.iteri CaptureWire.Row.tables ~f:(fun i t ->

@@ -670,6 +670,13 @@ message ProcAttributesVarData {
   optional Ident tmp_id = 8;
 }
 
+message ProcRow {
+  Tables tables = 1;
+  ProcAttributes attributes = 2;
+  optional Procdesc cfg = 3;
+  repeated uint32 callees = 4;  // procnames
+}
+
 message Procdesc {
   ProcAttributes attributes = 1;
   repeated ProcdescNode nodes = 2;

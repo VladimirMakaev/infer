@@ -820,8 +820,48 @@ let oracle () =
   Option.iter dump ~f:Out_channel.close
 
 
+(** {1 The per-procedure row} *)
+
+let proc_rows () =
+  let proc_equal (p : CaptureRow.proc) (q : CaptureRow.proc) =
+    same p.attributes q.attributes && same p.callees q.callees
+    && Option.equal Procdesc.Capture.equal p.cfg q.cfg
+  in
+  let procs : CaptureRow.proc list =
+    [ { attributes= List.hd_exn oracle_attributes
+      ; cfg= Some (oracle_procdesc ())
+      ; callees= oracle_pnames }
+    ; {attributes; cfg= Some (procdesc ~detached:true); callees= []}
+    ; {attributes= ProcAttributes.default sf pname_c; cfg= None; callees= pnames} ]
+  in
+  List.iteri procs ~f:(fun i p ->
+      rt
+        (Printf.sprintf "procedure row %d" i)
+        ~encode:CaptureRow.encode_proc ~decode:CaptureRow.decode_proc ~equal:proc_equal p ;
+      check
+        (Printf.sprintf "procedure row %d: attributes-only read" i)
+        (same p.attributes (CaptureRow.decode_proc_attributes (CaptureRow.encode_proc p))) ) ;
+  (* the per-procedure row shares one set of intern tables: smaller than the three rows *)
+  let p = List.hd_exn procs in
+  let three =
+    String.length (CaptureRow.encode_attributes p.attributes)
+    + String.length (CaptureRow.encode_cfg (Option.value_exn p.cfg))
+    + String.length (CaptureRow.encode_callees p.callees)
+  in
+  check "procedure row smaller than its three rows"
+    (String.length (CaptureRow.encode_proc p) < three) ;
+  rejects "procedure row without attributes" ~decode:CaptureRow.decode_proc
+    (len_field 4 (varint 1))
+    ~rule:"required field 2 is missing" ;
+  (* procs[2] has no CFG: a CFG field after the callees is out of order *)
+  rejects "procedure row: cfg after callees" ~decode:CaptureRow.decode_proc
+    (CaptureRow.encode_proc (List.nth_exn procs 2) ^ len_field 3 "")
+    ~rule:"out of order"
+
+
 let () =
   round_trips () ;
+  proc_rows () ;
   oracle () ;
   rejections () ;
   evolution () ;
