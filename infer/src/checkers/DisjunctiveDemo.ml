@@ -85,6 +85,10 @@ module DisjunctiveAnalyzer =
   AbstractInterpreter.MakeDisjunctive
     (DisjunctiveAnalyzerTransferFunctions)
     (struct
+      type disjunct = DisjDomain.t
+
+      let seed_interrupted_loop = None
+
       (* re-use pulse options to avoid complicating the command-line interface just for testing *)
       let join_policy = TransferFunctions.UnderApproximateAfter Config.pulse_max_disjuncts
 

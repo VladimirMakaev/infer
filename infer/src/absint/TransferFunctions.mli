@@ -57,6 +57,11 @@ type join_policy_t = UnderApproximateAfter of int
 type widen_policy_t = UnderApproximateAfterNumIterations of int
 
 module type DisjunctiveConfig = sig
+  type disjunct
+
+  val seed_interrupted_loop : (Procdesc.Node.t -> disjunct list -> disjunct option) option
+  (** Optional recovery of a continuing state at a bounded loop interruption. *)
+
   val join_policy : join_policy_t
 
   val widen_policy : widen_policy_t

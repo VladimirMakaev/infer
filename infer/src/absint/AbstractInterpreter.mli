@@ -84,13 +84,36 @@ module DisjunctiveMetadata : sig
   val interrupted_loops : t -> int
 end
 
+module InterruptedLoopSeeds : sig
+  val make_state :
+       ?register:
+         (   init:(unit -> unit)
+          -> save:(unit -> Procdesc.IdSet.t)
+          -> restore:(Procdesc.IdSet.t -> unit)
+          -> unit )
+    -> unit
+    -> Procdesc.IdSet.t DLS.key
+  (** Scoped to one procedure analysis, with on-demand save/restore. The default registrar is
+      [AnalysisGlobalState.register]; tests can isolate this state's lifecycle callbacks. *)
+
+  val add :
+       limit:int
+    -> node_id:Procdesc.Node.id
+    -> make_seed:('a list -> 'a option)
+    -> next:'a list
+    -> 'a list
+    -> Procdesc.IdSet.t
+    -> 'a list * Procdesc.IdSet.t
+  (** Retain existing disjuncts, adding at most one seed per loop in the supplied analysis state. *)
+end
+
 (** In the disjunctive interpreter, the domain is a set of abstract states representing a
     disjunction between these states. The transfer functions are executed on each state in the
     disjunct independently. The join on the disjunctive state is governed by the policy described in
     [DConfig]. *)
 module MakeDisjunctive
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) : sig
+    (DConfig : TransferFunctions.DisjunctiveConfig with type disjunct = T.DisjDomain.t) : sig
   include
     S
       with type TransferFunctions.analysis_data = T.analysis_data

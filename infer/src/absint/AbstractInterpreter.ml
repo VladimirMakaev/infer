@@ -210,10 +210,32 @@ module DisjunctiveMetadata = struct
     ()
 end
 
+(** One retained recovery state per interrupted loop site. *)
+module InterruptedLoopSeeds = struct
+  let make_state ?(register = AnalysisGlobalState.register) () =
+    let initial () = Procdesc.IdSet.empty in
+    let key = DLS.new_key initial in
+    register
+      ~init:(fun () -> DLS.set key (initial ()))
+      ~save:(fun () -> DLS.get key)
+      ~restore:(fun saved -> DLS.set key saved) ;
+    key
+
+
+  let add ~limit ~node_id ~make_seed ~next disjuncts seeded =
+    if List.length disjuncts >= limit || Procdesc.IdSet.mem node_id seeded then (disjuncts, seeded)
+    else
+      match make_seed next with
+      | None ->
+          (disjuncts, seeded)
+      | Some seed ->
+          (disjuncts @ [seed], Procdesc.IdSet.add node_id seeded)
+end
+
 (** build a disjunctive domain and transfer functions *)
 module MakeDisjunctiveTransferFunctions
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) =
+    (DConfig : TransferFunctions.DisjunctiveConfig with type disjunct = T.DisjDomain.t) =
 struct
   module CFG = T.CFG
 
@@ -222,6 +244,9 @@ struct
   let disjunct_limit =
     match DConfig.join_policy with UnderApproximateAfter max_states -> max_states
 
+
+  (* Procedure initialization and on-demand save/restore scope node IDs to one analysis. *)
+  let seeded_loops = InterruptedLoopSeeds.make_state ()
 
   let has_geq_disj ~leq ~than:disj disjs =
     List.exists disjs ~f:(fun disj' -> leq ~lhs:disj ~rhs:disj')
@@ -334,7 +359,16 @@ struct
       else if num_iters > max_iter then (
         L.d_printfln "Iteration %d is greater than max iter %d, stopping." num_iters max_iter ;
         DisjunctiveMetadata.incr_interrupted_loops () ;
-        prev )
+        match (DConfig.seed_interrupted_loop, AnalysisState.get_node ()) with
+        | Some make_seed, Some node ->
+            let disjuncts, seeded =
+              InterruptedLoopSeeds.add ~limit:disjunct_limit ~node_id:(Procdesc.Node.get_id node)
+                ~make_seed:(make_seed node) ~next:(fst next) (fst prev) (DLS.get seeded_loops)
+            in
+            DLS.set seeded_loops seeded ;
+            if phys_equal disjuncts (fst prev) then prev else (disjuncts, snd prev)
+        | _ ->
+            prev )
       else
         let into = fst prev in
         let post_disj, _, dropped =
@@ -679,6 +713,8 @@ module AbstractInterpreterCommon (TransferFunctions : NodeTransferFunctions) = s
   (* Note on narrowing operations: we defines the narrowing operations simply to take a smaller one.
      So, as of now, the termination of narrowing is not guaranteed in general. *)
   let exec_node ~pp_instr analysis_data node ~is_loop_head ~is_narrowing astate_pre inv_map =
+    (* Widening precedes instruction transfer: bind this head, not the previous back edge. *)
+    AnalysisState.set_node (Node.underlying_node node) ;
     let node_id = Node.id node in
     let update_inv_map inv_map new_pre old_state_opt =
       let new_post = exec_node_instrs old_state_opt ~pp_instr analysis_data node new_pre in
@@ -960,7 +996,7 @@ module MakeWTO (T : TransferFunctions.SIL) = MakeWTONode (SimpleNodeTransferFunc
 
 module MakeDisjunctive
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) =
+    (DConfig : TransferFunctions.DisjunctiveConfig with type disjunct = T.DisjDomain.t) =
 struct
   module DisjunctiveTransferFunctions = MakeDisjunctiveTransferFunctions (T) (DConfig)
   include MakeWTONode (DisjunctiveTransferFunctions)

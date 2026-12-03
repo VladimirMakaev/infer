@@ -2946,6 +2946,10 @@ module DisjunctiveAnalyzer =
   AbstractInterpreter.MakeDisjunctive
     (PulseTransferFunctions)
     (struct
+      type disjunct = PulseTransferFunctions.DisjDomain.t
+
+      let seed_interrupted_loop = Some PulseLoopExitSeed.seed
+
       let join_policy = TransferFunctions.UnderApproximateAfter Config.pulse_max_disjuncts
 
       let widen_policy =
