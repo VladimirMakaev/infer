@@ -75,6 +75,39 @@ end
 (** represents the inferred pre-condition at each program point, biabduction style *)
 module PreDomain : BaseDomainSig_ = PostDomain
 
+module ArrayReadRoots = struct
+  type t = Known of (AbstractValue.Set.t[@yojson.opaque]) | Unknown
+  [@@deriving compare, equal, yojson_of]
+
+  let empty = Known AbstractValue.Set.empty
+
+  let is_empty = function Known roots -> AbstractValue.Set.is_empty roots | Unknown -> false
+
+  let add root = function
+    | Known roots ->
+        Known (AbstractValue.Set.add root roots)
+    | Unknown ->
+        Unknown
+
+
+  let union lhs rhs =
+    match (lhs, rhs) with
+    | Known lhs, Known rhs ->
+        Known (AbstractValue.Set.union lhs rhs)
+    | Unknown, _ | _, Unknown ->
+        Unknown
+
+
+  let map roots ~f =
+    match roots with
+    | Unknown ->
+        Unknown
+    | Known roots ->
+        AbstractValue.Set.fold
+          (fun root mapped -> match f root with Some root -> add root mapped | None -> Unknown)
+          roots empty
+end
+
 (* see documentation in this file's .mli *)
 type t =
   { post: PostDomain.t
@@ -88,6 +121,7 @@ type t =
   ; recursive_calls: (PulseMutualRecursion.Set.t[@yojson.opaque])
   ; loop_header_info: (PulseLoopHeaderInfo.t[@yojson.opaque])
   ; loop_invariant_under_inference: (loop_invariant_under_inference option[@yojson.opaque])
+  ; array_read_roots: ArrayReadRoots.t
   ; unknown_values: bool
   ; skipped_calls: SkippedCalls.t }
 
@@ -109,6 +143,7 @@ let pp_ ~is_summary f
      ; recursive_calls
      ; loop_header_info
      ; loop_invariant_under_inference
+     ; array_read_roots= _
      ; unknown_values
      ; skipped_calls }
      [@warning "+missing-record-field-pattern"] ) =
@@ -151,6 +186,13 @@ let get_tree_borrows {tree_borrows} = tree_borrows
 let set_tree_borrows tree_borrows astate = {astate with tree_borrows}
 
 let set_path_condition path_condition astate = {astate with path_condition}
+
+let set_array_read_roots array_read_roots astate = {astate with array_read_roots}
+
+let note_array_read_refinement root astate =
+  let root = Formula.get_var_repr astate.path_condition root in
+  set_array_read_roots (ArrayReadRoots.add root astate.array_read_roots) astate
+
 
 let forget_function_applications_equal_to v astate =
   set_path_condition (Formula.forget_function_applications_equal_to v astate.path_condition) astate
@@ -893,8 +935,124 @@ module Internal = struct
       if phys_equal new_post astate.post then astate else {astate with post= new_post}
 
 
-    let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
-      map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
+    let refresh_symbolic_array_cells written_addr astate =
+      if ArrayReadRoots.is_empty astate.array_read_roots then astate
+      else
+        let heap = select `Post astate in
+        (* Follow inline storage only. Dereference reaches an already loaded value, whose
+           identity and pointee mutations must survive. Old loaded values are never forgotten. *)
+        let rec contains seen address =
+          if CanonValue.equal written_addr address then true
+          else if AbstractValue.Set.mem (downcast address) seen then false
+          else
+            let seen = AbstractValue.Set.add (downcast address) seen in
+            Option.exists (BaseMemory.find_opt address heap) ~f:(fun edges ->
+                SafeBaseMemory.Edges.fold astate edges ~init:false
+                  ~f:(fun found (access, (child, _)) ->
+                    found
+                    ||
+                    match access with
+                    | FieldAccess _ | ArrayAccess _ ->
+                        contains seen child
+                    | Dereference ->
+                        false ) )
+        in
+        let rec refresh_contents seen address updated =
+          if AbstractValue.Set.mem (downcast address) seen then updated
+          else
+            let seen = AbstractValue.Set.add (downcast address) seen in
+            match BaseMemory.find_opt address heap with
+            | None ->
+                updated
+            | Some edges ->
+                SafeBaseMemory.Edges.fold astate edges ~init:updated
+                  ~f:(fun updated (access, (child, history)) ->
+                    match access with
+                    | Dereference ->
+                        (* Keep storage addresses: aliases to an element or one of its fields
+                           must still observe later stores. Only its loaded contents change. *)
+                        BaseMemory.add_edge address access
+                          (AbstractValue.mk_fresh (), history)
+                          updated
+                    | FieldAccess _ | ArrayAccess _ ->
+                        refresh_contents seen child updated )
+        in
+        let refresh_root root edges updated =
+          let entries =
+            SafeBaseMemory.Edges.fold astate edges ~init:[]
+              ~f:(fun entries (access, (element, history)) ->
+                match access with
+                | ArrayAccess (_, index) ->
+                    (access, index, element, history) :: entries
+                | _ ->
+                    entries )
+          in
+          if
+            (not (List.is_empty entries))
+            && ( CanonValue.equal written_addr root
+               || List.exists entries ~f:(fun (_, _, element, _) ->
+                   contains AbstractValue.Set.empty element ) )
+          then
+            List.fold entries ~init:updated ~f:(fun updated (_, index, element, _) ->
+                if
+                  Option.is_some (Formula.as_constant_q astate.path_condition (downcast index))
+                  || contains AbstractValue.Set.empty element
+                then updated
+                else
+                  (* Preserve the explicitly written symbolic element. Otherwise its write
+                         would disappear and a later common-property proof could miss it. *)
+                  refresh_contents AbstractValue.Set.empty element updated )
+          else updated
+        in
+        let updated =
+          match astate.array_read_roots with
+          | Unknown ->
+              (* A summary can retain a proof without an available caller substitution. *)
+              Stats.incr_pulse_array_read_unknown_scans () ;
+              BaseMemory.fold refresh_root heap heap
+          | Known roots ->
+              AbstractValue.Set.fold
+                (fun root updated ->
+                  let root = CanonValue.canon' astate root in
+                  Option.fold (BaseMemory.find_opt root heap) ~init:updated ~f:(fun updated edges ->
+                      refresh_root root edges updated ) )
+                roots heap
+        in
+        if phys_equal updated heap then astate
+        else (
+          Stats.incr_pulse_array_read_writes_refreshed () ;
+          ( match astate.array_read_roots with
+          | Unknown ->
+              Stats.incr_pulse_array_read_unknown_writes_refreshed ()
+          | Known _ ->
+              () ) ;
+          map_post_heap astate ~f:(fun _ -> updated) )
+
+
+    let same_edge addr access value astate =
+      BaseMemory.find_edge_opt
+        ~get_var_repr:(Formula.get_var_repr astate.path_condition)
+        addr access (select `Post astate)
+      |> Option.exists ~f:(fun (previous, _) ->
+          AbstractValue.equal
+            (Formula.get_var_repr astate.path_condition
+               (downcast (CanonValue.canon astate previous)) )
+            (Formula.get_var_repr astate.path_condition value) )
+
+
+    let same_edges addr edges astate =
+      Option.exists
+        (BaseMemory.find_opt addr (select `Post astate))
+        ~f:(fun previous ->
+          (* Exact edges/histories suffice here; a different history conservatively refreshes. *)
+          RawMemory.Edges.equal previous edges )
+
+
+    let add_edge {PathContext.timestamp} (addr, history) access ((value, _) as new_addr_hist)
+        location astate =
+      ( if same_edge addr access value astate then astate
+        else refresh_symbolic_array_cells addr astate )
+      |> map_post_heap ~f:(BaseMemory.add_edge addr access new_addr_hist)
       |> SafeAttributes.map_post_attrs
            ~f:
              (BaseAddressAttributes.add_one addr
@@ -1256,8 +1414,12 @@ module Internal = struct
     let open SatUnsat.Import in
     let* post = PostDomain.subst_var ~for_summary:false subst astate.post in
     let+ pre = PreDomain.subst_var ~for_summary:false subst astate.pre in
-    if phys_equal astate.post post && phys_equal astate.pre pre then astate
-    else {astate with pre; post}
+    let before, after = subst in
+    let array_read_roots =
+      ArrayReadRoots.map astate.array_read_roots ~f:(fun root ->
+          Some (if AbstractValue.equal root before then after else root) )
+    in
+    {astate with pre; post; array_read_roots}
 
 
   (** A sub-object of an allocated object is allocated too: its address is that of the object plus
@@ -1841,13 +2003,14 @@ let empty =
   ; recursive_calls= PulseMutualRecursion.Set.empty
   ; loop_header_info= PulseLoopHeaderInfo.empty
   ; loop_invariant_under_inference= None
+  ; array_read_roots= ArrayReadRoots.empty
   ; unknown_values= false
   ; skipped_calls= SkippedCalls.empty }
 
 
 let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_post, attrs_post)
     path_condition decompiler ~need_dynamic_type_specialization topl transitive_info recursive_calls
-    loop_header_info ~unknown_values skipped_calls =
+    loop_header_info ~array_read_roots ~unknown_values skipped_calls =
   { pre= PreDomain.update empty.pre ~stack:stack_pre ~heap:heap_pre ~attrs:attrs_pre
   ; post= PostDomain.update empty.post ~stack:stack_post ~heap:heap_post ~attrs:attrs_post
   ; path_condition
@@ -1859,6 +2022,7 @@ let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_
   ; recursive_calls
   ; loop_header_info
   ; loop_invariant_under_inference= None
+  ; array_read_roots
   ; unknown_values
   ; skipped_calls }
 
@@ -2281,7 +2445,8 @@ let are_same_values_as_pre_formals proc_desc values astate =
 
 let leq ~lhs ~rhs =
   phys_equal lhs rhs
-  || SkippedCalls.leq ~lhs:lhs.skipped_calls ~rhs:rhs.skipped_calls
+  || ArrayReadRoots.equal lhs.array_read_roots rhs.array_read_roots
+     && SkippedCalls.leq ~lhs:lhs.skipped_calls ~rhs:rhs.skipped_calls
      && Formula.equal lhs.path_condition rhs.path_condition
      &&
      match
@@ -2592,7 +2757,18 @@ let discard_unreachable_ ~for_summary ({pre; post} as astate) =
     if phys_equal pre_new pre && phys_equal post_new post then astate
     else {astate with pre= pre_new; post= post_new}
   in
-  (astate, pre_addresses, post_addresses, dead_addresses)
+  let array_read_roots =
+    match astate.array_read_roots with
+    | ArrayReadRoots.Unknown ->
+        ArrayReadRoots.Unknown
+    | ArrayReadRoots.Known roots ->
+        ArrayReadRoots.Known
+          (AbstractValue.Set.filter
+             (fun root ->
+               BaseMemory.mem (CanonValue.canon' astate root) (post_new :> BaseDomain.t).heap )
+             roots )
+  in
+  (set_array_read_roots array_read_roots astate, pre_addresses, post_addresses, dead_addresses)
 
 
 let pre_cell_values (pre : PreDomain.t) =
@@ -2880,7 +3056,11 @@ let add_need_dynamic_type_specialization receiver_addr astate =
 
 let set_post_edges addr edges astate =
   if RawMemory.Edges.is_empty edges then astate
-  else SafeMemory.map_post_heap astate ~f:(BaseMemory.add (CanonValue.canon' astate addr) edges)
+  else
+    let addr = CanonValue.canon' astate addr in
+    ( if SafeMemory.same_edges addr edges astate then astate
+      else SafeMemory.refresh_symbolic_array_cells addr astate )
+    |> SafeMemory.map_post_heap ~f:(BaseMemory.add addr edges)
 
 
 let find_post_cell_opt addr astate =

@@ -55,6 +55,9 @@ val unop : Unop.t -> t -> t option
 
 val to_singleton : t -> IntLit.t option
 
+val finite_bounds : t -> (IntLit.t * IntLit.t) option
+(** Finite inclusive bounds; no bounds are claimed for an outside or unbounded interval. *)
+
 val requires_integer_reasoning : t -> bool
 (** whether the interval can be expressed by a relation over rationals; used in [PulseFormula] to
     decide whether an interval is already expressed by another part of the formula *)

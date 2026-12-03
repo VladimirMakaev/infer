@@ -50,4 +50,19 @@ let set_tenv_global_for_testing tenv =
   DLS.set integer_width_key (Some IntegerWidths.java)
 
 
+let with_context_for_testing ~proc_desc ~tenv ~f =
+  let saved_proc_desc = DLS.get proc_desc_key in
+  let saved_tenv = DLS.get tenv_key in
+  let saved_widths = DLS.get integer_width_key in
+  Exn.protect
+    ~finally:(fun () ->
+      DLS.set proc_desc_key saved_proc_desc ;
+      DLS.set tenv_key saved_tenv ;
+      DLS.set integer_width_key saved_widths )
+    ~f:(fun () ->
+      DLS.set proc_desc_key (Some proc_desc) ;
+      set_tenv_global_for_testing tenv ;
+      f () )
+
+
 let integer_widths () = DLS.get integer_width_key

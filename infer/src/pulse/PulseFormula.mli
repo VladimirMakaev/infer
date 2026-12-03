@@ -171,6 +171,11 @@ val as_constant_q : t -> Var.t -> Q.t option
 
 val as_constant_string : t -> Var.t -> string option
 
+val finite_integer_bounds : t -> Var.t -> (IntLit.t * IntLit.t) option
+(** Finite inclusive bounds from the current formula's integer interval. *)
+
+val is_known_nonzero : t -> Var.t -> bool
+
 val is_known_non_pointer : t -> Var.t -> bool
 
 val get_constant_condition_depth : t -> Var.t -> int option

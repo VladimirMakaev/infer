@@ -483,6 +483,23 @@ let join_formulas _join_state astate_lhs astate_rhs =
   formula
 
 
+let translate_array_read_roots side (astate : AbductiveDomain.t) join_state =
+  AbductiveDomain.ArrayReadRoots.map astate.AbductiveDomain.array_read_roots ~f:(fun root ->
+      let root = Formula.get_var_repr astate.path_condition root in
+      let matches =
+        RevSubst.fold
+          (fun joined (left, right) matches ->
+            let original = match side with `Left -> left | `Right -> right in
+            if
+              Option.exists original ~f:(fun original ->
+                  AbstractValue.equal root (Formula.get_var_repr astate.path_condition original) )
+            then joined :: matches
+            else matches )
+          join_state.rev_subst []
+      in
+      match matches with [joined] -> Some joined | _ -> None )
+
+
 let join_abductive astate_lhs astate_rhs =
   let join_state, (stack_pre_join, heap_pre_join), (stack_post_join, heap_post_join) =
     join_stacks astate_lhs astate_rhs
@@ -498,12 +515,23 @@ let join_abductive astate_lhs astate_rhs =
   let unknown_values =
     astate_lhs.AbductiveDomain.unknown_values || astate_rhs.AbductiveDomain.unknown_values
   in
+  let array_read_roots =
+    AbductiveDomain.ArrayReadRoots.union
+      (translate_array_read_roots `Left astate_lhs join_state)
+      (translate_array_read_roots `Right astate_rhs join_state)
+  in
+  ( match array_read_roots with
+  | Unknown ->
+      Stats.incr_pulse_array_read_unknown_join_roots ()
+  | Known _ ->
+      () ) ;
   AbductiveDomain.mk_join_state
     ~pre:(stack_pre_join, heap_pre_join, attrs_pre_join)
     ~post:(stack_post_join, heap_post_join, attrs_post_join)
     formula (* TODO: almost everything past this *) Decompiler.empty
     ~need_dynamic_type_specialization:AbstractValue.Set.empty (PulseTopl.start ()) transitive_info
-    PulseMutualRecursion.Set.empty loop_header_info ~unknown_values SkippedCalls.empty
+    PulseMutualRecursion.Set.empty loop_header_info ~array_read_roots ~unknown_values
+    SkippedCalls.empty
 
 
 let join (astate_lhs, path_lhs) (astate_rhs, path_rhs) =

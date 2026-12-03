@@ -1257,6 +1257,22 @@ let as_constant_string formula v =
       None
 
 
+let finite_integer_bounds formula v =
+  match as_constant_q formula v with
+  | Some q when Z.equal (Q.den q) Z.one ->
+      let i = IntLit.of_big_int (Q.num q) in
+      Some (i, i)
+  | _ ->
+      Var.Map.find_opt (get_var_repr formula v) formula.phi.intervals
+      |> Option.bind ~f:CItv.finite_bounds
+
+
+let is_known_nonzero formula v =
+  Option.exists (as_constant_q formula v) ~f:(fun q -> not (Q.equal q Q.zero))
+  || Option.is_some (as_constant_string formula v)
+  || Formula.is_neq_zero formula.phi (Term.Var (get_var_repr formula v))
+
+
 let get_constant_condition_depth formula v =
   let is_linear (t : Term.t) =
     match t with Const _ | String _ | Var _ | Linear _ -> true | _ -> false

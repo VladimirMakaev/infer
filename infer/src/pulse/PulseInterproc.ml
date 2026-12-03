@@ -1743,6 +1743,24 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
    - if aliasing is introduced at any time then give up *)
 let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
     ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
+  let caller_roots = astate.AbductiveDomain.array_read_roots in
+  let callee_roots =
+    (callee_summary : AbductiveDomain.Summary.t :> AbductiveDomain.t).array_read_roots
+  in
+  let transfer_roots ?(completed = false) call_state =
+    let mapped =
+      AbductiveDomain.ArrayReadRoots.map callee_roots ~f:(fun root ->
+          to_caller_value call_state root |> Option.map ~f:fst )
+    in
+    ( match mapped with
+    | Unknown when completed ->
+        Stats.incr_pulse_array_read_unknown_call_roots ()
+    | Unknown | Known _ ->
+        () ) ;
+    AbductiveDomain.set_array_read_roots
+      (AbductiveDomain.ArrayReadRoots.union caller_roots mapped)
+      call_state.astate
+  in
   let aux () =
     let empty_call_state =
       { astate
@@ -1817,10 +1835,15 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
             check_config_usage_at_call call_location ~pre:call_state.callee_pre call_state.subst
               astate
           in
-          (* reset [visited] *)
+          (* The pre substitution is available before any callee writes are replayed. An
+             unmapped root temporarily enables full refresh while the post extends the map. *)
           let call_state = {call_state with astate; visited= AddressSet.empty} in
+          let call_state = {call_state with astate= transfer_roots call_state} in
           (* apply the postcondition *)
           let* call_state, return_caller = apply_post analysis_data path call_state in
+          (* Retry with the completed post substitution: temporary missing mappings need not
+             impose a full-heap scan on every later write in this caller. *)
+          let call_state = {call_state with astate= transfer_roots ~completed:true call_state} in
           let astate =
             if Topl.is_active () then
               (* normalize the substitution so TOPL has accurate information; we could also modify

@@ -55,6 +55,21 @@ module PostDomain : BaseDomainSig
     collapse into one. * *)
 module PreDomain : BaseDomainSig
 
+module ArrayReadRoots : sig
+  type t = Known of AbstractValue.Set.t | Unknown [@@deriving equal]
+
+  val empty : t
+
+  val is_empty : t -> bool
+
+  val add : AbstractValue.t -> t -> t
+
+  val union : t -> t -> t
+
+  val map : t -> f:(AbstractValue.t -> AbstractValue.t option) -> t
+  (** An unavailable translation conservatively requires refreshing every array root. *)
+end
+
 (** pre/post on a single program path *)
 type t = private
   { post: PostDomain.t  (** state at the current program point*)
@@ -74,6 +89,8 @@ type t = private
   ; recursive_calls: PulseMutualRecursion.Set.t
   ; loop_header_info: PulseLoopHeaderInfo.t
   ; loop_invariant_under_inference: loop_invariant_under_inference option
+  ; array_read_roots: ArrayReadRoots.t
+        (** Array storage whose symbolic contents have carried bounded-read proofs. *)
   ; unknown_values: bool  (** did we generate at least one unknown abstract value on this path? *)
   ; skipped_calls: SkippedCalls.t  (** metadata: procedure calls for which no summary was found *)
   }
@@ -90,6 +107,10 @@ val get_tree_borrows : t -> PulseTreeBorrows.state
 
 val set_tree_borrows : PulseTreeBorrows.state -> t -> t
 
+val set_array_read_roots : ArrayReadRoots.t -> t -> t
+
+val note_array_read_refinement : AbstractValue.t -> t -> t
+
 val mk_initial : Tenv.t -> ProcAttributes.t -> t
 
 val are_same_values_as_pre_formals :
@@ -105,6 +126,7 @@ val mk_join_state :
   -> TransitiveInfo.t
   -> PulseMutualRecursion.Set.t
   -> PulseLoopHeaderInfo.t
+  -> array_read_roots:ArrayReadRoots.t
   -> unknown_values:bool
   -> SkippedCalls.t
   -> t

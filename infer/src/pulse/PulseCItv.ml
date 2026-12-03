@@ -188,6 +188,8 @@ let add_int a i =
 
 let to_singleton = function Between (Int l1, Int l2) when IntLit.eq l1 l2 -> Some l1 | _ -> None
 
+let finite_bounds = function Between (Int lower, Int upper) -> Some (lower, upper) | _ -> None
+
 (** [remove_element e a] compute [a - {e}] if representable and if it is not [a] *)
 let remove_element e = function
   | Between (lower, upper) when Bound.equal lower upper ->

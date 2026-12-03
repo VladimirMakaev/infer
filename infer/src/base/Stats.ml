@@ -245,6 +245,12 @@ type t =
   ; pulse_captured_vars_length_contradictions: IntCounter.t Atomic.t
   ; pulse_disjuncts_dropped: IntCounter.t Atomic.t
   ; pulse_interrupted_loops: IntCounter.t Atomic.t
+  ; pulse_array_read_procedures_with_proofs: IntCounter.t Atomic.t
+  ; pulse_array_read_writes_refreshed: IntCounter.t Atomic.t
+  ; pulse_array_read_unknown_scans: IntCounter.t Atomic.t
+  ; pulse_array_read_unknown_writes_refreshed: IntCounter.t Atomic.t
+  ; pulse_array_read_unknown_call_roots: IntCounter.t Atomic.t
+  ; pulse_array_read_unknown_join_roots: IntCounter.t Atomic.t
   ; pulse_unknown_calls: IntCounter.t Atomic.t
   ; pulse_unknown_calls_on_hack_resource: IntCounter.t Atomic.t
   ; pulse_unknown_calls_arity_mismatch: IntCounter.t Atomic.t
@@ -323,7 +329,13 @@ let pp fmt stats =
     ~pulse_args_length_contradictions:(pp_int_field fmt)
     ~pulse_captured_vars_length_contradictions:(pp_int_field fmt)
     ~pulse_disjuncts_dropped:(pp_int_field fmt) ~pulse_interrupted_loops:(pp_int_field fmt)
-    ~pulse_unknown_calls:(pp_int_field fmt) ~pulse_unknown_calls_on_hack_resource:(pp_int_field fmt)
+    ~pulse_array_read_procedures_with_proofs:(pp_int_field fmt)
+    ~pulse_array_read_writes_refreshed:(pp_int_field fmt)
+    ~pulse_array_read_unknown_scans:(pp_int_field fmt)
+    ~pulse_array_read_unknown_writes_refreshed:(pp_int_field fmt)
+    ~pulse_array_read_unknown_call_roots:(pp_int_field fmt)
+    ~pulse_array_read_unknown_join_roots:(pp_int_field fmt) ~pulse_unknown_calls:(pp_int_field fmt)
+    ~pulse_unknown_calls_on_hack_resource:(pp_int_field fmt)
     ~pulse_unknown_calls_arity_mismatch:(pp_int_field fmt)
     ~pulse_swift_alloc_unknown_type:(pp_int_field fmt)
     ~pulse_summaries_contradictions:(pp_int_field fmt)
@@ -354,6 +366,12 @@ let log_to_file
     ; pulse_captured_vars_length_contradictions
     ; pulse_disjuncts_dropped
     ; pulse_interrupted_loops
+    ; pulse_array_read_procedures_with_proofs
+    ; pulse_array_read_writes_refreshed
+    ; pulse_array_read_unknown_scans
+    ; pulse_array_read_unknown_writes_refreshed
+    ; pulse_array_read_unknown_call_roots
+    ; pulse_array_read_unknown_join_roots
     ; pulse_unknown_calls
     ; pulse_unknown_calls_on_hack_resource
     ; pulse_unknown_calls_arity_mismatch
@@ -382,6 +400,17 @@ let log_to_file
     (Atomic.get pulse_captured_vars_length_contradictions) ;
   F.fprintf fmt "pulse_disjuncts_dropped: %d@\n" (Atomic.get pulse_disjuncts_dropped) ;
   F.fprintf fmt "pulse_interrupted_loops: %d@\n" (Atomic.get pulse_interrupted_loops) ;
+  F.fprintf fmt "pulse_array_read_procedures_with_proofs: %d@\n"
+    (Atomic.get pulse_array_read_procedures_with_proofs) ;
+  F.fprintf fmt "pulse_array_read_writes_refreshed: %d@\n"
+    (Atomic.get pulse_array_read_writes_refreshed) ;
+  F.fprintf fmt "pulse_array_read_unknown_scans: %d@\n" (Atomic.get pulse_array_read_unknown_scans) ;
+  F.fprintf fmt "pulse_array_read_unknown_writes_refreshed: %d@\n"
+    (Atomic.get pulse_array_read_unknown_writes_refreshed) ;
+  F.fprintf fmt "pulse_array_read_unknown_call_roots: %d@\n"
+    (Atomic.get pulse_array_read_unknown_call_roots) ;
+  F.fprintf fmt "pulse_array_read_unknown_join_roots: %d@\n"
+    (Atomic.get pulse_array_read_unknown_join_roots) ;
   F.fprintf fmt "pulse_unknown_calls: %d@\n" (Atomic.get pulse_unknown_calls) ;
   F.fprintf fmt "pulse_unknown_calls_on_hack_resource: %d@\n"
     (Atomic.get pulse_unknown_calls_on_hack_resource) ;
@@ -447,6 +476,26 @@ let log_aggregate stats_list =
       L.debug Analysis Quiet "@[Backend stats:@\n@[<v2>  %a@]@]@\n" pp stats ;
       log_to_jsonl stats ;
       log_to_file stats
+
+
+let get_pulse_array_read_procedures_with_proofs stats =
+  Atomic.get stats.pulse_array_read_procedures_with_proofs
+
+
+let get_pulse_array_read_writes_refreshed stats = Atomic.get stats.pulse_array_read_writes_refreshed
+
+let get_pulse_array_read_unknown_scans stats = Atomic.get stats.pulse_array_read_unknown_scans
+
+let get_pulse_array_read_unknown_writes_refreshed stats =
+  Atomic.get stats.pulse_array_read_unknown_writes_refreshed
+
+
+let get_pulse_array_read_unknown_call_roots stats =
+  Atomic.get stats.pulse_array_read_unknown_call_roots
+
+
+let get_pulse_array_read_unknown_join_roots stats =
+  Atomic.get stats.pulse_array_read_unknown_join_roots
 
 
 let get_ondemand_procs_failed stats = Atomic.get stats.ondemand_procs_failed
@@ -515,6 +564,22 @@ let incr_pulse_captured_vars_length_contradictions () =
 let add_pulse_disjuncts_dropped n = add Fields.pulse_disjuncts_dropped n
 
 let add_pulse_interrupted_loops n = add Fields.pulse_interrupted_loops n
+
+let incr_pulse_array_read_procedures_with_proofs () =
+  incr Fields.pulse_array_read_procedures_with_proofs
+
+
+let incr_pulse_array_read_writes_refreshed () = incr Fields.pulse_array_read_writes_refreshed
+
+let incr_pulse_array_read_unknown_scans () = incr Fields.pulse_array_read_unknown_scans
+
+let incr_pulse_array_read_unknown_writes_refreshed () =
+  incr Fields.pulse_array_read_unknown_writes_refreshed
+
+
+let incr_pulse_array_read_unknown_call_roots () = incr Fields.pulse_array_read_unknown_call_roots
+
+let incr_pulse_array_read_unknown_join_roots () = incr Fields.pulse_array_read_unknown_join_roots
 
 let incr_pulse_unknown_calls () = incr Fields.pulse_unknown_calls
 

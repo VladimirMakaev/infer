@@ -51,6 +51,24 @@ val add_pulse_disjuncts_dropped : int -> unit
 
 val add_pulse_interrupted_loops : int -> unit
 
+val incr_pulse_array_read_procedures_with_proofs : unit -> unit
+(** Analysis invocations with at least one directly generated bounded-array proof. *)
+
+val incr_pulse_array_read_writes_refreshed : unit -> unit
+(** Writes that actually refreshed symbolic array contents, not unrelated or unchanged writes. *)
+
+val incr_pulse_array_read_unknown_scans : unit -> unit
+(** Full-heap refresh scans, including scans that do not change any cell. *)
+
+val incr_pulse_array_read_unknown_writes_refreshed : unit -> unit
+(** The subset of full-heap scans that refresh symbolic contents. *)
+
+val incr_pulse_array_read_unknown_call_roots : unit -> unit
+(** Completed summary applications whose callee roots still cannot be translated. *)
+
+val incr_pulse_array_read_unknown_join_roots : unit -> unit
+(** Joins whose root tracking result is Unknown, including propagated Unknown. *)
+
 val incr_pulse_unknown_calls : unit -> unit
 
 val incr_pulse_unknown_calls_on_hack_resource : unit -> unit
@@ -93,6 +111,18 @@ val get : unit -> t
 
 val log_aggregate : t list -> unit
 (** log aggregated stats to infer's log file and to stats *)
+
+val get_pulse_array_read_procedures_with_proofs : t -> int
+
+val get_pulse_array_read_writes_refreshed : t -> int
+
+val get_pulse_array_read_unknown_scans : t -> int
+
+val get_pulse_array_read_unknown_writes_refreshed : t -> int
+
+val get_pulse_array_read_unknown_call_roots : t -> int
+
+val get_pulse_array_read_unknown_join_roots : t -> int
 
 val get_ondemand_procs_failed : t -> int
 
