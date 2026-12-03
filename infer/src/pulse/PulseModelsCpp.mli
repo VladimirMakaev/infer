@@ -20,6 +20,17 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+module RangesSort : sig
+  val matchers :
+       load_formal_types:(Procname.t -> Typ.t list)
+    -> ( Tenv.t * Procname.t
+       , model
+       , AbstractValue.t * ValueHistory.t )
+       ProcnameDispatcher.Call.matcher
+       list
+  (** Range-overload matcher; the formal-type loader can be supplied by dispatch tests. *)
+end
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 

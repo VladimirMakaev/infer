@@ -5558,6 +5558,121 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+module RangesSort = struct
+  let pointee typ = match typ.Typ.desc with Typ.Tptr (typ, _) -> typ | _ -> typ
+
+  let named expected typ =
+    match (pointee typ).Typ.desc with
+    | Typ.Tstruct (Typ.CppClass {name}) ->
+        GenericMapCollection.standard_name name expected
+    | _ ->
+        false
+
+
+  let scalar_vector typ =
+    match (pointee typ).Typ.desc with
+    | Typ.Tstruct
+        (Typ.CppClass
+           {name; template_spec_info= Typ.Template {args= Typ.TType element :: Typ.TType alloc :: _}}
+          ) -> (
+        GenericMapCollection.standard_name name "vector"
+        && named "allocator" alloc
+        && match element.Typ.desc with Typ.Tint _ | Typ.Tfloat _ -> true | _ -> false )
+    | _ ->
+        false
+
+
+  (* Match the range overload, including its hidden iterator return argument. Using the
+     formal types here leaves iterator overloads, custom callbacks, and non-scalar vectors on
+     their existing dispatch path rather than replacing those calls with a weaker fallback. *)
+  let matches load_formal_types (_tenv, callee) name =
+    List.mem ["__sort_fn"; "__sort"] name ~equal:String.equal
+    &&
+    match load_formal_types callee with
+    | [sort_object; vector; comparator; projection; _result] ->
+        named ("ranges::" ^ name) sort_object
+        && scalar_vector vector && named "ranges::less" comparator && named "identity" projection
+    | _ ->
+        false
+
+
+  let sort vector result : model =
+    let open PulseModelsDSL.Syntax in
+    let desc = "std::ranges::sort()" in
+    start_named_model desc
+    @@ fun () ->
+    let* {path; location} = get_data in
+    let* size =
+      exec_partial_operation (fun astate ->
+          SatUnsat.Sat
+            (GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate) )
+    in
+    let* () =
+      disj
+        [ prune_eq_zero size
+        ; ( prune_positive size
+          @@> let* array =
+                exec_partial_operation (fun astate ->
+                    SatUnsat.Sat
+                      (GenericArrayBackedCollection.eval path Read location vector astate) )
+              in
+              let* accesses = get_known_fields array in
+              (* The backing address also names the first element for raw data() pointers.
+                 Check ALL represented reads before changing any contents, including aliased
+                 cells. Do not invent an arbitrary-index precondition or initialize cells that
+                 are not represented. A write must not initialize a cell before it is read. *)
+              let* first = load array in
+              let* elements =
+                list_filter_map accesses ~f:(function
+                  | Access.ArrayAccess (_, index) as edge_access ->
+                      let index = (index, ValueHistory.epoch) in
+                      disj
+                        [ ( prune_ge_int index IntLit.zero @@> prune_lt index size
+                          @@> let* cell = access NoAccess array edge_access in
+                              let* value = load cell in
+                              ret (Some (cell, value)) )
+                        ; prune_lt_int index IntLit.zero @@> ret None
+                        ; prune_ge index size @@> ret None ]
+                  | Access.FieldAccess _ | Access.Dereference ->
+                      ret None )
+              in
+              let elements = (array, first) :: elements in
+              let input_values = array :: List.map elements ~f:snd in
+              let sources =
+                List.map input_values ~f:(fun (v, history) -> ({v; history} : Attribute.taint_in))
+              in
+              list_iter elements ~f:(fun (cell, _) ->
+                  let* value = fresh () in
+                  let* value =
+                    list_fold input_values ~init:value ~f:(fun value source ->
+                        propagate_taint_attribute source value )
+                  in
+                  let* () =
+                    AddressAttributes.add_one (fst value)
+                      (PropagateTaintFrom (InternalModel, sources))
+                    |> exec_command
+                  in
+                  (* A permutation preserves addresses, ownership, validity, and initialization
+                     attributes. Forget only scalar contents, allowing every old slot value to
+                     change. Keep default-array attributes and iterator bookkeeping untouched;
+                     unlike an unknown effect, this never marks a cell initialized. *)
+                  Memory.add_edge path cell Dereference value location |> exec_command ) ) ]
+    in
+    lift_to_monad (lift_model (Vector.vector_end ~desc vector result))
+
+
+  let matchers ~load_formal_types =
+    let open ProcnameDispatcher.Call in
+    (* The predicate consumes only the class qualifier; the namespace must also be consumed.
+       The typed receiver check restricts this to the known standard-library namespaces, and
+       does not depend on a class name being available for a templated Procname.C call. *)
+    List.map
+      [-"std"; -"std" &:: "__1"; -"std" &:: "__2"; -"std" &:: "__ndk1"; -"std" &:: "__Cr"]
+      ~f:(fun namespace ->
+        namespace &:: "ranges" &::+ matches load_formal_types &:: "operator()" $ any_arg
+        $+ capt_arg_payload $+ any_arg $+ any_arg $+ capt_arg_payload $--> sort )
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -5603,6 +5718,7 @@ let simple_matchers =
   in
   map_matchers @ thrift_matchers @ condition_variable_matchers @ AbortIfFieldEquals.matchers
   @ ReturnConstant.matchers
+  @ RangesSort.matchers ~load_formal_types:IRAttributes.load_formal_types
   @ [ +is_std_string_equality &:: "operator=="
       $ capt_arg_payload_of_typ (-"std" &:: "basic_string")
       $+ capt_arg_payload_of_typ (-"std" &:: "basic_string")
