@@ -23,8 +23,6 @@ let wt_fixed64 = 1
 
 let wt_len = 2
 
-let max_tables = 8
-
 (** {1 Descriptors} *)
 
 module Desc = struct
@@ -40,29 +38,37 @@ module Desc = struct
   and kind =
     | Scalar of string  (** proto scalar type *)
     | Enum of (string * int) list
-    | Message of {fields: field list; oneof: bool; reserved: int list}
+    | Message of {fields: field list; oneof: bool}
     | Interned of {table: string; entry: t Lazy.t}
     | Alias of t Lazy.t
     | OptAlias of t Lazy.t
     | ListAlias of t Lazy.t
-    | Custom of string  (** a hand-written field codec: the proto type it is written as *)
 
+  (** [name] of a scalar is its codec identity ([int], [int64], [IntLit.Z], ...) *)
   and t = {name: string; kind: kind; pos: string}
-
-  let pos_of (file, line, _, _) = Printf.sprintf "%s:%d" file line
 
   let scalar name proto = {name; kind= Scalar proto; pos= "CaptureWire"}
 end
 
+(** {1 Rows and their intern tables}
+
+    The intern tables a row may carry, by field number of [Tables] (1-based); a table's id is its
+    position. An interned type naming another table is refused when it is created. *)
+let row_tables = [|"types"; "names"; "procnames"; "files"|]
+
+let n_tables = Array.length row_tables
+
+(* the ints that are field numbers: 1 .. 2^29 - 1, without protobuf's reserved 19000 .. 19999 *)
+let max_field = (1 lsl 29) - 1
+
+let valid_field_number n = n >= 1 && n <= max_field && not (n >= 19000 && n <= 19999)
+
+external address_hash : Obj.t -> int = "capture_address_hash"
+[@@noalloc]
+(** a hash of a value's address, as a hint for the intern memo only: the GC may move the value, so a
+    hit is always confirmed with [phys_equal] *)
+
 (** {1 Encoder: written backwards, so a nested length is known when its key is written} *)
-
-module Table0 = struct
-  type 'a t = {id: int; name: string; mutable enc: Obj.t; mutable dec: Obj.t}
-
-  let count = ref 0
-
-  let all : (string * Obj.t) list ref = ref []
-end
 
 module Enc = struct
   (** a row's intern table: entry bytes to index, open addressing; a slot is live only if its
@@ -71,35 +77,45 @@ module Enc = struct
     { mutable keys: string array
     ; mutable vals: int array
     ; mutable kgen: int array
+    ; mutable slots: int array  (** [slots.(i)]: the key slot of entry [i], to clear it *)
     ; mutable entries: string array  (** by index *)
     ; mutable count: int
     ; memo_v: Obj.t array
     ; memo_i: int array
-    ; memo_gen: int array }
+    ; memo_gen: int array
+    ; mutable memo_used: int array  (** the memo slots written in this row, to clear them *)
+    ; mutable memo_n: int }
 
-  type row = {tabs: tab array; mutable pool: t list; mutable gen: int}
+  type row = {tabs: tab array; mutable pool: t list; mutable gen: int; mutable busy: bool}
 
   and t = {mutable buf: Bytes.t; mutable pos: int; row: row}
 
   let memo_size = 1024
 
-  let memo_enabled = ref true
+  let initial_buffer = 4096
+
+  let max_kept_buffer = 1 lsl 20
+
+  let small_tab = 256
 
   let new_tab () =
-    { keys= Array.create ~len:256 ""
-    ; vals= Array.create ~len:256 0
-    ; kgen= Array.create ~len:256 (-1)
+    { keys= Array.create ~len:small_tab ""
+    ; vals= Array.create ~len:small_tab 0
+    ; kgen= Array.create ~len:small_tab (-1)
+    ; slots= Array.create ~len:64 0
     ; entries= Array.create ~len:64 ""
     ; count= 0
     ; memo_v= Array.create ~len:memo_size (Obj.repr 0)
     ; memo_i= Array.create ~len:memo_size 0
-    ; memo_gen= Array.create ~len:memo_size (-1) }
+    ; memo_gen= Array.create ~len:memo_size (-1)
+    ; memo_used= Array.create ~len:64 0
+    ; memo_n= 0 }
 
 
-  let make_buf row = {buf= Bytes.create 4096; pos= 4096; row}
+  let make_buf row = {buf= Bytes.create initial_buffer; pos= initial_buffer; row}
 
   let create () =
-    let row = {tabs= Array.init max_tables ~f:(fun _ -> new_tab ()); pool= []; gen= 0} in
+    let row = {tabs= Array.init n_tables ~f:(fun _ -> new_tab ()); pool= []; gen= 0; busy= false} in
     make_buf row
 
 
@@ -107,8 +123,26 @@ module Enc = struct
 
   let start_row e =
     reset e ;
-    e.row.gen <- e.row.gen + 1 ;
-    Array.iter e.row.tabs ~f:(fun tab -> tab.count <- 0)
+    e.row.gen <- e.row.gen + 1
+
+
+  (** forget the row: drop the references it holds (entries, keys, memo) and buffers above 1 MB *)
+  let end_row e =
+    Array.iteri e.row.tabs ~f:(fun id tab ->
+        for i = 0 to tab.count - 1 do
+          tab.keys.(tab.slots.(i)) <- "" ;
+          tab.entries.(i) <- ""
+        done ;
+        for j = 0 to tab.memo_n - 1 do
+          tab.memo_v.(tab.memo_used.(j)) <- Obj.repr 0
+        done ;
+        tab.count <- 0 ;
+        tab.memo_n <- 0 ;
+        if Array.length tab.keys > 64 * small_tab then e.row.tabs.(id) <- new_tab () ) ;
+    if Bytes.length e.buf > max_kept_buffer then (
+      e.buf <- Bytes.create initial_buffer ;
+      e.pos <- initial_buffer ) ;
+    e.row.pool <- List.filter e.row.pool ~f:(fun c -> Bytes.length c.buf <= max_kept_buffer)
 
 
   let grow e need =
@@ -235,19 +269,23 @@ module Enc = struct
     let cap = 2 * Array.length tab.keys in
     let keys = Array.create ~len:cap "" and vals = Array.create ~len:cap 0 in
     let kgen = Array.create ~len:cap (-1) in
-    Array.iteri tab.keys ~f:(fun j k ->
-        if tab.kgen.(j) = gen then (
-          let h = ref (hash_bytes k land (cap - 1)) in
-          while kgen.(!h) = gen do
-            h := (!h + 1) land (cap - 1)
-          done ;
-          keys.(!h) <- k ;
-          vals.(!h) <- tab.vals.(j) ;
-          kgen.(!h) <- gen ) ) ;
+    for i = 0 to tab.count - 1 do
+      let k = tab.entries.(i) in
+      let h = ref (hash_bytes k land (cap - 1)) in
+      while kgen.(!h) = gen do
+        h := (!h + 1) land (cap - 1)
+      done ;
+      keys.(!h) <- k ;
+      vals.(!h) <- i ;
+      kgen.(!h) <- gen ;
+      tab.slots.(i) <- !h
+    done ;
     tab.keys <- keys ;
     tab.vals <- vals ;
     tab.kgen <- kgen
 
+
+  let grown a n z = Array.init (2 * n) ~f:(fun k -> if k < n then a.(k) else z)
 
   (** the index of [bytes] in the row's table, appending it if new *)
   let index_of tab gen bytes =
@@ -259,9 +297,11 @@ module Enc = struct
         tab.keys.(j) <- bytes ;
         tab.vals.(j) <- i ;
         tab.kgen.(j) <- gen ;
-        if i >= Array.length tab.entries then
-          tab.entries <- Array.init (2 * i) ~f:(fun k -> if k < i then tab.entries.(k) else "") ;
+        if i >= Array.length tab.entries then (
+          tab.entries <- grown tab.entries i "" ;
+          tab.slots <- grown tab.slots i 0 ) ;
         tab.entries.(i) <- bytes ;
+        tab.slots.(i) <- j ;
         tab.count <- i + 1 ;
         i )
       else if String.equal tab.keys.(j) bytes then tab.vals.(j)
@@ -270,29 +310,24 @@ module Enc = struct
     probe (hash_bytes bytes land mask)
 
 
-  (** the memo slot of a value: from its address, a hint only. A hit is confirmed by [phys_equal]; a
-      value moved by the GC just misses, and falls back to the exact entry bytes *)
-  let[@inline] memo_slot (v : Obj.t) =
-    let a : int = Obj.magic v in
-    a lxor (a lsr 9) land (memo_size - 1)
-
-
-  (** the 0-based index of [v] in the row's table, interning it (and the entries it reaches) on
-      first occurrence *)
-  let intern (type a) e (tbl : a Table0.t) (v : a) : int =
-    let tab = e.row.tabs.(tbl.id) in
+  (** the 0-based index of [v] in table [id] of the row, interning it (and the entries it reaches)
+      on first occurrence. [enc] writes the entry's body. *)
+  let intern (type a) e ~id ~(enc : t -> a -> unit) (v : a) : int =
+    let tab = e.row.tabs.(id) in
     let gen = e.row.gen in
-    let slot = if !memo_enabled then memo_slot (Obj.repr v) else -1 in
-    if slot >= 0 && tab.memo_gen.(slot) = gen && phys_equal tab.memo_v.(slot) (Obj.repr v) then
-      tab.memo_i.(slot)
+    let slot = address_hash (Obj.repr v) land (memo_size - 1) in
+    if tab.memo_gen.(slot) = gen && phys_equal tab.memo_v.(slot) (Obj.repr v) then tab.memo_i.(slot)
     else
-      let (enc : t -> a -> unit) = Obj.obj tbl.enc in
       let bytes = with_scratch e (fun c -> enc c v) in
       let i = index_of tab gen bytes in
-      if slot >= 0 then (
-        tab.memo_gen.(slot) <- gen ;
-        tab.memo_v.(slot) <- Obj.repr v ;
-        tab.memo_i.(slot) <- i ) ;
+      if tab.memo_gen.(slot) <> gen then (
+        if tab.memo_n >= Array.length tab.memo_used then
+          tab.memo_used <- grown tab.memo_used tab.memo_n 0 ;
+        tab.memo_used.(tab.memo_n) <- slot ;
+        tab.memo_n <- tab.memo_n + 1 ) ;
+      tab.memo_gen.(slot) <- gen ;
+      tab.memo_v.(slot) <- Obj.repr v ;
+      tab.memo_i.(slot) <- i ;
       i
 
 
@@ -314,33 +349,89 @@ module Dec = struct
     ; mutable lens: int array
     ; mutable n: int
     ; mutable cache: Obj.t array
-    ; mutable state: Bytes.t  (** 0 not decoded, 1 in progress, 2 decoded *) }
+    ; mutable ref_start: int array
+    ; mutable ref_len: int array
+          (** the references entry [i] makes, for the canonical-order check: [ref_len.(i)]
+              references from [ref_start.(i)] in the decoder's [store], in decoding order *)
+    ; mutable state: Bytes.t  (** 0 not decoded, 1 in progress, 2 decoded, 3 visited by the check *)
+    }
 
   type t =
     { mutable buf: string
     ; mutable pos: int
     ; mutable limit: int
     ; mutable key: int  (** the next key, already read; -1 at the end of the current message *)
+    ; mutable depth: int
+    ; mutable deepest: int  (** the deepest nesting met by this decoder, a statistic *)
+    ; mutable log: int array
+          (** a stack of references, in decoding order: the payload's, then above [base] those of
+              the entry being decoded *)
+    ; mutable top: int
+    ; mutable base: int
+    ; mutable store: int array  (** the references of the decoded entries *)
+    ; mutable stored: int
+    ; mutable slots: int array  (** scratch for the distinct-entries check *)
+    ; mutable busy: bool
     ; tabs: dtab array }
 
-  let new_dtab () = {starts= [||]; lens= [||]; n= 0; cache= [||]; state= Bytes.create 0}
+  let max_depth = 256
+
+  let new_dtab () =
+    { starts= [||]
+    ; lens= [||]
+    ; n= 0
+    ; cache= [||]
+    ; ref_start= [||]
+    ; ref_len= [||]
+    ; state= Bytes.create 0 }
+
 
   let create () =
-    {buf= ""; pos= 0; limit= 0; key= -1; tabs= Array.init max_tables ~f:(fun _ -> new_dtab ())}
+    { buf= ""
+    ; pos= 0
+    ; limit= 0
+    ; key= -1
+    ; depth= 0
+    ; deepest= 0
+    ; log= [||]
+    ; top= 0
+    ; base= 0
+    ; store= [||]
+    ; stored= 0
+    ; slots= [||]
+    ; busy= false
+    ; tabs= Array.init n_tables ~f:(fun _ -> new_dtab ()) }
+
+
+  let grow_ints a used need =
+    let a' = Array.create ~len:(max 256 (max (2 * Array.length a) (used + need))) 0 in
+    Array.blit ~src:a ~src_pos:0 ~dst:a' ~dst_pos:0 ~len:used ;
+    a'
+
+
+  (** log a reference. A repeat of the reference just logged by the same message is dropped: the
+      check visits the latest first, so the repeat would find the entry visited *)
+  let[@inline] log_ref d code =
+    let top = d.top in
+    if top = d.base || Array.unsafe_get d.log (top - 1) <> code then (
+      if top >= Array.length d.log then d.log <- grow_ints d.log top 1 ;
+      Array.unsafe_set d.log top code ;
+      d.top <- top + 1 )
 
 
   let[@inline never] fail d fmt =
     Printf.ksprintf (fun s -> raise (Malformed (Printf.sprintf "%s (at byte %d)" s d.pos))) fmt
 
 
-  let varint_slow d =
+  (* [max_bits] = 62: the value is a non-negative int; 63: the 63 bits of an int's zigzag *)
+  let varint_slow d ~max_bits =
     let rec go acc shift =
       if d.pos >= d.limit then fail d "truncated varint"
       else
         let b = Char.to_int (String.unsafe_get d.buf d.pos) in
         d.pos <- d.pos + 1 ;
-        if shift = 63 && b > 0 then fail d "varint does not fit in 63 bits"
-        else if shift > 63 then fail d "varint longer than 10 bytes"
+        if shift >= 63 || (shift = 56 && b lsr (max_bits - 56) > 0) then
+          fail d "varint does not fit in %d bits" max_bits
         else
           let acc = acc lor ((b land 0x7f) lsl shift) in
           if b < 0x80 then (
@@ -351,14 +442,26 @@ module Dec = struct
     go 0 0
 
 
-  (** an unsigned varint that fits in 63 bits; non-minimal encodings are malformed *)
+  (** an unsigned varint below 2^62, so never negative; non-minimal encodings are malformed *)
   let[@inline] varint d =
     if d.pos < d.limit then
       let b = Char.to_int (String.unsafe_get d.buf d.pos) in
       if b < 0x80 then (
         d.pos <- d.pos + 1 ;
         b )
-      else varint_slow d
+      else varint_slow d ~max_bits:62
+    else fail d "truncated varint"
+
+
+  (** the 63 bits of an unsigned varint, as the [CInt] reader needs them (the result may be
+      negative) *)
+  let[@inline] varint_u63 d =
+    if d.pos < d.limit then
+      let b = Char.to_int (String.unsafe_get d.buf d.pos) in
+      if b < 0x80 then (
+        d.pos <- d.pos + 1 ;
+        b )
+      else varint_slow d ~max_bits:63
     else fail d "truncated varint"
 
 
@@ -380,16 +483,33 @@ module Dec = struct
     go 0L 0
 
 
+  (** a length prefix: [0 <= len <= limit - pos] *)
+  let[@inline] len d =
+    let n = varint d in
+    if n > d.limit - d.pos then fail d "length %d past the end" n ;
+    n
+
+
   (** a LEN payload as a string *)
   let string d =
-    let len = varint d in
-    if len < 0 || d.pos + len > d.limit then fail d "length %d past the end" len ;
-    let s = String.sub d.buf ~pos:d.pos ~len in
-    d.pos <- d.pos + len ;
+    let n = len d in
+    let s = String.sub d.buf ~pos:d.pos ~len:n in
+    d.pos <- d.pos + n ;
     s
 
 
-  let[@inline] read_key d = if d.pos >= d.limit then d.key <- -1 else d.key <- varint d
+  let[@inline never] bad_key d k =
+    fail d "invalid key %d (field %d, wire type %d)" k (k lsr 3) (k land 7)
+
+
+  (** keys: wire types 0, 1 and 2 only; field numbers 1 .. 2^29-1 without 19000 .. 19999 *)
+  let[@inline] read_key d =
+    if d.pos >= d.limit then d.key <- -1
+    else
+      let k = varint d in
+      if k land 7 > 2 || not (valid_field_number (k lsr 3)) then bad_key d k ;
+      d.key <- k
+
 
   (** the number of the next key; a large number at the end of the message *)
   let[@inline] num d = d.key lsr 3
@@ -409,16 +529,25 @@ module Dec = struct
     else if d.pos <> d.limit then fail d "%s: trailing bytes" what
 
 
-  (** [sub d f]: the current key's LEN value, decoded by [f] as one message; then the next key *)
+  let[@inline never] deeper d =
+    d.deepest <- d.depth ;
+    if d.depth > max_depth then fail d "nesting deeper than %d" max_depth
+
+
+  (** [sub d f]: the current key's LEN value, decoded by [f] as one message, consumed exactly; then
+      the next key *)
   let[@inline] sub d f =
-    let len = varint d in
-    let stop = d.pos + len in
-    if len < 0 || stop > d.limit then fail d "length %d past the end" len ;
+    let n = len d in
+    let stop = d.pos + n in
     let limit = d.limit in
     d.limit <- stop ;
+    d.depth <- d.depth + 1 ;
+    if d.depth > d.deepest then deeper d ;
     read_key d ;
     let v = f d in
     if d.key <> -1 then fail d "field %d out of order, duplicated or unknown" (num d) ;
+    if d.pos <> stop then fail d "message not consumed exactly" ;
+    d.depth <- d.depth - 1 ;
     d.limit <- limit ;
     read_key d ;
     v
@@ -435,62 +564,87 @@ module Dec = struct
 
   let noncanonical d n what = fail d "field %d: %s (not canonical)" n what
 
-  (** decode [f] over [buf\[start, start+len)], keeping the current cursor *)
-  let at d buf start len f =
-    let buf0 = d.buf and pos0 = d.pos and limit0 = d.limit and key0 = d.key in
-    d.buf <- buf ;
+  (** decode [f] over [buf\[start, start+len)], keeping the current cursor. Not restored when [f]
+      raises: an exception abandons the row, and the next row starts from a fresh cursor. *)
+  let at d start n f =
+    let pos0 = d.pos and limit0 = d.limit and key0 = d.key in
     d.pos <- start ;
-    d.limit <- start + len ;
+    d.limit <- start + n ;
+    d.depth <- d.depth + 1 ;
+    if d.depth > d.deepest then deeper d ;
     read_key d ;
-    let v =
-      try f d
-      with e ->
-        d.buf <- buf0 ;
-        d.pos <- pos0 ;
-        d.limit <- limit0 ;
-        d.key <- key0 ;
-        raise e
-    in
+    let v = f d in
     finish d "entry" ;
-    d.buf <- buf0 ;
     d.pos <- pos0 ;
     d.limit <- limit0 ;
     d.key <- key0 ;
+    d.depth <- d.depth - 1 ;
     v
+
+
+  (** skip every remaining field of the current message, unread *)
+  let skip_rest d =
+    while d.key <> -1 do
+      ( match wt d with
+      | 0 ->
+          ignore (varint64 d)
+      | 1 ->
+          if 8 > d.limit - d.pos then fail d "truncated fixed64" ;
+          d.pos <- d.pos + 8
+      | _ ->
+          let n = len d in
+          d.pos <- d.pos + n ) ;
+      read_key d
+    done
+
+
+  (** decode lists without growing the stack: the elements in order *)
+  let rec rev_append_list acc = function [] -> acc | x :: tl -> rev_append_list (x :: acc) tl
+
+  let list_of_rev l = rev_append_list [] l
 end
 
 (** {1 Intern tables} *)
 
-(** {1 Rows: [Tables tables = 1; payload = 2]} *)
 module Table = struct
-  type 'a t = 'a Table0.t
+  type 'a t = {id: int; name: string; mutable enc: Enc.t -> 'a -> unit; mutable dec: Dec.t -> 'a}
 
-  type packed = Packed : 'a t -> packed
+  let claimed = Array.create ~len:n_tables false
 
-  let registry : (string, packed) Hashtbl.t = Hashtbl.create (module String)
+  let unset _ = raise (Invalid_argument "capture: intern table used before its codec is set")
 
+  (** the table of an interned type: [name] must be one of {!row_tables}, claimed once *)
   let create (type a) name : a t =
-    if Hashtbl.mem registry name then
-      raise (Invalid_argument (Printf.sprintf "two interned types claim table %s" name)) ;
-    let id = !Table0.count in
-    if id >= max_tables then raise (Invalid_argument "too many intern tables") ;
-    incr Table0.count ;
-    let t : a t = {id; name; enc= Obj.repr 0; dec= Obj.repr 0} in
-    Hashtbl.set registry ~key:name ~data:(Packed t) ;
-    t
+    match Array.findi row_tables ~f:(fun _ n -> String.equal n name) with
+    | None ->
+        raise (Invalid_argument (Printf.sprintf "capture: unknown intern table %s" name))
+    | Some (id, _) ->
+        if claimed.(id) then
+          raise (Invalid_argument (Printf.sprintf "capture: two interned types claim table %s" name)) ;
+        claimed.(id) <- true ;
+        {id; name; enc= (fun _ _ -> unset ()); dec= unset}
 
 
   let init (type a) (t : a t) ~(encode : Enc.t -> a -> unit) ~(decode : Dec.t -> a) =
-    t.enc <- Obj.repr encode ;
-    t.dec <- Obj.repr decode
+    t.enc <- encode ;
+    t.dec <- decode
 
-
-  let find name = Hashtbl.find registry name
-
-  let id_of_packed (Packed t) = t.id
 
   (** start decoding a row: forget the previous row's entries *)
   let[@inline] reset_row (d : Dec.t) = Array.iter d.Dec.tabs ~f:(fun (dt : Dec.dtab) -> dt.n <- 0)
+
+  (** release what the row's decoding holds: the decoded entries, and reference logs above 64K *)
+  let end_row (d : Dec.t) =
+    Array.iter d.Dec.tabs ~f:(fun (dt : Dec.dtab) ->
+        for i = 0 to dt.n - 1 do
+          dt.cache.(i) <- Obj.repr 0
+        done ;
+        dt.n <- 0 ) ;
+    let big a = Array.length a > 1 lsl 16 in
+    if big d.Dec.log then d.Dec.log <- [||] ;
+    if big d.Dec.store then d.Dec.store <- [||] ;
+    if big d.Dec.slots then d.Dec.slots <- [||]
+
 
   (** append the entry [buf\[start, start+len)] to table [id] of the row *)
   let push_entry (d : Dec.t) id start len =
@@ -502,12 +656,16 @@ module Table = struct
       dt.starts <- grow dt.starts 0 ;
       dt.lens <- grow dt.lens 0 ;
       dt.cache <- grow dt.cache (Obj.repr 0) ;
+      dt.ref_start <- grow dt.ref_start 0 ;
+      dt.ref_len <- grow dt.ref_len 0 ;
       dt.state <- Bytes.init cap ~f:(fun i -> if i < n then Bytes.get dt.state i else '\000') ) ;
     dt.starts.(n) <- start ;
     dt.lens.(n) <- len ;
     Bytes.unsafe_set dt.state n '\000' ;
     dt.n <- n + 1
 
+
+  let index_bits = 40
 
   let[@inline never] get_slow (type a) (d : Dec.t) (t : a t) (i : int) : a =
     let dt = d.Dec.tabs.(t.id) in
@@ -516,68 +674,169 @@ module Table = struct
       Dec.fail d "cycle through entry %d of table %s" i t.name
     else (
       Bytes.unsafe_set dt.state i '\001' ;
-      let (dec : Dec.t -> a) = Obj.obj t.dec in
-      let v = Dec.at d d.Dec.buf dt.starts.(i) dt.lens.(i) dec in
+      let base = d.Dec.base and mark = d.Dec.top in
+      d.Dec.base <- mark ;
+      let v = Dec.at d dt.starts.(i) dt.lens.(i) t.dec in
+      (* move the entry's references from the log to the store *)
+      let n = d.Dec.top - mark and stored = d.Dec.stored in
+      if stored + n > Array.length d.Dec.store then
+        d.Dec.store <- Dec.grow_ints d.Dec.store stored n ;
+      Array.blit ~src:d.Dec.log ~src_pos:mark ~dst:d.Dec.store ~dst_pos:stored ~len:n ;
+      dt.ref_start.(i) <- stored ;
+      dt.ref_len.(i) <- n ;
+      d.Dec.stored <- stored + n ;
+      d.Dec.top <- mark ;
+      d.Dec.base <- base ;
       dt.cache.(i) <- Obj.repr v ;
       Bytes.unsafe_set dt.state i '\002' ;
       v )
 
 
-  (** entry [i] of the row's table: decoded on first use, then cached *)
+  (** entry [i] of the row's table: decoded on first use, then cached; the reference is logged for
+      the canonical-order check *)
   let[@inline] get (type a) (d : Dec.t) (t : a t) (i : int) : a =
     let dt = d.Dec.tabs.(t.id) in
-    if i >= 0 && i < dt.n && Char.equal (Bytes.unsafe_get dt.state i) '\002' then
-      Obj.obj dt.cache.(i)
-    else get_slow d t i
+    let v =
+      if i >= 0 && i < dt.n && Char.equal (Bytes.unsafe_get dt.state i) '\002' then
+        Obj.obj dt.cache.(i)
+      else get_slow d t i
+    in
+    Dec.log_ref d ((t.id lsl index_bits) lor i) ;
+    v
+
+
+  external get64u : string -> int -> int64 = "%caml_string_get64u"
+  (** after a full row: every entry was referenced, and the entries are numbered in the order the
+      encoder interns them (references visited latest first, each entry's references before the
+      entry itself). Accepted bytes are then canonical. *)
+
+  (** a hash of [buf\[start, start+len)], eight bytes at a time *)
+  let range_hash buf start len =
+    let stop = start + len in
+    let h = ref 0x4bf29ce484222325 and k = ref start in
+    while !k + 8 <= stop do
+      let x = !h lxor Int64.to_int_trunc (get64u buf !k) * 0x100000001b3 in
+      h := x lxor (x lsr 29) ;
+      k := !k + 8
+    done ;
+    while !k < stop do
+      h := !h lxor Char.to_int (String.unsafe_get buf !k) * 0x100000001b3 ;
+      incr k
+    done ;
+    let x = !h in
+    x lxor (x lsr 32) land Int.max_value
+
+
+  let range_equal buf s1 s2 len =
+    let rec go k = k >= len || (Char.equal buf.[s1 + k] buf.[s2 + k] && go (k + 1)) in
+    go 0
+
+
+  (** the entries of a table are distinct byte strings, as the encoder interns them *)
+  let check_distinct (d : Dec.t) id (dt : Dec.dtab) =
+    if dt.n > 1 then (
+      let cap = ref 4 in
+      while !cap < 2 * dt.n do
+        cap := 2 * !cap
+      done ;
+      let mask = !cap - 1 in
+      if Array.length d.Dec.slots < !cap then d.Dec.slots <- Array.create ~len:!cap (-1)
+      else Array.fill d.Dec.slots ~pos:0 ~len:!cap (-1) ;
+      let slots = d.Dec.slots in
+      for i = 0 to dt.n - 1 do
+        let start = dt.starts.(i) and len = dt.lens.(i) in
+        let h = ref (range_hash d.Dec.buf start len land mask) in
+        while slots.(!h) >= 0 do
+          let j = slots.(!h) in
+          if dt.lens.(j) = len && range_equal d.Dec.buf dt.starts.(j) start len then
+            Dec.fail d "table %s: entry %d repeats entry %d" row_tables.(id) i j ;
+          h := (!h + 1) land mask
+        done ;
+        slots.(!h) <- i
+      done )
+
+
+  let check_canonical (d : Dec.t) =
+    Array.iteri d.Dec.tabs ~f:(fun id (dt : Dec.dtab) ->
+        for i = 0 to dt.n - 1 do
+          if not (Char.equal (Bytes.unsafe_get dt.state i) '\002') then
+            Dec.fail d "entry %d of table %s is never referenced" i row_tables.(id)
+        done ;
+        check_distinct d id dt ) ;
+    let next = Array.create ~len:n_tables 0 in
+    let mask = (1 lsl index_bits) - 1 in
+    let rec visit code =
+      let id = code lsr index_bits and i = code land mask in
+      let dt = d.Dec.tabs.(id) in
+      if not (Char.equal (Bytes.unsafe_get dt.state i) '\003') then (
+        Bytes.unsafe_set dt.state i '\003' ;
+        let start = dt.ref_start.(i) in
+        for k = start + dt.ref_len.(i) - 1 downto start do
+          visit d.Dec.store.(k)
+        done ;
+        if i <> next.(id) then
+          Dec.fail d "table %s: entry %d where the canonical order has entry %d" row_tables.(id) i
+            next.(id) ;
+        next.(id) <- i + 1 )
+    in
+    for k = d.Dec.top - 1 downto 0 do
+      visit d.Dec.log.(k)
+    done
 end
 
-module Row = struct
-  (** the intern tables of a row, by field number of [Tables] (1-based) *)
-  let tables = [|"types"; "names"; "procnames"; "files"|]
+(** {1 Rows: [Tables tables = 1; payload fields 2, ...]} *)
 
+module Row = struct
   let enc_key = Stdlib.Domain.DLS.new_key Enc.create
 
   let dec_key = Stdlib.Domain.DLS.new_key Dec.create
 
+  (** the deepest nesting the domain's decoder has met *)
+  let deepest_nesting () = (Stdlib.Domain.DLS.get dec_key).Dec.deepest
+
+  (** the words the domain's encoder and decoder keep between rows *)
+  let retained_words () =
+    Obj.reachable_words (Obj.repr (Stdlib.Domain.DLS.get enc_key))
+    + Obj.reachable_words (Obj.repr (Stdlib.Domain.DLS.get dec_key))
+
+
+  (** the domain's encoder, or a fresh one when it is busy (a re-entrant call) *)
   let encode (body : Enc.t -> int -> 'a -> unit) (v : 'a) : string =
-    let e = Stdlib.Domain.DLS.get enc_key in
-    Enc.start_row e ;
-    body e 2 v ;
-    let m = Enc.written e in
-    for number = Array.length tables downto 1 do
-      match Table.find tables.(number - 1) with
-      | Some p ->
-          Enc.write_table_entries e ~id:(Table.id_of_packed p) ~number
-      | None ->
-          ()
-    done ;
-    if Enc.written e <> m then (
-      Enc.varint e (Enc.written e - m) ;
-      Enc.key e 1 wt_len ) ;
-    Enc.contents e
+    let shared = Stdlib.Domain.DLS.get enc_key in
+    let e = if shared.row.busy then Enc.create () else shared in
+    e.row.busy <- true ;
+    Exn.protect
+      ~finally:(fun () ->
+        Enc.end_row e ;
+        e.row.busy <- false )
+      ~f:(fun () ->
+        Enc.start_row e ;
+        body e 2 v ;
+        let m = Enc.written e in
+        for number = n_tables downto 1 do
+          Enc.write_table_entries e ~id:(number - 1) ~number
+        done ;
+        if Enc.written e <> m then (
+          Enc.varint e (Enc.written e - m) ;
+          Enc.key e 1 wt_len ) ;
+        Enc.contents e )
 
 
-  (** the table id of each [Tables] field number, resolved once *)
-  let table_ids =
-    lazy
-      (Array.map tables ~f:(fun n ->
-           match Table.find n with Some p -> Table.id_of_packed p | None -> -1 ) )
-
-
-  let decode (body : Dec.t -> int -> 'a) (s : string) : 'a =
-    let d = Stdlib.Domain.DLS.get dec_key in
+  let decode_with (d : Dec.t) (body : Dec.t -> int -> 'a) (s : string) : 'a =
     d.Dec.buf <- s ;
     d.Dec.pos <- 0 ;
     d.Dec.limit <- String.length s ;
+    d.Dec.depth <- 0 ;
+    d.Dec.top <- 0 ;
+    d.Dec.base <- 0 ;
+    d.Dec.stored <- 0 ;
     Dec.read_key d ;
     Table.reset_row d ;
     if Dec.num d = 1 then (
-      let ids = Lazy.force table_ids in
       Dec.check_wt d wt_len ;
-      let len = Dec.varint d in
-      let stop = d.Dec.pos + len in
-      if len = 0 then Dec.noncanonical d 1 "empty tables" ;
-      if stop > d.Dec.limit then Dec.fail d "length %d past the end" len ;
+      let n = Dec.len d in
+      let stop = d.Dec.pos + n in
+      if n = 0 then Dec.noncanonical d 1 "empty tables" ;
       let last = ref 0 in
       while d.Dec.pos < stop do
         let k = Dec.varint d in
@@ -585,18 +844,37 @@ module Row = struct
         if k land 7 <> wt_len then Dec.fail d "table %d: wire type %d" number (k land 7) ;
         if number < !last then Dec.noncanonical d number "tables out of order" ;
         last := number ;
-        if number < 1 || number > Array.length tables then Dec.fail d "unknown table %d" number ;
-        let id = ids.(number - 1) in
-        if id < 0 then Dec.fail d "table %s is not linked" tables.(number - 1) ;
+        if number < 1 || number > n_tables then Dec.fail d "unknown table %d" number ;
         let l = Dec.varint d in
-        if l < 0 || d.Dec.pos + l > stop then Dec.fail d "entry length %d past the end" l ;
-        Table.push_entry d id d.Dec.pos l ;
+        if l > stop - d.Dec.pos then Dec.fail d "entry length %d past the end" l ;
+        Table.push_entry d (number - 1) d.Dec.pos l ;
         d.Dec.pos <- d.Dec.pos + l
       done ;
       Dec.read_key d ) ;
     let v = body d 2 in
     Dec.finish d "row" ;
+    Table.check_canonical d ;
     v
+
+
+  let release (d : Dec.t) =
+    Table.end_row d ;
+    d.Dec.buf <- "" ;
+    d.Dec.busy <- false
+
+
+  (** the domain's decoder, or a fresh one when it is busy *)
+  let decode (body : Dec.t -> int -> 'a) (s : string) : 'a =
+    let shared = Stdlib.Domain.DLS.get dec_key in
+    let d = if shared.Dec.busy then Dec.create () else shared in
+    d.Dec.busy <- true ;
+    match decode_with d body s with
+    | v ->
+        release d ;
+        v
+    | exception e ->
+        release d ;
+        raise e
 end
 
 (** {1 Combinators of the field contract, by kind}
@@ -607,16 +885,9 @@ end
     if it is the next key (else the default, or malformed when required), [dec_opt]/[dec_list]/
     [dec_opt_list] likewise; [dec_case d] decodes the oneof member whose key is current. *)
 
-let rec_list_rev f l =
-  let rec go = function
-    | [] ->
-        ()
-    | x :: tl ->
-        go tl ;
-        f x
-  in
-  go l
-
+(** [f] on the elements of [l], last first (the encoder writes backwards), without growing the stack
+*)
+let rec_list_rev f l = List.iter (List.rev l) ~f
 
 module Msg = struct
   let[@inline] enc_field body e n v =
@@ -640,13 +911,8 @@ module Msg = struct
   let[@inline] dec_opt body d n = if Dec.num d = n then Some (dec_case body d) else None
 
   let dec_list body d n =
-    let rec go () =
-      if Dec.num d = n then
-        let v = dec_case body d in
-        v :: go ()
-      else []
-    in
-    go ()
+    let rec go acc = if Dec.num d = n then go (dec_case body d :: acc) else Dec.list_of_rev acc in
+    go []
 end
 
 (** packed runs of varints *)
@@ -659,27 +925,25 @@ module Packed = struct
       Enc.key e n wt_len )
 
 
-  let dec of_int d n =
+  (** the elements of a packed run, in order; [read] reads one *)
+  let dec_with read d n =
     if Dec.num d = n then (
       Dec.check_wt d wt_len ;
-      let len = Dec.varint d in
-      let stop = d.Dec.pos + len in
+      let len = Dec.len d in
       if len = 0 then Dec.noncanonical d n "empty packed run" ;
-      if stop > d.Dec.limit then Dec.fail d "length %d past the end" len ;
+      let stop = d.Dec.pos + len in
       let limit = d.Dec.limit in
       d.Dec.limit <- stop ;
-      let rec go () =
-        if d.Dec.pos < stop then
-          let v = of_int (Dec.varint d) in
-          v :: go ()
-        else []
-      in
-      let l = go () in
+      let rec go acc = if d.Dec.pos < stop then go (read d :: acc) else Dec.list_of_rev acc in
+      let l = go [] in
       d.Dec.limit <- limit ;
       Dec.read_key d ;
       if Dec.num d = n then Dec.noncanonical d n "two packed runs" ;
       l )
     else []
+
+
+  let dec of_int d n = dec_with (fun d -> of_int (Dec.varint d)) d n
 end
 
 module Enum = struct
@@ -724,8 +988,10 @@ module Enum = struct
 end
 
 module Interned = struct
+  let[@inline] intern e (tbl : 'a Table.t) v = Enc.intern e ~id:tbl.id ~enc:tbl.enc v
+
   let[@inline] enc_case tbl e n v =
-    Enc.varint e (Enc.intern e tbl v + 1) ;
+    Enc.varint e (intern e tbl v + 1) ;
     Enc.key e n wt_varint
 
 
@@ -733,10 +999,10 @@ module Interned = struct
 
   let[@inline] enc_opt tbl e n = function None -> () | Some v -> enc_case tbl e n v
 
-  let enc_list tbl e n l = Packed.enc (fun v -> Enc.intern e tbl v + 1) e n l
+  let enc_list tbl e n l = Packed.enc (fun v -> intern e tbl v + 1) e n l
 
   let enc_opt_list tbl e n l =
-    Packed.enc (function None -> 0 | Some v -> Enc.intern e tbl v + 1) e n l
+    Packed.enc (function None -> 0 | Some v -> intern e tbl v + 1) e n l
 
 
   let[@inline] dec_case tbl d =
@@ -751,15 +1017,22 @@ module Interned = struct
 
   let[@inline] dec_opt tbl d n = if Dec.num d = n then Some (dec_case tbl d) else None
 
+  (* the entries are fetched in the order of the run, as the canonical-order check needs *)
   let dec_list tbl d n =
-    let idx = Packed.dec (fun i -> i) d n in
-    List.map idx ~f:(fun i ->
-        if i = 0 then Dec.fail d "interned reference 0 in a list" else Table.get d tbl (i - 1) )
+    Packed.dec_with
+      (fun d ->
+        let i = Dec.varint d in
+        if i = 0 then Dec.fail d "interned reference 0 in a list" ;
+        Table.get d tbl (i - 1) )
+      d n
 
 
   let dec_opt_list tbl d n =
-    let idx = Packed.dec (fun i -> i) d n in
-    List.map idx ~f:(fun i -> if i = 0 then None else Some (Table.get d tbl (i - 1)))
+    Packed.dec_with
+      (fun d ->
+        let i = Dec.varint d in
+        if i = 0 then None else Some (Table.get d tbl (i - 1)) )
+      d n
 end
 
 (** wrapper messages: an option or a list where proto3 cannot put one (a oneof member, a list
@@ -777,9 +1050,6 @@ module Wrap = struct
   let enc_opt_list enc_opt e n l = Msg.enc_list (fun e v -> enc_opt e 1 v) e n l
 
   let dec_opt_list dec_opt d n = Msg.dec_list (fun d -> dec_opt d 1) d n
-
-  let invalid what =
-    raise (Invalid_argument (Printf.sprintf "capture: %s is not a valid field type" what))
 end
 
 (** {1 Builtin types, with the same contract as a derived type} *)
@@ -788,6 +1058,7 @@ module type SCALAR = sig
   type t
 
   val name : string
+  (** the codec identity, in the manifest *)
 
   val proto : string
 
@@ -842,33 +1113,11 @@ module MakeScalar (S : SCALAR) = struct
 
   let capture_decode_list d n =
     if S.wt = wt_len then
-      let rec go () =
-        if Dec.num d = n then
-          let v = capture_decode_case d in
-          v :: go ()
-        else []
+      let rec go acc =
+        if Dec.num d = n then go (capture_decode_case d :: acc) else Dec.list_of_rev acc
       in
-      go ()
-    else if Dec.num d = n then (
-      Dec.check_wt d wt_len ;
-      let len = Dec.varint d in
-      if len = 0 then Dec.noncanonical d n "empty packed run" ;
-      let stop = d.Dec.pos + len in
-      if stop > d.Dec.limit then Dec.fail d "length %d past the end" len ;
-      let limit = d.Dec.limit in
-      d.Dec.limit <- stop ;
-      let rec go () =
-        if d.Dec.pos < stop then
-          let v = S.read d in
-          v :: go ()
-        else []
-      in
-      let l = go () in
-      d.Dec.limit <- limit ;
-      Dec.read_key d ;
-      if Dec.num d = n then Dec.noncanonical d n "two packed runs" ;
-      l )
-    else []
+      go []
+    else Packed.dec_with S.read d n
 
 
   let capture_decode_opt_list d n = Wrap.dec_opt_list capture_decode_opt d n
@@ -914,7 +1163,7 @@ module CInt = MakeScalar (struct
   (* the zigzag value of an int fits in 63 bits: [Dec.varint] (one-byte fast path) reads it, and
      refuses a tenth byte, i.e. a value outside the range of [int] *)
   let[@inline] read d =
-    let u = Dec.varint d in
+    let u = Dec.varint_u63 d in
     (u lsr 1) lxor -(u land 1)
 end)
 
@@ -972,7 +1221,7 @@ module CFloat = MakeScalar (struct
   let write e v = Enc.fixed64 e (Int64.bits_of_float v)
 
   let read d =
-    if d.Dec.pos + 8 > d.Dec.limit then Dec.fail d "truncated fixed64" ;
+    if 8 > d.Dec.limit - d.Dec.pos then Dec.fail d "truncated fixed64" ;
     let x = ref 0L in
     for i = 7 downto 0 do
       let byte = Int64.of_int (Char.to_int d.Dec.buf.[d.Dec.pos + i]) in

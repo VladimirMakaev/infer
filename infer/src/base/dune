@@ -15,6 +15,8 @@
  (public_name infer.IBase)
  (flags
   (:standard
+   -alert
+   ++capture_invalid
    -open
    Core
    -open
@@ -40,6 +42,9 @@
   ATDGenerated
   IStdlib
   OpenSource)
+ (foreign_stubs
+  (language c)
+  (names capture_stubs))
  (preprocess
   (pps
    ppx_blob

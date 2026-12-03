@@ -28,3 +28,9 @@ val is_known_subtype : Tenv.t -> Typ.Name.t -> Typ.Name.t -> bool
     imply that [is_known_not_subtype tenv c1 c2 == true] *)
 
 val is_instof : t -> bool [@@warning "-unused-value-declaration"]
+
+(** Values of constructors that no frontend builds any more but that the type still has, so that the
+    coverage test of the capture codec can write every case. *)
+module ForCaptureTests : sig
+  val subtypes : Typ.Name.t list -> t
+end

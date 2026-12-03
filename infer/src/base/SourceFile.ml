@@ -405,3 +405,14 @@ module SQLite = struct
       RelativeProjectRootAndWorkspace {workspace_rel_root= prefix; rel_path}
     else L.die InternalError "Could not deserialize sourcefile with tag=%c, str= %s@." tag str
 end
+
+module ForCaptureTests = struct
+  let hashed_buck_out path = HashedBuckOut path
+
+  let absolute path = Absolute path
+
+  let relative_project_root path = RelativeProjectRoot path
+
+  let relative_project_root_and_workspace ~workspace_rel_root rel_path =
+    RelativeProjectRootAndWorkspace {workspace_rel_root; rel_path}
+end

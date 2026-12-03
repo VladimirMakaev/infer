@@ -104,3 +104,9 @@ val to_string : t -> string
 (** Convert an identifier to a string. *)
 
 val hashqueue_of_sequence : ?init:unit HashQueue.t -> t Sequence.t -> unit HashQueue.t
+
+(** Values of constructors that no frontend builds any more but that the type still has, so that the
+    coverage test of the capture codec can write every case. *)
+module ForCaptureTests : sig
+  val spec_name : name
+end

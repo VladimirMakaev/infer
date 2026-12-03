@@ -105,3 +105,7 @@ let subtypes_cast = (all_subtypes, CAST)
 let subtypes_instof = (all_subtypes, INSTOF)
 
 let is_instof t = equal_kind (snd t) INSTOF
+
+module ForCaptureTests = struct
+  let subtypes names = (Subtypes names, NORMAL)
+end

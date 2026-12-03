@@ -426,3 +426,9 @@ module Loop : sig
   val compute_loop_nodes : t -> NodeSet.t
   (** Get a set of nodes that includes in loops *)
 end
+
+(** The node field no analysis sets any more, so that the coverage test of the capture codec can
+    write it. *)
+module ForCaptureTests : sig
+  val set_dist_exit : Node.t -> int -> unit
+end

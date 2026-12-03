@@ -9,7 +9,7 @@ open! IStd
 
 exception ParseError of string
 
-type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture]
+type t [@@deriving compare, equal, yojson_of, sexp, hash, normalize, capture] [@@pb.container]
 
 val empty : t
 (** empty qualified name *)

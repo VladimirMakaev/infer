@@ -345,3 +345,15 @@ module Map = PrettyPrintable.MakePPMap (struct
 
   let pp = pp Pp.text
 end)
+
+module ForCaptureTests = struct
+  let mk pv_name pv_kind =
+    {pv_hash= name_hash pv_name; pv_name; pv_kind; pv_tmp_id= None; pv_is_syntactic= false}
+
+
+  let abduced_retvar name proc loc = mk name (Abduced_retvar (proc, loc))
+
+  let abduced_ref_param name proc index loc = mk name (Abduced_ref_param (proc, index, loc))
+
+  let seed name = mk name Seed_var
+end

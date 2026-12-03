@@ -87,3 +87,15 @@ val is_matching : Str.regexp list -> t -> bool
 (** Check if the source file path is matching with a regexp of the given regexp list. *)
 
 module SQLite : SqliteUtils.Data with type t = t
+
+(** Values of constructors that no frontend builds any more but that the type still has, so that the
+    coverage test of the capture codec can write every case. *)
+module ForCaptureTests : sig
+  val hashed_buck_out : string -> t
+
+  val absolute : string -> t
+
+  val relative_project_root : string -> t
+
+  val relative_project_root_and_workspace : workspace_rel_root:string -> string -> t
+end

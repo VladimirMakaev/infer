@@ -210,3 +210,8 @@ let hashqueue_of_sequence ?init s =
       let (_ : [`Key_already_present | `Ok]) = HashQueue.enqueue_back q id () in
       () ) ;
   q
+
+
+module ForCaptureTests = struct
+  let spec_name = Name.Spec
+end

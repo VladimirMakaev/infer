@@ -121,7 +121,7 @@ watch: $(SRC_BUILD_COMMON)
 
 .PHONY: infer_exe
 infer_exe: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST)
-	$(QUIET)$(DUNE_BUILD) $(INFER_MAIN).exe
+	$(QUIET)$(DUNE_BUILD) $(INFER_MAIN).exe @captureproto/schema
 
 .PHONY: infer_bc_exe
 infer_bc_exe: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST)

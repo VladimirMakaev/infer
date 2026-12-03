@@ -30,7 +30,7 @@ let compare_pointerness _ _ = 0
 module ZCapture = CaptureWire.MakeScalar (struct
   type t = Z.t
 
-  let name = "Z"
+  let name = "IntLit.Z"
 
   let proto = "bytes"
 
@@ -43,7 +43,7 @@ module ZCapture = CaptureWire.MakeScalar (struct
   let small = 1 lsl 55
 
   let write e x =
-    if Z.fits_int x && Int.abs (Z.to_int x) < small then (
+    if Z.fits_int x && Z.to_int x > -small && Z.to_int x < small then (
       let n = Z.to_int x in
       let u = ref ((n lsl 1) lxor (n asr 62)) in
       let len = ref 0 in
@@ -226,3 +226,7 @@ let pp f intlit = if isnull intlit then F.pp_print_string f "null" else Z.pp_pri
 let to_string i = F.asprintf "%a" pp i
 
 let equal i1 i2 = eq i1 i2
+
+module ForCaptureTests = struct
+  let unsigned i = {signedness= Unsigned; i= Z.of_int i; pointerness= NotPointer}
+end

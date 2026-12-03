@@ -150,6 +150,8 @@ type builtin =
   | Yield
   | YieldFrom
 
+val all_of_builtin : builtin list
+
 val show_builtin : builtin -> string
 
 val builtin_from_string : string -> builtin option

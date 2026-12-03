@@ -108,3 +108,9 @@ val to_string : t -> string
 val two : t
 
 val zero : t
+
+(** Values of constructors that no frontend builds any more but that the type still has, so that the
+    coverage test of the capture codec can write every case. *)
+module ForCaptureTests : sig
+  val unsigned : int -> t
+end

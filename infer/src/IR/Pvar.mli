@@ -160,3 +160,13 @@ val materialized_cpp_temporary : string
 module Set : PrettyPrintable.PPSet with type elt = t
 
 module Map : PrettyPrintable.PPMap with type key = t
+
+(** Values of constructors that no frontend builds any more but that the type still has, so that the
+    coverage test of the capture codec can write every case. *)
+module ForCaptureTests : sig
+  val abduced_retvar : Mangled.t -> Procname.t -> Location.t -> t
+
+  val abduced_ref_param : Mangled.t -> Procname.t -> int -> Location.t -> t
+
+  val seed : Mangled.t -> t
+end

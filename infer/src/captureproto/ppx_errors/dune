@@ -1,0 +1,23 @@
+; Copyright (c) Facebook, Inc. and its affiliates.
+;
+; This source code is licensed under the MIT license found in the
+; LICENSE file in the root directory of this source tree.
+
+; The local errors of [@@deriving capture], one declaration per error: the driver prints the error
+; nodes the deriver puts in place of the generated code, compared with the expected output.
+
+(executable
+ (name ppx_errors_driver)
+ (modules ppx_errors_driver)
+ (libraries inferppx ppxlib))
+
+(rule
+ (with-stdout-to
+  errors.out
+  (run %{exe:ppx_errors_driver.exe} %{dep:errors.ml} %{dep:errors_sig.mli})))
+
+(rule
+ (alias runtest)
+ (action
+  (diff errors.expected errors.out)))
+

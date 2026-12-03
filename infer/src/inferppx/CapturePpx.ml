@@ -57,10 +57,10 @@ let interned_td =
     Fn.id
 
 
-let reserved_td =
-  Attribute.declare "pb.reserved" Attribute.Context.type_declaration
-    Ast_pattern.(single_expr_payload __)
-    Fn.id
+(** on an abstract type in a signature whose definition is an option or a list: the contract
+    functions it cannot provide carry the [capture_invalid] alert there too *)
+let container_td =
+  Attribute.declare "pb.container" Attribute.Context.type_declaration Ast_pattern.(pstr nil) ()
 
 
 let name_td =
@@ -139,6 +139,15 @@ let target_of_lid ~loc lid =
   | Ldot (Lident "String", "t") ->
       {modpath= Some (Ldot (Lident "CaptureWire", "CString")); tname= "t"}
   | Ldot (m, n) ->
+      let rec has_apply = function
+        | Lident _ ->
+            false
+        | Ldot (m, _) ->
+            has_apply m
+        | Lapply _ ->
+            true
+      in
+      if has_apply m then error ~loc "capture: functor application in a type" ;
       {modpath= Some m; tname= n}
   | Lapply _ ->
       error ~loc "capture: functor application in a type"
@@ -199,8 +208,10 @@ let rec classify ty : card * target =
 
 
 let card_desc ~loc = function
-  | Req | Arr ->
+  | Req ->
       [%expr CaptureWire.Desc.Req]
+  | Arr ->
+      [%expr CaptureWire.Desc.List]
   | Opt ->
       [%expr CaptureWire.Desc.Opt]
   | List ->
@@ -325,6 +336,9 @@ let tuple_names ~loc n = function
       l
 
 
+(* protobuf field numbers: 1 .. 2^29 - 1, without the reserved 19000 .. 19999 *)
+let valid_number n = n >= 1 && n <= (1 lsl 29) - 1 && not (n >= 19000 && n <= 19999)
+
 let check_numbers ~loc what numbers =
   let sorted = List.sort numbers ~compare:Int.compare in
   let rec dup = function
@@ -345,8 +359,10 @@ let field_of_ld (ld : label_declaration) =
       error ~loc "capture: field %s needs exactly one of [@pb N] or [@pb.derived e]" ld.pld_name.txt
   | Some _, Some _ ->
       error ~loc "capture: field %s has both [@pb N] and [@pb.derived e]" ld.pld_name.txt
-  | Some n, None when n < 1 ->
-      error ~loc "capture: field %s: number %d must be >= 1" ld.pld_name.txt n
+  | Some n, None when not (valid_number n) ->
+      error ~loc
+        "capture: field %s: number %d is not a valid field number (1 .. 2^29-1, not 19000 .. 19999)"
+        ld.pld_name.txt n
   | _ ->
       () ) ;
   {fname= ld.pld_name.txt; floc= loc; number; ty= ld.pld_type; derived}
@@ -413,8 +429,11 @@ let shape_of_td (td : type_declaration) =
         let ctors =
           List.map cds ~f:(fun cd ->
               let n = number cd in
-              if n < 1 then
-                error ~loc:cd.pcd_loc "capture: case %s: number must be >= 1" cd.pcd_name.txt ;
+              if not (valid_number n) then
+                error ~loc:cd.pcd_loc
+                  "capture: case %s: number %d is not a valid field number (1 .. 2^29-1, not 19000 \
+                   .. 19999)"
+                  cd.pcd_name.txt n ;
               let payload =
                 match cd.pcd_args with
                 | Pcstr_tuple [] ->
@@ -676,9 +695,11 @@ let contract_bindings ~loc ~name ~interned shape =
   let enc3 f = fun3 [%expr [%e f] _cw_e _cw_n _cw_v] in
   let dec2 f = fun2 [%expr [%e f] _cw_d _cw_n] in
   let dec1 f = fun1 [%expr [%e f] _cw_d] in
-  let invalid what = estr ~loc (Printf.sprintf "%s of %s" what name) in
-  let inv3 what = fun3 [%expr CaptureWire.Wrap.invalid [%e invalid what]] in
-  let inv2 what = fun2 [%expr CaptureWire.Wrap.invalid [%e invalid what]] in
+  let invalid what =
+    estr ~loc (Printf.sprintf "capture: %s of %s is not a valid field type" what name)
+  in
+  let inv3 what = fun3 [%expr raise (Invalid_argument [%e invalid what])] in
+  let inv2 what = fun2 [%expr raise (Invalid_argument [%e invalid what])] in
   match shape with
   | Record _ | Variant _ | TupleAlias _ -> (
     match interned with
@@ -781,9 +802,48 @@ let message_desc ~loc ~pname ~pos ?(oneof = false) fields_e =
   [%expr
     { CaptureWire.Desc.name= [%e estr ~loc pname]
     ; pos= [%e estr ~loc pos]
-    ; kind=
-        CaptureWire.Desc.Message
-          {fields= [%e fields_e]; oneof= [%e B.ebool ~loc oneof]; reserved= []} }]
+    ; kind= CaptureWire.Desc.Message {fields= [%e fields_e]; oneof= [%e B.ebool ~loc oneof]} }]
+
+
+(** the type of a contract function of type [t] *)
+let contract_type ~loc t = function
+  | `Ef | `Ec ->
+      [%type: CaptureWire.Enc.t -> int -> [%t t] -> unit]
+  | `Eo ->
+      [%type: CaptureWire.Enc.t -> int -> [%t t] option -> unit]
+  | `El ->
+      [%type: CaptureWire.Enc.t -> int -> [%t t] list -> unit]
+  | `Eol ->
+      [%type: CaptureWire.Enc.t -> int -> [%t t] option list -> unit]
+  | `Dr ->
+      [%type: CaptureWire.Dec.t -> int -> [%t t]]
+  | `Do ->
+      [%type: CaptureWire.Dec.t -> int -> [%t t] option]
+  | `Dl ->
+      [%type: CaptureWire.Dec.t -> int -> [%t t] list]
+  | `Dol ->
+      [%type: CaptureWire.Dec.t -> int -> [%t t] option list]
+  | `Dc ->
+      [%type: CaptureWire.Dec.t -> [%t t]]
+  | `Desc ->
+      [%type: CaptureWire.Desc.t Lazy.t]
+
+
+(** the contract functions an alias of an option or a list cannot provide: a use is a compile-time
+    error through the [capture_invalid] alert *)
+let invalid_contract = [`Eo; `Eol; `Do; `Dol]
+
+let invalid_alert ~loc ~name what =
+  B.attribute ~loc ~name:{txt= "ocaml.alert"; loc}
+    ~payload:
+      (PStr
+         [ B.pstr_eval ~loc
+             (B.pexp_apply ~loc (evar ~loc "capture_invalid")
+                [ ( Nolabel
+                  , estr ~loc
+                      (Printf.sprintf "%s of %s: an option or a list of an option or list alias"
+                         (contract what) name ) ) ] )
+             [] ] )
 
 
 let descriptor ~loc ~pname ~pos ~interned shape =
@@ -799,6 +859,9 @@ let descriptor ~loc ~pname ~pos ~interned shape =
         let members =
           List.map ctors ~f:(fun c ->
               let sub = pname ^ camel c.cname in
+              (* the payload message of a case has its own position, so that two cases whose names
+                 give one proto name are told apart by CaptureProtoGen *)
+              let cpos = Printf.sprintf "%s (%s)" pos c.cname in
               let ty =
                 match c.payload with
                 | Nullary ->
@@ -809,14 +872,17 @@ let descriptor ~loc ~pname ~pos ~interned shape =
                       [%expr lazy (Lazy.force [%e fn ~loc t `Desc])]
                   | _ ->
                       let w = {fname= "v"; floc= loc; number= Some 1; ty; derived= None} in
-                      [%expr lazy [%e message_desc ~loc ~pname:sub ~pos (fields_desc ~loc [w])]] )
+                      [%expr
+                        lazy [%e message_desc ~loc ~pname:sub ~pos:cpos (fields_desc ~loc [w])]] )
                 | Tuple (tys, names) ->
                     let fields =
                       List.map2_exn (comp_fields tys) names ~f:(fun f n -> {f with fname= n})
                     in
-                    [%expr lazy [%e message_desc ~loc ~pname:sub ~pos (fields_desc ~loc fields)]]
+                    [%expr
+                      lazy [%e message_desc ~loc ~pname:sub ~pos:cpos (fields_desc ~loc fields)]]
                 | Inline fields ->
-                    [%expr lazy [%e message_desc ~loc ~pname:sub ~pos (fields_desc ~loc fields)]]
+                    [%expr
+                      lazy [%e message_desc ~loc ~pname:sub ~pos:cpos (fields_desc ~loc fields)]]
               in
               [%expr
                 { CaptureWire.Desc.fname= [%e estr ~loc (String.uncapitalize c.cname)]
@@ -864,6 +930,14 @@ let descriptor ~loc ~pname ~pos ~interned shape =
 
 let vb ~loc name e = B.value_binding ~loc ~pat:(pvar ~loc name) ~expr:e
 
+let is_container = function OptAlias _ | ListAlias _ -> true | _ -> false
+
+(** a unit value telling whether the type is an option or list alias, so that an abstract type in a
+    signature must say so with [[@@pb.container]] (or the module does not match its signature) *)
+let container_witness ~container name =
+  (if container then "capture_is_container" else "capture_not_container") ^ suffix name
+
+
 let str_type_decl ~ctxt (rec_flag, tds) =
   let loc = Expansion_context.Deriver.derived_item_loc ctxt in
   let path =
@@ -880,7 +954,6 @@ let str_type_decl ~ctxt (rec_flag, tds) =
               error ~loc:td.ptype_loc "capture: only a record or a variant can be interned"
           | _ ->
               () ) ;
-          ignore (Attribute.get reserved_td td) ;
           (td, shape, interned) )
     in
     let recursive =
@@ -929,11 +1002,51 @@ let str_type_decl ~ctxt (rec_flag, tds) =
           | Alias _ | OptAlias _ | ListAlias _ ->
               [] )
     in
-    let contracts =
+    let inline_attr = B.attribute ~loc ~name:{txt= "inline"; loc} ~payload:(PStr []) in
+    let is_invalid shape what =
+      is_container shape && List.mem invalid_contract what ~equal:Poly.equal
+    in
+    let contracts_of (td, shape, interned) =
+      let name = td.ptype_name.txt in
+      List.filter_map (contract_bindings ~loc ~name ~interned shape) ~f:(fun (what, e) ->
+          if is_invalid shape what then None
+          else
+            let b = vb ~loc (local_name (contract what) name) e in
+            Some {b with pvb_attributes= [inline_attr]} )
+    in
+    (* the contract functions an option or list alias cannot provide, behind a signature whose
+       [capture_invalid] alert turns any use into a compile-time error *)
+    let invalids =
       List.concat_map decls ~f:(fun (td, shape, interned) ->
           let name = td.ptype_name.txt in
-          List.map (contract_bindings ~loc ~name ~interned shape) ~f:(fun (what, e) ->
-              vb ~loc (local_name (contract what) name) e ) )
+          List.filter_map (contract_bindings ~loc ~name ~interned shape) ~f:(fun (what, e) ->
+              if is_invalid shape what then Some (name, what, e) else None ) )
+      |> function
+      | [] ->
+          []
+      | l ->
+          let str =
+            B.pmod_structure ~loc
+              (List.map l ~f:(fun (name, what, e) ->
+                   B.pstr_value ~loc Nonrecursive [vb ~loc (local_name (contract what) name) e] ) )
+          in
+          let sg =
+            B.pmty_signature ~loc
+              (List.map l ~f:(fun (name, what, _) ->
+                   B.psig_value ~loc
+                     { (B.value_description ~loc
+                          ~name:{txt= local_name (contract what) name; loc}
+                          ~type_:(contract_type ~loc (tname_core ~loc name) what)
+                          ~prim:[] )
+                       with
+                       pval_attributes= [invalid_alert ~loc ~name what] } ) )
+          in
+          [B.pstr_include ~loc (B.include_infos ~loc (B.pmod_constraint ~loc str sg))]
+    in
+    (* interned contracts need only the table: they go above the group, non-recursive *)
+    let hoisted, contracts =
+      List.partition_tf decls ~f:(fun (_, _, interned) -> Option.is_some interned)
+      |> fun (i, o) -> (List.concat_map i ~f:contracts_of, List.concat_map o ~f:contracts_of)
     in
     let inits =
       List.filter_map decls ~f:(fun (td, _, interned) ->
@@ -953,44 +1066,116 @@ let str_type_decl ~ctxt (rec_flag, tds) =
             (descriptor ~loc ~pname:(proto_name ~path td) ~pos:(pos_string td.ptype_loc) ~interned
                shape ) )
     in
-    let inline_attr = B.attribute ~loc ~name:{txt= "inline"; loc} ~payload:(PStr []) in
+    let nonrec_items l = List.map l ~f:(fun b -> B.pstr_value ~loc Nonrecursive [b]) in
+    let witnesses =
+      List.map decls ~f:(fun (td, shape, _) ->
+          B.pstr_value ~loc Nonrecursive
+            [ vb ~loc
+                (container_witness ~container:(is_container shape) td.ptype_name.txt)
+                [%expr ()] ] )
+    in
     let code =
+      nonrec_items hoisted
+      @
       if recursive then [B.pstr_value ~loc Recursive (bodies @ contracts)]
-      else
-        List.map bodies ~f:(fun b -> B.pstr_value ~loc Nonrecursive [b])
-        @ List.map contracts ~f:(fun b ->
-            B.pstr_value ~loc Nonrecursive [{b with pvb_attributes= [inline_attr]}] )
+      else nonrec_items bodies @ nonrec_items contracts
     in
     let items =
       [%stri [@@@ocaml.warning "-26-27-32-39"]]
-      :: (tables @ code @ inits @ [B.pstr_value ~loc Recursive descs])
+      :: ( tables @ code @ invalids @ inits @ witnesses
+         @ [B.pstr_value ~loc (if recursive then Recursive else Nonrecursive) descs] )
     in
     [B.pstr_include ~loc (B.include_infos ~loc (B.pmod_structure ~loc items))]
   with Error (loc, msg) -> [B.pstr_extension ~loc (Location.error_extensionf ~loc "%s" msg) []]
 
 
+let pb_attribute (a : attribute) =
+  String.equal a.attr_name.txt "pb" || String.is_prefix a.attr_name.txt ~prefix:"pb."
+
+
+(** numbers live in the [.ml] only: a [[@pb ...]] in a signature is an error *)
+let check_no_pb_in_signature (td : type_declaration) =
+  let check_attrs ~loc what attrs =
+    if List.exists attrs ~f:pb_attribute then
+      error ~loc "capture: %s: [@pb ...] attributes belong in the .ml, not in the signature" what
+  in
+  (* [[@@pb.container]] is the one signature attribute, on an abstract type only *)
+  List.iter td.ptype_attributes ~f:(fun a ->
+      if pb_attribute a then
+        match (a.attr_name.txt, td.ptype_kind, td.ptype_manifest) with
+        | "pb.container", Ptype_abstract, None ->
+            ()
+        | "pb.container", _, _ ->
+            error ~loc:td.ptype_loc
+              "capture: %s: [@@pb.container] belongs on an abstract type of a signature"
+              td.ptype_name.txt
+        | _ ->
+            error ~loc:td.ptype_loc "capture: %s: [@@%s] belongs in the .ml, not in the signature"
+              td.ptype_name.txt a.attr_name.txt ) ;
+  match td.ptype_kind with
+  | Ptype_record lds ->
+      List.iter lds ~f:(fun ld -> check_attrs ~loc:ld.pld_loc ld.pld_name.txt ld.pld_attributes)
+  | Ptype_variant cds ->
+      List.iter cds ~f:(fun cd ->
+          check_attrs ~loc:cd.pcd_loc cd.pcd_name.txt cd.pcd_attributes ;
+          match cd.pcd_args with
+          | Pcstr_record lds ->
+              List.iter lds ~f:(fun ld ->
+                  check_attrs ~loc:ld.pld_loc ld.pld_name.txt ld.pld_attributes )
+          | Pcstr_tuple _ ->
+              () )
+  | Ptype_abstract | Ptype_open ->
+      ()
+
+
 let sig_type_decl ~ctxt (_rec_flag, tds) =
   let loc = Expansion_context.Deriver.derived_item_loc ctxt in
-  List.concat_map tds ~f:(fun td ->
-      let name = td.ptype_name.txt in
-      let t = tname_core ~loc name in
-      let v what ty =
-        B.psig_value ~loc
-          (B.value_description ~loc
-             ~name:{txt= local_name (contract what) name; loc}
-             ~type_:ty ~prim:[] )
-      in
-      [ v `Ef [%type: CaptureWire.Enc.t -> int -> [%t t] -> unit]
-      ; v `Eo [%type: CaptureWire.Enc.t -> int -> [%t t] option -> unit]
-      ; v `El [%type: CaptureWire.Enc.t -> int -> [%t t] list -> unit]
-      ; v `Eol [%type: CaptureWire.Enc.t -> int -> [%t t] option list -> unit]
-      ; v `Ec [%type: CaptureWire.Enc.t -> int -> [%t t] -> unit]
-      ; v `Dr [%type: CaptureWire.Dec.t -> int -> [%t t]]
-      ; v `Do [%type: CaptureWire.Dec.t -> int -> [%t t] option]
-      ; v `Dl [%type: CaptureWire.Dec.t -> int -> [%t t] list]
-      ; v `Dol [%type: CaptureWire.Dec.t -> int -> [%t t] option list]
-      ; v `Dc [%type: CaptureWire.Dec.t -> [%t t]]
-      ; v `Desc [%type: CaptureWire.Desc.t Lazy.t] ] )
+  try
+    List.concat_map tds ~f:(fun td ->
+        check_no_pb_in_signature td ;
+        let name = td.ptype_name.txt in
+        let t = tname_core ~loc name in
+        let container_alias =
+          match (td.ptype_kind, td.ptype_manifest) with
+          | Ptype_abstract, Some ty -> (
+            match classify ty with
+            | (Opt | List), _ ->
+                true
+            | _ ->
+                false
+            | exception Error _ ->
+                false )
+          | Ptype_abstract, None ->
+              Option.is_some (Attribute.get container_td td)
+          | _ ->
+              false
+        in
+        let v what ty =
+          let alert =
+            if container_alias && List.mem invalid_contract what ~equal:Poly.equal then
+              [invalid_alert ~loc ~name what]
+            else []
+          in
+          B.psig_value ~loc
+            { (B.value_description ~loc
+                 ~name:{txt= local_name (contract what) name; loc}
+                 ~type_:ty ~prim:[] )
+              with
+              pval_attributes= alert }
+        in
+        let witness =
+          match (td.ptype_kind, td.ptype_manifest) with
+          | Ptype_abstract, None ->
+              [ B.psig_value ~loc
+                  (B.value_description ~loc
+                     ~name:{txt= container_witness ~container:container_alias name; loc}
+                     ~type_:[%type: unit] ~prim:[] ) ]
+          | _ ->
+              []
+        in
+        List.map (all_contract @ [`Desc]) ~f:(fun what -> v what (contract_type ~loc t what))
+        @ witness )
+  with Error (loc, msg) -> [B.psig_extension ~loc (Location.error_extensionf ~loc "%s" msg) []]
 
 
 let () =

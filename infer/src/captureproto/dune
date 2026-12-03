@@ -7,27 +7,29 @@
  (name CaptureSchema)
  (modules CaptureSchema)
  (flags
-  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR))
 
 (executable
  (name CaptureProtoGen)
  (modules CaptureProtoGen)
  (flags
-  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR CaptureSchema))
 
 (executable
  (name CaptureTests)
  (modules CaptureTests)
  (flags
-  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR CaptureSchema)
  (preprocess
   (pps inferppx)))
 
-; the committed schema: capture.proto and the append-only manifest, kept fresh by diff rules on the
-; default alias (dune promote updates them; CaptureProtoGen refuses an incompatible change)
+; The committed schema: capture.proto and the append-only manifest. The [schema] alias diffs them
+; with what CaptureProtoGen derives from the linked descriptors; [dune promote] updates them, and
+; CaptureProtoGen refuses to correct a manifest whose committed lines changed. [make] builds the
+; alias together with infer.exe (infer/src/Makefile), and so do [@default] and [@runtest].
 
 (rule
  (targets capture.proto.gen)
@@ -61,21 +63,51 @@
       (run %{exe:CaptureProtoGen.exe})))))))
 
 (rule
- (alias default)
+ (alias schema)
  (action
   (diff capture.proto capture.proto.gen)))
 
 (rule
- (alias default)
+ (alias schema)
  (action
   (diff capture.manifest capture.manifest.gen)))
 
-(rule
- (alias runtest)
- (action
-  (diff capture.proto capture.proto.gen)))
+(alias
+ (name default)
+ (deps
+  (alias schema)))
+
+(alias
+ (name runtest)
+ (deps
+  (alias schema)))
+
+; CaptureTests: the oracle and its coverage, the canonical and decoder-guard rejections, the CFG
+; codec, the evolution checks, the frozen fixtures, and the protoc golden test (skipped without
+; protoc, failing when INFER_REQUIRE_PROTOC=1, as on CI)
 
 (rule
  (alias runtest)
+ (deps
+  VERSION
+  capture.manifest
+  capture.proto
+  (glob_files fixtures/*.rows)
+  (env_var INFER_REQUIRE_PROTOC))
  (action
-  (diff capture.manifest capture.manifest.gen)))
+  (setenv
+   CAPTURE_VERSION
+   VERSION
+   (setenv
+    CAPTURE_MANIFEST
+    capture.manifest
+    (setenv
+     CAPTURE_PROTO
+     capture.proto
+     (setenv
+      CAPTURE_FIXTURES
+      fixtures
+      (setenv
+       INFER_ARGS
+       --pulse-experimental-infinite-loop-checker
+       (run %{exe:CaptureTests.exe}))))))))

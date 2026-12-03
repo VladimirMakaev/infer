@@ -752,7 +752,24 @@ end
 
 module WtoIterator = WeakTopologicalOrder.Iterator (PreProcCfg)
 
+let is_loop_metadata = function
+  | Sil.Metadata (LoopEntry _ | LoopBackEdge _ | LoopExit _) ->
+      true
+  | _ ->
+      false
+
+
+(** the loop metadata of an earlier WTO goes, so that rebuilding the WTO (after the CFG changed, or
+    once it is loaded again from a database, which does not store the WTO) never duplicates it *)
+let strip_loop_metadata pdesc =
+  List.iter pdesc.nodes ~f:(fun (node : Node.t) ->
+      if Instrs.exists node.instrs ~f:is_loop_metadata then
+        node.instrs <-
+          Instrs.concat_map node.instrs ~f:(fun i -> if is_loop_metadata i then [||] else [|i|]) )
+
+
 let add_loop_metadata pdesc wto =
+  strip_loop_metadata pdesc ;
   let heads =
     WeakTopologicalOrder.Partition.fold_heads wto ~init:IdSet.empty ~f:(fun heads head ->
         IdSet.add head.Node.id heads )
@@ -995,17 +1012,23 @@ module Capture = struct
     W.CInt.capture_encode_field e 1 id
 
 
-  (** the wire position of every node: list position, then the detached endpoints *)
+  (** the wire position of every node: list position, then the detached endpoints, a detached exit
+      that is also the detached start sharing its position. A node listed twice and an edge that
+      leaves the CFG are refused. *)
   let indexer ~nodes ~start_node ~exit_node =
     let tbl = Core.Hashtbl.create (module Int) in
-    List.iteri nodes ~f:(fun i (n : Node.t) -> Core.Hashtbl.add_multi tbl ~key:n.id ~data:(n, i)) ;
     let find (node : Node.t) =
       List.find_map (Core.Hashtbl.find_multi tbl node.id) ~f:(fun (m, i) ->
           if phys_equal m node then Some i else None )
     in
+    List.iteri nodes ~f:(fun i (n : Node.t) ->
+        if Option.is_some (find n) then
+          L.die InternalError "capture: node %a of %a is listed twice in the CFG" Node.pp_id n.id
+            Procname.pp start_node.pname ;
+        Core.Hashtbl.add_multi tbl ~key:n.id ~data:(n, i) ) ;
     let n = List.length nodes in
     let start_detached = Option.is_none (find start_node) in
-    let exit_detached = Option.is_none (find exit_node) in
+    let exit_detached = Option.is_none (find exit_node) && not (phys_equal exit_node start_node) in
     let index (node : Node.t) =
       match find node with
       | Some i ->
@@ -1092,10 +1115,14 @@ module Capture = struct
     Array.iter all ~f:link ;
     Option.iter start_det ~f:link ;
     Option.iter exit_det ~f:link ;
+    (* canonical: a detached node is referenced by its endpoint, and a detached exit that is the
+       detached start is written once *)
     if
       (Option.is_some start_det && not (Int.equal start_i n))
       || (Option.is_some exit_det && not (Int.equal exit_i (n + 1)))
     then W.Dec.fail d "detached endpoint at the wrong position" ;
+    if Option.is_none start_det && Int.equal exit_i n then
+      W.Dec.fail d "exit node at the position of a detached start that is not there" ;
     { attributes
     ; nodes= List.map nodes ~f:(fun sh -> sh.node)
     ; nodes_num
@@ -1105,33 +1132,125 @@ module Capture = struct
     ; wto= None }
 
 
-  (** the CFG oracle: the decoded graph corresponds to the original one node for node, edge for
-      edge, by wire position (so sharing and edge targets are checked, not just [Node.id]) *)
-  let equal (p1 : procdesc_) (p2 : procdesc_) =
-    let i1, s1, e1 = indexer ~nodes:p1.nodes ~start_node:p1.start_node ~exit_node:p1.exit_node in
-    let i2, s2, e2 = indexer ~nodes:p2.nodes ~start_node:p2.start_node ~exit_node:p2.exit_node in
-    let same x y = Int.equal (Poly.compare x y) 0 in
-    let same_node (a : Node.t) (b : Node.t) =
-      let refs i l = List.map l ~f:i in
-      Int.equal a.id b.id && same a.dist_exit b.dist_exit && Int.equal a.wto_index b.wto_index
-      && same
-           (Instrs.get_underlying_not_reversed a.instrs)
-           (Instrs.get_underlying_not_reversed b.instrs)
-      && same a.kind b.kind && same a.loc b.loc && same a.pname b.pname
-      && same (refs i1 a.exn) (refs i2 b.exn)
-      && same (refs i1 a.preds) (refs i2 b.preds)
-      && same (refs i1 a.succs) (refs i2 b.succs)
-      && same (Option.map a.code_block_exit ~f:i1) (Option.map b.code_block_exit ~f:i2)
+  (** the float constants of an instruction, as bits: [Poly.compare] equates [-0.] with [0.] and any
+      two NaNs *)
+  let float_bits (instr : Sil.instr) =
+    let acc = ref [] in
+    let rec exp (e : Exp.t) =
+      match e with
+      | Const (Cfloat f) ->
+          acc := Int64.bits_of_float f :: !acc
+      | Const (Cint _ | Cfun _ | Cstr _ | Cclass _) | Var _ | Lvar _ ->
+          ()
+      | UnOp (_, e, _) | Exn e | Cast (_, e) | Lfield ({exp= e; _}, _, _) ->
+          exp e
+      | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+          exp e1 ;
+          exp e2
+      | Closure {captured_vars; _} ->
+          List.iter captured_vars ~f:(fun (e, _) -> exp e)
+      | Sizeof {dynamic_length; _} ->
+          Option.iter dynamic_length ~f:exp
     in
-    same p1.attributes p2.attributes
-    && Int.equal p1.nodes_num p2.nodes_num
-    && Int.equal (List.length p1.nodes) (List.length p2.nodes)
-    && List.for_all2_exn p1.nodes p2.nodes ~f:same_node
-    && Bool.equal s1 s2 && Bool.equal e1 e2
-    && Int.equal (i1 p1.start_node) (i2 p2.start_node)
-    && Int.equal (i1 p1.exit_node) (i2 p2.exit_node)
-    && ((not s1) || same_node p1.start_node p2.start_node)
-    && ((not e1) || same_node p1.exit_node p2.exit_node)
+    List.iter (Sil.exps_of_instr instr) ~f:exp ;
+    !acc
+
+
+  (** the identity of every node of a CFG, from its own lists, independently of the codec: its list
+      position, then the detached start, then a detached exit that is not the start *)
+  let identities ({nodes; start_node; exit_node; _} : procdesc_) =
+    let tbl = Core.Hashtbl.create (module Int) in
+    let lookup (n : Node.t) =
+      List.Assoc.find (Core.Hashtbl.find_multi tbl n.id) ~equal:phys_equal n
+    in
+    let add (n : Node.t) i =
+      match lookup n with
+      | Some _ ->
+          false
+      | None ->
+          Core.Hashtbl.add_multi tbl ~key:n.id ~data:(n, i) ;
+          true
+    in
+    let distinct = List.for_alli nodes ~f:(fun i n -> add n i) in
+    let count = List.length nodes in
+    let count = if add start_node count then count + 1 else count in
+    let count = if add exit_node count then count + 1 else count in
+    (distinct, lookup, count)
+
+
+  (** the CFG oracle: the two graphs correspond node for node and edge for edge under the bijection
+      that pairs list positions (then the detached endpoints). It is built from the CFGs alone, not
+      from the codec's indexer; a node listed twice, or an edge outside the CFG, fails it. *)
+  let equal (p1 : procdesc_) (p2 : procdesc_) =
+    let { attributes= attributes1
+        ; nodes= nodes1
+        ; nodes_num= nodes_num1
+        ; start_node= start1
+        ; exit_node= exit1
+        ; loop_heads= _
+        ; wto= _ } =
+      p1
+    in
+    let { attributes= attributes2
+        ; nodes= nodes2
+        ; nodes_num= nodes_num2
+        ; start_node= start2
+        ; exit_node= exit2
+        ; loop_heads= _
+        ; wto= _ } =
+      p2
+    in
+    let distinct1, id1, count1 = identities p1 in
+    let distinct2, id2, count2 = identities p2 in
+    let same x y = Int.equal (Poly.compare x y) 0 in
+    (* [a] (of p1) and [b] (of p2) have the same identity *)
+    let corresponds a b =
+      match (id1 a, id2 b) with Some i, Some j -> Int.equal i j | _ -> false
+    in
+    let edges l1 l2 = List.equal corresponds l1 l2 in
+    let same_node (a : Node.t) (b : Node.t) =
+      let { Node.id= id_a
+          ; dist_exit= dist_exit_a
+          ; wto_index= wto_index_a
+          ; exn= exn_a
+          ; instrs= instrs_a
+          ; kind= kind_a
+          ; loc= loc_a
+          ; preds= preds_a
+          ; pname= pname_a
+          ; succs= succs_a
+          ; code_block_exit= code_block_exit_a } =
+        a
+      in
+      let { Node.id= id_b
+          ; dist_exit= dist_exit_b
+          ; wto_index= wto_index_b
+          ; exn= exn_b
+          ; instrs= instrs_b
+          ; kind= kind_b
+          ; loc= loc_b
+          ; preds= preds_b
+          ; pname= pname_b
+          ; succs= succs_b
+          ; code_block_exit= code_block_exit_b } =
+        b
+      in
+      let instrs_a = Instrs.get_underlying_not_reversed instrs_a
+      and instrs_b = Instrs.get_underlying_not_reversed instrs_b in
+      corresponds a b && Int.equal id_a id_b && same dist_exit_a dist_exit_b
+      && Int.equal wto_index_a wto_index_b && same instrs_a instrs_b
+      && Array.for_all2_exn instrs_a instrs_b ~f:(fun i j ->
+          List.equal Int64.equal (float_bits i) (float_bits j) )
+      && same kind_a kind_b && same loc_a loc_b && same pname_a pname_b && edges exn_a exn_b
+      && edges preds_a preds_b && edges succs_a succs_b
+      && Option.equal corresponds code_block_exit_a code_block_exit_b
+    in
+    distinct1 && distinct2 && Int.equal count1 count2 && same attributes1 attributes2
+    && Int.equal nodes_num1 nodes_num2
+    && List.equal same_node nodes1 nodes2
+    && corresponds start1 start2 && same_node start1 start2 && corresponds exit1 exit2
+    && same_node exit1 exit2
+    && Bool.equal (phys_equal start1 exit1) (phys_equal start2 exit2)
 
 
   let capture_descriptor =
@@ -1156,8 +1275,7 @@ module Capture = struct
                   ; f "pname" 9 Req Procname.capture_descriptor
                   ; f "succs" 10 List int
                   ; f "code_block_exit" 11 Opt int ]
-              ; oneof= false
-              ; reserved= [] } }
+              ; oneof= false } }
     in
     lazy
       { W.Desc.name= "Procdesc"
@@ -1172,8 +1290,7 @@ module Capture = struct
                 ; f "exit_node" 5 Req int
                 ; f "start_detached" 6 Opt node
                 ; f "exit_detached" 7 Opt node ]
-            ; oneof= false
-            ; reserved= [] } }
+            ; oneof= false } }
 end
 
 module SQLite = struct
@@ -1362,4 +1479,8 @@ module Loop = struct
     let loop_head_to_loop_nodes = get_loop_head_to_loop_nodes loop_head_to_source_nodes in
     let _, sets = List.unzip (NodeMap.bindings loop_head_to_loop_nodes) in
     List.fold ~f:NodeSet.union ~init:NodeSet.empty sets
+end
+
+module ForCaptureTests = struct
+  let set_dist_exit (node : Node.t) d = node.dist_exit <- Some d
 end

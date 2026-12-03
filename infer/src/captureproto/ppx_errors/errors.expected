@@ -1,0 +1,34 @@
+errors.ml:3: capture: field a needs exactly one of [@pb N] or [@pb.derived e]
+errors.ml:5: capture: field a has both [@pb N] and [@pb.derived e]
+errors.ml:7: capture: field a: number 0 is not a valid field number (1 .. 2^29-1, not 19000 .. 19999)
+errors.ml:9: capture: field a: number 19000 is not a valid field number (1 .. 2^29-1, not 19000 .. 19999)
+errors.ml:11: capture: field a: number 536870912 is not a valid field number (1 .. 2^29-1, not 19000 .. 19999)
+errors.ml:13: capture: number_twice: number 1 used twice
+errors.ml:15: capture: [@pb.derived] of c reads derived field b
+errors.ml:18: capture: type_parameter has type parameters: write a hand codec
+errors.ml:20: capture: constructor B needs [@pb N]
+errors.ml:22: capture: gadt is a GADT: write a hand codec
+errors.ml:24: capture: enum enum_without_zero needs exactly one value numbered 0
+errors.ml:26: capture: enum enum_negative has a negative value
+errors.ml:28: capture: case B: number 19500 is not a valid field number (1 .. 2^29-1, not 19000 .. 19999)
+errors.ml:30: capture: case_twice: number 1 used twice
+errors.ml:32: capture: tuple payload of B needs [@pb.tuple]
+errors.ml:34: capture: [@pb.derived] in an inline record
+errors.ml:36: capture: abstract is abstract: write a hand codec
+errors.ml:38: capture: tuple alias tuple_alias needs [@@pb.tuple]
+errors.ml:40: capture: [@pb.tuple] names 1 components, not 2
+errors.ml:42: capture: [@pb.tuple] takes a list of string literals
+errors.ml:44: capture: alias alias_of_option_list: name the element type
+errors.ml:46: capture: open types are not supported
+errors.ml:48: capture: only a record or a variant can be interned
+errors.ml:50: capture: option of option or of a list: name the inner type
+errors.ml:52: capture: list of lists: name the inner type
+errors.ml:54: capture: array of options or lists: name the element type
+errors.ml:56: capture: type parameters are not supported: write a hand codec
+errors.ml:58: capture: anonymous tuple: name it with a [@@pb.tuple] alias
+errors.ml:60: capture: unsupported type: write a hand codec
+errors.ml:62: capture: functor application in a type
+errors_sig.mli:3: capture: a: [@pb ...] attributes belong in the .ml, not in the signature
+errors_sig.mli:5: capture: A: [@pb ...] attributes belong in the .ml, not in the signature
+errors_sig.mli:7: capture: interned_in_signature: [@@pb.interned] belongs in the .ml, not in the signature
+errors_sig.mli:9: capture: container_on_a_record: [@@pb.container] belongs on an abstract type of a signature
