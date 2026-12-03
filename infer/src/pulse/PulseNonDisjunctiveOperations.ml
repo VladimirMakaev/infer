@@ -786,6 +786,43 @@ let mark_written_copy ~address astate astate_n =
               else astate_n ) )
 
 
+let mark_escaped_copy ~stored ~is_escape astate astate_n =
+  match NonDisjDomain.get_unmodified_copy_vars astate_n with
+  | [] ->
+      astate_n
+  | _ when Option.is_some (PulseArithmetic.as_constant_q astate stored) ->
+      (* a constant, null included, points into nothing; constants are shared values, so it could
+         otherwise match any field of the copy or its source that holds the same number *)
+      astate_n
+  | vars ->
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      let stored = get_repr stored in
+      let escapes = lazy (is_escape ()) in
+      List.fold vars ~init:astate_n ~f:(fun astate_n var ->
+          Stack.find_opt var astate
+          |> Option.value_map ~default:astate_n ~f:(fun vo ->
+              let copy_addr = ValueOrigin.value vo in
+              match AddressAttributes.get_source_origin_of_copy copy_addr astate with
+              | None ->
+                  astate_n
+              | Some source ->
+                  (* Once a pointer into the copy or its source is stored where code Pulse may not
+                     see can reach it, that code can write through it: a custom allocator, a
+                     callback, an unknown callee. Such writes leave no trace in this procedure's
+                     heap, on any path, so a reference would not be equivalent to the copy. *)
+                  let reachable =
+                    AbductiveDomain.reachable_addresses_from
+                      (Stdlib.List.to_seq [copy_addr; source])
+                      astate `Post
+                  in
+                  if AbstractValue.Set.mem stored reachable && Lazy.force escapes then
+                    NonDisjDomain.mark_copy_as_modified ~copy_addr ~get_repr
+                      ~copied_into:(get_copied_into var) ~source_addr_opt:(Some source)
+                      ~is_modified:(fun _ _ -> true)
+                      astate_n
+                  else astate_n ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

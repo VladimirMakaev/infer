@@ -45,6 +45,16 @@ val mark_written_copy :
 (** Preserve writes to copies or their sources, including writes through aliases, before dropping
     paths. *)
 
+val mark_escaped_copy :
+     stored:AbstractValue.t
+  -> is_escape:(unit -> bool)
+  -> AbductiveDomain.t
+  -> NonDisjDomain.t
+  -> NonDisjDomain.t
+(** [stored] is a pointer being stored; if it points into a copy or its source and [is_escape ()]
+    says the destination can be reached by code outside this procedure, treat the copy as modified:
+    writes through the escaped pointer may be invisible to the analysis. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 
