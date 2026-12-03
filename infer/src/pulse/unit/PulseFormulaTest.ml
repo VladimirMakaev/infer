@@ -669,6 +669,51 @@ let%test_module "intervals" =
   end )
 
 
+let%test_module "non-negative bitwise masks" =
+  ( module struct
+    let print_satisfiable phi =
+      AnalysisGlobalState.restore global_state ;
+      let satisfiable = match phi ttrue with Sat _ -> true | Unsat _ -> false in
+      F.printf "%b@\n" satisfiable
+
+
+    let%expect_test "unknown input, bounds and reachable endpoints" =
+      List.iter
+        [ (x & i 1) = i 2
+        ; (x & i 240) > i 240
+        ; (x & i 240) < i 0
+        ; (i 240 & x) > i 240
+        ; x < i 0 && (x & i 240) < i 0
+        ; (x & i 1) = i 1
+        ; (x & i 240) = i 240
+        ; (x & i 240) = i 0
+        ; x < i 0 && (x & i 240) = i 240
+        ; x mod i 2 = i 2 ]
+        ~f:print_satisfiable ;
+      [%expect
+        {|
+        false
+        false
+        false
+        false
+        false
+        true
+        true
+        true
+        true
+        false
+        |}]
+
+
+    let%expect_test "negative and unknown masks stay unconstrained" =
+      List.iter [(x & i (-4)) < i 0; (x & y) < i 0] ~f:print_satisfiable ;
+      [%expect {|
+        true
+        true
+        |}]
+  end )
+
+
 let%test_module "callee formulas" =
   ( module struct
     let%expect_test "callee interval goes to the caller's representative" =

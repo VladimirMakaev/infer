@@ -222,6 +222,11 @@ module Intervals = struct
              nothing at all is known about the dividend *)
           Option.bind rhs ~f:(fun rhs ->
               CItv.binop Mod (Option.value lhs ~default:CItv.unknown) rhs )
+      | BAnd ->
+          (* a non-negative constant mask bounds the result independently of the other operand *)
+          CItv.binop BAnd
+            (Option.value lhs ~default:CItv.unknown)
+            (Option.value rhs ~default:CItv.unknown)
       | _ ->
           Option.both lhs rhs |> Option.bind ~f:(fun (lhs, rhs) -> CItv.binop bop lhs rhs)
     in

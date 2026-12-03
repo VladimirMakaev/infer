@@ -537,6 +537,15 @@ let binop (bop : Binop.t) a_lhs a_rhs =
       literal_of a_rhs |> Option.bind ~f:(div_by_literal a_lhs)
   | Mod ->
       literal_of a_rhs |> Option.bind ~f:(rem_by_literal a_lhs)
+  | BAnd ->
+      let bound_from_mask a =
+        literal_of a
+        |> Option.bind ~f:(fun mask ->
+            if Z.(geq (IntLit.to_big_int mask) zero) then
+              Some (between (Bound.Int IntLit.zero) (Bound.Int mask))
+            else None )
+      in
+      Option.first_some (bound_from_mask a_rhs) (bound_from_mask a_lhs)
   | PlusPI
   | MinusPI
   | MinusPP
@@ -550,7 +559,6 @@ let binop (bop : Binop.t) a_lhs a_rhs =
   | Ge
   | Eq
   | Ne
-  | BAnd
   | BXor
   | BOr
   | LAnd
