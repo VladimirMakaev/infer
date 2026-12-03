@@ -2232,3 +2232,74 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+// The copy made by a callee's return is reported in the caller only when the
+// callee could return a reference instead, that is when every normal return
+// copies an object that outlives the call.
+namespace copied_return_sources {
+class Holder {
+  Arr member;
+  Arr other;
+  bool b;
+
+ public:
+  Arr member_or_fresh(int n) const {
+    if (b) {
+      return member;
+    }
+    Arr fresh;
+    fresh.arr[0] = n;
+    return fresh;
+  }
+
+  Arr member_or_param(Arr param) const {
+    if (b) {
+      return member;
+    }
+    return param;
+  }
+
+  Arr member_or_other(bool c) const {
+    if (c) {
+      return member;
+    }
+    return other;
+  }
+
+  Arr member_or_throw() const {
+    if (!b) {
+      throw 42;
+    }
+    return member;
+  }
+
+  Arr get_member() const { return member; }
+};
+
+void read_arr(const Arr& a);
+
+void call_member_or_fresh_ok(const Holder& h) {
+  Arr g = h.member_or_fresh(1);
+  read_arr(g);
+}
+
+void call_member_or_param_ok(const Holder& h, const Arr& a) {
+  Arr g = h.member_or_param(a);
+  read_arr(g);
+}
+
+void call_member_or_other_bad(const Holder& h) {
+  Arr g = h.member_or_other(true);
+  read_arr(g);
+}
+
+void call_member_or_throw_bad(const Holder& h) {
+  Arr g = h.member_or_throw();
+  read_arr(g);
+}
+
+void call_get_member_bad(const Holder& h) {
+  Arr g = h.get_member();
+  read_arr(g);
+}
+} // namespace copied_return_sources

@@ -385,8 +385,54 @@ let exit_conditions_of_posts proc_desc pre_post_list =
             else None ) )
 
 
+(* A caller that keeps the value this procedure returned unmodified is told to have it returned by
+   reference instead. That is only possible when every normal return copies an object that outlives
+   the call: once one of them builds a fresh value, moves from a local or a by-value formal, the
+   return type has to stay a value, so the mark is dropped from every post. Exceptional and aborting
+   posts return nothing and do not count. *)
+let forget_copied_return_unless_on_every_return proc_desc posts =
+  let attrs = Procdesc.get_attributes proc_desc in
+  if not attrs.ProcAttributes.has_added_return_param then posts
+  else
+    let ret_var = Var.of_pvar (Pvar.get_ret_param_pvar (Procdesc.get_proc_name proc_desc)) in
+    let returned_object astate =
+      let open IOption.Let_syntax in
+      let* ret_param = Stack.find_opt ret_var astate in
+      let+ obj, _ = Memory.find_edge_opt (ValueOrigin.value ret_param) Dereference astate in
+      obj
+    in
+    let is_copied_return astate =
+      Option.exists (returned_object astate) ~f:(fun obj ->
+          Option.is_some (AddressAttributes.get_copied_return obj astate) )
+    in
+    let continue_posts =
+      List.filter_map posts ~f:(fun (exec_state, _) ->
+          match (exec_state : ExecutionDomain.t) with
+          | ContinueProgram astate ->
+              Some astate
+          | _ ->
+              None )
+    in
+    if
+      List.for_all continue_posts ~f:is_copied_return
+      || not (List.exists continue_posts ~f:is_copied_return)
+    then posts
+    else
+      List.map posts ~f:(fun ((exec_state, path) as post) ->
+          match (exec_state : ExecutionDomain.t) with
+          | ContinueProgram astate -> (
+            match returned_object astate with
+            | Some obj when Option.is_some (AddressAttributes.get_copied_return obj astate) ->
+                (ContinueProgram (AddressAttributes.remove_copied_return obj astate), path)
+            | _ ->
+                post )
+          | _ ->
+              post )
+
+
 let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specialization location posts
     non_disj =
+  let posts = forget_copied_return_unless_on_every_return proc_desc posts in
   let pre_post_list =
     List.filter_mapi posts ~f:(fun i (exec_state, path) ->
         L.d_printfln "Creating spec out of state #%d:@\n%a" i
