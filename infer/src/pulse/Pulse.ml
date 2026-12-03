@@ -2534,6 +2534,10 @@ module PulseTransferFunctions = struct
             store_non_disj :=
               NonDisjDomain.record_closure_store loc timestamp ~rhs_addr ~is_escape astate
                 !store_non_disj ;
+            if Typ.is_pointer typ then
+              store_non_disj :=
+                PulseNonDisjunctiveOperations.mark_escaped_copy ~stored:rhs_addr ~is_escape astate
+                  !store_non_disj ;
             ( match rhs_exp with
             | Closure _ ->
                 store_non_disj :=
