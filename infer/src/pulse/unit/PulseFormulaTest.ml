@@ -714,6 +714,78 @@ let%test_module "non-negative bitwise masks" =
   end )
 
 
+let%test_module "non-negative bitwise mask and remainder normalization" =
+  ( module struct
+    let print_satisfiable phi =
+      AnalysisGlobalState.restore global_state ;
+      let satisfiable = match phi ttrue with Sat _ -> true | Unsat _ -> false in
+      F.printf "%b@\n" satisfiable
+
+
+    let%expect_test "proven non-negative inputs share a remainder term" =
+      List.iter
+        [ x >= i 0 && (x & i 1) = i 0 && x mod i 2 = i 1
+        ; x >= i 0 && x mod i 2 = i 1 && (i 1 & x) = i 0
+        ; x >= i 0 && (x & i 15) = i 0 && x mod i 16 = i 1
+        ; x >= i 0 && (x & i 1) = i 0 && x mod i 2 = i 0
+        ; x >= i 0 && (x & i 1) = i 1 && x mod i 2 = i 1 ]
+        ~f:print_satisfiable ;
+      [%expect {|
+        false
+        false
+        false
+        true
+        true
+        |}]
+
+
+    let%expect_test "negative, unknown and non-power masks are not rewritten" =
+      List.iter
+        [ x < i 0 && (x & i 3) = i 3 && x mod i 4 = i (-1)
+        ; (x & i 3) = i 3 && x mod i 4 = i (-1)
+        ; x >= i 0 && (x & i 6) = i 6 && x mod i 7 = i 0
+        ; x >= i 0 && (x & i (-4)) = i 4 && x mod i 4 = i 1
+        ; is_int x_var Typ.IUInt && (x & i 3) = i 3 && x mod i 4 = i (-1) ]
+        ~f:print_satisfiable ;
+      [%expect {|
+        true
+        true
+        true
+        true
+        true
+        |}]
+
+
+    let%expect_test "an interval alone proves non-negativity" =
+      AnalysisGlobalState.restore global_state ;
+      let phi = PulseFormulaPhi.add_interval x_var PulseCItv.nonnegative ttrue.phi |> assert_sat in
+      let formula = ((x & i 1) = i 0 && x mod i 2 = i 1) {ttrue with phi} in
+      let unsatisfiable = match formula with Sat _ -> false | Unsat _ -> true in
+      F.printf "%b@\n" unsatisfiable ;
+      [%expect {|true|}]
+
+
+    let%expect_test "a positive expression must not expose a negative Mod dividend" =
+      AnalysisGlobalState.restore global_state ;
+      let phi = (x = i (-1)) ttrue |> assert_sat in
+      let integer n = PulseFormulaTerm.of_intlit (IntLit.of_int n) in
+      let masked =
+        PulseFormulaTerm.BitAnd
+          (PulseFormulaTerm.Add (PulseFormulaTerm.Var x_var, integer 4), integer 3)
+      in
+      let atom = Atom.Equal (masked, integer 3) in
+      let true_atom =
+        match PulseFormulaPhi.Normalizer.normalize_atom phi.phi atom with
+        | Sat [] ->
+            true
+        | Sat _ | Unsat _ ->
+            false
+      in
+      F.printf "%b@\n" true_atom ;
+      [%expect {|true|}]
+  end )
+
+
 let%test_module "callee formulas" =
   ( module struct
     let%expect_test "callee interval goes to the caller's representative" =

@@ -1152,10 +1152,39 @@ end = struct
   (** same as [normalize_linear] but for slack variables, used for inequalities *)
   let normalize_restricted phi l = normalize_linear_ phi phi.tableau l
 
+  let is_nonnegative phi t =
+    let var_is_nonnegative v =
+      let v = (get_repr phi v :> Var.t) in
+      Var.is_restricted v
+      || Option.exists (Var.Map.find_opt v phi.intervals) ~f:(fun interval ->
+          match
+            CItv.abduce_binop_is_true ~negated:false Lt (Some interval)
+              (Some (CItv.equal_to IntLit.zero))
+          with
+          | CItv.Unsatisfiable ->
+              true
+          | CItv.Satisfiable _ ->
+              false )
+    in
+    Option.exists (Term.get_as_var t) ~f:var_is_nonnegative
+    || Option.exists (get_term_eq phi t) ~f:var_is_nonnegative
+    ||
+    match Term.linearize t with
+    | Term.Const q ->
+        Q.geq q Q.zero
+    | Term.Var v ->
+        var_is_nonnegative v
+    | Term.Linear l ->
+        LinArith.is_minimized l && Q.geq (LinArith.get_constant_part l) Q.zero
+    | _ ->
+        false
+
+
   let normalize_var_const phi t =
     Debug.p "normalize_var_const initial term is %a@\n" (Term.pp Var.pp) t ;
     let t' =
-      Term.subst_variables t ~f:(fun v ->
+      Term.subst_variables t
+        ~f:(fun v ->
           let v_canon = (get_repr phi v :> Var.t) in
           match Var.Map.find_opt v_canon phi.linear_eqs with
           | None -> (
@@ -1172,6 +1201,7 @@ end = struct
                 (* replace vars by constants when available to possibly trigger further
                      simplifications in atoms. This is not actually needed for [term_eqs]. *)
                 QSubst q ) )
+        ~f_post:(fun ~prev:_ () t -> ((), Term.bitand_to_mod ~is_nonnegative:(is_nonnegative phi) t))
       |> Term.simplify_linear
     in
     Debug.p "normalized term is %a@\n" (Term.pp Var.pp) t' ;

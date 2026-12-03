@@ -975,6 +975,34 @@ let simplify_shallow t =
       Sat t'
 
 
+(* C's truncated remainder agrees with a low-bit mask only on a non-negative dividend. Also
+   check the dividend after the existing Mod offset simplification: that simplification can
+   expose a negative base even when the original expression was non-negative. *)
+let bitand_to_mod ~is_nonnegative t =
+  match t with
+  | BitAnd (operand, Const mask) | BitAnd (Const mask, operand) -> (
+    match Q.to_bigint mask with
+    | Some mask when Z.geq mask Z.zero ->
+        let divisor = Z.add mask Z.one in
+        let divisor_q = Q.of_bigint divisor in
+        if
+          Z.equal (Z.logand divisor mask) Z.zero
+          && Q.is_rational divisor_q && is_nonnegative operand
+        then
+          match simplify_shallow (Mod (operand, Const divisor_q)) with
+          | Sat (Mod (dividend, _) as modulo) when is_nonnegative dividend ->
+              modulo
+          | Sat (Const q as constant) when Q.is_rational q ->
+              constant
+          | Sat _ | Unsat _ ->
+              t
+        else t
+    | Some _ | None ->
+        t )
+  | _ ->
+      t
+
+
 (** more or less syntactic attempt at detecting when an arbitrary term is a linear formula; call
     {!Atom.eval_term} first for best results *)
 let linearize t =
