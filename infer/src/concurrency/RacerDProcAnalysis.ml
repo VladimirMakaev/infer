@@ -430,9 +430,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
                       let constructor, destructor =
                         match role with
                         | `Acquire ->
-                            (summary.locks, other.locks)
+                            ( Domain.summary_locks_for_guard_pair summary
+                            , Domain.summary_locks_for_guard_pair other )
                         | `Release ->
-                            (other.locks, summary.locks)
+                            ( Domain.summary_locks_for_guard_pair other
+                            , Domain.summary_locks_for_guard_pair summary )
                       in
                       let constructor_pname, destructor_pname =
                         match role with
@@ -534,6 +536,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       || (not receiver_field_accesses) || (not has_guarded_access) || summary.never_returns
       || Domain.LockDomain.is_locked summary.locks
       || Domain.LockDomain.has_released summary.locks
+      || not (RacerDGuardDomain.is_empty summary.guards)
     then false
     else
       Procdesc.load pname
@@ -691,9 +694,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         Domain.mark_touches_locks astate
 
 
-  (* Whether a guard owns a lock is not tracked (e.g. a [std::unique_lock] constructed with
-     [std::defer_lock] or already unlocked owns none), so a guard constructed by this procedure, in a
-     local variable, is assumed to release only a lock acquired by this procedure. A guard reached
+  (* For guards outside the known ownership models, a guard constructed in a local variable is
+     assumed to release only a lock acquired by this procedure. A guard reached
      from a formal, a global or a captured variable, such as a member destroyed by the destructor of
      its owner, may release a lock held on entry. *)
   let is_local_guard proc_desc formals guard =
@@ -715,7 +717,39 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     let astate =
       match lock_effect with NoEffect -> astate | _ -> Domain.mark_touches_locks astate
     in
+    let counted_guard = ConcurrencyModels.is_counted_guard callee_pname in
+    let on_guard guard ~f = Domain.apply_to_first_actual [guard] astate ~f:(fun g -> f g astate) in
+    let transfer guard from =
+      on_guard guard ~f:(fun guard astate ->
+          Domain.apply_to_first_actual [from] astate ~f:(fun from ->
+              Domain.guard_move ~guard ~from astate ) )
+    in
     match lock_effect with
+    | GuardConstruct {guard; acquire_now} when counted_guard ->
+        on_guard guard ~f:(fun guard astate ->
+            if List.exists actuals ~f:ConcurrencyModels.is_adopt_lock_tag then
+              Domain.guard_adopt guard astate
+            else Domain.guard_set guard ~counted:acquire_now astate )
+    | GuardTransfer {guard; from} when counted_guard ->
+        transfer guard from
+    | GuardLock guard when counted_guard ->
+        on_guard guard ~f:(Domain.guard_set ~counted:true)
+    | (GuardUnlock guard | GuardDestroy guard) when counted_guard ->
+        on_guard guard ~f:Domain.guard_clear
+    | GuardLockedIfTrue guard when counted_guard ->
+        on_guard guard ~f:(Domain.guard_try_lock ret_access_exp)
+    | NoEffect when ConcurrencyModels.is_guard_move_assignment callee_pname actuals -> (
+      match actuals with
+      | [guard; from] ->
+          transfer guard from |> Domain.mark_touches_locks
+      | _ ->
+          astate )
+    | NoEffect when counted_guard && ConcurrencyModels.is_lock_observer callee_pname ->
+        Domain.apply_to_first_actual actuals astate ~f:(fun guard ->
+            Domain.guard_query ret_access_exp guard astate )
+    | NoEffect when counted_guard && Procname.is_constructor callee_pname ->
+        Domain.apply_to_first_actual actuals astate ~f:(fun guard ->
+            Domain.guard_set ~counted:false guard astate )
     | Lock locks ->
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
@@ -835,6 +869,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           {acc with locks}
       | Attribute.LockHeldIfZero ->
           apply_choice (not bool_value) acc Attribute.LockHeld
+      | Attribute.GuardQuery guard ->
+          if bool_value then Domain.guard_set guard ~counted:true acc else acc
+      | Attribute.GuardTryLock guard ->
+          if bool_value then Domain.guard_set guard ~counted:true acc
+          else Domain.guard_clear guard acc
       | Attribute.OnMainThread ->
           let threads =
             if bool_value then ThreadsDomain.AnyThreadButSelf else ThreadsDomain.AnyThread

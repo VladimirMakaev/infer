@@ -29,6 +29,16 @@ type thread = BackgroundThread | MainThread | MainThreadIfTrue | UnknownThread
 val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
 (** describe how this procedure behaves with respect to locking *)
 
+val is_lock_observer : Procname.t -> bool
+(** a guard ownership query whose result must not acquire or release a lock *)
+
+val is_counted_guard : Procname.t -> bool
+(** a known movable ownership guard, excluding guards for unmodelled mutexes *)
+
+val is_adopt_lock_tag : HilExp.t -> bool
+
+val is_guard_move_assignment : Procname.t -> HilExp.t list -> bool
+
 val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 (** the effect that the constructor or destructor of a [scoped_lockable] class declares through its
     thread-safety attribute, believed even when the function is defined because the class exists to

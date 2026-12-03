@@ -102,10 +102,13 @@ end
     ownership precondition *)
 module AccessSnapshot : sig
   module AccessSnapshotElem : sig
+    type guard_context = {locks: LockDomain.t; guards: RacerDGuardDomain.t}
+
     type t =
       { access: Access.t
       ; thread: ThreadsDomain.t
       ; lock: LockDomain.t
+      ; guard_context: guard_context option
       ; ownership_precondition: OwnershipAbstractValue.t }
   end
 
@@ -151,6 +154,8 @@ module Attribute : sig
     | LockHeld  (** boolean is true if a lock, not counted as held until then, is currently held *)
     | LockHeldIfZero  (** value is zero if a lock is currently held *)
     | GuardLockHeld  (** boolean is true if the lock of a guard is currently held *)
+    | GuardQuery of AccessExpression.t  (** true refines ownership without a new acquisition *)
+    | GuardTryLock of AccessExpression.t  (** true acquires ownership, false clears it *)
     | Synchronized  (** the object is a synchronized data structure *)
 end
 
@@ -179,6 +184,7 @@ module UsesLocks : AbstractDomain.S with type t = bool
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
+  ; guards: RacerDGuardDomain.t  (** ownership effects of known movable guards *)
   ; never_returns: NeverReturns.t
         (** boolean which is true if a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
@@ -202,6 +208,7 @@ val add_unannotated_call_access : FormalMap.t -> Procname.t -> HilExp.t list -> 
 type summary =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
+  ; guards: RacerDGuardDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
   ; return_ownership: OwnershipAbstractValue.t
@@ -213,6 +220,9 @@ type summary =
   ; uses_locks: UsesLocks.t }
 
 val empty_summary : summary
+
+val summary_locks_for_guard_pair : summary -> LockDomain.t
+(** count facade for the structural constructor/destructor pairing proof only *)
 
 val pp_summary : F.formatter -> summary -> unit
 
@@ -259,5 +269,17 @@ val release_lock : only_acquired:bool -> t -> t
 val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 
 val lock_if_zero : HilExp.access_expression -> t -> t
+
+val guard_set : HilExp.access_expression -> counted:bool -> t -> t
+
+val guard_clear : HilExp.access_expression -> t -> t
+
+val guard_move : guard:HilExp.access_expression -> from:HilExp.access_expression -> t -> t
+
+val guard_adopt : HilExp.access_expression -> t -> t
+
+val guard_query : HilExp.access_expression -> HilExp.access_expression -> t -> t
+
+val guard_try_lock : HilExp.access_expression -> HilExp.access_expression -> t -> t
 
 val branch_never_returns : unit -> t

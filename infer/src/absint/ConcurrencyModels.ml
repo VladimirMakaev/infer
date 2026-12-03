@@ -105,6 +105,14 @@ let get_thread_assert_effect = function
 module Clang : sig
   val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
 
+  val is_guard_observer : Procname.t -> bool
+
+  val is_counted_guard : Procname.t -> bool
+
+  val is_adopt_lock_tag : HilExp.t -> bool
+
+  val is_guard_move_assignment : Procname.t -> HilExp.t list -> bool
+
   val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 
   val is_recursive_lock_type : QualifiedCppName.t -> bool
@@ -311,7 +319,7 @@ end = struct
     , make_with_classname ~f:(fun class_name -> "~" ^ class_name)
     , make_lock_unlock ~mthd:"lock"
     , make_lock_unlock ~mthd:"unlock"
-    , make_trylock ~mthds:["try_lock"; "owns_lock"] )
+    , make_trylock ~mthds:["try_lock"] )
 
 
   let is_guard_constructor, is_guard_destructor, is_guard_unlock, is_guard_lock, is_guard_trylock =
@@ -328,6 +336,14 @@ end = struct
     , make ~f:get_guard_unlock
     , make ~f:get_guard_lock
     , make_trylock ~f:get_guard_trylock )
+
+
+  (* Ownership queries observe the guard; they never acquire another lock. In particular, a
+     successful query must not leave an acquisition after the guard's destructor runs. *)
+  let is_guard_observer =
+    List.concat_map guards ~f:(fun guard ->
+        List.map ["owns_lock"; "operator_bool"] ~f:(fun method_name -> guard ^ "::" ^ method_name) )
+    |> mk_matcher
 
 
   (** [folly::LockedPtr] is a guard for a [folly::Synchronized] whatever its mutex, but a
@@ -369,6 +385,23 @@ end = struct
         && not (is_locked_ptr_type_of_unmodelled_mutex typename)
     | _ ->
         false
+
+
+  let is_counted_guard =
+    let matcher =
+      QualifiedCppName.Match.of_fuzzy_qual_names
+        [ "std::unique_lock"
+        ; "std::shared_lock"
+        ; "folly::SharedMutex::ReadHolder"
+        ; "folly::SharedMutexImpl::ReadHolder"
+        ; "folly::SharedMutex::WriteHolder"
+        ; "folly::SharedMutexImpl::WriteHolder"
+        ; "folly::LockedPtr" ]
+    in
+    fun pname ->
+      (not (is_locked_ptr_of_unmodelled_mutex pname))
+      && Option.exists (Procname.get_class_type_name pname) ~f:(fun name ->
+          QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name) )
 
 
   let is_scoped_lock_constructor = mk_matcher ["std::scoped_lock::scoped_lock"]
@@ -519,6 +552,16 @@ end = struct
         false
 
 
+  let is_guard_move_assignment pname actuals =
+    let matcher =
+      QualifiedCppName.Match.of_fuzzy_qual_names ["std::unique_lock"; "std::shared_lock"]
+    in
+    Procname.is_cpp_assignment_operator pname
+    && Option.exists (Procname.get_class_type_name pname) ~f:(fun name ->
+        QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name) )
+    && match actuals with [guard; from] -> guard_moved_from guard from | _ -> false
+
+
   let has_assertion_constructor_body pname =
     Procdesc.load pname
     |> Option.exists ~f:(fun proc_desc ->
@@ -582,7 +625,8 @@ end = struct
 
   let get_lock_effect pname actuals =
     let fst_arg = match actuals with x :: _ -> [x] | _ -> [] in
-    if is_std_lock pname then make_lock pname actuals
+    if is_guard_observer pname then NoEffect
+    else if is_std_lock pname then make_lock pname actuals
     else if is_lock pname then make_lock pname fst_arg
     else if is_unlock pname then make_unlock pname fst_arg
     else if is_trylock pname then make_trylock pname fst_arg
@@ -663,6 +707,14 @@ end = struct
       else if is_trylock classname methodname then make_trylock pname fst_arg
       else NoEffect
 end
+
+let is_lock_observer = Clang.is_guard_observer
+
+let is_counted_guard = Clang.is_counted_guard
+
+let is_adopt_lock_tag = Clang.is_adopt_lock_tag
+
+let is_guard_move_assignment = Clang.is_guard_move_assignment
 
 let get_lock_effect pname actuals =
   let fst_arg = match actuals with x :: _ -> [x] | _ -> [] in

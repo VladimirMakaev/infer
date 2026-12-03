@@ -922,7 +922,10 @@ let proc_name_is_ignored_by_racerd =
 
 
 let proc_is_ignored_by_racerd callee =
-  proc_name_is_ignored_by_racerd callee
+  (* Do not apply an inline observer's summary: operator bool can call owns_lock, and a
+     library implementation must not turn that query into a lock-state change. *)
+  ConcurrencyModels.is_lock_observer callee
+  || proc_name_is_ignored_by_racerd callee
   || Procname.get_class_type_name callee |> Option.exists ~f:class_is_ignored_by_racerd
 
 
