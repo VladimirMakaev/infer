@@ -24,9 +24,6 @@ define use_struct(d: data) : int {
   #node_0: @[40:1]
       jmp node_1 @[40:1]
       
-  #node_2: @[40:43]
-      jmp  @[40:43]
-      
   #node_1: @[40:33]
       ret 0 @[40:33]
       

@@ -21,9 +21,6 @@ define call_then_use() : int {
   #node_0: @[10:1]
       jmp node_1 @[10:1]
       
-  #node_4: @[13:1]
-      jmp  @[13:1]
-      
   #node_2: @[12:3]
       n0:int = load &x @[12:10]
       jmp node_3 @[12:10]

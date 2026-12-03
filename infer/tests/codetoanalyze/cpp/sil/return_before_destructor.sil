@@ -1,0 +1,175 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "return_before_destructor.cpp" @?
+
+declare __infer_objc_cpp_throw(int) : void
+
+declare Bump.`__infer_inner_destructor_~Bump`(*Bump) : void
+
+declare Bump.`~Bump`(*Bump) : void
+
+declare Guard.`__infer_inner_destructor_~Guard`(*Guard) : void
+
+declare Guard.`~Guard`(*Guard) : void
+
+type Bump = {p: *int}
+
+type Guard = {p: *int}
+
+define Guard.`~Guard`(this: *Guard) : void {
+  #node_0: @[15:3]
+      jmp node_1 @[15:3]
+      
+  #node_1: @[15:13]
+      n0:*Guard = load &this @[15:13]
+      n1:Guard = load n0 @[15:13]
+      n2 = Guard.`__infer_inner_destructor_~Guard`(n0) @[15:13]
+      ret null @[15:13]
+      
+} @[15:3]
+
+define Guard.`__infer_inner_destructor_~Guard`(this: *Guard) : void {
+  #node_0: @[15:3]
+      ret null @[15:3]
+      
+} @[15:3]
+
+define Bump.`~Bump`(this: *Bump) : void {
+  #node_0: @[20:3]
+      jmp node_1 @[20:3]
+      
+  #node_1: @[20:21]
+      n0:*Bump = load &this @[20:21]
+      n1:Bump = load n0 @[20:21]
+      n2 = Bump.`__infer_inner_destructor_~Bump`(n0) @[20:21]
+      ret null @[20:21]
+      
+} @[20:3]
+
+define Bump.`__infer_inner_destructor_~Bump`(this: *Bump) : void {
+  #node_0: @[20:3]
+      jmp node_1 @[20:3]
+      
+  #node_1: @[20:13]
+      n2:*Bump = load &this @[20:14]
+      n3:*int = load n2.Bump.p @[20:14]
+      store n3 <- 7:int @[20:13]
+      ret null @[20:13]
+      
+} @[20:3]
+
+define touch_with_guard(p: *int) : void {
+  local g: Guard
+  #node_0: @[28:1]
+      jmp node_1 @[28:1]
+      
+  #node_3: @[31:1]
+      n0:Guard = load &g @[31:1]
+      n1 = Guard.`~Guard`(&g) @[31:1]
+      ret null @[31:1]
+      
+  #node_2: @[30:3]
+      n3:*int = load &p @[30:4]
+      store n3 <- 0:int @[30:3]
+      jmp node_3 @[30:3]
+      
+  #node_1: @[29:3]
+      _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[29:3]
+      n4:*int = load &p @[29:11]
+      store &g.Guard.p <- n4:*int @[29:10]
+      jmp node_2 @[29:10]
+      
+} @[28:1]
+
+define throw_or_return(p: *int) : int {
+  local g: Guard
+  #node_0: @[38:1]
+      jmp node_1 @[38:1]
+      
+  #node_7: @[43:3]
+      n0:*int = load &p @[43:11]
+      n1:int = load n0 @[43:10]
+      jmp node_8 @[43:10]
+      
+  #node_8: @[43:3]
+      n2:Guard = load &g @[43:11]
+      n3 = Guard.`~Guard`(&g) @[43:11]
+      ret n1 @[43:11]
+      
+  #node_4: @[40:3]
+      jmp node_7 @[40:3]
+      
+  #node_2: @[40:7]
+      n5:*int = load &p @[40:7]
+      jmp node_6, node_5 @[40:7]
+      
+  #node_6: @[40:7]
+      prune __sil_eq(n5, 0) @[40:7]
+      jmp node_3 @[40:7]
+      
+  #node_5: @[40:7]
+      prune __sil_lnot(__sil_eq(n5, 0)) @[40:7]
+      jmp node_4 @[40:7]
+      
+  #node_3: @[41:5]
+      n6 = __infer_objc_cpp_throw(1) @[41:5]
+      jmp node_4 @[41:5]
+      
+  #node_1: @[39:3]
+      _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[39:3]
+      n9:*int = load &p @[39:11]
+      store &g.Guard.p <- n9:*int @[39:10]
+      jmp node_2 @[39:10]
+      
+} @[38:1]
+
+define saved_before_bump(x: int) : int {
+  local b: Bump
+  #node_0: @[33:1]
+      jmp node_1 @[33:1]
+      
+  #node_2: @[35:3]
+      n0:int = load &x @[35:10]
+      jmp node_3 @[35:10]
+      
+  #node_3: @[35:3]
+      n1:Bump = load &b @[35:10]
+      n2 = Bump.`~Bump`(&b) @[35:10]
+      ret n0 @[35:10]
+      
+  #node_1: @[34:3]
+      _ = __sil_metadata_variable_lifetime_begins(&b, <Bump>) @[34:3]
+      store &b.Bump.p <- &x:*int @[34:9]
+      jmp node_2 @[34:9]
+      
+} @[33:1]
+
+define read_with_guard(p: *int) : int {
+  local g: Guard
+  #node_0: @[23:1]
+      jmp node_1 @[23:1]
+      
+  #node_2: @[25:3]
+      n0:*int = load &p @[25:11]
+      n1:int = load n0 @[25:10]
+      jmp node_3 @[25:10]
+      
+  #node_3: @[25:3]
+      n2:Guard = load &g @[25:11]
+      n3 = Guard.`~Guard`(&g) @[25:11]
+      ret n1 @[25:11]
+      
+  #node_1: @[24:3]
+      _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[24:3]
+      n5:*int = load &p @[24:11]
+      store &g.Guard.p <- n5:*int @[24:10]
+      jmp node_2 @[24:10]
+      
+} @[23:1]
+

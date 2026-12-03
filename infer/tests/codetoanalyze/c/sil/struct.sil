@@ -14,23 +14,17 @@ define set_y(p: *point, v: int) : void {
   #node_0: @[15:1]
       jmp node_1 @[15:1]
       
-  #node_2: @[15:48]
-      jmp  @[15:48]
-      
   #node_1: @[15:38]
       n1:int = load &v @[15:45]
       n0:*point = load &p @[15:38]
       store n0.point.y <- n1:int @[15:38]
-      jmp node_2 @[15:38]
+      ret null @[15:38]
       
 } @[15:1]
 
 define get_x(p: *point) : int {
   #node_0: @[13:1]
       jmp node_1 @[13:1]
-      
-  #node_3: @[13:43]
-      jmp  @[13:43]
       
   #node_1: @[13:30]
       n0:*point = load &p @[13:37]

@@ -41,3 +41,6 @@ virt.sil, test_dyntype_specialization_bad, 6, NULLPTR_DEREFERENCE, no_bucket, ER
 virt.sil, test_dyntype_specialization_from_caller_bad, 6, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 virt.sil, devirtualize_with_final_bad, 8, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 virt.sil, devirtualize_with_static_call_bad, 8, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+void_return.c, roundtrip_deref_after_set_to_null_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `roundtrip_set_to_null`,is assigned to the null pointer,assigned,return from call to `roundtrip_set_to_null`,invalid access occurs here]
+void_return.c, roundtrip_deref_after_fallthrough_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `roundtrip_null_unless_zero`,is assigned to the null pointer,assigned,return from call to `roundtrip_null_unless_zero`,invalid access occurs here]
+void_return.c, roundtrip_direct_null_deref_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

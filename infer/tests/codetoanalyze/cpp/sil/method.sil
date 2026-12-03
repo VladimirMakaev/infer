@@ -16,19 +16,13 @@ type Point = {x: int; y: int}
 
 define Point.Point(this: *Point) : void {
   #node_0: @[8:8]
-      jmp node_1 @[8:8]
-      
-  #node_1: @[8:8]
-      jmp  @[8:8]
+      ret null @[8:8]
       
 } @[8:8]
 
 define Point.sum(this: *Point) : int {
   #node_0: @[11:3]
       jmp node_1 @[11:3]
-      
-  #node_3: @[11:29]
-      jmp  @[11:29]
       
   #node_1: @[11:15]
       n0:*Point = load &this @[11:22]
@@ -46,9 +40,6 @@ define use_method() : int {
   local p: Point
   #node_0: @[14:1]
       jmp node_1 @[14:1]
-      
-  #node_6: @[19:1]
-      jmp  @[19:1]
       
   #node_4: @[18:3]
       n0:Point = load &p @[18:10]

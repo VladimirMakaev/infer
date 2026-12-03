@@ -76,9 +76,7 @@ let%expect_test "a procedure with an unsupported construct is printed as a decla
       #node_0: @?
           jmp node_1 @?
       #node_1: @?
-          jmp node_2 @?
-      #node_2: @?
-          jmp  @?
+          ret null @?
     } @?
     |}]
 

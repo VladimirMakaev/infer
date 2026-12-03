@@ -13,9 +13,6 @@ define sum(n: int) : int {
   #node_0: @[8:1]
       jmp node_1 @[8:1]
       
-  #node_11: @[16:1]
-      jmp  @[16:1]
-      
   #node_7: @[15:3]
       n0:int = load &s @[15:10]
       jmp node_10 @[15:10]

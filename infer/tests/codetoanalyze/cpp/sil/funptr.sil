@@ -19,9 +19,6 @@ define test_funptr_store() : int {
   #node_0: @[21:1]
       jmp node_1 @[21:1]
       
-  #node_7: @[27:1]
-      jmp  @[27:1]
-      
   #node_5: @[26:3]
       n0:*int = load &p @[26:11]
       n1:int = load n0 @[26:10]
@@ -57,9 +54,6 @@ define test_funptr_call() : int {
   #node_0: @[14:1]
       jmp node_1 @[14:1]
       
-  #node_6: @[19:1]
-      jmp  @[19:1]
-      
   #node_4: @[18:3]
       n0:*int = load &p @[18:11]
       n1:int = load n0 @[18:10]
@@ -88,22 +82,16 @@ define set_null(p: **int) : void {
   #node_0: @[8:1]
       jmp node_1 @[8:1]
       
-  #node_2: @[8:40]
-      jmp  @[8:40]
-      
   #node_1: @[8:26]
       n0:**int = load &p @[8:27]
       store n0 <- 0:*int @[8:26]
-      jmp node_2 @[8:26]
+      ret null @[8:26]
       
 } @[8:1]
 
 define do_nothing(p: **int) : void {
   #node_0: @[10:1]
-      jmp node_1 @[10:1]
-      
-  #node_1: @[10:27]
-      jmp  @[10:27]
+      ret null @[10:1]
       
 } @[10:1]
 
@@ -111,14 +99,11 @@ define apply(f: *(fun _ -> _), p: **int) : void {
   #node_0: @[12:1]
       jmp node_1 @[12:1]
       
-  #node_2: @[12:50]
-      jmp  @[12:50]
-      
   #node_1: @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
       n2 = __call_c_function_ptr(n0, n1) @[12:41]
-      jmp node_2 @[12:41]
+      ret null @[12:41]
       
 } @[12:1]
 

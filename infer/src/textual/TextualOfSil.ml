@@ -531,49 +531,82 @@ end
 
 let instr_is_return = function Sil.Store {e1= Lvar v} -> SilPvar.is_return v | _ -> false
 
-module TerminatorBridge = struct
-  open Terminator
+let instr_mentions_return (instr : Sil.instr) =
+  let is_return_var (var : Var.t) =
+    match var with ProgramVar pvar -> SilPvar.is_return pvar | LogicalVar _ -> false
+  in
+  match instr with
+  | Metadata (Nullify (pvar, _)) ->
+      SilPvar.is_return pvar
+  | Metadata (ExitScope (vars, _)) ->
+      List.exists vars ~f:is_return_var
+  | Metadata (UnevaluatedMention {pvars}) ->
+      List.exists pvars ~f:SilPvar.is_return
+  | Metadata (VariableLifetimeBegins {pvar}) ->
+      SilPvar.is_return pvar
+  | _ ->
+      Sil.exps_of_instr instr
+      |> List.exists ~f:(fun e -> SilExp.program_vars e |> Sequence.exists ~f:SilPvar.is_return)
 
-  let of_sil decls tenv label_of_node ~opt_last succs =
-    match opt_last with
-    | None ->
-        Jump (List.map ~f:(fun n -> {label= label_of_node n; ssa_args= []}) succs)
-    | Some (Sil.Store {e2} as instr) when instr_is_return instr ->
-        Ret (ExpBridge.of_sil decls tenv e2)
-    | Some sil_instr ->
-        let pp_sil_instr fmt instr = Sil.pp_instr ~print_types:false Pp.text fmt instr in
-        L.die InternalError "Unexpected instruction %a at end of block" pp_sil_instr sil_instr
-end
+
+(** Split [instrs] around its last store to the return variable when no later instruction mentions
+    the return variable, so that the store can become the [ret] terminator of the block. SIL
+    expressions are side-effect free and only refer to idents, addresses and constants, so
+    evaluating the stored expression after the remaining instructions gives the same value. *)
+let split_at_last_return instrs =
+  let rec aux rev_after = function
+    | [] ->
+        None
+    | (Sil.Store {e2} as instr) :: rev_before when instr_is_return instr ->
+        Some (List.rev rev_before, e2, rev_after)
+    | instr :: rev_before ->
+        if instr_mentions_return instr then None else aux (instr :: rev_after) rev_before
+  in
+  aux [] (List.rev instrs)
+
 
 module NodeBridge = struct
   open Node
 
-  let of_sil decls tenv label_of_node node =
+  (** [is_exit] recognises the SIL exit node and [is_omitted] the nodes that are not printed (the
+      exit node and the exceptions sink): Textual procedures get fresh ones from [TextualSil]. A
+      block whose only successor is the exit node is therefore printed with a [ret] terminator
+      instead of a jump to a node that would have no successor. *)
+  let of_sil decls tenv label_of_node ~is_exit ~is_omitted ~ret_is_void node =
     let module Node = SilProcdesc.Node in
     let label = label_of_node node in
-    let exn_succs = Node.get_exn node |> List.map ~f:label_of_node in
-    let instrs = Node.get_instrs node |> Instrs.get_underlying_not_reversed in
-    let opt_last =
-      if Array.is_empty instrs then None
-      else
-        let last = Array.last instrs in
-        if instr_is_return last then Some last else None
+    let exn_succs =
+      Node.get_exn node |> List.filter ~f:(fun n -> not (is_omitted n)) |> List.map ~f:label_of_node
     in
-    let rec backward_iter i acc =
-      if i < 0 then acc
-      else
-        let instr = InstrBridge.of_sil decls tenv instrs.(i) in
-        backward_iter (i - 1) (instr :: acc)
+    let sil_instrs = Node.get_instrs node |> Instrs.get_underlying_not_reversed |> Array.to_list in
+    let succs = Node.get_succs node in
+    let to_exit = match succs with [succ] -> is_exit succ | _ -> false in
+    let ret, sil_instrs =
+      match List.rev sil_instrs with
+      | (Sil.Store {e2} as last) :: rev_before when instr_is_return last ->
+          (Some e2, List.rev rev_before)
+      | _ when to_exit -> (
+        match split_at_last_return sil_instrs with
+        | Some (before, e2, after) ->
+            (Some e2, before @ after)
+        | None ->
+            (None, sil_instrs) )
+      | _ ->
+          (None, sil_instrs)
     in
-    let instrs_length = Array.length instrs in
-    let instrs =
-      match opt_last with
+    let instrs = List.map sil_instrs ~f:(InstrBridge.of_sil decls tenv) in
+    let last : Terminator.t =
+      match ret with
+      | Some e2 ->
+          Ret (ExpBridge.of_sil decls tenv e2)
+      | None when to_exit && ret_is_void ->
+          Ret (Exp.Const Const.Null)
       | None ->
-          backward_iter (instrs_length - 1) []
-      | Some _ ->
-          backward_iter (instrs_length - 2) []
+          Jump
+            ( List.filter succs ~f:(fun n -> not (is_omitted n))
+            |> List.map ~f:(fun n : Terminator.node_call -> {label= label_of_node n; ssa_args= []})
+            )
     in
-    let last = TerminatorBridge.of_sil decls tenv label_of_node ~opt_last (Node.get_succs node) in
     let last_loc = Node.get_last_loc node |> LocationBridge.of_sil in
     let label_loc = Node.get_loc node |> LocationBridge.of_sil in
     {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc}
@@ -616,9 +649,21 @@ module ProcDescBridge = struct
     let procdecl =
       P.get_proc_name pdesc |> fun pname -> ProcDeclBridge.of_sil pname ret_typ args_typ
     in
-    let node_of_sil = make_label_of_node () |> NodeBridge.of_sil decls tenv in
+    let exit_node = P.get_exit_node pdesc in
+    let is_exit n = P.Node.equal n exit_node in
+    let is_omitted n =
+      is_exit n
+      || P.Node.equal_nodekind (P.Node.get_kind n) P.Node.Exit_node
+      || P.Node.equal_nodekind (P.Node.get_kind n) P.Node.exn_sink_kind
+    in
+    let node_of_sil =
+      make_label_of_node ()
+      |> NodeBridge.of_sil decls tenv ~is_exit ~is_omitted ~ret_is_void:(SilTyp.is_void ret_typ)
+    in
     let start_node = P.get_start_node pdesc |> node_of_sil in
-    let nodes = List.map (P.get_nodes pdesc) ~f:node_of_sil in
+    let nodes =
+      List.filter (P.get_nodes pdesc) ~f:(fun n -> not (is_omitted n)) |> List.map ~f:node_of_sil
+    in
     let nodes = List.rev nodes in
     let nodes =
       match nodes with

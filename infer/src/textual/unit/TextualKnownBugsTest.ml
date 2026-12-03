@@ -269,7 +269,7 @@ let%expect_test "known bug F5: two C++ overloads print the same name and are imp
     define .source_file = "DUMMY from src/base/Location.ml" A.over(this: *A, x: int) : int {
     define .source_file = "DUMMY from src/base/Location.ml" A.over(this: *A, x: float<double>) : int {
     --
-    SIL: Consistency Error: function A.over is implemented twice in the same file in known_bugs.sil at line 23, column 56
+    SIL: Consistency Error: function A.over is implemented twice in the same file in known_bugs.sil at line 20, column 56
     |}]
 
 
@@ -405,7 +405,7 @@ let%expect_test "known bug F10: __sil_cfun is not a builtin for type verificatio
     {|
           ret __sil_cfun("g") @?
     --
-    Textual: Type Error: procname __sil_cfun should be user-declared or a builtin in known_bugs.sil at line 21, column 10
+    Textual: Type Error: procname __sil_cfun should be user-declared or a builtin in known_bugs.sil at line 18, column 10
     |}]
 
 
@@ -514,11 +514,11 @@ let%expect_test "known bug F12: a variadic callee is declared with the arity of 
   export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"printf") ;
   [%expect
     {|
-    declare printf(*int<char>) : int
+    declare printf(*int<char>, int) : int
           n1 = printf("%d") @?
           n0 = printf("%d", 1) @?
     --
-    SIL: Consistency Error: function printf called with 2 arguments while declared with 1 parameters in known_bugs.sil at line 22, column 6
+    SIL: Consistency Error: function printf called with 1 arguments while declared with 2 parameters in known_bugs.sil at line 18, column 6
     |}]
 
 
@@ -614,7 +614,7 @@ let%expect_test "known bug T17a: one SIL ident loaded in both prune nodes is ass
           n0:int = load &b @?
           n0:int = load &b @?
     --
-    Textual: Type Error: ident n0 is assigned (with type int), but it has already been assigned at line 24 (with type int) in known_bugs.sil at line 19, column 6
+    Textual: Type Error: ident n0 is assigned (with type int), but it has already been assigned at line 21 (with type int) in known_bugs.sil at line 16, column 6
     |}]
 
 
@@ -641,7 +641,7 @@ let%expect_test "known bug T17b: sizeof is printed as a type expression" =
     declare malloc(int<unsigned int>) : *void
           n0 = malloc(<int>) @?
     --
-    Textual: Type Error: expression <int> has type TYPE, while a subtype of int<unsigned int> was expected in known_bugs.sil at line 21, column 6
+    Textual: Type Error: expression <int> has type TYPE, while a subtype of int<unsigned int> was expected in known_bugs.sil at line 18, column 6
     |}]
 
 
@@ -660,7 +660,7 @@ let%expect_test "known bug T17c: a C string literal is typed *String" =
     declare puts(*int<char>) : int
           n0 = puts("hello") @?
     --
-    Textual: Type Error: expression "hello" has type *String, while a subtype of *int<char> was expected in known_bugs.sil at line 21, column 6
+    Textual: Type Error: expression "hello" has type *String, while a subtype of *int<char> was expected in known_bugs.sil at line 18, column 6
     |}]
 
 
@@ -682,7 +682,7 @@ let%expect_test "known bug T17d: indexing through a pointer that is not an array
     {|
           n1:int<char> = load n0[6] @?
     --
-    Textual: Type Error: expression n0 has type *int<char>, while a pointer of array type was expected in known_bugs.sil at line 20, column 6
+    Textual: Type Error: expression n0 has type *int<char>, while a pointer of array type was expected in known_bugs.sil at line 17, column 6
     |}]
 
 
@@ -730,7 +730,7 @@ let%expect_test "known bug T17f: C array-to-pointer decay" =
     declare g(*int) : int
           n0 = g(&a) @?
     --
-    Textual: Type Error: expression &a has type *int[], while a subtype of *int was expected in known_bugs.sil at line 22, column 14
+    Textual: Type Error: expression &a has type *int[], while a subtype of *int was expected in known_bugs.sil at line 19, column 14
     |}]
 
 
@@ -767,7 +767,7 @@ let%expect_test "known bug T17h: an aggregate argument is passed by address" =
     declare g(S) : int
           n0 = g(&s) @?
     --
-    Textual: Type Error: expression &s has type *S, while a subtype of S was expected in known_bugs.sil at line 22, column 14
+    Textual: Type Error: expression &s has type *S, while a subtype of S was expected in known_bugs.sil at line 19, column 14
     |}]
 
 
@@ -792,7 +792,7 @@ let%expect_test "known bug T17i: a call through a function pointer" =
     declare __call_c_function_ptr((fun _ -> _), int) : int
           n2 = __call_c_function_ptr(n0, n1) @?
     --
-    Textual: Type Error: expression n0 has type *(fun _ -> _), while a subtype of (fun _ -> _) was expected in known_bugs.sil at line 23, column 6
+    Textual: Type Error: expression n0 has type *(fun _ -> _), while a subtype of (fun _ -> _) was expected in known_bugs.sil at line 20, column 6
     |}]
 
 
@@ -834,7 +834,7 @@ let%expect_test "known bug T17j: the Java __cast builtin is declared as returnin
     declare __cast(*java::lang::Object, void) : int<bool>
           n1 = __cast(n0, <java::lang::String>) @?
     --
-    Textual: Type Error: expression n1 has type int<bool>, while a subtype of *java::lang::String was expected in known_bugs.sil at line 23, column 6
+    Textual: Type Error: expression n1 has type int<bool>, while a subtype of *java::lang::String was expected in known_bugs.sil at line 20, column 6
     |}]
 
 
@@ -849,7 +849,7 @@ let%expect_test "known bug T17k: Java null is printed as 0" =
     {|
           ret 0 @?
     --
-    Textual: Type Error: expression 0 has type int, while a subtype of *java::lang::Object was expected in known_bugs.sil at line 19, column 6
+    Textual: Type Error: expression 0 has type int, while a subtype of *java::lang::Object was expected in known_bugs.sil at line 16, column 6
     |}]
 
 
@@ -866,11 +866,9 @@ let%expect_test "known bug T17m: the SIL return variable is not declared" =
         ; call (fresh ()) StdTyp.void cleanup [] ] ]
   |> ignore ;
   export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"return") ;
-  [%expect
-    {|
-          store &return <- n0:*int @?
+  [%expect {|
     --
-    Textual: Type Error: variable return has not been declared in known_bugs.sil at line 22, column 13
+    ACCEPTED
     |}]
 
 
@@ -892,5 +890,5 @@ let%expect_test "known bug T17n: a lambda's captured variables are not declared"
     define .source_file = "DUMMY from src/base/Location.ml" lambda_body() : int {
           n0:int = load &text @?
     --
-    Textual: Type Error: variable text has not been declared in known_bugs.sil at line 19, column 21
+    Textual: Type Error: variable text has not been declared in known_bugs.sil at line 16, column 21
     |}]
