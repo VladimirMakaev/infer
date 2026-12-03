@@ -810,7 +810,9 @@ module PulseTransferFunctions = struct
                callee_pname ~ret ~actuals ~formals_opt:None astate
            in
            astate )
-        , non_disj
+        , ( if Option.is_none callee_pname then
+              NonDisjDomain.record_opaque_callback call_loc path.PathContext.timestamp non_disj
+            else non_disj )
         , `UnknownCall )
 
 
@@ -2413,6 +2415,13 @@ module PulseTransferFunctions = struct
              | ( Tptr ({desc= Tstruct (CppClass _)}, (Pk_lvalue_reference | Pk_rvalue_reference))
                , ValueOrigin.InMemory {src= src, _; dest= dst, _} ) ->
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
+             | _ ->
+                 () ) ;
+             ( match rhs_vo with
+             | ValueOrigin.InMemory {src= src, _} ->
+                 load_non_disj :=
+                   PulseNonDisjunctiveOperations.record_reads_through_copies loc timestamp
+                     ~loaded:src astate !load_non_disj
              | _ ->
                  () ) ;
              and_type_info tenv path loc typ rhs_exp rhs_vo astate

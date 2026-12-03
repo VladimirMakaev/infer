@@ -106,6 +106,15 @@ val record_suspension : Location.t -> Timestamp.t -> t -> t
 (** Note that the procedure suspends here, so anything it only borrows may hold a different value
     when it resumes. *)
 
+val record_opaque_callback : Location.t -> Timestamp.t -> t -> t
+(** Note a call to a callback the analysis could not resolve: a copy of a source the frame does not
+    own that is read after it is not reported as unnecessary. *)
+
+val has_opaque_callbacks : t -> bool
+
+val record_read_through_copy : Var.t -> Location.t -> Timestamp.t -> t -> t
+(** the copy in this variable was read through another expression, such as an iterator into it *)
+
 val mark_intermediate_with_moved_source : Var.t -> t -> t
 (** Do not report the intermediate copy held by this variable: the object its source was copied from
     is moved from after the copy, so moving at the copy would empty the source before the later move

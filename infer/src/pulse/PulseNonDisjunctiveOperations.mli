@@ -55,6 +55,16 @@ val mark_escaped_copy :
     says the destination can be reached by code outside this procedure, treat the copy as modified:
     writes through the escaped pointer may be invisible to the analysis. *)
 
+val record_reads_through_copies :
+     Location.t
+  -> Timestamp.t
+  -> loaded:AbstractValue.t
+  -> AbductiveDomain.t
+  -> NonDisjDomain.t
+  -> NonDisjDomain.t
+(** [loaded] is the address a load reads; after an opaque callback, a load from memory a copy holds
+    is recorded as a read of that copy. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 

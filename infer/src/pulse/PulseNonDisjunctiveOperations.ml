@@ -823,6 +823,31 @@ let mark_escaped_copy ~stored ~is_escape astate astate_n =
                   else astate_n ) )
 
 
+(* Once the procedure has called an opaque callback, a read of memory a copy holds, through an
+   iterator, a reference or a pointer into it, is a read of the copy: a loop over a snapshot that
+   calls the callback reads the snapshot again without naming it. *)
+let record_reads_through_copies loc timestamp ~loaded astate astate_n =
+  if not (NonDisjDomain.has_opaque_callbacks astate_n) then astate_n
+  else
+    match NonDisjDomain.get_unmodified_copy_vars astate_n with
+    | [] ->
+        astate_n
+    | vars ->
+        let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+        let loaded = get_repr loaded in
+        List.fold vars ~init:astate_n ~f:(fun astate_n var ->
+            Stack.find_opt var astate
+            |> Option.value_map ~default:astate_n ~f:(fun vo ->
+                let reachable =
+                  AbductiveDomain.reachable_addresses_from
+                    (Stdlib.Seq.return (ValueOrigin.value vo))
+                    astate `Post
+                in
+                if AbstractValue.Set.mem loaded reachable then
+                  NonDisjDomain.record_read_through_copy var loc timestamp astate_n
+                else astate_n ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)
