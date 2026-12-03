@@ -104,9 +104,9 @@ fi
 mkdir -p "$CITV_HOME/bin" "$CITV_HOME/src" "$CITV_HOME/dl" || die "cannot create $CITV_HOME"
 
 # fetch DEST SHA256 URL...  Tries each URL in turn and keeps the first whose contents
-# hash correctly.  Two mirrors rather than one because gmplib.org drops HTTP/2 streams
-# often enough to have killed the first run of this script; --http1.1 is for the same
-# reason.  The hash is checked before the file is put in place, so a truncated download
+# hash correctly.  Multiple mirrors avoid depending on one host's availability;
+# --http1.1 also avoids dropped HTTP/2 streams on some mirrors.
+# The hash is checked before the file is put in place, so a truncated download
 # is never mistaken for a cached one on the next run.
 fetch() {
   local dest=$1 want=$2 url got; shift 2
@@ -150,6 +150,8 @@ else
     cp "$CITV_GMP_TARBALL" "$CITV_HOME/dl/gmp-$CITV_GMP_VERSION.tar.xz" || die "cannot read $CITV_GMP_TARBALL"
   fi
   fetch "$CITV_HOME/dl/gmp-$CITV_GMP_VERSION.tar.xz" "$CITV_GMP_SHA256" \
+        "https://mirrors.kernel.org/gnu/gmp/gmp-$CITV_GMP_VERSION.tar.xz" \
+        "https://ftp.osuosl.org/pub/gnu/gmp/gmp-$CITV_GMP_VERSION.tar.xz" \
         "https://ftp.gnu.org/gnu/gmp/gmp-$CITV_GMP_VERSION.tar.xz" \
         "https://gmplib.org/download/gmp/gmp-$CITV_GMP_VERSION.tar.xz"
   rm -rf "$CITV_HOME/src/gmp-$CITV_GMP_VERSION"
@@ -269,14 +271,24 @@ if [ -x "$CITV_HOME/bin/z3" ] && [ -d "$CITV_Z3_PYTHONPATH/z3" ]; then
 else
   fetch "$CITV_HOME/dl/$CITV_Z3_WHEEL" "$CITV_Z3_SHA256" "$CITV_Z3_URL"
   mkdir -p "$CITV_Z3_PYTHONPATH" || die "cannot create $CITV_Z3_PYTHONPATH"
-  python3 -I -c '
-import sys, zipfile
-zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-    "$CITV_HOME/dl/$CITV_Z3_WHEEL" "$CITV_Z3_PYTHONPATH" ||
-    die "could not unpack $CITV_Z3_WHEEL"
+  # Wheel data files can live under <distribution>.data/data/bin, rather than bin.
+  # Locate the executable in the verified archive, not in a possibly stale extraction.
+  z3_binary=$(python3 -I -c '
+import pathlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    binaries = [entry.filename for entry in wheel.infolist()
+                if not entry.is_dir()
+                and pathlib.PurePosixPath(entry.filename).parts[-2:] == ("bin", "z3")]
+    if len(binaries) != 1:
+        sys.exit("expected one Z3 executable in wheel, found %d" % len(binaries))
+    root = pathlib.Path(sys.argv[2]).resolve()
+    wheel.extractall(root)
+    print(root / binaries[0])' \
+    "$CITV_HOME/dl/$CITV_Z3_WHEEL" "$CITV_Z3_PYTHONPATH") ||
+    die "could not unpack $CITV_Z3_WHEEL and locate its executable"
   # The wheel does not mark its executables, so chmod rather than assume.
-  chmod +x "$CITV_Z3_PYTHONPATH/bin/z3" 2>/dev/null
-  ln -sf "$CITV_Z3_PYTHONPATH/bin/z3" "$CITV_HOME/bin/z3" ||
+  chmod +x "$z3_binary" || die "could not make $z3_binary executable"
+  ln -sf "$z3_binary" "$CITV_HOME/bin/z3" ||
     die "could not link z3 into $CITV_HOME/bin"
 fi
 
