@@ -249,6 +249,10 @@ module Loads = struct
   let get_loaded_locations var (_, loaded_vars) = LoadedVars.find var loaded_vars
 end
 
+(** reads of a copy through another expression, such as an iterator, a reference or a pointer into
+    it, recorded only once the procedure has called an opaque callback *)
+module CopyReads = MakeSetWithTrackedLoc (Var)
+
 module PVar = struct
   type t = Pvar.t [@@deriving compare]
 
@@ -329,7 +333,9 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
-    ; suspensions: TrackedLoc.t }
+    ; suspensions: TrackedLoc.t
+    ; opaque_callbacks: TrackedLoc.t
+    ; reads_through_copies: CopyReads.t }
   [@@deriving abstract_domain]
 
   let pp fmt
@@ -346,17 +352,21 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; opaque_callbacks
+      ; reads_through_copies } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@],@ @[opaque \
+       callbacks: %a@],@ @[reads through copies: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions TrackedLoc.pp
+      opaque_callbacks CopyReads.pp reads_through_copies
 
 
   let bottom =
@@ -374,7 +384,9 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
-    ; suspensions= TrackedLoc.bottom }
+    ; suspensions= TrackedLoc.bottom
+    ; opaque_callbacks= TrackedLoc.bottom
+    ; reads_through_copies= CopyReads.bottom }
 
 
   let is_bottom
@@ -392,9 +404,13 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
-    TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
-    && ReachedEnd.is_bottom reached_end
+      ; suspensions
+      ; opaque_callbacks
+      ; reads_through_copies } =
+    TrackedLoc.is_bottom suspensions
+    && TrackedLoc.is_bottom opaque_callbacks
+    && CopyReads.is_bottom reads_through_copies
+    && CopyMap.is_bottom copy_map && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
     && ParameterMap.is_bottom parameter_map
@@ -554,13 +570,37 @@ module IntraDomElt = struct
      still uses it, nor how many times it is itself called, so moving out of it is not safe. *)
   let is_captured_by_ref_var ~ref_captures pvar = List.mem ref_captures pvar ~equal:Pvar.equal
 
+  (* Whether the source of a copy belongs to this frame: a variable of the procedure itself, reached
+     without going through a pointer or a reference. Code this frame calls into can reach anything
+     else through state the analysis does not see, such as a back-pointer to the object. *)
+  let is_owned_by_frame ~ref_formals ~ptr_formals ~ref_captures
+      (source_opt : DecompilerExpr.source_expr option) =
+    match source_opt with
+    | Some (PVar pvar, accesses) ->
+        (not (Pvar.is_global pvar))
+        && (not (List.Assoc.mem ref_formals ~equal:Pvar.equal pvar))
+        && (not (List.Assoc.mem ptr_formals ~equal:Pvar.equal pvar))
+        && (not (is_captured_by_ref_var ~ref_captures pvar))
+        && not
+             (List.exists accesses ~f:(fun (access : DecompilerExpr.access) ->
+                  match access with
+                  | Dereference | MethodCall _ ->
+                      true
+                  | CaptureFieldAccess _ | FieldAccess _ | ArrayAccess _ ->
+                      false ) )
+    | Some ((Block _ | ReturnValue _), _) | None ->
+        false
+
+
   let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts
       ( { copy_map
         ; captured
         ; reached_end
         ; shared_intermediates
         ; intermediates_with_moved_source
-        ; suspensions } as astate_n ) =
+        ; suspensions
+        ; opaque_callbacks
+        ; reads_through_copies } as astate_n ) =
     let modified =
       CopyMap.fold
         (fun CopyVar.{copied_into} (copy_spec : CopySpec.t) acc ->
@@ -667,6 +707,24 @@ module IntraDomElt = struct
                source the frame owns cannot change under it, and a copy that is not read after the
                suspension could have been a reference after all. *)
             acc
+        | IntoVar {copied_var}, Copied {source_opt; timestamp= copied_timestamp}
+          when (not (is_owned_by_frame ~ref_formals ~ptr_formals ~ref_captures source_opt))
+               && TrackedLoc.exists
+                    (fun _ called ->
+                      (copied_timestamp :> int) < (called :> int)
+                      && ( is_read_after called copied_var
+                         || TrackedLoc.exists
+                              (fun _ read -> (called :> int) < (read :> int))
+                              (CopyReads.find copied_var reads_through_copies) ) )
+                    opaque_callbacks ->
+            (* The same holds when the frame hands control to a callback whose code the analysis
+               cannot see while it still reads the copy afterwards: the callback may reach the
+               source through state it captured and change it, so a reference would not read the
+               value the copy preserved. A source the frame owns is out of the callback's reach,
+               and a copy that is no longer read after the callback could be a reference. Reads
+               through an iterator or a reference into the copy count, as when a loop over the copy
+               calls the callback. *)
+            acc
         | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
             (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
         | _, Modified _ ->
@@ -761,6 +819,19 @@ module IntraDomElt = struct
      frame only borrows may be a different value when it resumes. *)
   let record_suspension loc timestamp astate_n =
     {astate_n with suspensions= TrackedLoc.add loc timestamp astate_n.suspensions}
+
+
+  (* A call whose target is a value the analysis could not resolve, such as a stored callback:
+     control goes to code that may reach anything the frame does not own. *)
+  let record_opaque_callback loc timestamp astate_n =
+    {astate_n with opaque_callbacks= TrackedLoc.add loc timestamp astate_n.opaque_callbacks}
+
+
+  let has_opaque_callbacks {opaque_callbacks} = not (TrackedLoc.is_bottom opaque_callbacks)
+
+  let record_read_through_copy var loc timestamp astate_n =
+    { astate_n with
+      reads_through_copies= CopyReads.add var loc timestamp astate_n.reads_through_copies }
 
 
   let mark_intermediate_with_moved_source copied_var astate_n =
@@ -1076,6 +1147,14 @@ module IntraDom = struct
 
   let record_suspension loc timestamp = map (IntraDomElt.record_suspension loc timestamp)
 
+  let record_opaque_callback loc timestamp = map (IntraDomElt.record_opaque_callback loc timestamp)
+
+  let has_opaque_callbacks = get ~default:false IntraDomElt.has_opaque_callbacks
+
+  let record_read_through_copy var loc timestamp =
+    map (IntraDomElt.record_read_through_copy var loc timestamp)
+
+
   let add_field copied_field ~source_addr_opt res =
     map (IntraDomElt.add_field copied_field ~source_addr_opt res)
 
@@ -1314,6 +1393,14 @@ let mark_intermediate_with_moved_source copied_var =
 
 
 let record_suspension loc timestamp = map_intra (IntraDom.record_suspension loc timestamp)
+
+let record_opaque_callback loc timestamp = map_intra (IntraDom.record_opaque_callback loc timestamp)
+
+let has_opaque_callbacks {intra} = IntraDom.has_opaque_callbacks intra
+
+let record_read_through_copy var loc timestamp =
+  map_intra (IntraDom.record_read_through_copy var loc timestamp)
+
 
 let add_field copied_field ~source_addr_opt res =
   map_intra (IntraDom.add_field copied_field ~source_addr_opt res)

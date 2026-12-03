@@ -987,6 +987,9 @@ module Function = struct
                  (actual, typ) ) )
             astate
         in
+        let non_disj =
+          NonDisjDomain.record_opaque_callback location path.PathContext.timestamp non_disj
+        in
         ([Ok (ContinueProgram astate)], non_disj)
 
 
