@@ -25,6 +25,8 @@
 # the two compilers.  CITV_SEED_ROOT=<an existing opam root> copies that root's
 # download-cache in first, which turns most of the downloading into a file copy; the
 # cache is content-addressed tarballs, so seeding cannot change what gets installed.
+# Resolve the shared setup relative to this file for ShellCheck's -x source analysis.
+# shellcheck source-path=SCRIPTDIR
 set -u
 
 cd "$(dirname "$0")" || exit 2
@@ -82,8 +84,19 @@ if [ $CHECK_ONLY = 1 ]; then
   # The two binaries are tested with -x, not -e. A present but non-executable translator
   # is a state the standing check refuses on, so a --check that called it "ok" would send
   # a reader looking somewhere else entirely.
-  report() { if [ "$1" "$3" ]; then printf '  ok      %-22s %s\n' "$2" "$3"
-             else printf '  MISSING %-22s %s\n' "$2" "$3"; rc=1; fi; }
+  report() {
+    local present=0
+    case "$1" in
+      -x) [ -x "$3" ] && present=1 ;;
+      -d) [ -d "$3" ] && present=1 ;;
+      *) die "unsupported report predicate: $1" ;;
+    esac
+    if [ "$present" = 1 ]; then
+      printf '  ok      %-22s %s\n' "$2" "$3"
+    else
+      printf '  MISSING %-22s %s\n' "$2" "$3"; rc=1
+    fi
+  }
   echo "CITV_HOME=$CITV_HOME"
   report -x opam            "$CITV_HOME/bin/opam"
   report -d "opam root"     "$CITV_OPAMROOT"
@@ -200,6 +213,9 @@ make_switch() {  # make_switch NAME COMPILER PKGS...
     opam switch create "$name" "$compiler" --no-install --no-depexts -j "$CITV_JOBS" ||
       die "could not create switch $name on $compiler"
   fi
+  # Both callers use the fixed package lists above: single words with no glob characters.
+  # Their whitespace splitting is intentional, including when forwarding the list here.
+  # shellcheck disable=SC2048,SC2086
   opam install --switch="$name" --no-depexts -j "$CITV_JOBS" $* ||
     die "could not install into switch $name: $*"
 }
@@ -208,10 +224,14 @@ make_switch() {  # make_switch NAME COMPILER PKGS...
 # The versions are asserted at the end, not merely requested: opam left to itself resolves
 # rocq-core to 9.2/9.3, outside rocq-of-ocaml's >= 9.0 & < 9.1 window.
 say "[4/9] switch $CITV_SWITCH ($CITV_ROCQ_COMPILER) and the Rocq packages"
+# Split the fixed whitespace-separated package list into individual opam arguments.
+# shellcheck disable=SC2086
 make_switch "$CITV_SWITCH" "$CITV_ROCQ_COMPILER" $ROCQ_PKGS
 
 # --------------------------------------------------------------- 5. the oracle switch
 say "[5/9] switch $CITV_ORACLE_SWITCH ($CITV_ORACLE_COMPILER) and the oracle packages"
+# Split the fixed whitespace-separated package list into individual opam arguments.
+# shellcheck disable=SC2086
 make_switch "$CITV_ORACLE_SWITCH" "$CITV_ORACLE_COMPILER" $ORACLE_PKGS
 
 # ------------------------------------------------------- 6. the translator's source
