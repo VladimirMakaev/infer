@@ -2364,9 +2364,82 @@ module PulseTransferFunctions = struct
         false
 
 
-  let and_type_info tenv path loc typ rhs_exp rhs_vo astate =
+  (** Recover the type of the actual cell from declarations and owned aggregate subobjects. Never
+      follow a pointer's target type: a cast can change that view without changing the object. *)
+  let declared_cell_integer_kinds tenv proc_desc rhs_vo astate =
+    match rhs_vo with
+    | ValueOrigin.InMemory {src= cell, _; access= Dereference} ->
+        let repr v = Formula.get_var_repr astate.AbductiveDomain.path_condition v in
+        let cell = repr cell in
+        let rec visit seen addr (typ : Typ.t) ((unsigned, signed) as kinds) =
+          let addr = repr addr in
+          if AbstractValue.equal addr cell then
+            match typ.desc with
+            | Tint _ when Typ.is_unsigned_int typ ->
+                (true, signed)
+            | Tint _ ->
+                (unsigned, true)
+            | _ ->
+                kinds
+          else if AbstractValue.Set.mem addr seen then kinds
+          else
+            match typ.desc with
+            | Tstruct _ | Tarray _ ->
+                let seen = AbstractValue.Set.add addr seen in
+                Memory.fold_edges addr astate ~init:kinds ~f:(fun kinds (access, (child, _)) ->
+                    let child_typ =
+                      match (access, typ.desc) with
+                      | FieldAccess field, Tstruct _ ->
+                          Struct.fld_typ_opt ~lookup:(Tenv.lookup tenv) field typ
+                      | ArrayAccess _, Tarray {elt} ->
+                          Some elt
+                      | Dereference, (Tstruct _ | Tarray _) ->
+                          Some typ
+                      | _ ->
+                          None
+                    in
+                    Option.value_map child_typ ~default:kinds ~f:(fun typ ->
+                        visit seen child typ kinds ) )
+            | _ ->
+                kinds
+        in
+        let attrs = Procdesc.get_attributes proc_desc in
+        let roots =
+          List.map attrs.formals ~f:(fun (name, typ, _) -> (Pvar.mk name attrs.proc_name, typ))
+          @ List.map attrs.locals ~f:(fun {ProcAttributes.name; typ} ->
+              (Pvar.mk name attrs.proc_name, typ) )
+          @ List.map attrs.captured ~f:(fun {CapturedVar.pvar; typ} -> (pvar, typ))
+          @ attrs.globals
+        in
+        List.fold roots ~init:(false, false) ~f:(fun kinds (pvar, typ) ->
+            Stack.find_opt (Var.of_pvar pvar) astate
+            |> Option.value_map ~default:kinds ~f:(fun root ->
+                visit AbstractValue.Set.empty (ValueOrigin.value root) typ kinds ) )
+    | _ ->
+        (false, false)
+
+
+  let and_type_info tenv proc_desc path loc typ rhs_exp rhs_vo ~fresh_at_read astate =
     let rhs_addr = ValueOrigin.value rhs_vo in
-    and_is_int_if_integer_type typ rhs_addr astate
+    let** astate = and_is_int_if_integer_type typ rhs_addr astate in
+    (* An unsigned view can alias a signed cell, even on its first read. A later write can also
+       install a signed source in an unsigned object, so retain existing conversion facts there. *)
+    ( if
+        Language.curr_language_is Clang && Typ.is_unsigned_int typ
+        &&
+        let declared_unsigned, declared_signed =
+          declared_cell_integer_kinds tenv proc_desc rhs_vo astate
+        in
+        let unwritten =
+          match rhs_vo with
+          | ValueOrigin.InMemory {src= cell, _; access= Dereference} ->
+              Option.is_none (AbductiveDomain.AddressAttributes.get_written_to cell astate)
+          | _ ->
+              false
+        in
+        (not declared_signed) && (fresh_at_read || (declared_unsigned && unwritten))
+      then PulseArithmetic.and_nonnegative rhs_addr astate
+      else Sat (Ok astate) )
     >>|| PulseOperations.hack_propagates_type_on_load tenv path loc rhs_exp rhs_addr
     >>|| PulseOperations.add_static_type_objc_swift_class tenv typ rhs_addr loc
 
@@ -2397,17 +2470,24 @@ module PulseTransferFunctions = struct
           let load_non_disj = ref astate_n in
           let model_opt = PulseLoadInstrModels.dispatch ~load:rhs_exp in
           let deref_rhs astate =
-            (let** astate, rhs_vo =
+            (let** astate, rhs_vo, fresh_at_read =
                match model_opt with
                | None ->
                    (* no model found: evaluate the expression as normal *)
-                   PulseOperations.eval_deref_to_value_origin path
-                     ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
-                     loc rhs_exp astate
+                   let volatile_access = accessed_lvalue_is_volatile tenv typ rhs_exp in
+                   if Language.curr_language_is Clang && Typ.is_unsigned_int typ then
+                     PulseOperations.eval_deref_to_value_origin_with_freshness path ~volatile_access
+                       loc rhs_exp astate
+                   else
+                     let++ astate, rhs_vo =
+                       PulseOperations.eval_deref_to_value_origin path ~volatile_access loc rhs_exp
+                         astate
+                     in
+                     (astate, rhs_vo, false)
                | Some model ->
                    (* we are loading from something modelled; apply the model *)
                    let++ astate, addr_hist = model {path; location= loc} astate in
-                   (astate, ValueOrigin.unknown addr_hist)
+                   (astate, ValueOrigin.unknown addr_hist, false)
              in
              ( match (typ.Typ.desc, rhs_vo) with
              | ( Tptr ({desc= Tstruct (CppClass _)}, (Pk_lvalue_reference | Pk_rvalue_reference))
@@ -2415,7 +2495,7 @@ module PulseTransferFunctions = struct
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
              | _ ->
                  () ) ;
-             and_type_info tenv path loc typ rhs_exp rhs_vo astate
+             and_type_info tenv proc_desc path loc typ rhs_exp rhs_vo ~fresh_at_read astate
              >>|| PulseOperations.write_load_id lhs_id rhs_vo )
             |> SatUnsat.to_list
             |> PulseReport.report_results analysis_data path loc

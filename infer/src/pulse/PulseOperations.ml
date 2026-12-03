@@ -523,23 +523,72 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
-let eval_integral_cast typ value_origin astate =
+(** A value already in the destination range is unchanged by the conversion. *)
+let is_in_integral_range lower upper v astate =
+  let phi = astate.AbductiveDomain.path_condition.Formula.phi in
+  let v = (Formula.Formula.get_repr phi v :> Formula.Var.t) in
+  let interval = Formula.Var.Map.find_opt v phi.intervals in
+  let excludes binop bound =
+    let bound = Some (PulseCItv.equal_to (IntLit.of_big_int bound)) in
+    match PulseCItv.abduce_binop_is_true ~negated:false binop interval bound with
+    | Unsatisfiable ->
+        true
+    | Satisfiable _ ->
+        false
+  in
+  excludes Lt lower && excludes Gt upper
+
+
+(** Unsigned conversions have their own value: a bound on the result must not constrain the source
+    when conversion wraps. Other symbolic conversions keep their existing behavior. *)
+let eval_integral_cast (typ : Typ.t) value_origin astate =
   match integral_cast_range typ with
   | None ->
-      (astate, value_origin)
+      Sat (Ok (astate, value_origin))
   | Some (lower, upper) -> (
       let v, hist = ValueOrigin.addr_hist value_origin in
       match PulseArithmetic.as_constant_q astate v with
       | Some q when Z.equal (Q.den q) Z.one ->
           let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
+          if Z.(leq lower z && leq z upper) then Sat (Ok (astate, value_origin))
           else
             let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
-            (astate, ValueOrigin.Unknown (v', hist))
+            Sat (Ok (astate, ValueOrigin.Unknown (v', hist)))
+      | constant when Z.equal lower Z.zero ->
+          if is_in_integral_range lower upper v astate then Sat (Ok (astate, value_origin))
+          else
+            let result = AbstractValue.mk_fresh () in
+            let** astate, result =
+              if
+                Option.is_none constant
+                && Formula.is_known_non_pointer astate.AbductiveDomain.path_condition v
+              then
+                (* Unsigned integer conversion keeps the low destination-width bits, including
+                   for a negative source. Unlike truncated remainder, this result is nonnegative. *)
+                PulseArithmetic.eval_binop result BAnd (AbstractValueOperand v)
+                  (ConstOperand (Cint (IntLit.of_big_int upper)))
+                  astate
+              else
+                (* A source not known to be integral must not acquire integer constraints. *)
+                Sat (Ok (astate, result))
+            in
+            let** astate =
+              match typ.desc with
+              | Tint ikind ->
+                  PulseArithmetic.and_is_int result ikind astate
+              | _ ->
+                  Sat (Ok astate)
+            in
+            let** astate = PulseArithmetic.and_nonnegative result astate in
+            let++ astate =
+              PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand result)
+                (ConstOperand (Cint (IntLit.of_big_int upper)))
+                astate
+            in
+            (astate, ValueOrigin.Unknown (result, hist))
       | _ ->
-          (astate, value_origin) )
+          Sat (Ok (astate, value_origin)) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -672,7 +721,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
   | Cast (typ, exp') ->
-      let++ astate, value_origin =
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
       eval_integral_cast typ value_origin astate
@@ -930,7 +979,8 @@ let degrade_mode_exp path ?volatile_access location exp astate mode =
       Sat (Ok mode)
 
 
-let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access location exp astate =
+let eval_deref_to_value_origin_aux ~track_freshness path ?must_be_valid_reason ?volatile_access
+    location exp astate =
   let** astate, addr_hist = eval path ?volatile_access Read location exp astate in
   let+* mode = degrade_mode_exp path ?volatile_access location exp astate Read in
   (* An opaque call may affect this element without affecting its parent allocation. *)
@@ -938,8 +988,27 @@ let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access locat
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
+  let is_fresh =
+    track_freshness && Option.is_none (Memory.find_edge_opt (fst addr_hist) Dereference astate)
+  in
   let astate, dest_addr_hist = Memory.eval_edge addr_hist Dereference astate in
-  (astate, ValueOrigin.InMemory {src= addr_hist; access= Dereference; dest= dest_addr_hist})
+  ( astate
+  , ValueOrigin.InMemory {src= addr_hist; access= Dereference; dest= dest_addr_hist}
+  , is_fresh )
+
+
+let eval_deref_to_value_origin_with_freshness path ?must_be_valid_reason ?volatile_access location
+    exp astate =
+  eval_deref_to_value_origin_aux ~track_freshness:true path ?must_be_valid_reason ?volatile_access
+    location exp astate
+
+
+let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access location exp astate =
+  let++ astate, value_origin, _ =
+    eval_deref_to_value_origin_aux ~track_freshness:false path ?must_be_valid_reason
+      ?volatile_access location exp astate
+  in
+  (astate, value_origin)
 
 
 let eval_deref path ?must_be_valid_reason location exp astate =

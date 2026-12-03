@@ -164,6 +164,16 @@ val eval_deref_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
 
+val eval_deref_to_value_origin_with_freshness :
+     PathContext.t
+  -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
+  -> ?volatile_access:bool
+  -> Location.t
+  -> Exp.t
+  -> t
+  -> (t * ValueOrigin.t * bool) AccessResult.t SatUnsat.t
+(** Like [eval_deref_to_value_origin], also recording whether the read created a fresh value. *)
+
 val eval_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
