@@ -620,9 +620,13 @@ let is_lossy_integral_cast integer_type_widths typ cast_typ =
       false
 
 
-let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
+let cast_operation_of_kind ?objc_bridge_cast_kind ~is_explicit integer_type_widths cast_kind
     ((exp, typ) as exp_typ) cast_typ sil_loc =
   match cast_kind with
+  | `IntegralToBoolean when is_explicit ->
+      (* a conversion written in the source is kept: [(bool)i] is 0 or 1, not [i]; an implicit one,
+         mostly a condition that reads only the operand's truth value, is a nop below *)
+      ([], (Exp.BinOp (Binop.Ne, exp, Exp.zero), cast_typ))
   | `NoOp when Typ.is_rvalue_reference cast_typ ->
       ([], (Exp.Cast (cast_typ, exp), cast_typ))
   | `NoOp | `DerivedToBase | `UncheckedDerivedToBase ->
@@ -707,8 +711,8 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+let cast_operation ?objc_bridge_cast_kind ~is_explicit integer_type_widths cast_kind
+    ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
     match (cast_kind, cast_typ.Typ.desc) with
     | `IntegralCast, Tint ikind ->
@@ -720,8 +724,8 @@ let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _
   | Some exp ->
       ([], (exp, cast_typ))
   | None ->
-      cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind exp_typ cast_typ
-        sil_loc
+      cast_operation_of_kind ?objc_bridge_cast_kind ~is_explicit integer_type_widths cast_kind
+        exp_typ cast_typ sil_loc
 
 
 let trans_assertion_failure sil_loc (context : CContext.t) =

@@ -32,7 +32,7 @@ void range_bool_Bad() {
   a[x] = 0;
 }
 
-void bool_overflow_Good_FP() {
+void bool_overflow_Good() {
   int a[10];
   if (((bool)-1) - 1) {
     a[10] = 0;
@@ -50,7 +50,7 @@ void bool_overflow_Bad() {
   }
 }
 
-void bool_overflow2_Good_FP() {
+void bool_overflow2_Good() {
   int a[10];
   if (((bool)-2) - 1) {
     a[10] = 0;

@@ -214,6 +214,21 @@ void assert_Good_2(int x) {
   v[4] = 1;
 }
 
+// An explicit conversion to bool inside __builtin_expect is translated as
+// [e != 0], which loses the size of the vector: only a condition that is the
+// conversion itself keeps the operand.
+#define EXPLICIT_BOOL_LIKELY(...) \
+  (__builtin_expect(static_cast<bool>(__VA_ARGS__), 1))
+
+void FP_likely_assert_Good_2(int x) {
+  std::vector<int> v;
+  for (int i = 0; i < 5; i++) {
+    v.push_back(1);
+  }
+  assert(EXPLICIT_BOOL_LIKELY(((v.size() == 5) ? 1 : 0) ? 1 : 0));
+  v[4] = 1;
+}
+
 void assert_Bad() {
   std::vector<int> v;
   for (int i = 0; i < 5; i++) {

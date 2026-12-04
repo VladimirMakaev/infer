@@ -27,6 +27,8 @@ module type S = sig
 
   val add : key -> value -> t -> t
 
+  val adding_would_forget : key -> t -> bool
+
   val bindings : t -> (key * value) list
 
   val exists : t -> f:(key * value -> bool) -> bool
@@ -145,6 +147,16 @@ module Make
     (* shrink if we are about to go past the limit size of [new_] *)
     if next_count_new > Config.limit then {count_new= 1; new_= [(key, value)]; old= new_without_key}
     else {count_new= next_count_new; new_= (key, value) :: new_without_key; old= map.old}
+
+
+  let adding_would_forget key map =
+    if map.count_new < Config.limit then false
+    else
+      let already_new = List.Assoc.mem ~equal:Key.equal map.new_ key in
+      let next_count_new = if already_new then map.count_new else map.count_new + 1 in
+      next_count_new > Config.limit
+      && List.exists map.old ~f:(fun (old_key, _) ->
+          (not (Key.equal key old_key)) && not (List.Assoc.mem ~equal:Key.equal map.new_ old_key) )
 
 
   let to_seq map =

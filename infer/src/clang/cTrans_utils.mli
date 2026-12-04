@@ -121,12 +121,15 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> is_explicit:bool
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [is_explicit]: the conversion is written in the source (an explicit cast expression, or an
+    implicit one that clang marks as part of an explicit cast) *)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 
