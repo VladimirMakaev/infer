@@ -257,6 +257,11 @@ module ProcDeclBridge = struct
         ; attributes= [] }
     | _ ->
         unsupported "procedure name %a" Procname.describe pname
+
+
+  let with_noreturn procdecl =
+    if List.exists procdecl.attributes ~f:Attr.is_noreturn then procdecl
+    else {procdecl with attributes= procdecl.attributes @ [Attr.mk_noreturn]}
 end
 
 module FieldDeclBridge = struct
@@ -810,6 +815,11 @@ module ProcDescBridge = struct
     let procdecl =
       P.get_proc_name pdesc |> fun pname -> ProcDeclBridge.of_sil pname ret_typ args_typ
     in
+    let procdecl =
+      if (P.get_attributes pdesc).ProcAttributes.is_no_return then
+        ProcDeclBridge.with_noreturn procdecl
+      else procdecl
+    in
     let renamed = SilProcdesc.NodeHash.create 32 in
     (* in the order the nodes are printed, so that the first assignment printed keeps its ident *)
     SingleAssignment.rename (List.rev (P.get_nodes pdesc))
@@ -1033,8 +1043,29 @@ module ModuleBridge = struct
       |> List.sort ~compare:(fun a b ->
           match (a, b) with Struct a, Struct b -> TypeName.compare a.name b.name | _ -> 0 )
     in
+    (* the declaration of a procedure known not to return says so, whichever call site or procdesc
+       it was made from; a name shared by procedures that do not all agree is left unmarked *)
+    let noreturn =
+      Cfg.fold_sorted cfg ~init:IString.Map.empty ~f:(fun noreturn pdesc ->
+          match
+            ProcDeclBridge.of_sil (SilProcdesc.get_proc_name pdesc) (SilTyp.mk SilTyp.Tvoid) []
+          with
+          | procdecl ->
+              let is_no_return = (SilProcdesc.get_attributes pdesc).ProcAttributes.is_no_return in
+              IString.Map.update (name_of procdecl)
+                (fun previous -> Some (is_no_return && Option.value previous ~default:true))
+                noreturn
+          | exception Unsupported _ ->
+              noreturn )
+    in
+    let mark_noreturn (procdecl : ProcDecl.t) =
+      if IString.Map.find_opt (name_of procdecl) noreturn |> Option.value ~default:false then
+        ProcDeclBridge.with_noreturn procdecl
+      else procdecl
+    in
     let procdecls =
-      TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procname -> Procdecl procname :: acc)
+      TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procdecl ->
+          Procdecl (mark_noreturn procdecl) :: acc )
       |> List.sort ~compare:(fun a b ->
           match (a, b) with
           | Procdecl a, Procdecl b ->

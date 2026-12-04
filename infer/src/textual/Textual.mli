@@ -225,6 +225,11 @@ module Attr : sig
 
   val is_weak : t -> bool
 
+  val mk_noreturn : t
+  (** [.noreturn] on a procedure: it is known not to return *)
+
+  val is_noreturn : t -> bool
+
   val mk_translation_unit : string -> t
   (** [.translation_unit = "<file>"] on a global's declaration: the SIL [Global_var] is defined in
       that translation unit *)

@@ -700,6 +700,11 @@ module Attr = struct
 
   let is_weak {name; values} = String.equal name "weak" && List.is_empty values
 
+  (* [.noreturn] on a procedure: it is known not to return, as the C [noreturn] attribute says *)
+  let mk_noreturn = mk "noreturn"
+
+  let is_noreturn {name; values} = String.equal name "noreturn" && List.is_empty values
+
   (* the SIL [Global_var] record of a global variable, on its declaration: [.translation_unit =
      "<file>"] when the variable is defined in that translation unit, and one attribute per flag
      whose value is not the default of [Pvar.mk_global] *)

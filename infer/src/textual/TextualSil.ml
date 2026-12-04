@@ -1394,22 +1394,19 @@ module ProcDescBridge = struct
         make_var_data name typ )
 
 
-  let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =
+  let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
+      ~has_added_return_param (procdecl : ProcDecl.t) =
     let sourcefile = TextualDecls.source_file decls_env in
     let sil_procname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl in
     let sil_ret_type =
       TypBridge.to_sil lang ~attrs:procdecl.result_type.attributes procdecl.result_type.typ
-    in
-    let definition_loc =
-      (* an annotated procedure carries its own location after its closing brace *)
-      if SourceFile.has_annotations sourcefile then LocationBridge.to_sil sourcefile exit_loc
-      else LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc
     in
     let is_async = List.exists procdecl.attributes ~f:Attr.is_async in
     let is_abstract = List.exists procdecl.attributes ~f:Attr.is_abstract in
     let is_closure_wrapper = List.exists procdecl.attributes ~f:Attr.is_closure_wrapper in
     let swift_captures_self_weakly = List.exists procdecl.attributes ~f:Attr.is_weak_self_capture in
     let is_hack_wrapper = List.exists procdecl.attributes ~f:Attr.is_hack_wrapper in
+    let is_no_return = List.exists procdecl.attributes ~f:Attr.is_noreturn in
     let python_args =
       List.find_map procdecl.attributes ~f:Attr.find_python_args |> Option.value ~default:[]
     in
@@ -1417,6 +1414,30 @@ module ProcDescBridge = struct
       Option.value_map ~default:None procdecl.formals_types ~f:(fun formals_types ->
           List.findi formals_types ~f:(fun _ typ -> Typ.is_annotated typ ~f:Attr.is_variadic)
           |> Option.map ~f:fst )
+    in
+    { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
+      is_defined
+    ; is_async
+    ; is_abstract
+    ; is_closure_wrapper
+    ; swift_captures_self_weakly
+    ; is_hack_wrapper
+    ; is_no_return
+    ; hack_variadic_position
+    ; python_args
+    ; has_added_return_param
+    ; formals
+    ; locals
+    ; ret_type= sil_ret_type
+    ; loc= definition_loc }
+
+
+  let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =
+    let sourcefile = TextualDecls.source_file decls_env in
+    let definition_loc =
+      (* an annotated procedure carries its own location after its closing brace *)
+      if SourceFile.has_annotations sourcefile then LocationBridge.to_sil sourcefile exit_loc
+      else LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc
     in
     let formals = build_formals lang pdesc in
     (* the clang frontend returns a struct through a last formal of this name *)
@@ -1426,20 +1447,30 @@ module ProcDescBridge = struct
           Mangled.is_return_param (VarName.to_mangled param) )
     in
     let locals = if is_defined then build_locals lang pdesc else [] in
-    { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
-      is_defined
-    ; is_async
-    ; is_abstract
-    ; is_closure_wrapper
-    ; swift_captures_self_weakly
-    ; is_hack_wrapper
-    ; hack_variadic_position
-    ; python_args
-    ; has_added_return_param
-    ; formals
-    ; locals
-    ; ret_type= sil_ret_type
-    ; loc= definition_loc }
+    attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
+      ~has_added_return_param procdecl
+
+
+  (* a [declare] that says more about the procedure than a call site can, here that it does not
+     return, gives it a procdesc without a body, as the clang frontend does for the procedures a
+     file calls but does not define *)
+  let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
+    if List.exists procdecl.attributes ~f:Attr.is_noreturn then
+      let sourcefile = TextualDecls.source_file decls_env in
+      let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
+      let formals =
+        Option.value procdecl.formals_types ~default:[]
+        |> List.mapi ~f:(fun i ({typ} : Typ.annotated) ->
+            ( Mangled.from_string (Pvar.unnamed_param_prefix ^ Int.to_string i)
+            , TypBridge.to_sil lang typ
+            , Annot.Item.empty ) )
+      in
+      let attributes =
+        attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
+          ~has_added_return_param:false procdecl
+      in
+      if not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name) then
+        Cfg.create_proc_desc cfgs attributes |> ignore
 
 
   (* a procedure that is captured as a declaration: its signature, with no body, like the external
@@ -1653,6 +1684,14 @@ module ModuleBridge = struct
     let errors =
       Stdlib.List.to_seq external_procs
       |> seq_fallible_iter ~errors ~f:(ProcDescBridge.external_to_sil lang decls_env cfgs)
+    in
+    let errors =
+      Stdlib.List.to_seq module_.decls
+      |> seq_fallible_iter ~errors ~f:(function
+        | Module.Procdecl procdecl ->
+            ProcDescBridge.declaration_to_sil lang decls_env cfgs procdecl
+        | _ ->
+            () )
     in
     ((cfgs, tenv), errors)
 end
