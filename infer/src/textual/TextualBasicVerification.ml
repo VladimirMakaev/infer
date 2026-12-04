@@ -319,9 +319,21 @@ let fix fields_to_fix (module_ : Module.t) =
     | Let args ->
         Let {args with exp= fix_exp args.exp}
   in
+  (* the expressions [verify_terminator] checks: the arguments of a [jmp] are not checked, so they
+     are left as they are *)
+  let rec fix_terminator (terminator : Terminator.t) : Terminator.t =
+    match terminator with
+    | If {bexp; then_; else_} ->
+        If {bexp= tranform_bexp bexp; then_= fix_terminator then_; else_= fix_terminator else_}
+    | Ret exp ->
+        Ret (fix_exp exp)
+    | Throw exp ->
+        Throw (fix_exp exp)
+    | Jump _ | Unreachable ->
+        terminator
+  in
   let fix_node (node : Node.t) =
-    (* assuming here that a node_call in a terminator will never have field exprs *)
-    {node with instrs= List.map ~f:fix_instr node.instrs}
+    {node with instrs= List.map ~f:fix_instr node.instrs; last= fix_terminator node.last}
   in
   let fix_pdesc (pdesc : ProcDesc.t) = {pdesc with nodes= List.map ~f:fix_node pdesc.nodes} in
   let f decl =
@@ -342,16 +354,26 @@ let log_error sourcefile err =
     sourcefile Location.pp loc
 
 
-let rec run (module_ : Module.t) env =
-  let f = verify_decl ~env in
-  let errors = List.fold ~f ~init:[] module_.decls in
-  let field_errors = List.filter errors ~f:(function UnknownField _ -> true | _ -> false) in
-  let fields_to_fix =
-    List.fold field_errors ~init:QualifiedFieldNameSet.empty ~f:(fun acc err ->
-        match err with UnknownField field -> QualifiedFieldNameSet.add field acc | _ -> acc )
+(* An undeclared field is reported once, then rewritten to the wildcard class and the module is
+   verified again. [fixed] holds the fields rewritten so far: a round that finds no new undeclared
+   field returns its errors instead of looping, so [run] terminates even if [fix] misses an
+   occurrence. *)
+let run (module_ : Module.t) env =
+  let rec loop (module_ : Module.t) fixed =
+    let f = verify_decl ~env in
+    let errors = List.fold ~f ~init:[] module_.decls in
+    let field_errors = List.filter errors ~f:(function UnknownField _ -> true | _ -> false) in
+    let fields_to_fix =
+      List.fold field_errors ~init:QualifiedFieldNameSet.empty ~f:(fun acc err ->
+          match err with UnknownField field -> QualifiedFieldNameSet.add field acc | _ -> acc )
+    in
+    if
+      QualifiedFieldNameSet.is_empty fields_to_fix
+      || QualifiedFieldNameSet.subset fields_to_fix fixed
+    then (module_, errors)
+    else (
+      List.iter field_errors ~f:(log_error module_.sourcefile) ;
+      let module_ = fix fields_to_fix module_ in
+      loop module_ (QualifiedFieldNameSet.union fixed fields_to_fix) )
   in
-  if QualifiedFieldNameSet.is_empty fields_to_fix then (module_, errors)
-  else (
-    List.iter field_errors ~f:(log_error module_.sourcefile) ;
-    let module_ = fix fields_to_fix module_ in
-    run module_ env )
+  loop module_ QualifiedFieldNameSet.empty

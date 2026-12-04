@@ -38,6 +38,11 @@ Textual: procedure B.f is captured as a declaration in error_label.sil at line 1
 error_lit_float.sil, line 10, column 13: SIL syntax error: unexpected token d
 error_lit_int.sil, line 10, column 7: SIL syntax error: unexpected token 9b
 error_lit_local.sil, line 10, column 2: SIL syntax error: unexpected token n00b
+SIL: Consistency Error: field S.e is not declared in field_in_terminator.sil at line 31, column 13
+SIL: Consistency Error: field S.c is not declared in field_in_terminator.sil at line 21, column 10
+SIL: Consistency Error: field S.f is not declared in field_in_terminator.sil at line 15, column 11
+SIL: Consistency Error: field S.f is not declared in field_in_terminator_c.sil at line 16, column 11
+Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in field_in_terminator_c.sil at <unknown location>
 Textual: Type Error: expression [&f1:(fun () -> void)] has type (fun () -> void), while a subtype of float was expected in fun_type.sil at line 14, column 8
 Textual: procedure main is captured as a declaration in fun_type.sil at line 12, column 7
 syntax_error_closure1.sil, line 15, column 13: SIL syntax error: call inside closure should end with y,z

@@ -1,0 +1,32 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "hack"
+
+// undeclared fields in terminators are reported once and rewritten, like fields in instructions
+
+type S = {}
+
+define S.ret_field(p: *S) : int {
+  #entry:
+    n0:*S = load &p
+    ret n0.S.f
+}
+
+define S.if_field(p: *S) : int {
+  #entry:
+    n0:*S = load &p
+    if n0.S.c then jmp yes else jmp no
+  #yes:
+    ret 1
+  #no:
+    ret 0
+}
+
+define S.throw_field(p: *S) : void {
+  #entry:
+    n0:*S = load &p
+    throw n0.S.e
+}

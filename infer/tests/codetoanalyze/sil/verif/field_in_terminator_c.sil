@@ -1,0 +1,17 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// an undeclared field in a ret gets the same errors as one in a load: the field is reported, and
+// the wildcard field it is rewritten to rejects the file outside Hack, Python and Swift
+
+type S = {}
+
+define ret_field(p: *S) : int {
+  #entry:
+    n0:*S = load &p
+    ret n0.S.f
+}
