@@ -186,6 +186,14 @@ let is_known_cheap_copy tenv typ =
       false
 
 
+let is_shallow_copy_view tenv typ =
+  match typ.Typ.desc with
+  | Tptr ({desc= Tstruct typename}, _) ->
+      CheapCopyTypes.is_shallow_copy_view tenv typename
+  | _ ->
+      false
+
+
 (* NOTE: While we calculate width of class here for detecting small types to ignore, this function
    is NOT for precisely calculating the size in general. *)
 let get_fixed_size integer_widths tenv name =
@@ -460,13 +468,20 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
       false
 
 
-let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
+(* [is_copy_ctor_call]: the callee is a copy constructor, so the copy has the type of its source.
+   Constructing a copy of a shallow-copy view is cheap. Assigning one may copy the viewed elements,
+   and a modelled factory or [folly::get_default] may have copied elements into what it shows. *)
+let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer ~is_copy_ctor_call
     proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
     ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
+  let is_cheap_to_copy ~source ~target =
+    (is_copy_ctor_call && is_shallow_copy_view tenv target)
+    || is_cheap_to_copy integer_type_widths tenv ~source ~target
+  in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
+    when (not (is_cheap_to_copy ~source:source_typ ~target:copy_type))
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
       let get_copy_spec, astate, source_addr_typ_opt =
@@ -556,7 +571,7 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
               (get_copy_spec source_opt) astate_n
           , astate' ) )
   | ((Lfield (_, field, _) as exp), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type) ->
+    when not (is_cheap_to_copy ~source:source_typ ~target:copy_type) ->
       (* NOTE: Before running get_copied_and_source, we need to evaluate exp first to update the decompiler map in the abstract state. *)
       try_eval path location exp astate
       |> Option.bind ~f:(fun (astate, copy_addr) ->
@@ -717,8 +732,11 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       derefs > owned_derefs
       && not (List.exists astates_before ~f:(is_inside_owned_object source_addr))
   in
-  let aux copy_check_fn args_map_fn default =
-    Option.bind (copy_check_fn pname) ~f:(fun from ->
+  let aux ~from_copy_ctor_attribute copy_check_fn args_map_fn default =
+    Option.bind (copy_check_fn pname) ~f:(fun (from : Attribute.CopyOrigin.t) ->
+        let is_copy_ctor_call =
+          from_copy_ctor_attribute && match from with CopyCtor -> true | _ -> false
+        in
         let ( |-> ) = IOption.continue ~default in
         let args = args_map_fn actuals in
         let proc_lvalue_ref_parameters =
@@ -726,18 +744,22 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
           |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
         in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          ~is_copy_ctor_call proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path
+          location from args ~astates_before default
+        (* a copy into the return value keeps the existing analysis, so that the caller of
+           [folly::get_default] still hears that a copy was returned *)
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )
   in
   let ( |-> ) = IOption.continue ~default in
-  aux (fun pname -> get_copy_origin pname actuals) Fn.id default
+  aux ~from_copy_ctor_attribute:true (fun pname -> get_copy_origin pname actuals) Fn.id default
   (* For functions that return a copy, the last argument is the assigned copy *)
-  |-> aux get_modeled_as_returning_copy_opt List.rev
+  |-> aux ~from_copy_ctor_attribute:false get_modeled_as_returning_copy_opt List.rev
   (* Record a copy of element in optional constructors *)
-  |-> aux (fun pname -> get_element_copy_by_optional pname actuals) Fn.id
+  |-> aux ~from_copy_ctor_attribute:false
+        (fun pname -> get_element_copy_by_optional pname actuals)
+        Fn.id
 
 
 let is_lock pname =
@@ -944,6 +966,8 @@ let init_const_refable_parameters procdesc integer_type_widths tenv astates asta
             if
               Var.appears_in_source_code var && Typ.is_reference typ
               && (not (is_cheap_to_copy_one integer_type_widths tenv typ))
+              (* passing by value constructs the parameter *)
+              && (not (is_shallow_copy_view tenv typ))
               && (not (Var.is_cpp_unnamed_param var))
               && (not (Pvar.is_gmock_param pvar))
               (* [unique_ptr] is ignored since it is not copied. This condition can be removed if
