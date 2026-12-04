@@ -1,0 +1,5 @@
+the lambda's call operator, unit a: item ranks ['0', '2']
+the lambda's call operator, unit b: item ranks ['0', '2']
+rank_test, unit a: item ranks ['0', '1']
+rank_test, unit b: item ranks ['0', '1']
+serialized names identical in both units: yes

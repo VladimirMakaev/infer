@@ -82,19 +82,280 @@ let mk_temp_sil_var_for_qual_type context ~name ~clang_pointer qual_type =
       pvar_typ
 
 
-(* the declaration line is what tells two same-named locals apart, so two of them declared on one
-   line -- sibling scopes, or a scope nested in another -- became a single variable. The column
-   separates them. *)
-let mk_local_var_mangled_with_location decl_info name_string procname =
+let position_str_of_decl_info (decl_info : Clang_ast_t.decl_info) =
   let start_location = fst decl_info.Clang_ast_t.di_source_range in
+  match (start_location.Clang_ast_t.sl_line, start_location.Clang_ast_t.sl_column) with
+  | None, _ ->
+      ""
+  | Some line, None ->
+      string_of_int line
+  | Some line, Some column ->
+      Printf.sprintf "%d:%d" line column
+
+
+(* A local is named after the line and column of its declaration, so same-named locals of one
+   procedure that share these coordinates would share a name: every local of a macro expansion has
+   the coordinates of the expansion, whatever file its tokens are spelled in. [same_name_ranks]
+   gives each further declaration of such a name a rank: the number of declarations of the name in
+   the procedures that enclose its own (whose locals it can capture), plus the ones before it in its
+   own procedure. A rank only depends on the definitions of these procedures, so every copy of a
+   definition, in any translation unit, gets the same names, and the first declaration of a name
+   keeps its usual one. *)
+let same_name_ranks : int IInt.Hash.t = IInt.Hash.create 16
+
+(* the coordinates that [position_str_of_decl_info] prints, as numbers: no column without a line *)
+let position_of_decl_info (decl_info : Clang_ast_t.decl_info) =
+  let start_location = fst decl_info.Clang_ast_t.di_source_range in
+  match start_location.Clang_ast_t.sl_line with
+  | None ->
+      (-1, -1)
+  | Some line ->
+      (line, Option.value start_location.Clang_ast_t.sl_column ~default:(-1))
+
+
+(* A procedure (function-like declaration) owns the locals that the statements it evaluates
+   declare: a constructor's member initializers, then its body. It does not own the locals of the
+   procedures nested in it: lambdas, blocks and local classes are procedures of their own, and the
+   exporter repeats a lambda's body among the children of the lambda expression. The captures of a
+   lambda are initialized in the enclosing procedure, so init-captures and the locals of capture
+   initializers belong there. Default arguments and default member initializers are not statement
+   children, so their repetitions at each call site and in each constructor are not reached. The
+   locals come in evaluation order. *)
+let is_procedure_decl decl =
+  let open Clang_ast_t in
+  match decl with
+  | FunctionDecl _
+  | CXXMethodDecl _
+  | CXXConstructorDecl _
+  | CXXConversionDecl _
+  | CXXDestructorDecl _
+  | ObjCMethodDecl _
+  | BlockDecl _ ->
+      true
+  | _ ->
+      false
+
+
+let is_lambda_class decl =
+  match (decl : Clang_ast_t.decl) with
+  | CXXRecordDecl (_, _, _, _, _, _, _, {xrdi_lambda_call_operator= Some _}) ->
+      true
+  | _ ->
+      false
+
+
+let lambda_captures decl =
+  match (decl : Clang_ast_t.decl) with
+  | CXXRecordDecl (_, _, _, _, _, _, _, {xrdi_lambda_captures}) ->
+      xrdi_lambda_captures
+  | _ ->
+      []
+
+
+let rec locals_of_stmt acc (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `BlockExpr _ ->
+      acc
+  | `LambdaExpr (_, children, _, {Clang_ast_t.lei_lambda_decl}) ->
+      let acc =
+        List.fold children ~init:acc ~f:(fun acc child ->
+            match child with
+            | `CompoundStmt _ | `CoroutineBodyStmt _ ->
+                (* the body, also under the call operator that owns it *)
+                acc
+            | _ ->
+                locals_of_stmt acc child )
+      in
+      List.fold (lambda_captures lei_lambda_decl) ~init:acc
+        ~f:(fun acc {Clang_ast_t.lci_init_captured_vardecl} ->
+          Option.fold lci_init_captured_vardecl ~init:acc ~f:(fun acc init_capture ->
+              let acc = locals_of_decl acc init_capture in
+              match init_capture with
+              | Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr= Some init}) ->
+                  locals_of_stmt acc init
+              | _ ->
+                  acc ) )
+  | `DeclStmt (_, children, decls) ->
+      List.fold children ~init:(List.fold decls ~init:acc ~f:locals_of_decl) ~f:locals_of_stmt
+  | `CapturedStmt (_, children, {Clang_ast_t.csi_body}) ->
+      (* an OpenMP region: translated in place, its body is not among the children *)
+      let acc = List.fold children ~init:acc ~f:locals_of_stmt in
+      Option.fold csi_body ~init:acc ~f:locals_of_stmt
+  | `CXXCatchStmt (_, children, {Clang_ast_t.xcsi_variable}) ->
+      let acc = Option.fold xcsi_variable ~init:acc ~f:locals_of_decl in
+      List.fold children ~init:acc ~f:locals_of_stmt
+  | _ ->
+      let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+      List.fold children ~init:acc ~f:locals_of_stmt
+
+
+and locals_of_decl acc decl =
+  let open Clang_ast_t in
+  match decl with
+  | VarDecl (_, _, _, {vdi_is_global= false}) | BindingDecl _ ->
+      decl :: acc
+  | DecompositionDecl (_, _, _, _, bindings) ->
+      List.fold bindings ~init:acc ~f:locals_of_decl
+  | _ ->
+      acc
+
+
+(* the statements a procedure evaluates: a constructor's member initializers, then its body *)
+let procedure_roots decl =
+  let initializers =
+    match (decl : Clang_ast_t.decl) with
+    | CXXConstructorDecl (_, _, _, _, {xmdi_cxx_ctor_initializers}) ->
+        List.filter_map xmdi_cxx_ctor_initializers ~f:(fun {Clang_ast_t.xci_init_expr} ->
+            xci_init_expr )
+    | _ ->
+        []
+  in
+  initializers @ Option.to_list (CMethodProperties.get_method_body decl)
+
+
+(* The procedures whose locals a procedure can capture, innermost first, from Clang's declaration
+   contexts (exported for methods, blocks and records): every copy of a definition, in any
+   translation unit, gets the same chain. Only blocks and lambdas capture: the chain goes up through
+   lambda classes and stops at any other class, so a method of a local class has no enclosing
+   procedure, nor does the call operator of a lambda in a default member initializer, even where a
+   constructor repeats the initializer; a lambda nested in another one has the outer call operator. *)
+let procedure_chains ~parent ~is_procedure ~is_lambda_class =
+  let chains = IInt.Hash.create 64 in
+  let rec enclosing decl steps =
+    if steps > 1000 then None
+    else
+      match parent decl with
+      | Some context when is_procedure context ->
+          Some context
+      | Some context when is_lambda_class context ->
+          enclosing context (steps + 1)
+      | _ ->
+          None
+  in
+  let rec chain procedure =
+    match IInt.Hash.find_opt chains procedure with
+    | Some procedures ->
+        procedures
+    | None ->
+        let procedures =
+          procedure :: (enclosing procedure 0 |> Option.value_map ~default:[] ~f:chain)
+        in
+        IInt.Hash.replace chains procedure procedures ;
+        procedures
+  in
+  chain
+
+
+let index_owners ~parents ~procedures ~lambda_classes locals =
+  let table l =
+    let t = IInt.Hash.create 16 in
+    List.iter l ~f:(fun k -> IInt.Hash.replace t k ()) ;
+    t
+  in
+  let parent_table = IInt.Hash.create 16 in
+  List.iter parents ~f:(fun (decl, context) -> IInt.Hash.replace parent_table decl context) ;
+  let chain =
+    procedure_chains ~parent:(IInt.Hash.find_opt parent_table)
+      ~is_procedure:(IInt.Hash.mem (table procedures))
+      ~is_lambda_class:(IInt.Hash.mem (table lambda_classes))
+  in
+  List.map locals ~f:(fun (owner, decl) -> (chain owner, decl))
+
+
+let index_locals local_decls =
+  IInt.Hash.clear same_name_ranks ;
+  let seen = IInt.Hash.create 64 in
+  let locals =
+    List.filter_map local_decls ~f:(fun (owners, decl) ->
+        let open Clang_ast_t in
+        match (owners, decl) with
+        | ( own :: enclosing
+          , (VarDecl (decl_info, name_info, _, _) | BindingDecl (decl_info, name_info, _, _)) )
+          when (not (is_custom_var_pointer decl_info.di_pointer))
+               && not (IInt.Hash.mem seen decl_info.di_pointer) ->
+            IInt.Hash.replace seen decl_info.di_pointer () ;
+            let line, column = position_of_decl_info decl_info in
+            Some (decl_info.di_pointer, name_info, own, enclosing, line, column)
+        | _ ->
+            None )
+  in
+  (* how many locals each procedure declares at each line and column *)
+  let declared = Stdlib.Hashtbl.create 64 in
+  let declared_at procedure line column =
+    Stdlib.Hashtbl.find_opt declared (procedure, line, column) |> Option.value ~default:0
+  in
+  List.iter locals ~f:(fun (_, _, own, _, line, column) ->
+      Stdlib.Hashtbl.replace declared (own, line, column) (declared_at own line column + 1) ) ;
+  (* only a local that shares its coordinates with another one of its procedure, or with one of an
+     enclosing procedure, can share its name: the locals at these coordinates get named *)
+  let shared = Stdlib.Hashtbl.create 16 in
+  List.iter locals ~f:(fun (_, _, own, enclosing, line, column) ->
+      let outer =
+        List.filter enclosing ~f:(fun procedure -> declared_at procedure line column > 0)
+      in
+      if declared_at own line column > 1 || not (List.is_empty outer) then
+        List.iter (own :: outer) ~f:(fun procedure ->
+            Stdlib.Hashtbl.replace shared (procedure, line, column) () ) ) ;
+  (* in declaration order, for each named local: the same-named locals at the same coordinates of
+     its procedure that come before it; the counts end as the totals of each procedure *)
+  let named = Stdlib.Hashtbl.create 16 in
+  let before = IInt.Hash.create 16 in
+  List.iter locals ~f:(fun (pointer, name_info, own, _, line, column) ->
+      if Stdlib.Hashtbl.mem shared (own, line, column) then (
+        (* a local's legacy name is its plain name: equal plain names are what can collide *)
+        let name = name_info.Clang_ast_t.ni_name in
+        let key = (own, line, column, name) in
+        let count = Stdlib.Hashtbl.find_opt named key |> Option.value ~default:0 in
+        Stdlib.Hashtbl.replace named key (count + 1) ;
+        IInt.Hash.replace before pointer (name, count) ) ) ;
+  List.iter locals ~f:(fun (pointer, _, _, enclosing, line, column) ->
+      match IInt.Hash.find_opt before pointer with
+      | None ->
+          ()
+      | Some (name, count) ->
+          let rank =
+            List.fold enclosing ~init:count ~f:(fun rank procedure ->
+                rank
+                + ( Stdlib.Hashtbl.find_opt named (procedure, line, column, name)
+                  |> Option.value ~default:0 ) )
+          in
+          if rank > 0 then IInt.Hash.replace same_name_ranks pointer rank )
+
+
+let index_translation_unit () =
+  let decls = ClangPointers.pointer_decl_table in
+  let decl pointer = IInt.Hash.find_opt decls pointer in
+  let chain =
+    procedure_chains
+      ~parent:(fun pointer ->
+        Option.bind (decl pointer) ~f:(fun decl ->
+            (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_parent_pointer ) )
+      ~is_procedure:(fun pointer -> Option.exists (decl pointer) ~f:is_procedure_decl)
+      ~is_lambda_class:(fun pointer -> Option.exists (decl pointer) ~f:is_lambda_class)
+  in
+  IInt.Hash.fold
+    (fun pointer decl owned ->
+      if is_procedure_decl decl then
+        match procedure_roots decl with
+        | [] ->
+            owned
+        | roots ->
+            let owners = chain pointer in
+            let locals = List.fold roots ~init:[] ~f:locals_of_stmt in
+            List.fold locals ~init:owned ~f:(fun owned local -> (owners, local) :: owned)
+      else owned )
+    decls []
+  |> index_locals
+
+
+let mk_local_var_mangled_with_location (decl_info : Clang_ast_t.decl_info) name_string procname =
+  let position_str = position_str_of_decl_info decl_info in
   let position_str =
-    match (start_location.Clang_ast_t.sl_line, start_location.Clang_ast_t.sl_column) with
-    | None, _ ->
-        ""
-    | Some line, None ->
-        string_of_int line
-    | Some line, Some column ->
-        Printf.sprintf "%d:%d" line column
+    match IInt.Hash.find_opt same_name_ranks decl_info.Clang_ast_t.di_pointer with
+    | Some rank ->
+        Printf.sprintf "%s#%d" position_str rank
+    | None ->
+        position_str
   in
   let mangled = Utils.string_crc_hex32 position_str in
   let mangled_name = Mangled.mangled name_string mangled in

@@ -9,6 +9,25 @@ open! IStd
 
 (** Process variable declarations by saving them as local or global variables. *)
 
+val index_translation_unit : unit -> unit
+(** Index the locals of the translation unit in [ClangPointers.pointer_decl_table], so that
+    same-named locals that share their line and column within a procedure, or with a procedure
+    enclosing it, get distinct names, which only depend on the definitions of these procedures. To
+    be called once the tables are populated; replaces the previous index. *)
+
+val index_locals : (int list * Clang_ast_t.decl) list -> unit
+(** [index_translation_unit] for the given locals, each with the procedures that enclose it,
+    innermost first (the procedure that owns it, then the ones enclosing that one); for tests *)
+
+val index_owners :
+     parents:(int * int) list
+  -> procedures:int list
+  -> lambda_classes:int list
+  -> (int * 'a) list
+  -> (int list * 'a) list
+(** the enclosing procedures, innermost first, of (owner procedure, node) pairs, given (declaration,
+    declaration context) pairs, the function-like declarations and the lambda classes; for tests *)
+
 val sil_var_of_decl : CContext.t -> Clang_ast_t.decl -> Procname.t -> Pvar.t
 (** Computes the local variables of a function or method to be added to the procdesc *)
 

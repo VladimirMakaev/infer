@@ -20,6 +20,7 @@ BUILD_SYSTEMS_TESTS += \
   clang_compilation_db_escaped clang_compilation_db_failures clang_compilation_db_relpath \
   clang_compile_errors \
   clang_multiple_files \
+  clang_same_name_locals_identity \
   clang_skip_analysis_in_path \
   clang_translation \
   clang_unknown_ext \
