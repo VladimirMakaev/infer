@@ -1104,6 +1104,11 @@ module TerminatorBridge = struct
     match t with
     | If _ ->
         L.die InternalError "to_sil should not be called on If terminator"
+    | Ret (Exp.Const Const.Null)
+      when (Textual.Lang.is_c lang || Textual.Lang.equal lang Java)
+           && SilTyp.is_void (SilProcdesc.get_ret_type pdesc) ->
+        (* a C or Java procedure returning void writes no return value, as in the native frontends *)
+        []
     | Ret exp ->
         [write_to_ret_var exp]
     | Throw exp ->
