@@ -665,6 +665,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            proof -- so an unresolved call has to count as "may touch". This is where every erased
            call lands: a [std::function], a function pointer, and a virtual call on an abstract
            base all reach here with no body to analyse. Marking costs credit, never soundness. *)
+        (* nothing says what an unknown callee does with a guard passed to it *)
+        let astate = Domain.observe_unknown_callee formals actuals astate in
         process_call_without_summary tenv ret_access_exp callee_pname actuals astate
         |> Domain.mark_touches_locks
 
@@ -719,40 +721,54 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Lock locks ->
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
-        Fn.apply_n_times ~n:(Int.max 1 (List.length locks)) Domain.acquire_lock astate
-    | GuardLock _ ->
-        Domain.acquire_lock astate
-    | GuardTransfer _ ->
+        let n = Int.max 1 (List.length locks) in
+        Fn.apply_n_times ~n Domain.acquire_lock astate |> Domain.observe_acquire n
+    | GuardLock guard ->
+        Domain.acquire_lock astate |> Domain.observe_guard_acquire formals guard ~acquired:1
+    | GuardTransfer {guard; from} ->
         (* a move used to reach the case below with the source guard as its one lock;
            keep counting it the same way, so that the two destructors stay balanced *)
         Domain.acquire_lock astate
-    | GuardConstruct {locks; acquire_now= true} ->
+        |> Domain.observe_guard_acquire formals guard ~acquired:1
+        |> Domain.observe_guard_forget formals from
+    | GuardConstruct {guard; locks; acquire_now= true} ->
         Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
+        |> Domain.observe_guard_acquire formals guard ~acquired:(List.length locks)
     | Unlock _ ->
         Domain.release_lock ~only_acquired:false astate
     | GuardUnlock guard ->
         Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
+        |> Domain.observe_guard_release formals guard ~released:1 ~destroyed:false
     | GuardDestroy guard ->
         (* a guard that is not a local variable is assumed to own a lock when destroyed, unless this
            procedure has already released a lock held on entry, e.g. by unlocking the guard *)
         let only_acquired =
           is_local_guard proc_desc formals guard || Domain.LockDomain.has_released astate.locks
         in
-        Fn.apply_n_times
-          ~n:(RacerDModels.get_guard_destructor_lock_count callee_pname)
-          (Domain.release_lock ~only_acquired)
-          astate
+        let released = RacerDModels.get_guard_destructor_lock_count callee_pname in
+        Fn.apply_n_times ~n:released (Domain.release_lock ~only_acquired) astate
+        |> Domain.observe_guard_release formals guard ~released ~destroyed:true
     | LockedIfTrue _ ->
         Domain.lock_if_true ~guard:false ret_access_exp astate
-    | GuardLockedIfTrue _ ->
-        Domain.lock_if_true ~guard:true ret_access_exp astate
+    | GuardLockedIfTrue guard ->
+        let astate = Domain.lock_if_true ~guard:true ret_access_exp astate in
+        if String.equal (Procname.get_method callee_pname) "owns_lock" then
+          Domain.observe_query ~result:ret_access_exp guard astate
+        else astate
     | LockedIfZero _ ->
         Domain.lock_if_zero ret_access_exp astate
-    | GuardConstruct {acquire_now= false} ->
-        astate
+    | GuardConstruct {guard; acquire_now= false} ->
+        Domain.observe_guard_forget formals guard astate
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
+        let astate =
+          match (callee_pname : Procname.t) with
+          | ObjC_Cpp {kind= CPPMethod _} ->
+              Domain.record_call callee_pname loc astate
+          | _ ->
+              astate
+        in
         process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
           actuals loc astate
 
@@ -822,19 +838,19 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       ReturnAliasDomain.assign formals ~lhs:lhs_access_exp ~rhs:rhs_exp astate.return_alias
     in
     {astate with ownership; attribute_map; return_alias}
+    |> Domain.observe_assign ~lhs:lhs_access_exp rhs_exp
 
 
   let do_assume formals assume_exp loc tenv (astate : Domain.t) =
     let open Domain in
-    let rec apply_choice bool_value (acc : Domain.t) = function
+    let rec apply_choice access_expr bool_value (acc : Domain.t) = function
       | Attribute.(LockHeld | GuardLockHeld) ->
-          let locks =
-            if bool_value then LockDomain.acquire_lock acc.locks
-            else LockDomain.release_acquired_lock acc.locks
-          in
-          {acc with locks}
+          if bool_value then
+            {acc with locks= LockDomain.acquire_lock acc.locks}
+            |> Domain.observe_success formals access_expr
+          else {acc with locks= LockDomain.release_acquired_lock acc.locks}
       | Attribute.LockHeldIfZero ->
-          apply_choice (not bool_value) acc Attribute.LockHeld
+          apply_choice access_expr (not bool_value) acc Attribute.LockHeld
       | Attribute.OnMainThread ->
           let threads =
             if bool_value then ThreadsDomain.AnyThreadButSelf else ThreadsDomain.AnyThread
@@ -876,7 +892,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         |> Option.value_map ~default:astate ~f:(fun bool_value ->
             (* prune (prune_exp) can only evaluate to true if the choice is [bool_value].
                   add the constraint that the choice must be [bool_value] to the state *)
-            apply_choice bool_value astate attribute )
+            apply_choice access_expr bool_value astate attribute )
     | _ ->
         astate
 
