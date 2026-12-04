@@ -608,13 +608,36 @@ let%expect_test "known bug F16: a parameter pack prints one formal name twice" =
 let%expect_test "known bug T17a: one SIL ident loaded in both prune nodes is assigned twice" =
   let cfg = new_cfg () in
   branch_proc cfg ~same_ident:true |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"= load") ;
+  export_and_verify ~lang:C cfg ~keep:(fun line ->
+      String.is_substring line ~substring:"= load" || String.is_prefix line ~prefix:"prune" ) ;
   [%expect
     {|
           n0:int = load &b @?
-          n0:int = load &b @?
+          prune n0 @?
+          n1:int = load &b @?
+          prune __sil_lnot(n1) @?
     --
-    Textual: Type Error: ident n0 is assigned (with type int), but it has already been assigned at line 21 (with type int) in known_bugs.sil at line 16, column 6
+    ACCEPTED
+    |}]
+
+
+(* the control of T17a: an ident assigned once keeps its stamp, also where another node reads it *)
+let%expect_test "T17a control: an ident assigned once keeps its stamp across nodes" =
+  let cfg = new_cfg () in
+  let f = c_fun "f" in
+  let b = local_var f "b" in
+  let n0 = fresh () in
+  add_proc cfg f
+    ~formals:[("b", StdTyp.int)]
+    ~ret_type:StdTyp.int
+    [stmt [load n0 b StdTyp.int]; stmt [ret_store f (Exp.Var n0) StdTyp.int]]
+  |> ignore ;
+  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"n0") ;
+  [%expect {|
+          n0:int = load &b @?
+          ret n0 @?
+    --
+    ACCEPTED
     |}]
 
 

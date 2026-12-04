@@ -565,6 +565,114 @@ let split_at_last_return instrs =
   aux [] (List.rev instrs)
 
 
+(* SIL lets an ident be assigned in several nodes: clang and javac load an if condition into the
+   same ident in both prune nodes of a branch. Textual assigns each ident once per procedure, so
+   every assignment of an ident after its first one takes a fresh ident, and so do the uses that
+   follow it in the same node. An ident assigned once keeps its stamp: it may be read in other
+   nodes. *)
+module SingleAssignment = struct
+  let rec rename_exp f (e : SilExp.t) : SilExp.t =
+    match e with
+    | Var id ->
+        Var (f id)
+    | UnOp (op, e, typ) ->
+        UnOp (op, rename_exp f e, typ)
+    | BinOp (op, e1, e2) ->
+        BinOp (op, rename_exp f e1, rename_exp f e2)
+    | Exn e ->
+        Exn (rename_exp f e)
+    | Closure {name; captured_vars} ->
+        Closure
+          {name; captured_vars= List.map captured_vars ~f:(fun (e, var) -> (rename_exp f e, var))}
+    | Const _ | Lvar _ ->
+        e
+    | Cast (typ, e) ->
+        Cast (typ, rename_exp f e)
+    | Lfield (obj, field, typ) ->
+        Lfield ({obj with exp= rename_exp f obj.exp}, field, typ)
+    | Lindex (e1, e2) ->
+        Lindex (rename_exp f e1, rename_exp f e2)
+    | Sizeof data ->
+        Sizeof {data with dynamic_length= Option.map data.dynamic_length ~f:(rename_exp f)}
+
+
+  let rename_uses f (instr : Sil.instr) : Sil.instr =
+    match instr with
+    | Load load ->
+        Load {load with e= rename_exp f load.e}
+    | Store store ->
+        Store {store with e1= rename_exp f store.e1; e2= rename_exp f store.e2}
+    | Prune (e, loc, is_then, kind) ->
+        Prune (rename_exp f e, loc, is_then, kind)
+    | Call (ret, callee, args, loc, flags) ->
+        Call
+          ( ret
+          , rename_exp f callee
+          , List.map args ~f:(fun (e, t) -> (rename_exp f e, t))
+          , loc
+          , flags )
+    | Metadata (ExitScope (vars, loc)) ->
+        let rename_var (var : Var.t) : Var.t =
+          match var with LogicalVar id -> Var.of_id (f id) | ProgramVar _ -> var
+        in
+        Metadata (ExitScope (List.map vars ~f:rename_var, loc))
+    | Metadata _ ->
+        instr
+
+
+  let assigned (instr : Sil.instr) =
+    match instr with Load {id} | Call ((id, _), _, _, _, _) -> Some id | _ -> None
+
+
+  let with_assigned id (instr : Sil.instr) : Sil.instr =
+    match instr with
+    | Load load ->
+        Load {load with id}
+    | Call ((_, typ), callee, args, loc, flags) ->
+        Call ((id, typ), callee, args, loc, flags)
+    | _ ->
+        instr
+
+
+  (** the instructions of every node of [nodes], with the idents renamed *)
+  let rename nodes =
+    let instrs =
+      List.map nodes ~f:(fun node ->
+          (node, SilProcdesc.Node.get_instrs node |> Instrs.get_underlying_not_reversed) )
+    in
+    let max_stamp =
+      List.fold instrs ~init:0 ~f:(fun acc (_, instrs) ->
+          Array.fold instrs ~init:acc ~f:(fun acc instr ->
+              let ids =
+                Option.to_list (assigned instr)
+                @ List.concat_map (Sil.exps_of_instr instr) ~f:(fun e ->
+                    SilExp.free_vars e |> Sequence.to_list )
+              in
+              List.fold ids ~init:acc ~f:(fun acc id -> max acc (SilIdent.get_stamp id)) ) )
+    in
+    let next_stamp = ref max_stamp in
+    let seen = ref SilIdent.Set.empty in
+    List.map instrs ~f:(fun (node, instrs) ->
+        let renaming = ref SilIdent.Map.empty in
+        let rename id = SilIdent.Map.find_opt id !renaming |> Option.value ~default:id in
+        let instrs =
+          Array.map instrs ~f:(fun instr ->
+              let instr = rename_uses rename instr in
+              match assigned instr with
+              | Some id when SilIdent.is_normal id && SilIdent.Set.mem id !seen ->
+                  incr next_stamp ;
+                  let fresh = SilIdent.create SilIdent.knormal !next_stamp in
+                  renaming := SilIdent.Map.add id fresh !renaming ;
+                  with_assigned fresh instr
+              | Some id ->
+                  seen := SilIdent.Set.add id !seen ;
+                  instr
+              | None ->
+                  instr )
+        in
+        (node, instrs) )
+end
+
 module NodeBridge = struct
   open Node
 
@@ -572,13 +680,13 @@ module NodeBridge = struct
       exit node and the exceptions sink): Textual procedures get fresh ones from [TextualSil]. A
       block whose only successor is the exit node is therefore printed with a [ret] terminator
       instead of a jump to a node that would have no successor. *)
-  let of_sil decls tenv label_of_node ~is_exit ~is_omitted ~ret_is_void node =
+  let of_sil decls tenv label_of_node ~instrs ~is_exit ~is_omitted ~ret_is_void node =
     let module Node = SilProcdesc.Node in
     let label = label_of_node node in
     let exn_succs =
       Node.get_exn node |> List.filter ~f:(fun n -> not (is_omitted n)) |> List.map ~f:label_of_node
     in
-    let sil_instrs = Node.get_instrs node |> Instrs.get_underlying_not_reversed |> Array.to_list in
+    let sil_instrs = instrs node |> Array.to_list in
     let succs = Node.get_succs node in
     let to_exit = match succs with [succ] -> is_exit succ | _ -> false in
     let ret, sil_instrs =
@@ -649,6 +757,17 @@ module ProcDescBridge = struct
     let procdecl =
       P.get_proc_name pdesc |> fun pname -> ProcDeclBridge.of_sil pname ret_typ args_typ
     in
+    let renamed = SilProcdesc.NodeHash.create 32 in
+    (* in the order the nodes are printed, so that the first assignment printed keeps its ident *)
+    SingleAssignment.rename (List.rev (P.get_nodes pdesc))
+    |> List.iter ~f:(fun (node, instrs) -> SilProcdesc.NodeHash.replace renamed node instrs) ;
+    let instrs node =
+      match SilProcdesc.NodeHash.find_opt renamed node with
+      | Some instrs ->
+          instrs
+      | None ->
+          SilProcdesc.Node.get_instrs node |> Instrs.get_underlying_not_reversed
+    in
     let exit_node = P.get_exit_node pdesc in
     let is_exit n = P.Node.equal n exit_node in
     let is_omitted n =
@@ -658,7 +777,8 @@ module ProcDescBridge = struct
     in
     let node_of_sil =
       make_label_of_node ()
-      |> NodeBridge.of_sil decls tenv ~is_exit ~is_omitted ~ret_is_void:(SilTyp.is_void ret_typ)
+      |> NodeBridge.of_sil decls tenv ~instrs ~is_exit ~is_omitted
+           ~ret_is_void:(SilTyp.is_void ret_typ)
     in
     let start_node = P.get_start_node pdesc |> node_of_sil in
     let nodes =
