@@ -30,14 +30,76 @@ let mul_overflow = binop_overflow_common (Mult None)
 
 let sub_overflow = binop_overflow_common (MinusA None)
 
-let delete deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate
+(** A [delete] expression. [deallocator_arg] is the deallocation function clang selected in the
+    static type, when it is a member of the class or of a base: the frontend passes it after the
+    object, and the size and alignment clang passes to it as a call fact. With a virtual destructor
+    the deallocation function clang selected for the dynamic type runs instead, when it is known. *)
+let delete_expression ~array invalidation deleted_arg deallocator_arg : model =
+ fun ({analysis_data= {tenv}; call_flags} as model_data) astate non_disj ->
+  let static_class =
+    match deleted_arg.FuncArg.typ.Typ.desc with
+    | Tptr ({desc= Tstruct static_class}, _) ->
+        Some static_class
+    | _ ->
+        None
+  in
+  let static_deallocation =
+    match (deallocator_arg : ValueOrigin.t FuncArg.t option) with
+    | Some {exp= Const (Cfun deallocator)} ->
+        let size, alignment = CallFlags.get_deallocation_layout call_flags in
+        Basic.SelectedDeallocation
+          {deallocator; destroying= CallFlags.is_destroying_delete call_flags; size; alignment}
+    | _ ->
+        Basic.GlobalDeallocation
+  in
+  let deallocation =
+    if CallFlags.is_virtual_delete call_flags then
+      let deleted_addr, _ = ValueOrigin.addr_hist deleted_arg.FuncArg.arg_payload in
+      match (PulseArithmetic.get_dynamic_type deleted_addr astate, static_class) with
+      | Some {typ= {desc= Tstruct dynamic_class}}, Some static_class
+        when not (Typ.Name.equal dynamic_class static_class) ->
+          Basic.class_deallocation tenv ~array dynamic_class
+      | _ ->
+          (* the static type is the dynamic type, or a base of it that we do not know; clang's
+             selection is what each class inheriting it runs *)
+          static_deallocation
+    else static_deallocation
+  in
+  Basic.free_or_delete ~deallocation `Delete invalidation deleted_arg model_data astate non_disj
 
+
+let delete = delete_expression ~array:false CppDelete
 
 (* NOTE: [new\[\]] is not yet modelled as allocating an array of objects hence why this model
    deletes only the root address *)
-let delete_array deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
+let delete_array = delete_expression ~array:true CppDeleteArray
+
+(** A call to a function named [operator delete] (or [operator delete[]]). Only the global one of
+    the standard library, which has no body here, is modelled: the storage is released. The frontend
+    marks a call to one of the replaceable global deallocation functions as clang classifies them
+    [standard_deallocation]. Any other call -- a replacement defined in the program, a placement
+    form, which is an ordinary function, a function merely named that way, or a call captured
+    without the mark -- is an ordinary call. *)
+let operator_delete_function invalidation args : model =
+ fun ({analysis_data; path; location; callee_procname; ret; call_flags} as model_data) astate
+     non_disj ->
+  let attributes = IRAttributes.load callee_procname in
+  match (args : ValueOrigin.t FuncArg.t list) with
+  | storage :: _
+    when CallFlags.is_standard_deallocation call_flags
+         && not (Option.exists attributes ~f:(fun {ProcAttributes.is_defined} -> is_defined)) ->
+      Basic.release_storage invalidation storage model_data astate non_disj
+  | _ ->
+      let formals_opt = Option.map attributes ~f:ProcAttributes.get_pvar_formals in
+      let actuals =
+        List.map args ~f:(fun {FuncArg.arg_payload; typ} ->
+            (ValueOrigin.addr_hist arg_payload, typ) )
+      in
+      let results, non_disj, _, _ =
+        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+          ~formals_opt ResolvedCall call_flags astate non_disj
+      in
+      (results, non_disj)
 
 
 let new_ type_exp =
@@ -5257,8 +5319,10 @@ let nullable_model args : model =
 
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
-  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $+? capt_arg $--> delete
+  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $+? capt_arg $--> delete_array
+  ; -"operator_delete" &++> operator_delete_function CppDelete
+  ; -"operator_delete[]" &++> operator_delete_function CppDeleteArray ]
 
 
 let map_matchers =

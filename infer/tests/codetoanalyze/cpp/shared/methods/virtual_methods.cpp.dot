@@ -7,7 +7,7 @@ digraph cfg {
 "call_virtual_destructor#684739711.d267757a410b72ca_2" [label="2: Exit call_virtual_destructor \n  " color=yellow style=filled]
 	
 
-"call_virtual_destructor#684739711.d267757a410b72ca_3" [label="3:  Call delete \n   n$0=*&trgl:Polygon* [line 70, column 10]\n  n$1=_fun___delete(n$0:Polygon*) [line 70, column 3]\n " shape="box"]
+"call_virtual_destructor#684739711.d267757a410b72ca_3" [label="3:  Call delete \n   n$0=*&trgl:Polygon* [line 70, column 10]\n  n$1=_fun___delete(n$0:Polygon*) virtual_delete [line 70, column 3]\n " shape="box"]
 	
 
 	 "call_virtual_destructor#684739711.d267757a410b72ca_3" -> "call_virtual_destructor#684739711.d267757a410b72ca_2" ;

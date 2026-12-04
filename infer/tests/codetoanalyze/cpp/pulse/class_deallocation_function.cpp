@@ -10,12 +10,9 @@
 #include <memory>
 #include <new>
 
-// Known false positives and a false negative. A delete expression on a class that declares its
-// own deallocation function (operator delete, here or in a base class) is analysed as a call to
-// the global operator delete: the class's function never runs. Whatever it releases is reported
-// as leaked (the FP_ rows), and what it writes is never seen (the FN_ row). The rows flip when a
-// delete expression runs the class's deallocation function after the destructor; the _bad control,
-// a class without one, must keep its leak.
+// A delete expression on a class that declares its own deallocation function (operator delete,
+// here or in a base class) runs that function after the destructor: what it releases is not
+// leaked and what it writes is seen. The _bad control, a class without one, keeps its leak.
 
 namespace class_deallocation_function {
 
@@ -51,7 +48,7 @@ struct Owner {
   }
 };
 
-void FN_class_delete_writes_guard_bad() {
+void class_delete_writes_guard_bad() {
   int value = 0;
   auto* owner = new Owner{{&value, nullptr, nullptr}};
   delete owner;
@@ -61,17 +58,17 @@ void FN_class_delete_writes_guard_bad() {
   }
 }
 
-void FP_class_delete_frees_buffer_ok() {
+void class_delete_frees_buffer_ok() {
   auto* owner = new Owner{{nullptr, std::malloc(8), nullptr}};
   delete owner;
 }
 
-void FP_class_delete_closes_file_ok(const char* path) {
+void class_delete_closes_file_ok(const char* path) {
   auto* owner = new Owner{{nullptr, nullptr, std::fopen(path, "r")}};
   delete owner;
 }
 
-void FP_unique_ptr_class_delete_frees_buffer_ok() {
+void unique_ptr_class_delete_frees_buffer_ok() {
   std::unique_ptr<Owner> owner(new Owner{{nullptr, std::malloc(8), nullptr}});
 }
 
@@ -101,13 +98,13 @@ struct DerivedOwner : ReleasingBase {
   ~DerivedOwner() {}
 };
 
-void FP_base_class_delete_frees_buffer_ok() {
+void base_class_delete_frees_buffer_ok() {
   auto* owner = new DerivedOwner;
   owner->fields = {nullptr, std::malloc(8), nullptr};
   delete owner;
 }
 
-void FP_base_class_unique_ptr_frees_buffer_ok() {
+void base_class_unique_ptr_frees_buffer_ok() {
   std::unique_ptr<DerivedOwner> owner(new DerivedOwner);
   owner->fields = {nullptr, std::malloc(8), nullptr};
 }

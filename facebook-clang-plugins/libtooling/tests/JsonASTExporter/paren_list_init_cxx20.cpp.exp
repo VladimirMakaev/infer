@@ -1864,6 +1864,7 @@
       {
         "mangled_name" : "9332647001762808742",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -1930,6 +1931,7 @@
       {
         "mangled_name" : "10373215869808142615",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2021,6 +2023,7 @@
       {
         "mangled_name" : "4859567291822092785",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2112,6 +2115,7 @@
       {
         "mangled_name" : "11660194811897861914",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2228,6 +2232,7 @@
       {
         "mangled_name" : "12453587667872411061",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2294,6 +2299,7 @@
       {
         "mangled_name" : "6581589893168416366",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2387,6 +2393,7 @@
       {
         "mangled_name" : "7257393423842453000",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -2478,6 +2485,7 @@
       {
         "mangled_name" : "4805225283553715581",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {

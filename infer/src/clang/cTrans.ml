@@ -223,6 +223,29 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt
 
 
+  (** whether the function a call expression calls, [callee], is one of the replaceable global
+      [operator delete] and [operator delete[]] as clang classifies it: not a placement form, which
+      is an ordinary function, nor any other function *)
+  let rec calls_standard_deallocation (callee : Clang_ast_t.stmt) =
+    match callee with
+    | `ImplicitCastExpr (_, [stmt], _, _, _) | `ParenExpr (_, [stmt], _) ->
+        calls_standard_deallocation stmt
+    | `DeclRefExpr
+        ( _
+        , _
+        , _
+        , {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_kind= `Function; dr_decl_pointer}} ) -> (
+      match CAst_utils.get_decl dr_decl_pointer with
+      | Some
+          (Clang_ast_t.FunctionDecl (_, _, _, {Clang_ast_t.fdi_is_replaceable_global_deallocation}))
+        ->
+          fdi_is_replaceable_global_deallocation
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
   (** the object and the pointer to member of [obj.*pm] or [ptr->*pm], possibly in parentheses *)
   let ptr_to_member_operands stmt =
     match strip_parens stmt with
@@ -1962,7 +1985,11 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let res_trans_call =
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc
             ~is_inherited_ctor:false
-            {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+            { CallFlags.default with
+              cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt
+            ; cf_caller_ret_annots=
+                ( if calls_standard_deallocation fun_exp_stmt then [CallFlags.standard_deallocation]
+                  else [] ) }
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_fe) in
         let all_res_trans = res_trans_callee :: (result_trans_params @ [res_trans_call]) in
@@ -5472,20 +5499,64 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let sil_loc =
       CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
     in
-    let is_array = delete_expr_info.Clang_ast_t.xdei_is_array in
+    let { Clang_ast_t.xdei_is_array= is_array
+        ; xdei_is_global_delete
+        ; xdei_is_destroying_delete
+        ; xdei_has_virtual_destructor
+        ; xdei_operator_delete
+        ; xdei_object_size
+        ; xdei_object_alignment } =
+      delete_expr_info
+    in
     let fname = if is_array then BuiltinDecl.__delete_array else BuiltinDecl.__delete in
     let param = match stmt_list with [p] -> p | _ -> assert false in
     let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
     let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
     let result_trans_param = instruction trans_state_param param in
     let ret_id_typ, call_return = mk_fresh_void_return () in
+    (* The deallocation function clang selected in the static type, when it is a member of the
+       class (possibly inherited, possibly a destroying [operator delete]): passed to the builtin as
+       a second argument, so that the analysis runs it after the destructor. A global [operator
+       delete], standard or replaced, keeps the builtin alone, as do captures from before this
+       argument existed. *)
+    let deallocator =
+      match xdei_operator_delete with
+      | Some ({Clang_ast_t.dr_kind= `CXXMethod} as decl_ref) ->
+          let name_info, decl_ptr, qual_type = CAst_utils.get_info_from_decl_ref decl_ref in
+          let class_typename =
+            Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
+              (CAst_utils.get_class_name_from_member name_info)
+          in
+          let pname =
+            CMethod_trans.create_procdesc_with_pointer context decl_ptr (Some class_typename)
+              (CAst_utils.get_unqualified_name name_info)
+          in
+          Option.iter ~f:(call_translation context)
+            (CAst_utils.get_function_decl_with_body decl_ptr) ;
+          [(Exp.Const (Const.Cfun pname), CType_decl.qual_type_to_sil_type context.tenv qual_type)]
+      | _ ->
+          []
+    in
+    let call_flags =
+      let virtual_delete =
+        (* [::delete] and arrays never dispatch on the dynamic type *)
+        xdei_has_virtual_destructor && (not xdei_is_global_delete) && not is_array
+      in
+      { CallFlags.default with
+        cf_caller_ret_annots=
+          (if xdei_is_destroying_delete then [CallFlags.destroying_delete] else [])
+          @ (if virtual_delete then [CallFlags.virtual_delete] else [])
+          @ Option.to_list
+              (CallFlags.deallocation_layout ~size:xdei_object_size ~alignment:xdei_object_alignment)
+      }
+    in
     let call_instr =
       Sil.Call
         ( ret_id_typ
         , Exp.Const (Const.Cfun fname)
-        , [result_trans_param.return]
+        , result_trans_param.return :: deallocator
         , sil_loc
-        , CallFlags.default )
+        , call_flags )
     in
     let call_res_trans = mk_trans_result call_return {empty_control with instrs= [call_instr]} in
     let all_res_trans =

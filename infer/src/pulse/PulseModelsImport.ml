@@ -395,34 +395,295 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
-  let free_or_delete operation invalidation
+  type deallocation =
+    | GlobalDeallocation
+    | SelectedDeallocation of
+        {deallocator: Procname.t; destroying: bool; size: int option; alignment: int option}
+
+  (* Around the deallocation function of its class that a delete expression runs, which receives
+     the storage of the object the expression has just destroyed. Before it runs, an object the
+     program destroyed in place ([p->~T()]) before deleting it has ended its lifetime as the delete
+     expression ends it, while a release that already happened ([CppDelete]) stays and is
+     reported. The allocation stays until the body acts on it: when the body releases the storage
+     itself -- a deallocation function may [free] what its own [operator new] took from [malloc],
+     while the analysis models every new-expression as a C++ allocation -- the pairing is the
+     deallocation function's, not a mismatch, and the allocation is given back; otherwise it
+     remains, and so does the leak of a body that releases nothing. *)
+  let destructed_in_place addr astate =
+    AddressAttributes.find_opt `Post addr astate
+    |> Option.bind ~f:Attributes.get_invalid
+    |> Option.exists ~f:(fun (invalidation, _) ->
+        Invalidation.equal invalidation CppDestructedInPlace )
+
+
+  let end_destruction_in_place addr astate =
+    if destructed_in_place addr astate then AddressAttributes.begin_cpp_lifetime addr astate
+    else astate
+
+
+  let give_back_allocation_released_by_body addr results =
+    let give_back astate =
+      match
+        ( AddressAttributes.find_opt `Post addr astate |> Option.bind ~f:Attributes.get_invalid
+        , AddressAttributes.get_allocation_attr addr astate )
+      with
+      | Some (Invalidation.(CFree | CppDelete | CppDeleteArray), _), Some _ ->
+          AddressAttributes.remove_allocation_attr addr astate
+      | _ ->
+          astate
+    in
+    List.map results
+      ~f:
+        (PulseResult.map ~f:(function
+          | ExecutionDomain.ContinueProgram astate ->
+              ExecutionDomain.ContinueProgram (give_back astate)
+          | exec_state ->
+              exec_state ))
+
+
+  (* The deallocation function receives the object, then the tag of a destroying [operator
+     delete], then what a usual form asks for: a [std::size_t] is the size of the object and a
+     [std::align_val_t] (an enumeration, so an [int] here) its alignment, as clang passes them;
+     anything else is fresh. [free_or_delete] does not call a non-destroying one whose size or
+     alignment is unknown. *)
+  let call_deallocator ~deallocator ~destroying ~size ~alignment deleted_arg
+      ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate non_disj =
+    let fresh astate = (astate, AbstractValue.mk_fresh ()) in
+    let constant astate = function
+      | None ->
+          fresh astate
+      | Some n -> (
+          let value = AbstractValue.mk_fresh () in
+          match PulseArithmetic.and_eq_int value (IntLit.of_int n) astate with
+          | Sat (Ok astate) ->
+              (astate, value)
+          | _ ->
+              fresh astate )
+    in
+    let extra_formals =
+      match IRAttributes.load_formal_types deallocator with _ :: rest -> rest | [] -> []
+    in
+    let astate, extra_args =
+      List.foldi extra_formals ~init:(astate, []) ~f:(fun i (astate, args) (typ : Typ.t) ->
+          let astate, value =
+            match typ.desc with
+            | _ when destroying && Int.equal i 0 ->
+                fresh astate
+            | Tint ikind when Typ.ikind_is_unsigned ikind ->
+                constant astate size
+            | Tint _ ->
+                constant astate alignment
+            | _ ->
+                fresh astate
+          in
+          ( astate
+          , { FuncArg.arg_payload= ValueOrigin.unknown (value, ValueHistory.epoch)
+            ; typ
+            ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+            :: args ) )
+    in
+    L.d_printfln "Calling the deallocation function %a" Procname.pp deallocator ;
+    let storage = fst (ValueOrigin.addr_hist deleted_arg.FuncArg.arg_payload) in
+    let results, non_disj =
+      dispatch_call_eval_args analysis_data path ret (Exp.Const (Const.Cfun deallocator))
+        (deleted_arg :: List.rev extra_args)
+        location CallFlags.default
+        (end_destruction_in_place storage astate)
+        non_disj (Some deallocator)
+    in
+    (give_back_allocation_released_by_body storage results, non_disj)
+
+
+  (* A deallocation function receives the storage of the object as a [void*], and may read it as
+     the object or as its first member, which is at the same address -- the two are
+     pointer-interconvertible -- in a standard-layout class. The heap keeps a member behind an edge
+     of its own: give the object the edges of its first member, and of that one's first member and
+     so on, towards the same values, so that what the deallocation function reads in the storage is
+     what the object holds. Only clang's proof that the class has a standard layout allows it (its
+     members then have one too), and never through a union, whose first member need not be the one
+     in use. A standard-layout class declares its members in one class of its hierarchy and its base
+     subobjects share its address, so the first field of the tenv, which lists the fields of the
+     bases first, is that member also when the class has bases. *)
+  let expose_first_members tenv path location ((addr, _) as object_) class_name astate =
+    let rec expose member_addr class_name astate =
+      match Tenv.lookup tenv class_name with
+      | Some {Struct.fields= {name= first; typ= {desc= Tstruct member_class}} :: _}
+        when not (Typ.Name.is_union class_name || Typ.Name.is_union member_class) -> (
+        match AbductiveDomain.Memory.find_edge_opt member_addr (FieldAccess first) astate with
+        | None ->
+            astate
+        | Some (first_addr, _) ->
+            let astate =
+              AbductiveDomain.Memory.fold_edges first_addr astate ~init:astate
+                ~f:(fun astate ((access : Access.t), value) ->
+                  match access with
+                  | FieldAccess _
+                    when Option.is_none (AbductiveDomain.Memory.find_edge_opt addr access astate) ->
+                      AbductiveDomain.Memory.add_edge path object_ access value location astate
+                  | _ ->
+                      astate )
+            in
+            expose first_addr member_class astate )
+      | _ ->
+          astate
+    in
+    let standard_layout =
+      Tenv.lookup tenv class_name
+      |> Option.bind ~f:Struct.get_deallocation
+      |> Option.exists ~f:(fun {Struct.standard_layout} -> standard_layout)
+    in
+    if standard_layout then expose addr class_name astate else astate
+
+
+  (* a destroying [operator delete] takes a pointer to the class first, a usual one a [void*] *)
+  let is_destroying_deallocator = function
+    | Procname.ObjC_Cpp {parameters= Some _ :: _ :: _} ->
+        true
+    | _ ->
+        false
+
+
+  let recorded_size_and_alignment tenv ~array class_name =
+    match Tenv.lookup tenv class_name |> Option.bind ~f:Struct.get_deallocation with
+    | Some {size; alignment} ->
+        (Option.some_if ((not array) && size > 0) size, Option.some_if (alignment > 0) alignment)
+    | None ->
+        (None, None)
+
+
+  let class_deallocation tenv ~array class_name =
+    let selected =
+      Tenv.lookup tenv class_name
+      |> Option.bind ~f:Struct.get_deallocation
+      |> Option.bind ~f:(fun {Struct.operator_delete; array_operator_delete} ->
+          if array then array_operator_delete else operator_delete )
+    in
+    let find unique_id =
+      Tenv.find_map_supers tenv class_name ~f:(fun _ struct_opt ->
+          Option.bind struct_opt ~f:(fun {Struct.methods} ->
+              List.find_map methods ~f:(fun method_ ->
+                  let pname = Struct.name_of_tenv_method method_ in
+                  Option.some_if (String.equal (Procname.to_unique_id pname) unique_id) pname ) ) )
+    in
+    match Option.bind selected ~f:find with
+    | Some deallocator ->
+        let size, alignment = recorded_size_and_alignment tenv ~array class_name in
+        SelectedDeallocation
+          {deallocator; destroying= is_destroying_deallocator deallocator; size; alignment}
+    | None ->
+        GlobalDeallocation
+
+
+  (* whether calling [deallocator] needs a size or an alignment that the capture does not give,
+     such as the size of an array, which includes the cookie clang allocates in front of the
+     elements: the call clang makes cannot be reproduced, and a made-up value could take paths the
+     program never takes *)
+  let lacks_layout ~deallocator ~destroying ~size ~alignment =
+    let extra_formals =
+      match IRAttributes.load_formal_types deallocator with _ :: rest -> rest | [] -> []
+    in
+    List.existsi extra_formals ~f:(fun i (typ : Typ.t) ->
+        match typ.desc with
+        | _ when destroying && Int.equal i 0 ->
+            false
+        | Tint ikind when Typ.ikind_is_unsigned ikind ->
+            Option.is_none size
+        | Tint _ ->
+            Option.is_none alignment
+        | _ ->
+            false )
+
+
+  let has_body procname =
+    IRAttributes.load procname |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
+
+
+  let lifetime_begun addr astate =
+    AddressAttributes.find_opt `Post addr astate
+    |> Option.exists ~f:Attributes.is_cpp_lifetime_begun
+
+
+  let free_or_delete ?(deallocation = GlobalDeallocation) operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
+    let deallocations =
+      match deallocation with
+      | SelectedDeallocation {deallocator; destroying= false; size; alignment}
+        when lacks_layout ~deallocator ~destroying:false ~size ~alignment ->
+          (* the previous behaviour: the storage is released as by the global function *)
+          [GlobalDeallocation]
+      | SelectedDeallocation {deallocator} when not (has_body deallocator) ->
+          (* Without a body, the deallocation function may do no more than the global one, or
+             anything with what the object reaches. Both are kept, as two outcomes: the previous
+             behaviour, which leaves what the object points to as the caller knows it, and an unknown
+             call on the storage. *)
+          [GlobalDeallocation; deallocation]
+      | deallocation ->
+          [deallocation]
+    in
     let ((deleted_addr, deleted_hist) as deleted_access) =
       ValueOrigin.addr_hist deleted_access_path
     in
-    (* NOTE: freeing 0 is a no-op so we introduce a case split *)
-    let astates_alloc, non_disj =
-      let addrs_to_invalidate =
-        AbductiveDomain.reachable_addresses_from
-          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-          (Seq.return deleted_addr) astate `Post
-      in
-      let ( let<**> ) x f = bind_sat_result non_disj x f in
-      let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
-      let<**> astate =
-        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+    (* the storage and subobjects of the object as they are before the destructor and the
+       deallocation function run: those are what the program releases, whatever these calls do to
+       the values they hold *)
+    let addrs_to_invalidate =
+      AbductiveDomain.reachable_addresses_from
+        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+        (Seq.return deleted_addr) astate `Post
+    in
+    let release deallocation astate non_disj =
+      let lifetime_begun_before = lifetime_begun deleted_addr astate in
+      let astates, non_disj =
+        match (operation, deallocation) with
+        | `Free, _ | `Delete, SelectedDeallocation {destroying= true} ->
+            (* a destroying [operator delete] runs instead of the destructor *)
+            (ok_continue astate, non_disj)
+        | `Delete, _ ->
+            call_destructor deleted_arg model_data astate non_disj
       in
       let astates, non_disj =
-        match operation with
-        | `Free ->
-            (ok_continue astate, non_disj)
-        | `Delete ->
-            call_destructor deleted_arg model_data astate non_disj
+        match deallocation with
+        | GlobalDeallocation ->
+            (astates, non_disj)
+        | SelectedDeallocation {deallocator; destroying; size; alignment} ->
+            let call_deallocator astate non_disj =
+              let astate =
+                match deleted_arg.FuncArg.typ.Typ.desc with
+                | Tptr ({desc= Tstruct class_name}, _) when not destroying ->
+                    expose_first_members model_data.analysis_data.tenv path location deleted_access
+                      class_name astate
+                | _ ->
+                    astate
+              in
+              call_deallocator ~deallocator ~destroying ~size ~alignment deleted_arg model_data
+                astate non_disj
+            in
+            List.fold astates ~init:([], non_disj) ~f:(fun (prior, non_disj) exec_state_result ->
+                match exec_state_result with
+                | Ok (ContinueProgram astate) ->
+                    let more, non_disj = call_deallocator astate non_disj in
+                    (prior @ more, non_disj)
+                | Recoverable (ContinueProgram astate, errors) ->
+                    let more, non_disj = call_deallocator astate non_disj in
+                    (prior @ List.map more ~f:(PulseResult.append_errors errors), non_disj)
+                | _ ->
+                    (prior @ [exec_state_result], non_disj) )
+      in
+      let new_lifetime astate =
+        match deallocation with
+        | SelectedDeallocation _ ->
+            (not lifetime_begun_before) && lifetime_begun deleted_addr astate
+        | GlobalDeallocation ->
+            false
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in
             match exec_state with
+            | ContinueProgram astate when new_lifetime astate ->
+                (* the deallocation function began the lifetime of a new object in the storage,
+                   e.g. to hand it out again: the storage is that object's now *)
+                [Ok exec_state]
             | ContinueProgram astate ->
                 AbstractValue.Set.fold
                   (fun addr astate ->
@@ -434,11 +695,55 @@ module Basic = struct
                 [Ok exec_state] )
       , non_disj )
     in
+    (* NOTE: freeing 0 is a no-op so we introduce a case split *)
+    let astates_alloc, non_disj =
+      let ( let<**> ) x f = bind_sat_result non_disj x f in
+      let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
+      let<**> astate =
+        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+      in
+      List.fold deallocations ~init:([], non_disj) ~f:(fun (results, non_disj) deallocation ->
+          let astates, non_disj = release deallocation astate non_disj in
+          (results @ astates, non_disj) )
+    in
     let astate_zero =
       PulseArithmetic.prune_eq_zero deleted_addr astate
       >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
     (astate_zero @ astates_alloc, non_disj)
+
+
+  let release_storage invalidation ({FuncArg.arg_payload} : ValueOrigin.t FuncArg.t) : model =
+   fun {path; location} astate non_disj ->
+    let ((addr, hist) as access) = ValueOrigin.addr_hist arg_payload in
+    let storage =
+      AbductiveDomain.reachable_addresses_from
+        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+        (Seq.return addr) astate `Post
+    in
+    let released, non_disj =
+      let ( let<**> ) x f = bind_sat_result non_disj x f in
+      let<**> astate = PulseArithmetic.prune_positive addr astate in
+      let<**> astate =
+        if destructed_in_place addr astate then
+          (* releasing the storage of an object destroyed in place is how its lifetime ends: the
+             release replaces the invalidation of the destruction, which would otherwise hide that
+             the allocation was given back *)
+          Sat (Ok (AddressAttributes.begin_cpp_lifetime addr astate))
+        else Sat (PulseOperations.check_addr_access path NoAccess location access astate)
+      in
+      ( AbstractValue.Set.fold
+          (fun addr astate ->
+            PulseOperations.invalidate path UntraceableAccess location invalidation (addr, hist)
+              astate )
+          storage astate
+        |> ok_continue
+      , non_disj )
+    in
+    let null =
+      PulseArithmetic.prune_eq_zero addr astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
+    in
+    (null @ released, non_disj)
 
 
   let get_malloced_object_type (exp : Exp.t) =
