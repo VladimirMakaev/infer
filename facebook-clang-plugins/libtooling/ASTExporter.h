@@ -4811,6 +4811,8 @@ int ASTExporter<ATDWriter>::CXXDeleteExprTupleSize() {
 //@atd #define cxx_delete_expr_tuple expr_tuple * cxx_delete_expr_info
 //@atd type cxx_delete_expr_info = {
 //@atd   ~is_array : bool;
+//@atd   ~uses_class_deallocation : bool;
+//@atd   ~is_destroying_delete : bool;
 //@atd   destroyed_type : qual_type;
 //@atd } <ocaml field_prefix="xdei_">
 template <class ATDWriter>
@@ -4818,9 +4820,20 @@ void ASTExporter<ATDWriter>::VisitCXXDeleteExpr(const CXXDeleteExpr *Node) {
   VisitExpr(Node);
 
   bool IsArray = Node->isArrayForm();
-  ObjectScope Scope(OF, 1 + IsArray);
+  // The deallocation function selected for the static type: a class member
+  // (class-specific, including a destroying operator delete, which owns the
+  // destruction too) can do anything with the object.
+  const FunctionDecl *OperatorDelete = Node->getOperatorDelete();
+  bool UsesClassDeallocation =
+      OperatorDelete && isa<CXXMethodDecl>(OperatorDelete);
+  bool IsDestroyingDelete =
+      OperatorDelete && OperatorDelete->isDestroyingOperatorDelete();
+  ObjectScope Scope(OF,
+                    1 + IsArray + UsesClassDeallocation + IsDestroyingDelete);
 
   OF.emitFlag("is_array", IsArray);
+  OF.emitFlag("uses_class_deallocation", UsesClassDeallocation);
+  OF.emitFlag("is_destroying_delete", IsDestroyingDelete);
 
   OF.emitTag("destroyed_type");
   dumpQualType(Node->getDestroyedType());

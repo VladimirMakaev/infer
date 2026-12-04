@@ -35,10 +35,27 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also carries the facts
+            below that the clang frontend knows about the declaration a call was compiled against.
+        *) }
 [@@deriving compare, equal, hash, normalize]
 
 val pp : F.formatter -> t -> unit
 
 val default : t
 (** Default value where all fields are set to false / empty *)
+
+(** The following facts are kept in [cf_caller_ret_annots] so that the layout of call flags does not
+    change: captures without them read as calls without the fact. *)
+
+val class_deallocation : Annot.t
+(** on a [delete] expression whose deallocation function is a member of the class: it may do
+    anything with the object, and the program does not call the global [operator delete] *)
+
+val destroying_delete : Annot.t
+(** on a [delete] expression whose deallocation function is a destroying [operator delete], which
+    also owns the destruction of the object *)
+
+val has_class_deallocation : t -> bool
+
+val has_destroying_delete : t -> bool

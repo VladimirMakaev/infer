@@ -395,42 +395,93 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
+  (** the deallocation function that releases the object [deleted_arg] points to once deleted. A
+      [delete] expression records the one clang selected; a model deleting an object, e.g. a smart
+      pointer, only has the static type, whose class or bases may declare an [operator delete]. *)
+  let deallocation_function {analysis_data= {tenv}; callee_procname; call_flags}
+      {FuncArg.typ= deleted_typ} =
+    if
+      Procname.equal callee_procname BuiltinDecl.__delete
+      || Procname.equal callee_procname BuiltinDecl.__delete_array
+    then
+      if CallFlags.has_destroying_delete call_flags then `Destroying
+      else if CallFlags.has_class_deallocation call_flags then `ClassMember
+      else `Global
+    else
+      let declares_operator_delete _ struct_opt =
+        Option.exists struct_opt ~f:(fun {Struct.methods} ->
+            List.exists methods ~f:(fun method_ ->
+                (* the frontend spells operator names with an underscore *)
+                String.equal
+                  (Procname.get_method (Struct.name_of_tenv_method method_))
+                  "operator_delete" ) )
+      in
+      match deleted_typ.Typ.desc with
+      | Tptr ({desc= Tstruct class_name}, _)
+        when Tenv.mem_supers tenv class_name ~f:declares_operator_delete ->
+          `ClassMember
+      | _ ->
+          `Global
+
+
   let free_or_delete operation invalidation
-      ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
-   fun ({path; location} as model_data) astate non_disj ->
+      ({FuncArg.arg_payload= deleted_access_path; typ= deleted_typ} as deleted_arg) : model =
+   fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ((deleted_addr, deleted_hist) as deleted_access) =
       ValueOrigin.addr_hist deleted_access_path
     in
+    let cells_of_object astate =
+      AbductiveDomain.reachable_addresses_from
+        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+        (Seq.return deleted_addr) astate `Post
+    in
+    let invalidate_cells cells astate =
+      AbstractValue.Set.fold
+        (fun addr astate ->
+          PulseOperations.invalidate path UntraceableAccess location invalidation
+            (addr, deleted_hist) astate )
+        cells astate
+    in
+    let deallocation =
+      match operation with
+      | `Free ->
+          `Global
+      | `Delete ->
+          deallocation_function model_data deleted_arg
+    in
     (* NOTE: freeing 0 is a no-op so we introduce a case split *)
     let astates_alloc, non_disj =
-      let addrs_to_invalidate =
-        AbductiveDomain.reachable_addresses_from
-          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-          (Seq.return deleted_addr) astate `Post
-      in
+      let addrs_to_invalidate = cells_of_object astate in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
       let<**> astate =
         Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
       in
       let astates, non_disj =
-        match operation with
-        | `Free ->
+        match (operation, deallocation) with
+        | `Free, _ | `Delete, `Destroying ->
+            (* a destroying [operator delete] destroys the object itself, if at all *)
             (ok_continue astate, non_disj)
-        | `Delete ->
+        | `Delete, (`ClassMember | `Global) ->
             call_destructor deleted_arg model_data astate non_disj
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in
-            match exec_state with
-            | ContinueProgram astate ->
-                AbstractValue.Set.fold
-                  (fun addr astate ->
-                    PulseOperations.invalidate path UntraceableAccess location invalidation
-                      (addr, deleted_hist) astate )
-                  addrs_to_invalidate astate
-                |> ok_continue
-            | ExceptionRaised _ | Stopped _ ->
+            match (exec_state, deallocation) with
+            | ContinueProgram astate, `Global ->
+                invalidate_cells addrs_to_invalidate astate |> ok_continue
+            | ContinueProgram astate, (`ClassMember | `Destroying) ->
+                (* the deallocation function of the class is not modelled: like an unknown call, it
+                   may read, write or release anything the object reaches *)
+                let<++> astate =
+                  PulseCallOperations.unknown_call tenv path location
+                    (CallEvent.Model "operator delete") None
+                    ~ret:(Ident.create_fresh Ident.knormal, StdTyp.void)
+                    ~actuals:[(deleted_access, deleted_typ)]
+                    ~formals_opt:None astate
+                in
+                invalidate_cells (cells_of_object astate) astate
+            | (ExceptionRaised _ | Stopped _), _ ->
                 [Ok exec_state] )
       , non_disj )
     in

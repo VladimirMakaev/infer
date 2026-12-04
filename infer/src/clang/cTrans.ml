@@ -5479,13 +5479,19 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
     let result_trans_param = instruction trans_state_param param in
     let ret_id_typ, call_return = mk_fresh_void_return () in
+    (* the deallocation function the program selected, which the builtin does not run *)
+    let call_flags =
+      let {Clang_ast_t.xdei_uses_class_deallocation; xdei_is_destroying_delete; _} =
+        delete_expr_info
+      in
+      { CallFlags.default with
+        cf_caller_ret_annots=
+          ( (if xdei_uses_class_deallocation then [CallFlags.class_deallocation] else [])
+          @ if xdei_is_destroying_delete then [CallFlags.destroying_delete] else [] ) }
+    in
     let call_instr =
       Sil.Call
-        ( ret_id_typ
-        , Exp.Const (Const.Cfun fname)
-        , [result_trans_param.return]
-        , sil_loc
-        , CallFlags.default )
+        (ret_id_typ, Exp.Const (Const.Cfun fname), [result_trans_param.return], sil_loc, call_flags)
     in
     let call_res_trans = mk_trans_result call_return {empty_control with instrs= [call_instr]} in
     let all_res_trans =
