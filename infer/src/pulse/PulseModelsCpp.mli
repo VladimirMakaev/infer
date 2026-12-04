@@ -20,6 +20,10 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+val tracks_argument_initialization : Tenv.t -> Procname.t -> bool
+(** whether the model of [callee] keeps the initialization state of the memory its arguments reach,
+    so that the call must not mark that memory initialized first *)
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 

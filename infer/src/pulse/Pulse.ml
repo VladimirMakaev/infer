@@ -1692,10 +1692,12 @@ module PulseTransferFunctions = struct
             else astate
           in
           let astate =
-            let arg_values =
-              List.map func_args ~f:(fun {FuncArg.arg_payload= value} -> ValueOrigin.value value)
-            in
-            PulseOperations.conservatively_initialize_args arg_values astate
+            if PulseModelsCpp.tracks_argument_initialization tenv callee_procname then astate
+            else
+              let arg_values =
+                List.map func_args ~f:(fun {FuncArg.arg_payload= value} -> ValueOrigin.value value)
+              in
+              PulseOperations.conservatively_initialize_args arg_values astate
           in
           let astates, non_disj =
             model

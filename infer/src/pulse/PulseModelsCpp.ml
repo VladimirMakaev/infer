@@ -133,6 +133,22 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
 
 
 module AtomicInteger = struct
+  (* the type [T] of the value held by the [std::atomic<T>] whose method is [callee] *)
+  let value_typ callee =
+    match Procname.get_class_type_name callee with
+    | Some (CppClass {template_spec_info= Template {args= TType value :: _}}) ->
+        Some value
+    | _ ->
+        None
+
+
+  (* The models of this module keep the atomic's value as one value. Like the frontend, which
+     passes a value whose type is a struct by address and returns it through an added trailing
+     [__return_param] argument, they leave such values to [Class]. *)
+  let holds_single_value callee =
+    match value_typ callee with Some {desc= Tstruct _} -> false | _ -> true
+
+
   let internal_int =
     Fieldname.make
       (Typ.CStruct (QualifiedCppName.of_list ["std"; "atomic"]))
@@ -286,6 +302,169 @@ module AtomicInteger = struct
       store_backing_int path location this_address (new_value, Hist.add_event event new_hist) astate
     in
     PulseOperations.write_id ret_id (old_int, Hist.add_event event old_hist) astate
+
+
+  (** An atomic holding a value of class type holds the object at its own address, as in memory:
+      values arrive by address and leave through the [__return_param] destination. *)
+  module Class = struct
+    let value_typ tenv callee =
+      match value_typ callee with
+      | Some ({desc= Tstruct name} as typ) when Option.is_some (Tenv.lookup tenv name) ->
+          Some typ
+      | _ ->
+          None
+
+
+    let is_atomic_class =
+      let dispatch : (unit, unit, unit) ProcnameDispatcher.TypName.dispatcher =
+        let open ProcnameDispatcher.TypName in
+        make_dispatcher [-"std" &:: "atomic" &--> (); -"std" &:: "__atomic_base" &--> ()]
+      in
+      fun class_name -> Option.is_some (dispatch () class_name)
+
+
+    (* whether one of the models below models [callee]: they keep the initialization state of the
+       objects they copy, so the call must not mark what its arguments reach initialized first *)
+    let tracks_initialization tenv callee =
+      Option.exists (Procname.get_class_type_name callee) ~f:is_atomic_class
+      && ( match Procname.get_method callee with
+        | "atomic"
+        | "store"
+        | "load"
+        | "exchange"
+        | "compare_exchange_strong"
+        | "compare_exchange_weak" ->
+            true
+        | name ->
+            String.is_prefix name ~prefix:"operator_" )
+      && Option.is_some (value_typ tenv callee)
+
+
+    (* Copies the object of type [typ] at [src] into the object at [dst] field by field, like an
+       implicit copy: a field that is uninitialized in [src] becomes uninitialized in [dst]. *)
+    let rec copy_object tenv path location desc ?(visited = Typ.Name.Set.empty) typ ~src ~dst astate
+        =
+      match typ.Typ.desc with
+      | Tstruct name when not (Typ.Name.Set.mem name visited) ->
+          let fields =
+            Tenv.lookup tenv name |> Option.value_map ~default:[] ~f:(fun {Struct.fields} -> fields)
+          in
+          let visited = Typ.Name.Set.add name visited in
+          PulseResult.list_fold fields ~init:astate
+            ~f:(fun astate {Struct.name= field; typ= field_typ} ->
+              if Fieldname.is_internal field then Ok astate
+              else
+                let* astate, src =
+                  PulseOperations.eval_access path NoAccess location src (FieldAccess field) astate
+                in
+                let* astate, dst =
+                  PulseOperations.eval_access path NoAccess location dst (FieldAccess field) astate
+                in
+                copy_object tenv path location desc ~visited field_typ ~src ~dst astate )
+      | Tarray {elt} ->
+          (* the elements the program has accessed *)
+          Memory.fold_edges (fst src) astate ~init:[] ~f:(fun accesses (access, _) ->
+              match (access : Access.t) with ArrayAccess _ -> access :: accesses | _ -> accesses )
+          |> PulseResult.list_fold ~init:astate ~f:(fun astate access ->
+              let* astate, src =
+                PulseOperations.eval_access path NoAccess location src access astate
+              in
+              let* astate, dst =
+                PulseOperations.eval_access path NoAccess location dst access astate
+              in
+              copy_object tenv path location desc ~visited elt ~src ~dst astate )
+      | Tstruct _ ->
+          Ok astate
+      | _ -> (
+        match
+          AddressAttributes.find_opt `Post (fst src) astate
+          |> Option.bind ~f:Attributes.get_uninitialized
+        with
+        | Some uninitialized ->
+            Ok (AddressAttributes.uninitialize (fst dst) uninitialized astate)
+        | None ->
+            let* astate, (value, hist) =
+              PulseOperations.eval_access path NoAccess location src Dereference astate
+            in
+            PulseOperations.write_deref path location ~ref:dst
+              ~obj:(value, Hist.add_call path location desc hist)
+              astate )
+
+
+    let with_value_typ model : model_no_non_disj =
+     fun ({analysis_data= {tenv}; callee_procname} as model_data) astate ->
+      match value_typ tenv callee_procname with
+      | Some typ ->
+          model typ model_data astate
+      | None ->
+          L.die InternalError "%a is not a method of an atomic holding a class value" Procname.pp
+            callee_procname
+
+
+    let constructor this value =
+      with_value_typ
+      @@ fun typ {analysis_data= {tenv}; path; location} astate ->
+      let<+> astate =
+        copy_object tenv path location "std::atomic::atomic()" typ ~src:value ~dst:this astate
+      in
+      astate
+
+
+    let load desc this ret =
+      with_value_typ
+      @@ fun typ {analysis_data= {tenv}; path; location} astate ->
+      let<+> astate = copy_object tenv path location desc typ ~src:this ~dst:ret astate in
+      astate
+
+
+    let mark_written_to {PathContext.timestamp} location (this, _) astate =
+      AddressAttributes.add_one this
+        (WrittenTo (timestamp, Trace.Immediate {location; history= ValueHistory.epoch}))
+        astate
+
+
+    let store this value =
+      with_value_typ
+      @@ fun typ {analysis_data= {tenv}; path; location} astate ->
+      let astate = mark_written_to path location this astate in
+      let<+> astate =
+        copy_object tenv path location "std::atomic::store()" typ ~src:value ~dst:this astate
+      in
+      astate
+
+
+    let exchange this value ret =
+      with_value_typ
+      @@ fun typ {analysis_data= {tenv}; path; location} astate ->
+      let desc = "std::atomic::exchange()" in
+      let<*> astate = copy_object tenv path location desc typ ~src:this ~dst:ret astate in
+      let astate = mark_written_to path location this astate in
+      let<+> astate = copy_object tenv path location desc typ ~src:value ~dst:this astate in
+      astate
+
+
+    (* either the atomic held [expected] and now holds [desired], or [expected] receives its value *)
+    let compare_exchange this expected desired =
+      with_value_typ
+      @@ fun typ {analysis_data= {tenv}; path; location; ret= ret_id, _} astate ->
+      let desc = "std::atomic::compare_exchange()" in
+      let result ~prune astate =
+        let succeeded = AbstractValue.mk_fresh () in
+        let<**> astate = prune succeeded astate in
+        Basic.ok_continue
+          (PulseOperations.write_id ret_id (succeeded, Hist.single_call path location desc) astate)
+      in
+      let exchanged =
+        let astate = mark_written_to path location this astate in
+        let<*> astate = copy_object tenv path location desc typ ~src:desired ~dst:this astate in
+        result ~prune:PulseArithmetic.prune_positive astate
+      in
+      let not_exchanged =
+        let<*> astate = copy_object tenv path location desc typ ~src:this ~dst:expected astate in
+        result ~prune:PulseArithmetic.prune_eq_zero astate
+      in
+      exchanged @ not_exchanged
+  end
 end
 
 (* Model bookkeeping must not look like a write by the program: [Memory.add_edge] marks its
@@ -3708,6 +3887,8 @@ end
     the array-backed collections, with [GenericArrayBackedCollection.field] holding the array it
     views and [size_field] its extent. That array is the array of the sequence's owner, so
     destroying the owner, or reallocating its storage, invalidates accesses through the span too. *)
+let tracks_argument_initialization = AtomicInteger.Class.tracks_initialization
+
 let preserves_string_proofs tenv callee =
   let named expected name =
     let open ProcnameDispatcher.TypName in
@@ -5601,6 +5782,12 @@ let simple_matchers =
         let s = Procname.to_string proc_name in
         Str.string_match r s 0 )
   in
+  let single_value_atomic name_matches (_tenv, proc_name) name =
+    name_matches name && AtomicInteger.holds_single_value proc_name
+  in
+  let class_value_atomic name_matches (tenv, proc_name) name =
+    name_matches name && Option.is_some (AtomicInteger.Class.value_typ tenv proc_name)
+  in
   map_matchers @ thrift_matchers @ condition_variable_matchers @ AbortIfFieldEquals.matchers
   @ ReturnConstant.matchers
   @ [ +is_std_string_equality &:: "operator=="
@@ -5684,18 +5871,24 @@ let simple_matchers =
     ; -"std" &:: "function" &:: "operator=" $ capt_arg_payload $+ capt_arg
       $--> Function.assign ~desc:"std::function::operator="
       |> with_non_disj
-    ; -"std" &:: "atomic" &:: "atomic" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> AtomicInteger.constructor |> with_non_disj
+    ; -"std" &:: "atomic"
+      &::+ single_value_atomic (String.equal "atomic")
+      <>$ capt_arg_payload $+ capt_arg_payload $--> AtomicInteger.constructor |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "fetch_add" <>$ capt_arg_payload $+ capt_arg_payload
       $+ capt_arg_payload $--> AtomicInteger.fetch_add |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "fetch_sub" <>$ capt_arg_payload $+ capt_arg_payload
       $+ capt_arg_payload $--> AtomicInteger.fetch_sub |> with_non_disj
-    ; -"std" &:: "__atomic_base" &:: "exchange" <>$ capt_arg_payload $+ capt_arg_payload
-      $+ capt_arg_payload $--> AtomicInteger.exchange |> with_non_disj
-    ; -"std" &:: "__atomic_base" &:: "load" <>$ capt_arg_payload $+? capt_arg_payload
-      $--> AtomicInteger.load |> with_non_disj
-    ; -"std" &:: "__atomic_base" &:: "store" <>$ capt_arg_payload $+ capt_arg_payload
-      $+ capt_arg_payload $--> AtomicInteger.store |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ single_value_atomic (String.equal "exchange")
+      <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> AtomicInteger.exchange
+      |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ single_value_atomic (String.equal "load")
+      <>$ capt_arg_payload $+? capt_arg_payload $--> AtomicInteger.load |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ single_value_atomic (String.equal "store")
+      <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> AtomicInteger.store
+      |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "operator++" <>$ capt_arg_payload
       $--> AtomicInteger.operator_plus_plus_pre |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "operator++" <>$ capt_arg_payload $+ capt_arg_payload
@@ -5705,8 +5898,34 @@ let simple_matchers =
     ; -"std" &:: "__atomic_base" &:: "operator--" <>$ capt_arg_payload $+ capt_arg_payload
       $--> AtomicInteger.operator_minus_minus_post |> with_non_disj
     ; -"std" &:: "__atomic_base"
-      &::+ (fun _ name -> String.is_prefix ~prefix:"operator_" name)
+      &::+ single_value_atomic (String.is_prefix ~prefix:"operator_")
       <>$ capt_arg_payload $+? capt_arg_payload $--> AtomicInteger.operator_t |> with_non_disj
+    ; -"std" &:: "atomic"
+      &::+ class_value_atomic (String.equal "atomic")
+      <>$ capt_arg_payload $+ capt_arg_payload $--> AtomicInteger.Class.constructor |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ class_value_atomic (String.equal "store")
+      <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> AtomicInteger.Class.store
+      |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ class_value_atomic (String.equal "load")
+      <>$ capt_arg_payload $+ any_arg $+ capt_arg_payload
+      $--> AtomicInteger.Class.load "std::atomic<T>::load()"
+      |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ class_value_atomic (String.is_prefix ~prefix:"operator_")
+      <>$ capt_arg_payload $+ capt_arg_payload
+      $--> AtomicInteger.Class.load "std::atomic<T>::operator_T()"
+      |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ class_value_atomic (fun name ->
+          String.equal name "compare_exchange_strong" || String.equal name "compare_exchange_weak" )
+      <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $+ any_arg
+      $+...$--> AtomicInteger.Class.compare_exchange |> with_non_disj
+    ; -"std" &:: "__atomic_base"
+      &::+ class_value_atomic (String.equal "exchange")
+      <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $+ capt_arg_payload
+      $--> AtomicInteger.Class.exchange |> with_non_disj
     ; -"std" &:: "as_const" $ capt_arg_payload
       $--> Basic.id_first_arg ~desc:"std::as_const()"
       |> with_non_disj
