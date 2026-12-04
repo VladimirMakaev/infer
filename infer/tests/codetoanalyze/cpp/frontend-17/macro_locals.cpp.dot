@@ -1,0 +1,47 @@
+/* @generated */
+digraph cfg {
+"macro_structured_bindings_ok#7137.57987699b4386ef8_1" [label="1: Start macro_structured_bindings_ok\nFormals: \nLocals:  0$?%__sil_tmp_decomp_n$5:Pair 0$?%__sil_tmp_decomp_n$0:Pair \n  " color=yellow style=filled]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_1" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_3" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_2" [label="2: Exit macro_structured_bindings_ok \n  " color=yellow style=filled]
+	
+
+"macro_structured_bindings_ok#7137.57987699b4386ef8_3" [label="3: + \n  " ]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_3" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_11" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_4" [label="4: Prune (true branch, do while) \n   PRUNE(0, true); [line 23, column 39]\n " shape="invhouse"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_4" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_3" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_5" [label="5: Prune (false branch, do while) \n   PRUNE(!0, false); [line 23, column 39]\n " shape="invhouse"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_5" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_2" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_6" [label="6:  Call _fun_consume \n   n$1=*&0$?%__sil_tmp_decomp_n$0.second:int [line 23, column 39]\n  n$2=_fun_consume(n$1:int) [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_6" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_4" ;
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_6" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_5" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_7" [label="7:  Call _fun_consume \n   n$3=*&0$?%__sil_tmp_decomp_n$0.first:int [line 23, column 39]\n  n$4=_fun_consume(n$3:int) [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_7" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_6" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_8" [label="8:  Call _fun_consume \n   n$6=*&0$?%__sil_tmp_decomp_n$5.second:int [line 23, column 39]\n  n$7=_fun_consume(n$6:int) [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_8" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_7" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_9" [label="9:  Call _fun_consume \n   n$8=*&0$?%__sil_tmp_decomp_n$5.first:int [line 23, column 39]\n  n$9=_fun_consume(n$8:int) [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_9" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_8" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp_decomp_n$5:Pair); [line 23, column 39]\n  *&0$?%__sil_tmp_decomp_n$5.first:int=43 [line 23, column 39]\n  *&0$?%__sil_tmp_decomp_n$5.second:int=45 [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_10" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_9" ;
+"macro_structured_bindings_ok#7137.57987699b4386ef8_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp_decomp_n$0:Pair); [line 23, column 39]\n  *&0$?%__sil_tmp_decomp_n$0.first:int=42 [line 23, column 39]\n  *&0$?%__sil_tmp_decomp_n$0.second:int=44 [line 23, column 39]\n " shape="box"]
+	
+
+	 "macro_structured_bindings_ok#7137.57987699b4386ef8_11" -> "macro_structured_bindings_ok#7137.57987699b4386ef8_10" ;
+}

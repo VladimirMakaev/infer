@@ -129,6 +129,7 @@ let recursive_response_terminates _ =
 let tests =
   let open OUnit2 in
   [ QualifiedCppNameTests.tests
+  ; CVarDeclTests.tests
   ; "biniou_input"
     >::: [ "growth_preserves_bytes" >:: buffer_growth
          ; "truncated_large_token" >:: truncated_large_token ]
