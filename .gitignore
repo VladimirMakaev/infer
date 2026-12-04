@@ -63,6 +63,7 @@ duplicates.txt
 /infer/tests/build_systems/incremental_analysis_change_locals/src
 /infer/tests/build_systems/incremental_analysis_cost_change/src
 /infer/tests/build_systems/incremental_analysis_file_level_change/src
+/infer/tests/build_systems/incremental_analysis_liveness_constructor/src
 /infer/tests/build_systems/incremental_analysis_remove_file/src
 /infer/tests/build_systems/java_test_determinator/*.test
 /infer/tests/build_systems/java_source_parser/*.test

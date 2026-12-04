@@ -342,6 +342,11 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   // The \c FullComment parent of the comment being dumped.
   const FullComment *FC;
 
+  // Whether each file has a conditional directive; filled on first use.
+  std::map<FileID, bool> FilesWithConditionals;
+  // Whether a record, its bases and members are all in the narrow scope.
+  std::map<const RecordDecl *, bool> NarrowScopeRecords;
+
   NamePrinter<ATDWriter> NamePrint;
 
  public:
@@ -397,6 +402,14 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   void dumpTypeOld(const Type *T);
   void dumpDeclRef(const Decl &Node);
   bool shouldSkipBodyOf(const FunctionDecl *D);
+  bool hasConditionalDirective(FileID FID);
+  bool hasDirectiveIn(SourceRange R);
+  bool isInNarrowScope(SourceRange R);
+  bool isNarrowScopeType(QualType T);
+  bool isNarrowScopeRecord(const RecordDecl *RD);
+  bool nextTokenIs(SourceLocation After, SourceLocation Expected);
+  bool isValueDefaultConstructor(const CXXConstructorDecl *Ctor,
+                                 const CompoundStmt *Body);
   bool hasNodes(const DeclContext *DC);
   void dumpLookups(const DeclContext &DC);
   void dumpSelector(const Selector sel);
@@ -1976,6 +1989,229 @@ bool ASTExporter<ATDWriter>::shouldSkipBodyOf(const FunctionDecl *D) {
   return SkipBodiesRegex->match(Path);
 }
 
+// The spelling of a raw token, with line splices removed.
+static std::string cleanSpelling(const Token &Tok,
+                                 const SourceManager &SM,
+                                 const LangOptions &LangOpts) {
+  return Lexer::getSpelling(Tok, SM, LangOpts);
+}
+
+// Whether FID has any conditional directive (#if, #ifdef, #ifndef, #elif...,
+// #else, #endif), include guards included, found by lexing the raw file.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::hasConditionalDirective(FileID FID) {
+  auto Found = FilesWithConditionals.find(FID);
+  if (Found != FilesWithConditionals.end()) {
+    return Found->second;
+  }
+  const SourceManager &SM = Context.getSourceManager();
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(FID, &Invalid);
+  bool Has = Invalid;
+  if (!Invalid) {
+    Lexer Raw(SM.getLocForStartOfFile(FID),
+              Context.getLangOpts(),
+              Buffer.begin(),
+              Buffer.begin(),
+              Buffer.end());
+    Token Tok;
+    bool AfterHash = false;
+    while (!Has) {
+      Raw.LexFromRawLexer(Tok);
+      if (Tok.is(tok::eof)) {
+        break;
+      }
+      if (AfterHash && Tok.is(tok::raw_identifier)) {
+        std::string Name = cleanSpelling(Tok, SM, Context.getLangOpts());
+        Has = Name == "if" || Name == "ifdef" || Name == "ifndef" ||
+              Name == "else" || Name == "endif" ||
+              StringRef(Name).starts_with("elif");
+      }
+      AfterHash = Tok.is(tok::hash) && Tok.isAtStartOfLine();
+    }
+  }
+  FilesWithConditionals[FID] = Has;
+  return Has;
+}
+
+// Whether a preprocessor directive (#include among them) starts a line in R.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::hasDirectiveIn(SourceRange R) {
+  const SourceManager &SM = Context.getSourceManager();
+  std::pair<FileID, unsigned> Begin = SM.getDecomposedLoc(R.getBegin());
+  unsigned End = SM.getFileOffset(R.getEnd());
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(Begin.first, &Invalid);
+  if (Invalid) {
+    return true;
+  }
+  Lexer Raw(SM.getLocForStartOfFile(Begin.first),
+            Context.getLangOpts(),
+            Buffer.begin(),
+            Buffer.begin() + Begin.second,
+            Buffer.end());
+  Token Tok;
+  while (true) {
+    Raw.LexFromRawLexer(Tok);
+    if (Tok.is(tok::eof) || SM.getFileOffset(Tok.getLocation()) > End) {
+      return false;
+    }
+    if (Tok.is(tok::hash) && Tok.isAtStartOfLine()) {
+      return true;
+    }
+  }
+}
+
+// Whether R is written, outside any macro expansion, in the main file or in a
+// system header, in a file with no conditional directive at all.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isInNarrowScope(SourceRange R) {
+  const SourceManager &SM = Context.getSourceManager();
+  SourceLocation Begin = R.getBegin();
+  SourceLocation End = R.getEnd();
+  if (Begin.isInvalid() || End.isInvalid() || Begin.isMacroID() ||
+      End.isMacroID() || SM.getFileID(Begin) != SM.getFileID(End)) {
+    return false;
+  }
+  if (!SM.isInMainFile(Begin) && !SM.isInSystemHeader(Begin)) {
+    return false;
+  }
+  return !hasConditionalDirective(SM.getFileID(Begin));
+}
+
+// Whether T, through the typedefs and arrays that spell it, and the record it
+// names are in the narrow scope.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isNarrowScopeType(QualType T) {
+  QualType Current = T;
+  while (true) {
+    if (const ArrayType *Array = Context.getAsArrayType(Current)) {
+      Current = Array->getElementType();
+      continue;
+    }
+    if (const auto *Typedef = dyn_cast<TypedefType>(Current.getTypePtr())) {
+      if (!isInNarrowScope(Typedef->getDecl()->getSourceRange())) {
+        return false;
+      }
+    }
+    QualType Next = Current.getSingleStepDesugaredType(Context);
+    if (Next == Current) {
+      break;
+    }
+    Current = Next;
+  }
+  if (const RecordDecl *Record = Current->getAsRecordDecl()) {
+    return isNarrowScopeRecord(Record);
+  }
+  return true;
+}
+
+// Whether RD has external linkage, its definition is in the narrow scope with
+// no directive (#include among them) inside it, and so are its bases, its
+// record-typed members and the typedefs naming them.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isNarrowScopeRecord(const RecordDecl *RD) {
+  const RecordDecl *Definition = RD->getDefinition();
+  if (!Definition) {
+    return false;
+  }
+  auto Found = NarrowScopeRecords.find(Definition);
+  if (Found != NarrowScopeRecords.end()) {
+    return Found->second;
+  }
+  // a record being checked counts as out of scope if it is reached again
+  NarrowScopeRecords[Definition] = false;
+  const RecordDecl *Source = Definition;
+  if (const auto *Class = dyn_cast<CXXRecordDecl>(Definition)) {
+    if (const CXXRecordDecl *Pattern =
+            Class->getTemplateInstantiationPattern()) {
+      Source = Pattern;
+    }
+  }
+  bool InScope = Definition->isExternallyVisible() &&
+                 isInNarrowScope(Source->getSourceRange()) &&
+                 !hasDirectiveIn(Source->getSourceRange());
+  if (InScope) {
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Definition)) {
+      for (const CXXBaseSpecifier &Base : Class->bases()) {
+        if (!isNarrowScopeType(Base.getType())) {
+          InScope = false;
+          break;
+        }
+      }
+    }
+  }
+  if (InScope) {
+    for (const FieldDecl *Field : Definition->fields()) {
+      if (!isNarrowScopeType(Field->getType())) {
+        InScope = false;
+        break;
+      }
+    }
+  }
+  NarrowScopeRecords[Definition] = InScope;
+  return InScope;
+}
+
+// Whether the first token after the one at After, comments aside, starts at
+// Expected, in the same file.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::nextTokenIs(SourceLocation After,
+                                         SourceLocation Expected) {
+  const SourceManager &SM = Context.getSourceManager();
+  if (After.isInvalid() || Expected.isInvalid() || After.isMacroID() ||
+      Expected.isMacroID()) {
+    return false;
+  }
+  SourceLocation From =
+      Lexer::getLocForEndOfToken(After, 0, SM, Context.getLangOpts());
+  if (From.isInvalid()) {
+    return false;
+  }
+  std::pair<FileID, unsigned> Begin = SM.getDecomposedLoc(From);
+  std::pair<FileID, unsigned> End = SM.getDecomposedLoc(Expected);
+  if (Begin.first != End.first || Begin.second > End.second) {
+    return false;
+  }
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(Begin.first, &Invalid);
+  if (Invalid) {
+    return false;
+  }
+  Lexer Raw(SM.getLocForStartOfFile(Begin.first),
+            Context.getLangOpts(),
+            Buffer.begin(),
+            Buffer.begin() + Begin.second,
+            Buffer.end());
+  Token Next;
+  Raw.LexFromRawLexer(Next);
+  return Next.isNot(tok::eof) &&
+         SM.getFileOffset(Next.getLocation()) == End.second;
+}
+
+// Whether the empty constructor Ctor only builds a value: it has no parameter,
+// its class has nothing to destroy, which would happen even when an exception
+// unwinds, nothing stands between its braces, and its definition, its class
+// and every base, record-typed member and typedef naming them are written in
+// the main file or a system header with no conditional directive at all and
+// no directive inside them, and have external linkage. A macro that only
+// another compiler invocation defines cannot be seen from this one.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isValueDefaultConstructor(
+    const CXXConstructorDecl *Ctor, const CompoundStmt *Body) {
+  if (Ctor->getNumParams() != 0 || Ctor->isVariadic() ||
+      !Ctor->getParent()->hasTrivialDestructor()) {
+    return false;
+  }
+  if (!Ctor->isExplicitlyDefaulted() &&
+      !nextTokenIs(Body->getLBracLoc(), Body->getRBracLoc())) {
+    return false;
+  }
+  return isInNarrowScope(Ctor->getSourceRange()) &&
+         !hasDirectiveIn(Ctor->getSourceRange()) &&
+         isNarrowScopeRecord(Ctor->getParent());
+}
+
 template <class ATDWriter>
 int ASTExporter<ATDWriter>::FieldDeclTupleSize() {
   return ASTExporter::DeclaratorDeclTupleSize() + 1;
@@ -2555,7 +2791,9 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   bool isCopyConstructor = C && C->isCopyConstructor();
   bool isMoveConstructor = C && C->isMoveConstructor();
   // A user-provided lifetime constructor can be intentional even when its
-  // preprocessed body is empty. Copies and moves remain value operations.
+  // preprocessed body is empty. Copies and moves remain value operations, and
+  // so does a default constructor that only builds a value (see
+  // isValueDefaultConstructor).
   auto IsEmptyUserProvidedConstructor = [this](const CXXConstructorDecl *Ctor) {
     if (!Ctor || !Ctor->isUserProvided() || Ctor->isCopyConstructor() ||
         Ctor->isMoveConstructor() || Context.getDiagnostics().hasErrorOccurred()) {
@@ -2586,7 +2824,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
         return false;
       }
     }
-    return true;
+    return !isValueDefaultConstructor(CtorDefinition, Body);
   };
   bool IsEmptyUserConstructor = IsEmptyUserProvidedConstructor(C);
   bool HasConstructorExceptionSpec = false;

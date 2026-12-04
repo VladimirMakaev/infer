@@ -1,0 +1,1 @@
+src/caller.cpp, unused_item_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `Item*`)]

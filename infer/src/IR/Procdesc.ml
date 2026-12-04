@@ -1142,6 +1142,8 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     && formals_eq old_attrs.formals new_attrs.formals
     && [%equal: int list] old_attrs.unused_formals new_attrs.unused_formals
     && [%equal: (Pvar.t * Typ.t) list] old_attrs.globals new_attrs.globals
+    (* callers read this flag, which preprocessing can flip without changing the CFG *)
+    && Bool.equal old_attrs.is_cpp_empty_user_ctor new_attrs.is_cpp_empty_user_ctor
     && locals_eq old_attrs.locals new_attrs.locals
     && ( seed_exp_map () ;
          nodes_eq (get_nodes old_pdesc) (get_nodes new_pdesc) )
