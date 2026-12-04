@@ -691,9 +691,82 @@ end
 module InstrBridge = struct
   open Instr
 
+  (* A call to [__sil_metadata_<kind>] stands for the SIL metadata instruction of that kind (see
+     [ProcDecl.sil_metadata_name]); its arguments are the instruction's operands. *)
+  let metadata_to_sil lang sourcefile decls_env procname kind args textual_loc : Sil.instr_metadata
+      =
+    let loc = LocationBridge.to_sil sourcefile textual_loc in
+    let bad_arguments () =
+      textual_transformation_error textual_loc
+        ( lazy
+          (F.asprintf "unexpected arguments for the SIL metadata builtin %s: %a"
+             (ProcDecl.sil_metadata_name kind).name.value (Pp.comma_seq Exp.pp) args ) )
+    in
+    let var exp : Var.t =
+      match (exp : Exp.t) with
+      | Lvar _ | Var _ -> (
+        match ExpBridge.to_sil lang sourcefile decls_env procname exp with
+        | SilExp.Lvar pvar ->
+            Var.of_pvar pvar
+        | SilExp.Var id ->
+            Var.of_id id
+        | _ ->
+            bad_arguments () )
+      | _ ->
+          bad_arguments ()
+    in
+    let pvar exp =
+      match Var.get_pvar (var exp) with Some pvar -> pvar | None -> bad_arguments ()
+    in
+    let int (exp : Exp.t) =
+      match exp with Const (Int z) when Z.fits_int z -> Z.to_int z | _ -> bad_arguments ()
+    in
+    match (kind, args) with
+    | "abstract", [] ->
+        Abstract loc
+    | "catch_entry", [try_id] ->
+        CatchEntry {try_id= int try_id; loc}
+    | "exit_scope", vars ->
+        ExitScope (List.map vars ~f:var, loc)
+    | "nullify", [pv] ->
+        Nullify (pvar pv, loc)
+    | "loop_back_edge", [header_id] ->
+        LoopBackEdge {header_id= int header_id}
+    | "loop_entry", [header_id] ->
+        LoopEntry {header_id= int header_id}
+    | "loop_exit", [header_id] ->
+        LoopExit {header_id= int header_id}
+    | "skip", [] ->
+        Skip
+    | "try_entry", [try_id] ->
+        TryEntry {try_id= int try_id; loc}
+    | "try_exit", [try_id] ->
+        TryExit {try_id= int try_id; loc}
+    | "unevaluated_mention", pvars ->
+        UnevaluatedMention {pvars= List.map pvars ~f:pvar; loc}
+    | "variable_lifetime_begins", pv :: Exp.Typ typ :: structured_binding ->
+        let is_cpp_structured_binding =
+          match structured_binding with
+          | [] ->
+              false
+          | [flag] ->
+              int flag <> 0
+          | _ :: _ :: _ ->
+              bad_arguments ()
+        in
+        VariableLifetimeBegins
+          {pvar= pvar pv; typ= TypBridge.to_sil lang typ; loc; is_cpp_structured_binding}
+    | _ ->
+        bad_arguments ()
+
+
   let to_sil lang decls_env procname i : Sil.instr =
     let sourcefile = TextualDecls.source_file decls_env in
     match i with
+    | Let {exp= Call {proc; args}; loc} when Option.is_some (ProcDecl.sil_metadata_kind proc lang)
+      ->
+        let kind = Option.value_exn (ProcDecl.sil_metadata_kind proc lang) in
+        Metadata (metadata_to_sil lang sourcefile decls_env procname kind args loc)
     | Load {typ= None; loc} ->
         let msg =
           lazy

@@ -466,6 +466,14 @@ module ProcDecl : sig
   val is_variadic : t -> bool
 
   val is_builtin : QualifiedProcName.t -> Lang.t -> bool
+
+  val sil_metadata_name : string -> QualifiedProcName.t
+  (** [sil_metadata_name kind] names the builtin call that stands for a SIL metadata instruction of
+      this kind ([abstract], [exit_scope], [variable_lifetime_begins], ...) *)
+
+  val sil_metadata_kind : QualifiedProcName.t -> Lang.t -> string option
+  (** the SIL metadata kind a call to this procedure stands for, in the languages whose captures are
+      converted to Textual (C and Java) *)
 end
 
 module FieldDecl : sig

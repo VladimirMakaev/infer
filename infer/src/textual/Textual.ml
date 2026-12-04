@@ -1127,7 +1127,46 @@ module ProcDecl = struct
     [builtin_free; builtin_malloc; builtin_boxnew; builtin_boxdrop; builtin_rust_retag]
 
 
+  (* SIL metadata instructions (Sil.instr_metadata) have no Textual syntax. The Textual conversion of
+     C and Java captures prints each one as a call to [__sil_metadata_<kind>], and these calls are
+     read back as the metadata instruction, not as calls. *)
+  let sil_metadata_prefix = "__sil_metadata_"
+
+  let sil_metadata_kinds =
+    [ "abstract"
+    ; "catch_entry"
+    ; "exit_scope"
+    ; "nullify"
+    ; "loop_back_edge"
+    ; "loop_entry"
+    ; "loop_exit"
+    ; "skip"
+    ; "try_entry"
+    ; "try_exit"
+    ; "unevaluated_mention"
+    ; "variable_lifetime_begins" ]
+
+
+  let sil_metadata_name kind =
+    if not (List.mem sil_metadata_kinds kind ~equal:String.equal) then
+      L.die InternalError "unknown SIL metadata kind %s" kind ;
+    make_toplevel_name (sil_metadata_prefix ^ kind) Location.Unknown
+
+
+  let sil_metadata_kind ({enclosing_class; name} : QualifiedProcName.t) lang =
+    match (enclosing_class, (lang : Lang.t)) with
+    | TopLevel, (C | Java) ->
+        String.chop_prefix name.value ~prefix:sil_metadata_prefix
+        |> Option.filter ~f:(List.mem sil_metadata_kinds ~equal:String.equal)
+    | _ ->
+        None
+
+
+  let is_sil_metadata_builtin proc lang = Option.is_some (sil_metadata_kind proc lang)
+
   let is_builtin (proc : QualifiedProcName.t) lang =
+    is_sil_metadata_builtin proc lang
+    ||
     match lang with
     | Lang.C ->
         List.mem builtins ~equal:String.equal proc.name.value

@@ -417,18 +417,12 @@ end
 module InstrBridge = struct
   open Instr
 
-  let metadata_name s : QualifiedProcName.t =
-    { enclosing_class= TopLevel
-    ; name= {value= "__sil_metadata_" ^ s; loc= Location.Unknown}
-    ; metadata= None }
-
-
   let int_exp i = Exp.Const (Const.Int (Z.of_int i))
 
   let of_sil_metadata decls (meta : Sil.instr_metadata) =
     let lang = TextualDecls.lang decls in
     let call name loc args =
-      Let {id= None; exp= Exp.call_non_virtual (metadata_name name) args; loc}
+      Let {id= None; exp= Exp.call_non_virtual (ProcDecl.sil_metadata_name name) args; loc}
     in
     match meta with
     | Abstract loc ->
@@ -462,9 +456,12 @@ module InstrBridge = struct
     | UnevaluatedMention {pvars; loc} ->
         call "unevaluated_mention" (LocationBridge.of_sil loc)
           (List.map pvars ~f:(fun pvar -> Exp.Lvar (VarNameBridge.of_pvar lang pvar)))
-    | VariableLifetimeBegins {pvar; typ; loc} ->
+    | VariableLifetimeBegins {pvar; typ; loc; is_cpp_structured_binding} ->
+        (* a third argument, 1, marks a C++ structured binding, which Pulse does not treat as
+           uninitialized *)
         call "variable_lifetime_begins" (LocationBridge.of_sil loc)
-          [Exp.Lvar (VarNameBridge.of_pvar lang pvar); Typ (TypBridge.of_sil typ)]
+          ( [Exp.Lvar (VarNameBridge.of_pvar lang pvar); Exp.Typ (TypBridge.of_sil typ)]
+          @ if is_cpp_structured_binding then [int_exp 1] else [] )
 
 
   let of_sil decls tenv (i : Sil.instr) =
