@@ -270,11 +270,44 @@ module TypBridge = struct
     let desc : SilTyp.desc =
       match typ with
       | Int ->
-          Tint IInt (* FIXME: add size *)
+          Tint IInt
+      | IntKind k ->
+          Tint
+            ( match k with
+            | Char ->
+                IChar
+            | SChar ->
+                ISChar
+            | UChar ->
+                IUChar
+            | Bool ->
+                IBool
+            | Short ->
+                IShort
+            | UShort ->
+                IUShort
+            | UInt ->
+                IUInt
+            | Long ->
+                ILong
+            | ULong ->
+                IULong
+            | LongLong ->
+                ILongLong
+            | ULongLong ->
+                IULongLong
+            | I128 ->
+                I128
+            | U128 ->
+                IU128 )
       | Null ->
           Tint IInt
       | Float ->
-          Tfloat FFloat (* FIXME: add size *)
+          Tfloat FFloat
+      | FloatKind Double ->
+          Tfloat FDouble
+      | FloatKind LongDouble ->
+          Tfloat FLongDouble
       | Void ->
           Tvoid
       | Fun None ->

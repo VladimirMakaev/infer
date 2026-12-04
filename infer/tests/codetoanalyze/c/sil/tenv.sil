@@ -16,9 +16,9 @@ type int_or_float = {i: int; f: float}
 
 type nested = {d: data; count: int}
 
-type tagged = {as_int: int; as_double: float; as_char: int}
+type tagged = {as_int: int; as_double: float<double>; as_char: int<char>}
 
-type with_pointer = {ptr: *int; c: int}
+type with_pointer = {ptr: *int; c: int<char>}
 
 define use_struct(d: data) : int {
   #node_0: @[40:1]

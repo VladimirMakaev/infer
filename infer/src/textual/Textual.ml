@@ -773,9 +773,36 @@ module Attr = struct
 end
 
 module Typ = struct
+  (* SIL's integer and float kinds other than IInt and FFloat, which are [Int] and [Float] *)
+  type int_kind =
+    | Char
+    | SChar
+    | UChar
+    | Bool
+    | Short
+    | UShort
+    | UInt
+    | Long
+    | ULong
+    | LongLong
+    | ULongLong
+    | I128
+    | U128
+  [@@deriving equal, hash]
+
+  type float_kind = Double | LongDouble [@@deriving equal, hash]
+
+  let all_of_int_kind =
+    [Char; SChar; UChar; Bool; Short; UShort; UInt; Long; ULong; LongLong; ULongLong; I128; U128]
+
+
+  let all_of_float_kind = [Double; LongDouble]
+
   type t =
     | Int
     | Float
+    | IntKind of int_kind
+    | FloatKind of float_kind
     | Null
     | Void
     | Fun of function_prototype option
@@ -786,11 +813,65 @@ module Typ = struct
 
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal, hash]
 
+  (* the kinds as C writes them, as in [Typ.ikind_to_string] *)
+  let int_kind_name = function
+    | Char ->
+        "char"
+    | SChar ->
+        "signed char"
+    | UChar ->
+        "unsigned char"
+    | Bool ->
+        "bool"
+    | Short ->
+        "short"
+    | UShort ->
+        "unsigned short"
+    | UInt ->
+        "unsigned int"
+    | Long ->
+        "long"
+    | ULong ->
+        "unsigned long"
+    | LongLong ->
+        "long long"
+    | ULongLong ->
+        "unsigned long long"
+    | I128 ->
+        "__int128"
+    | U128 ->
+        "unsigned __int128"
+
+
+  let float_kind_name = function Double -> "double" | LongDouble -> "long double"
+
+  (* the type [int<kind>] stands for; [int<int>] is [int] *)
+  let int_of_kind_name = function
+    | "int" ->
+        Some Int
+    | name ->
+        List.find all_of_int_kind ~f:(fun k -> String.equal (int_kind_name k) name)
+        |> Option.map ~f:(fun k -> IntKind k)
+
+
+  (* the type [float<kind>] stands for; [float<float>] is [float] *)
+  let float_of_kind_name = function
+    | "float" ->
+        Some Float
+    | name ->
+        List.find all_of_float_kind ~f:(fun k -> String.equal (float_kind_name k) name)
+        |> Option.map ~f:(fun k -> FloatKind k)
+
+
   let rec pp fmt = function
     | Int ->
         F.pp_print_string fmt "int"
     | Float ->
         F.pp_print_string fmt "float"
+    | IntKind k ->
+        F.fprintf fmt "int<%s>" (int_kind_name k)
+    | FloatKind k ->
+        F.fprintf fmt "float<%s>" (float_kind_name k)
     | Null ->
         F.pp_print_string fmt "null"
     | Void ->

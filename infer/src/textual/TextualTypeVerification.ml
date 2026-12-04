@@ -70,9 +70,15 @@ let is_float_swift lang typ =
   else false
 
 
+(* integer kinds are compatible with each other, and so are float kinds, as in SIL *)
+
 (** is it safe to assign a value of type [given] to a variable of type [assigned] *)
+let as_int_or_float (t : Typ.t) : Typ.t =
+  match t with IntKind _ -> Int | FloatKind _ -> Float | t -> t
+
+
 let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
-  match (t1, t2) with
+  match (as_int_or_float t1, as_int_or_float t2) with
   | Int, Int ->
       true
   | (Int, typ | typ, Int) when is_any_type_llvm lang typ ->
@@ -134,7 +140,7 @@ let is_ptr_struct lang typ =
 
 let is_int lang typ =
   match typ with
-  | Typ.Int ->
+  | Typ.Int | Typ.IntKind _ ->
       true
   | Typ.Ptr _ when Textual.Lang.is_c lang || Textual.Lang.is_swift lang ->
       true

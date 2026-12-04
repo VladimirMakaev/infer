@@ -100,10 +100,42 @@ module TypBridge = struct
 
   let rec of_sil ({desc} : SilTyp.t) =
     match desc with
-    | Tint _ ->
-        Int (* TODO: check size and make Textual.Tint size aware *)
-    | Tfloat _ ->
+    | Tint ik -> (
+      match ik with
+      | IInt ->
+          Int
+      | IChar ->
+          IntKind Char
+      | ISChar ->
+          IntKind SChar
+      | IUChar ->
+          IntKind UChar
+      | IBool ->
+          IntKind Bool
+      | IShort ->
+          IntKind Short
+      | IUShort ->
+          IntKind UShort
+      | IUInt ->
+          IntKind UInt
+      | ILong ->
+          IntKind Long
+      | IULong ->
+          IntKind ULong
+      | ILongLong ->
+          IntKind LongLong
+      | IULongLong ->
+          IntKind ULongLong
+      | I128 ->
+          IntKind I128
+      | IU128 ->
+          IntKind U128 )
+    | Tfloat FFloat ->
         Float
+    | Tfloat FDouble ->
+        FloatKind Double
+    | Tfloat FLongDouble ->
+        FloatKind LongDouble
     | Tvoid ->
         Void
     | Tfun _ ->

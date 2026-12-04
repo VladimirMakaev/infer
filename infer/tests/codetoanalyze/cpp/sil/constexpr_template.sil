@@ -12,7 +12,7 @@ declare foo(int) : int
 
 declare X.X(*X) : void
 
-declare X.isZero(.lvalue_reference *X) : int
+declare X.isZero(.lvalue_reference *X) : int<bool>
 
 declare `lambda_constexpr_template.cpp:22_HASH`.`operator()`(.lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
@@ -43,7 +43,7 @@ define X.X(this: *X) : void {
       
 } @[11:8]
 
-define X.isZero(this: *X) : int {
+define X.isZero(this: *X) : int<bool> {
   #node_0: @[12:3]
       jmp node_1, node_2 @[12:3]
       

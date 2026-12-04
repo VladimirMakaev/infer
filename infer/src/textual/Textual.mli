@@ -289,9 +289,42 @@ module Attr : sig
 end
 
 module Typ : sig
+  (** The integer and float kinds of SIL other than [int] and [float], one for each of SIL's
+      [ikind]/[fkind], written as C writes them between angle brackets: [int<unsigned char>],
+      [int<long long>], [int<__int128>], [float<double>], [float<long double>], ... [int] and
+      [float] are SIL's [IInt] and [FFloat]; [int<int>] and [float<float>] also read as them.
+
+      A kind is the one the frontend gave SIL: clang types [wchar_t] as [int], [char16_t] and
+      [char32_t] as [int<unsigned short>] and [int<unsigned int>], and [_Float16] as [void]; Java's
+      [byte] is [int<signed char>], its [char] is [int<unsigned short>], and the Java frontend types
+      a [(byte)] cast as [int<bool>]. *)
+  type int_kind =
+    | Char
+    | SChar
+    | UChar
+    | Bool
+    | Short
+    | UShort
+    | UInt
+    | Long
+    | ULong
+    | LongLong
+    | ULongLong
+    | I128
+    | U128
+  [@@deriving equal]
+
+  val all_of_int_kind : int_kind list
+
+  type float_kind = Double | LongDouble [@@deriving equal]
+
+  val all_of_float_kind : float_kind list
+
   type t =
-    | Int  (** integer type *)
-    | Float  (** float type *)
+    | Int  (** integer type: SIL's IInt *)
+    | Float  (** float type: SIL's FFloat *)
+    | IntKind of int_kind  (** any other integer kind *)
+    | FloatKind of float_kind  (** any other float kind *)
     | Null
     | Void  (** void type *)
     | Fun of function_prototype option  (** function type *)
@@ -303,6 +336,16 @@ module Typ : sig
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal]
 
   val pp : F.formatter -> t -> unit
+
+  val int_kind_name : int_kind -> string
+
+  val float_kind_name : float_kind -> string
+
+  val int_of_kind_name : string -> t option
+  (** the type [int<name>] stands for: [Int] for [int], else the integer kind C names [name] *)
+
+  val float_of_kind_name : string -> t option
+  (** the type [float<name>] stands for: [Float] for [float], else the float kind C names [name] *)
 
   type annotated = {typ: t; attributes: Attr.t list}
 

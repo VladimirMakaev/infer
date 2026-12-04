@@ -1,0 +1,8 @@
+define .static Kinds.kinds_C_S_S_I_L_B_F_D(b: int<signed char>, c: int<unsigned short>, s: int<short>, i: int, l: int<long>, z: int<bool>, f: float, d: float<double>) : int
+define .static Kinds.toChar_I(i: int) : int<unsigned short>
+define .static Kinds.toDouble_F(f: float) : float<double>
+define .static Kinds.widen_I(i: int) : int<long>
+define Kinds.__sil_java_constructor(this: *Kinds) : void
+ret __sil_cast(<float<double>>, n0)
+ret __sil_cast(<int<long>>, n0)
+ret __sil_cast(<int<unsigned short>>, n0)

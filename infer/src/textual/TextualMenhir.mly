@@ -312,6 +312,18 @@ base_typ:
     { Typ.Void }
   | name=tname
     { Typ.Struct name }
+  | INT LABRACKET kind=kind_name RABRACKET
+    { match Typ.int_of_kind_name kind with
+      | Some typ ->
+          typ
+      | None ->
+          raise (SpecialSyntaxError (location_of_pos $startpos(kind), "unknown integer kind " ^ kind)) }
+  | FLOAT LABRACKET kind=kind_name RABRACKET
+    { match Typ.float_of_kind_name kind with
+      | Some typ ->
+          typ
+      | None ->
+          raise (SpecialSyntaxError (location_of_pos $startpos(kind), "unknown float kind " ^ kind)) }
   | typ=base_typ LSBRACKET RSBRACKET
     { Typ.Array typ }
   | LPAREN typ=typ RPAREN
@@ -320,6 +332,16 @@ base_typ:
     { Typ.Fun (Some {params_type; return_type}) }
   | FUNTYPE
     { Typ.Fun None}
+
+(* an integer or float kind as C writes it: [unsigned char], [long long], [long double], ... *)
+kind_name:
+  | words=nonempty_list(kind_word)
+    { String.concat ~sep:" " words }
+
+kind_word:
+  | x=IDENT { x }
+  | INT { "int" }
+  | FLOAT { "float" }
 
 typ:
   | typ=base_typ
