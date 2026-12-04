@@ -521,8 +521,11 @@ module InstrBridge = struct
         let exp2 = ExpBridge.of_sil decls tenv e2 in
         let loc = LocationBridge.of_sil loc in
         Store {exp1; typ; exp2; loc}
-    | Prune (e, loc, _, _) ->
-        Prune {exp= ExpBridge.of_sil decls tenv e; loc= LocationBridge.of_sil loc}
+    | Prune (e, loc, is_then_branch, if_kind) ->
+        Prune
+          { exp= ExpBridge.of_sil decls tenv e
+          ; attributes= TextualSil.PruneAttributes.of_sil ~is_then_branch if_kind
+          ; loc= LocationBridge.of_sil loc }
     | Call ((id, _), Const (Cfun pname), (SilExp.Sizeof {typ= {desc= Tstruct name}}, _) :: _, loc, _)
       when String.equal (SilProcname.to_simplified_string pname) "__new()" ->
         let typ = Typ.Struct (TypeNameBridge.of_sil name) in

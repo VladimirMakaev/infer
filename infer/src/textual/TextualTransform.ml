@@ -861,13 +861,15 @@ module RemoveIf = struct
           L.die InternalError "0 disjuncts is not possible"
       | [conjuncts], Jump [target] when Int.equal (predecessors_count target.label) 1 ->
           (* we can directly add the prune instructions in the target *)
-          let instrs = List.map conjuncts ~f:(fun exp -> Instr.Prune {exp; loc}) in
+          let instrs = List.map conjuncts ~f:(fun exp -> Instr.Prune {exp; attributes= []; loc}) in
           ([], [target.label], NodeName.Map.add target.label instrs patch)
       | _ ->
           let extra_nodes =
             List.rev_map disjuncts ~f:(fun conjuncts : Node.t ->
                 let label = fresh_label () in
-                let instrs = List.map conjuncts ~f:(fun exp -> Instr.Prune {exp; loc}) in
+                let instrs =
+                  List.map conjuncts ~f:(fun exp -> Instr.Prune {exp; attributes= []; loc})
+                in
                 { label
                 ; ssa_parameters= []
                 ; exn_succs= []
@@ -1085,9 +1087,9 @@ let remove_effects_in_subexprs lang decls_env module_ =
         let exp1, state = flatten_exp loc exp1 state in
         let exp2, state = flatten_exp loc exp2 state in
         State.push_instr (Store {args with exp1; exp2}) state
-    | Prune {exp; loc} ->
+    | Prune ({exp; loc} as args) ->
         let exp, state = flatten_exp loc exp state in
-        State.push_instr (Prune {exp; loc}) state
+        State.push_instr (Prune {args with exp}) state
     | Let {id; exp= Call {proc; args; kind; caller_ret_annots}; loc}
       when not (ProcDecl.is_side_effect_free_sil_expr proc) ->
         let args, state = flatten_exp_list loc args state in

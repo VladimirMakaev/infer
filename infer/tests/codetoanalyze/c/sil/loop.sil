@@ -31,11 +31,11 @@ define sum(n: int) : int {
       jmp node_6, node_7 @[11:14]
       
   #node_6: @[11:10]
-      prune __sil_lt(n1, n2) @[11:10]
+      prune .while __sil_lt(n1, n2) @[11:10]
       jmp node_8 @[11:10]
       
   #node_7: @[11:10]
-      prune __sil_lnot(__sil_lt(n1, n2)) @[11:10]
+      prune .false .while __sil_lnot(__sil_lt(n1, n2)) @[11:10]
       jmp node_2 @[11:10]
       
   #node_9: @[13:5]

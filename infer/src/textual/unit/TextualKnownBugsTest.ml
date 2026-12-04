@@ -432,7 +432,7 @@ let branch_proc cfg ~same_ident =
         ; ret_store f Exp.zero StdTyp.int ] ]
 
 
-let%expect_test "known bug F11: prune polarity and node kinds do not survive the round trip" =
+let%expect_test "F11: prune polarity and node kinds survive the round trip" =
   let cfg = new_cfg () in
   let pdesc = branch_proc cfg ~same_ident:false in
   print_nodes pdesc ;
@@ -449,7 +449,7 @@ let%expect_test "known bug F11: prune polarity and node kinds do not survive the
     node 2 exit
     node 3 stmt
     node 4 prune(true, if) Prune(true, if)
-    node 5 prune(true, if) Prune(true, if)
+    node 5 prune(false, if) Prune(false, if)
     |}]
 
 
@@ -619,7 +619,7 @@ let%expect_test "known bug T17a: one SIL ident loaded in both prune nodes is ass
           n0:int = load &b @?
           prune n0 @?
           n1:int = load &b @?
-          prune __sil_lnot(n1) @?
+          prune .false __sil_lnot(n1) @?
     --
     ACCEPTED
     |}]

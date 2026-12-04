@@ -41,11 +41,11 @@ define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int {
       jmp node_7, node_8 @[10:23]
       
   #node_7: @[10:19]
-      prune __sil_lt(n2, n3) @[10:19]
+      prune .for __sil_lt(n2, n3) @[10:19]
       jmp node_9 @[10:19]
       
   #node_8: @[10:19]
-      prune __sil_lnot(__sil_lt(n2, n3)) @[10:19]
+      prune .false .for __sil_lnot(__sil_lt(n2, n3)) @[10:19]
       jmp node_2 @[10:19]
       
   #node_9: @[11:5]

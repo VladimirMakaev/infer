@@ -1696,7 +1696,7 @@ module Instr = struct
   type t =
     | Load of {id: Ident.t; exp: Exp.t; typ: Typ.t option; loc: Location.t}
     | Store of {exp1: Exp.t; typ: Typ.t option; exp2: Exp.t; loc: Location.t}
-    | Prune of {exp: Exp.t; loc: Location.t}
+    | Prune of {exp: Exp.t; attributes: Attr.t list; loc: Location.t}
     | Let of {id: Ident.t option; exp: Exp.t; loc: Location.t}
 
   let loc = function Load {loc} | Store {loc} | Prune {loc} | Let {loc} -> loc
@@ -1718,8 +1718,12 @@ module Instr = struct
         F.fprintf fmt "store %a <- %a%a" Exp.pp exp1 Exp.pp exp2
           (Location.pp_optional show_location)
           loc
-    | Prune {exp; loc} ->
-        F.fprintf fmt "prune %a%a" Exp.pp exp (Location.pp_optional show_location) loc
+    | Prune {exp; attributes; loc} ->
+        F.fprintf fmt "prune %a%a%a"
+          (fun fmt -> List.iter ~f:(F.fprintf fmt "%a " Attr.pp))
+          attributes Exp.pp exp
+          (Location.pp_optional show_location)
+          loc
     | Let {id= None; exp; loc} ->
         F.fprintf fmt "_ = %a%a" Exp.pp exp (Location.pp_optional show_location) loc
     | Let {id= Some id; exp; loc} ->

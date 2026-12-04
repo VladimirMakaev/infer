@@ -51,7 +51,7 @@ define .plain_name = "count_args<int,_int,_int>" `count_args<int,_int,_int>{3795
       jmp node_5 @[10:7]
       
   #node_2: @[10:7]
-      prune __sil_lnot(__sil_eq(3, __sil_cast(<int<unsigned long>>, 0))) @[10:7]
+      prune .false __sil_lnot(__sil_eq(3, __sil_cast(<int<unsigned long>>, 0))) @[10:7]
       jmp node_4 @[10:7]
       
   #node_5: @[11:5]

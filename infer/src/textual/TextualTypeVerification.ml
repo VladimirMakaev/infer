@@ -1087,10 +1087,10 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
                ~loc
            in
            Instr.Store {exp1; typ= Some typ; exp2; loc} )
-  | Prune {exp; loc} ->
+  | Prune {exp; attributes; loc} ->
       let* () = set_location loc in
       let+ exp = typecheck_exp exp ~check:(sub_int lang) ~expected:(SubTypeOf Int) ~loc in
-      Instr.Prune {exp; loc}
+      Instr.Prune {exp; attributes; loc}
   | Let {id; exp; loc} ->
       let* () = set_location loc in
       let* exp, typ = typeof_exp exp in

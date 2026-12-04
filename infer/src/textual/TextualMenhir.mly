@@ -77,6 +77,10 @@
 
 %right OR
 %right AND
+(* after [prune], an attribute is the prune's: the attributes of an annotated closure, the only
+   expression that starts with [.], are not read there (see [prune_attributes]) *)
+%nonassoc no_more_prune_attributes
+%nonassoc DOT
 
 %start <Textual.SourceFile.t -> Textual.Module.t> main
 %type <Attr.t> attribute
@@ -360,6 +364,21 @@ annots:
   | l=annot*
     { l }
 
+(* The attributes of a prune. Its condition can start with [.] only as an annotated closure, which
+   is never a condition: reading another attribute is preferred to ending the list. *)
+prune_attributes:
+  | %prec no_more_prune_attributes
+    { [] }
+  | a=prune_attribute l=prune_attributes
+    { a :: l }
+
+(* [false] is a keyword, and the attribute of a prune on the else-branch of its condition *)
+prune_attribute:
+  | DOT FALSE
+    { {Attr.name="false"; values=[]; loc=location_of_pos $startpos} }
+  | a=annot
+    { a }
+
 annot:
   | DOT name=ident values=annot_value
     { let loc = location_of_pos $startpos(name) in
@@ -430,10 +449,10 @@ instruction:
       Instr.Store {exp1; exp2; typ=Some typ; loc=location_of_pos $startpos } }
   | STORE exp1=expression ASSIGN exp2=expression
     { Instr.Store {exp1; exp2; typ=None; loc=location_of_pos $startpos } }
-  | PRUNE exp=expression
-    { Instr.Prune {exp; loc=location_of_pos $startpos} }
-  | PRUNE NOT exp=expression
-    { Instr.Prune {exp=Exp.not exp; loc=location_of_pos $startpos} }
+  | PRUNE attributes=prune_attributes exp=expression
+    { Instr.Prune {exp; attributes; loc=location_of_pos $startpos} }
+  | PRUNE attributes=prune_attributes NOT exp=expression
+    { Instr.Prune {exp=Exp.not exp; attributes; loc=location_of_pos $startpos} }
   | id=LOCAL EQ exp=expression
     { Instr.Let { id= Some (Ident.of_int id); exp; loc=location_of_pos $startpos } }
   | WILDCARD EQ exp=expression

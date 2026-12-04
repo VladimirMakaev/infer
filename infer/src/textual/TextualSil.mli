@@ -24,6 +24,12 @@ val module_to_sil :
     translating a procedure is returned as a transformation error located at that procedure instead
     of being raised. *)
 
+module PruneAttributes : sig
+  val of_sil : is_then_branch:bool -> Sil.if_kind -> Textual.Attr.t list
+  (** the attributes printed on a SIL prune: [.false] on the else-branch of its condition, and the
+      kind of the condition unless it is an [if] *)
+end
+
 val dump_module : show_location:bool -> filename:string -> Textual.Module.t -> unit
 (** generate a .sil file with name [filename] with all the content of the input module *)
 

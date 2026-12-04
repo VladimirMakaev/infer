@@ -936,6 +936,51 @@ module ExpBridge = struct
     aux exp
 end
 
+(* The attributes of a prune: [.false] on the else-branch of its condition, and the kind of the
+   condition by the name of its [Sil.if_kind]. The then-branch of an [if] has none. *)
+module PruneAttributes = struct
+  let kinds : (string * Sil.if_kind) list =
+    [ ("bexp", Ik_bexp)
+    ; ("compexch", Ik_compexch)
+    ; ("dowhile", Ik_dowhile)
+    ; ("for", Ik_for)
+    ; ("if", Ik_if)
+    ; ("land_lor", Ik_land_lor)
+    ; ("while", Ik_while)
+    ; ("switch", Ik_switch)
+    ; ("switch_exhaustive_fallback", Ik_switch_exhaustive_fallback) ]
+
+
+  let else_branch = "false"
+
+  let of_sil ~is_then_branch (if_kind : Sil.if_kind) =
+    let branch = if is_then_branch then [] else [Attr.mk else_branch] in
+    let kind =
+      match if_kind with
+      | Ik_if ->
+          []
+      | _ ->
+          List.find_map_exn kinds ~f:(fun (name, kind) ->
+              Option.some_if (Sil.equal_if_kind kind if_kind) name )
+          |> Attr.mk |> List.return
+    in
+    branch @ kind
+
+
+  (** the branch and the kind the attributes of a prune name, or the attribute that names neither *)
+  let to_sil (attributes : Attr.t list) =
+    List.fold_result attributes ~init:(true, Sil.Ik_if)
+      ~f:(fun (is_then_branch, if_kind) (attr : Attr.t) ->
+        if not (List.is_empty attr.values) then Error attr
+        else if String.equal attr.name else_branch then Ok (false, if_kind)
+        else
+          match List.Assoc.find kinds ~equal:String.equal attr.name with
+          | Some if_kind ->
+              Ok (is_then_branch, if_kind)
+          | None ->
+              Error attr )
+end
+
 module InstrBridge = struct
   open Instr
 
@@ -1041,10 +1086,15 @@ module InstrBridge = struct
         let e2 = ExpBridge.to_sil lang sourcefile decls_env procname exp2 in
         let loc = LocationBridge.to_sil sourcefile loc in
         Store {e1; typ; e2; loc}
-    | Prune {exp; loc} ->
+    | Prune {exp; attributes; loc= textual_loc} -> (
         let e = ExpBridge.to_sil lang sourcefile decls_env procname exp in
-        let loc = LocationBridge.to_sil sourcefile loc in
-        Prune (e, loc, true, Ik_if)
+        let loc = LocationBridge.to_sil sourcefile textual_loc in
+        match PruneAttributes.to_sil attributes with
+        | Ok (is_then_branch, if_kind) ->
+            Prune (e, loc, is_then_branch, if_kind)
+        | Error attr ->
+            textual_transformation_error textual_loc
+              (lazy (Format.asprintf "unknown attribute %a on a prune" Attr.pp attr)) )
     | Let {id= None} ->
         L.die InternalError
           "to_sil should come after type transformation remove_effects_in_subexprs: %a in %a"
@@ -1374,12 +1424,20 @@ module NodeBridge = struct
     in
     let nkind =
       match
-        List.find_map ~f:(function Sil.Prune (_, _, branch, _) -> Some branch | _ -> None) instrs
+        List.find_map instrs ~f:(function
+          | Sil.Prune (_, _, branch, if_kind) ->
+              Some (branch, if_kind)
+          | _ ->
+              None )
       with
-      | Some branch ->
-          (* This is incomplete as Textual cannot distinguish between if/loops as well as the branch condition for now.*)
-          let if_kind = Sil.Ik_if in
-          SilProcdesc.Node.Prune_node (branch, if_kind, PruneNodeKind_MethodBody)
+      | Some (branch, if_kind) ->
+          (* the clang frontend names the branch in the node kind as well; it is only described *)
+          let prune_node_kind : SilProcdesc.Node.prune_node_kind =
+            if not (Lang.is_c lang) then PruneNodeKind_MethodBody
+            else if branch then PruneNodeKind_TrueBranch
+            else PruneNodeKind_FalseBranch
+          in
+          SilProcdesc.Node.Prune_node (branch, if_kind, prune_node_kind)
       | None ->
           SilProcdesc.Node.Stmt_node MethodBody
     in

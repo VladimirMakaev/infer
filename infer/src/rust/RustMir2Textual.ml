@@ -651,7 +651,9 @@ let mk_switch_block from_block_id op_exp (literal, block_id) =
       (Format.asprintf "Switch_%d__%a" from_block_id Z.pp_print (scalar_to_int literal))
   in
   let prune_exp = mk_switch_prune_exp op_exp literal in
-  let instrs = [Textual.Instr.Prune {exp= prune_exp; loc= Textual.Location.Unknown}] in
+  let instrs =
+    [Textual.Instr.Prune {exp= prune_exp; attributes= []; loc= Textual.Location.Unknown}]
+  in
   let node_call_here : Textual.Terminator.node_call = {label; ssa_args= []} in
   let ssa_parameters = [] in
   let exn_succs = [] in
@@ -669,7 +671,7 @@ let mk_switch_block_otherwise from_block_id block_id prune_exps =
     List.map prune_exps ~f:(fun exp ->
         let proc = Textual.ProcDecl.of_unop IR.Unop.LNot in
         let call = Textual.Exp.call_non_virtual proc [exp] in
-        Textual.Instr.Prune {exp= call; loc= Textual.Location.Unknown} )
+        Textual.Instr.Prune {exp= call; attributes= []; loc= Textual.Location.Unknown} )
   in
   let node_call_here : Textual.Terminator.node_call = {label; ssa_args= []} in
   let ssa_parameters = [] in

@@ -199,6 +199,9 @@ module Attr : sig
 
   val mk_source_language : Lang.t -> t
 
+  val mk : string -> t
+  (** an attribute without values, [.name] *)
+
   val mk_static : t
 
   val mk_weak : t
@@ -626,7 +629,9 @@ module Instr : sig
         (** id <- *exp with *exp:typ *)
     | Store of {exp1: Exp.t; typ: Typ.t option; exp2: Exp.t; loc: Location.t}
         (** *exp1 <- exp2 with exp2:typ *)
-    | Prune of {exp: Exp.t; loc: Location.t}  (** assume exp *)
+    | Prune of {exp: Exp.t; attributes: Attr.t list; loc: Location.t}
+        (** assume exp; [attributes] say which branch of which SIL condition the prune is, when it
+            is not the then-branch of an [if]: [.false] and the condition kind, e.g. [.bexp] *)
     | Let of {id: Ident.t option; exp: Exp.t; loc: Location.t}  (** id = exp or _ = exp *)
   (* Remark that because Sil operations (add, mult...) are calls, we let the Textual programmer put
      expression in local variables, while SIL forbid that. The to_sil transformation will have to

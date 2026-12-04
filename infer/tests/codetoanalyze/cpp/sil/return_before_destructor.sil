@@ -109,7 +109,7 @@ define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p
       jmp node_4 @[41:5]
       
   #node_6: @[40:7]
-      prune __sil_lnot(__sil_eq(n5, 0)) @[40:7]
+      prune .false __sil_lnot(__sil_eq(n5, 0)) @[40:7]
       jmp node_4 @[40:7]
       
 } @[38:1]

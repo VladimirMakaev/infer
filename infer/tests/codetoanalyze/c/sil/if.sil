@@ -25,7 +25,7 @@ define max(x: int, y: int) : int {
       jmp node_5 @[9:7]
       
   #node_2: @[9:7]
-      prune __sil_lnot(__sil_gt(n0, n1)) @[9:7]
+      prune .false __sil_lnot(__sil_gt(n0, n1)) @[9:7]
       jmp node_6 @[9:7]
       
   #node_5: @[10:5]
@@ -69,7 +69,7 @@ define abs(x: int) : int {
       jmp node_5 @[18:5]
       
   #node_2: @[17:7]
-      prune __sil_lnot(__sil_lt(n1, 0)) @[17:7]
+      prune .false __sil_lnot(__sil_lt(n1, 0)) @[17:7]
       jmp node_5 @[17:7]
       
 } @[16:1]

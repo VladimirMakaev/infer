@@ -74,7 +74,7 @@ define roundtrip_null_unless_zero(c: *int, pp: **int) : void {
       jmp node_5 @[42:7]
       
   #node_2: @[42:7]
-      prune __sil_lnot(__sil_eq(n1, 0)) @[42:7]
+      prune .false __sil_lnot(__sil_eq(n1, 0)) @[42:7]
       jmp node_4 @[42:7]
       
   #node_5: @[43:5]
