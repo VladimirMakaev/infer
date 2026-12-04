@@ -639,6 +639,39 @@ type t =
 
 let is_c = function C _ -> true | _ -> false
 
+let to_function_type_name = function
+  | C csig ->
+      Some (Typ.CFunction csig)
+  | ObjC_Cpp {class_name; kind= CPPMethod mangled; method_name; parameters; template_args} ->
+      Some
+        (Typ.CppStaticMethod
+           { cpp_class_name= class_name
+           ; cpp_method_name= method_name
+           ; cpp_mangled= mangled
+           ; cpp_parameters=
+               List.map parameters ~f:(fun cpp_parameter_class -> {Typ.cpp_parameter_class})
+           ; cpp_template_args= template_args } )
+  | _ ->
+      None
+
+
+let of_function_type_name : Typ.Name.t -> t option = function
+  | CFunction csig ->
+      Some (C csig)
+  | CppStaticMethod {cpp_class_name; cpp_method_name; cpp_mangled; cpp_parameters; cpp_template_args}
+    ->
+      Some
+        (ObjC_Cpp
+           { class_name= cpp_class_name
+           ; kind= CPPMethod cpp_mangled
+           ; method_name= cpp_method_name
+           ; parameters=
+               List.map cpp_parameters ~f:(fun {Typ.cpp_parameter_class} -> cpp_parameter_class)
+           ; template_args= cpp_template_args } )
+  | _ ->
+      None
+
+
 let is_erlang_unsupported name =
   match name with
   | Erlang {module_name; _} ->

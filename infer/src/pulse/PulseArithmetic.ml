@@ -146,6 +146,14 @@ let and_dynamic_type_is v t ?source_file astate =
 
 let get_dynamic_type v astate = Formula.get_dynamic_type v astate.AbductiveDomain.path_condition
 
+let get_function_of_pointer v astate =
+  match get_dynamic_type v astate with
+  | Some {typ= {desc= Tstruct name}} ->
+      Procname.of_function_type_name name
+  | _ ->
+      None
+
+
 (* this is just to ease migration of previous calls to PulseOperations.add_dynamic_type, which can't fail *)
 let and_dynamic_type_is_unsafe v t ?source_file location astate =
   let phi =

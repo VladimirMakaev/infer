@@ -713,7 +713,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let sil_loc =
       CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
     in
-    let name_info, decl_ptr, _ = CAst_utils.get_info_from_decl_ref decl_ref in
+    let name_info, decl_ptr, qual_type = CAst_utils.get_info_from_decl_ref decl_ref in
     let decl_opt = CAst_utils.get_function_decl_with_body decl_ptr in
     Option.iter ~f:(call_translation context) decl_opt ;
     let method_name = CAst_utils.get_unqualified_name name_info in
@@ -788,6 +788,26 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             CMethod_trans.create_procdesc_with_pointer context decl_ptr (Some class_typename)
               method_name
     in
+    let is_weak decl =
+      List.exists (Clang_ast_proj.get_decl_tuple decl).di_attributes ~f:(function
+        | `WeakAttr _ | `WeakImportAttr _ | `WeakRefAttr _ ->
+            true
+        | _ ->
+            false )
+    in
+    let return =
+      if
+        is_instance_method
+        || (Option.is_none decl_opt && Option.exists (CAst_utils.get_decl decl_ptr) ~f:is_weak)
+      then
+        (* the address of a weak method that is not defined here is null if no definition is
+           linked: it is not known *)
+        this_exp_typ
+      else
+        (* a static method has no object: as for a function, the expression denotes the method
+           itself, whose address is taken when it is not called, eg in [f = &C::m] *)
+        (Exp.Const (Const.Cfun pname), CType_decl.qual_type_to_sil_type context.tenv qual_type)
+    in
     let is_cpp_call_virtual =
       match ms_opt with Some {CMethodSignature.is_cpp_virtual} -> is_cpp_virtual | None -> false
     in
@@ -798,7 +818,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       | DeclRefExpr ->
           {empty_control with instrs= this_instrs}
     in
-    mk_trans_result ~is_cpp_call_virtual ~method_name:pname ?method_signature:ms_opt this_exp_typ
+    mk_trans_result ~is_cpp_call_virtual ~method_name:pname ?method_signature:ms_opt return
       context_control_with_this
 
 

@@ -565,9 +565,12 @@ and record_closure astate (path : PathContext.t) loc procname
         let typ = Typ.mk (Typ.Tstruct (Typ.ObjcBlock bsig)) in
         let astate = PulseArithmetic.and_dynamic_type_is_unsafe closure_addr typ loc astate in
         AbductiveDomain.add_block_source closure_addr bsig.name astate
-    | _, Procname.C csig ->
-        let typ = Typ.mk (Typ.Tstruct (Typ.CFunction csig)) in
-        PulseArithmetic.and_dynamic_type_is_unsafe closure_addr typ loc astate
+    | _, (Procname.C _ | Procname.ObjC_Cpp _) -> (
+      match Procname.to_function_type_name procname with
+      | Some name ->
+          PulseArithmetic.and_dynamic_type_is_unsafe closure_addr (Typ.mk (Tstruct name)) loc astate
+      | None ->
+          astate )
     | _, Procname.Swift swift_procname ->
         let typ =
           Typ.mk (Typ.Tstruct (Typ.SwiftClosure (SwiftProcname.get_function_name swift_procname)))
@@ -576,7 +579,17 @@ and record_closure astate (path : PathContext.t) loc procname
     | _ ->
         astate
   in
-  let** astate = PulseArithmetic.and_positive closure_addr astate in
+  let** astate =
+    match procname with
+    | Procname.ObjC_Cpp _ when not (Procname.is_cpp_lambda procname) ->
+        (* A static method is not null either, but that is stated only where a call through the
+           pointer reaches the method's body ([PulseSpecialization.apply]). Where Pulse cannot follow
+           the call, the pointer is left unknown, so that a callee guarding the call with a null
+           check keeps the path where the call is not made. *)
+        Sat (Ok astate)
+    | _ ->
+        PulseArithmetic.and_positive closure_addr astate
+  in
   let store_captured_var result (exp, {CapturedVar.pvar= var; typ; capture_mode}) =
     let captured_data =
       {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}

@@ -1,0 +1,115 @@
+/* @generated */
+digraph cfg {
+"address_of#static_method_pointer#.0540003f9e59e0ec_1" [label="1: Start static_method_pointer::address_of\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "address_of#static_method_pointer#.0540003f9e59e0ec_1" -> "address_of#static_method_pointer#.0540003f9e59e0ec_3" ;
+"address_of#static_method_pointer#.0540003f9e59e0ec_2" [label="2: Exit static_method_pointer::address_of \n  " color=yellow style=filled]
+	
+
+"address_of#static_method_pointer#.0540003f9e59e0ec_3" [label="3:  Return Stmt \n   *&return:_fn_(*)=_fun_static_method_pointer::Callbacks::square [line 18, column 19]\n " shape="box"]
+	
+
+	 "address_of#static_method_pointer#.0540003f9e59e0ec_3" -> "address_of#static_method_pointer#.0540003f9e59e0ec_2" ;
+"call_selected_overload#static_met.c01182c066cefd51_1" [label="1: Start static_method_pointer::call_selected_overload\nFormals:  x:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "call_selected_overload#static_met.c01182c066cefd51_1" -> "call_selected_overload#static_met.c01182c066cefd51_3" ;
+"call_selected_overload#static_met.c01182c066cefd51_2" [label="2: Exit static_method_pointer::call_selected_overload \n  " color=yellow style=filled]
+	
+
+"call_selected_overload#static_met.c01182c066cefd51_3" [label="3:  Return Stmt \n   n$1=*&x:int [line 32, column 78]\n  n$2=_fun_static_method_pointer::Overloads::pick(n$1:int) [line 32, column 44]\n " shape="box"]
+	
+
+	 "call_selected_overload#static_met.c01182c066cefd51_3" -> "call_selected_overload#static_met.c01182c066cefd51_4" ;
+"call_selected_overload#static_met.c01182c066cefd51_4" [label="4:  Return Stmt \n   *&return:int=n$2 [line 32, column 37]\n " shape="box"]
+	
+
+	 "call_selected_overload#static_met.c01182c066cefd51_4" -> "call_selected_overload#static_met.c01182c066cefd51_2" ;
+"call_through_pointer#static_metho.f2070265481e8a79_1" [label="1: Start static_method_pointer::call_through_pointer\nFormals:  x:int\nLocals:  f:_fn_(*) \n  " color=yellow style=filled]
+	
+
+	 "call_through_pointer#static_metho.f2070265481e8a79_1" -> "call_through_pointer#static_metho.f2070265481e8a79_5" ;
+"call_through_pointer#static_metho.f2070265481e8a79_2" [label="2: Exit static_method_pointer::call_through_pointer \n  " color=yellow style=filled]
+	
+
+"call_through_pointer#static_metho.f2070265481e8a79_3" [label="3:  Return Stmt \n   n$0=*&f:_fn_(*) [line 24, column 10]\n  n$1=*&x:int [line 24, column 12]\n  n$2=_fun___call_c_function_ptr(n$0:(_fn_ [int] -> int),n$1:int) [line 24, column 10]\n " shape="box"]
+	
+
+	 "call_through_pointer#static_metho.f2070265481e8a79_3" -> "call_through_pointer#static_metho.f2070265481e8a79_4" ;
+"call_through_pointer#static_metho.f2070265481e8a79_4" [label="4:  Return Stmt \n   *&return:int=n$2 [line 24, column 3]\n " shape="box"]
+	
+
+	 "call_through_pointer#static_metho.f2070265481e8a79_4" -> "call_through_pointer#static_metho.f2070265481e8a79_2" ;
+"call_through_pointer#static_metho.f2070265481e8a79_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(f:_fn_(*)); [line 23, column 3]\n  *&f:_fn_(*)=_fun_static_method_pointer::Callbacks::square [line 23, column 3]\n " shape="box"]
+	
+
+	 "call_through_pointer#static_metho.f2070265481e8a79_5" -> "call_through_pointer#static_metho.f2070265481e8a79_3" ;
+"implicit_decay#static_method_poin.b7c1debb92bc7a1d_1" [label="1: Start static_method_pointer::implicit_decay\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "implicit_decay#static_method_poin.b7c1debb92bc7a1d_1" -> "implicit_decay#static_method_poin.b7c1debb92bc7a1d_3" ;
+"implicit_decay#static_method_poin.b7c1debb92bc7a1d_2" [label="2: Exit static_method_pointer::implicit_decay \n  " color=yellow style=filled]
+	
+
+"implicit_decay#static_method_poin.b7c1debb92bc7a1d_3" [label="3:  Return Stmt \n   *&return:_fn_(*)=_fun_static_method_pointer::Callbacks::square [line 16, column 23]\n " shape="box"]
+	
+
+	 "implicit_decay#static_method_poin.b7c1debb92bc7a1d_3" -> "implicit_decay#static_method_poin.b7c1debb92bc7a1d_2" ;
+"through_object#static_method_poin.6ec7beff85a3e8ae_1" [label="1: Start static_method_pointer::through_object\nFormals:  c:static_method_pointer::Callbacks&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "through_object#static_method_poin.6ec7beff85a3e8ae_1" -> "through_object#static_method_poin.6ec7beff85a3e8ae_3" ;
+"through_object#static_method_poin.6ec7beff85a3e8ae_2" [label="2: Exit static_method_pointer::through_object \n  " color=yellow style=filled]
+	
+
+"through_object#static_method_poin.6ec7beff85a3e8ae_3" [label="3:  Return Stmt \n   n$0=*&c:static_method_pointer::Callbacks& [line 20, column 42]\n " shape="box"]
+	
+
+	 "through_object#static_method_poin.6ec7beff85a3e8ae_3" -> "through_object#static_method_poin.6ec7beff85a3e8ae_4" ;
+"through_object#static_method_poin.6ec7beff85a3e8ae_4" [label="4:  Return Stmt \n   *&return:_fn_(*)=_fun_static_method_pointer::Callbacks::square [line 20, column 35]\n " shape="box"]
+	
+
+	 "through_object#static_method_poin.6ec7beff85a3e8ae_4" -> "through_object#static_method_poin.6ec7beff85a3e8ae_2" ;
+"square#Callbacks#static_method_po.6092f652f9b097e5_1" [label="1: Start static_method_pointer::Callbacks::square\nFormals:  x:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "square#Callbacks#static_method_po.6092f652f9b097e5_1" -> "square#Callbacks#static_method_po.6092f652f9b097e5_3" ;
+"square#Callbacks#static_method_po.6092f652f9b097e5_2" [label="2: Exit static_method_pointer::Callbacks::square \n  " color=yellow style=filled]
+	
+
+"square#Callbacks#static_method_po.6092f652f9b097e5_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 11, column 37]\n  n$1=*&x:int [line 11, column 41]\n " shape="box"]
+	
+
+	 "square#Callbacks#static_method_po.6092f652f9b097e5_3" -> "square#Callbacks#static_method_po.6092f652f9b097e5_4" ;
+"square#Callbacks#static_method_po.6092f652f9b097e5_4" [label="4:  Return Stmt \n   *&return:int=(n$0 * n$1) [line 11, column 30]\n " shape="box"]
+	
+
+	 "square#Callbacks#static_method_po.6092f652f9b097e5_4" -> "square#Callbacks#static_method_po.6092f652f9b097e5_2" ;
+"pick#Overloads#static_method_poin.c4bf4e86eb69dd09_1" [label="1: Start static_method_pointer::Overloads::pick\nFormals:  __param_0:double\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "pick#Overloads#static_method_poin.c4bf4e86eb69dd09_1" -> "pick#Overloads#static_method_poin.c4bf4e86eb69dd09_3" ;
+"pick#Overloads#static_method_poin.c4bf4e86eb69dd09_2" [label="2: Exit static_method_pointer::Overloads::pick \n  " color=yellow style=filled]
+	
+
+"pick#Overloads#static_method_poin.c4bf4e86eb69dd09_3" [label="3:  Return Stmt \n   *&return:int=0 [line 29, column 29]\n " shape="box"]
+	
+
+	 "pick#Overloads#static_method_poin.c4bf4e86eb69dd09_3" -> "pick#Overloads#static_method_poin.c4bf4e86eb69dd09_2" ;
+"pick#Overloads#static_method_poin.54e7d30b1e0687e8_1" [label="1: Start static_method_pointer::Overloads::pick\nFormals:  x:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "pick#Overloads#static_method_poin.54e7d30b1e0687e8_1" -> "pick#Overloads#static_method_poin.54e7d30b1e0687e8_3" ;
+"pick#Overloads#static_method_poin.54e7d30b1e0687e8_2" [label="2: Exit static_method_pointer::Overloads::pick \n  " color=yellow style=filled]
+	
+
+"pick#Overloads#static_method_poin.54e7d30b1e0687e8_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 28, column 35]\n " shape="box"]
+	
+
+	 "pick#Overloads#static_method_poin.54e7d30b1e0687e8_3" -> "pick#Overloads#static_method_poin.54e7d30b1e0687e8_4" ;
+"pick#Overloads#static_method_poin.54e7d30b1e0687e8_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 28, column 28]\n " shape="box"]
+	
+
+	 "pick#Overloads#static_method_poin.54e7d30b1e0687e8_4" -> "pick#Overloads#static_method_poin.54e7d30b1e0687e8_2" ;
+}

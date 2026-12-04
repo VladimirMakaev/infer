@@ -1136,6 +1136,7 @@ let should_report_on_class (classname : Typ.Name.t) class_summaries =
   | SwiftClass _
   | ObjcBlock _
   | CFunction _
+  | CppStaticMethod _
   | SwiftClosure _ ->
       false
 

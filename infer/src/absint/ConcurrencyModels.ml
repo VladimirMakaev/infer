@@ -692,6 +692,7 @@ let is_android_lifecycle_method tenv pname =
         | SwiftClass _
         | ObjcBlock _
         | CFunction _
+        | CppStaticMethod _
         | SwiftClosure _ ->
             false
         | JavaClass java_class_name ->

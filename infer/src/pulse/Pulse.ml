@@ -814,6 +814,102 @@ module PulseTransferFunctions = struct
         , `UnknownCall )
 
 
+  (** After a copy or move constructor, a static method that both the copy and its source reach, in
+      their own storage or through a pointer, is followed by none of its holders: the compiler may
+      elide the copy so that only one object runs it, and the elided copies cannot be told apart.
+      Every cell that holds it gets the same unknown value, as when the method has no identity, so
+      that its holders still compare equal. A move that clears its source keeps the method. *)
+  let forget_static_methods_shared_with_source path location callee_pname func_args astate =
+    let is_copy_or_move_constructor callee =
+      IRAttributes.load callee
+      |> Option.exists ~f:(fun {ProcAttributes.is_cpp_copy_ctor; is_cpp_move_ctor} ->
+          is_cpp_copy_ctor || is_cpp_move_ctor )
+    in
+    match func_args with
+    | {FuncArg.arg_payload= copy} :: {FuncArg.arg_payload= source} :: _
+      when Option.exists callee_pname ~f:is_copy_or_move_constructor ->
+        let canon v = AbductiveDomain.CanonValue.(canon' astate v |> downcast) in
+        let is_static_method v =
+          match PulseArithmetic.get_dynamic_type v astate with
+          | Some {typ= {desc= Tstruct (CppStaticMethod _)}} ->
+              true
+          | _ ->
+              false
+        in
+        (* the static methods held in the cells reachable from [obj] in a few steps *)
+        let static_methods_reachable_from obj =
+          let rec visit depth ((visited, found) as acc) addr =
+            if depth > 4 || AbstractValue.Set.mem addr visited then acc
+            else
+              Memory.fold_edges addr astate
+                ~init:(AbstractValue.Set.add addr visited, found)
+                ~f:(fun (visited, found) (access, (dest, _)) ->
+                  let found =
+                    match (access : Access.t) with
+                    | Dereference when is_static_method dest ->
+                        AbstractValue.Set.add (canon dest) found
+                    | _ ->
+                        found
+                  in
+                  visit (depth + 1) (visited, found) dest )
+          in
+          visit 0 (AbstractValue.Set.empty, AbstractValue.Set.empty) obj |> snd
+        in
+        let shared =
+          AbstractValue.Set.inter
+            (static_methods_reachable_from (ValueOrigin.value copy))
+            (static_methods_reachable_from (ValueOrigin.value source))
+        in
+        if AbstractValue.Set.is_empty shared then astate
+        else
+          let unknowns =
+            AbstractValue.Set.fold
+              (fun method_value unknowns ->
+                AbstractValue.Map.add method_value (AbstractValue.mk_fresh ()) unknowns )
+              shared AbstractValue.Map.empty
+          in
+          (* every cell reachable from a variable that holds one of them *)
+          let rec collect visited cells = function
+            | [] ->
+                cells
+            | addr :: todo when AbstractValue.Set.mem addr visited ->
+                collect visited cells todo
+            | addr :: todo ->
+                let cells, todo =
+                  Memory.fold_edges addr astate ~init:(cells, todo)
+                    ~f:(fun (cells, todo) (access, (dest, hist)) ->
+                      let cells =
+                        match (access : Access.t) with
+                        | Dereference -> (
+                          match AbstractValue.Map.find_opt (canon dest) unknowns with
+                          | Some unknown ->
+                              (addr, hist, unknown) :: cells
+                          | None ->
+                              cells )
+                        | _ ->
+                            cells
+                      in
+                      (cells, dest :: todo) )
+                in
+                collect (AbstractValue.Set.add addr visited) cells todo
+          in
+          let roots =
+            Stack.fold
+              (fun var origin roots ->
+                match (var : Var.t) with
+                | ProgramVar _ ->
+                    ValueOrigin.value origin :: roots
+                | LogicalVar _ ->
+                    roots )
+              astate []
+          in
+          collect AbstractValue.Set.empty [] roots
+          |> List.fold ~init:astate ~f:(fun astate (cell, hist, unknown) ->
+              Memory.add_edge path (cell, hist) Dereference (unknown, hist) location astate )
+    | _ ->
+        astate
+
+
   (** has an object just gone out of scope? *)
   let get_out_of_scope_object callee_pname actuals (flags : CallFlags.t) =
     (* injected destructors are precisely inserted where an object goes out of scope *)
@@ -1751,6 +1847,9 @@ module PulseTransferFunctions = struct
         let* exec_state = exec_state_res in
         match exec_state with
         | ContinueProgram astate ->
+            let astate =
+              forget_static_methods_shared_with_source path call_loc callee_pname func_args astate
+            in
             let call_event =
               match callee_pname with
               | None ->
@@ -3090,12 +3189,60 @@ let tree_borrows_init_formals proc_attrs specialization astate =
   else astate
 
 
-let initial tenv proc_attrs specialization location =
+(** Whether calls to [callee] have effects a caller can rely on: its body is analysed, no
+    configuration option replaces its calls or skips its analysis, and it makes no call that Pulse
+    cannot follow, directly or through its callees: no unknown function, unresolved function pointer
+    or call modelled as skipped. *)
+let has_usable_effects
+    ({InterproceduralAnalysis.tenv; analyze_dependency} : PulseSummary.t InterproceduralAnalysis.t)
+    callee =
+  let name = Procname.to_string callee in
+  let matches regex =
+    Str.string_match regex (Procname.to_unique_id callee) 0 || Str.string_match regex name 0
+  in
+  let replaced_by_configuration () =
+    Option.exists Config.pulse_skip_procedures ~f:matches
+    || Option.exists Config.pulse_model_skip_pattern ~f:(fun regex -> Str.string_match regex name 0)
+    || Option.exists Config.pulse_model_unknown_pure ~f:(fun regex ->
+        Str.string_match regex name 0 )
+    || (Config.pulse_taint_skip_sources && PulseTaintOperations.procedure_matches_source tenv callee)
+  in
+  (* calls to unknown functions are recorded in [SkippedCalls] only when the callee is named;
+     an unresolved function pointer or a call modelled as skipped is seen only through the effect
+     it leaves for callers to apply *)
+  let has_unknown_effects summary =
+    BaseAddressAttributes.fold
+      (fun _ attrs found ->
+        found
+        || Option.is_some (Attributes.get_unknown_effect attrs)
+        || Option.is_some (Attributes.get_ownership_transferred attrs) )
+      (AbductiveDomain.Summary.get_post summary).attrs false
+  in
+  let follows_every_call (summary : PulseSummary.t) =
+    (not (List.is_empty summary.main.pre_post_list))
+    && List.for_all summary.main.pre_post_list ~f:(function
+      | ExecutionDomain.ContinueProgram summary | ExceptionRaised summary ->
+          SkippedCalls.is_empty (AbductiveDomain.Summary.get_skipped_calls summary)
+          && not (has_unknown_effects summary)
+      | _ ->
+          true )
+  in
+  IRAttributes.load callee |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
+  && (not (replaced_by_configuration ()))
+  &&
+  match analyze_dependency callee with
+  | Ok summary ->
+      follows_every_call summary
+  | Error _ ->
+      false
+
+
+let initial ~has_usable_effects tenv proc_attrs specialization location =
   let path = PathContext.initial in
   let initial_astate =
     AbductiveDomain.mk_initial tenv proc_attrs
     |> Option.value_map specialization ~default:Fun.id ~f:(fun spec ->
-        PulseSpecialization.apply spec location )
+        PulseSpecialization.apply ~has_usable_effects spec location )
     |> PulseSummary.initial_with_positive_self proc_attrs
     |> PulseTaintOperations.taint_initial tenv proc_attrs
     |> set_uninitialize_prop path tenv proc_attrs
@@ -3293,7 +3440,11 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   let initial =
     with_html_debug_node (Procdesc.get_start_node proc_desc) ~desc:"initial state creation"
       ~f:(fun () ->
-        let initial_disjuncts = initial tenv proc_attrs specialization location in
+        let initial_disjuncts =
+          initial
+            ~has_usable_effects:(has_usable_effects analysis_data)
+            tenv proc_attrs specialization location
+        in
         let initial_non_disj =
           PulseNonDisjunctiveOperations.init_const_refable_parameters proc_desc integer_type_widths
             tenv

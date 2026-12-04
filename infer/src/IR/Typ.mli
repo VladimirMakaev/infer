@@ -96,6 +96,19 @@ and c_function_sig =
   {c_name: QualifiedCppName.t; c_mangled: string option; c_template_args: template_spec_info}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
+(** a C++ static method, the fields of its [Procname.ObjC_Cpp] *)
+and cpp_static_method_sig =
+  { cpp_class_name: name
+  ; cpp_method_name: string
+  ; cpp_mangled: string option
+  ; cpp_parameters: cpp_parameter list
+  ; cpp_template_args: template_spec_info }
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
+(** a parameter of a C++ method, as in [Procname.Parameter.clang_parameter] *)
+and cpp_parameter = {cpp_parameter_class: name option}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
 and name =
   | CStruct of QualifiedCppName.t
   | CUnion of QualifiedCppName.t
@@ -112,6 +125,9 @@ and name =
   | ObjcBlock of objc_block_sig
   | CFunction of c_function_sig
   | SwiftClosure of Mangled.t
+  | CppStaticMethod of cpp_static_method_sig
+      (** the dynamic type of a pointer to a C++ static method, as [CFunction] is for a function;
+          last, as constructors are marshalled by position *)
 [@@deriving hash, sexp, compare, equal]
 
 and template_arg =

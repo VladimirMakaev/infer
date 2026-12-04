@@ -43,7 +43,7 @@ let rec initialize_heap_path heap_path astate =
       Memory.eval_edge src_addr Dereference astate
 
 
-let apply {Specialization.Pulse.aliases; dynamic_types} location astate =
+let apply ~has_usable_effects {Specialization.Pulse.aliases; dynamic_types} location astate =
   let astate =
     Option.value_map aliases ~default:astate ~f:(fun aliases ->
         List.fold aliases ~init:astate ~f:(fun astate alias ->
@@ -59,7 +59,14 @@ let apply {Specialization.Pulse.aliases; dynamic_types} location astate =
       (fun heap_path typename astate ->
         let astate, (addr, _) = initialize_heap_path heap_path astate in
         let typ = Typ.mk_struct typename in
-        PulseArithmetic.and_dynamic_type_is_unsafe addr typ location astate )
+        let astate = PulseArithmetic.and_dynamic_type_is_unsafe addr typ location astate in
+        (* a pointer to a function is not null; it is stated only when calls through the pointer
+           reach effects the caller can rely on, otherwise the path where it is null and the call
+           is not made is kept *)
+        if Option.exists (Procname.of_function_type_name typename) ~f:has_usable_effects then
+          PulseArithmetic.prune_positive addr astate
+          |> PulseOperationResult.sat_ok |> Option.value ~default:astate
+        else astate )
       dynamic_types astate
   in
   astate

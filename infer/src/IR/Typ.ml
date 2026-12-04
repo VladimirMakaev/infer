@@ -196,6 +196,17 @@ and c_function_sig =
     | None ->
         hash_c_function_sig signature]
 
+and cpp_static_method_sig =
+  { cpp_class_name: name
+  ; cpp_method_name: string
+  ; cpp_mangled: string option
+  ; cpp_parameters: cpp_parameter list
+  ; cpp_template_args: template_spec_info }
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
+and cpp_parameter = {cpp_parameter_class: name option}
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
 and name =
   | CStruct of QualifiedCppName.t
   | CUnion of QualifiedCppName.t
@@ -212,6 +223,8 @@ and name =
   | ObjcBlock of objc_block_sig
   | CFunction of c_function_sig
   | SwiftClosure of Mangled.t
+  | CppStaticMethod of cpp_static_method_sig
+    (* last: the constructors are marshalled in summaries and capture data by position *)
 [@@deriving hash, sexp, compare, equal, yojson_of]
 [@@normalize.export_hash]
 [@@normalize.hash
@@ -307,6 +320,8 @@ and pp_name_c_syntax pe f = function
       F.fprintf f "%s" bsig.name
   | CFunction csig ->
       F.fprintf f "%a" QualifiedCppName.pp csig.c_name
+  | CppStaticMethod {cpp_class_name; cpp_method_name} ->
+      F.fprintf f "%a::%s" (pp_name_c_syntax pe) cpp_class_name cpp_method_name
   | SwiftClosure swift_procname ->
       F.fprintf f "%a" Mangled.pp swift_procname
 
@@ -543,6 +558,7 @@ module Name = struct
     | SwiftClass _
     | ObjcBlock _
     | CFunction _
+    | CppStaticMethod _
     | SwiftClosure _ ->
         QualifiedCppName.empty
 
@@ -560,6 +576,7 @@ module Name = struct
     | SwiftClass _
     | ObjcBlock _
     | CFunction _
+    | CppStaticMethod _
     | SwiftClosure _ ->
         QualifiedCppName.empty
 
@@ -593,6 +610,8 @@ module Name = struct
         bsig.name
     | CFunction csig ->
         QualifiedCppName.to_qual_string csig.c_name
+    | CppStaticMethod {cpp_class_name; cpp_method_name} ->
+        F.asprintf "%a::%s" (pp_name_c_syntax Pp.text) cpp_class_name cpp_method_name
     | SwiftClosure swift_procname ->
         Mangled.to_string swift_procname
 
@@ -615,7 +634,7 @@ module Name = struct
           "protocol"
       | ObjcBlock _ | SwiftClosure _ ->
           ""
-      | CFunction _ ->
+      | CFunction _ | CppStaticMethod _ ->
           "function"
     in
     F.fprintf fmt "%s %a" (prefix tname) (pp_name_c_syntax Pp.text) tname
@@ -640,6 +659,7 @@ module Name = struct
     | ObjcProtocol _
     | ObjcBlock _
     | CFunction _
+    | CppStaticMethod _
     | SwiftClosure _ ->
         false
 

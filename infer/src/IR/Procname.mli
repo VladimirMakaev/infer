@@ -459,6 +459,14 @@ val pp_fullname_only : F.formatter -> t -> unit
 
 val is_c : t -> bool
 
+val to_function_type_name : t -> Typ.Name.t option
+(** the dynamic type of a pointer to the procedure, from which a call through the pointer is
+    resolved: the procedure is a C function or a C++ static method *)
+
+val of_function_type_name : Typ.Name.t -> t option
+(** the procedure a pointer of this dynamic type points to; the inverse of [to_function_type_name]
+*)
+
 val is_lambda_name : string -> bool
 
 val is_lambda : t -> bool

@@ -7,4 +7,11 @@
 
 open! IStd
 
-val apply : Specialization.Pulse.t -> Location.t -> PulseAbductiveDomain.t -> PulseAbductiveDomain.t
+val apply :
+     has_usable_effects:(Procname.t -> bool)
+  -> Specialization.Pulse.t
+  -> Location.t
+  -> PulseAbductiveDomain.t
+  -> PulseAbductiveDomain.t
+(** [has_usable_effects] tells whether calls to a function pointed to by a specialized value have
+    effects the caller can rely on *)

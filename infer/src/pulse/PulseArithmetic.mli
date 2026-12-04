@@ -135,6 +135,9 @@ val and_dynamic_type_is :
 
 val get_dynamic_type : AbstractValue.t -> AbductiveDomain.t -> Formula.dynamic_type_data option
 
+val get_function_of_pointer : AbstractValue.t -> AbductiveDomain.t -> Procname.t option
+(** the procedure a function pointer points to, when its dynamic type is known *)
+
 val copy_type_constraints :
   AbstractValue.t -> AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
 
