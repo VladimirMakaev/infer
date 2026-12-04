@@ -74,6 +74,8 @@ codetoanalyze/cpp/performance/map.cpp, loop_over_map_linear, 7 + 11 ⋅ m->eleme
 codetoanalyze/cpp/performance/map.cpp, loop_over_map_size_linear, 2 + 3 ⋅ m->elements.length.ub + 3 ⋅ (m->elements.length.ub + 1),  OnUIThread:false, [{m->elements.length.ub + 1},Loop,{m->elements.length.ub},Loop]
 codetoanalyze/cpp/performance/map.cpp, map_count_logm, 6 + log(m->elements.length.ub),  OnUIThread:false, [{m->elements.length.ub},Modeled call to Container.count]
 codetoanalyze/cpp/performance/map.cpp, move_assignment_map_linear_FN, 5,  OnUIThread:false, []
+codetoanalyze/cpp/performance/member_function_pointer.cpp, member_function_pointer::member_fn_ptr_constant, 3,  OnUIThread:false, []
+codetoanalyze/cpp/performance/member_function_pointer.cpp, member_function_pointer::member_fn_ptr_in_loop_linear, 5 + 4 ⋅ n + 2 ⋅ (1+max(0, n)),  OnUIThread:false, [{1+max(0, n)},Loop,{n},Loop]
 codetoanalyze/cpp/performance/queue.cpp, loop_over_set_size_linear, 2 + 3 ⋅ q->elements.length.ub + 3 ⋅ (q->elements.length.ub + 1),  OnUIThread:false, [{q->elements.length.ub + 1},Loop,{q->elements.length.ub},Loop]
 codetoanalyze/cpp/performance/set.cpp, binary_search_over_set_constant, 11,  OnUIThread:false, []
 codetoanalyze/cpp/performance/set.cpp, binary_search_over_set_logs, 5 + log(s->elements.length.ub),  OnUIThread:false, [{s->elements.length.ub},Modeled call to Container.binary_search]

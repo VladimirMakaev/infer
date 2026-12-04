@@ -56,6 +56,9 @@ type instr_metadata =
   | UnevaluatedMention of {pvars: Pvar.t list; loc: Location.t}
   | VariableLifetimeBegins of
       {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
+  (* new constructors go last: procedure descriptions are marshalled, and a constructor inserted
+     before an existing one with arguments would change its tag *)
+  | MemberFunctionPointer of {id: Ident.t; method_name: Procname.t option; loc: Location.t}
 [@@deriving compare, equal, hash, normalize]
 
 type ret_var = Ident.t * Typ.t [@@deriving compare, equal, hash, normalize]
@@ -179,6 +182,7 @@ let location_of_instr_metadata = function
   | Abstract loc
   | CatchEntry {loc}
   | ExitScope (_, loc)
+  | MemberFunctionPointer {loc}
   | Nullify (_, loc)
   | TryEntry {loc}
   | TryExit {loc}
@@ -205,9 +209,9 @@ let exps_of_instr_metadata = function
       [Exp.Lvar pvar]
   | Skip | LoopEntry _ | LoopExit _ | LoopBackEdge _ | TryEntry _ | TryExit _ ->
       []
-  | UnevaluatedMention _ ->
-      (* deliberately empty: the variables are named, not used, so a consumer that collects the
-         expressions an instruction touches must not see them *)
+  | MemberFunctionPointer _ | UnevaluatedMention _ ->
+      (* deliberately empty: the identifier and the variables are named, not used, so a consumer
+         that collects the expressions an instruction touches must not see them *)
       []
   | VariableLifetimeBegins {pvar} ->
       [Exp.Lvar pvar]
@@ -242,6 +246,15 @@ let pp_instr_metadata pe f = function
       F.fprintf f "LOOP_EXIT(header=%d)" header_id
   | LoopBackEdge {header_id} ->
       F.fprintf f "LOOP_BACK_EDGE(header=%d)" header_id
+  | MemberFunctionPointer {id; method_name; loc} ->
+      let pp_method_name f = function
+        | Some method_name ->
+            Procname.pp_verbose f method_name
+        | None ->
+            F.pp_print_string f "?"
+      in
+      F.fprintf f "MEMBER_FUNCTION_POINTER(%a = %a); [%a]" Ident.pp id pp_method_name method_name
+        Location.pp loc
   | Skip ->
       F.pp_print_string f "SKIP"
   | TryEntry {loc} ->
@@ -362,6 +375,10 @@ let equal_structural_instr instr instr' exp_map =
       (true, exp_map)
   | Metadata (ExitScope (temps, _)), Metadata (ExitScope (temps', _)) ->
       var_list_equal_structural temps temps' exp_map
+  | ( Metadata (MemberFunctionPointer {id; method_name})
+    , Metadata (MemberFunctionPointer {id= id'; method_name= method_name'}) ) ->
+      exp_equal_structural (Var id) (Var id') exp_map
+      &&+ Option.equal Procname.equal method_name method_name'
   | Metadata (UnevaluatedMention {pvars}), Metadata (UnevaluatedMention {pvars= pvars'}) ->
       var_list_equal_structural (List.map pvars ~f:Var.of_pvar) (List.map pvars' ~f:Var.of_pvar)
         exp_map

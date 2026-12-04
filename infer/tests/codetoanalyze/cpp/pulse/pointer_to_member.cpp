@@ -320,4 +320,61 @@ int FN_call_member_fn_ptr_set_null_bad(Callbacks& c) {
   return *q;
 }
 
+// the value of [&Callbacks::set_null] is not modelled, so it may be null
+void FP_check_member_fn_ptr_not_null_ok() {
+  void (Callbacks::*f)(int**) = &Callbacks::set_null;
+  if (!f) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void check_null_member_fn_ptr_then_npe_bad() {
+  void (Callbacks::*f)(int**) = nullptr;
+  if (!f) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void check_conditional_member_fn_ptr_copy_then_npe_bad(int b) {
+  void (Callbacks::*f)(int**) = b ? &Callbacks::set_null : nullptr;
+  void (Callbacks::*g)(int**) = f;
+  if (!g) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void check_unknown_member_fn_ptr_then_npe_bad(void (Callbacks::*f)(int**)) {
+  if (!f) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void call_conditional_known_member_fn_ptr_then_npe_bad(Callbacks& c, int b) {
+  void (Callbacks::*f)(int**) = b ? &Callbacks::set_null : nullptr;
+  void (Callbacks::*g)(int**) = f;
+  if (g) {
+    int* q;
+    (c.*g)(&q);
+  }
+  int* p = nullptr;
+  *p = 42;
+}
+
+struct StaticCallbacks {
+  static void set_null(int** p) { *p = nullptr; }
+};
+
+// the address of a static member function is not modelled, so it may be null
+void FP_check_static_member_fn_ptr_not_null_ok() {
+  void (*f)(int**) = &StaticCallbacks::set_null;
+  if (!f) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
 } // namespace pointer_to_member

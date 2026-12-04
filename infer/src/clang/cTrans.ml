@@ -802,6 +802,45 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       context_control_with_this
 
 
+  (** [&C::m] for a non-static member function [m], given the translation [operand_trans] of its
+      operand [C::m]. [method_deref_trans] names [m] only as a callee, in [method_name], which can
+      be a model standing for the calls (e.g. [__infer_replace_with_deref_first_arg]), and the value
+      of the operand is a fresh identifier that no instruction defines, as the value of a pointer to
+      member is not modelled. Record which member function that identifier stands for in a
+      [MemberFunctionPointer] metadata instruction: the declaration that clang resolved (the
+      selected overload or specialization), from the method signature of the operand, or [None] when
+      there is no signature to identify it. The record goes to the start node of the procedure, not
+      into the translation of the expression, so that it never creates, removes or reshapes a node:
+      the CFG is the one without the record, also where the address is discarded. An identifier has
+      a single value, so where the record is does not matter. Analyses ignore it: the value stays
+      unknown, and calls through the pointer still go through [__infer_ptr_to_member_call] (see
+      [ptr_to_member_trans]). Static member functions, whose address is an ordinary function
+      pointer, and data members are left alone. *)
+  let record_member_function_pointer procdesc expr_info unary_operator_info operand sil_loc
+      {return= operand_exp, _; method_signature} =
+    let is_member_pointer () =
+      match CAst_utils.get_desugared_type expr_info.Clang_ast_t.ei_qual_type.qt_type_ptr with
+      | Some (MemberPointerType _) ->
+          true
+      | _ ->
+          false
+    in
+    match
+      (unary_operator_info.Clang_ast_t.uoi_kind, (operand : Clang_ast_t.stmt), (operand_exp : Exp.t))
+    with
+    | ( `AddrOf
+      , `DeclRefExpr
+          (_, _, _, {Clang_ast_t.drti_decl_ref= Some {dr_kind= `CXXMethod | `CXXConversion}})
+      , Var id )
+      when is_member_pointer () ->
+        let method_name = Option.map method_signature ~f:(fun {CMethodSignature.name} -> name) in
+        Procdesc.Node.append_instrs
+          (Procdesc.get_start_node procdesc)
+          [Sil.Metadata (Sil.MemberFunctionPointer {id; method_name; loc= sil_loc})]
+    | _ ->
+        ()
+
+
   let get_destructor_decl_ref class_type_ptr =
     let open IOption.Let_syntax in
     let* decl_ref =
@@ -1202,8 +1241,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | `TemplateParamObject, _ ->
         template_param_object_trans trans_state decl_ref
     | (`Field | `IndirectField), DeclRefExpr ->
-        (* the operand of [&C::field]: as for [&C::method], the value of the pointer to member is
-           not modelled *)
+        (* the operand of [&C::field]: the value of the pointer to data member is not modelled
+           (for [&C::method], see [record_member_function_pointer]) *)
         mk_trans_result (mk_fresh_void_exp_typ ()) empty_control
     | _ ->
         CFrontend_errors.unimplemented __POS__ stmt_info.Clang_ast_t.si_source_range
@@ -4664,6 +4703,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     let trans_state' = {trans_state_pri with var_exp_typ= None} in
     let res_trans_stmt = instruction trans_state' stmt in
+    record_member_function_pointer context.CContext.procdesc expr_info unary_operator_info stmt
+      sil_loc res_trans_stmt ;
     (* Assumption: the operand does not create a cfg node*)
     let sil_e', _ = res_trans_stmt.return in
     let ret_typ =

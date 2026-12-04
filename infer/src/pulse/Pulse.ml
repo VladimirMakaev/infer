@@ -2845,6 +2845,7 @@ module PulseTransferFunctions = struct
       | Metadata
           ( Abstract _
           | CatchEntry _
+          | MemberFunctionPointer _
           | Nullify _
           | Skip
           | TryEntry _

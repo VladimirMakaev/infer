@@ -446,6 +446,9 @@ module InstrBridge = struct
         call "loop_entry" Location.Unknown [int_exp header_id]
     | LoopExit {header_id} ->
         call "loop_exit" Location.Unknown [int_exp header_id]
+    | MemberFunctionPointer _ ->
+        (* dropped by [NodeBridge.of_sil]: the record has no executable form *)
+        L.die InternalError "TextualOfSil: unexpected MemberFunctionPointer metadata"
     | Skip ->
         call "skip" Location.Unknown []
     | TryEntry {try_id; loc} ->
@@ -546,8 +549,14 @@ module NodeBridge = struct
     let rec backward_iter i acc =
       if i < 0 then acc
       else
-        let instr = InstrBridge.of_sil decls tenv instrs.(i) in
-        backward_iter (i - 1) (instr :: acc)
+        match instrs.(i) with
+        | Sil.Metadata (MemberFunctionPointer _) ->
+            (* which member function an unknown value points to is not executable and has no
+               Textual form; the value is unknown either way *)
+            backward_iter (i - 1) acc
+        | sil_instr ->
+            let instr = InstrBridge.of_sil decls tenv sil_instr in
+            backward_iter (i - 1) (instr :: acc)
     in
     let instrs_length = Array.length instrs in
     let instrs =

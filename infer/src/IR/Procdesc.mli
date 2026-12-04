@@ -385,7 +385,7 @@ val has_modify_in_block_attr : t -> Pvar.t -> bool
 
 val size : t -> int
 (** Return number of nodes, plus number of instructions (in nodes), plus number of edges (between
-    nodes). *)
+    nodes), not counting [Sil.MemberFunctionPointer] records. *)
 
 val is_too_big : Checker.t -> max_cfg_size:int -> t -> bool
 (** Check if the CFG of the procedure is too big to analyze. If it is too big, it logs an internal

@@ -21,6 +21,12 @@ module NodeKey = struct
     Utils.better_hash v
 end
 
+(** which member function an identifier stands for ([Sil.MemberFunctionPointer]): not executable
+    code, so it has no say in the size of a procedure or in where a node ends *)
+let is_member_function_pointer_record (instr : Sil.instr) =
+  match instr with Metadata (MemberFunctionPointer _) -> true | _ -> false
+
+
 (* =============== START of module Node =============== *)
 module Node = struct
   type id = int [@@deriving compare, equal, hash]
@@ -231,9 +237,13 @@ module Node = struct
   (** Get the location of the node *)
   let get_loc n = n.loc
 
-  (** Get the source location of the last instruction in the node *)
+  (** Get the source location of the last instruction in the node, ignoring [MemberFunctionPointer]
+      records, which are not code (see {!Sil.instr_metadata}) *)
   let get_last_loc n =
-    n |> get_instrs |> Instrs.last |> Option.value_map ~f:Sil.location_of_instr ~default:n.loc
+    get_instrs n
+    |> Instrs.fold ~init:None ~f:(fun last instr ->
+        if is_member_function_pointer_record instr then last else Some instr )
+    |> Option.value_map ~f:Sil.location_of_instr ~default:n.loc
 
 
   let find_in_node_or_preds =
@@ -959,9 +969,17 @@ let has_modify_in_block_attr procdesc pvar =
   List.exists ~f:pvar_local_matches (get_locals procdesc)
 
 
+(** Nodes, edges and instructions, which bound the analyses of a procedure ([is_too_big]). A
+    [MemberFunctionPointer] record is not executable code and does not count, so recording pointers
+    to member functions never moves a procedure across a size limit. *)
 let size pdesc =
   let f size node =
-    size + 1 + List.length (Node.get_succs node) + Instrs.count (Node.get_instrs node)
+    let instrs = Node.get_instrs node in
+    let records =
+      Instrs.fold instrs ~init:0 ~f:(fun n instr ->
+          if is_member_function_pointer_record instr then n + 1 else n )
+    in
+    size + 1 + List.length (Node.get_succs node) + Instrs.count instrs - records
   in
   fold_nodes pdesc ~init:0 ~f
 

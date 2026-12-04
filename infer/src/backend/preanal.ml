@@ -369,6 +369,7 @@ module Liveness = struct
             | LoopBackEdge _
             | LoopEntry _
             | LoopExit _
+            | MemberFunctionPointer _
             | Skip
             | TryEntry _
             | TryExit _

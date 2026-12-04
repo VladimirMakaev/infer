@@ -66,6 +66,8 @@ codetoanalyze/cpp/liveness/enum_switch.cpp, enum_switch::dense_explicit_overwrit
 codetoanalyze/cpp/liveness/enum_switch.cpp, enum_switch::signed_dense_overwrite_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/enum_switch.cpp, enum_switch::bool_fixed_overwrite_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/enum_switch.cpp, enum_switch::signed_pair_overwrite_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/member_function_pointer.cpp, member_function_pointer::overwrite_before_any_call_in_try_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/member_function_pointer.cpp, member_function_pointer::unused_member_fn_ptr_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `void`)]
 codetoanalyze/cpp/liveness/negative_sentinel.cpp, negative_sentinel_default::minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/negative_sentinel.cpp, negative_sentinel_default::minus_two_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/negative_sentinel.cpp, negative_sentinel_default::positive_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

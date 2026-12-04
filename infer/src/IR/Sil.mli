@@ -50,6 +50,16 @@ type instr_metadata =
   | VariableLifetimeBegins of
       {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
       (** stack variable declared *)
+  | MemberFunctionPointer of {id: Ident.t; method_name: Procname.t option; loc: Location.t}
+      (** [id] holds the value of [&C::m] for a non-static member function [m] formed at [loc], and
+          [method_name] is the declaration of [m] that clang resolved, or [None] if it could not be
+          translated (the pointer names a member function, but which one is unknown). No instruction
+          defines [id]: the value of a pointer to member is not modelled, so analyses ignore this
+          and see an unknown value. The clang frontend puts it in the start node of the procedure,
+          so that it never shapes the CFG, and it counts neither in {!Procdesc.size} nor in
+          {!Procdesc.Node.get_last_loc}. It is for consumers that need to know which member function
+          the pointer names; the uses of [id] say where it goes. Last among the constructors so that
+          the marshalled tags of the others do not change. *)
 [@@deriving compare]
 
 (** An instruction. Syntactic invariants of instructions per-frontend are documented in

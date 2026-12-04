@@ -243,11 +243,20 @@ let pp ?(indent = true) ?(print_types = false) pe fmt t =
   if indent then F.fprintf fmt "@]"
 
 
-(** Return the list of normal ids occurring in the instructions *)
+(** Return the list of normal ids occurring in the instructions, including the ids that metadata
+    names without using them, which [Sil.exps_of_instr] leaves out: this is what a pass must not
+    generate again when it adds instructions *)
 let instrs_get_normal_vars instrs =
-  let do_instr res instr =
+  let do_instr res (instr : Sil.instr) =
+    let named =
+      match instr with
+      | Metadata (MemberFunctionPointer {id}) when Ident.is_normal id ->
+          Sequence.singleton id
+      | _ ->
+          Sequence.empty
+    in
     Sil.exps_of_instr instr
-    |> List.fold_left ~init:res ~f:(fun res e ->
+    |> List.fold_left ~init:(Ident.hashqueue_of_sequence ~init:res named) ~f:(fun res e ->
         Exp.free_vars e
         |> Sequence.filter ~f:Ident.is_normal
         |> Ident.hashqueue_of_sequence ~init:res )
