@@ -178,6 +178,31 @@ let pointer_type_and_delete (elem_typ : Typ.t) =
       (Typ.mk_ptr elem_typ, Invalidation.CppDelete)
 
 
+(** how the default deleter of a smart pointer releases the object it owns: [delete p] selects the
+    deallocation function in the class of [p], or in its dynamic type when the destructor is virtual
+    and the analysis knows that type; containers, which destroy objects without deleting them, never
+    come here *)
+let default_deallocation tenv ~pointer_typ (invalidation : Invalidation.t) value_addr astate =
+  match pointer_typ.Typ.desc with
+  | Tptr ({desc= Tstruct static_class}, _) ->
+      let array = Invalidation.equal invalidation CppDeleteArray in
+      let class_name =
+        let has_virtual_destructor () =
+          Tenv.find_cpp_destructor tenv static_class
+          |> Option.bind ~f:IRAttributes.load
+          |> Option.exists ~f:(fun {ProcAttributes.is_cpp_virtual} -> is_cpp_virtual)
+        in
+        match PulseArithmetic.get_dynamic_type value_addr astate with
+        | Some {typ= {desc= Tstruct dynamic_class}} when (not array) && has_virtual_destructor () ->
+            dynamic_class
+        | _ ->
+            static_class
+      in
+      Basic.resolve_class_deallocation tenv ~array class_name
+  | _ ->
+      Basic.GlobalDeallocation
+
+
 (** the call operator of [class_name], or of one of its superclasses, to call on a pointer of type
     [pointer_typ]: the only one, or the one taking exactly that type if it is overloaded *)
 let find_call_operator tenv class_name ~pointer_typ =
@@ -453,8 +478,11 @@ module SharedPtr = struct
             let astate =
               AbductiveDomain.add_need_dynamic_type_specialization (fst deleter) astate
             in
-            Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data
-              astate non_disj
+            let deallocation =
+              default_deallocation tenv ~pointer_typ invalidation value_addr astate
+            in
+            Basic.free_or_delete ~deallocation `Delete invalidation (mk_fake_arg value pointer_typ)
+              model_data astate non_disj
       | None ->
           (* the element type comes from the capture, which may not have it; leaving the object
              alive loses a use-after-free but costs no more than the call to an uncaptured
@@ -1296,8 +1324,9 @@ module UniquePtr = struct
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     match get_pointer_type_and_deleter_kind tenv typ with
     | Some (pointer_typ, DefaultDelete invalidation) ->
-        Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data astate
-          non_disj
+        let deallocation = default_deallocation tenv ~pointer_typ invalidation value_addr astate in
+        Basic.free_or_delete ~deallocation `Delete invalidation (mk_fake_arg value pointer_typ)
+          model_data astate non_disj
     | Some (pointer_typ, FunctionPointer) ->
         let<*> astate, function_pointer = read_deleter path location this astate in
         if_non_null value_addr

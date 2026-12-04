@@ -4811,19 +4811,51 @@ int ASTExporter<ATDWriter>::CXXDeleteExprTupleSize() {
 //@atd #define cxx_delete_expr_tuple expr_tuple * cxx_delete_expr_info
 //@atd type cxx_delete_expr_info = {
 //@atd   ~is_array : bool;
+//@atd   ~is_global_delete : bool;
+//@atd   ~is_destroying_delete : bool;
+//@atd   ~has_virtual_destructor : bool;
 //@atd   destroyed_type : qual_type;
+//@atd   ?operator_delete : decl_ref option;
 //@atd } <ocaml field_prefix="xdei_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitCXXDeleteExpr(const CXXDeleteExpr *Node) {
   VisitExpr(Node);
 
   bool IsArray = Node->isArrayForm();
-  ObjectScope Scope(OF, 1 + IsArray);
+  // [::delete p]: the global deallocation function, whatever the dynamic type
+  bool IsGlobalDelete = Node->isGlobalDelete();
+  // the deallocation function selected by clang's lookup in the static type
+  const FunctionDecl *OperatorDelete = Node->getOperatorDelete();
+  bool IsDestroyingDelete =
+      OperatorDelete && OperatorDelete->isDestroyingOperatorDelete();
+  // with a virtual destructor the deallocation function of the dynamic type
+  // runs instead of [OperatorDelete]
+  bool HasVirtualDestructor = false;
+  QualType DestroyedType = Node->getDestroyedType();
+  if (const CXXRecordDecl *Record = DestroyedType.isNull()
+                                        ? nullptr
+                                        : DestroyedType->getAsCXXRecordDecl()) {
+    if (Record->hasDefinition()) {
+      const CXXDestructorDecl *Destructor = Record->getDestructor();
+      HasVirtualDestructor = Destructor && Destructor->isVirtual();
+    }
+  }
+  ObjectScope Scope(OF,
+                    1 + IsArray + IsGlobalDelete + IsDestroyingDelete +
+                        HasVirtualDestructor + (OperatorDelete != nullptr));
 
   OF.emitFlag("is_array", IsArray);
+  OF.emitFlag("is_global_delete", IsGlobalDelete);
+  OF.emitFlag("is_destroying_delete", IsDestroyingDelete);
+  OF.emitFlag("has_virtual_destructor", HasVirtualDestructor);
 
   OF.emitTag("destroyed_type");
   dumpQualType(Node->getDestroyedType());
+
+  if (OperatorDelete) {
+    OF.emitTag("operator_delete");
+    dumpDeclRef(*OperatorDelete);
+  }
 }
 
 template <class ATDWriter>

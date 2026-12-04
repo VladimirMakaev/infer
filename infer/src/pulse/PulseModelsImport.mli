@@ -153,7 +153,31 @@ module Basic : sig
 
   val id_first_arg : desc:string -> AbstractValue.t * ValueHistory.t -> model_no_non_disj
 
-  val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  (** How the storage of an object is released after its destructor ran. *)
+  type deallocation =
+    | GlobalDeallocation
+        (** the global [operator delete]: releasing the storage has no other effect *)
+    | ClassDeallocation of {deallocator: Procname.t; destroying: bool}
+        (** a deallocation function of the class, called after the destructor with what it captured
+            of its body; a destroying [operator delete] runs instead of the destructor and owns the
+            destruction *)
+
+  val resolve_class_deallocation : Tenv.t -> array:bool -> Typ.Name.t -> deallocation
+  (** the usual deallocation function of the [delete] (or, with [array], the [delete[]]) expression
+      on an object of the class, looked up as clang does in the class and its bases;
+      [GlobalDeallocation] if none of them declares one *)
+
+  val free_or_delete :
+       ?deallocation:deallocation
+    -> [< `Delete | `Free]
+    -> Invalidation.t
+    -> ValueOrigin.t FuncArg.t
+    -> model
+  (** [deallocation] defaults to [GlobalDeallocation] *)
+
+  val release_storage : Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  (** a call to the global [operator delete] function itself: the storage is released and no
+      destructor runs, the object may already have been destroyed in place *)
 
   val begin_cpp_lifetime_in_storage : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
 

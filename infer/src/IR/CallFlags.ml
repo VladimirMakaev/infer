@@ -35,8 +35,22 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also carries the facts
+            below that the clang frontend knows about the [delete] expression a call comes from. *)
+  }
 [@@deriving compare, equal, hash, normalize]
+
+let destroying_delete = {Annot.class_name= "__infer_destroying_delete"; parameters= []}
+
+let virtual_delete = {Annot.class_name= "__infer_virtual_delete"; parameters= []}
+
+let call_facts = [("destroying_delete", destroying_delete); ("virtual_delete", virtual_delete)]
+
+let has_annot annot {cf_caller_ret_annots} = List.exists cf_caller_ret_annots ~f:(Annot.equal annot)
+
+let is_destroying_delete = has_annot destroying_delete
+
+let is_virtual_delete = has_annot virtual_delete
 
 let pp f
     ({ cf_assign_last_arg
@@ -57,8 +71,15 @@ let pp f
   if cf_virtual then F.pp_print_string f " virtual" ;
   if cf_return_null_checked then F.pp_print_string f " return_null_checked" ;
   if cf_optional_value_caught then F.pp_print_string f " optional_value_caught" ;
-  if not (List.is_empty cf_caller_ret_annots) then
-    F.fprintf f " caller_ret_annots=%a" Annot.Item.pp cf_caller_ret_annots ;
+  let caller_ret_annots =
+    List.fold call_facts ~init:cf_caller_ret_annots ~f:(fun annots (name, fact) ->
+        if List.mem annots fact ~equal:Annot.equal then (
+          F.fprintf f " %s" name ;
+          List.filter annots ~f:(fun annot -> not (Annot.equal annot fact)) )
+        else annots )
+  in
+  if not (List.is_empty caller_ret_annots) then
+    F.fprintf f " caller_ret_annots=%a" Annot.Item.pp caller_ret_annots ;
   ()
 
 

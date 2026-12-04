@@ -395,7 +395,123 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
-  let free_or_delete operation invalidation
+  type deallocation =
+    | GlobalDeallocation
+    | ClassDeallocation of {deallocator: Procname.t; destroying: bool}
+
+  (* the parameters after the object are its size, its alignment or the tag of a destroying
+     [operator delete]: the analysis follows none of them, so each gets a fresh value *)
+  let call_deallocator deallocator deleted_arg
+      ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate non_disj =
+    let extra_args =
+      match IRAttributes.load_formal_types deallocator with
+      | _ :: rest ->
+          List.map rest ~f:(fun typ ->
+              { FuncArg.arg_payload=
+                  ValueOrigin.unknown (AbstractValue.mk_fresh (), ValueHistory.epoch)
+              ; typ
+              ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) } )
+      | [] ->
+          []
+    in
+    L.d_printfln "Calling the deallocation function %a" Procname.pp deallocator ;
+    dispatch_call_eval_args analysis_data path ret (Exp.Const (Const.Cfun deallocator))
+      (deleted_arg :: extra_args) location CallFlags.default astate non_disj (Some deallocator)
+
+
+  (* A usual deallocation function receives the storage of the object as a [void*], and may read it
+     as the object or as its first member, which a class without bases keeps at the same address
+     (they are pointer-interconvertible). The heap keeps a member behind an edge of its own: give
+     the object the edges of its first member, and of that one's first member and so on, towards
+     the same values, so that what the deallocation function reads in the storage is what the
+     object holds. *)
+  let expose_first_members tenv path location ((addr, _) as object_) class_name astate =
+    let rec expose member_addr class_name astate =
+      match Tenv.lookup tenv class_name with
+      | Some {Struct.supers= []; fields= {name= first; typ= {desc= Tstruct member_class}} :: _} -> (
+        match AbductiveDomain.Memory.find_edge_opt member_addr (FieldAccess first) astate with
+        | None ->
+            astate
+        | Some (first_addr, _) ->
+            let astate =
+              AbductiveDomain.Memory.fold_edges first_addr astate ~init:astate
+                ~f:(fun astate ((access : Access.t), value) ->
+                  match access with
+                  | FieldAccess _
+                    when Option.is_none (AbductiveDomain.Memory.find_edge_opt addr access astate) ->
+                      AbductiveDomain.Memory.add_edge path object_ access value location astate
+                  | _ ->
+                      astate )
+            in
+            expose first_addr member_class astate )
+      | _ ->
+          astate
+    in
+    expose addr class_name astate
+
+
+  (* how a usual deallocation function of a class takes its arguments; a placement form is never
+     selected by a [delete] expression *)
+  type deallocation_form = Destroying | Plain | Sized | Aligned | Placement [@@deriving equal]
+
+  let deallocation_form (pname : Procname.ObjC_Cpp.t) =
+    let mangled = match pname.kind with CPPMethod mangled -> mangled | _ -> None in
+    let mangled_suffix suffix = Option.exists mangled ~f:(String.is_suffix ~suffix) in
+    match pname.parameters with
+    | Some _ :: _ :: _ ->
+        (* [operator delete(C*, std::destroying_delete_t, ...)]: the usual forms take a [void*] *)
+        Destroying
+    | [None] ->
+        Plain
+    | [None; None] when mangled_suffix "St11align_val_t" ->
+        Aligned
+    | [None; None] when mangled_suffix "Pvm" || mangled_suffix "Pvj" ->
+        Sized
+    | [None; None] when Option.is_none mangled ->
+        (* without the mangled name a second parameter is taken for the size *)
+        Sized
+    | [None; None; None] when mangled_suffix "St11align_val_t" ->
+        Aligned
+    | _ ->
+        Placement
+
+
+  let resolve_class_deallocation tenv ~array class_name =
+    let operator_name = if array then "operator_delete[]" else "operator_delete" in
+    let declared_in struct_opt =
+      Option.value_map struct_opt ~default:[] ~f:(fun {Struct.methods} ->
+          List.filter_map methods ~f:(fun method_ ->
+              match Struct.name_of_tenv_method method_ with
+              | Procname.ObjC_Cpp ({method_name} as cpp) as pname
+                when String.equal method_name operator_name ->
+                  Some (pname, deallocation_form cpp)
+              | _ ->
+                  None ) )
+    in
+    (* class-scope name lookup: the nearest class declaring one hides those of its bases *)
+    let candidates =
+      Tenv.find_map_supers tenv class_name ~f:(fun _ struct_opt ->
+          match declared_in struct_opt with [] -> None | candidates -> Some candidates )
+      |> Option.value ~default:[]
+    in
+    let select form =
+      List.find_map candidates ~f:(fun (pname, form') ->
+          Option.some_if (equal_deallocation_form form form') pname )
+    in
+    match select Destroying with
+    | Some deallocator ->
+        ClassDeallocation {deallocator; destroying= true}
+    | None -> (
+      (* in class scope the form without a size is preferred, and the analysis does not know the
+         alignment of the type *)
+      match List.find_map [Plain; Sized; Aligned] ~f:select with
+      | Some deallocator ->
+          ClassDeallocation {deallocator; destroying= false}
+      | None ->
+          GlobalDeallocation )
+
+
+  let free_or_delete ?(deallocation = GlobalDeallocation) operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
     let ((deleted_addr, deleted_hist) as deleted_access) =
@@ -403,6 +519,9 @@ module Basic = struct
     in
     (* NOTE: freeing 0 is a no-op so we introduce a case split *)
     let astates_alloc, non_disj =
+      (* the storage and subobjects of the object as they are before the destructor and the
+         deallocation function run: those are what the program releases, whatever these calls do
+         to the values they hold *)
       let addrs_to_invalidate =
         AbductiveDomain.reachable_addresses_from
           ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
@@ -414,11 +533,39 @@ module Basic = struct
         Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
       in
       let astates, non_disj =
-        match operation with
-        | `Free ->
+        match (operation, deallocation) with
+        | `Free, _ | `Delete, ClassDeallocation {destroying= true} ->
+            (* a destroying [operator delete] runs instead of the destructor *)
             (ok_continue astate, non_disj)
-        | `Delete ->
+        | `Delete, _ ->
             call_destructor deleted_arg model_data astate non_disj
+      in
+      let astates, non_disj =
+        match deallocation with
+        | GlobalDeallocation ->
+            (astates, non_disj)
+        | ClassDeallocation {deallocator; destroying} ->
+            let call_deallocator astate non_disj =
+              let astate =
+                match deleted_arg.FuncArg.typ.Typ.desc with
+                | Tptr ({desc= Tstruct class_name}, _) when not destroying ->
+                    expose_first_members model_data.analysis_data.tenv path location deleted_access
+                      class_name astate
+                | _ ->
+                    astate
+              in
+              call_deallocator deallocator deleted_arg model_data astate non_disj
+            in
+            List.fold astates ~init:([], non_disj) ~f:(fun (prior, non_disj) exec_state_result ->
+                match exec_state_result with
+                | Ok (ContinueProgram astate) ->
+                    let more, non_disj = call_deallocator astate non_disj in
+                    (prior @ more, non_disj)
+                | Recoverable (ContinueProgram astate, errors) ->
+                    let more, non_disj = call_deallocator astate non_disj in
+                    (prior @ List.map more ~f:(PulseResult.append_errors errors), non_disj)
+                | _ ->
+                    (prior @ [exec_state_result], non_disj) )
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in
@@ -439,6 +586,45 @@ module Basic = struct
       >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
     (astate_zero @ astates_alloc, non_disj)
+
+
+  let release_storage invalidation ({FuncArg.arg_payload} : ValueOrigin.t FuncArg.t) : model =
+   fun {path; location} astate non_disj ->
+    let ((addr, hist) as access) = ValueOrigin.addr_hist arg_payload in
+    let storage =
+      AbductiveDomain.reachable_addresses_from
+        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+        (Seq.return addr) astate `Post
+    in
+    let destructed_in_place =
+      AddressAttributes.find_opt `Post addr astate
+      |> Option.bind ~f:Attributes.get_invalid
+      |> Option.exists ~f:(fun (invalidation, _) ->
+          Invalidation.equal invalidation CppDestructedInPlace )
+    in
+    let released, non_disj =
+      let ( let<**> ) x f = bind_sat_result non_disj x f in
+      let<**> astate = PulseArithmetic.prune_positive addr astate in
+      let<**> astate =
+        if destructed_in_place then
+          (* releasing the storage of an object destroyed in place is how its lifetime ends: the
+             release replaces the invalidation of the destruction, which would otherwise hide that
+             the allocation was given back *)
+          Sat (Ok (AddressAttributes.begin_cpp_lifetime addr astate))
+        else Sat (PulseOperations.check_addr_access path NoAccess location access astate)
+      in
+      ( AbstractValue.Set.fold
+          (fun addr astate ->
+            PulseOperations.invalidate path UntraceableAccess location invalidation (addr, hist)
+              astate )
+          storage astate
+        |> ok_continue
+      , non_disj )
+    in
+    let null =
+      PulseArithmetic.prune_eq_zero addr astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
+    in
+    (null @ released, non_disj)
 
 
   let get_malloced_object_type (exp : Exp.t) =

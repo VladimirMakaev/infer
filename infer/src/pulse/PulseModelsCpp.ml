@@ -30,14 +30,76 @@ let mul_overflow = binop_overflow_common (Mult None)
 
 let sub_overflow = binop_overflow_common (MinusA None)
 
-let delete deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate
+(** A [delete] expression. [deallocator_arg] is the deallocation function clang selected in the
+    static type, when it is a member of the class: the frontend passes it after the object. With a
+    virtual destructor the deallocation function of the dynamic type runs instead, when it is known.
+*)
+let delete_expression ~array invalidation deleted_arg deallocator_arg : model =
+ fun ({analysis_data= {tenv}; call_flags} as model_data) astate non_disj ->
+  let static_deallocation =
+    match (deallocator_arg : ValueOrigin.t FuncArg.t option) with
+    | Some {exp= Const (Cfun deallocator)} ->
+        Basic.ClassDeallocation {deallocator; destroying= CallFlags.is_destroying_delete call_flags}
+    | _ ->
+        Basic.GlobalDeallocation
+  in
+  let deallocation =
+    if CallFlags.is_virtual_delete call_flags then
+      let deleted_addr, _ = ValueOrigin.addr_hist deleted_arg.FuncArg.arg_payload in
+      match
+        (PulseArithmetic.get_dynamic_type deleted_addr astate, deleted_arg.FuncArg.typ.Typ.desc)
+      with
+      | Some {typ= {desc= Tstruct dynamic_class}}, Tptr ({desc= Tstruct static_class}, _)
+        when not (Typ.Name.equal dynamic_class static_class) ->
+          Basic.resolve_class_deallocation tenv ~array dynamic_class
+      | _ ->
+          (* the static type is the dynamic type, or a base of it that we do not know; clang's
+             selection is what each class inheriting it runs *)
+          static_deallocation
+    else static_deallocation
+  in
+  Basic.free_or_delete ~deallocation `Delete invalidation deleted_arg model_data astate non_disj
 
+
+let delete = delete_expression ~array:false CppDelete
 
 (* NOTE: [new\[\]] is not yet modelled as allocating an array of objects hence why this model
    deletes only the root address *)
-let delete_array deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
+let delete_array = delete_expression ~array:true CppDeleteArray
+
+(** A call to the global [operator delete] (or [operator delete[]]) function itself, as a
+    deallocation function of a class does to release the storage. Its usual forms take the size, the
+    alignment or [std::nothrow] after the pointer; a placement form, whose effect we do not know, is
+    an unknown call as any function without a body. *)
+let operator_delete_function invalidation args : model =
+ fun ({analysis_data= {tenv}; path; location; callee_procname; ret} as model_data) astate
+     non_disj ->
+  let is_usual_extra_arg {FuncArg.typ} =
+    match typ.Typ.desc with
+    | Tint _ ->
+        true
+    | Tptr ({desc= Tstruct name}, _) ->
+        String.equal (Typ.Name.to_string name) "std::nothrow_t"
+    | _ ->
+        false
+  in
+  match (args : ValueOrigin.t FuncArg.t list) with
+  | storage :: extra_args when List.for_all extra_args ~f:is_usual_extra_arg ->
+      Basic.release_storage invalidation storage model_data astate non_disj
+  | _ ->
+      let actuals =
+        List.map args ~f:(fun {FuncArg.arg_payload; typ} ->
+            (ValueOrigin.addr_hist arg_payload, typ) )
+      in
+      let formals_opt =
+        IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
+      in
+      ( PulseCallOperations.unknown_call tenv path location
+          (SkippedKnownCall (callee_procname, CallEvent.NoSummary))
+          (Some callee_procname) ~ret ~actuals ~formals_opt astate
+        |> SatUnsat.to_list
+        |> List.map ~f:(PulseResult.map ~f:ExecutionDomain.continue)
+      , non_disj )
 
 
 let new_ type_exp =
@@ -5257,8 +5319,10 @@ let nullable_model args : model =
 
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
-  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $+? capt_arg $--> delete
+  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $+? capt_arg $--> delete_array
+  ; -"operator_delete" &++> operator_delete_function CppDelete
+  ; -"operator_delete[]" &++> operator_delete_function CppDeleteArray ]
 
 
 let map_matchers =
