@@ -63,6 +63,10 @@ type t =
   ; source_file: SourceFile.t option  (** source file containing this struct's declaration *) }
 [@@deriving equal, hash, normalize]
 
+val trivial_destructor : Annot.t
+
+val has_trivial_destructor : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
