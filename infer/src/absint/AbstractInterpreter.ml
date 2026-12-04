@@ -232,6 +232,40 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (** The disjunct limit keeps disjuncts in the order they arrive, which on its own lets disjuncts
+      that ended in a fatal exit fill every slot: a callee whose error paths end in a [[noreturn]]
+      call returns many of them, a second call multiplies them, and the disjuncts that still have
+      code to run are the ones dropped. The analysis then never reaches the rest of the procedure. A
+      fatal exit has nothing left to execute and only tells callers that this path stops, so it
+      gives way: [give_way ~leq (kept, dropped)] exchanges fatal exits in [kept] for disjuncts in
+      [dropped] that are not fatal exits and not already covered by [kept], one for one, in list
+      order. When no such exchange is possible it returns its argument unchanged, so the order-based
+      choice is untouched wherever exits did not crowd anything out. *)
+  let give_way ~leq ((kept, dropped) as kept_dropped) =
+    let gives_way = T.DisjDomain.is_fatal_exit in
+    let n_exits = List.count kept ~f:gives_way in
+    if Int.equal n_exits 0 || List.for_all dropped ~f:gives_way then kept_dropped
+    else
+      let promoted, still_dropped =
+        List.fold dropped ~init:([], []) ~f:(fun (promoted, still_dropped) disj ->
+            if
+              List.length promoted < n_exits
+              && (not (gives_way disj))
+              && not (has_geq_disj ~leq ~than:disj (promoted @ kept))
+            then (disj :: promoted, still_dropped)
+            else (promoted, disj :: still_dropped) )
+      in
+      let n_promoted = List.length promoted in
+      if Int.equal n_promoted 0 then kept_dropped
+      else
+        let _, kept_rev, evicted =
+          List.fold kept ~init:(n_promoted, [], []) ~f:(fun (to_evict, kept_rev, evicted) disj ->
+              if to_evict > 0 && gives_way disj then (to_evict - 1, kept_rev, disj :: evicted)
+              else (to_evict, disj :: kept_rev, evicted) )
+        in
+        (promoted @ List.rev kept_rev, List.rev_append still_dropped (List.rev evicted))
+
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -279,13 +313,22 @@ struct
         vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. *)
     let join_up_to_with_leq ~limit leq ~into:lhs rhs =
       let lhs, dropped_from_lhs, lhs_length = length_and_cap_to_limit limit lhs in
-      if phys_equal lhs rhs || lhs_length >= limit then (lhs, lhs_length, dropped_from_lhs)
+      if phys_equal lhs rhs then (lhs, lhs_length, dropped_from_lhs)
+      else if lhs_length >= limit then
+        (* [lhs] is full: [rhs] only gets in where a fatal exit in [lhs] gives way *)
+        let fresh =
+          List.filter (List.rev rhs) ~f:(fun disj -> not (has_geq_disj ~leq ~than:disj lhs))
+        in
+        let kept, dropped = give_way ~leq (lhs, fresh) in
+        if phys_equal kept lhs then (lhs, lhs_length, dropped_from_lhs)
+        else (kept, lhs_length, dropped_from_lhs @ dropped)
       else
         (* this filters only in one direction for now, could be worth doing both ways *)
         let kept, kept_length, dropped, _ =
           append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
         in
-        (kept, kept_length, dropped_from_lhs @ dropped)
+        let kept, dropped = give_way ~leq (kept, dropped_from_lhs @ dropped) in
+        (kept, kept_length, dropped)
 
 
     let join_up_to ~limit ~into:lhs rhs =
@@ -372,12 +415,8 @@ struct
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
     let rec join_hd res nd res_n to_join =
       if res_n >= disjunct_limit then
-        let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
-        in
-        (res, nd)
+        let res, dropped = give_way ~leq (res, List.concat (Fqueue.to_list to_join)) in
+        (res, add_dropped_disjuncts dropped nd)
       else
         match Fqueue.dequeue to_join with
         | None ->
@@ -456,7 +495,14 @@ struct
             (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
             pre_disjunct
           ->
-          if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
+          (* a full post that holds a fatal exit can still make room for a disjunct that is not
+             one, see [give_way] *)
+          if
+            n_disjuncts >= global_limit
+            && (not (use_balanced_disjunct_strategy ()))
+            && ( T.DisjDomain.is_fatal_exit pre_disjunct
+               || not (List.exists post ~f:T.DisjDomain.is_fatal_exit) )
+          then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
             (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
           else
@@ -480,7 +526,17 @@ struct
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                if
+                  n_disjuncts >= global_limit
+                  && (not (use_balanced_disjunct_strategy ()))
+                  && phys_equal post_disj' post
+                then
+                  (* the post was full and no fatal exit gave way: as if this disjunct had been
+                     skipped *)
+                  (post_astate, pre_disjunct :: dropped, n_disjuncts, 0)
+                else
+                  let post_astate = (post_disj', non_disj' :: non_disj_astates) in
+                  (post_astate, new_dropped @ dropped, n, limit - n) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
