@@ -31,6 +31,8 @@ module type S = sig
 
   val add : key -> value -> t -> t
 
+  val adding_would_forget : key -> t -> bool
+
   val bindings : t -> (key * value) list
 
   val exists : t -> f:(key * value -> bool) -> bool

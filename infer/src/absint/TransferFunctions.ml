@@ -42,6 +42,14 @@ type join_policy_t = UnderApproximateAfter of int
 type widen_policy_t = UnderApproximateAfterNumIterations of int
 
 module type DisjunctiveConfig = sig
+  type disjunct
+
+  type non_disj
+
+  val observe_post : (Procdesc.Node.t -> disjunct list -> non_disj -> unit) option
+
+  val observe_widen : (Procdesc.Node.t -> rejected:bool -> disjunct list -> unit) option
+
   val join_policy : join_policy_t
 
   val widen_policy : widen_policy_t

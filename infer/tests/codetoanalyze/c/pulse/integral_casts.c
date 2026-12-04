@@ -129,3 +129,33 @@ void FN_negative_bound_bad(int i, int n) {
     *p = 42;
   }
 }
+
+// an explicit conversion to _Bool is 0 or 1, not its operand
+
+void explicit_bool_conversion_is_one_bad() {
+  int x = 2;
+  _Bool b = (_Bool)x;
+  if (b == 1) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void explicit_bool_conversion_is_not_operand_ok() {
+  int x = 2;
+  _Bool b = (_Bool)x;
+  if (b == 2) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+// an implicit conversion keeps its operand: [b] is taken to be 2
+void FP_implicit_bool_conversion_is_not_operand_ok() {
+  int x = 2;
+  _Bool b = x;
+  if (b == 2) {
+    int* p = NULL;
+    *p = 42;
+  }
+}

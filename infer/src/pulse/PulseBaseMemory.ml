@@ -29,6 +29,24 @@ module Edges = struct
         let limit = Config.pulse_recency_limit
       end)
 
+  include M
+
+  let add access value edges =
+    if PulseHeapAbstractionGuard.is_tracking () && M.adding_would_forget access edges then
+      PulseHeapAbstractionGuard.before_loss () ;
+    M.add access value edges
+
+
+  let union_left_biased lhs rhs =
+    let result = M.union_left_biased lhs rhs in
+    if
+      PulseHeapAbstractionGuard.is_tracking ()
+      && ( M.exists lhs ~f:(fun (key, _) -> not (M.mem result key))
+         || M.exists rhs ~f:(fun (key, _) -> not (M.mem result key)) )
+    then PulseHeapAbstractionGuard.before_loss () ;
+    result
+
+
   let yojson_of_t edges = [%yojson_of: (Access.t * AddrTrace.t) list] (M.bindings edges)
 
   let canonicalize ~get_var_repr edges =
@@ -41,15 +59,18 @@ module Edges = struct
           in
           (M.add access' (addr', hist) edges', changed) )
     in
+    if
+      changed
+      && PulseHeapAbstractionGuard.is_tracking ()
+      && M.exists edges ~f:(fun (access, _) ->
+          not (M.mem edges' (Access.canonicalize ~get_var_repr access)) )
+    then PulseHeapAbstractionGuard.before_loss () ;
     if changed then edges' else edges
 
 
   let subst_var (v, v') edges =
     M.map edges ~f:(fun ((addr, hist) as addr_hist) ->
         if AbstractValue.equal addr v then (v', hist) else addr_hist )
-
-
-  include M
 end
 
 module Graph = PrettyPrintable.MakePPMonoMap (AbstractValue) (Edges)
