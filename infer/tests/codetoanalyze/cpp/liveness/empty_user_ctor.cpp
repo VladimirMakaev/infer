@@ -171,4 +171,27 @@ void overwritten_empty_guard_ok(Owner& owner) {
   guard = Guard(owner);
 }
 
+// Known false negative. Every empty user-provided constructor is kept as a possible lifetime
+// guard, including a default constructor of a plain value type. Such a constructor takes nothing
+// to hold and the type has no user-provided destructor to run, so the object cannot act as a
+// guard, and an unused declaration of it is a dead store that is no longer reported. The FN_ row
+// is reported once only guard-shaped empty constructors (with parameters, or with a user-provided
+// destructor) are kept; the guard-shaped controls above and below must stay silent.
+struct EmptyDefaultValue {
+  float x;
+  float y;
+  float z;
+  float w;
+  EmptyDefaultValue() {}
+};
+
+void FN_empty_default_value_unused_bad() { EmptyDefaultValue sph; }
+
+struct EmptyDefaultWithCleanup {
+  EmptyDefaultWithCleanup() {}
+  ~EmptyDefaultWithCleanup() {}
+};
+
+void empty_default_with_destructor_ok() { EmptyDefaultWithCleanup guard; }
+
 } // namespace empty_user_ctor
