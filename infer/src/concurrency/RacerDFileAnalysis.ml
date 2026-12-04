@@ -987,8 +987,8 @@ let protected_methods_with_locked_callers ~analyze summaries =
       match summary_of caller with
       | None ->
           [(caller, false)]
-      | Some {accesses} ->
-          let locks_held_on_entry = RacerDModels.num_required_capabilities caller in
+      | Some {accesses; touches_locks} ->
+          let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks caller in
           AccessDomain.fold
             (fun snapshot sites ->
               let ({elem; trace} : AccessSnapshot.t) =
@@ -1041,10 +1041,10 @@ let protected_methods_with_locked_callers ~analyze summaries =
 let make_results_table ~analyze summaries =
   let open RacerDDomain in
   let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
-  let aggregate_post tenv procname acc {threads; accesses} =
+  let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
-    let locks_held_on_entry = RacerDModels.num_required_capabilities procname in
+    let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks procname in
     (* An entry lock also makes the method concurrent for the per-location reporting gate.
        Its summary keeps the original context so unguarded callers remain checked. *)
     let threads =

@@ -110,6 +110,8 @@ module Clang : sig
   val is_recursive_lock_type : QualifiedCppName.t -> bool
 
   val lock_type_recursion : QualifiedCppName.t -> bool option
+
+  val is_guard_type : Typ.name -> bool
 end = struct
   type lock_model =
     { classname: string [@default ""]
@@ -335,7 +337,7 @@ end = struct
       call to the constructor and destructor summaries, which is how a guard that is not built in is
       handled anyway. The mutex is the second template argument of the [Synchronized] the guard is
       instantiated with; when it cannot be read, keep the guard. *)
-  let is_locked_ptr_of_unmodelled_mutex pname =
+  let is_locked_ptr_type_of_unmodelled_mutex typename =
     let mutex_is_unmodelled (mutex : Typ.name) =
       match mutex with
       | CppClass {name} | CStruct name | CUnion name ->
@@ -343,14 +345,28 @@ end = struct
       | _ ->
           false
     in
-    match Procname.get_class_type_name pname with
-    | Some (CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct sync} :: _}})
+    match (typename : Typ.name) with
+    | CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct sync} :: _}}
       when String.equal (QualifiedCppName.to_qual_string name) "folly::LockedPtr" -> (
       match Typ.Name.get_template_spec_info sync with
       | Some (Template {args= _ :: TType {desc= Tstruct mutex} :: _}) ->
           mutex_is_unmodelled mutex
       | _ ->
           false )
+    | _ ->
+        false
+
+
+  let is_locked_ptr_of_unmodelled_mutex pname =
+    Procname.get_class_type_name pname |> Option.exists ~f:is_locked_ptr_type_of_unmodelled_mutex
+
+
+  let is_guard_type =
+    let matcher = QualifiedCppName.Match.of_fuzzy_qual_names guards in
+    function
+    | Typ.CppClass {name} as typename ->
+        QualifiedCppName.Match.match_qualifiers matcher name
+        && not (is_locked_ptr_type_of_unmodelled_mutex typename)
     | _ ->
         false
 
@@ -814,6 +830,13 @@ let runs_on_ui_thread tenv pname =
 
 
 let get_scoped_capability_lock_effect = Clang.get_scoped_capability_lock_effect
+
+let is_guard_type tenv typename =
+  Clang.is_guard_type typename
+  || Tenv.lookup tenv typename
+     |> Option.exists ~f:(fun {Struct.annots} ->
+         Annotations.ia_ends_with annots Annotations.scoped_lockable )
+
 
 let is_recursive_lock_type (typename : Typ.name) =
   match typename with
