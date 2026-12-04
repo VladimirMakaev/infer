@@ -124,6 +124,7 @@ DIRECT_TESTS += \
   cpp_starvation-dedup \
   cpp_summary-export \
   cpp_textual-locations \
+  cpp_textual-names \
 
 ifeq ($(BUILD_CPU),x86_64)
 DIRECT_TESTS += \

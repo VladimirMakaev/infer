@@ -34,57 +34,13 @@ module LocationBridge = struct
     if Int.(line = -1 && col = -1) then Unknown else Known {line; col}
 end
 
-let sanitize_template_args s =
-  (* Detect <...> zones (possibly nested) and replace <, >, comma, space within
-     with underscores so the result is a valid textual identifier. *)
-  if not (String.contains s '<') then s
-  else
-    let buf = Buffer.create (String.length s) in
-    let depth = ref 0 in
-    String.iter s ~f:(fun c ->
-        match c with
-        | '<' ->
-            incr depth ;
-            Buffer.add_char buf '_'
-        | '>' ->
-            depth := max 0 (!depth - 1) ;
-            Buffer.add_char buf '_'
-        | (',' | ' ') when !depth > 0 ->
-            Buffer.add_char buf '_'
-        | _ ->
-            Buffer.add_char buf c ) ;
-    Buffer.contents buf
-
-
-let sanitize_ident s =
-  (* Replace characters that are not valid in textual identifiers.
-     Preserve :: (namespace separator) but replace lone : and . with _.
-     Also replace operator() with __operator_call to avoid ambiguity.
-     Prefix names starting with digits to make them valid identifiers. *)
-  let s =
-    String.substr_replace_all s ~pattern:"operator()" ~with_:"__operator_call"
-    |> String.substr_replace_all ~pattern:"::" ~with_:"\x00\x00"
-    |> sanitize_template_args
-    |> String.tr ~target:'.' ~replacement:'_'
-    |> String.tr ~target:':' ~replacement:'_'
-    |> String.tr ~target:'(' ~replacement:'_'
-    |> String.tr ~target:')' ~replacement:'_'
-    |> String.tr ~target:'%' ~replacement:'_'
-    |> String.tr ~target:'?' ~replacement:'_'
-    |> String.tr ~target:'-' ~replacement:'_'
-    |> String.tr ~target:' ' ~replacement:'_'
-    |> String.substr_replace_all ~pattern:"\x00\x00" ~with_:"::"
-  in
-  match String.unsafe_get s 0 with '0' .. '9' -> "__sil_tmp_" ^ s | _ -> s
-
-
 module VarNameBridge = struct
   open VarName
 
   let of_pvar (lang : Lang.t) (pvar : SilPvar.t) =
     match lang with
     | Java | C ->
-        SilPvar.get_name pvar |> Mangled.to_string |> sanitize_ident |> of_string
+        SilPvar.get_name pvar |> Mangled.to_string |> of_string
     | Hack | Python | Rust | Swift | ObjectiveC ->
         L.die UserError "of_pvar conversion is not supported in %s mode"
           (Textual.Lang.to_string lang)
@@ -97,10 +53,12 @@ module TypeNameBridge = struct
     match tname with
     | JavaClass name ->
         of_string (JavaClassName.to_string name)
+    (* the exact C/C++ name, dots included (lambda classes, anonymous types); the printer quotes it
+       when needed *)
     | CStruct name | CUnion name ->
-        of_string (QualifiedCppName.to_qual_string name |> sanitize_ident)
+        of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
     | CppClass {name} ->
-        of_string (QualifiedCppName.to_qual_string name |> sanitize_ident)
+        of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
     | _ ->
         unsupported "type name %a" SilTyp.Name.pp tname
 
@@ -108,7 +66,7 @@ module TypeNameBridge = struct
   let of_global_pvar (lang : Lang.t) pvar =
     match lang with
     | Java | C ->
-        SilPvar.get_name pvar |> Mangled.to_string |> sanitize_ident |> of_string
+        SilPvar.get_name pvar |> Mangled.to_string |> of_string
     | Hack | Python | Rust | Swift | ObjectiveC ->
         L.die UserError "of_global_pvar conversion is not supported in %s mode"
           (Textual.Lang.to_string lang)
@@ -265,7 +223,7 @@ module ProcDeclBridge = struct
         (* FIXME when adding inheritance *)
         {qualified_name; formals_types= Some formals_types; result_type; attributes}
     | C {c_name} ->
-        let name = QualifiedCppName.to_qual_string c_name |> sanitize_ident |> ProcName.of_string in
+        let name = QualifiedCppName.to_qual_string c_name |> ProcName.of_string in
         let qualified_name : QualifiedProcName.t =
           {enclosing_class= TopLevel; name; metadata= None}
         in
@@ -276,7 +234,7 @@ module ProcDeclBridge = struct
     | ObjC_Cpp objc_cpp ->
         let class_name = Procname.ObjC_Cpp.get_class_type_name objc_cpp |> TypeNameBridge.of_sil in
         let enclosing_class = QualifiedProcName.Enclosing class_name in
-        let name = objc_cpp.method_name |> sanitize_ident |> ProcName.of_string in
+        let name = objc_cpp.method_name |> ProcName.of_string in
         let qualified_name : QualifiedProcName.t = {enclosing_class; name; metadata= None} in
         { qualified_name
         ; formals_types= Some (List.map ~f:TypBridge.annotated_of_sil args_typ)
@@ -290,7 +248,7 @@ module FieldDeclBridge = struct
   open FieldDecl
 
   let of_sil f typ is_final =
-    let name = SilFieldname.get_field_name f |> sanitize_ident |> FieldName.of_string in
+    let name = SilFieldname.get_field_name f |> FieldName.of_string in
     let enclosing_class = SilFieldname.get_class_name f |> TypeNameBridge.of_sil in
     let qualified_name : qualified_fieldname = {name; enclosing_class} in
     let attributes = if is_final then [Attr.mk_final] else [] in
@@ -624,7 +582,7 @@ module ProcDescBridge = struct
     let locals =
       P.get_locals pdesc
       |> List.map ~f:(fun ({name; typ} : ProcAttributes.var_data) ->
-          let var = Mangled.to_string name |> sanitize_ident |> VarName.of_string in
+          let var = Mangled.to_string name |> VarName.of_string in
           let typ =
             if SilTyp.is_void typ then
               VarName.Map.find_opt var locals_type

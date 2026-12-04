@@ -14,13 +14,13 @@ declare X.X(*X) : void
 
 declare X.isZero(.lvalue_reference *X) : int
 
-declare lambda_constexpr_template_cpp_22_HASH.__operator_call(.lvalue_reference *lambda_constexpr_template_cpp_22_HASH, int) : void
+declare `lambda_constexpr_template.cpp:22_HASH`.`operator()`(.lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
 type X = {}
 
-type lambda_constexpr_template_cpp_22_HASH = {}
+type `lambda_constexpr_template.cpp:22_HASH` = {}
 
-define lambda_constexpr_template_cpp_22_HASH.__operator_call(this: *lambda_constexpr_template_cpp_22_HASH, v: int) : void {
+define `lambda_constexpr_template.cpp:22_HASH`.`operator()`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void {
   #node_0: @[22:11]
       jmp node_1 @[22:11]
       
@@ -96,7 +96,7 @@ define use_template() : int {
 } @[15:1]
 
 define use_constexpr_lambda() : void {
-  local __sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0: lambda_constexpr_template_cpp_22_HASH, x: int
+  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: `lambda_constexpr_template.cpp:22_HASH`, x: int
   #node_0: @[20:1]
       jmp node_1 @[20:1]
       
@@ -104,13 +104,13 @@ define use_constexpr_lambda() : void {
       jmp  @[23:1]
       
   #node_2: @[22:3]
-      _ = __sil_metadata_variable_lifetime_begins(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0, <lambda_constexpr_template_cpp_22_HASH>) @[22:3]
-      store &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0 <- "lambda_constexpr_template.cpp:22_HASH::operator()()":lambda_constexpr_template_cpp_22_HASH @[22:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <`lambda_constexpr_template.cpp:22_HASH`>) @[22:3]
+      store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- "lambda_constexpr_template.cpp:22_HASH::operator()()":`lambda_constexpr_template.cpp:22_HASH` @[22:3]
       jmp node_3 @[22:3]
       
   #node_3: @[22:3]
       n2:int = load &x @[22:25]
-      n3 = lambda_constexpr_template_cpp_22_HASH.__operator_call(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0, n2) @[22:3]
+      n3 = `lambda_constexpr_template.cpp:22_HASH`.`operator()`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, n2) @[22:3]
       jmp node_4 @[22:3]
       
   #node_1: @[21:3]

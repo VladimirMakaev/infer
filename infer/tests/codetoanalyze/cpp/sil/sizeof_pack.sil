@@ -8,10 +8,10 @@
 
 .source_file = "sizeof_pack.cpp" @?
 
-declare count_args_int__int__int_(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
+declare `count_args<int,_int,_int>`(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
 
 define test_sizeof_pack() : int {
-  local __sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0: int, __sil_tmp_0$____sil_tmpSIL_materialize_temp__n$1: int, __sil_tmp_0$____sil_tmpSIL_materialize_temp__n$2: int
+  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: int
   #node_0: @[16:1]
       jmp node_1 @[16:1]
       
@@ -19,22 +19,22 @@ define test_sizeof_pack() : int {
       jmp  @[16:54]
       
   #node_1: @[16:44]
-      _ = __sil_metadata_variable_lifetime_begins(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0, <int>) @[16:44]
-      store &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0 <- 1:int @[16:44]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
+      store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- 1:int @[16:44]
       jmp node_5 @[16:44]
       
   #node_5: @[16:47]
-      _ = __sil_metadata_variable_lifetime_begins(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$1, <int>) @[16:47]
-      store &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$1 <- 2:int @[16:47]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <int>) @[16:47]
+      store &`0$?%__sil_tmpSIL_materialize_temp__n$1` <- 2:int @[16:47]
       jmp node_4 @[16:47]
       
   #node_4: @[16:50]
-      _ = __sil_metadata_variable_lifetime_begins(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$2, <int>) @[16:50]
-      store &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$2 <- 3:int @[16:50]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$2`, <int>) @[16:50]
+      store &`0$?%__sil_tmpSIL_materialize_temp__n$2` <- 3:int @[16:50]
       jmp node_3 @[16:50]
       
   #node_3: @[16:26]
-      n3 = count_args_int__int__int_(&__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$0, &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$1, &__sil_tmp_0$____sil_tmpSIL_materialize_temp__n$2) @[16:33]
+      n3 = `count_args<int,_int,_int>`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, &`0$?%__sil_tmpSIL_materialize_temp__n$1`, &`0$?%__sil_tmpSIL_materialize_temp__n$2`) @[16:33]
       jmp node_2 @[16:33]
       
   #node_2: @[16:26]
@@ -42,7 +42,7 @@ define test_sizeof_pack() : int {
       
 } @[16:1]
 
-define count_args_int__int__int_(ts: .lvalue_reference *int, ts: .lvalue_reference *int, ts: .lvalue_reference *int) : int {
+define `count_args<int,_int,_int>`(ts: .lvalue_reference *int, ts: .lvalue_reference *int, ts: .lvalue_reference *int) : int {
   #node_0: @[9:1]
       jmp node_1, node_2 @[9:1]
       

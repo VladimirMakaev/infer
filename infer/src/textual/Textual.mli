@@ -21,6 +21,10 @@ module Lang : sig
   val is_c : t -> bool
 end
 
+val is_plain_ident : string -> bool
+(** whether the lexer reads this name as a plain identifier; in C, C++, Objective-C and Java modules
+    the printer writes any other name between backquotes, which reads back as the exact name *)
+
 module Location : sig
   type t = Known of {line: int; col: int} | Unknown [@@deriving compare]
 

@@ -194,6 +194,69 @@ module type NAME = sig
   module Set : Stdlib.Set.S with type elt = t
 end
 
+(* A name the lexer cannot read as a plain identifier (a C++ destructor, operator or template
+   instance, a local named like an SSA identifier, ...) is printed between backquotes. This is done
+   only in the modules of languages whose names come from native captures (C, C++, Objective-C,
+   Java); the other frontends print their names as they always have. *)
+let quote_names = ref false
+
+let keywords =
+  [ "declare"
+  ; "define"
+  ; "else"
+  ; "extends"
+  ; "equals"
+  ; "false"
+  ; "float"
+  ; "fun"
+  ; "global"
+  ; "if"
+  ; "int"
+  ; "jmp"
+  ; "load"
+  ; "local"
+  ; "null"
+  ; "prune"
+  ; "ret"
+  ; "store"
+  ; "then"
+  ; "throw"
+  ; "true"
+  ; "type"
+  ; "unreachable"
+  ; "void" ]
+
+
+let is_plain_ident s =
+  let n = String.length s in
+  let is_start c = Char.is_alpha c || Char.equal c '_' || Char.equal c '$' in
+  let rec rest i =
+    if i >= n then true
+    else
+      match s.[i] with
+      | c when Char.is_alphanum c || Char.equal c '_' || Char.equal c '$' ->
+          rest (i + 1)
+      | ':' when i + 1 < n && Char.equal s.[i + 1] ':' ->
+          if i + 2 < n && Char.equal s.[i + 2] ':' then rest (i + 3) else rest (i + 2)
+      | _ ->
+          false
+  in
+  let ssa_like =
+    n >= 2 && Char.equal s.[0] 'n' && String.for_all (String.subo s ~pos:1) ~f:Char.is_digit
+  in
+  n > 0
+  && is_start s.[0]
+  && rest 1 && (not ssa_like)
+  && not (List.mem keywords s ~equal:String.equal)
+
+
+let quote_if_needed s =
+  if !quote_names && (not (is_plain_ident s)) && not (String.contains s '`') then "`" ^ s ^ "`"
+  else s
+
+
+let pp_name fmt s = F.pp_print_string fmt (quote_if_needed s)
+
 let replace_dot_with_2colons =
   let pattern = String.Search_pattern.create ~case_sensitive:true "." in
   fun str -> String.Search_pattern.replace_all pattern ~in_:str ~with_:"::"
@@ -213,7 +276,7 @@ module Name : NAME = struct
 
   let to_string {value} = value
 
-  let pp fmt name = F.pp_print_string fmt name.value
+  let pp fmt name = pp_name fmt name.value
 
   let is_hack_init {value} = String.equal value "_86pinit" || String.equal value "_86constinit"
 
@@ -561,7 +624,7 @@ end = struct
 
   let to_mangled {value} = value
 
-  let pp fmt name = Mangled.pp fmt name.value
+  let pp fmt name = pp_name fmt (Mangled.to_string name.value)
 
   module Hashtbl = Hashtbl.Make (T)
   module HashSet = HashSet.Make (T)
@@ -1775,8 +1838,21 @@ module Module = struct
 
 
   let pp ?(show_location = false) fmt module_ =
-    List.iter ~f:(pp_attr ~show_location fmt) module_.attrs ;
-    List.iter ~f:(pp_decl ~show_location fmt) module_.decls
+    let quote =
+      match lang_opt module_ with
+      | Some (C | Java | ObjectiveC) ->
+          true
+      | Some (Hack | Python | Rust | Swift) | None ->
+          false
+    in
+    let previous = !quote_names in
+    quote_names := quote ;
+    Exn.protect
+      ~f:(fun () ->
+        List.iter ~f:(pp_attr ~show_location fmt) module_.attrs ;
+        List.iter ~f:(pp_decl ~show_location fmt) module_.decls ;
+        F.pp_print_flush fmt () )
+      ~finally:(fun () -> quote_names := previous)
 end
 
 exception SpecialSyntaxError of Location.t * string

@@ -86,6 +86,40 @@ let ident =
   [%sedlex.regexp? (letter | Chars "_$"), Star (letter | digit | Chars "_$" | "::" | ":::")]
 
 
+(* a name that is not a plain identifier, written between backquotes: `~Foo`, `operator!=` *)
+let quoted = [%sedlex.regexp? '`', Plus (Compl ('`' | '\n')), '`']
+
+let any_ident = [%sedlex.regexp? ident | quoted]
+
+(* the name inside a possibly quoted identifier *)
+let unquote s =
+  let s = String.strip s in
+  if String.length s >= 2 && Char.equal s.[0] '`' then String.sub s ~pos:1 ~len:(String.length s - 2)
+  else s
+
+
+(* [prefix.name(] or [name(], where either part may be quoted and so contain dots or parens *)
+let split_proc_token lexeme =
+  let lexeme = String.rstrip lexeme |> String.chop_suffix_exn ~suffix:"(" in
+  let n = String.length lexeme in
+  let rec dot_outside_quotes i in_quote =
+    if i >= n then None
+    else
+      match lexeme.[i] with
+      | '`' ->
+          dot_outside_quotes (i + 1) (not in_quote)
+      | '.' when not in_quote ->
+          Some i
+      | _ ->
+          dot_outside_quotes (i + 1) in_quote
+  in
+  match dot_outside_quotes 0 false with
+  | Some i ->
+      (Some (unquote (String.prefix lexeme i)), unquote (String.drop_prefix lexeme (i + 1)))
+  | None ->
+      (None, unquote lexeme)
+
+
 let binary_numeral_prefix = [%sedlex.regexp? "0", Chars "bB"]
 
 let hex_numeral_prefix = [%sedlex.regexp? "0", Chars "xX"]
@@ -237,13 +271,12 @@ let build_mainlex keywords =
         FUN
     | "(", blanks, "fun", blanks, "_", blanks, "->", blanks, "_", blanks, ")" ->
         FUNTYPE
-    | ("?" | ident), blanks, ".", blanks, ident, blanks, "(" -> (
-        let lexeme = Lexbuf.lexeme lexbuf in
-        match String.split_on_chars lexeme ~on:['.'; '('] with
-        | [prefix; id; _] ->
-            PROC_AND_LPAREN (Some (String.strip prefix), String.strip id)
-        | _ ->
-            L.die InternalError "unexpected lexing error" )
+    | ("?" | any_ident), blanks, ".", blanks, any_ident, blanks, "(" -> (
+      match split_proc_token (Lexbuf.lexeme lexbuf) with
+      | (Some _ as prefix), id ->
+          PROC_AND_LPAREN (prefix, id)
+      | None, _ ->
+          L.die InternalError "unexpected lexing error" )
     | ident, blanks, "(" -> (
         let lexeme = Lexbuf.lexeme lexbuf in
         match String.split_on_chars lexeme ~on:['('] with
@@ -253,11 +286,15 @@ let build_mainlex keywords =
             PROC_AND_LPAREN (None, String.strip id)
         | _ ->
             L.die InternalError "unexpected lexing error" )
+    | quoted, blanks, "(" ->
+        PROC_AND_LPAREN (None, snd (split_proc_token (Lexbuf.lexeme lexbuf)))
     | "_" ->
         WILDCARD
     | ident ->
         let lexeme = Lexbuf.lexeme lexbuf in
         Option.value ~default:(IDENT lexeme) (Map.find keywords lexeme)
+    | quoted ->
+        IDENT (unquote (Lexbuf.lexeme lexbuf))
     | '"', Star (Compl ('"' | '\\') | '\\', any), '"' ->
         (* a string literal may contain escape sequences such as backslash-quote *)
         let lexeme = Lexbuf.lexeme lexbuf in
