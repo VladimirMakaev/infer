@@ -3,3 +3,5 @@ array_lengths.sil, nested_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length 
 array_lengths.sil, field_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Parameter `g->name[*]`,Array access: Offset: 16 Size: 16]
 array_lengths.sil, zero_length_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Array declaration,Array access: Offset: 0 Size: 0]
 array_unsized.sil, unsized_bad, 3, BUFFER_OVERRUN_L5, no_bucket, ERROR, [<Length trace>,Array declaration,Array access: Offset: 4 Size: [0, +oo]]
+tenv_per_file_a.sil, tenv_per_file_a_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Parameter `s->buf[*]`,Array access: Offset: 8 Size: 8]
+tenv_per_file_b.sil, tenv_per_file_b_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Parameter `s->buf[*]`,Array access: Offset: 4 Size: 4]

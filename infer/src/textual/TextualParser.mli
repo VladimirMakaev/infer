@@ -63,6 +63,11 @@ module TextualFile : sig
       declaration, and the rest of the module is translated; an error outside any procedure rejects
       the module, with all the errors found. *)
 
+  val uses_global_tenv : Textual.Module.t -> bool
+  (** Whether the types of a module are captured in the global type environment. A C module keeps
+      its own, as the clang frontend does: the types defined by other files are not visible to its
+      procedures. *)
+
   val capture : ?textual_module:Textual.Module.t -> use_global_tenv:bool -> sil -> unit
   (** Store the captured CFG and tenv in capture.db. When [textual_module] is provided and
       [--store-textual] is set, the module is pretty-printed and stored in capture.db for later

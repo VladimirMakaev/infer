@@ -1,0 +1,26 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// Each C file has its own types: tenv_per_file_b.sil defines another struct S, whose buf is
+// shorter. The procedures of this file see this one.
+type S = {buf: int[8]}
+
+// s->buf[7] = 0;
+define tenv_per_file_a_ok(s: *S) : void {
+  #entry:
+      n0:*S = load &s
+      store n0.S.buf[7] <- 0:int
+      ret null
+}
+
+// s->buf[8] = 0;
+define tenv_per_file_a_bad(s: *S) : void {
+  #entry:
+      n0:*S = load &s
+      store n0.S.buf[8] <- 0:int
+      ret null
+}

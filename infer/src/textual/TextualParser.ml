@@ -287,6 +287,10 @@ module TextualFile = struct
     loop module_ []
 
 
+  let uses_global_tenv module_ =
+    not (Option.exists (Textual.Module.lang_opt module_) ~f:Textual.Lang.is_c)
+
+
   let capture ?textual_module ~use_global_tenv {sourcefile; cfg; tenv} =
     let sourcefile = Textual.SourceFile.file sourcefile in
     DB.Results_dir.init sourcefile ;
@@ -319,6 +323,7 @@ module TextualFrontend = struct
 
   let capture files =
     let global_tenv = Tenv.create () in
+    let uses_global_tenv = ref false in
     let rejected = ref 0 in
     let declared = ref 0 in
     let capture_one file =
@@ -333,11 +338,14 @@ module TextualFrontend = struct
               L.external_error "Textual: procedure %a is captured as a declaration in %a at %a@\n"
                 Textual.QualifiedProcName.pp pdesc.procdecl.qualified_name Textual.SourceFile.pp
                 sil.sourcefile Textual.Location.pp pdesc.procdecl.qualified_name.name.loc ) ;
-          TextualFile.capture ~textual_module ~use_global_tenv:true sil ;
-          Tenv.merge ~src:sil.tenv ~dst:global_tenv
+          let use_global_tenv = TextualFile.uses_global_tenv textual_module in
+          TextualFile.capture ~textual_module ~use_global_tenv sil ;
+          if use_global_tenv then (
+            uses_global_tenv := true ;
+            Tenv.merge ~src:sil.tenv ~dst:global_tenv )
     in
     List.iter files ~f:capture_one ;
-    Tenv.Global.store ~normalize:true global_tenv ;
+    if !uses_global_tenv then Tenv.Global.store ~normalize:true global_tenv ;
     (* like the other frontends: a capture with errors fails, unless --keep-going *)
     if (!rejected > 0 || !declared > 0) && not Config.keep_going then
       L.die ExternalError
