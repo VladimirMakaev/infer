@@ -564,28 +564,24 @@ module SharedPtr = struct
     (* copy value pointer*)
     let<*> astate, value = to_internal_value_deref path Read location other astate in
     let<*> astate, _ = write_value path location this ~value ~desc astate in
-    (* if 'other' is managing an object *)
+    (* As in [copy_tracked_constructor], whether 'other' manages an object is decided on its
+       count: nothing is known of the pointer, which a copy does not test. *)
+    let<*> astate, (pointer, int_hist) = to_internal_count_deref path Read location other astate in
+    let<*> astate, (count, _) =
+      PulseOperations.eval_access path Read location (pointer, int_hist) Dereference astate
+    in
     let astate_not_nullptr =
-      let** astate = PulseArithmetic.prune_positive (fst value) astate in
+      let** astate = PulseArithmetic.prune_positive count astate in
       let=* astate, (this_internal_count, _) = to_internal_count path Read location this astate in
-      let=* astate, (pointer, int_hist) = to_internal_count_deref path Read location other astate in
-      let=* astate, count =
-        PulseOperations.eval_access path Read location (pointer, int_hist) Dereference astate
-      in
-      let** astate = PulseArithmetic.and_positive (fst count) astate in
       (* copy the pointer to ref count*)
       let=* astate =
         PulseOperations.write_deref path location ~ref:(this_internal_count, int_hist)
           ~obj:(pointer, int_hist) astate
       in
-      let hist = Hist.add_call path location desc int_hist in
       (* compute the increased ref count *)
-      let=* astate, (count_addr, _) =
-        PulseOperations.eval_access path Read location (pointer, hist) Dereference astate
-      in
       let incremented_count = AbstractValue.mk_fresh () in
       let+* astate, incremented_count =
-        PulseArithmetic.eval_binop incremented_count (PlusA None) (AbstractValueOperand count_addr)
+        PulseArithmetic.eval_binop incremented_count (PlusA None) (AbstractValueOperand count)
           (ConstOperand (Cint (IntLit.of_int 1)))
           astate
       in
@@ -594,9 +590,8 @@ module SharedPtr = struct
         ~obj:(incremented_count, int_hist) astate
       |> Basic.map_continue
     in
-    (* if 'other' is not managing an object *)
     let astate_nullptr =
-      PulseArithmetic.prune_eq_zero (fst value) astate
+      PulseArithmetic.prune_eq_zero count astate
       >>== assign_count path location this ~constant:IntLit.zero ~desc
       >>|| ExecutionDomain.continue
     in
@@ -1065,28 +1060,46 @@ module WeakPtr = struct
     astate
 
 
+  (** When the count of [shared] is already decided, e.g. by copying it, the weak pointer observes
+      its object exactly when the count is positive, whatever the stored pointer: a [shared_ptr]
+      sharing ownership of an object may store null. Otherwise, a non-null [shared_ptr] is taken to
+      own its object and a null one to be empty. *)
   let from_untracked_shared this shared ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<*> astate, value = to_internal_value_deref path Read location shared astate in
     let<*> astate, count = SharedPtr.to_internal_count_deref path Read location shared astate in
-    let astate_not_nullptr =
-      let** astate = PulseArithmetic.prune_positive (fst value) astate in
-      let=* astate, (count_value, _) =
-        PulseOperations.eval_access path Read location count Dereference astate
-      in
-      (* a non-null [shared_ptr] owns its object *)
-      let+* astate = PulseArithmetic.and_positive count_value astate in
-      write path location this ~value ~count ~desc astate
+    let<*> astate, (count_value, _) =
+      PulseOperations.eval_access path Read location count Dereference astate
     in
-    let astate_nullptr =
-      let** astate = PulseArithmetic.prune_eq_zero (fst value) astate in
+    let observe astate = write path location this ~value ~count ~desc astate in
+    let observe_nothing astate =
       let+* astate, count =
         SharedPtr.fresh_value_from_constant path location ~constant:IntLit.zero ~desc astate
       in
       write path location this ~value ~count ~desc astate
     in
-    SatUnsat.to_list (astate_not_nullptr >>|| ExecutionDomain.continue)
-    @ SatUnsat.to_list (astate_nullptr >>|| ExecutionDomain.continue)
+    let is_unsat = function Unsat _ -> true | Sat _ -> false in
+    if
+      is_unsat
+        (PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand count_value)
+           (ConstOperand (Cint IntLit.zero)) astate )
+    then
+      let<+> astate = observe astate in
+      astate
+    else if is_unsat (PulseArithmetic.prune_ne_zero count_value astate) then
+      SatUnsat.to_list (observe_nothing astate >>|| ExecutionDomain.continue)
+    else
+      let astate_not_nullptr =
+        let** astate = PulseArithmetic.prune_positive (fst value) astate in
+        let+* astate = PulseArithmetic.and_positive count_value astate in
+        observe astate
+      in
+      let astate_nullptr =
+        let** astate = PulseArithmetic.prune_eq_zero (fst value) astate in
+        observe_nothing astate
+      in
+      SatUnsat.to_list (astate_not_nullptr >>|| ExecutionDomain.continue)
+      @ SatUnsat.to_list (astate_nullptr >>|| ExecutionDomain.continue)
 
 
   let from_shared this shared ~desc : model_no_non_disj =
@@ -1125,6 +1138,8 @@ module WeakPtr = struct
         if
           Option.is_some (Memory.find_edge_opt (fst count) SharedPtr.managed_access astate)
           || Option.is_some (PulseArithmetic.as_constant_q astate count_value)
+          || PulseArithmetic.is_known_zero astate (fst value)
+          (* an owner may store null *)
         then Sat (Ok astate)
         else PulseArithmetic.and_positive (fst value) astate
       in
