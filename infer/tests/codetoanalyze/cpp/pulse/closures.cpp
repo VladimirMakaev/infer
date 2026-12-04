@@ -776,4 +776,138 @@ int generic_lambda_three_instantiations_ok(int c) {
   return 0;
 }
 
+// The same defect with BY-VALUE captures, which the `[&]` cases above do not
+// reach. The mis-named closure stored each by-value capture one level too
+// shallow, and the call read the captured value itself as an address: 0 or
+// false was reported as a null dereference at the call, and 3 as a constant
+// address dereference there; both ended the path, losing the reports after it.
+struct ByValueKindA {
+  int a;
+};
+struct ByValueKindB {
+  long b;
+};
+struct ByValueKindC {
+  char c;
+};
+struct ByValueSink {
+  unsigned flag;
+};
+
+// Each reads the closure's own copy through a const reference, which cannot be
+// null.
+unsigned by_value_read(const unsigned& v) { return v; }
+bool by_value_read_bool(const bool& v) { return v; }
+void by_value_store(ByValueSink& out, const unsigned& flag) { out.flag = flag; }
+
+struct ByValueOwner {
+  ByValueSink a;
+  ByValueSink b;
+  ByValueSink c;
+  ByValueSink& sink(const ByValueKindA&) { return a; }
+  ByValueSink& sink(const ByValueKindB&) { return b; }
+  ByValueSink& sink(const ByValueKindC&) { return c; }
+
+  // `this` and an integral 0 captured by value, called at three argument types
+  void generic_lambda_this_and_zero_flag_ok() {
+    unsigned flag{0u};
+    auto connect = [this, flag](const auto& kind) {
+      by_value_store(sink(kind), flag);
+    };
+    connect(ByValueKindA{});
+    connect(ByValueKindB{});
+    connect(ByValueKindC{});
+  }
+};
+
+// Each guard also checks the value the calls return. The local keeps the same
+// value, so this does not tell the closure's copy from the captured variable.
+int generic_lambda_by_value_zero_ok() {
+  unsigned flag = 0;
+  auto read = [flag](const auto&) { return by_value_read(flag); };
+  int* p = nullptr;
+  if (read(ByValueKindA{}) + read(ByValueKindB{}) != 0) {
+    return *p;
+  }
+  return 0;
+}
+
+int generic_lambda_by_value_false_ok() {
+  bool on = false;
+  auto read = [on](const auto&) { return by_value_read_bool(on); };
+  int* p = nullptr;
+  if (read(ByValueKindA{}) || read(ByValueKindB{})) {
+    return *p;
+  }
+  return 0;
+}
+
+int generic_lambda_by_value_nonzero_ok() {
+  unsigned flag = 3;
+  auto read = [flag](const auto&) { return by_value_read(flag); };
+  int* p = nullptr;
+  if (read(ByValueKindA{}) + read(ByValueKindB{}) != 6) {
+    return *p;
+  }
+  return 0;
+}
+
+// Path-survival controls for the zero and nonzero cases above, whose silence
+// means nothing unless the calls leave the path alive. Before the fix neither
+// reached the dereference below: the zero one stopped at the capture, reported
+// as null, and the nonzero one at a constant address dereference.
+int generic_lambda_by_value_zero_then_null_bad() {
+  unsigned flag = 0;
+  auto read = [flag](const auto&) { return by_value_read(flag); };
+  unsigned r = read(ByValueKindA{}) + read(ByValueKindB{});
+  int* p = nullptr;
+  return *p + static_cast<int>(r);
+}
+
+int generic_lambda_by_value_nonzero_then_null_bad() {
+  unsigned flag = 3;
+  auto read = [flag](const auto&) { return by_value_read(flag); };
+  unsigned r = read(ByValueKindA{}) + read(ByValueKindB{});
+  int* p = nullptr;
+  return *p + static_cast<int>(r);
+}
+
+// TP controls: a real null dereference in the body is still reported in each
+// instantiation, for a pointer captured by value, for one captured by reference
+// next to a by-value 0, and for a captured integral 0 turned into a pointer.
+int generic_lambda_by_value_null_pointer_bad(bool c) {
+  int* p = nullptr;
+  auto deref = [p](const auto&) { return *p; };
+  return c ? deref(ByValueKindA{}) : deref(ByValueKindB{});
+}
+
+int generic_lambda_mixed_captures_null_pointer_bad(bool c) {
+  unsigned flag = 0;
+  int* p = nullptr;
+  auto deref = [flag, &p](const auto&) {
+    return *p + static_cast<int>(by_value_read(flag));
+  };
+  return c ? deref(ByValueKindA{}) : deref(ByValueKindB{});
+}
+
+int generic_lambda_by_value_zero_cast_to_pointer_bad(bool c) {
+  unsigned long bits = 0;
+  auto deref = [bits](const auto&) { return *reinterpret_cast<int*>(bits); };
+  return c ? deref(ByValueKindA{}) : deref(ByValueKindB{});
+}
+
+// Controls that already worked: one instantiation, and a lambda that is not
+// generic called twice.
+unsigned generic_lambda_by_value_zero_one_instantiation_ok() {
+  unsigned flag = 0;
+  auto read = [flag](const auto&) { return by_value_read(flag); };
+  return read(ByValueKindA{});
+}
+
+unsigned lambda_by_value_zero_typed_ok() {
+  unsigned flag = 0;
+  auto read = [flag](const ByValueKindA&) { return by_value_read(flag); };
+  return read(ByValueKindA{}) + read(ByValueKindA{});
+}
+
 #endif // __cplusplus >= 201402L
