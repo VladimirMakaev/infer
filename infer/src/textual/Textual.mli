@@ -225,6 +225,30 @@ module Attr : sig
 
   val is_weak : t -> bool
 
+  val mk_translation_unit : string -> t
+  (** [.translation_unit = "<file>"] on a global's declaration: the SIL [Global_var] is defined in
+      that translation unit *)
+
+  val find_translation_unit : t -> string option
+
+  (** a [Global_var] flag of a global's declaration; only flags whose value is not the default of
+      [Pvar.mk_global] are written *)
+  type global_flag =
+    | Constexpr
+    | Ice
+    | Not_pod
+    | Static_local
+    | Static_global
+    | Constant_array
+    | Const
+    | Volatile
+    | Weak
+    | Thread_local
+
+  val mk_global_flag : global_flag -> t
+
+  val is_global_flag : global_flag -> t -> bool
+
   val is_interface : t -> bool
 
   val is_trait : t -> bool

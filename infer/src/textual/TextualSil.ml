@@ -566,9 +566,19 @@ end
 module GlobalBridge = struct
   open Global
 
-  let to_sil {name} =
+  let to_sil {name; attributes} =
     let mangled = VarName.to_mangled name in
-    SilPvar.mk_global mangled
+    let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
+    let translation_unit =
+      List.find_map attributes ~f:Attr.find_translation_unit
+      |> Option.map ~f:(SilSourceFile.create ~check_abs_path:false)
+    in
+    SilPvar.mk_global ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
+      ~is_pod:(not (has Attr.Not_pod))
+      ~is_static_local:(has Attr.Static_local) ~is_static_global:(has Attr.Static_global)
+      ~is_constant_array:(has Attr.Constant_array) ~is_const:(has Attr.Const)
+      ~is_volatile:(has Attr.Volatile) ~is_weak:(has Attr.Weak)
+      ~is_thread_local:(has Attr.Thread_local) ?translation_unit mangled
 end
 
 module FieldDeclBridge = struct

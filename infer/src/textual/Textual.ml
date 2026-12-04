@@ -698,6 +698,58 @@ module Attr = struct
 
   let is_weak {name; values} = String.equal name "weak" && List.is_empty values
 
+  (* the SIL [Global_var] record of a global variable, on its declaration: [.translation_unit =
+     "<file>"] when the variable is defined in that translation unit, and one attribute per flag
+     whose value is not the default of [Pvar.mk_global] *)
+  let translation_unit = "translation_unit"
+
+  let mk_translation_unit file = {name= translation_unit; values= [file]; loc= Location.Unknown}
+
+  let find_translation_unit {name; values} =
+    match values with [file] when String.equal name translation_unit -> Some file | _ -> None
+
+
+  type global_flag =
+    | Constexpr
+    | Ice
+    | Not_pod
+    | Static_local
+    | Static_global
+    | Constant_array
+    | Const
+    | Volatile
+    | Weak
+    | Thread_local
+
+  let global_flag_name = function
+    | Constexpr ->
+        "constexpr"
+    | Ice ->
+        "ice"
+    | Not_pod ->
+        "not_pod"
+    | Static_local ->
+        "static_local"
+    | Static_global ->
+        "static_global"
+    | Constant_array ->
+        "constant_array"
+    | Const ->
+        "const"
+    | Volatile ->
+        "volatile"
+    | Weak ->
+        "weak"
+    | Thread_local ->
+        "thread_local"
+
+
+  let mk_global_flag flag = mk (global_flag_name flag)
+
+  let is_global_flag flag {name; values} =
+    String.equal name (global_flag_name flag) && List.is_empty values
+
+
   let mk_python_args values = {name= "args"; values; loc= Location.Unknown}
 
   let find_python_args {name; values} = if String.equal name "args" then Some values else None

@@ -327,6 +327,26 @@ module ExpBridge = struct
         L.die InternalError "typename_to_sil not supported for %s" (Lang.to_string lang)
 
 
+  (* the SIL [Global_var] record of a global [pvar], as attributes of its Textual declaration (read
+     back by TextualSil.GlobalBridge): its translation unit and the flags that differ from the
+     defaults of [Pvar.mk_global] *)
+  let global_var_attributes pvar =
+    let flag cond f = if cond then [Attr.mk_global_flag f] else [] in
+    Option.to_list
+      (Option.map (SilPvar.get_translation_unit pvar) ~f:(fun file ->
+           Attr.mk_translation_unit (SilSourceFile.to_string file) ) )
+    @ flag (SilPvar.is_compile_constant pvar) Attr.Constexpr
+    @ flag (SilPvar.is_ice pvar) Attr.Ice
+    @ flag (Bool.equal (SilPvar.is_pod pvar) false) Attr.Not_pod
+    @ flag (SilPvar.is_static_local pvar) Attr.Static_local
+    @ flag (SilPvar.is_static_global pvar) Attr.Static_global
+    @ flag (SilPvar.is_constant_array pvar) Attr.Constant_array
+    @ flag (SilPvar.is_const pvar) Attr.Const
+    @ flag (SilPvar.is_volatile pvar) Attr.Volatile
+    @ flag (SilPvar.is_weak pvar) Attr.Weak
+    @ flag (SilPvar.is_thread_local pvar) Attr.Thread_local
+
+
   let declare_struct_from_tenv lang decls tenv tname =
     match TextualDecls.get_struct decls tname with
     | Some _ ->
@@ -388,7 +408,9 @@ module ExpBridge = struct
                   L.die InternalError "of_sil Lvar global not supported for %s"
                     (Lang.to_string lang)
             in
-            let global : Global.t = {name; typ; attributes= []; init_exp= None} in
+            let global : Global.t =
+              {name; typ; attributes= global_var_attributes pvar; init_exp= None}
+            in
             TextualDecls.declare_global decls global ) ;
         Lvar name
     | Lfield ({exp= e}, f, typ) ->
