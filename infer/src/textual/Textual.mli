@@ -354,7 +354,9 @@ module Typ : sig
     | Fun of function_prototype option  (** function type *)
     | Ptr of t * Attr.t list  (** pointer type *)
     | Struct of TypeName.t  (** structured value type name *)
-    | Array of t  (** array type *)
+    | Array of t * int option
+        (** array type, with its length if known: [typ[4]] has 4 elements, [typ[]] an unknown
+            number; [typ[3][2]] is 2 arrays of [typ[3]] *)
   [@@deriving equal]
 
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal]

@@ -325,7 +325,13 @@ base_typ:
       | None ->
           raise (SpecialSyntaxError (location_of_pos $startpos(kind), "unknown float kind " ^ kind)) }
   | typ=base_typ LSBRACKET RSBRACKET
-    { Typ.Array typ }
+    { Typ.Array (typ, None) }
+  | typ=base_typ LSBRACKET length=INTEGER RSBRACKET
+    { match Z.to_int length with
+      | n when n >= 0 ->
+          Typ.Array (typ, Some n)
+      | _ | exception Z.Overflow ->
+          raise (SpecialSyntaxError (location_of_pos $startpos(length), "invalid array length " ^ Z.to_string length)) }
   | LPAREN typ=typ RPAREN
     { typ }
   | LPAREN FUN params_type=separated_list(COMMA, typ) RPAREN ARROW return_type=typ RPAREN

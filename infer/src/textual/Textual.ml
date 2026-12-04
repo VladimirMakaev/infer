@@ -860,7 +860,7 @@ module Typ = struct
     | Fun of function_prototype option
     | Ptr of t * Attr.t list
     | Struct of TypeName.t
-    | Array of t
+    | Array of t * int option
   [@@deriving equal, hash]
 
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal, hash]
@@ -938,11 +938,13 @@ module Typ = struct
         pp fmt typ
     | Struct name ->
         TypeName.pp fmt name
-    | Array (Ptr _ as t) ->
-        F.fprintf fmt "(%a)[]" pp t
-    | Array typ ->
-        F.fprintf fmt "%a[]" pp typ
+    | Array ((Ptr _ as t), length) ->
+        F.fprintf fmt "(%a)[%a]" pp t pp_array_length length
+    | Array (typ, length) ->
+        F.fprintf fmt "%a[%a]" pp typ pp_array_length length
 
+
+  and pp_array_length fmt = function None -> () | Some n -> F.pp_print_int fmt n
 
   type annotated = {typ: t; attributes: Attr.t list}
 

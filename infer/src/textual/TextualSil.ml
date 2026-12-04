@@ -320,8 +320,8 @@ module TypBridge = struct
           Tptr (to_sil lang t, Pk_pointer)
       | Struct name ->
           SilTyp.Tstruct (TypeNameBridge.to_sil lang name)
-      | Array t ->
-          Tarray {elt= to_sil lang t; length= None; stride= None}
+      | Array (t, length) ->
+          Tarray {elt= to_sil lang t; length= Option.map length ~f:IntLit.of_int; stride= None}
     in
     {desc; quals}
 

@@ -113,7 +113,8 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       true
   | Struct _, Struct _ ->
       true (* no subtyping check yet *)
-  | Array t1, Array t2 ->
+  | Array (t1, _), Array (t2, _) ->
+      (* lengths are not checked, as the element types of pointers to arrays are not *)
       compat lang ~assigned:t1 ~given:t2
   | (Fun _ as fun1), (Fun _ as fun2) ->
       Typ.equal fun1 fun2
@@ -601,7 +602,7 @@ let rec typecheck_exp exp ~check ~expected ~loc : Exp.t monad =
 and get_typeof_array_content exp : (Exp.t * Typ.t) monad =
   let* exp, typ = typeof_exp exp in
   match (typ : Typ.t) with
-  | Ptr (Array content_typ, _) ->
+  | Ptr (Array (content_typ, _), _) ->
       ret (exp, Typ.mk_ptr content_typ)
   | _ ->
       let* loc = get_location in

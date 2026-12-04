@@ -1,0 +1,64 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+type grid = {name: int<char>[16]; cells: int[3][2]}
+
+// int a[4]; a[3] = 0;
+define sized_ok() : void {
+  local a: int[4]
+  #entry:
+      store &a[3] <- 0:int
+      ret null
+}
+
+// int a[4]; a[4] = 0;
+define sized_bad() : void {
+  local a: int[4]
+  #entry:
+      store &a[4] <- 0:int
+      ret null
+}
+
+// int g[2][3]; g[1][2] = 0; -- int[3][2] is 2 arrays of int[3]
+define nested_ok() : void {
+  local g: int[3][2]
+  #entry:
+      store &g[1][2] <- 0:int
+      ret null
+}
+
+// int g[2][3]; g[1][3] = 0;
+define nested_bad() : void {
+  local g: int[3][2]
+  #entry:
+      store &g[1][3] <- 0:int
+      ret null
+}
+
+// g->name[15] = 0;
+define field_ok(g: *grid) : void {
+  #entry:
+      n0:*grid = load &g
+      store n0.grid.name[15] <- 0:int<char>
+      ret null
+}
+
+// g->name[16] = 0;
+define field_bad(g: *grid) : void {
+  #entry:
+      n0:*grid = load &g
+      store n0.grid.name[16] <- 0:int<char>
+      ret null
+}
+
+// int a[0]; a[0] = 0;
+define zero_length_bad() : void {
+  local a: int[0]
+  #entry:
+      store &a[0] <- 0:int
+      ret null
+}

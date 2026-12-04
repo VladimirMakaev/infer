@@ -358,6 +358,7 @@ DIRECT_TESTS += \
   java_starvation-whole-program-separate \
   java_textual-locations \
   java_topl \
+  sil_bufferoverrun \
   sil_capture-errors \
   sil_pulse \
   sil_topl \

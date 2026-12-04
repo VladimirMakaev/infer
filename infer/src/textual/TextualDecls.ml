@@ -342,7 +342,7 @@ let rec get_typ_name (typ : Typ.t) =
   match typ with
   | Struct tname ->
       Some tname
-  | Ptr (typ, _) | Array typ ->
+  | Ptr (typ, _) | Array (typ, _) ->
       get_typ_name typ
   | _ ->
       None

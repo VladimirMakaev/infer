@@ -146,8 +146,9 @@ module TypBridge = struct
         Struct (TypeNameBridge.of_sil name)
     | TVar _ ->
         unsupported "type variable"
-    | Tarray {elt} ->
-        Array (of_sil elt)
+    | Tarray {elt; length} ->
+        let length = Option.bind length ~f:IntLit.to_int |> Option.filter ~f:(fun n -> n >= 0) in
+        Array (of_sil elt, length)
 
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes

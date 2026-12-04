@@ -265,8 +265,9 @@ let rec join (typ1 : Textual.Typ.t) (typ2 : Textual.Typ.t) : Textual.Typ.t =
       Float
   | Ptr (typ1, _), Ptr (typ2, _) ->
       Textual.Typ.mk_ptr (join typ1 typ2)
-  | Array typ1, Array typ2 ->
-      Array (join typ1 typ2)
+  | Array (typ1, length1), Array (typ2, length2) ->
+      let length = if Option.equal Int.equal length1 length2 then length1 else None in
+      Array (join typ1 typ2, length)
   | Textual.Typ.Struct name1, Textual.Typ.Struct name2 ->
       if Textual.TypeName.equal name1 name2 then Textual.Typ.Struct name1 else assert false
   | ( Textual.Typ.Fun (Some {params_type= params_type1; return_type= return_type1})

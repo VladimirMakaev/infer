@@ -381,7 +381,7 @@ and ty_to_textual_typ crate (rust_ty : Charon.Generated_Types.ty) : Textual.Typ.
       (* TODO Types *)
       Textual.Typ.Fun None
   | TArray (ty, _size_exp) ->
-      Textual.Typ.Array (ty_to_textual_typ crate ty)
+      Textual.Typ.Array (ty_to_textual_typ crate ty, None)
   | TSlice ty ->
       Textual.Typ.mk_ptr (ty_to_textual_typ crate ty)
   | _ ->
