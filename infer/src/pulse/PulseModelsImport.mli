@@ -175,7 +175,8 @@ module Basic : sig
     -> AbductiveDomain.t PulseOperationResult.t
 
   val call_constructor :
-       Typ.name
+       ?constructor:Procname.t
+    -> Typ.name
     -> Typ.t list
     -> ValueOrigin.t FuncArg.t list
     -> Exp.t
@@ -183,6 +184,7 @@ module Basic : sig
     -> AbductiveDomain.t
     -> NonDisjDomain.t
     -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  (** calls [constructor], or else the constructor of the class whose formals bind [actuals] *)
 
   val assert_ : (AbstractValue.t * ValueHistory.t) FuncArg.t -> model_no_non_disj
 

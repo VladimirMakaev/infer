@@ -353,10 +353,17 @@ module Basic = struct
         List.find procedures ~f:(match_args_of_single_proc c actuals) )
 
 
-  let call_constructor class_name actuals args exp
+  let call_constructor ?constructor class_name actuals args exp
       {analysis_data; dispatch_call_eval_args; path; location; ret} astate non_disj =
-    let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
-    match match_args_of_procedures Typ.overloading_resolution actuals candidates with
+    let constructor =
+      match constructor with
+      | Some _ ->
+          constructor
+      | None ->
+          let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
+          match_args_of_procedures Typ.overloading_resolution actuals candidates
+    in
+    match constructor with
     | Some constructor ->
         L.d_printfln_escaped "Constructor found: %a" Procname.pp_unique_id constructor ;
         dispatch_call_eval_args analysis_data path ret exp args location CallFlags.default astate

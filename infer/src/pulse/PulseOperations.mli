@@ -128,6 +128,9 @@ val eval_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) PulseOperationResult.t
 
+val eval_integral_cast : Typ.t -> ValueOrigin.t -> t -> t * ValueOrigin.t
+(** the value of a cast to the integer type [typ], as [eval] computes it for [Exp.Cast] *)
+
 val eval_var : PathContext.t -> Location.t -> Pvar.t -> t -> t * (AbstractValue.t * ValueHistory.t)
 (** Similar to eval but for pvar only. Always succeeds. *)
 

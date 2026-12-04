@@ -824,16 +824,316 @@ module SharedPtr = struct
     (astates, non_disj)
 
 
-  (** The constructor [make_shared] forwards its arguments to, found the same way
-      [Basic.call_constructor] finds it a moment later. Resolving it twice is deliberate: deciding
-      which parameters to copy needs the constructor's own formals, and the alternative is to make
-      every caller of [Basic.call_constructor] return them, which would reach [std::optional] too.
-      The second resolution is a type-environment lookup over one class's constructors. *)
+  let strip_reference (typ : Typ.t) =
+    match typ.desc with
+    | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        pointee
+    | _ ->
+        typ
+
+
+  (** How [make_shared] hands one forwarded argument to the constructor it runs. *)
+  type argument =
+    | Binds  (** the parameter binds the argument as it is *)
+    | Converted of {array_address: bool; target: Typ.t; temporary: bool}
+        (** a standard conversion to the parameter's type [target] of the value the argument names,
+            or of the address of the array it names when [array_address]; a reference parameter
+            ([temporary]) binds a temporary holding the result *)
+    | Constructed of {constructor: Procname.t; source_value: bool}
+        (** a user-defined conversion: [constructor] of the parameter's class builds a temporary
+            from the object the argument names, or from the value it names when [source_value] *)
+
+  (** What overload resolution can tell about one argument of one candidate constructor.
+      [user_defined] says whether the conversion the argument needs, if it has one, is user-defined.
+      Only conversions the model reproduces exactly are [Certain]. *)
+  type viability =
+    | Impossible
+    | Certain of {argument: argument; user_defined: bool}
+    | Uncertain of {user_defined: bool}
+
+  (** whether a parameter is taken by value, and whether it can bind a temporary: by value, by const
+      lvalue reference or by rvalue reference. [index] counts the formals from [this]. *)
+  let parameter_binding reference_formals index (formal : Typ.t) =
+    let by_value = not (List.mem reference_formals index ~equal:Int.equal) in
+    let binds_temporary =
+      by_value
+      ||
+      match formal.desc with
+      | Tptr (pointee, Pk_lvalue_reference) ->
+          Typ.is_const pointee.quals
+      | _ ->
+          true
+    in
+    (by_value, binds_temporary)
+
+
+  (** whether the class [name] or a base of it has a conversion function that might return an object
+      of class type. Infer names [operator T()] [operator_T]. A conversion function to a scalar or
+      to a pointer cannot start a conversion to a class, which has at most one user-defined step. *)
+  let may_convert_to_class tenv name =
+    let scalar_words =
+      [ "bool"
+      ; "char"
+      ; "signed"
+      ; "unsigned"
+      ; "short"
+      ; "int"
+      ; "long"
+      ; "float"
+      ; "double"
+      ; "wchar_t"
+      ; "char8_t"
+      ; "char16_t"
+      ; "char32_t"
+      ; "const"
+      ; "volatile" ]
+    in
+    let returns_class (method_ : Struct.tenv_method) =
+      match
+        String.chop_prefix ~prefix:"operator_"
+          (Procname.get_method (Struct.name_of_tenv_method method_))
+      with
+      | None | Some ("new" | "delete" | "new[]" | "delete[]") ->
+          false
+      | Some result ->
+          let words =
+            String.split_on_chars result ~on:['_'; '&'] |> List.filter ~f:(Fn.non String.is_empty)
+          in
+          not
+            ( String.is_suffix result ~suffix:"*"
+            || List.for_all words ~f:(List.mem scalar_words ~equal:String.equal) )
+    in
+    Tenv.mem_supers tenv name ~f:(fun _ struct_opt ->
+        Option.value_map struct_opt ~default:true ~f:(fun (info : Struct.t) ->
+            List.exists info.methods ~f:returns_class ) )
+
+
+  (** whether a pointer to [source] converts to a pointer to [target]: a qualification conversion, a
+      conversion to [void*] or a derived-to-base one *)
+  let pointer_converts tenv ~(target : Typ.t) ~(source : Typ.t) =
+    (Typ.is_const target.quals || not (Typ.is_const source.quals))
+    &&
+    match (target.desc, source.desc) with
+    | Tvoid, _ ->
+        true
+    | Tstruct base, Tstruct derived ->
+        PatternMatch.is_subtype tenv derived base
+    | _ ->
+        Typ.equal_ignore_quals target source
+
+
+  (** What overload resolution can tell about passing an argument of type [forwarded], one of
+      [make_shared]'s own formals, to a constructor parameter of type [formal]. Pairs that may
+      convert by a path the model cannot see (a conversion function, a constructor template) or by
+      one it does not reproduce are [Uncertain]; pairs that cannot convert are [Impossible].
+      [nested] classifies the argument of a converting constructor, where no second user-defined
+      conversion is allowed. *)
+  let rec classify tenv ~constructed ~nested ~by_value ~binds_temporary ~(formal : Typ.t)
+      ~(forwarded : Typ.t) =
+    if List.exists Typ.overloading_resolution ~f:(fun binds -> binds formal forwarded) then
+      Certain {argument= Binds; user_defined= false}
+    else
+      let target = strip_reference formal and source = strip_reference forwarded in
+      let converted ~array_address =
+        Certain
+          {argument= Converted {array_address; target; temporary= not by_value}; user_defined= false}
+      in
+      match (target.desc, source.desc) with
+      | Tstruct target_name, Tstruct source_name when Typ.Name.equal target_name source_name ->
+          (* a const object, say, binds a parameter that is not const only through a copy *)
+          if by_value then Certain {argument= Binds; user_defined= false} else Impossible
+      | Tstruct base, Tstruct derived when PatternMatch.is_subtype tenv derived base ->
+          Certain {argument= Binds; user_defined= false}
+      | Tstruct _, _ | _, Tstruct _ ->
+          if nested then Impossible
+          else user_defined_conversion tenv ~constructed ~binds_temporary ~forwarded ~target ~source
+      | _ when not binds_temporary ->
+          Impossible
+      | Tint _, Tint _ ->
+          converted ~array_address:false
+      | Tint IBool, (Tptr _ | Tarray _ | Tfun _) | (Tint _ | Tfloat _), (Tint _ | Tfloat _) ->
+          (* boolean and floating conversions are not reproduced *)
+          Uncertain {user_defined= false}
+      | (Tint _ | Tfloat _), _ ->
+          Impossible
+      | Tptr (target_pointee, Pk_pointer), Tptr (source_pointee, Pk_pointer) ->
+          if pointer_converts tenv ~target:target_pointee ~source:source_pointee then
+            converted ~array_address:false
+          else Impossible
+      | Tptr (target_pointee, Pk_pointer), Tarray {elt} ->
+          if pointer_converts tenv ~target:target_pointee ~source:elt then
+            converted ~array_address:true
+          else Impossible
+      | Tptr (_, Pk_pointer), Tint IInt ->
+          (* [std::nullptr_t] is translated as [int]: this may be a null pointer conversion *)
+          Uncertain {user_defined= false}
+      | Tptr (_, Pk_pointer), (Tint _ | Tfloat _) ->
+          Impossible
+      | _ ->
+          Uncertain {user_defined= false}
+
+
+  (** A conversion between a class and another type is user-defined. It is reproduced only when it
+      is the converting constructor of a class parameter, and no conversion function of the
+      argument's class could compete with it. *)
+  and user_defined_conversion tenv ~constructed ~binds_temporary ~(forwarded : Typ.t)
+      ~(target : Typ.t) ~(source : Typ.t) =
+    let source_class = match source.Typ.desc with Tstruct name -> Some name | _ -> None in
+    let source_may_convert = Option.exists source_class ~f:(may_convert_to_class tenv) in
+    if not binds_temporary then
+      (* only a conversion function returning a reference can bind such a parameter *)
+      if Option.is_some source_class then Uncertain {user_defined= true} else Impossible
+    else
+      match target.Typ.desc with
+      | Tstruct target_name when Typ.Name.equal target_name constructed ->
+          (* a copy or move constructor of the class being built: the argument would reach that
+             class by a conversion function, or by another constructor taking it alone, which is a
+             candidate of its own *)
+          if
+            source_may_convert
+            || not (List.is_empty (one_argument_constructors tenv target_name ~forwarded))
+          then Uncertain {user_defined= true}
+          else Impossible
+      | Tstruct target_name when not source_may_convert -> (
+        match one_argument_constructors tenv target_name ~forwarded with
+        | [(constructor, Certain {argument= Binds; _}, true, by_value)] -> (
+          match ((strip_reference forwarded).desc, forwarded.desc) with
+          | Tstruct _, Tptr (_, Pk_lvalue_reference) when by_value ->
+              (* the parameter would be a copy of the argument *)
+              Uncertain {user_defined= true}
+          | Tstruct _, _ ->
+              Certain {argument= Constructed {constructor; source_value= false}; user_defined= true}
+          | _ when by_value ->
+              Certain {argument= Constructed {constructor; source_value= true}; user_defined= true}
+          | _ ->
+              Uncertain {user_defined= true} )
+        | _ ->
+            Uncertain {user_defined= true} )
+      | _ ->
+          Uncertain {user_defined= true}
+
+
+  (** The constructors of the class [name] that may take an argument of type [forwarded] alone with
+      a standard conversion, with whether that is certain, whether they take nothing else and
+      whether that parameter is by value. Copy and move constructors would need a second
+      user-defined conversion. *)
+  and one_argument_constructors tenv name ~(forwarded : Typ.t) =
+    List.filter_map (Tenv.find_cpp_constructor tenv name) ~f:(fun proc ->
+        match IRAttributes.load proc with
+        | Some
+            { ProcAttributes.is_cpp_deleted= false
+            ; is_cpp_copy_ctor= false
+            ; is_cpp_move_ctor= false
+            ; formals= _this :: (_, formal, _) :: rest
+            ; reference_formals } -> (
+            let by_value, binds_temporary = parameter_binding reference_formals 1 formal in
+            match
+              classify tenv ~constructed:name ~nested:true ~by_value ~binds_temporary ~formal
+                ~forwarded
+            with
+            | Impossible ->
+                None
+            | viability ->
+                Some (proc, viability, List.is_empty rest, by_value) )
+        | Some {ProcAttributes.is_cpp_deleted= false; is_clang_variadic= true; formals= [_this]} ->
+            Some (proc, Uncertain {user_defined= false}, false, false)
+        | _ ->
+            None )
+
+
+  (** The constructor [make_shared] forwards its arguments to, and what each of its parameters
+      receives from them. [actuals] are the types of the object being built and of the forwarded
+      arguments. A constructor whose formals bind them as they are is the one, as for any other
+      constructor call. Otherwise the compiler converted some argument, and the constructor is
+      chosen only when overload resolution is certain to choose it among the visible constructors:
+      it is the only one that may be viable, or the only one viable by standard conversions alone
+      while every other one may need a user-defined conversion. It must also need no default
+      argument, and every conversion it needs must be reproduced exactly. Otherwise there is none,
+      as when no constructor binds. *)
   let resolve_constructor tenv class_name actuals =
     let candidates = Tenv.find_cpp_constructor tenv class_name in
-    List.find_map Typ.overloading_resolution ~f:(fun comparator ->
-        List.find candidates ~f:(fun proc ->
-            List.equal comparator (IRAttributes.load_formal_types proc) actuals ) )
+    let binding =
+      List.find_map Typ.overloading_resolution ~f:(fun comparator ->
+          List.find candidates ~f:(fun proc ->
+              List.equal comparator (IRAttributes.load_formal_types proc) actuals ) )
+    in
+    let forwarded = List.tl actuals |> Option.value ~default:[] in
+    match binding with
+    | Some constructor ->
+        Some (constructor, List.map forwarded ~f:(fun _ -> Binds))
+    | None ->
+        let classify_candidate proc =
+          match IRAttributes.load proc with
+          | Some
+              { ProcAttributes.is_cpp_deleted= false
+              ; formals= _this :: params
+              ; reference_formals
+              ; is_clang_variadic } ->
+              (* [index] counts the constructor's formals, whose 0 is [this] *)
+              let rec go index params forwarded rev_viabilities =
+                match (params, forwarded) with
+                | [], [] ->
+                    Some (List.rev rev_viabilities, true)
+                | _ :: _, [] ->
+                    (* the rest would be default arguments, whose values are not known *)
+                    Some (List.rev rev_viabilities, false)
+                | [], _ :: _ ->
+                    Option.some_if is_clang_variadic (List.rev rev_viabilities, false)
+                | (_, formal, _) :: params, forwarded_typ :: forwarded -> (
+                    let by_value, binds_temporary =
+                      parameter_binding reference_formals index formal
+                    in
+                    match
+                      classify tenv ~constructed:class_name ~nested:false ~by_value ~binds_temporary
+                        ~formal ~forwarded:forwarded_typ
+                    with
+                    | Impossible ->
+                        None
+                    | viability ->
+                        go (index + 1) params forwarded (viability :: rev_viabilities) )
+              in
+              go 1 params forwarded []
+              |> Option.map ~f:(fun (viabilities, all_given) -> (proc, viabilities, all_given))
+          | _ ->
+              None
+        in
+        let candidates = List.filter_map candidates ~f:classify_candidate in
+        let arguments (_, viabilities, all_given) =
+          if all_given then
+            List.map viabilities ~f:(function Certain {argument; _} -> Some argument | _ -> None)
+            |> Option.all
+          else None
+        in
+        let standard_only ((_, viabilities, _) as candidate) =
+          Option.is_some (arguments candidate)
+          && List.for_all viabilities ~f:(function
+            | Certain {user_defined= false; _} ->
+                true
+            | _ ->
+                false )
+        in
+        let may_need_user_defined (_, viabilities, _) =
+          List.exists viabilities ~f:(function
+            | Certain {user_defined= true; _} | Uncertain {user_defined= true} ->
+                true
+            | _ ->
+                false )
+        in
+        let chosen =
+          match candidates with
+          | [candidate] ->
+              Some candidate
+          | _ -> (
+            match List.filter candidates ~f:standard_only with
+            | [candidate]
+              when List.for_all candidates ~f:(fun other ->
+                       phys_equal other candidate || may_need_user_defined other ) ->
+                Some candidate
+            | _ ->
+                None )
+        in
+        Option.bind chosen ~f:(fun ((proc, _, _) as candidate) ->
+            Option.map (arguments candidate) ~f:(fun arguments -> (proc, arguments)) )
 
 
   (** A constructor parameter taken BY VALUE is copy-constructed from the lvalue [make_shared]
@@ -842,14 +1142,13 @@ module SharedPtr = struct
       formals can say which parameters those are: [make_shared] takes forwarding references, so its
       formals say nothing about how the constructor receives the argument. Reference parameters,
       rvalue references included, keep binding the caller's object, so a caller that really does
-      write [std::move] still loses it. If the constructor cannot be resolved, nothing is copied and
-      the behaviour is what it was. *)
-  let copy_by_value_parameters {analysis_data; callee_procname; path; location} class_name actuals
-      args astate =
-    match resolve_constructor analysis_data.tenv class_name actuals with
+      write [std::move] still loses it. An argument the parameter does not bind (see {!argument})
+      already gives it a value or a temporary of its own. *)
+  let copy_by_value_parameters {callee_procname; path; location} resolved args astate =
+    match resolved with
     | None ->
         Ok (astate, args)
-    | Some constructor -> (
+    | Some (constructor, arguments) -> (
         (* The formal TYPE cannot tell a by-value class parameter from a reference one: the
            frontend gives a by-value [std::shared_ptr<T>] parameter the type [std::shared_ptr<T>&],
            exactly like an lvalue reference parameter. [reference_formals] is the frontend's own
@@ -876,11 +1175,11 @@ module SharedPtr = struct
         (* [ctor_index] indexes the constructor's formals, whose 0 is [this]; [forwarded_index]
            indexes [make_shared]'s own formals, which have no [this], so the two advance together
            from 1 and 0 respectively rather than being related by arithmetic at the point of use. *)
-        let rec go astate acc ctor_index forwarded_index args formals =
-          match (args, formals) with
-          | [], _ | _, [] ->
+        let rec go astate acc ctor_index forwarded_index args formals arguments =
+          match (args, formals, arguments) with
+          | [], _, _ | _, [], _ | _, _, [] ->
               Ok (astate, List.rev_append acc args)
-          | arg :: args, (formal : Typ.t) :: formals ->
+          | arg :: args, (formal : Typ.t) :: formals, argument :: arguments ->
               let is_class =
                 match formal.Typ.desc with
                 | Typ.Tstruct _ ->
@@ -896,20 +1195,132 @@ module SharedPtr = struct
                  the lvalue case needs an object of its own; when the caller wrote [std::move] the
                  caller really does lose the value, and that report is a true positive. *)
               let forwarded_lvalue = not (is_rvalue callee_procname forwarded_index) in
-              if is_class && is_by_value && forwarded_lvalue then
+              let binds =
+                match argument with Binds -> true | Converted _ | Constructed _ -> false
+              in
+              if binds && is_class && is_by_value && forwarded_lvalue then
                 let* astate, arg = copy_one astate arg in
-                go astate (arg :: acc) (ctor_index + 1) (forwarded_index + 1) args formals
-              else go astate (arg :: acc) (ctor_index + 1) (forwarded_index + 1) args formals
+                go astate (arg :: acc) (ctor_index + 1) (forwarded_index + 1) args formals arguments
+              else
+                go astate (arg :: acc) (ctor_index + 1) (forwarded_index + 1) args formals arguments
         in
         (* the first actual is the object being constructed, matching the constructor's [this] *)
         match (args, formals) with
         | this_arg :: args, _this_formal :: formals ->
             (* drop the constructor's [this] formal and the object being constructed together, so
                what remains is exactly the forwarded arguments against the parameters they bind *)
-            let* astate, args = go astate [] 1 0 args formals in
+            let* astate, args = go astate [] 1 0 args formals arguments in
             Ok (astate, this_arg :: args)
         | _ ->
             Ok (astate, args) )
+
+
+  (** runs [f] on every state of [outcomes] that continues normally, and keeps the others *)
+  let continue_with f (outcomes, non_disj) =
+    List.fold outcomes ~init:([], non_disj) ~f:(fun (prior, non_disj) outcome ->
+        let more, non_disj =
+          match outcome with
+          | Ok (ContinueProgram astate) ->
+              f astate non_disj
+          | Recoverable (ContinueProgram astate, errors) ->
+              let more, non_disj = f astate non_disj in
+              (List.map more ~f:(fun state -> PulseResult.append_errors errors state), non_disj)
+          | _ ->
+              ([outcome], non_disj)
+        in
+        (prior @ more, non_disj) )
+
+
+  (** the value that the standard conversion [Converted {array_address; target}] gives the argument
+      [value]: integral conversions as Pulse evaluates them elsewhere, and a conversion to [bool] as
+      a comparison with zero *)
+  let convert_value path location ~array_address ~(target : Typ.t) value astate :
+      (AbductiveDomain.t * (AbstractValue.t * ValueHistory.t)) PulseOperationResult.t =
+    let=* astate, ((v, hist) as loaded) =
+      if array_address then Ok (astate, value)
+      else PulseOperations.eval_access path Read location value Dereference astate
+    in
+    match target.desc with
+    | Tint IBool ->
+        let++ astate, b =
+          PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Binop.Ne (AbstractValueOperand v)
+            (ConstOperand (Cint IntLit.zero)) astate
+        in
+        (astate, (b, hist))
+    | Tint _ ->
+        let astate, cast =
+          PulseOperations.eval_integral_cast target (ValueOrigin.unknown loaded) astate
+        in
+        Sat (Ok (astate, ValueOrigin.addr_hist cast))
+    | _ ->
+        Sat (Ok (astate, loaded))
+
+
+  (** Prepares the arguments [make_shared] forwards for the constructor it runs (see {!argument}),
+      from the last one as the model always has, then calls [k] with them. A converting constructor
+      runs first, on a temporary, with its effects; [k] runs on each state in which it returns. *)
+  let prepare_arguments ({analysis_data; dispatch_call_eval_args; path; location} : model_data)
+      arguments astate non_disj ~k =
+    let rec prepare astate non_disj prepared = function
+      | [] ->
+          k astate non_disj prepared
+      | ((FuncArg.{typ; arg_payload= value} as arg), argument) :: arguments -> (
+          let continue astate non_disj payload =
+            prepare astate non_disj ({arg with FuncArg.arg_payload= payload} :: prepared) arguments
+          in
+          match argument with
+          | Binds ->
+              (* dereferences the actual arguments if they are primitive types. In fact, when
+                 primitive types are passed in a function call, the frontend seems to dereference
+                 them. We have to simulate this part when we call the constructor. *)
+              bind_sat_result non_disj
+                (Sat (PulseOperations.eval_access path Read location value Dereference astate))
+                (fun (astate, loaded) ->
+                  match typ.desc with
+                  | Tptr ({Typ.desc= Tstruct _}, _) ->
+                      continue astate non_disj value
+                  | _ ->
+                      continue astate non_disj loaded )
+          | Converted {array_address; target; temporary} ->
+              bind_sat_result non_disj
+                (convert_value path location ~array_address ~target value astate)
+                (fun (astate, converted) ->
+                  if temporary then
+                    let address = (AbstractValue.mk_fresh (), snd value) in
+                    bind_sat_result non_disj
+                      (Sat
+                         (PulseOperations.write_deref path location ~ref:address ~obj:converted
+                            astate ) )
+                      (fun astate -> continue astate non_disj address)
+                  else continue astate non_disj converted )
+          | Constructed {constructor; source_value} ->
+              let source =
+                if source_value then
+                  PulseOperations.eval_access path Read location value Dereference astate
+                else Ok (astate, value)
+              in
+              bind_sat_result non_disj (Sat source) (fun (astate, source) ->
+                  let temporary = (AbstractValue.mk_fresh (), snd value) in
+                  let class_typ =
+                    Procname.get_class_type_name constructor
+                    |> Option.value_map ~default:StdTyp.void ~f:Typ.mk_struct
+                  in
+                  let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+                  let constructor_args =
+                    [ { FuncArg.typ= Typ.mk_ptr class_typ
+                      ; exp= fake_exp
+                      ; arg_payload= ValueOrigin.unknown temporary }
+                    ; { FuncArg.typ= (if source_value then strip_reference typ else typ)
+                      ; exp= fake_exp
+                      ; arg_payload= ValueOrigin.unknown source } ]
+                  in
+                  dispatch_call_eval_args analysis_data path
+                    (Ident.create_fresh Ident.kprimed, StdTyp.void)
+                    fake_exp constructor_args location CallFlags.default astate non_disj
+                    (Some constructor)
+                  |> continue_with (fun astate non_disj -> continue astate non_disj temporary) ) )
+    in
+    prepare astate non_disj [] (List.rev arguments)
 
 
   (** [make_shared] builds the object in place, so it needs the types of the arguments it forwards
@@ -920,7 +1331,7 @@ module SharedPtr = struct
       different from a call to a procedure that was not captured, so make it one. Failing instead
       costs every file of the capture its results, not just the one holding the call. *)
   let make_shared (args : (AbstractValue.t * ValueHistory.t) FuncArg.t list) ~desc : model =
-   fun ({callee_procname; path; location} as model_data) astate non_disj ->
+   fun ({analysis_data; callee_procname; path; location} as model_data) astate non_disj ->
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let formals = IRAttributes.load_formal_types callee_procname in
@@ -940,35 +1351,31 @@ module SharedPtr = struct
               in
               let<*> astate, _ = write_value path location this ~value:value_address ~desc astate in
               let typ = Typ.mk (Tptr (typ, Typ.Pk_pointer)) in
-              (* dereferences the actual arguments if they are primitive types. In fact, when
-                 primitive types are passed in a function call, the frontend seems to dereference
-                 them. We have to simulate this part when we call the constructor. *)
-              let<*> astate, args_without_this =
-                PulseResult.list_fold (List.rev args_without_this) ~init:(astate, [])
-                  ~f:(fun (astate, rev_func_args) (FuncArg.{exp; typ; arg_payload= value} as arg) ->
-                    let+ astate, new_payload =
-                      PulseOperations.eval_access path Read location value Dereference astate
-                    in
-                    match typ.desc with
-                    | Tptr ({Typ.desc= Tstruct _}, _) ->
-                        (astate, arg :: rev_func_args)
-                    | _ ->
-                        (astate, {FuncArg.exp; arg_payload= new_payload; typ} :: rev_func_args) )
-              in
-              (* We need an expression corresponding to the value of the argument we pass to the
-                 constructor. See e.g. the comment on [mk_fake_arg] as well. *)
-              let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
-              let args =
-                {FuncArg.typ; exp= fake_exp; arg_payload= value_address} :: args_without_this
-              in
-              let args = List.map args ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
               (* create the list of types of the actual arguments of the constructor. Note that
                  these types are the formal arguments of make_shared *)
               let actuals = typ :: actuals in
-              let<*> astate, args =
-                copy_by_value_parameters model_data class_name actuals args astate
+              let resolved = resolve_constructor analysis_data.tenv class_name actuals in
+              let arguments =
+                match resolved with
+                | Some (_, arguments) ->
+                    arguments
+                | None ->
+                    List.map args_without_this ~f:(fun _ -> Binds)
               in
-              Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+              prepare_arguments model_data (List.zip_exn args_without_this arguments)
+                astate non_disj ~k:(fun astate non_disj args_without_this ->
+                  (* We need an expression corresponding to the value of the argument we pass to
+                     the constructor. See e.g. the comment on [mk_fake_arg] as well. *)
+                  let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+                  let args =
+                    {FuncArg.typ; exp= fake_exp; arg_payload= value_address} :: args_without_this
+                  in
+                  let args = List.map args ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
+                  bind_sat_result non_disj
+                    (Sat (copy_by_value_parameters model_data resolved args astate))
+                    (fun (astate, args) ->
+                      Basic.call_constructor ?constructor:(Option.map resolved ~f:fst) class_name
+                        actuals args fake_exp model_data astate non_disj ) )
           | _ -> (
               L.d_printfln "std::make_shared called on non-class type, assuming primitive type" ;
               match args_without_this with
