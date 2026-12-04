@@ -746,25 +746,6 @@ let%expect_test "T17e: a procedure declared in one file and defined in another k
     |}]
 
 
-let%expect_test "known bug T17f: C array-to-pointer decay" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" and g = c_fun "g" in
-  let n0 = fresh () in
-  add_proc cfg f ~formals:[]
-    ~locals:[("a", Typ.mk_array StdTyp.int)]
-    ~ret_type:StdTyp.int
-    [stmt [call n0 StdTyp.int g [(local_var f "a", int_ptr)]; ret_store f (Exp.Var n0) StdTyp.int]]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"g(") ;
-  [%expect
-    {|
-    declare g(*int) : int
-          n0 = g(&a) @?
-    --
-    Textual: Type Error: expression &a has type *int[], while a subtype of *int was expected in known_bugs.sil at line 16, column 14
-    |}]
-
-
 let%expect_test "known bug T17g: C arithmetic builtins are typed void" =
   verify_text
     {|
