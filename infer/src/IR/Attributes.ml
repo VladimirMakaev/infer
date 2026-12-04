@@ -29,6 +29,8 @@ let find =
       (run_query select_statement_adb)
 
 
+let load_untracked pname = find (Procname.to_unique_id pname)
+
 module Cache = Procname.Cache
 
 let load, clear_cache, store, set_lru_limit =

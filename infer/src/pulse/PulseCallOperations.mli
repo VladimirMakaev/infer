@@ -86,3 +86,9 @@ module GlobalForStats : sig
 
   val one_call_is_stuck : unit -> unit
 end
+
+exception Unknown_fallback
+
+val without_unknown_fallback : f:(unit -> 'a) -> 'a
+(** run [f] so that a call whose callee has a summary raises [Unknown_fallback] instead of falling
+    back to the unknown-call model when that summary cannot be applied *)

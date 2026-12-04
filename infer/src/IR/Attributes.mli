@@ -21,6 +21,10 @@ val store :
 val load : Procname.t -> ProcAttributes.t option
 (** Load the attributes for the procedure from the attributes database. *)
 
+val load_untracked : Procname.t -> ProcAttributes.t option
+(** Like [load], but records neither a dependency of the procedure under analysis nor a missing
+    procedure, and bypasses the cache: for a read that must leave no trace on the analysis. *)
+
 val load_exn : Procname.t -> ProcAttributes.t
 (** like [load], but raises an exception if no attributes are found. *)
 
