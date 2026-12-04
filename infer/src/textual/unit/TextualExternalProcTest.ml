@@ -30,10 +30,11 @@ let fresh () =
   id
 
 
-let add_proc cfg pname ~is_defined ~formals ~ret_type instrs =
+let add_proc ?(is_clang_variadic = false) cfg pname ~is_defined ~formals ~ret_type instrs =
   let attrs =
     { (ProcAttributes.default sourcefile pname) with
       is_defined
+    ; is_clang_variadic
     ; formals=
         List.map formals ~f:(fun (name, typ) -> (Mangled.from_string name, typ, Annot.Item.empty))
     ; ret_type }
@@ -132,4 +133,55 @@ let%expect_test "procedures the capture only declares are printed as declaration
     define .source_file = "DUMMY from src/base/Location.ml" f(s: *int<char>) : void {
     -- read back
     f (defined)
+    |}]
+
+
+(* [int snprintf(char *s, size_t n, const char *fmt, ...);] called with 3 arguments in [a_three] and
+   4 in [b_four]: Textual cannot declare a C variadic procedure, so the callee keeps its own fixed
+   formals. The 3-argument call verifies, as before; a declaration made from the 4-argument call
+   would reject it. *)
+let%expect_test "a variadic callee is declared with its own formals" =
+  next_ident := 0 ;
+  let cfg = Cfg.create () in
+  let snprintf = c_fun "snprintf" and size_t = Typ.mk (Tint IULong) in
+  add_proc cfg snprintf ~is_clang_variadic:true ~is_defined:false
+    ~formals:[("s", char_ptr); ("n", size_t); ("fmt", char_ptr)]
+    ~ret_type:StdTyp.int [] ;
+  let caller name args =
+    let n = fresh () in
+    add_proc cfg (c_fun name) ~is_defined:true
+      ~formals:[("s", char_ptr)]
+      ~ret_type:StdTyp.void
+      [call n StdTyp.int snprintf args]
+  in
+  let null = (Exp.null, char_ptr) and zero = (Exp.zero, size_t) in
+  caller "a_three" [null; zero; null] ;
+  caller "b_four" [null; zero; null; (Exp.one, StdTyp.int)] ;
+  let text = to_textual cfg in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(fun line -> String.is_substring line ~substring:"snprintf")
+  |> List.iter ~f:print_endline ;
+  print_endline "-- read back, each procedure with an error captured as a declaration" ;
+  ( match TextualParser.parse_string textual_sourcefile text with
+  | Error errs ->
+      pp_errors errs
+  | Ok module_ -> (
+    match TextualParser.TextualFile.translate_keeping_procs textual_sourcefile module_ with
+    | Error (_, errs) ->
+        pp_errors errs
+    | Ok {sil= {cfg}; declared} ->
+        List.iter declared ~f:(fun ((pdesc : Textual.ProcDesc.t), _) ->
+            printf "declared because of an error: %a@\n" Textual.QualifiedProcName.pp
+              pdesc.procdecl.qualified_name ) ;
+        print_procnames cfg ) ) ;
+  [%expect
+    {|
+    declare snprintf(*int<char>, int<unsigned long>, *int<char>) : int
+          n1 = snprintf(0, 0, 0, 1) @?
+          n0 = snprintf(0, 0, 0) @?
+    -- read back, each procedure with an error captured as a declaration
+    declared because of an error: b_four
+    a_three (defined)
+    b_four (declared)
     |}]

@@ -933,10 +933,14 @@ module ModuleBridge = struct
       TextualDecls.fold_procdecls env ~init:IString.Set.empty ~f:(fun names procdecl ->
           IString.Set.add (name_of procdecl) names )
     in
+    (* a variadic callee keeps its own fixed formals, as before: Textual cannot declare a C
+       variadic procedure, and the arity of one call site would reject the others *)
     List.iter (List.rev !undefined) ~f:(fun pdesc ->
         Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
-            if not (IString.Set.mem (name_of procdecl) declared) then
-              TextualDecls.declare_proc env (Decl procdecl) ) ) ;
+            if
+              (SilProcdesc.get_attributes pdesc).ProcAttributes.is_clang_variadic
+              || not (IString.Set.mem (name_of procdecl) declared)
+            then TextualDecls.declare_proc env (Decl procdecl) ) ) ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
        Skip dummy structs and structs not defined in the current source file. *)
