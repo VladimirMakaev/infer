@@ -669,25 +669,6 @@ let%expect_test "known bug T17b: sizeof is printed as a type expression" =
     |}]
 
 
-let%expect_test "known bug T17c: a C string literal is typed *String" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" and puts = c_fun "puts" in
-  let n0 = fresh () in
-  add_proc cfg f ~formals:[] ~ret_type:StdTyp.int
-    [ stmt
-        [ call n0 StdTyp.int puts [(Exp.Const (Cstr "hello"), Typ.mk_ptr StdTyp.char)]
-        ; ret_store f (Exp.Var n0) StdTyp.int ] ]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"puts") ;
-  [%expect
-    {|
-    declare puts(*int<char>) : int
-          n0 = puts("hello") @?
-    --
-    Textual: Type Error: expression "hello" has type *String, while a subtype of *int<char> was expected in known_bugs.sil at line 15, column 6
-    |}]
-
-
 let%expect_test "known bug T17e: an undefined procdesc is printed as an empty define" =
   let cfg = new_cfg () in
   let f = c_fun "f" and ext = c_fun "ext" in

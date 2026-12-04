@@ -513,12 +513,16 @@ let get_node (label : NodeName.t) : Node.t monad =
   (Value (NodeName.Map.find label state.nodes_from_label), state)
 
 
-let typeof_const (const : Const.t) : Typ.t =
+let typeof_const lang (const : Const.t) : Typ.t =
   match const with
   | Int _ ->
       Int
   | Null ->
       Null
+  | Str _ when Textual.Lang.is_c lang ->
+      (* a C string literal is an array of [char]: it decays to a [char*] and is passed by address
+         for a [char[]] formal *)
+      Ptr (Array (IntKind Char, None), [])
   | Str _ ->
       Ptr (Struct TypeName.sil_string, [])
   | Float _ ->
@@ -624,6 +628,16 @@ let is_c_arithmetic_call lang (exp : Exp.t) =
       Option.is_some (ProcDecl.to_binop proc) || Option.is_some (ProcDecl.to_unop proc)
   | _ ->
       false
+
+
+(* Typed [*String] before, a string literal was accepted where any pointer to a struct is expected,
+   and SIL accepts it there. C++ overloads come back under one name, declared with the formals of one
+   of them: [basic_string::assign(&s, "string")] is checked against [assign(const basic_string&)]. So
+   in C a literal is still accepted where a pointer to a struct is expected. *)
+let is_c_string_literal_for_struct lang ~(assigned : Typ.t) (exp : Exp.t) =
+  Textual.Lang.is_c lang
+  && (match exp with Const (Str _) -> true | _ -> false)
+  && match assigned with Ptr (Struct _, _) -> true | _ -> false
 
 
 let skip_type_verification lang proc =
@@ -743,7 +757,7 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       let+ exp1, typ = get_typeof_array_content exp1 in
       (Exp.Index (exp1, exp2), typ)
   | Const const ->
-      ret (exp, typeof_const const)
+      ret (exp, typeof_const lang const)
   | If {cond; then_; else_} ->
       let* loc = get_location in
       let* cond = typecheck_bool_exp loc cond in
@@ -815,7 +829,8 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                     ~check:(fun given ->
                       compat lang ~assigned ~given
                       || aggregate_by_address lang ~assigned ~given
-                      || is_c_arithmetic_call lang exp )
+                      || is_c_arithmetic_call lang exp
+                      || is_c_string_literal_for_struct lang ~assigned exp )
                     ~expected:(SubTypeOf assigned) ~loc
                 in
                 exp )
@@ -970,7 +985,8 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
           let* exp2 =
             typecheck_exp exp2
               ~check:(fun given ->
-                compat lang ~assigned:typ ~given || is_c_arithmetic_call lang exp2 )
+                compat lang ~assigned:typ ~given || is_c_arithmetic_call lang exp2
+                || is_c_string_literal_for_struct lang ~assigned:typ exp2 )
               ~expected:(SubTypeOf typ) ~loc
           in
           let+ exp1 =
@@ -1027,7 +1043,9 @@ let rec typecheck_terminator loc (term : Terminator.t) : Terminator.t monad =
       let+ exp =
         typecheck_exp exp
           ~check:(fun given ->
-            compat lang ~assigned:result_typ ~given || is_c_arithmetic_call lang exp )
+            compat lang ~assigned:result_typ ~given
+            || is_c_arithmetic_call lang exp
+            || is_c_string_literal_for_struct lang ~assigned:result_typ exp )
           ~expected:(SubTypeOf result_typ) ~loc
       in
       Terminator.Ret exp
