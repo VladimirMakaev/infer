@@ -103,6 +103,14 @@ let position_str_of_decl_info (decl_info : Clang_ast_t.decl_info) =
    keeps its usual one. *)
 let same_name_ranks : int IInt.Hash.t = IInt.Hash.create 16
 
+(* A default argument or default member initializer is one definition, evaluated by every caller or
+   constructor that uses it, among their own locals and the locals of the other defaults they
+   evaluate, all of which can share its coordinates. So the locals of a default (the captures of its
+   lambdas and the locals of their initializers) are named in a space of their own: after where the
+   declaration that writes the default is written, and their rank among its locals, the same wherever
+   the default is evaluated, in any translation unit. *)
+let default_local_names : string IInt.Hash.t = IInt.Hash.create 16
+
 (* the coordinates that [position_str_of_decl_info] prints, as numbers: no column without a line *)
 let position_of_decl_info (decl_info : Clang_ast_t.decl_info) =
   let start_location = fst decl_info.Clang_ast_t.di_source_range in
@@ -119,8 +127,8 @@ let position_of_decl_info (decl_info : Clang_ast_t.decl_info) =
    exporter repeats a lambda's body among the children of the lambda expression. The captures of a
    lambda are initialized in the enclosing procedure, so init-captures and the locals of capture
    initializers belong there. Default arguments and default member initializers are not statement
-   children, so their repetitions at each call site and in each constructor are not reached. The
-   locals come in evaluation order. *)
+   children, so their repetitions at each call site and in each constructor are not reached: their
+   locals are named by [index_default_locals]. The locals come in evaluation order. *)
 let is_procedure_decl decl =
   let open Clang_ast_t in
   match decl with
@@ -322,6 +330,162 @@ let index_locals local_decls =
           if rank > 0 then IInt.Hash.replace same_name_ranks pointer rank )
 
 
+(* Where a declaration is written: the expansion coordinates of its first and last tokens and, for
+   tokens of a macro, the line of the macro definition that spells them. Files are named by their base
+   name, the same whatever the include path; the macro's file is left out. Two definitions can only
+   share this when a macro spells both on one line and is expanded once for both, or when a macro
+   defined at the same line of another file is. *)
+let written_key =
+  (* decoded locations share the string of their file *)
+  let last_file = ref "" and last_basename = ref "" in
+  let basename file =
+    if not (phys_equal file !last_file) then (
+      last_file := file ;
+      last_basename := Filename.basename file ) ;
+    !last_basename
+  in
+  fun ((first, last) : Clang_ast_t.source_range) ->
+    (* short: the key ends up in every name, which is hashed *)
+    let buffer = Buffer.create 32 in
+    let rec add_digits number =
+      if number >= 10 then add_digits (number / 10) ;
+      Buffer.add_char buffer (Char.unsafe_of_int (Char.to_int '0' + (number mod 10)))
+    in
+    let add_number =
+      Option.iter ~f:(fun number ->
+          if number < 0 then Buffer.add_string buffer (Int.to_string number) else add_digits number )
+    in
+    let add_location {Clang_ast_t.sl_line; sl_column; sl_macro_line} =
+      add_number sl_line ;
+      Buffer.add_char buffer ':' ;
+      add_number sl_column ;
+      Option.iter sl_macro_line ~f:(fun line ->
+          Buffer.add_char buffer '@' ;
+          add_digits line )
+    in
+    Option.iter first.sl_file ~f:(fun file -> Buffer.add_string buffer (basename file)) ;
+    Buffer.add_char buffer ':' ;
+    add_location first ;
+    Buffer.add_char buffer '-' ;
+    if not ([%equal: string option] first.sl_file last.sl_file) then (
+      Option.iter last.sl_file ~f:(fun file -> Buffer.add_string buffer (basename file)) ;
+      Buffer.add_char buffer ':' ) ;
+    add_location last ;
+    Buffer.contents buffer
+
+
+let same_location (a : Clang_ast_t.source_location) (b : Clang_ast_t.source_location) =
+  Option.equal Int.equal a.sl_line b.sl_line
+  && Option.equal Int.equal a.sl_column b.sl_column
+  && Option.equal Int.equal a.sl_macro_line b.sl_macro_line
+  && Option.equal String.equal a.sl_file b.sl_file
+  && Option.equal String.equal a.sl_macro_file b.sl_macro_file
+
+
+(* a default of a template instantiation shares the written definition of its template *)
+let is_instantiated decl_pointer =
+  let rec instantiated pointer steps =
+    steps < 100
+    &&
+    match IInt.Hash.find_opt ClangPointers.pointer_decl_table pointer with
+    | Some (ClassTemplateSpecializationDecl _) ->
+        true
+    | Some decl -> (
+        ( match Clang_ast_proj.get_function_decl_tuple decl with
+          | Some (_, _, _, {Clang_ast_t.fdi_template_specialization= Some _}) ->
+              true
+          | _ ->
+              false )
+        ||
+        match (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_parent_pointer with
+        | Some parent ->
+            instantiated parent (steps + 1)
+        | None ->
+            false )
+    | None ->
+        false
+  in
+  instantiated decl_pointer 0
+
+
+(* the defaults that a declaration writes: the default arguments of a function's parameters (a
+   redeclaration that inherits one shares its expression), or a field's default member initializer,
+   with the declaration *)
+let fold_defaults decl ~init ~f =
+  match Clang_ast_proj.get_function_decl_tuple decl with
+  | Some (_, _, _, {Clang_ast_t.fdi_parameters}) ->
+      List.fold fdi_parameters ~init ~f:(fun acc (parameter : Clang_ast_t.decl) ->
+          match parameter with
+          | ParmVarDecl (decl_info, _, _, {vdi_init_expr= Some default}) ->
+              f acc ('p', decl_info, default)
+          | _ ->
+              acc )
+  | None -> (
+    match (decl : Clang_ast_t.decl) with
+    | FieldDecl (decl_info, _, _, {fldi_init_expr= Some default}) ->
+        f init ('f', decl_info, default)
+    | _ ->
+        init )
+
+
+(* Each default with locals is named after the declaration that writes it: of the declarations that
+   share its expression, the one whose range ends with it, the first of them by [written_key] when
+   macros hide which one that is. Distinct defaults that are not instantiations of one template and
+   still share a key are left with the usual names. *)
+let index_default_locals definitions =
+  IInt.Hash.clear default_local_names ;
+  (* most defaults declare no local: they get no key and no entry *)
+  let defaults = IInt.Hash.create 16 in
+  List.iter definitions ~f:(fun (kind, (decl_info : Clang_ast_t.decl_info), default) ->
+      match locals_of_stmt [] default with
+      | [] ->
+          ()
+      | locals -> (
+          let stmt_info, _ = Clang_ast_proj.get_stmt_tuple default in
+          let writes =
+            same_location (snd decl_info.di_source_range)
+              (snd stmt_info.Clang_ast_t.si_source_range)
+          in
+          let key = (not writes, String.of_char kind ^ written_key decl_info.di_source_range) in
+          match IInt.Hash.find_opt defaults stmt_info.si_pointer with
+          | Some (best, _, _) when [%compare: bool * string] best key <= 0 ->
+              ()
+          | Some _ | None ->
+              IInt.Hash.replace defaults stmt_info.si_pointer
+                (key, List.rev locals, decl_info.di_pointer) ) ) ;
+  let by_key = Stdlib.Hashtbl.create 16 in
+  IInt.Hash.iter
+    (fun _ ((_, key), locals, decl_pointer) ->
+      let written = Stdlib.Hashtbl.find_opt by_key key |> Option.value ~default:[] in
+      Stdlib.Hashtbl.replace by_key key ((locals, decl_pointer) :: written) )
+    defaults ;
+  let name_locals key locals =
+    ignore
+      (List.fold locals ~init:[] ~f:(fun counts (local : Clang_ast_t.decl) ->
+           match local with
+           | (VarDecl (decl_info, name_info, _, _) | BindingDecl (decl_info, name_info, _, _))
+             when not (is_custom_var_pointer decl_info.di_pointer) ->
+               let line, column = position_of_decl_info decl_info in
+               let name = (line, column, name_info.Clang_ast_t.ni_name) in
+               let same (other, _) = [%equal: int * int * string] name other in
+               let rank = List.find counts ~f:same |> Option.value_map ~default:0 ~f:snd in
+               IInt.Hash.replace default_local_names decl_info.di_pointer
+                 (key ^ "#" ^ Int.to_string rank) ;
+               (name, rank + 1) :: List.filter counts ~f:(Fn.non same)
+           | _ ->
+               counts ) )
+  in
+  Stdlib.Hashtbl.iter
+    (fun key written ->
+      match written with
+      | [(locals, _)] ->
+          name_locals key locals
+      | _ ->
+          if List.count written ~f:(fun (_, decl) -> not (is_instantiated decl)) <= 1 then
+            List.iter written ~f:(fun (locals, _) -> name_locals key locals) )
+    by_key
+
+
 let index_translation_unit () =
   let decls = ClangPointers.pointer_decl_table in
   let decl pointer = IInt.Hash.find_opt decls pointer in
@@ -333,29 +497,40 @@ let index_translation_unit () =
       ~is_procedure:(fun pointer -> Option.exists (decl pointer) ~f:is_procedure_decl)
       ~is_lambda_class:(fun pointer -> Option.exists (decl pointer) ~f:is_lambda_class)
   in
-  IInt.Hash.fold
-    (fun pointer decl owned ->
-      if is_procedure_decl decl then
-        match procedure_roots decl with
-        | [] ->
-            owned
-        | roots ->
-            let owners = chain pointer in
-            let locals = List.fold roots ~init:[] ~f:locals_of_stmt in
-            List.fold locals ~init:owned ~f:(fun owned local -> (owners, local) :: owned)
-      else owned )
-    decls []
-  |> index_locals
+  let owned, definitions =
+    IInt.Hash.fold
+      (fun pointer decl (owned, definitions) ->
+        let owned =
+          if is_procedure_decl decl then
+            match procedure_roots decl with
+            | [] ->
+                owned
+            | roots ->
+                let owners = chain pointer in
+                let locals = List.fold roots ~init:[] ~f:locals_of_stmt in
+                List.fold locals ~init:owned ~f:(fun owned local -> (owners, local) :: owned)
+          else owned
+        in
+        (owned, fold_defaults decl ~init:definitions ~f:(fun definitions d -> d :: definitions)) )
+      decls ([], [])
+  in
+  index_locals owned ;
+  index_default_locals definitions
 
 
 let mk_local_var_mangled_with_location (decl_info : Clang_ast_t.decl_info) name_string procname =
   let position_str = position_str_of_decl_info decl_info in
   let position_str =
-    match IInt.Hash.find_opt same_name_ranks decl_info.Clang_ast_t.di_pointer with
-    | Some rank ->
-        Printf.sprintf "%s#%d" position_str rank
-    | None ->
-        position_str
+    let pointer = decl_info.Clang_ast_t.di_pointer in
+    match IInt.Hash.find_opt default_local_names pointer with
+    | Some definition ->
+        Printf.sprintf "%s#%s" position_str definition
+    | None -> (
+      match IInt.Hash.find_opt same_name_ranks pointer with
+      | Some rank ->
+          Printf.sprintf "%s#%d" position_str rank
+      | None ->
+          position_str )
   in
   let mangled = Utils.string_crc_hex32 position_str in
   let mangled_name = Mangled.mangled name_string mangled in
