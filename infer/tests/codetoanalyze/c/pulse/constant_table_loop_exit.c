@@ -8,16 +8,12 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-// Known false negative. A loop over a local table of known entries, ending at a sentinel entry,
-// is cut before it reaches the sentinel, so its exit receives no state and a descriptor leaked
-// after the loop is never reported. Two cuts produce it: past the iteration bound the loop head
-// keeps its previous states (here, with six entries), and a loop head that already holds as many
-// states as the disjunct limit on entry rejects every state coming back along the back edge, so
-// even the first iteration never completes. Either way only a loop that reaches its real exit can
-// report the leak. global_constants.c and latent.c have siblings of the iteration-bound cut.
-//
-// The FN_ row appears when the loop can run to its real exit. The _bad controls, with two entries
-// and with a symbolic bound, are reported today.
+// A loop over a local table of known entries, ending at a sentinel entry, is cut before it
+// reaches the sentinel: past the iteration bound the loop head keeps its previous states (here,
+// with six entries), and a loop head that already holds as many states as the disjunct limit on
+// entry rejects every state coming back along the back edge. The table bounds the loop, so the
+// analysis continues past it from a discarded state and the leak after the loop is reported.
+// global_constants.c and latent.c have siblings of the iteration-bound cut.
 
 struct table_loop_entry {
   int enabled;
@@ -42,7 +38,7 @@ void leak_after_two_entry_table_bad(void) {
   close(fd);
 }
 
-void FN_leak_after_six_entry_table_bad(void) {
+void leak_after_six_entry_table_bad(void) {
   struct table_loop_entry table[] = {
       {1, -1}, {1, -1}, {1, -1}, {1, -1}, {1, -1}, {1, -1}, {0, -1}};
   int fd = open("table_loop", O_RDONLY);

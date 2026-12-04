@@ -85,6 +85,14 @@ module DisjunctiveAnalyzer =
   AbstractInterpreter.MakeDisjunctive
     (DisjunctiveAnalyzerTransferFunctions)
     (struct
+      type disjunct = DisjDomain.t
+
+      type non_disj = NonDisjDomain.t
+
+      let observe_post = None
+
+      let observe_widen = None
+
       (* re-use pulse options to avoid complicating the command-line interface just for testing *)
       let join_policy = TransferFunctions.UnderApproximateAfter Config.pulse_max_disjuncts
 

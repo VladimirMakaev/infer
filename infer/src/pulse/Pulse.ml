@@ -2943,6 +2943,400 @@ module DisjunctiveAnalyzer =
   AbstractInterpreter.MakeDisjunctive
     (PulseTransferFunctions)
     (struct
+      type disjunct = PulseTransferFunctions.DisjDomain.t
+
+      type non_disj = NonDisjDomain.t
+
+      let observe_post = None
+
+      let observe_widen = None
+
+      let join_policy = TransferFunctions.UnderApproximateAfter Config.pulse_max_disjuncts
+
+      let widen_policy =
+        TransferFunctions.UnderApproximateAfterNumIterations Config.pulse_widen_threshold
+    end)
+
+(** {2 Procedure-local continuation of a certified finite loop}
+
+    A loop that {!PulseLoopCertificate} proves finite may lose its feasible exit to the widening or
+    to the disjunct cap. The ordinary analysis of such a procedure runs exactly as for any other; it
+    only records the first executable state, arriving on a backedge, that the head rejects. Once the
+    ordinary analysis, its summary and its diagnostics are complete, that state alone is executed
+    again through the certified loop and the acyclic code after it, under its own work bound and its
+    own timer. Nothing it computes reaches the summary; its diagnostics are kept only if it ends
+    without failing, and its leak candidates never replace an ordinary one. *)
+module LoopRecovery = struct
+  module Certificate = PulseLoopCertificate
+  module IdMap = Procdesc.IdMap
+  module IdSet = Procdesc.IdSet
+
+  type disjunct = PulseTransferFunctions.DisjDomain.t
+
+  type posts = disjunct list * NonDisjDomain.t
+
+  (** what the ordinary analysis did at a loop head the first time its join or widening discarded
+      states: the states it kept, and the posts of the head's predecessors at that point *)
+  type snapshot = {head: Procdesc.Node.t; kept: disjunct list; pred_posts: posts IdMap.t}
+
+  type recorder =
+    { proc_desc: Procdesc.t
+    ; mutable head_pred_posts: posts IdMap.t
+          (** the latest post of each predecessor of a loop head *)
+    ; mutable snapshots: snapshot list  (** first discard at each head, latest first *) }
+
+  let recorder : recorder option DLS.key = AnalysisGlobalState.make_dls ~init:(fun () -> None)
+
+  let observe fmt =
+    if Config.pulse_test_observability then L.progress ("[loop-continuation] " ^^ fmt ^^ "@.")
+    else F.ifprintf F.std_formatter fmt
+
+
+  (** the post of a loop head's predecessor: what reaches the head along that edge *)
+  let observe_post node disjuncts non_disj =
+    Option.iter (DLS.get recorder) ~f:(fun r ->
+        if List.exists (Procdesc.Node.get_succs node) ~f:(Procdesc.is_loop_head r.proc_desc) then
+          r.head_pred_posts <-
+            IdMap.add (Procdesc.Node.get_id node) (disjuncts, non_disj) r.head_pred_posts )
+
+
+  (** keep references to the head's predecessors' posts and to the kept states; nothing is computed
+      on the ordinary analysis' time *)
+  let observe_widen node ~rejected kept =
+    Option.iter (DLS.get recorder) ~f:(fun r ->
+        if rejected && not (List.exists r.snapshots ~f:(fun {head} -> Procdesc.Node.equal head node))
+        then
+          let pred_posts =
+            List.fold (Procdesc.Node.get_preds node) ~init:IdMap.empty ~f:(fun acc pred ->
+                let id = Procdesc.Node.get_id pred in
+                match IdMap.find_opt id r.head_pred_posts with
+                | Some posts ->
+                    IdMap.add id posts acc
+                | None ->
+                    acc )
+          in
+          r.snapshots <- {head= node; kept; pred_posts} :: r.snapshots )
+
+
+  (** run the ordinary analysis [f] of a candidate procedure, recording its snapshots *)
+  let record proc_desc ~f =
+    let saved = DLS.get recorder in
+    let r = {proc_desc; head_pred_posts= IdMap.empty; snapshots= []} in
+    DLS.set recorder (Some r) ;
+    let result = Exn.protect ~finally:(fun () -> DLS.set recorder saved) ~f in
+    (result, List.rev r.snapshots)
+
+
+  type seed =
+    {component: Certificate.component; head: Procdesc.Node.t; state: disjunct; nd: NonDisjDomain.t}
+
+  (* Pulse forgets heap edges of a node past [pulse_recency_limit]; a state that may already have
+     forgotten some is not continued *)
+  let may_have_forgotten (d : disjunct) =
+    match fst d with
+    | ContinueProgram astate ->
+        let saturated (heap : BaseMemory.t) =
+          BaseMemory.exists
+            (fun _ edges ->
+              BaseMemory.Edges.fold edges ~init:0 ~f:(fun n _ -> n + 1)
+              >= Config.pulse_recency_limit )
+            heap
+        in
+        saturated (astate.AbductiveDomain.post :> BaseDomain.t).heap
+        || saturated (astate.AbductiveDomain.pre :> BaseDomain.t).heap
+    | _ ->
+        true
+
+
+  (* Prefer the discarded state holding the most allocations: the cut-off hides what happens to
+     them. The choice is deterministic and only orders actual discarded states. *)
+  let score (d : disjunct) =
+    match fst d with
+    | ContinueProgram astate ->
+        BaseAddressAttributes.fold
+          (fun _ attrs score ->
+            if Option.is_some (Attribute.Attributes.get_allocated_not_freed attrs) then score + 1
+            else score )
+          (astate.AbductiveDomain.post :> BaseDomain.t).attrs 0
+    | _ ->
+        0
+
+
+  (** in snapshot order, for each certified component its first snapshot at one of its heads, and a
+      backedge state that head did not keep; at most [origin_limit] *)
+  let select_seeds certificate snapshots =
+    List.fold snapshots ~init:[] ~f:(fun seeds {head; kept; pred_posts} ->
+        let id = Procdesc.Node.get_id head in
+        match Certificate.find certificate id with
+        | Some c
+          when IdSet.mem id c.heads
+               && List.length seeds < Certificate.origin_limit
+               && not
+                    (List.exists seeds ~f:(fun {component} ->
+                         Procdesc.Node.equal_id component.head c.head ) ) -> (
+            let discarded =
+              IdMap.fold
+                (fun source target acc ->
+                  if not (Procdesc.Node.equal_id target id) then acc
+                  else
+                    match IdMap.find_opt source pred_posts with
+                    | None ->
+                        acc
+                    | Some (disjuncts, nd) ->
+                        (* a kept backedge state is physically among [kept]; only the others need
+                           the semantic comparison *)
+                        List.filter_map disjuncts ~f:(fun d ->
+                            match fst d with
+                            | ContinueProgram _
+                              when (not (List.exists kept ~f:(phys_equal d)))
+                                   && not
+                                        (List.exists kept ~f:(fun k ->
+                                             PulseTransferFunctions.DisjDomain.leq ~lhs:d ~rhs:k )
+                                        ) ->
+                                Some (d, nd)
+                            | _ ->
+                                None )
+                        @ acc )
+                c.backedge_sources []
+            in
+            match
+              List.stable_sort discarded ~compare:(fun (x, _) (y, _) ->
+                  Int.compare (score y) (score x) )
+            with
+            | (state, nd) :: _ ->
+                seeds @ [{component= c; head; state; nd}]
+            | [] ->
+                seeds )
+        | _ ->
+            seeds )
+
+
+  exception Decline of string
+
+  let is_scheduler_exception = function
+    | RestartSchedulerException.ProcnameAlreadyLocked _
+    | MissingDependencyException.MissingDependencyException
+    | RecursiveCycleException.RecursiveCycle _ ->
+        true
+    | _ ->
+        false
+
+
+  (** The replay never starts an analysis, never asks for a specialization and records no
+      dependency: a captured callee's summary must have been obtained beforehand; a callee with no
+      captured body is treated as such without asking. *)
+  let lane_analysis_data (analysis_data : PulseSummary.t InterproceduralAnalysis.t) ~summaries =
+    let analyze_dependency ?specialization callee =
+      match (specialization, Procname.Map.find_opt callee summaries) with
+      | Some _, _ ->
+          Result.Error AnalysisResult.AnalysisFailed
+      | None, Some (Result.Ok summary) ->
+          Result.Ok summary
+      | None, Some (Result.Error _) ->
+          raise_notrace (Decline "captured callee without summary")
+      | None, None ->
+          if
+            Option.exists (PulseLoopCertificate.attributes callee)
+              ~f:(fun {ProcAttributes.is_defined} -> is_defined )
+          then raise_notrace (Decline "captured callee without summary")
+          else Result.Error AnalysisResult.UnknownProcedure
+    in
+    {analysis_data with InterproceduralAnalysis.analyze_dependency; add_errlog= (fun _ _ -> ())}
+
+
+  let exit_diagnostics analysis_data specialization ~exit_function node_loc
+      ~convert_normal_to_exceptional posts =
+    List.iter posts ~f:(fun (state, non_disj) ->
+        let local_posts, _ =
+          exit_function Certificate.states_per_traversal analysis_data node_loc [state] non_disj
+        in
+        let local_posts =
+          List.filter_map local_posts ~f:(fun ((state, path) as post) ->
+              match (state : ExecutionDomain.t) with
+              | ContinueProgram astate when convert_normal_to_exceptional ->
+                  Some (ExceptionRaised astate, path)
+              | ContinueProgram _ | ExceptionRaised _ | Stopped (AbortProgram _ | ExitProgram _) ->
+                  Some post
+              | Stopped _ ->
+                  (* latent outcomes need a caller *)
+                  None )
+        in
+        PulseSummary.of_posts analysis_data specialization node_loc local_posts NonDisjDomain.bottom
+        |> ignore )
+
+
+  (** execute [seed] through its component's region: at most [states_per_traversal] states per node
+      and backedge count, a state no stronger than one already executed at a node is not executed
+      again; exceeding the certified backedges or the instruction weight declines *)
+  let explore analysis_data specialization ~exit_function proc_desc seed =
+    let c = seed.component in
+    let exit_id = Procdesc.Node.get_id (Procdesc.get_exit_node proc_desc) in
+    let exn_sink_id = Option.map (Procdesc.get_exn_sink proc_desc) ~f:Procdesc.Node.get_id in
+    let work = ref 0 in
+    let admitted = Hashtbl.Poly.create () in
+    let executed = Hashtbl.Poly.create () in
+    let queue = Queue.create () in
+    let admit node backedges ((d, nd) as state) =
+      let id = Procdesc.Node.get_id node in
+      let previous = Option.value (Hashtbl.find executed id) ~default:[] in
+      let weaker (d0, nd0) =
+        PulseTransferFunctions.DisjDomain.leq ~lhs:d ~rhs:d0 && NonDisjDomain.leq ~lhs:nd ~rhs:nd0
+      in
+      let count = Option.value (Hashtbl.find admitted (id, backedges)) ~default:0 in
+      if count < Certificate.states_per_traversal && not (List.exists previous ~f:weaker) then (
+        Hashtbl.set admitted ~key:(id, backedges) ~data:(count + 1) ;
+        Hashtbl.set executed ~key:id ~data:(state :: previous) ;
+        Queue.enqueue queue (node, backedges, state) )
+    in
+    let exec_node node (d, nd) =
+      AnalysisState.set_node node ;
+      Instrs.fold (Procdesc.Node.get_instrs node)
+        ~init:[(d, nd)]
+        ~f:(fun states instr ->
+          List.concat_map states ~f:(fun (d, nd) ->
+              incr work ;
+              if !work > c.weight then raise_notrace (Decline "work bound") ;
+              Timer.check_timeout () ;
+              let posts, nd' =
+                PulseTransferFunctions.exec_instr ~limit:Certificate.states_per_traversal (d, nd)
+                  analysis_data node instr
+              in
+              let nd' =
+                NonDisjDomain.join nd'
+                  (PulseTransferFunctions.exec_instr_non_disj nd analysis_data node instr)
+              in
+              List.map posts ~f:(fun d -> (d, nd')) ) )
+    in
+    admit seed.head 0 (seed.state, seed.nd) ;
+    while not (Queue.is_empty queue) do
+      let node, backedges, state = Queue.dequeue_exn queue in
+      let posts = exec_node node state in
+      let id = Procdesc.Node.get_id node in
+      if Procdesc.Node.equal_id id exit_id then
+        exit_diagnostics analysis_data specialization ~exit_function (Procdesc.Node.get_loc node)
+          ~convert_normal_to_exceptional:false posts
+      else if Option.exists exn_sink_id ~f:(Procdesc.Node.equal_id id) then
+        exit_diagnostics analysis_data specialization ~exit_function (Procdesc.Node.get_loc node)
+          ~convert_normal_to_exceptional:true posts
+      else
+        List.iter posts ~f:(fun ((d, nd) : disjunct * _) ->
+            let successors, d =
+              match fst d with
+              | ContinueProgram _ ->
+                  (Procdesc.Node.get_succs node, d)
+              | ExceptionRaised _ ->
+                  ( Procdesc.Node.get_exn node
+                  , PulseTransferFunctions.DisjDomain.exceptional_to_normal d )
+              | Stopped _ ->
+                  ([], d)
+            in
+            List.iter successors ~f:(fun succ ->
+                let succ_id = Procdesc.Node.get_id succ in
+                if IdSet.mem succ_id c.region then
+                  (* only a traversed backedge of the component counts *)
+                  let backedges =
+                    match IdMap.find_opt id c.backedge_sources with
+                    | Some target when Procdesc.Node.equal_id target succ_id ->
+                        backedges + 1
+                    | _ ->
+                        backedges
+                  in
+                  if backedges > c.backedges then raise_notrace (Decline "certified backedges")
+                  else admit succ backedges (d, nd) ) )
+    done ;
+    !work
+
+
+  (** After the ordinary analysis, its summary and its diagnostics: certify the procedure, select at
+      most [origin_limit] seeds and replay each under its own timer; an origin that does not
+      complete leaves no diagnostic. Under a shared total time budget nothing is attempted. *)
+  let replay (analysis_data : PulseSummary.t InterproceduralAnalysis.t) specialization
+      ~exit_function proc_name proc_desc snapshots =
+    if Option.is_none Config.timeout_total && not (List.is_empty snapshots) then (
+      let saved_node = AnalysisState.get_node () in
+      let saved_limit = AnalysisState.get_remaining_disjuncts () in
+      (* nothing read from here on is a dependency of the procedure's summary *)
+      let saved_analyzed = DLS.get Dependencies.currently_under_analysis in
+      DLS.set Dependencies.currently_under_analysis None ;
+      Exn.protect
+        ~finally:(fun () ->
+          DLS.set Dependencies.currently_under_analysis saved_analyzed ;
+          AnalysisState.set_node_opt saved_node ;
+          Option.iter saved_limit ~f:AnalysisState.set_remaining_disjuncts )
+        ~f:(fun () ->
+          Timer.time (Checker Pulse)
+            ~on_timeout:(fun _ -> observe "abandon %a reason=timeout" Procname.pp proc_name)
+            ~f:(fun () ->
+              let certificate = Certificate.compute analysis_data.tenv proc_desc in
+              List.iter (select_seeds certificate snapshots) ~f:(fun seed ->
+                  let c = seed.component in
+                  let origin =
+                    F.asprintf "%a:%a" Procname.pp_unique_id proc_name Procdesc.Node.pp_id c.head
+                  in
+                  observe "seed head=%a at=%a %a" Procdesc.Node.pp_id c.head Procdesc.Node.pp_id
+                    (Procdesc.Node.get_id seed.head) Certificate.pp_component c ;
+                  if may_have_forgotten seed.state then
+                    observe "finish origin=%s kept=false reason=seed-at-heap-recency-limit" origin
+                  else
+                    (* Summaries of the certified captured callees, all loop-free leaves whose
+                       summaries cannot depend on who asks first. They are asked for only when no
+                       call-chain limit could make the answer depend on the asker. *)
+                    let summaries =
+                      if Option.is_some Config.ondemand_callchain_limit then Procname.Map.empty
+                      else
+                        Procname.Set.fold
+                          (fun callee acc ->
+                            Procname.Map.add callee (analysis_data.analyze_dependency callee) acc )
+                          c.defined_callees Procname.Map.empty
+                    in
+                    let log = Errlog.empty () in
+                    let outcome =
+                      match
+                        AnalysisState.set_remaining_disjuncts Certificate.states_per_traversal ;
+                        PulseReport.in_auxiliary_scope {origin; log} ~f:(fun () ->
+                            PulseCallOperations.without_unknown_fallback ~f:(fun () ->
+                                PulseHeapAbstractionGuard.with_tracking ~f:(fun () ->
+                                    explore
+                                      (lane_analysis_data analysis_data ~summaries)
+                                      specialization ~exit_function proc_desc seed ) ) )
+                      with
+                      | work ->
+                          Result.Ok work
+                      | exception Decline reason ->
+                          Result.Error reason
+                      | exception PulseCallOperations.Unknown_fallback ->
+                          Result.Error "captured callee summary not applied"
+                      | exception PulseHeapAbstractionGuard.Decline ->
+                          Result.Error "heap-recency"
+                      | exception Timer.Timeout _ ->
+                          Result.Error "timeout"
+                      | exception exn when not (is_scheduler_exception exn) ->
+                          Result.Error (Printf.sprintf "failure %s" (Exn.to_string exn))
+                    in
+                    let reports = Errlog.fold (fun _ _ n -> n + 1) log 0 in
+                    match outcome with
+                    | Result.Ok work ->
+                        Errlog.update analysis_data.err_log log ;
+                        observe "finish origin=%s kept=true work=%d weight=%d reports=%d" origin
+                          work c.weight reports
+                    | Result.Error reason ->
+                        PulseReport.drop_auxiliary_leaks origin ;
+                        observe "finish origin=%s kept=false reason=%s weight=%d dropped_reports=%d"
+                          origin reason c.weight reports ) ) ) )
+end
+
+module RecordingAnalyzer =
+  AbstractInterpreter.MakeDisjunctive
+    (PulseTransferFunctions)
+    (struct
+      type disjunct = PulseTransferFunctions.DisjDomain.t
+
+      type non_disj = NonDisjDomain.t
+
+      let observe_post = Some LoopRecovery.observe_post
+
+      let observe_widen = Some LoopRecovery.observe_widen
+
       let join_policy = TransferFunctions.UnderApproximateAfter Config.pulse_max_disjuncts
 
       let widen_policy =
@@ -3302,53 +3696,54 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
         in
         (initial_disjuncts, initial_non_disj) )
   in
-  let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
-  if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
-  let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
-  log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
-  if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
-  let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
-  let has_0_continue_program {PulseSummary.pre_post_list} =
-    let f one_result = match one_result with ContinueProgram _astate -> false | _ -> true in
-    List.for_all pre_post_list ~f
-  in
-  let process_postconditions node posts_opt ~convert_normal_to_exceptional =
-    match posts_opt with
-    | Some (posts, non_disj_astate) ->
-        let node_loc = Procdesc.Node.get_loc node in
-        let node_id = Procdesc.Node.get_id node in
-        let posts, non_disj_astate =
-          (* Do final cleanup at the end of procdesc
+  let analyze_with ~invariant_map =
+    if Config.source_debug then
+      python_register_info_per_source_lines proc_desc initial invariant_map ;
+    let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
+    log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
+    if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
+    let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let has_0_continue_program {PulseSummary.pre_post_list} =
+      let f one_result = match one_result with ContinueProgram _astate -> false | _ -> true in
+      List.for_all pre_post_list ~f
+    in
+    let process_postconditions node posts_opt ~convert_normal_to_exceptional =
+      match posts_opt with
+      | Some (posts, non_disj_astate) ->
+          let node_loc = Procdesc.Node.get_loc node in
+          let node_id = Procdesc.Node.get_id node in
+          let posts, non_disj_astate =
+            (* Do final cleanup at the end of procdesc
              Forget path contexts on the way, we don't propagate them across functions *)
-          exit_function limit analysis_data node_loc posts non_disj_astate
-        in
-        let posts =
-          if convert_normal_to_exceptional then
-            List.map posts ~f:(fun ((exec_state, path) as post) ->
-                match exec_state with ContinueProgram x -> (ExceptionRaised x, path) | _ -> post )
-          else posts
-        in
-        let summary =
-          PulseSummary.of_posts analysis_data specialization node_loc posts non_disj_astate
-        in
-        let is_exit_node =
-          Procdesc.Node.equal_id node_id (Procdesc.Node.get_id (Procdesc.get_exit_node proc_desc))
-        in
-        let summary =
-          if is_exit_node then
-            let objc_nil_summary = PulseSummary.mk_objc_nil_messaging_summary tenv proc_attrs in
-            Option.value_map objc_nil_summary ~default:summary ~f:(fun objc_nil_summary ->
-                PulseSummary.add_disjunctive_pre_post objc_nil_summary summary )
-          else summary
-        in
-        if Config.pulse_transitive_access_enabled then
-          PulseTransitiveAccessChecker.report_errors analysis_data summary ;
-        report_topl_errors analysis_data summary.pre_post_list ;
-        PulseFatalOnNullable.report_errors analysis_data posts ;
-        if Config.is_checker_enabled TreeBorrows then
-          report_tree_borrows_errors analysis_data summary.pre_post_list ;
-        let has_0_continue_program = has_0_continue_program summary in
-        (* Do not report unnecessary copy issues when no continue program, because the analysis
+            exit_function limit analysis_data node_loc posts non_disj_astate
+          in
+          let posts =
+            if convert_normal_to_exceptional then
+              List.map posts ~f:(fun ((exec_state, path) as post) ->
+                  match exec_state with ContinueProgram x -> (ExceptionRaised x, path) | _ -> post )
+            else posts
+          in
+          let summary =
+            PulseSummary.of_posts analysis_data specialization node_loc posts non_disj_astate
+          in
+          let is_exit_node =
+            Procdesc.Node.equal_id node_id (Procdesc.Node.get_id (Procdesc.get_exit_node proc_desc))
+          in
+          let summary =
+            if is_exit_node then
+              let objc_nil_summary = PulseSummary.mk_objc_nil_messaging_summary tenv proc_attrs in
+              Option.value_map objc_nil_summary ~default:summary ~f:(fun objc_nil_summary ->
+                  PulseSummary.add_disjunctive_pre_post objc_nil_summary summary )
+            else summary
+          in
+          if Config.pulse_transitive_access_enabled then
+            PulseTransitiveAccessChecker.report_errors analysis_data summary ;
+          report_topl_errors analysis_data summary.pre_post_list ;
+          PulseFatalOnNullable.report_errors analysis_data posts ;
+          if Config.is_checker_enabled TreeBorrows then
+            report_tree_borrows_errors analysis_data summary.pre_post_list ;
+          let has_0_continue_program = has_0_continue_program summary in
+          (* Do not report unnecessary copy issues when no continue program, because the analysis
            may have missed the statements that modify the copied objects.
 
            Intermediates are the exception, and reporting them here is what keeps the result
@@ -3359,73 +3754,87 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            and a parameter that could have been a reference both live on. Without the exception,
            resolving a callee that never returns -- which only happens when its own unit is in
            the same results directory -- silently deletes the report. *)
-        report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          analysis_data non_disj_astate ;
-        if not has_0_continue_program then
-          report_unnecessary_parameter_copies analysis_data non_disj_astate ;
-        if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then
-          { summary with
-            non_disj=
-              PulseNonDisjunctiveDomain.Summary.set_move_operation_copies true
-                summary.PulseSummary.non_disj }
-        else summary
-    | None ->
-        PulseSummary.empty
-  in
-  let report_on_and_return_summaries summary =
-    if Config.trace_topl then
-      L.debug Analysis Quiet "ToplTrace: dropped %d disjuncts in %a@\n"
-        (PulseTopl.Debug.get_dropped_disjuncts_count ())
-        Procname.pp_unique_id
-        (Procdesc.get_proc_name proc_desc) ;
-    let summary_count = List.length summary.PulseSummary.pre_post_list in
-    Stats.add_pulse_summaries_count summary_count ;
-    if has_0_continue_program summary then Stats.incr_pulse_summaries_count_0_continue_program () ;
-    if Config.pulse_log_summary_count then
-      log_summary_count proc_name summary.PulseSummary.pre_post_list ;
-    (* needed to record the stats corresponding to the metadata *)
-    let metadata = DisjunctiveAnalyzer.get_cfg_metadata () in
-    ( if Config.pulse_test_observability then
-        let outcome = function
-          | ContinueProgram _ ->
-              "continue"
-          | ExceptionRaised _ ->
-              "exception"
-          | Stopped (ExitProgram _) ->
-              "exit"
-          | Stopped (AbortProgram _) ->
-              "manifest"
-          | Stopped (ConditionalManifestIssue _) ->
-              "conditional_manifest"
-          | Stopped (LatentAbortProgram _ | LatentInvalidAccess _ | LatentSpecializedTypeIssue _) ->
-              "latent"
+          report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
+            analysis_data non_disj_astate ;
+          if not has_0_continue_program then
+            report_unnecessary_parameter_copies analysis_data non_disj_astate ;
+          if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then
+            { summary with
+              non_disj=
+                PulseNonDisjunctiveDomain.Summary.set_move_operation_copies true
+                  summary.PulseSummary.non_disj }
+          else summary
+      | None ->
+          PulseSummary.empty
+    in
+    let report_on_and_return_summaries summary =
+      if Config.trace_topl then
+        L.debug Analysis Quiet "ToplTrace: dropped %d disjuncts in %a@\n"
+          (PulseTopl.Debug.get_dropped_disjuncts_count ())
+          Procname.pp_unique_id
+          (Procdesc.get_proc_name proc_desc) ;
+      let summary_count = List.length summary.PulseSummary.pre_post_list in
+      Stats.add_pulse_summaries_count summary_count ;
+      if has_0_continue_program summary then Stats.incr_pulse_summaries_count_0_continue_program () ;
+      if Config.pulse_log_summary_count then
+        log_summary_count proc_name summary.PulseSummary.pre_post_list ;
+      (* needed to record the stats corresponding to the metadata *)
+      let metadata = DisjunctiveAnalyzer.get_cfg_metadata () in
+      ( if Config.pulse_test_observability then
+          let outcome = function
+            | ContinueProgram _ ->
+                "continue"
+            | ExceptionRaised _ ->
+                "exception"
+            | Stopped (ExitProgram _) ->
+                "exit"
+            | Stopped (AbortProgram _) ->
+                "manifest"
+            | Stopped (ConditionalManifestIssue _) ->
+                "conditional_manifest"
+            | Stopped (LatentAbortProgram _ | LatentInvalidAccess _ | LatentSpecializedTypeIssue _)
+              ->
+                "latent"
+          in
+          PulseTestObservability.complete proc_name
+            ~outcomes:(List.map summary.PulseSummary.pre_post_list ~f:outcome)
+            ~dropped_disjuncts:(AbstractInterpreter.DisjunctiveMetadata.dropped_disjuncts metadata)
+            ~interrupted_loops:(AbstractInterpreter.DisjunctiveMetadata.interrupted_loops metadata)
+      ) ;
+      Some summary
+    in
+    let exn_sink_node_opt = Procdesc.get_exn_sink proc_desc in
+    let summaries_at_exn_sink =
+      (* We extract postconditions from the exceptions sink. *)
+      match exn_sink_node_opt with
+      | Some esink_node ->
+          with_html_debug_node esink_node ~desc:"pulse summary creation (for exception sink node)"
+            ~f:(fun () ->
+              process_postconditions ~convert_normal_to_exceptional:true esink_node
+                (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id esink_node) invariant_map) )
+      | None ->
+          PulseSummary.empty
+    in
+    let exit_node = Procdesc.get_exit_node proc_desc in
+    with_html_debug_node exit_node ~desc:"pulse summary creation" ~f:(fun () ->
+        let summaries_for_exit =
+          process_postconditions ~convert_normal_to_exceptional:false exit_node
+            (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id exit_node) invariant_map)
         in
-        PulseTestObservability.complete proc_name
-          ~outcomes:(List.map summary.PulseSummary.pre_post_list ~f:outcome)
-          ~dropped_disjuncts:(AbstractInterpreter.DisjunctiveMetadata.dropped_disjuncts metadata)
-          ~interrupted_loops:(AbstractInterpreter.DisjunctiveMetadata.interrupted_loops metadata) ) ;
-    Some summary
+        let exit_esink_summaries = PulseSummary.join summaries_for_exit summaries_at_exn_sink in
+        report_on_and_return_summaries exit_esink_summaries )
   in
-  let exn_sink_node_opt = Procdesc.get_exn_sink proc_desc in
-  let summaries_at_exn_sink =
-    (* We extract postconditions from the exceptions sink. *)
-    match exn_sink_node_opt with
-    | Some esink_node ->
-        with_html_debug_node esink_node ~desc:"pulse summary creation (for exception sink node)"
-          ~f:(fun () ->
-            process_postconditions ~convert_normal_to_exceptional:true esink_node
-              (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id esink_node) invariant_map) )
-    | None ->
-        PulseSummary.empty
-  in
-  let exit_node = Procdesc.get_exit_node proc_desc in
-  with_html_debug_node exit_node ~desc:"pulse summary creation" ~f:(fun () ->
-      let summaries_for_exit =
-        process_postconditions ~convert_normal_to_exceptional:false exit_node
-          (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id exit_node) invariant_map)
-      in
-      let exit_esink_summaries = PulseSummary.join summaries_for_exit summaries_at_exn_sink in
-      report_on_and_return_summaries exit_esink_summaries )
+  if not (PulseLoopCertificate.is_candidate proc_desc) then
+    analyze_with ~invariant_map:(DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc)
+  else
+    let invariant_map, snapshots =
+      LoopRecovery.record proc_desc ~f:(fun () ->
+          RecordingAnalyzer.exec_pdesc analysis_data ~initial proc_desc )
+    in
+    let result = analyze_with ~invariant_map in
+    (* the ordinary analysis, its summary and its diagnostics are complete *)
+    LoopRecovery.replay analysis_data specialization ~exit_function proc_name proc_desc snapshots ;
+    result
 
 
 let analyze specialization ({InterproceduralAnalysis.proc_desc} as analysis_data) =

@@ -90,7 +90,10 @@ end
     [DConfig]. *)
 module MakeDisjunctive
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) : sig
+    (DConfig :
+      TransferFunctions.DisjunctiveConfig
+        with type disjunct = T.DisjDomain.t
+         and type non_disj = T.NonDisjDomain.t) : sig
   include
     S
       with type TransferFunctions.analysis_data = T.analysis_data

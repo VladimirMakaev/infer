@@ -18,3 +18,14 @@ void pointer_cast() {
   void* obj;
   int f = ((struct object*)obj)->field;
 }
+
+// an explicit conversion to _Bool is the truth value of its operand; an
+// implicit one, or one that is only tested, is not translated
+_Bool bool_conversions(int a) {
+  _Bool explicit_b = (_Bool)a;
+  _Bool implicit_b = a;
+  if ((_Bool)a) {
+    return explicit_b && implicit_b;
+  }
+  return 0;
+}

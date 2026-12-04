@@ -3020,6 +3020,31 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     L.debug Capture Verbose "Translating Condition for If-then-else/Loop/Conditional Operator@\n" ;
     let open Clang_ast_t in
+    (* testing an explicit conversion to bool tests its operand: translate it as the implicit
+       conversion it then is, so that only a converted value that is used becomes [e != 0] *)
+    let implicit (stmt : stmt) =
+      match stmt with
+      | `ImplicitCastExpr (si, ss, ei, ({cei_cast_kind= `IntegralToBoolean} as cei), true)
+      | `CStyleCastExpr (si, ss, ei, ({cei_cast_kind= `IntegralToBoolean} as cei), _)
+      | `CXXFunctionalCastExpr (si, ss, ei, ({cei_cast_kind= `IntegralToBoolean} as cei), _) ->
+          Some (`ImplicitCastExpr (si, ss, ei, cei, false))
+      | _ ->
+          None
+    in
+    let cond =
+      match cond with
+      | `CStyleCastExpr (si, [inner], ei, ({cei_cast_kind= `NoOp} as cei), path) ->
+          Option.value_map (implicit inner) ~default:cond ~f:(fun inner ->
+              `CStyleCastExpr (si, [inner], ei, cei, path) )
+      | `CXXFunctionalCastExpr (si, [inner], ei, ({cei_cast_kind= `NoOp} as cei), name) ->
+          Option.value_map (implicit inner) ~default:cond ~f:(fun inner ->
+              `CXXFunctionalCastExpr (si, [inner], ei, cei, name) )
+      | `CXXStaticCastExpr (si, [inner], ei, ({cei_cast_kind= `NoOp} as cei), qt, name) ->
+          Option.value_map (implicit inner) ~default:cond ~f:(fun inner ->
+              `CXXStaticCastExpr (si, [inner], ei, cei, qt, name) )
+      | _ ->
+          Option.value (implicit cond) ~default:cond
+    in
     match cond with
     | `BinaryOperator (_, [s1; s2], _, boi)
     | `ExprWithCleanups (_, [`BinaryOperator (_, [s1; s2], _, boi)], _, _) -> (
@@ -4536,7 +4561,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   (** Cast expression are treated the same apart from the cast operation kind *)
-  and cast_exprs_trans trans_state ?cxx_static_cast stmt_info stmt_list expr_info
+  and cast_exprs_trans trans_state ?cxx_static_cast ~is_explicit stmt_info stmt_list expr_info
       ?objc_bridge_cast_kind cast_expr_info =
     let context = trans_state.context in
     let sil_loc =
@@ -4603,7 +4628,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let exp_typ = res_trans_stmt.return in
     (* This gives the difference among cast operations kind *)
     let cast_inst, cast_exp =
-      cast_operation ?objc_bridge_cast_kind
+      cast_operation ?objc_bridge_cast_kind ~is_explicit
         context.CContext.translation_unit_context.integer_type_widths cast_kind exp_typ typ sil_loc
     in
     { res_trans_stmt with
@@ -6444,19 +6469,22 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | `UnaryExprOrTypeTraitExpr (stmt_info, stmt_list, _, unary_expr_or_type_trait_expr_info) ->
         unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list
           unary_expr_or_type_trait_expr_info
-    | `ImplicitCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _)
+    | `ImplicitCastExpr (stmt_info, stmt_list, expr_info, cast_kind, part_of_explicit_cast) ->
+        cast_exprs_trans trans_state ~is_explicit:part_of_explicit_cast stmt_info stmt_list
+          expr_info cast_kind
     | `BuiltinBitCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _)
     | `CStyleCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _)
     | `CXXReinterpretCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _, _)
     | `CXXConstCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _, _)
     | `CXXFunctionalCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _) ->
-        cast_exprs_trans trans_state stmt_info stmt_list expr_info cast_kind
+        cast_exprs_trans trans_state ~is_explicit:true stmt_info stmt_list expr_info cast_kind
     | `CXXStaticCastExpr (stmt_info, stmt_list, expr_info, cast_kind, qual_type, _) ->
-        cast_exprs_trans trans_state ~cxx_static_cast:qual_type stmt_info stmt_list expr_info
-          cast_kind
+        cast_exprs_trans trans_state ~cxx_static_cast:qual_type ~is_explicit:true stmt_info
+          stmt_list expr_info cast_kind
     | `ObjCBridgedCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _, objc_bridge_cast_ei) ->
         let objc_bridge_cast_kind = objc_bridge_cast_ei.Clang_ast_t.obcei_cast_kind in
-        cast_exprs_trans trans_state stmt_info stmt_list expr_info ~objc_bridge_cast_kind cast_kind
+        cast_exprs_trans trans_state ~is_explicit:true stmt_info stmt_list expr_info
+          ~objc_bridge_cast_kind cast_kind
     | `IntegerLiteral (_, _, expr_info, integer_literal_info) ->
         integerLiteral_trans trans_state expr_info integer_literal_info
     | `OffsetOfExpr (stmt_info, _, expr_info, offset_of_expr_info) ->

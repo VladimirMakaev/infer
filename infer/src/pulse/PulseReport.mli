@@ -21,6 +21,16 @@ val with_specialization :
 
 val register_conditional : ExecutionDomain.conditional_manifest_report -> unit
 
+type auxiliary = {origin: string; log: Errlog.t}
+
+val in_auxiliary_scope : auxiliary -> f:(unit -> 'a) -> 'a
+(** Run [f] for an auxiliary loop continuation of [origin]: its diagnostics go to [log], and its
+    leak candidates are held under [origin] and never displace an ordinary candidate for the same
+    allocation. It sees, and can change, none of the procedure's pending conditional reports. *)
+
+val drop_auxiliary_leaks : string -> unit
+(** forget the held leak candidates of an auxiliary origin *)
+
 val has_exposed_context : unit -> bool
 
 val mark_incomplete : unit -> unit

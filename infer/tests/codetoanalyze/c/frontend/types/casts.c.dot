@@ -1,5 +1,71 @@
 /* @generated */
 digraph cfg {
+"bool_conversions.da352534cfd36dc4_1" [label="1: Start bool_conversions\nFormals:  a:int\nLocals:  implicit_b:_Bool explicit_b:_Bool \n  " color=yellow style=filled]
+	
+
+	 "bool_conversions.da352534cfd36dc4_1" -> "bool_conversions.da352534cfd36dc4_16" ;
+"bool_conversions.da352534cfd36dc4_2" [label="2: Exit bool_conversions \n  " color=yellow style=filled]
+	
+
+"bool_conversions.da352534cfd36dc4_3" [label="3:  Return Stmt \n   *&return:_Bool=0 [line 30, column 3]\n " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_3" -> "bool_conversions.da352534cfd36dc4_2" ;
+"bool_conversions.da352534cfd36dc4_4" [label="4: + \n  " ]
+	
+
+	 "bool_conversions.da352534cfd36dc4_4" -> "bool_conversions.da352534cfd36dc4_3" ;
+"bool_conversions.da352534cfd36dc4_5" [label="5: Prune (true branch, if) \n   n$0=*&a:_Bool [line 27, column 14]\n  PRUNE(n$0, true); [line 27, column 7]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_5" -> "bool_conversions.da352534cfd36dc4_8" ;
+	 "bool_conversions.da352534cfd36dc4_5" -> "bool_conversions.da352534cfd36dc4_9" ;
+"bool_conversions.da352534cfd36dc4_6" [label="6: Prune (false branch, if) \n   n$0=*&a:_Bool [line 27, column 14]\n  PRUNE(!n$0, false); [line 27, column 7]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_6" -> "bool_conversions.da352534cfd36dc4_4" ;
+"bool_conversions.da352534cfd36dc4_7" [label="7: + \n  " ]
+	
+
+	 "bool_conversions.da352534cfd36dc4_7" -> "bool_conversions.da352534cfd36dc4_14" ;
+"bool_conversions.da352534cfd36dc4_8" [label="8: Prune (true branch, boolean exp) \n   n$1=*&explicit_b:_Bool [line 28, column 12]\n  PRUNE(n$1, true); [line 28, column 12]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_8" -> "bool_conversions.da352534cfd36dc4_10" ;
+	 "bool_conversions.da352534cfd36dc4_8" -> "bool_conversions.da352534cfd36dc4_11" ;
+"bool_conversions.da352534cfd36dc4_9" [label="9: Prune (false branch, boolean exp) \n   n$1=*&explicit_b:_Bool [line 28, column 12]\n  PRUNE(!n$1, false); [line 28, column 12]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_9" -> "bool_conversions.da352534cfd36dc4_13" ;
+"bool_conversions.da352534cfd36dc4_10" [label="10: Prune (true branch, boolean exp) \n   n$2=*&implicit_b:_Bool [line 28, column 26]\n  PRUNE(n$2, true); [line 28, column 26]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_10" -> "bool_conversions.da352534cfd36dc4_12" ;
+"bool_conversions.da352534cfd36dc4_11" [label="11: Prune (false branch, boolean exp) \n   n$2=*&implicit_b:_Bool [line 28, column 26]\n  PRUNE(!n$2, false); [line 28, column 26]\n " shape="invhouse"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_11" -> "bool_conversions.da352534cfd36dc4_13" ;
+"bool_conversions.da352534cfd36dc4_12" [label="12:  ConditionalStmt Branch \n   *&return:int=1 [line 28, column 12]\n " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_12" -> "bool_conversions.da352534cfd36dc4_7" ;
+"bool_conversions.da352534cfd36dc4_13" [label="13:  ConditionalStmt Branch \n   *&return:int=0 [line 28, column 12]\n " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_13" -> "bool_conversions.da352534cfd36dc4_7" ;
+"bool_conversions.da352534cfd36dc4_14" [label="14:  Return Stmt \n  " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_14" -> "bool_conversions.da352534cfd36dc4_2" ;
+"bool_conversions.da352534cfd36dc4_15" [label="15:  DeclStmt \n   VARIABLE_DECLARED(implicit_b:_Bool); [line 26, column 3]\n  n$5=*&a:int [line 26, column 22]\n  *&implicit_b:_Bool=n$5 [line 26, column 3]\n " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_15" -> "bool_conversions.da352534cfd36dc4_5" ;
+	 "bool_conversions.da352534cfd36dc4_15" -> "bool_conversions.da352534cfd36dc4_6" ;
+"bool_conversions.da352534cfd36dc4_16" [label="16:  DeclStmt \n   VARIABLE_DECLARED(explicit_b:_Bool); [line 25, column 3]\n  n$6=*&a:_Bool [line 25, column 29]\n  *&explicit_b:_Bool=(n$6 != 0) [line 25, column 3]\n " shape="box"]
+	
+
+	 "bool_conversions.da352534cfd36dc4_16" -> "bool_conversions.da352534cfd36dc4_15" ;
 "integral_cast.d5430d978bb8b1ae_1" [label="1: Start integral_cast\nFormals: \nLocals:  b:int a:int \n  " color=yellow style=filled]
 	
 
