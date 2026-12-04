@@ -18,11 +18,14 @@ module ModelEnv : sig
     ; location: Location.t
     ; tenv: Tenv.t
     ; integer_type_widths: IntegerWidths.t
-    ; get_summary: BufferOverrunAnalysisSummary.get_summary }
+    ; get_summary: BufferOverrunAnalysisSummary.get_summary
+    ; reduce_index_sums: bool
+          (* the intervals of the caller enclose their values: see [Sem.eval_array_index] *) }
 
   val mk_model_env :
        Procname.t
     -> ?caller_pname:Procname.t
+    -> ?reduce_index_sums:bool
     -> node_hash:int
     -> Location.t
     -> Tenv.t
@@ -95,6 +98,7 @@ module Check : sig
 
   val lindex :
        ?report_symbolic:bool
+    -> ?reduce_index_sums:bool
     -> IntegerWidths.t
     -> array_exp:Exp.t
     -> index_exp:Exp.t

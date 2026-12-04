@@ -25,10 +25,19 @@ module ModelEnv = struct
     ; location: Location.t
     ; tenv: Tenv.t
     ; integer_type_widths: IntegerWidths.t
-    ; get_summary: BoSummary.get_summary }
+    ; get_summary: BoSummary.get_summary
+    ; reduce_index_sums: bool }
 
-  let mk_model_env pname ?caller_pname ~node_hash location tenv integer_type_widths get_summary =
-    {pname; caller_pname; node_hash; location; tenv; integer_type_widths; get_summary}
+  let mk_model_env pname ?caller_pname ?(reduce_index_sums = false) ~node_hash location tenv
+      integer_type_widths get_summary =
+    { pname
+    ; caller_pname
+    ; node_hash
+    ; location
+    ; tenv
+    ; integer_type_widths
+    ; get_summary
+    ; reduce_index_sums }
 end
 
 module Exec = struct
@@ -404,9 +413,9 @@ module Check = struct
     ArrayBlk.fold array_access1 (Dom.Val.get_array_blk arr) cond_set
 
 
-  let lindex ?(report_symbolic = false) integer_type_widths ~array_exp ~index_exp ~last_included mem
-      location cond_set =
-    let idx = Sem.eval integer_type_widths index_exp mem in
+  let lindex ?(report_symbolic = false) ?(reduce_index_sums = false) integer_type_widths ~array_exp
+      ~index_exp ~last_included mem location cond_set =
+    let idx = Sem.eval_array_index ~reduce:reduce_index_sums integer_type_widths index_exp mem in
     let arr =
       if Language.curr_language_is Java then
         let arr_locs = Sem.eval_locs array_exp mem in

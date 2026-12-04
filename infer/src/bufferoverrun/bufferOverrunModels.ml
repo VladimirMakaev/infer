@@ -875,8 +875,8 @@ module ArrObjCommon = struct
         else Dom.Mem.find_set locs mem
       in
       Dom.Mem.add_stack (Loc.of_id id) array_v mem
-    and check ({location; integer_type_widths} as model_env) mem cond_set =
-      let idx = Sem.eval integer_type_widths index_exp mem in
+    and check ({location; integer_type_widths; reduce_index_sums} as model_env) mem cond_set =
+      let idx = Sem.eval_array_index ~reduce:reduce_index_sums integer_type_widths index_exp mem in
       let arr = Dom.Mem.find_set (deref_of model_env arr_exp ~fn mem) mem in
       let latest_prune = Dom.Mem.get_latest_prune mem in
       BoUtils.Check.array_access ~arr ~idx ~is_plus:true ~last_included:false ~latest_prune location
@@ -901,13 +901,13 @@ module ArrObjCommon = struct
         Dom.Mem.update_mem elem_locs v mem
 
 
-  let check_index ~last_included get_array_locs arr_id index_exp {location; integer_type_widths} mem
-      cond_set =
+  let check_index ~last_included get_array_locs arr_id index_exp
+      {location; integer_type_widths; reduce_index_sums} mem cond_set =
     let arr =
       let arr_locs = get_array_locs arr_id mem in
       Dom.Mem.find_set arr_locs mem
     in
-    let idx = Sem.eval integer_type_widths index_exp mem in
+    let idx = Sem.eval_array_index ~reduce:reduce_index_sums integer_type_widths index_exp mem in
     let latest_prune = Dom.Mem.get_latest_prune mem in
     BoUtils.Check.array_access ~arr ~idx ~is_plus:true ~last_included ~latest_prune location
       cond_set

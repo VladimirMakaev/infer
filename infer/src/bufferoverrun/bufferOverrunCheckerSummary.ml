@@ -6,8 +6,10 @@
  *)
 
 open! IStd
+module F = Format
 module POCondSet = BufferOverrunProofObligations.ConditionSet
 
-type t = POCondSet.summary_t
+type t = {conditions: POCondSet.summary_t; exact_values: bool}
 
-let pp = POCondSet.pp_summary
+let pp fmt {conditions; exact_values} =
+  F.fprintf fmt "%a@\nexact values: %b" POCondSet.pp_summary conditions exact_values

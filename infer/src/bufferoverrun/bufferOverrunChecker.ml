@@ -151,19 +151,20 @@ let check_binop :
 
 let check_expr_for_array_access :
        ?sub_expr_only:bool
+    -> reduce_index_sums:bool
     -> IntegerWidths.t
     -> Exp.t
     -> Location.t
     -> Dom.Mem.t
     -> PO.ConditionSet.checked_t
     -> PO.ConditionSet.checked_t =
- fun ?(sub_expr_only = false) integer_type_widths exp location mem cond_set ->
+ fun ?(sub_expr_only = false) ~reduce_index_sums integer_type_widths exp location mem cond_set ->
   let rec check_sub_expr exp cond_set =
     match exp with
     | Exp.Lindex (array_exp, index_exp) ->
         cond_set |> check_sub_expr array_exp |> check_sub_expr index_exp
-        |> BoUtils.Check.lindex integer_type_widths ~array_exp ~index_exp ~last_included:false mem
-             location
+        |> BoUtils.Check.lindex ~reduce_index_sums integer_type_widths ~array_exp ~index_exp
+             ~last_included:false mem location
     | Exp.BinOp (_, e1, e2) ->
         cond_set |> check_sub_expr e1 |> check_sub_expr e2
     | Exp.Lfield ({exp= e}, _, _) | Exp.UnOp (_, e, _) | Exp.Exn e ->
@@ -399,15 +400,16 @@ let instantiate_cond :
       caller_mem
   in
   let latest_prune = Dom.Mem.get_latest_prune caller_mem in
-  PO.ConditionSet.subst callee_cond eval_sym_trace callee_pname location latest_prune
+  PO.ConditionSet.subst callee_cond.BufferOverrunCheckerSummary.conditions eval_sym_trace
+    callee_pname location latest_prune
 
 
 type checks_summary = BufferOverrunCheckerSummary.t
 
 type get_checks_summary = Procname.t -> checks_summary option
 
-let check_call get_checks_summary get_summary get_formals pname tenv integer_type_widths node
-    callee_pname args captured_vars location mem cond_set =
+let check_call ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+    integer_type_widths node callee_pname args captured_vars location mem cond_set =
   let cond_set =
     List.fold args ~init:cond_set ~f:(fun cond_set (exp, _) ->
         check_expr_for_integer_overflow integer_type_widths pname exp location mem cond_set )
@@ -417,8 +419,8 @@ let check_call get_checks_summary get_summary get_formals pname tenv integer_typ
   | Some {Models.check} ->
       let model_env =
         let node_hash = CFG.Node.hash node in
-        BoUtils.ModelEnv.mk_model_env callee_pname ~caller_pname:pname ~node_hash location tenv
-          integer_type_widths get_summary
+        BoUtils.ModelEnv.mk_model_env callee_pname ~caller_pname:pname ~reduce_index_sums ~node_hash
+          location tenv integer_type_widths get_summary
       in
       check model_env mem cond_set
   | None -> (
@@ -435,7 +437,8 @@ let check_call get_checks_summary get_summary get_formals pname tenv integer_typ
 
 
 let check_instr :
-       get_checks_summary
+       reduce_index_sums:bool
+    -> get_checks_summary
     -> BoSummary.get_summary
     -> BoUtils.get_formals
     -> Procname.t
@@ -447,12 +450,12 @@ let check_instr :
     -> Dom.Mem.t
     -> PO.ConditionSet.checked_t
     -> PO.ConditionSet.checked_t =
- fun get_checks_summary get_summary get_formals pname tenv integer_type_widths is_dead_wrap node
-     instr mem cond_set ->
+ fun ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv integer_type_widths
+     is_dead_wrap node instr mem cond_set ->
   match instr with
   | Sil.Load {e= exp; loc= location} ->
       cond_set
-      |> check_expr_for_array_access integer_type_widths exp location mem
+      |> check_expr_for_array_access ~reduce_index_sums integer_type_widths exp location mem
       |> check_expr_for_integer_overflow integer_type_widths pname exp location mem
   | Sil.Store {e1= lexp; e2= rexp; loc= location} ->
       let check_rexp_for_integer_overflow cond_set =
@@ -467,16 +470,17 @@ let check_instr :
             check_expr_for_integer_overflow integer_type_widths pname rexp location mem cond_set
       in
       cond_set
-      |> check_expr_for_array_access integer_type_widths lexp location mem
-      |> check_expr_for_array_access ~sub_expr_only:true integer_type_widths rexp location mem
+      |> check_expr_for_array_access ~reduce_index_sums integer_type_widths lexp location mem
+      |> check_expr_for_array_access ~sub_expr_only:true ~reduce_index_sums integer_type_widths rexp
+           location mem
       |> check_expr_for_integer_overflow integer_type_widths pname lexp location mem
       |> check_rexp_for_integer_overflow
   | Sil.Call (_, Const (Cfun callee_pname), args, location, _) ->
-      check_call get_checks_summary get_summary get_formals pname tenv integer_type_widths node
-        callee_pname args [] location mem cond_set
+      check_call ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+        integer_type_widths node callee_pname args [] location mem cond_set
   | Sil.Call (_, Closure {name= callee_pname; captured_vars}, args, location, _) ->
-      check_call get_checks_summary get_summary get_formals pname tenv integer_type_widths node
-        callee_pname args captured_vars location mem cond_set
+      check_call ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+        integer_type_widths node callee_pname args captured_vars location mem cond_set
   | Sil.Prune (exp, location, _, _) ->
       check_expr_for_integer_overflow integer_type_widths pname exp location mem cond_set
   | _ ->
@@ -494,7 +498,8 @@ let print_debug_info : Sil.instr -> Dom.Mem.t -> PO.ConditionSet.checked_t -> un
 
 
 let check_instrs :
-       get_checks_summary
+       reduce_index_sums:bool
+    -> get_checks_summary
     -> BoSummary.get_summary
     -> BoUtils.get_formals
     -> Procname.t
@@ -507,8 +512,8 @@ let check_instrs :
     -> Dom.Mem.t AbstractInterpreter.State.t
     -> Checks.t
     -> Checks.t =
- fun get_checks_summary get_summary get_formals pname tenv integer_type_widths is_dead_wrap cfg node
-     instrs state checks ->
+ fun ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv integer_type_widths
+     is_dead_wrap cfg node instrs state checks ->
   match state with
   | _ when Instrs.is_empty instrs ->
       checks
@@ -525,15 +530,16 @@ let check_instrs :
             checks
       in
       let cond_set =
-        check_instr get_checks_summary get_summary get_formals pname tenv integer_type_widths
-          is_dead_wrap node instr pre checks.cond_set
+        check_instr ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+          integer_type_widths is_dead_wrap node instr pre checks.cond_set
       in
       print_debug_info instr pre cond_set ;
       {checks with cond_set}
 
 
 let check_node :
-       get_checks_summary
+       reduce_index_sums:bool
+    -> get_checks_summary
     -> BoSummary.get_summary
     -> BoUtils.get_formals
     -> Procname.t
@@ -545,21 +551,253 @@ let check_node :
     -> Checks.t
     -> CFG.Node.t
     -> Checks.t =
- fun get_checks_summary get_summary get_formals pname tenv integer_type_widths is_dead_wrap cfg
-     inv_map checks node ->
+ fun ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv integer_type_widths
+     is_dead_wrap cfg inv_map checks node ->
   match BufferOverrunAnalysis.extract_state (CFG.Node.id node) inv_map with
   | Some state ->
       let instrs = CFG.instrs node in
-      check_instrs get_checks_summary get_summary get_formals pname tenv integer_type_widths
-        is_dead_wrap cfg node instrs state checks
+      check_instrs ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+        integer_type_widths is_dead_wrap cfg node instrs state checks
   | _ ->
       checks
 
 
+(** Whether the intervals of a procedure enclose the values they stand for, which an index sum needs
+    before it is reduced where it is checked (see [Sem.eval_array_index]). Itv evaluates integer
+    arithmetic on unbounded integers: once a result may leave the range of its type, a value stored,
+    compared, converted or widened from it can differ from the C value, and so can a branch decided
+    on it. Unknown calls are assumed to leave the memory they are passed unchanged, and a callee
+    passes its values to its callers. The first operation that may wrap has exact operands, so if
+    none may wrap, every interval is exact. An index sum that only its check reads is exempt: a C
+    array subscript read or written, or the index of [std::vector]'s [operator[]] or [at], whose
+    models do not use the index. *)
+module ExactValues = struct
+  let bounds v =
+    match Dom.Val.get_itv v with
+    | Bottom ->
+        None
+    | NonBottom itv ->
+        Some
+          (Bounds.Bound.get_const (Itv.ItvPure.lb itv), Bounds.Bound.get_const (Itv.ItvPure.ub itv))
+
+
+  (** the result of an operation: its bounds are known and in the range of [ikind] *)
+  let result_fits integer_type_widths ikind v =
+    match bounds v with
+    | None ->
+        true
+    | Some (Some lb, Some ub) ->
+        let lower, upper = IntegerWidths.range_of_ikind integer_type_widths ikind in
+        Z.leq lower lb && Z.leq ub upper
+    | Some _ ->
+        false
+
+
+  (** a loaded or returned value: no known bound is outside the range of [ikind] *)
+  let value_fits integer_type_widths ikind v =
+    match bounds v with
+    | None ->
+        true
+    | Some (lb, ub) ->
+        let lower, upper = IntegerWidths.range_of_ikind integer_type_widths ikind in
+        Option.for_all lb ~f:(Z.leq lower) && Option.for_all ub ~f:(fun ub -> Z.leq ub upper)
+
+
+  let is_index_sum (exp : Exp.t) =
+    match exp with
+    | BinOp (PlusA (Some ikind), _, _) ->
+        Typ.ikind_is_unsigned ikind && not (Typ.equal_ikind ikind IBool)
+    | _ ->
+        false
+
+
+  let index_sum_of_access (exp : Exp.t) =
+    match exp with Lindex (_, index) when is_index_sum index -> Some index | _ -> None
+
+
+  let vector_index =
+    QualifiedCppName.Match.of_fuzzy_qual_names ["std::vector::operator[]"; "std::vector::at"]
+
+
+  (** a container whose size the abstraction tracks *)
+  let is_sized_container name =
+    List.exists ["std::vector"; "std::basic_string"; "std::array"; "std::initializer_list"]
+      ~f:(fun prefix -> String.is_prefix ~prefix (Typ.Name.name name) )
+
+
+  let is_std_allocator (arg : Typ.template_arg) =
+    match arg with
+    | TType {desc= Tstruct name} ->
+        String.is_prefix ~prefix:"std::allocator" (Typ.Name.name name)
+    | _ ->
+        false
+
+
+  (** no integer is reachable from a value of type [typ], through its fields, bases and pointers, so
+      an unknown callee writing through a pointer to it leaves no integer interval stale. A sized
+      container holds its size as an integer of the abstraction, unless it is [dying]: the object a
+      destructor is called on cannot be read afterwards. A type without a definition is not
+      integer-free. *)
+  let integer_free tenv ~dying typ =
+    let rec go ~dying visited (typ : Typ.t) =
+      match typ.desc with
+      | Tint _ | TVar _ ->
+          None
+      | Tfloat _ | Tvoid | Tfun _ ->
+          Some visited
+      | Tptr (t, _) | Tarray {elt= t} ->
+          go ~dying:false visited t
+      | Tstruct name -> (
+          if Typ.Name.Set.mem name visited then Some visited
+          else if is_sized_container name then
+            if dying then
+              (* its own storage cannot be read again: what the destructor may write are the
+                 elements it destroys, with the standard allocator *)
+              match Typ.Name.get_template_spec_info name with
+              | Some (Template {args= TType element :: others})
+                when List.for_all others ~f:is_std_allocator ->
+                  go ~dying:false visited element
+              | _ ->
+                  None
+            else None
+          else
+            match Tenv.lookup tenv name with
+            | None ->
+                None
+            | Some {fields; supers} ->
+                let visited = Typ.Name.Set.add name visited in
+                let visited =
+                  List.fold_until supers ~init:visited
+                    ~f:(fun visited super ->
+                      match go ~dying:false visited (Typ.mk_struct super) with
+                      | Some visited ->
+                          Continue visited
+                      | None ->
+                          Stop None )
+                    ~finish:Option.some
+                in
+                Option.bind visited ~f:(fun visited ->
+                    List.fold_until fields ~init:visited
+                      ~f:(fun visited (field : Struct.field) ->
+                        match go ~dying:false visited field.typ with
+                        | Some visited ->
+                            Continue visited
+                        | None ->
+                            Stop None )
+                      ~finish:Option.some ) )
+    in
+    Option.is_some (go ~dying Typ.Name.Set.empty typ)
+
+
+  let rec exp_is_exact integer_type_widths mem ~exempt (exp : Exp.t) =
+    let sub e = exp_is_exact integer_type_widths mem ~exempt e in
+    let fits ikind = result_fits integer_type_widths ikind (Sem.eval integer_type_widths exp mem) in
+    match exp with
+    | BinOp ((PlusA (Some ikind) | MinusA (Some ikind) | Mult (Some ikind)), e1, e2) ->
+        sub e1 && sub e2 && (Option.exists exempt ~f:(phys_equal exp) || fits ikind)
+    | BinOp (Shiftlt, e1, e2) ->
+        (* the operands are promoted to [int] at least: a result in its range did not wrap *)
+        sub e1 && sub e2 && fits IInt
+    | BinOp (MinusPP, e1, e2) ->
+        sub e1 && sub e2 && fits ILong
+    | UnOp ((Neg | BNot), e, Some {desc= Tint ikind}) ->
+        sub e && fits ikind
+    | Cast ({desc= Tint ikind}, e) ->
+        sub e && value_fits integer_type_widths ikind (Sem.eval integer_type_widths exp mem)
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        sub e1 && sub e2
+    | UnOp (_, e, _)
+    | Exn e
+    | Lfield ({exp= e}, _, _)
+    | Cast (_, e)
+    | Sizeof {dynamic_length= Some e} ->
+        sub e
+    | Closure {captured_vars} ->
+        List.for_all captured_vars ~f:(fun (e, _) -> sub e)
+    | Var _ | Lvar _ | Const _ | Sizeof {dynamic_length= None} ->
+        true
+
+
+  let instr_is_exact get_checks_summary tenv integer_type_widths (instr : Sil.instr) ~pre ~post =
+    let exact ?exempt e = exp_is_exact integer_type_widths pre ~exempt e in
+    let returns = match post with Dom.Mem.Reachable _ -> true | _ -> false in
+    let ret_fits (id, typ) =
+      (not returns)
+      || Option.for_all (Typ.get_ikind_opt typ) ~f:(fun ikind ->
+          value_fits integer_type_widths ikind (Dom.Mem.find (AbsLoc.Loc.of_id id) post) )
+    in
+    match instr with
+    | Load {id; e; typ} ->
+        exact ?exempt:(index_sum_of_access e) e && ret_fits (id, typ)
+    | Store {e1; e2} ->
+        exact ?exempt:(index_sum_of_access e1) e1 && exact e2
+    | Prune (e, _, _, _) ->
+        exact e
+    | Call (ret, callee, args, _, _) -> (
+        let callee_pname =
+          match callee with Const (Cfun pname) | Closure {name= pname} -> Some pname | _ -> None
+        in
+        let args_exact ~exempt_index =
+          List.for_all args ~f:(fun (e, _) ->
+              exact ?exempt:(if exempt_index && is_index_sum e then Some e else None) e )
+        in
+        let model =
+          Option.bind callee_pname ~f:(fun pname ->
+              Models.Call.dispatch tenv pname
+                (List.map args ~f:(fun (exp, typ) -> {FuncArg.exp; typ; arg_payload= ()})) )
+        in
+        match (callee_pname, model) with
+        | Some pname, Some _ ->
+            args_exact
+              ~exempt_index:
+                (QualifiedCppName.Match.match_qualifiers vector_index
+                   (Procname.get_qualifiers pname) )
+            && ret_fits ret
+        | _ ->
+            args_exact ~exempt_index:false && ret_fits ret
+            && ( (not returns)
+               ||
+               let summary = Option.bind callee_pname ~f:get_checks_summary in
+               Option.exists summary ~f:(fun {BufferOverrunCheckerSummary.exact_values} ->
+                   exact_values )
+               ||
+               (* An unknown callee, or one whose own values may differ from the C values, reaches
+                  this procedure through its integer result and through what its pointer
+                  arguments let it write (writing globals is assumed not to happen, as everywhere
+                  in this analysis). An unknown callee's result is unknown. *)
+               let returns_integer = Option.is_some (Typ.get_ikind_opt (snd ret)) in
+               let destructor = Option.exists callee_pname ~f:Procname.is_destructor in
+               (Option.is_none summary || not returns_integer)
+               && List.for_alli args ~f:(fun i (e, (typ : Typ.t)) ->
+                   match (e, typ.desc) with
+                   | Exp.Const _, _ ->
+                       true
+                   | _, Tptr (pointee, _) ->
+                       Typ.is_const pointee.quals
+                       || integer_free tenv ~dying:(destructor && Int.equal i 0) pointee
+                   | _ ->
+                       true ) ) )
+    | Metadata _ ->
+        true
+
+
+  let compute get_checks_summary tenv integer_type_widths cfg inv_map =
+    CFG.fold_nodes cfg ~init:true ~f:(fun exact node ->
+        exact
+        &&
+        match BufferOverrunAnalysis.extract_state (CFG.Node.id node) inv_map with
+        | Some {AbstractInterpreter.State.pre= Reachable _ as pre; post} ->
+            Instrs.for_all (CFG.instrs node) ~f:(fun instr ->
+                instr_is_exact get_checks_summary tenv integer_type_widths instr ~pre ~post )
+        | _ ->
+            true )
+end
+
 type checks = Checks.t
 
 let compute_checks :
-       get_checks_summary
+       reduce_index_sums:bool
+    -> get_checks_summary
     -> BoSummary.get_summary
     -> BoUtils.get_formals
     -> Procname.t
@@ -569,12 +807,12 @@ let compute_checks :
     -> CFG.t
     -> BufferOverrunAnalysis.invariant_map
     -> checks =
- fun get_checks_summary get_summary get_formals pname tenv integer_type_widths is_dead_wrap cfg
-     inv_map ->
+ fun ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv integer_type_widths
+     is_dead_wrap cfg inv_map ->
   CFG.fold_nodes cfg
     ~f:
-      (check_node get_checks_summary get_summary get_formals pname tenv integer_type_widths
-         is_dead_wrap cfg inv_map )
+      (check_node ~reduce_index_sums get_checks_summary get_summary get_formals pname tenv
+         integer_type_widths is_dead_wrap cfg inv_map )
     ~init:Checks.empty
 
 
@@ -596,12 +834,12 @@ let report_errors ({InterproceduralAnalysis.proc_desc; err_log} as analysis_data
   PO.ConditionSet.report_errors ~report cond_set
 
 
-let get_checks_summary : checks -> checks_summary =
+let get_checks_summary : checks -> exact_values:bool -> checks_summary =
  fun Checks.
        { cond_set
        ; unused_branches= _ (* intra-procedural *)
-       ; unreachable_statements= _ (* intra-procedural *) } ->
-  PO.ConditionSet.for_summary cond_set
+       ; unreachable_statements= _ (* intra-procedural *) } ~exact_values ->
+  {conditions= PO.ConditionSet.for_summary cond_set; exact_values}
 
 
 let checker ({InterproceduralAnalysis.proc_desc; tenv; analyze_dependency} as analysis_data) =
@@ -629,8 +867,13 @@ let checker ({InterproceduralAnalysis.proc_desc; tenv; analyze_dependency} as an
         in
         let handler_nodes = lazy (DeadWrap.handler_read_nodes proc_desc) in
         let is_dead_wrap node pvar = DeadWrap.is_dead cfg inv_map handler_nodes node pvar in
-        compute_checks get_checks_summary get_summary get_formals proc_name tenv integer_type_widths
-          is_dead_wrap cfg inv_map
+        let exact_values =
+          ExactValues.compute get_checks_summary tenv integer_type_widths cfg inv_map
+        in
+        ( compute_checks ~reduce_index_sums:exact_values get_checks_summary get_summary get_formals
+            proc_name tenv integer_type_widths is_dead_wrap cfg inv_map
+        , exact_values )
       in
+      let checks, exact_values = checks in
       report_errors analysis_data checks ;
-      get_checks_summary checks )
+      get_checks_summary checks ~exact_values )

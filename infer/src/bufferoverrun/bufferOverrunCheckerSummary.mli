@@ -7,6 +7,10 @@
 
 open! IStd
 
-type t = BufferOverrunProofObligations.ConditionSet.summary_t
+type t =
+  { conditions: BufferOverrunProofObligations.ConditionSet.summary_t
+  ; exact_values: bool
+        (** the intervals of the procedure enclose the values they stand for, and so do the values
+            it passes to its callers: see [BufferOverrunChecker] *) }
 
 val pp : Format.formatter -> t -> unit
