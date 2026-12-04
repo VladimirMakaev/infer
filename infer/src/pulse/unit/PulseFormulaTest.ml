@@ -1010,3 +1010,32 @@ let%test_module "implication" =
       test_implies_conditions (x = i 1 && y = i 4) (x =. i 1 && i 0 >. y) ;
       [%expect {| Not implied atom: y < 0 |}]
   end )
+
+
+let%test_module "integer kind and bounds of a value" =
+  ( module struct
+    let%expect_test "the integer kind of a value, also once it has a linear form" =
+      let pp_kind fmt phi =
+        F.pp_print_string fmt
+          (Option.value_map (is_int_ikind phi x_var) ~default:"none" ~f:Typ.ikind_to_string)
+      in
+      F.printf "%a@\n%a@\n%a" (SatUnsat.pp pp_kind) (is_int x_var ILong ttrue) (SatUnsat.pp pp_kind)
+        ((is_int x_var ILong && x > i 200) ttrue)
+        (SatUnsat.pp pp_kind)
+        ((is_int x_var ILong && x = y + i 1) ttrue) ;
+      [%expect {|
+        long
+        long
+        long
+        |}]
+
+
+    let%expect_test "bounds proved by the formula" =
+      let pp_bounds fmt phi =
+        F.fprintf fmt "x<0: %b, x>127: %b, x>300: %b" (is_known_lt phi x_var Z.zero)
+          (is_known_gt phi x_var (Z.of_int 127))
+          (is_known_gt phi x_var (Z.of_int 300))
+      in
+      F.printf "%a" (SatUnsat.pp pp_bounds) ((x > i 200) ttrue) ;
+      [%expect {| x<0: false, x>127: true, x>300: false |}]
+  end )

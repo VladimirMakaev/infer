@@ -1061,6 +1061,24 @@ let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   || Atom.Set.mem (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms
 
 
+let is_int_ikind {var_eqs; linear_eqs; atoms} var =
+  let repr = (VarUF.find var_eqs var :> Var.t) in
+  (* atoms are maximally expanded: a variable with a linear equation appears as its linear form *)
+  let term =
+    match Var.Map.find_opt repr linear_eqs with
+    | Some l ->
+        Term.simplify_linear (Term.Linear l)
+    | None ->
+        Term.Var repr
+  in
+  (* the comparison of atoms ignores the integer kind: this finds the fact that was kept *)
+  match Atom.Set.find_opt (Equal (IsInt (term, Typ.IInt (* ignored *)), Term.one)) atoms with
+  | Some (Equal (IsInt (_, ikind), _)) ->
+      Some ikind
+  | _ ->
+      None
+
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig

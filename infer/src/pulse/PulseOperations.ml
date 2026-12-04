@@ -523,23 +523,77 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
+(** A cast of a constant wraps it into the range of the type. A cast of another value is the
+    identity unless the path condition places the value outside that range. Then the conversion
+    changes it: by one cycle exactly when the type it was read with spans at most one cycle on that
+    side, otherwise into [convert(value)], a function of the value only, so that two conversions of
+    one value agree. A converted value has the type of the cast, for a further cast to see, and the
+    taint of its operand. A value that may be in range, or whose integer type is unknown, keeps the
+    identity. *)
 let eval_integral_cast typ value_origin astate =
-  match integral_cast_range typ with
-  | None ->
-      (astate, value_origin)
-  | Some (lower, upper) -> (
+  match (integral_cast_range typ, typ.Typ.desc) with
+  | Some (lower, upper), Tint ikind -> (
       let v, hist = ValueOrigin.addr_hist value_origin in
       match PulseArithmetic.as_constant_q astate v with
       | Some q when Z.equal (Q.den q) Z.one ->
           let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
+          if Z.(leq lower z && leq z upper) then Sat (Ok (astate, value_origin))
           else
             let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
+            Sat (Ok (astate, ValueOrigin.Unknown (v', hist)))
+      | _ -> (
+          let cycle = Z.(upper - lower + one) in
+          let source_range =
+            Option.both (PulseArithmetic.is_int_ikind astate v) (PulseContext.integer_widths ())
+            |> Option.map ~f:(fun (source, widths) -> IntegerWidths.range_of_ikind widths source)
+          in
+          let converted astate v' =
+            let astate =
+              AddressAttributes.add_one v'
+                (Attribute.PropagateTaintFrom (InternalModel, [{v; history= hist}]))
+                astate
+            in
+            let++ astate = PulseArithmetic.and_is_int v' ikind astate in
             (astate, ValueOrigin.Unknown (v', hist))
-      | _ ->
-          (astate, value_origin) )
+          in
+          let shift_by shift =
+            let** astate, v' =
+              PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+                (AbstractValueOperand v)
+                (ConstOperand (Cint (IntLit.of_big_int shift)))
+                astate
+            in
+            converted astate v'
+          in
+          let convert () =
+            let v' = AbstractValue.mk_fresh () in
+            let f =
+              Formula.Procname
+                (Procname.from_string_c_fun
+                   ( "__infer_convert_to_"
+                   ^ String.map (Typ.ikind_to_string ikind) ~f:(function ' ' -> '_' | c -> c) ) )
+            in
+            let** astate =
+              PulseArithmetic.and_equal (AbstractValueOperand v')
+                (FunctionApplicationOperand {f; actuals= [v]})
+                astate
+            in
+            converted astate v'
+          in
+          match source_range with
+          | None ->
+              Sat (Ok (astate, value_origin))
+          | Some (source_lower, source_upper) ->
+              if Z.leq lower source_lower && Z.leq source_upper upper then
+                Sat (Ok (astate, value_origin))
+              else if PulseArithmetic.is_known_lt astate v lower then
+                if Z.(geq source_lower (lower - cycle)) then shift_by cycle else convert ()
+              else if PulseArithmetic.is_known_gt astate v upper then
+                if Z.(leq source_upper (upper + cycle)) then shift_by (Z.neg cycle) else convert ()
+              else Sat (Ok (astate, value_origin)) ) )
+  | _ ->
+      Sat (Ok (astate, value_origin))
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -672,7 +726,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
   | Cast (typ, exp') ->
-      let++ astate, value_origin =
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
       eval_integral_cast typ value_origin astate

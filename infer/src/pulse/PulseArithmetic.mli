@@ -153,4 +153,12 @@ val absval_of_string : AbductiveDomain.t -> string -> AbductiveDomain.t * Abstra
 
 val as_constant_q : AbductiveDomain.t -> AbstractValue.t -> Q.t option
 
+val is_int_ikind : AbductiveDomain.t -> AbstractValue.t -> Typ.ikind option
+
+val is_known_lt : AbductiveDomain.t -> AbstractValue.t -> Z.t -> bool
+(** whether the path condition proves [v < bound] *)
+
+val is_known_gt : AbductiveDomain.t -> AbstractValue.t -> Z.t -> bool
+(** whether the path condition proves [v > bound] *)
+
 val as_constant_string : AbductiveDomain.t -> AbstractValue.t -> string option

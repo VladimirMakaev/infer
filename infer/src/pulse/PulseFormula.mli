@@ -173,6 +173,15 @@ val as_constant_string : t -> Var.t -> string option
 
 val is_known_non_pointer : t -> Var.t -> bool
 
+val is_int_ikind : t -> Var.t -> Typ.ikind option
+(** see {!PulseFormulaPhi.is_int_ikind} *)
+
+val is_known_lt : t -> Var.t -> Z.t -> bool
+(** whether the formula proves [v < bound] *)
+
+val is_known_gt : t -> Var.t -> Z.t -> bool
+(** whether the formula proves [v > bound] *)
+
 val get_constant_condition_depth : t -> Var.t -> int option
 (** the smallest call depth of the conditions of the form [a·v+b=c] (for constants [a], [b], and
     [c]) if any, i.e. of the conditions that make [v] equal to a constant on their own (see
