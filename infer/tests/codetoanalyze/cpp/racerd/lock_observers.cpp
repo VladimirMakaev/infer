@@ -24,7 +24,6 @@ struct try_to_lock_t {};
 extern const try_to_lock_t try_to_lock;
 struct adopt_lock_t {};
 extern const adopt_lock_t adopt_lock;
-template <class T> T&& move(T& value) { return static_cast<T&&>(value); }
 template <class Mutex> struct unique_lock {
   unique_lock();
   explicit unique_lock(Mutex&);
@@ -72,6 +71,9 @@ struct condition_variable {
 }
 
 namespace lock_observers {
+
+// not std::move: another fixture of this directory defines that one
+template <class T> T&& move(T& value) { return static_cast<T&&>(value); }
 
 class Worker {
  public:
@@ -315,7 +317,7 @@ class Counter {
 
   int move_held_guard_ok() {
     std::unique_lock<std::mutex> source(mutex_);
-    std::unique_lock<std::mutex> target(std::move(source));
+    std::unique_lock<std::mutex> target(move(source));
     return target.owns_lock() ? value_ : 0;
   }
 
@@ -323,7 +325,7 @@ class Counter {
     std::unique_lock<std::mutex> target;
     {
       std::unique_lock<std::mutex> source(mutex_);
-      target = std::move(source);
+      target = move(source);
     }
     return target.owns_lock() ? value_ : 0;
   }
@@ -331,7 +333,7 @@ class Counter {
   int move_after_scope_bad() {
     {
       std::unique_lock<std::mutex> source(mutex_);
-      std::unique_lock<std::mutex> target(std::move(source));
+      std::unique_lock<std::mutex> target(move(source));
       require_owned(target);
     }
     return value_;

@@ -375,7 +375,10 @@ end
 
 module AccessSnapshot = struct
   module AccessSnapshotElem = struct
-    type guard_context = {locks: LockDomain.t; guards: RacerDGuardDomain.t} [@@deriving compare]
+    (* [frontier] is the lock state as if guards were counted like any other lock, for callers
+       that cannot bind [guards] *)
+    type guard_context = {locks: LockDomain.t; guards: RacerDGuardDomain.t; frontier: LockDomain.t}
+    [@@deriving compare]
 
     type t =
       { access: Access.t
@@ -423,43 +426,50 @@ module AccessSnapshot = struct
         false
 
 
-  let locks_for_access formals locks guards =
-    let locks =
-      Fn.apply_n_times
-        ~n:(RacerDGuardDomain.local_held_count formals guards)
-        LockDomain.acquire_lock locks
-    in
-    let guards = RacerDGuardDomain.export formals guards in
-    let guard_context =
-      if RacerDGuardDomain.is_empty guards then None else Some {AccessSnapshotElem.locks; guards}
-    in
-    let lock =
-      Fn.apply_n_times ~n:(RacerDGuardDomain.held_count guards) LockDomain.acquire_lock locks
-      |> LockDomain.for_access
-    in
-    (lock, guard_context)
+  (** what an access records of the lock state: [locks] and [guards] when [keyed], otherwise only
+      [frontier], which counts guards like any other lock *)
+  type lock_state =
+    {locks: LockDomain.t; guards: RacerDGuardDomain.t; frontier: LockDomain.t; keyed: bool}
+
+  let locks_for_access formals {locks; guards; frontier; keyed} =
+    if not keyed then (LockDomain.for_access frontier, None)
+    else
+      let locks =
+        Fn.apply_n_times
+          ~n:(RacerDGuardDomain.local_held_count formals guards)
+          LockDomain.acquire_lock locks
+      in
+      let guards = RacerDGuardDomain.export formals guards in
+      let guard_context =
+        if RacerDGuardDomain.is_empty guards then None
+        else Some {AccessSnapshotElem.locks; guards; frontier}
+      in
+      let lock =
+        Fn.apply_n_times ~n:(RacerDGuardDomain.held_count guards) LockDomain.acquire_lock locks
+        |> LockDomain.for_access
+      in
+      (lock, guard_context)
 
 
-  let make_if_not_owned formals access locks guards thread ownership_precondition loc =
-    let lock, guard_context = locks_for_access formals locks guards in
+  let make_if_not_owned formals access lock_state thread ownership_precondition loc =
+    let lock, guard_context = locks_for_access formals lock_state in
     make {access; lock; guard_context; thread; ownership_precondition} loc |> filter formals
 
 
-  let make_unannotated_call_access formals exp pname locks guards thread ownership_precondition loc
-      =
+  let make_unannotated_call_access formals exp pname lock_state thread ownership_precondition loc =
     let access = Access.make_unannotated_call_access exp pname in
-    make_if_not_owned formals access locks guards thread ownership_precondition loc
+    make_if_not_owned formals access lock_state thread ownership_precondition loc
 
 
-  let make_access formals acc_exp ~is_write loc lock guards thread ownership_precondition =
+  let make_access formals acc_exp ~is_write loc lock_state thread ownership_precondition =
     let access = Access.make_field_access acc_exp ~is_write in
-    make_if_not_owned formals access lock guards thread ownership_precondition loc
+    make_if_not_owned formals access lock_state thread ownership_precondition loc
 
 
-  let make_container_access formals acc_exp ~is_write callee loc lock guards thread
+  let make_container_access formals acc_exp ~is_write callee loc lock_state thread
       ownership_precondition =
     let access = Access.make_container_access acc_exp callee ~is_write in
-    make_if_not_owned formals access lock guards thread ownership_precondition loc
+    make_if_not_owned formals access lock_state thread ownership_precondition loc
 
 
   let subst_actuals_into_formals callee_formals actuals_array (t : t) =
@@ -483,8 +493,10 @@ module AccessSnapshot = struct
                   {elem with access= Access.map ~f:(fun _ -> new_exp) elem.access} ) ) )
 
 
-  let update_callee_access ~caller_formals ~callee_formals ~actuals ~callee_uses_lock threads locks
-      guards actuals_ownership (snapshot : t) =
+  (* [binding] binds the callee's guards when the caller tracks its guards and the call binds them
+     exactly; otherwise the access is composed as if guards were counted like any other lock *)
+  let update_callee_access ~caller_formals ~callee_formals ~actuals ~binding ~callee_uses_lock
+      threads (caller : lock_state) actuals_ownership (snapshot : t) =
     let update_ownership_precondition actual_index (acc : OwnershipAbstractValue.t) =
       if actual_index >= Array.length actuals_ownership then
         (* vararg methods can result into missing actuals so simply ignore *)
@@ -503,26 +515,44 @@ module AccessSnapshot = struct
       ThreadsDomain.integrate_summary ~callee_astate:snapshot.elem.thread ~caller_astate:threads
         ~callee_uses_lock
     in
-    let callee_locks, effects =
+    let callee_locks, effects, callee_frontier =
       match snapshot.elem.guard_context with
       | None ->
-          (snapshot.elem.lock, RacerDGuardDomain.initial)
-      | Some {locks; guards} ->
-          (locks, guards)
+          (snapshot.elem.lock, RacerDGuardDomain.initial, snapshot.elem.lock)
+      | Some {locks; guards; frontier} ->
+          (locks, guards, frontier)
     in
-    let guards = RacerDGuardDomain.compose ~callee_formals ~actuals ~effects guards in
-    let locks = LockDomain.integrate_summary ~caller_astate:locks ~callee_astate:callee_locks in
-    let lock, guard_context = locks_for_access caller_formals locks guards in
+    let frontier =
+      LockDomain.integrate_summary ~caller_astate:caller.frontier ~callee_astate:callee_frontier
+    in
+    let locks =
+      LockDomain.integrate_summary ~caller_astate:caller.locks ~callee_astate:callee_locks
+    in
+    (* a lock the callee released without acquiring it may be one of the caller's guards *)
+    let keyed =
+      Option.is_some binding
+      && not
+           ( LockDomain.releases_more ~before:caller.locks ~after:locks
+           && RacerDGuardDomain.held_count caller.guards > 0 )
+    in
+    let guards =
+      match binding with
+      | Some captured when keyed ->
+          RacerDGuardDomain.compose ~callee_formals ~actuals ~captured ~effects caller.guards
+      | _ ->
+          caller.guards
+    in
+    let lock, guard_context = locks_for_access caller_formals {locks; guards; frontier; keyed} in
     map snapshot ~f:(fun elem -> {elem with lock; guard_context; thread; ownership_precondition})
 
 
-  let integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite threads locks
-      guards actuals actuals_array actuals_ownership snapshot =
+  let integrate_summary ~caller_formals ~callee_formals ~binding ~callee_uses_lock callsite threads
+      lock_state actuals actuals_array actuals_ownership snapshot =
     subst_actuals_into_formals callee_formals actuals_array snapshot
     |> Option.map
          ~f:
-           (update_callee_access ~caller_formals ~callee_formals ~actuals ~callee_uses_lock threads
-              locks guards actuals_ownership )
+           (update_callee_access ~caller_formals ~callee_formals ~actuals ~binding ~callee_uses_lock
+              threads lock_state actuals_ownership )
     |> Option.map ~f:(fun snapshot -> with_callsite snapshot callsite)
     |> Option.bind ~f:(filter caller_formals)
 
@@ -537,8 +567,10 @@ module AccessSnapshot = struct
       in
       let guard_context =
         Option.map snapshot.elem.guard_context
-          ~f:(fun ({locks; _} as context : AccessSnapshotElem.guard_context) ->
-            {context with locks= LockDomain.integrate_summary ~caller_astate ~callee_astate:locks} )
+          ~f:(fun ({locks; frontier; _} as context : AccessSnapshotElem.guard_context) ->
+            { context with
+              locks= LockDomain.integrate_summary ~caller_astate ~callee_astate:locks
+            ; frontier= LockDomain.integrate_summary ~caller_astate ~callee_astate:frontier } )
       in
       map snapshot ~f:(fun elem -> {elem with lock; guard_context})
 
@@ -676,7 +708,7 @@ module AttributeMapDomain = struct
      stays right whichever lock a release of a counted lock releases: the value only becomes stale
      when a lock that is not counted is released. The lock of a [GuardLockHeld] value may be counted
      already, e.g. the lock of a [std::unique_lock] queried with [owns_lock()]. *)
-  let forget_lock_held ~before ~after t =
+  let forget_lock_held ~keyed ~before ~after t =
     let keep_lock_held = not (LockDomain.releases_more ~before ~after) in
     filter
       (fun _ (attribute : Attribute.t) ->
@@ -685,7 +717,10 @@ module AttributeMapDomain = struct
             false
         | LockHeld | LockHeldIfZero ->
             keep_lock_held
-        | Nothing | Functional | OnMainThread | Synchronized | GuardQuery _ | GuardTryLock _ ->
+        | GuardQuery _ | GuardTryLock _ ->
+            (* without tracked guards, a query stands for a [GuardLockHeld] value *)
+            keyed
+        | Nothing | Functional | OnMainThread | Synchronized ->
             true )
       t
 
@@ -734,10 +769,17 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** Whether [locks] and [guards] describe this path. A guard reached through a name that may alias
+    another, or a call whose effects on guards cannot be bound exactly, makes them unreliable; from
+    there on the path is described by [frontier_locks], which counts guards like any other lock. *)
+module Keyed = AbstractDomain.BooleanAnd
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
   ; guards: RacerDGuardDomain.t
+  ; frontier_locks: LockDomain.t
+  ; keyed: Keyed.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
   ; ownership: OwnershipDomain.t
@@ -760,6 +802,8 @@ let initial =
   { threads
   ; locks
   ; guards= RacerDGuardDomain.initial
+  ; frontier_locks= locks
+  ; keyed= true
   ; never_returns
   ; accesses
   ; ownership
@@ -769,10 +813,14 @@ let initial =
   ; uses_locks }
 
 
+let lock_state ({locks; guards; frontier_locks; keyed} : t) =
+  {AccessSnapshot.locks; guards; frontier= frontier_locks; keyed}
+
+
 type summary =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
-  ; guards: RacerDGuardDomain.t
+  ; guards: LockDomain.t RacerDGuardDomain.summary
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
   ; return_ownership: OwnershipAbstractValue.t
@@ -785,7 +833,7 @@ type summary =
 let empty_summary =
   { threads= ThreadsDomain.bottom
   ; locks= LockDomain.initial
-  ; guards= RacerDGuardDomain.initial
+  ; guards= RacerDGuardDomain.make_summary ~shadow:LockDomain.initial RacerDGuardDomain.initial
   ; never_returns= false
   ; accesses= AccessDomain.bottom
   ; return_ownership= OwnershipAbstractValue.unowned
@@ -796,8 +844,14 @@ let empty_summary =
   ; uses_locks= false }
 
 
+let summary_frontier_locks (summary : summary) =
+  RacerDGuardDomain.summary_shadow summary.guards |> Option.value ~default:summary.locks
+
+
 let summary_locks_for_guard_pair (summary : summary) =
-  let held, released = RacerDGuardDomain.effect_counts summary.guards in
+  let held, released =
+    RacerDGuardDomain.effect_counts (RacerDGuardDomain.summary_effects summary.guards)
+  in
   Fn.apply_n_times ~n:released LockDomain.release_lock summary.locks
   |> Fn.apply_n_times ~n:held LockDomain.acquire_lock
 
@@ -827,13 +881,17 @@ let pp_summary fmt
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks RacerDGuardDomain.pp guards
+    touches_locks UsesLocks.pp uses_locks
+    (RacerDGuardDomain.pp_summary LockDomain.pp)
+    guards
 
 
 let pp fmt
     { threads
     ; locks
     ; guards
+    ; frontier_locks
+    ; keyed
     ; never_returns
     ; accesses
     ; ownership
@@ -848,18 +906,20 @@ let pp fmt
      Attributes: %a @\n\
      Return Alias: %a @\n\
      TouchesLocks: %a, UsesLocks: %a @\n\
-    \ Guards: %a @\n"
+    \ Guards: %a%s, Frontier locks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
     return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks RacerDGuardDomain.pp guards
+    (if keyed then "" else " (unreliable)")
+    LockDomain.pp frontier_locks
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
   apply_to_first_actual actuals astate ~f:(fun receiver ->
       let ownership = OwnershipDomain.get_owned receiver astate.ownership in
       let access_opt =
-        AccessSnapshot.make_unannotated_call_access formals receiver pname astate.locks
-          astate.guards astate.threads ownership loc
+        AccessSnapshot.make_unannotated_call_access formals receiver pname (lock_state astate)
+          astate.threads ownership loc
       in
       {astate with accesses= AccessDomain.add_opt access_opt astate.accesses} )
 
@@ -868,6 +928,8 @@ let astate_to_summary proc_desc formals
     { threads
     ; locks
     ; guards
+    ; frontier_locks
+    ; keyed
     ; never_returns
     ; accesses
     ; ownership
@@ -888,11 +950,26 @@ let astate_to_summary proc_desc formals
     | attribute ->
         attribute
   in
-  let locks =
+  let synchronized =
+    Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc
+  in
+  let release_synchronized locks =
     (* if method is [synchronized] released the lock once. *)
-    if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then
-      LockDomain.release_lock locks
-    else locks
+    if synchronized then LockDomain.release_lock locks else locks
+  in
+  let frontier_locks = release_synchronized frontier_locks in
+  (* a path that lost track of its guards is summarised as if guards were counted like any other
+     lock *)
+  let locks, guards =
+    if keyed then
+      ( release_synchronized locks
+      , RacerDGuardDomain.make_summary ~shadow:frontier_locks
+          (RacerDGuardDomain.export formals guards) )
+    else if LockDomain.is_locked frontier_locks then
+      (frontier_locks, RacerDGuardDomain.lost_summary ~shadow:frontier_locks)
+    else
+      ( frontier_locks
+      , RacerDGuardDomain.make_summary ~shadow:frontier_locks RacerDGuardDomain.initial )
   in
   let attributes =
     (* store only the [Synchronized] attribute for class initializers/constructors *)
@@ -936,15 +1013,11 @@ let astate_to_summary proc_desc formals
        type whose destructor unlocks is exactly the case where the effect is real and the procedure
        that scoped it must not be treated as lock-free. Positive lock-use evidence must also survive
        so that the caller retains the concurrent context established by that operation. *)
-    { empty_summary with
-      locks
-    ; guards= RacerDGuardDomain.export formals guards
-    ; touches_locks
-    ; uses_locks }
+    {empty_summary with locks; guards; touches_locks; uses_locks}
   else
     { threads
     ; locks
-    ; guards= RacerDGuardDomain.export formals guards
+    ; guards
     ; never_returns
     ; accesses
     ; return_ownership
@@ -971,7 +1044,7 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
           let is_write = is_write && List.is_empty access_list in
           let pre = OwnershipDomain.get_owned prefix_path astate.ownership in
           let snapshot_opt =
-            AccessSnapshot.make_access formals prefix_path' ~is_write loc astate.locks astate.guards
+            AccessSnapshot.make_access formals prefix_path' ~is_write loc (lock_state astate)
               astate.threads pre
           in
           let access_acc' = AccessDomain.add_opt snapshot_opt acc in
@@ -999,7 +1072,7 @@ let add_container_access tenv formals ~is_write ret_base callee_pname actuals lo
       let ownership_pre = OwnershipDomain.get_owned receiver_expr astate.ownership in
       let callee_access_opt =
         AccessSnapshot.make_container_access formals receiver_expr ~is_write callee_pname loc
-          astate.locks astate.guards astate.threads ownership_pre
+          (lock_state astate) astate.threads ownership_pre
       in
       let ownership =
         OwnershipDomain.add (AccessExpression.base ret_base) ownership_pre astate.ownership
@@ -1012,8 +1085,8 @@ let add_reads_of_hilexps tenv formals exps loc astate =
   List.fold exps ~init:astate ~f:(add_access tenv formals loc ~is_write:false)
 
 
-let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
-    ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
+let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~binding
+    ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in
   (* precompute arrays for actuals and ownership for fast random access *)
   let actuals_array = Array.of_list_map actuals ~f:accexp_of_hilexp in
@@ -1027,8 +1100,8 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
          && LockDomain.is_locked snapshot.elem.lock
          && ThreadsDomain.is_any snapshot.elem.thread
     in
-    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
-      caller_astate.threads caller_astate.locks caller_astate.guards actuals actuals_array
+    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~binding ~callee_uses_lock
+      callsite caller_astate.threads (lock_state caller_astate) actuals actuals_array
       actuals_ownership snapshot
     |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
@@ -1043,6 +1116,8 @@ let branch_never_returns () =
   { threads= ThreadsDomain.bottom
   ; locks= LockDomain.bottom
   ; guards= RacerDGuardDomain.bottom
+  ; frontier_locks= LockDomain.bottom
+  ; keyed= true
   ; never_returns= true
   ; accesses= AccessDomain.bottom
   ; ownership= OwnershipDomain.empty
@@ -1054,42 +1129,85 @@ let branch_never_returns () =
   ; uses_locks= false }
 
 
-let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+let no_captures _ = None
+
+let integrate_summary formals ~object_local ?(captured = no_captures) ~callee_proc_attrs
+    ~callee_guard_evidence ~callee_critical_helper summary ret_access_exp callee_pname actuals loc
+    (astate : t) =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
   if never_returns then branch_never_returns ()
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
+    let effects = RacerDGuardDomain.summary_effects summary.guards in
+    let callee_frontier = summary_frontier_locks summary in
+    (* The callee's effects on guards, and the guards at its accesses, apply only when the caller
+       still tracks its guards and the call binds each of them to a distinct guard it tracks. *)
+    let binding =
+      let keys () =
+        AccessDomain.fold
+          (fun {elem= {guard_context}} keys ->
+            Option.fold guard_context ~init:keys
+              ~f:(fun keys ({guards} : AccessSnapshot.AccessSnapshotElem.guard_context) ->
+                RacerDGuardDomain.keys guards @ keys ) )
+          summary.accesses (RacerDGuardDomain.keys effects)
+      in
+      Option.some_if
+        ( astate.keyed
+        && RacerDGuardDomain.exact_binding ~object_local ~caller_formals:formals ~callee_formals
+             ~actuals ~captured (keys ()) )
+        captured
+    in
     let astate =
       add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses
-        ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
+        ~binding ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
     in
     let locks = LockDomain.integrate_summary ~caller_astate:astate.locks ~callee_astate:locks in
+    let frontier_locks =
+      LockDomain.integrate_summary ~caller_astate:astate.frontier_locks
+        ~callee_astate:callee_frontier
+    in
+    (* a lock the callee released without acquiring it may be one of the caller's guards, and so
+       may a lock a callee that lost track of its guards still holds *)
+    let keyed =
+      Option.is_some binding
+      && (not
+            ( LockDomain.releases_more ~before:astate.locks ~after:locks
+            && RacerDGuardDomain.held_count astate.guards > 0 ) )
+      && not (RacerDGuardDomain.summary_lost summary.guards)
+    in
     let guards =
-      RacerDGuardDomain.compose ~callee_formals ~actuals ~effects:summary.guards astate.guards
+      if keyed then
+        RacerDGuardDomain.compose ~callee_formals ~actuals ~captured ~effects astate.guards
+      else astate.guards
     in
     (* no treatment of [never_returns] as the callee's is [false] *)
     let ownership =
       OwnershipDomain.propagate_return ret_access_exp return_ownership actuals astate.ownership
     in
     let attribute_map =
-      if LockDomain.has_released summary.locks then
-        AttributeMapDomain.forget_lock_held ~before:astate.locks ~after:locks astate.attribute_map
+      if keyed then
+        if LockDomain.has_released summary.locks then
+          AttributeMapDomain.forget_lock_held ~keyed ~before:astate.locks ~after:locks
+            astate.attribute_map
+        else astate.attribute_map
+      else if LockDomain.has_released callee_frontier then
+        AttributeMapDomain.forget_lock_held ~keyed ~before:astate.frontier_locks
+          ~after:frontier_locks astate.attribute_map
       else astate.attribute_map
     in
+    let subst_guard = RacerDGuardDomain.subst_guard ~callee_formals ~actuals ~captured in
     let modified_guards =
-      RacerDGuardDomain.modified_guards summary.guards
-      |> List.filter_map ~f:(RacerDGuardDomain.subst_guard ~callee_formals ~actuals)
+      RacerDGuardDomain.modified_guards effects |> List.filter_map ~f:subst_guard
     in
     let attribute_map = AttributeMapDomain.forget_guards modified_guards attribute_map in
     let return_attribute =
       match return_attribute with
       | GuardQuery guard ->
-          RacerDGuardDomain.subst_guard ~callee_formals ~actuals guard
+          subst_guard guard
           |> Option.value_map ~default:Attribute.Nothing ~f:(fun guard ->
               Attribute.GuardQuery guard )
       | GuardTryLock guard ->
-          RacerDGuardDomain.subst_guard ~callee_formals ~actuals guard
+          subst_guard guard
           |> Option.value_map ~default:Attribute.Nothing ~f:(fun guard ->
               Attribute.GuardTryLock guard )
       | attribute ->
@@ -1110,6 +1228,8 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
     { astate with
       locks
     ; guards
+    ; frontier_locks
+    ; keyed
     ; never_returns
     ; threads
     ; ownership
@@ -1123,23 +1243,45 @@ let mark_touches_locks (astate : t) = {astate with touches_locks= true}
 let acquire_lock (astate : t) =
   { astate with
     locks= LockDomain.acquire_lock astate.locks
+  ; frontier_locks= LockDomain.acquire_lock astate.frontier_locks
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; uses_locks= true }
+
+
+let release ~only_acquired locks =
+  if only_acquired then LockDomain.release_acquired_lock locks else LockDomain.release_lock locks
+
+
+let forget_lock_held ~(before : t) (after : t) =
+  let keyed = before.keyed in
+  let before_locks, after_locks =
+    if keyed then (before.locks, after.locks) else (before.frontier_locks, after.frontier_locks)
+  in
+  { after with
+    attribute_map=
+      AttributeMapDomain.forget_lock_held ~keyed ~before:before_locks ~after:after_locks
+        after.attribute_map }
 
 
 let release_lock ~only_acquired (astate : t) =
-  let locks =
-    if only_acquired then LockDomain.release_acquired_lock astate.locks
-    else LockDomain.release_lock astate.locks
-  in
-  let attribute_map =
-    AttributeMapDomain.forget_lock_held ~before:astate.locks ~after:locks astate.attribute_map
-  in
   { astate with
-    locks
+    locks= release ~only_acquired astate.locks
+  ; frontier_locks= release ~only_acquired astate.frontier_locks
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
-  ; attribute_map
   ; uses_locks= true }
+  |> forget_lock_held ~before:astate
+
+
+let map_frontier_locks ~f (astate : t) = {astate with frontier_locks= f astate.frontier_locks}
+
+(* A guard that may be reached through another name cannot be tracked; nor can a guard on entry
+   that moves into a local, which callers cannot name. *)
+type guard_scope = {formals: FormalMap.t; object_local: Pvar.t -> bool}
+
+let check_guard {formals; object_local} guard (astate : t) =
+  if astate.keyed && not (RacerDGuardDomain.is_trusted ~object_local formals guard) then
+    {astate with keyed= false}
+  else astate
 
 
 let add_lock_attribute attribute ret_access_exp (astate : t) =
@@ -1155,41 +1297,62 @@ let lock_if_true ~guard =
 
 let lock_if_zero = add_lock_attribute Attribute.LockHeldIfZero
 
-let guard_set guard ~counted (astate : t) =
+let set_guard guard ~counted (astate : t) =
   { astate with
     guards= RacerDGuardDomain.set guard ~counted astate.guards
   ; threads= (if counted then ThreadsDomain.update_for_lock_use astate.threads else astate.threads)
   ; uses_locks= counted || astate.uses_locks }
 
 
-let guard_clear guard (astate : t) =
-  let guard = RacerDGuardDomain.normalize guard in
-  let astate = guard_set guard ~counted:false astate in
+let clear_guard guard (astate : t) =
+  let astate = set_guard guard ~counted:false astate in
   { astate with
     attribute_map= AttributeMapDomain.forget_guards [guard] astate.attribute_map
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; uses_locks= true }
 
 
-let guard_move ~guard ~from (astate : t) =
+(* Each operation takes the guard as written where it is used, which tells how it is reached. *)
+let guard_set scope guard ~counted astate =
+  check_guard scope guard astate |> set_guard (RacerDGuardDomain.normalize guard) ~counted
+
+
+let guard_clear scope guard astate =
+  check_guard scope guard astate |> clear_guard (RacerDGuardDomain.normalize guard)
+
+
+let guard_move ({formals} as scope) ~guard ~from (astate : t) =
+  let astate = check_guard scope guard astate |> check_guard scope from in
+  let guard = RacerDGuardDomain.normalize guard and from = RacerDGuardDomain.normalize from in
+  let astate =
+    if RacerDGuardDomain.is_visible formals from && not (RacerDGuardDomain.is_visible formals guard)
+    then {astate with keyed= false}
+    else astate
+  in
   { astate with
     guards= RacerDGuardDomain.move ~guard ~from astate.guards
-  ; attribute_map=
-      AttributeMapDomain.forget_guards
-        [RacerDGuardDomain.normalize guard; RacerDGuardDomain.normalize from]
-        astate.attribute_map
+  ; attribute_map= AttributeMapDomain.forget_guards [guard; from] astate.attribute_map
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; uses_locks= true }
 
 
-let guard_adopt guard (astate : t) =
+let guard_adopt scope guard (astate : t) =
   (* The already-counted raw acquisition becomes this guard's ownership, rather than a second
      acquisition. If it belongs to a caller, record the transfer from its entry count as well.
      The eventual destructor then clears only this guard. *)
-  guard_set guard ~counted:true (release_lock ~only_acquired:false astate)
+  let released =
+    { astate with
+      locks= LockDomain.release_lock astate.locks
+    ; threads= ThreadsDomain.update_for_lock_use astate.threads
+    ; uses_locks= true }
+    |> forget_lock_held ~before:astate
+  in
+  guard_set scope guard ~counted:true released
 
 
-let guard_query ret_access_exp guard (astate : t) =
+(* the name of a queried guard is checked at the query, so a pruned result applies to it *)
+let guard_query scope ret_access_exp guard (astate : t) =
+  let astate = check_guard scope guard astate in
   { astate with
     attribute_map=
       AttributeMapDomain.add ret_access_exp
@@ -1197,5 +1360,10 @@ let guard_query ret_access_exp guard (astate : t) =
         astate.attribute_map }
 
 
-let guard_try_lock ret_access_exp guard =
-  add_lock_attribute (Attribute.GuardTryLock (RacerDGuardDomain.normalize guard)) ret_access_exp
+let guard_try_lock scope ret_access_exp guard astate =
+  check_guard scope guard astate
+  |> add_lock_attribute (Attribute.GuardTryLock (RacerDGuardDomain.normalize guard)) ret_access_exp
+
+
+let query_result guard ~held astate =
+  if held then set_guard guard ~counted:true astate else clear_guard guard astate

@@ -8,6 +8,7 @@
 open! IStd
 open AbstractDomain.Types
 module AE = HilExp.AccessExpression
+module F = Format
 module Inputs = AbstractDomain.FiniteSet (AE)
 
 (* A bit is either established here or inherited from a guard on entry. Keeping its origin
@@ -111,54 +112,70 @@ let held_count = function
         state 0
 
 
-(* C++ captures use a lambda-scoped pvar in the body, not a formal of operator(). A reference
-   capture nevertheless acts on the original guard. Preserve its effect and resolve that identity
-   at the summary boundary, using the original declaration type rather than the synthetic reference
-   type used to read the capture. Attribute loads are cached and record capture dependencies. *)
-let captured_guard guard =
-  let var, _ = AE.get_base guard in
-  Var.get_pvar var
-  |> Option.bind ~f:(fun pvar ->
-      Pvar.get_declaring_function pvar
-      |> Option.filter ~f:Procname.is_cpp_lambda
-      |> Option.bind ~f:Attributes.load
-      |> Option.bind ~f:(fun {ProcAttributes.captured} ->
-          List.find captured ~f:(fun {CapturedVar.pvar= original; capture_mode} ->
-              CapturedVar.is_captured_by_ref capture_mode
-              && Mangled.equal (Pvar.get_name pvar) (Pvar.get_name original) ) )
-      |> Option.bind ~f:(fun {CapturedVar.pvar= original} ->
-          Pvar.get_declaring_function original
-          |> Option.bind ~f:Attributes.load
-          |> Option.bind ~f:(fun {ProcAttributes.formals; locals; captured} ->
-              let name = Pvar.get_name original in
-              let typ =
-                List.find_map formals ~f:(fun (formal, typ, _) ->
-                    if Mangled.equal name formal then Some typ else None )
-                |> fun formal_typ ->
-                match formal_typ with
-                | Some _ ->
-                    formal_typ
-                | None -> (
-                    List.find_map locals ~f:(fun ({name= local; typ} : ProcAttributes.var_data) ->
-                        if Mangled.equal name local then Some typ else None )
-                    |> fun local_typ ->
-                    match local_typ with
-                    | Some _ ->
-                        local_typ
-                    | None ->
-                        List.find_map captured ~f:(fun {CapturedVar.pvar; typ} ->
-                            if Mangled.equal name (Pvar.get_name pvar) then Some typ else None ) )
-              in
-              Option.map typ ~f:(fun typ ->
-                  AE.replace_base ~remove_deref_after_base:true
-                    (AccessPath.base_of_pvar original typ)
-                    guard
-                  |> normalize ) ) ) )
+(* A C++ lambda body names each capture with a pvar of its own, declared by the lambda. The capture
+   of a variable by reference stands for that variable, which only a caller that built the closure
+   can name: such a capture is visible like a formal, and is bound where the closure is built. *)
+let capture_mode pvar =
+  Pvar.get_declaring_function pvar
+  |> Option.filter ~f:Procname.is_cpp_lambda
+  |> Option.bind ~f:Attributes.load
+  |> Option.bind ~f:(fun {ProcAttributes.captured} ->
+      List.find_map captured ~f:(fun {CapturedVar.pvar= original; capture_mode} ->
+          Option.some_if (Mangled.equal (Pvar.get_name pvar) (Pvar.get_name original)) capture_mode ) )
 
+
+let is_by_ref_capture pvar = Option.exists (capture_mode pvar) ~f:CapturedVar.is_captured_by_ref
 
 let is_visible formals guard =
   let ((var, _) as base) = AE.get_base guard in
-  Var.is_global var || FormalMap.is_formal base formals || Option.is_some (captured_guard guard)
+  Var.is_global var || FormalMap.is_formal base formals
+  || Option.exists (Var.get_pvar var) ~f:is_by_ref_capture
+
+
+(* Whether a guard, as written where it is used (before [normalize]), is reached through no name
+   that can alias another one used here: the address of a local object, a global or a by-value
+   formal, possibly through fields, or the value of a formal or a by-reference capture, which hold
+   the address their caller gave. A local pointer or reference, a pointer field, a copied capture, an
+   array element and the closure object of a lambda can all alias another name. [object_local]
+   tells the locals declared as objects: the type in an access expression is the type at the use,
+   not the declared one. *)
+let is_trusted ~object_local formals guard =
+  let holds_caller_address ((var, _) as base) =
+    match Var.get_pvar var with
+    | Some pvar when FormalMap.is_formal base formals ->
+        not
+          ( Pvar.is_this pvar
+          && Pvar.get_declaring_function pvar |> Option.exists ~f:Procname.is_cpp_lambda )
+    | Some pvar ->
+        is_by_ref_capture pvar
+    | None ->
+        false
+  in
+  let rec names_object = function
+    | AE.Base ((var, _) as base) -> (
+        Var.is_global var
+        ||
+        match Var.get_pvar var with
+        | Some _ when FormalMap.is_formal base formals ->
+            holds_caller_address base
+        | Some pvar ->
+            Option.is_none (capture_mode pvar) && object_local pvar
+        | None ->
+            false )
+    | AE.FieldOffset (guard, _) ->
+        names_object guard
+    | AE.Dereference (AE.Base base) ->
+        holds_caller_address base
+    | AE.Dereference _ | AE.ArrayOffset _ | AE.AddressOf _ ->
+        false
+  in
+  match guard with
+  | AE.AddressOf guard ->
+      names_object guard
+  | AE.Base base ->
+      holds_caller_address base
+  | _ ->
+      false
 
 
 let export formals =
@@ -188,7 +205,10 @@ let local_held_count formals = function
         state 0
 
 
-let subst_guard ~callee_formals ~actuals guard =
+(* The caller's guard for a guard of the callee, as written at the call (the actual for a formal)
+   and normalized. [captured] gives the same for the by-reference captures of a lambda callee whose
+   closure the caller built; any other capture is unbound. *)
+let bind_guard ~callee_formals ~actuals ~captured guard =
   let rec access_of_actual = function
     | HilExp.AccessExpression actual ->
         Some actual
@@ -199,17 +219,24 @@ let subst_guard ~callee_formals ~actuals guard =
   in
   match FormalMap.get_formal_index (AE.get_base guard) callee_formals with
   | None ->
-      Some (Option.value (captured_guard guard) ~default:guard)
+      if Var.is_global (fst (AE.get_base guard)) then
+        AE.address_of guard |> Option.map ~f:(fun written -> (written, guard))
+      else captured guard |> Option.map ~f:(fun written -> (written, normalize written))
   | Some index ->
       List.nth actuals index |> Option.bind ~f:access_of_actual
-      |> Option.bind ~f:(fun actual -> AE.append ~onto:actual guard |> Option.map ~f:normalize)
+      |> Option.bind ~f:(fun actual ->
+          AE.append ~onto:actual guard |> Option.map ~f:(fun guard -> (actual, normalize guard)) )
 
 
-let compose ~callee_formals ~actuals ~effects caller =
+let subst_guard ~callee_formals ~actuals ~captured guard =
+  bind_guard ~callee_formals ~actuals ~captured guard |> Option.map ~f:snd
+
+
+let compose ~callee_formals ~actuals ~captured ~effects caller =
   match (caller, effects) with
   | NonBottom old, NonBottom effects ->
       let apply guard bit state =
-        match subst_guard ~callee_formals ~actuals guard with
+        match subst_guard ~callee_formals ~actuals ~captured guard with
         | None ->
             state
         | Some guard ->
@@ -220,7 +247,7 @@ let compose ~callee_formals ~actuals ~effects caller =
               | Bit.Incoming inputs ->
                   Inputs.fold
                     (fun input bit ->
-                      match subst_guard ~callee_formals ~actuals input with
+                      match subst_guard ~callee_formals ~actuals ~captured input with
                       | None ->
                           bit
                       | Some actual ->
@@ -232,6 +259,92 @@ let compose ~callee_formals ~actuals ~effects caller =
       NonBottom (EffectMap.fold apply effects old)
   | _ ->
       caller
+
+
+let keys = function
+  | Bottom ->
+      []
+  | NonBottom state ->
+      EffectMap.fold
+        (fun guard bit keys ->
+          let keys = guard :: keys in
+          match bit with
+          | Bit.Counted ->
+              keys
+          | Bit.Incoming inputs ->
+              Inputs.elements inputs @ keys )
+        state []
+
+
+(* A call composes the callee's effects onto the caller's guards exactly when each callee guard is
+   bound to a guard the caller tracks, and distinct callee guards to disjoint objects. Otherwise the
+   order of the callee's operations on one object is lost, so the caller cannot use them. *)
+let exact_binding ~object_local ~caller_formals ~callee_formals ~actuals ~captured keys =
+  let rec prefix_related lhs rhs =
+    AE.equal lhs rhs
+    ||
+    match rhs with
+    | AE.Base _ ->
+        false
+    | AE.FieldOffset (rhs, _) | AE.ArrayOffset (rhs, _, _) | AE.AddressOf rhs | AE.Dereference rhs
+      ->
+        prefix_related lhs rhs
+  in
+  let keys = List.dedup_and_sort ~compare:AE.compare keys in
+  List.map keys ~f:(bind_guard ~callee_formals ~actuals ~captured)
+  |> Option.all
+  |> Option.exists ~f:(fun bindings ->
+      List.for_all bindings ~f:(fun (written, _) -> is_trusted ~object_local caller_formals written)
+      &&
+      let bound = List.map bindings ~f:snd in
+      let related lhs rhs = prefix_related lhs rhs || prefix_related rhs lhs in
+      let rec disjoint = function
+        | [] ->
+            true
+        | (key, guard) :: rest ->
+            List.for_all rest ~f:(fun (other_key, other) ->
+                related key other_key || not (related guard other) )
+            && disjoint rest
+      in
+      disjoint (List.zip_exn keys bound) )
+
+
+(* In a summary, effects on guards callers can name come with the callee's effect on the number of
+   locks held as if guards were counted like any other lock, for callers that cannot bind them. So
+   does a callee that lost track of its guards, with no effects. Any other summary is stored as
+   before. *)
+type 'shadow summary = NoReturn | Plain of EffectMap.t | Shadowed of EffectMap.t * 'shadow
+
+let make_summary ~shadow = function
+  | Bottom ->
+      NoReturn
+  | NonBottom state when EffectMap.is_empty state ->
+      Plain state
+  | NonBottom state ->
+      Shadowed (state, shadow)
+
+
+let lost_summary ~shadow = Shadowed (EffectMap.empty, shadow)
+
+let summary_lost = function
+  | Shadowed (state, _) ->
+      EffectMap.is_empty state
+  | NoReturn | Plain _ ->
+      false
+
+
+let summary_effects = function
+  | NoReturn ->
+      Bottom
+  | Plain state | Shadowed (state, _) ->
+      NonBottom state
+
+
+let summary_shadow = function Shadowed (_, shadow) -> Some shadow | NoReturn | Plain _ -> None
+
+let pp_summary pp_shadow fmt summary =
+  pp fmt (summary_effects summary) ;
+  Option.iter (summary_shadow summary) ~f:(F.fprintf fmt " (unbound: %a)" pp_shadow)
 
 
 (* Used only by the existing constructor/destructor pairing proof. A query is not a

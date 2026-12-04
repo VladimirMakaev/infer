@@ -46,6 +46,9 @@ module LockDomain : sig
   val release_acquired_lock : t -> t
   (** record release of a lock acquired since entry, if any *)
 
+  val integrate_summary : caller_astate:t -> callee_astate:t -> t
+  (** the caller's state after a callee with the given effect *)
+
   val is_locked : t -> bool
   (** whether a lock acquired since entry is held *)
 
@@ -102,7 +105,7 @@ end
     ownership precondition *)
 module AccessSnapshot : sig
   module AccessSnapshotElem : sig
-    type guard_context = {locks: LockDomain.t; guards: RacerDGuardDomain.t}
+    type guard_context = {locks: LockDomain.t; guards: RacerDGuardDomain.t; frontier: LockDomain.t}
 
     type t =
       { access: Access.t
@@ -181,10 +184,19 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** whether [locks] and [guards] describe this path *)
+module Keyed : AbstractDomain.S with type t = bool
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
   ; guards: RacerDGuardDomain.t  (** ownership effects of known movable guards *)
+  ; frontier_locks: LockDomain.t
+        (** effect on the locks held, counting guards like any other lock; describes the path when
+            [keyed] is false *)
+  ; keyed: Keyed.t
+        (** false once a guard is reached through a name that may alias another, or a call's effects
+            on guards cannot be bound exactly *)
   ; never_returns: NeverReturns.t
         (** boolean which is true if a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
@@ -208,7 +220,7 @@ val add_unannotated_call_access : FormalMap.t -> Procname.t -> HilExp.t list -> 
 type summary =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
-  ; guards: RacerDGuardDomain.t
+  ; guards: LockDomain.t RacerDGuardDomain.summary
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
   ; return_ownership: OwnershipAbstractValue.t
@@ -220,6 +232,9 @@ type summary =
   ; uses_locks: UsesLocks.t }
 
 val empty_summary : summary
+
+val summary_frontier_locks : summary -> LockDomain.t
+(** the callee's effect on the locks held when guards are counted like any other lock *)
 
 val summary_locks_for_guard_pair : summary -> LockDomain.t
 (** count facade for the structural constructor/destructor pairing proof only *)
@@ -245,6 +260,8 @@ val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t 
 
 val integrate_summary :
      FormalMap.t
+  -> object_local:(Pvar.t -> bool)
+  -> ?captured:(HilExp.access_expression -> HilExp.access_expression option)
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
@@ -270,16 +287,27 @@ val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 
 val lock_if_zero : HilExp.access_expression -> t -> t
 
-val guard_set : HilExp.access_expression -> counted:bool -> t -> t
+val map_frontier_locks : f:(LockDomain.t -> LockDomain.t) -> t -> t
+(** apply a guard's effect on the locks held as if it were counted like any other lock *)
 
-val guard_clear : HilExp.access_expression -> t -> t
+(** the formals of the procedure, and which of its locals are declared as objects *)
+type guard_scope = {formals: FormalMap.t; object_local: Pvar.t -> bool}
 
-val guard_move : guard:HilExp.access_expression -> from:HilExp.access_expression -> t -> t
+val guard_set : guard_scope -> HilExp.access_expression -> counted:bool -> t -> t
+(** Guard operations take the guard as written where it is used, which tells how it is reached. *)
 
-val guard_adopt : HilExp.access_expression -> t -> t
+val guard_clear : guard_scope -> HilExp.access_expression -> t -> t
 
-val guard_query : HilExp.access_expression -> HilExp.access_expression -> t -> t
+val guard_move :
+  guard_scope -> guard:HilExp.access_expression -> from:HilExp.access_expression -> t -> t
 
-val guard_try_lock : HilExp.access_expression -> HilExp.access_expression -> t -> t
+val guard_adopt : guard_scope -> HilExp.access_expression -> t -> t
+
+val guard_query : guard_scope -> HilExp.access_expression -> HilExp.access_expression -> t -> t
+
+val guard_try_lock : guard_scope -> HilExp.access_expression -> HilExp.access_expression -> t -> t
+
+val query_result : HilExp.access_expression -> held:bool -> t -> t
+(** the guard of a [GuardQuery] or [GuardTryLock] value is held, or not *)
 
 val branch_never_returns : unit -> t

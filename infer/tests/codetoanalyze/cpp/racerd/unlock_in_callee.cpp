@@ -507,4 +507,124 @@ class ReferenceCapturedGuard {
   int x_;
 };
 
+struct GuardHolder {
+  std::unique_lock<std::mutex> lock;
+};
+
+// a capture by reference acts on the object named where the closure is built
+class ClosureCapturedGuard {
+ public:
+  void set(int value) {
+    std::lock_guard<std::mutex> guard(mu_);
+    x_ = value;
+  }
+
+  int unlock_in_stored_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    auto unlock = [&guard] { guard.unlock(); };
+    unlock();
+    return x_;
+  }
+
+  int stored_lambda_not_called_ok() {
+    std::unique_lock<std::mutex> guard(mu_);
+    auto unlock = [&guard] { guard.unlock(); };
+    return x_;
+  }
+
+  int lock_in_lambda_ok() {
+    std::unique_lock<std::mutex> guard(mu_, std::defer_lock);
+    [&guard] { guard.lock(); }();
+    return x_;
+  }
+
+  int query_in_lambda_without_lock_bad() {
+    std::unique_lock<std::mutex> guard(mu_, std::defer_lock);
+    [&guard] { return guard.owns_lock(); }();
+    return x_;
+  }
+
+  int unlock_through_reference_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    unlock_captured_reference(guard);
+    return x_;
+  }
+
+  int observe_through_reference_ok() {
+    std::unique_lock<std::mutex> guard(mu_);
+    observe_captured_reference(guard);
+    return x_;
+  }
+
+  int unlock_in_generic_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    [&guard](auto) { guard.unlock(); }(0);
+    return x_;
+  }
+
+  int unlock_member_in_lambda_bad() {
+    member_.lock();
+    [this] { member_.unlock(); }();
+    return x_;
+  }
+
+  int observe_member_in_lambda_ok() {
+    member_.lock();
+    [this] { return member_.owns_lock(); }();
+    int value = x_;
+    member_.unlock();
+    return value;
+  }
+
+  int unlock_held_guard_in_lambda_bad() {
+    GuardHolder holder{std::unique_lock<std::mutex>(mu_)};
+    [&holder] { holder.lock.unlock(); }();
+    return x_;
+  }
+
+  int unlock_held_guard_in_nested_lambda_bad() {
+    GuardHolder holder{std::unique_lock<std::mutex>(mu_)};
+    [&holder] { [&holder] { holder.lock.unlock(); }(); }();
+    return x_;
+  }
+
+  int query_held_guard_in_nested_lambda_ok() {
+    GuardHolder holder{std::unique_lock<std::mutex>(mu_)};
+    [&holder] { [&holder] { return holder.lock.owns_lock(); }(); }();
+    return x_;
+  }
+
+  // the closure is called by a callee that received it
+  int unlock_in_forwarded_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    invoke([&guard] { guard.unlock(); });
+    return x_;
+  }
+
+  // the closure owns the guard moved into its init capture
+  int unlock_moved_guard_in_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    [moved = std::move(guard)]() mutable { moved.unlock(); }();
+    return x_;
+  }
+
+ private:
+  static void unlock_captured_reference(std::unique_lock<std::mutex>& guard) {
+    [&guard] { guard.unlock(); }();
+  }
+
+  static void observe_captured_reference(std::unique_lock<std::mutex>& guard) {
+    [&guard] { return guard.owns_lock(); }();
+  }
+
+  template <class F>
+  static void invoke(F f) {
+    f();
+  }
+
+  std::mutex mu_, mu2_;
+  std::unique_lock<std::mutex> member_{mu2_, std::defer_lock};
+  int x_;
+};
+
 } // namespace unlock_in_callee
