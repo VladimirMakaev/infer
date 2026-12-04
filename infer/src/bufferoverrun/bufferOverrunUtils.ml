@@ -406,7 +406,7 @@ module Check = struct
 
   let lindex ?(report_symbolic = false) integer_type_widths ~array_exp ~index_exp ~last_included mem
       location cond_set =
-    let idx = Sem.eval integer_type_widths index_exp mem in
+    let idx = Sem.eval_array_index integer_type_widths index_exp mem in
     let arr =
       if Language.curr_language_is Java then
         let arr_locs = Sem.eval_locs array_exp mem in

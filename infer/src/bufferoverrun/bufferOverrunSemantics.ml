@@ -407,6 +407,40 @@ let rec eval_arr : IntegerWidths.t -> Exp.t -> Mem.t -> Val.t =
       Val.bot
 
 
+(** The index [exp] that an array access checks. Itv adds on unbounded integers, but an unsigned
+    addition of width [w] whose operands both lie in [[0, 2^w-1]] has the value [(e1 + e2) mod 2^w]:
+    a sum that lies wholly at or above [2^w] is the sum minus [2^w]. Only the checked index changes;
+    the value of the addition and every other use of it are unchanged. *)
+let eval_array_index integer_type_widths exp mem =
+  let v = eval integer_type_widths exp mem in
+  match exp with
+  | Exp.BinOp (PlusA (Some ikind), e1, e2)
+    when Typ.ikind_is_unsigned ikind && not (Typ.equal_ikind ikind IBool) -> (
+      let numeric_bounds v =
+        match Val.get_itv v with
+        | Bottom ->
+            None
+        | NonBottom itv ->
+            Option.both
+              (Bounds.Bound.get_const (Itv.ItvPure.lb itv))
+              (Bounds.Bound.get_const (Itv.ItvPure.ub itv))
+      in
+      let _, umax = IntegerWidths.range_of_ikind integer_type_widths ikind in
+      let modulus = Z.succ umax in
+      let in_width e =
+        numeric_bounds (eval integer_type_widths e mem)
+        |> Option.exists ~f:(fun (l, u) -> Z.geq l Z.zero && Z.leq u umax)
+      in
+      match numeric_bounds v with
+      | Some (l, u) when Z.geq l modulus && in_width e1 && in_width e2 ->
+          Val.of_itv ~traces:(Val.get_traces v)
+            (Itv.join (Itv.of_big_int (Z.sub l modulus)) (Itv.of_big_int (Z.sub u modulus)))
+      | _ ->
+          v )
+  | _ ->
+      v
+
+
 let rec is_array_field_exp exp mem =
   match exp with
   | Exp.Lfield (_, fn, typ) ->

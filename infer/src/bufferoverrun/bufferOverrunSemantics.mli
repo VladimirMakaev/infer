@@ -23,6 +23,11 @@ val eval_arr : IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOv
     [eval_arr x] returns array blocks the [x] is pointing to, on the other hand, [eval x] returns
     the abstract location of [x]. *)
 
+val eval_array_index :
+  IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOverrunDomain.Val.t
+(** Evaluate an index checked by an array access: like [eval], except that an unsigned addition of
+    operands in range whose sum lies wholly in the next cycle is reduced to its value *)
+
 val eval_arg :
   ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOverrunDomain.Val.t
 (** Evaluate a call argument: an array field decays to the array stored in it. *)
