@@ -56,8 +56,15 @@ module Term : sig
   module Set : Stdlib.Set.S
 end
 
+type condition_origin =
+  { depth: int  (** the call depth at which the condition was assumed, 0 for the current function *)
+  ; sentinel: bool
+        (** whether, at depth 0, it was only assumed as a search failing to beat its seed (see
+            [is_manifest]) *) }
+[@@deriving compare, equal, yojson_of]
+
 type t =
-  { conditions: int Atom.Map.t
+  { conditions: condition_origin Atom.Map.t
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
             Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
             them so normalization w.r.t. [phi] would make them trivially true most of the time. *)
@@ -145,6 +152,7 @@ val and_is_int : Var.t -> Typ.ikind -> t -> (t * new_eqs) SatUnsat.t
 
 val prune_binop :
      ?depth:int
+  -> ?sentinel:bool
   -> negated:bool
   -> Binop.t
   -> ?need_atom:bool
@@ -182,7 +190,7 @@ val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a
     call depth of at least [depth] (see [is_manifest]) *)
 
-val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
+val is_manifest : ?discount_sentinels:bool -> is_allocated:(Var.t -> bool) -> t -> bool
 (** Some types or errors detected by Pulse require that the state be *manifest*, which corresponds
     to the fact that the error can happen in *any reasonable* calling context (see below). If not,
     the error is flagged as *latent* and not reported until it becomes manifest.
@@ -207,6 +215,13 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
     bug under these conditions. This is different from conditions arising from tests in callees,
     which may be written more defensively than the current function. (NOTE: this doesn't apply to
     Erlang)
+
+    The exception are the tests that only the seed of a search fails, as in the first iteration of
+    [best = FLT_MAX; for (...) if (x < best) { best = x; found = ...; }]: the seed is chosen because
+    no datum is expected to equal it, so the program has no reason to believe that outcome possible.
+    With [discount_sentinels], such a test makes a path latent like a callee's would. It is meant
+    for the null that the search leaves when nothing is found; other errors on that path are not
+    about the search and still treat the test as one of the current function.
 
     Some equalities might be represented implicitly in the precondition, see the documentation of
     {!PulseArithmetic.is_manifest}. *)

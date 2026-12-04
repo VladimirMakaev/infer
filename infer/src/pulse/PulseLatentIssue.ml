@@ -120,7 +120,12 @@ let should_report (astate : AbductiveDomain.Summary.t) (diagnostic : Diagnostic.
          decision yet *)
       `ReportNow
   | AccessToInvalidAddress latent ->
-      if PulseArithmetic.is_manifest astate then `ReportNow
+      (* the null that a search leaves when its seed is never beaten is as latent as the seed
+         being reached (see [PulseFormula.is_manifest]) *)
+      let discount_sentinels =
+        match latent.invalidation with ConstantDereference i -> IntLit.iszero i | _ -> false
+      in
+      if PulseArithmetic.is_manifest ~discount_sentinels astate then `ReportNow
       else `DelayReport (AccessToInvalidAddress latent)
   | ErlangError latent ->
       if PulseArithmetic.is_manifest astate then `ReportNow else `DelayReport (ErlangError latent)

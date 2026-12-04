@@ -36,43 +36,64 @@ let pp_new_eq = Formula.pp_new_eq
 
 type new_eqs = new_eq RevList.t
 
+type condition_origin =
+  { depth: int
+        (** the *call depth* at which the condition was added: 0 if the condition is from the
+            current function, 1 if it's in a direct callee, N if the condition appears after a call
+            chain of length N *)
+  ; sentinel: bool
+        (** whether, at depth 0, the condition was only ever assumed as the outcome of a comparison
+            that just the seed of a search fails (see [is_manifest]) *) }
+[@@deriving compare, equal, yojson_of]
+
 type t =
-  { conditions: int Atom.Map.t
+  { conditions: condition_origin Atom.Map.t
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
             Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
             them so normalization w.r.t. [phi] would make them trivially true most of the time.
 
-            Each condition is associated with the *call depth* at which the condition was added: 0
-            if the condition is from the current function, 1 if it's in a direct callee, N if the
-            condition appears after a call chain of length N. *)
+            Each condition is associated with where it comes from, see [condition_origin]. *)
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
 [@@deriving compare, equal, yojson_of]
 
 let pp_conditions pp_var fmt conditions =
-  (Atom.Map.pp (fun fmt (atom, depth) ->
+  (Atom.Map.pp (fun fmt (atom, {depth; sentinel}) ->
        if Config.debug_level_analysis < 3 then
          F.fprintf fmt "{%a}" (Atom.pp_with_pp_var pp_var) atom
-       else F.fprintf fmt "{%a@%d}" (Atom.pp_with_pp_var pp_var) atom depth ) )
+       else
+         F.fprintf fmt "{%a@%d%s}" (Atom.pp_with_pp_var pp_var) atom depth
+           (if sentinel then "(sentinel)" else "") ) )
     fmt conditions
 
 
-let add_condition (atom, depth) conditions =
+(** the condition is at the smallest of the two depths, and is a sentinel's only if every origin at
+    that depth is *)
+let merge_condition_origins origin1 origin2 =
+  let depth = Int.min origin1.depth origin2.depth in
+  let is_sentinel_at_depth {depth= depth'; sentinel} = depth' > depth || sentinel in
+  {depth; sentinel= is_sentinel_at_depth origin1 && is_sentinel_at_depth origin2}
+
+
+let add_condition (atom, origin) conditions =
   Atom.Map.update atom
-    (fun depth0_opt -> Some (min (Option.value depth0_opt ~default:Int.max_value) depth))
+    (fun origin0_opt ->
+      Some (Option.value_map origin0_opt ~default:origin ~f:(merge_condition_origins origin)) )
     conditions
 
 
-let add_conditions (atoms, depth) conditions =
+let add_conditions (atoms, origin) conditions =
   List.fold atoms ~init:conditions ~f:(fun conditions atom ->
-      add_condition (atom, depth) conditions )
+      add_condition (atom, origin) conditions )
 
 
 let ttrue = {conditions= Atom.Map.empty; phi= Formula.ttrue}
 
 (* added pulse-infinite *)
-let extract_path_cond (var : t) : int Atom.Map.t = var.conditions
+let extract_path_cond (var : t) : int Atom.Map.t =
+  Atom.Map.map (fun {depth} -> depth) var.conditions
+
 
 let extract_term_cond (var : t) = Formula.get_terminal_conds var.phi
 
@@ -324,7 +345,7 @@ let and_equal_string_concat v x y formula =
     formula ~add_term:false
 
 
-let prune_atom ~depth atom (formula, new_eqs) ~add_term =
+let prune_atom ~depth ?(sentinel = false) atom (formula, new_eqs) ~add_term =
   (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
   Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula ;
   let* normalized_atoms = Formula.Normalizer.normalize_atom formula.phi atom in
@@ -334,16 +355,16 @@ let prune_atom ~depth atom (formula, new_eqs) ~add_term =
   in
   let conditions =
     List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
-        add_condition (atom, depth) conditions )
+        add_condition (atom, {depth; sentinel}) conditions )
   in
   let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
   (formula, new_eqs)
 
 
-let prune_atoms ~depth atoms formula_new_eqs =
+let prune_atoms ~depth ?sentinel atoms formula_new_eqs =
   (* dont add atom on that path as it would be doubly added by prune_binop/and_binop then *)
   SatUnsat.list_fold atoms ~init:formula_new_eqs ~f:(fun formula_new_eqs atom ->
-      prune_atom ~depth atom formula_new_eqs ~add_term:false )
+      prune_atom ~depth ?sentinel atom formula_new_eqs ~add_term:false )
 
 
 let infinite_loop_checker_prune_binop bop tx ty t formula =
@@ -356,7 +377,7 @@ let infinite_loop_checker_prune_binop bop tx ty t formula =
   {formula with phi}
 
 
-let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y formula =
+let prune_binop ?(depth = 0) ?sentinel ~negated (bop : Binop.t) ?(need_atom = false) x y formula =
   let tx = Term.of_operand x in
   let ty = Term.of_operand y in
   let t = Term.of_binop bop tx ty in
@@ -374,7 +395,7 @@ let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y f
      important to do [prune_atoms] *first* otherwise it might become trivial. For instance adding [x
      = 4] would prune [4 = 4] and so not add anything to [formula.conditions] instead of adding [x =
      4]. *)
-  prune_atoms ~depth atoms (formula, RevList.empty)
+  prune_atoms ~depth ?sentinel atoms (formula, RevList.empty)
   >>= Intervals.and_binop ~negated bop x y ~need_atom
 
 
@@ -600,7 +621,7 @@ let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var
   in
   let add_conditions conditions_foreign init =
     IContainer.fold_of_pervasives_map_fold Atom.Map.fold conditions_foreign ~init
-      ~f:(fun (acc_f, phi_new_eqs) (atom_foreign, depth) ->
+      ~f:(fun (acc_f, phi_new_eqs) (atom_foreign, {depth}) ->
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
         let phi_new_eqs =
           prune_atom ~depth:(depth + 1) atom phi_new_eqs ~add_term:true |> sat_value_exn
@@ -656,7 +677,7 @@ end = struct
 
   let subst_var_atoms_for_conditions ~precondition_vocabulary subst atoms =
     Atom.Map.fold
-      (fun atom depth atoms' ->
+      (fun atom origin atoms' ->
         let changed, atom' =
           Atom.fold_subst_variables atom ~init:false ~f_subst:(fun changed v ->
               if Var.Set.mem v precondition_vocabulary then (changed, VarSubst v)
@@ -673,8 +694,8 @@ end = struct
           | Unsat unsat_info ->
               raise_notrace (Contradiction unsat_info)
           | Sat atoms'' ->
-              add_conditions (atoms'', depth) atoms'
-        else add_condition (atom', depth) atoms' )
+              add_conditions (atoms'', origin) atoms'
+        else add_condition (atom', origin) atoms' )
       atoms Atom.Map.empty
 
 
@@ -942,7 +963,7 @@ module DeadVariables = struct
       let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
       L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
       Atom.Map.filter
-        (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
+        (fun atom _origin -> not (Atom.has_var_notin closed_prunable_vars atom))
         formula.conditions
     in
     Sat ({conditions; phi}, vars_to_keep)
@@ -1208,12 +1229,14 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
-let is_manifest ~is_allocated formula =
+let is_manifest ?(discount_sentinels = false) ~is_allocated formula =
   Atom.Map.for_all
-    (fun atom depth ->
+    (fun atom {depth; sentinel} ->
       let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
       is_ground
-      || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
+      || (not (Language.curr_language_is Erlang))
+         && Int.equal depth 0
+         && not (discount_sentinels && sentinel)
       ||
       match Atom.get_as_var_neq_zero atom with
       | Some x ->
@@ -1257,7 +1280,7 @@ let get_constant_condition_depth formula v =
     match t with Const _ | String _ | Var _ | Linear _ -> true | _ -> false
   in
   Atom.Map.fold
-    (fun atom depth depth_opt ->
+    (fun atom {depth} depth_opt ->
       match (atom : Atom.t) with
       | Equal (t1, t2)
         when is_linear t1 && is_linear t2
@@ -1275,7 +1298,8 @@ let raise_depth_of_conditions_on v ~depth formula =
   { formula with
     conditions=
       Atom.Map.mapi
-        (fun atom depth' -> if mentions_v atom then Int.max depth depth' else depth')
+        (fun atom origin ->
+          if mentions_v atom && depth > origin.depth then {depth; sentinel= false} else origin )
         formula.conditions }
 
 
@@ -1409,9 +1433,10 @@ let pp_conditions_explained pp_var fmt {conditions} =
 let join_conditions conditions_lhs conditions_rhs =
   let conditions_join =
     Atom.Map.merge
-      (fun _atom depth1 depth2 ->
+      (fun _atom origin1 origin2 ->
         (* keep only atoms present on both sides, with the min of their call depths *)
-        Option.both depth1 depth2 |> Option.map ~f:(fun (depth1, depth2) -> Int.min depth1 depth2) )
+        Option.both origin1 origin2
+        |> Option.map ~f:(fun (origin1, origin2) -> merge_condition_origins origin1 origin2) )
       conditions_lhs conditions_rhs
   in
   let atoms_not_in ~not_in:atoms_not_in atoms =
@@ -1474,7 +1499,8 @@ type path_stamp = {path_cond: int Atom.Map.t; atom_set: Atom.Set.t; term_set: Te
 [@@deriving compare, equal]
 
 let pp_path_cond fmt cond =
-  if Atom.Map.is_empty cond then F.pp_print_string fmt "(empty)" else pp_conditions Var.pp fmt cond
+  if Atom.Map.is_empty cond then F.pp_print_string fmt "(empty)"
+  else pp_conditions Var.pp fmt (Atom.Map.map (fun depth -> {depth; sentinel= false}) cond)
 
 
 let pp_atom_set fmt set =

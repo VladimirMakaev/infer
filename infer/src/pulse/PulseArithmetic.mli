@@ -69,6 +69,7 @@ val eval_unop :
 
 val prune_binop :
      ?depth:int
+  -> ?sentinel:bool
   -> negated:bool
   -> Binop.t
   -> ?ifkind:bool
@@ -106,7 +107,7 @@ val is_known_zero : AbductiveDomain.t -> AbstractValue.t -> bool
 val occurs_in_linear_equation_rhs : AbductiveDomain.t -> AbstractValue.t -> bool
 (** see {!PulseFormula.occurs_in_linear_equation_rhs} *)
 
-val is_manifest : AbductiveDomain.Summary.t -> bool
+val is_manifest : ?discount_sentinels:bool -> AbductiveDomain.Summary.t -> bool
 (** whether the state is *manifest* according to {!PulseFormula.is_manifest}, with an additional
     condition that some equalities path conditions may be represented implicitly by having several
     edges pointing to the same value in the precondition; if the pre exhibits sharing that means

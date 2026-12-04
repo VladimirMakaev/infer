@@ -829,6 +829,128 @@ let unsigned_comparison_cases condition : Exp.t list list =
       [[condition]]
 
 
+(** the largest finite [float] *)
+let float_max = Int32.float_of_bits 0x7f7fffffl
+
+(** whether [q] is the largest value of type [typ] if [above], its smallest one otherwise. Types
+    whose ends are ordinary values are left out: those narrower than [int] (a byte of [0xFF]), and
+    zero as the smallest unsigned value. *)
+let is_end_of_range (typ : Typ.t) ~above q =
+  match typ.desc with
+  | Tint ikind -> (
+    match (integral_cast_range typ, PulseContext.integer_widths ()) with
+    | Some (lower, upper), Some widths
+      when IntegerWidths.width_of_ikind widths ikind >= IntegerWidths.width_of_ikind widths IInt ->
+        if above then Q.equal q (Q.of_bigint upper)
+        else (not (Typ.ikind_is_unsigned ikind)) && Q.equal q (Q.of_bigint lower)
+    | _ ->
+        false )
+  | Tfloat ((FFloat | FDouble) as fkind) -> (
+      let q = if above then q else Q.neg q in
+      QSafeCapped.is_rational q
+      &&
+      let d = Q.to_float q in
+      match fkind with
+      | FFloat ->
+          (* a [float] holds the literal it is given rounded to single precision *)
+          Float.equal (Int32.float_of_bits (Int32.bits_of_float d)) float_max
+      | FDouble | FLongDouble ->
+          Float.equal d Float.max_finite_value )
+  | _ ->
+      false
+
+
+let is_same_arithmetic_type (typ1 : Typ.t) (typ2 : Typ.t) =
+  match (typ1.desc, typ2.desc) with
+  | Tint ikind1, Tint ikind2 ->
+      Typ.equal_ikind ikind1 ikind2
+  | Tfloat FFloat, Tfloat FFloat | Tfloat FDouble, Tfloat FDouble ->
+      true
+  | _ ->
+      false
+
+
+(** the type of the value held by [id] and the variable it was loaded from, if [pdesc] defines [id]
+    exactly once, by a load or a call *)
+let ident_definition pdesc id =
+  Procdesc.fold_instrs pdesc ~init:`Undefined ~f:(fun acc _node (instr : Sil.instr) ->
+      let definition =
+        match instr with
+        | Load {id= id'; e; typ} when Ident.equal id id' ->
+            Some (typ, match e with Lvar pvar -> Some pvar | _ -> None)
+        | Call ((id', typ), _, _, _, _) when Ident.equal id id' ->
+            Some (typ, None)
+        | _ ->
+            None
+      in
+      match (definition, acc) with
+      | None, _ ->
+          acc
+      | Some definition, `Undefined ->
+          `Defined definition
+      | Some _, (`Defined _ | `Ambiguous) ->
+          `Ambiguous )
+  |> function `Defined definition -> Some definition | `Undefined | `Ambiguous -> None
+
+
+(** whether [pvar] is a local variable that [pdesc] assigns more than once: a bound that the
+    procedure updates, not a named constant *)
+let is_updated_local pdesc pvar =
+  (not (Pvar.is_global pvar))
+  && (not
+        (List.exists (Procdesc.get_pvar_formals pdesc) ~f:(fun (formal, _) ->
+             Pvar.equal formal pvar ) ) )
+  && Procdesc.fold_instrs pdesc ~init:0 ~f:(fun stores _node (instr : Sil.instr) ->
+         match instr with
+         | Store {e1= Lvar pvar'} when Pvar.equal pvar pvar' ->
+             stores + 1
+         | _ ->
+             stores )
+     >= 2
+
+
+(** Whether assuming the outcome [negated] of the ordering comparison [exp_lhs bop exp_rhs] is a
+    search failing to beat its seed: one operand is read from a local variable that the procedure
+    updates and that holds the end of the range of its type, the other operand has the same type,
+    and the outcome needs the latter to be at that end too. On the first iteration of
+    [best = FLT_MAX; for (...) if (x < best) { best = x; ... }], it needs [x] to be the sentinel
+    itself, which it is chosen never to be. A bound written in the test, as in [if (x >= INT_MAX)],
+    is a deliberate test of that end and is not a seed. *)
+let is_search_seed_failure pdesc astate ~negated (bop : Binop.t) (exp_lhs, lhs_op) (exp_rhs, rhs_op)
+    =
+  (* [other] must be at least the seed if [above], at most the seed otherwise *)
+  let fails_to_beat_seed ~above (exp_other : Exp.t) (exp_seed : Exp.t) seed_op =
+    match (exp_other, exp_seed, seed_op) with
+    | Var id_other, Var id_seed, `ValueOrigin seed ->
+        PulseArithmetic.as_constant_q astate (ValueOrigin.value seed)
+        |> Option.exists ~f:(fun q ->
+            (* every end of a range considered has a magnitude of at least [INT_MAX]: check this
+               before looking at the procedure *)
+            Q.geq (Q.abs q) (Q.of_int 2147483647)
+            &&
+            match (ident_definition pdesc id_seed, ident_definition pdesc id_other) with
+            | Some (typ, Some pvar), Some (typ_other, _) ->
+                is_same_arithmetic_type typ typ_other
+                && is_end_of_range typ ~above q && is_updated_local pdesc pvar
+            | _ ->
+                false )
+    | _ ->
+        false
+  in
+  let lhs_above =
+    match (bop, negated) with
+    | (Gt | Ge), false | (Lt | Le), true ->
+        Some true
+    | (Lt | Le), false | (Gt | Ge), true ->
+        Some false
+    | _ ->
+        None
+  in
+  Option.exists lhs_above ~f:(fun above ->
+      fails_to_beat_seed ~above exp_lhs exp_rhs rhs_op
+      || fails_to_beat_seed ~above:(not above) exp_rhs exp_lhs lhs_op )
+
+
 let prune pdesc path location ~condition astate =
   let rec prune_aux ~negated exp astate =
     match (exp : Exp.t) with
@@ -880,9 +1002,12 @@ let prune pdesc path location ~condition astate =
             | `ValueOrigin vo ->
                 ValueOrigin.hist vo
           in
+          let sentinel =
+            is_search_seed_failure pdesc astate ~negated bop (exp_lhs, lhs_op) (exp_rhs, rhs_op)
+          in
           let++ astate =
-            PulseArithmetic.prune_binop ~negated bop ~ifkind:true (to_op lhs_op) (to_op rhs_op)
-              astate
+            PulseArithmetic.prune_binop ~sentinel ~negated bop ~ifkind:true (to_op lhs_op)
+              (to_op rhs_op) astate
           in
           let hist =
             match (to_hist lhs_op, to_hist rhs_op) with

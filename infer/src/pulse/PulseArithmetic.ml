@@ -82,9 +82,9 @@ let eval_unop ret unop v astate =
       Formula.and_equal_unop ret unop (AbstractValueOperand v) phi )
 
 
-let prune_binop ?depth ~negated binop ?ifkind:(need_atom = false) lhs rhs astate =
+let prune_binop ?depth ?sentinel ~negated binop ?ifkind:(need_atom = false) lhs rhs astate =
   map_path_condition astate ~f:(fun phi ->
-      Formula.prune_binop ?depth ~negated binop ~need_atom lhs rhs phi )
+      Formula.prune_binop ?depth ?sentinel ~negated binop ~need_atom lhs rhs phi )
 
 
 let and_equal_string_concat ret lhs rhs astate =
@@ -125,8 +125,9 @@ let occurs_in_linear_equation_rhs astate v =
   Formula.occurs_in_linear_equation_rhs astate.AbductiveDomain.path_condition v
 
 
-let is_manifest summary =
-  Formula.is_manifest (AbductiveDomain.Summary.get_path_condition summary) ~is_allocated:(fun v ->
+let is_manifest ?discount_sentinels summary =
+  Formula.is_manifest ?discount_sentinels (AbductiveDomain.Summary.get_path_condition summary)
+    ~is_allocated:(fun v ->
       AbductiveDomain.Summary.is_heap_allocated summary v
       || AbductiveDomain.Summary.get_must_be_valid v summary |> Option.is_some )
   && not (AbductiveDomain.Summary.pre_heap_has_assumptions summary)
