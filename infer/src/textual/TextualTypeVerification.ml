@@ -1051,9 +1051,24 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
       ; dfs_stack= [pdesc.start]
       ; errors }
     in
-    visit_next () init
+    let _, state = visit_next () init in
+    (* C and Java keep the blocks that no path from the entry reaches, as their native frontends
+       do. Each is type checked in turn, once; a block whose check finds an error is dropped as
+       before, so code that verified still verifies *)
+    let lang = TextualDecls.lang decls in
+    if Textual.Lang.is_c lang || Textual.Lang.equal lang Java then
+      List.fold pdesc.nodes ~init:state ~f:(fun (state : state) (node : Node.t) ->
+          if NodeName.Map.mem node.label state.typechecked_nodes then state
+          else
+            let _, checked = visit_next () {state with dfs_stack= [node.label]} in
+            if
+              phys_equal checked.errors state.errors
+              && phys_equal checked.assigned_at_least_twice state.assigned_at_least_twice
+            then checked
+            else state )
+    else state
   in
-  let _, {errors= new_errors; typechecked_nodes; assigned_at_least_twice} = typecheck_nodes () in
+  let {errors= new_errors; typechecked_nodes; assigned_at_least_twice} = typecheck_nodes () in
   if (not (Ident.Map.is_empty assigned_at_least_twice)) && restore_ssa_fuel > 0 then
     let pdesc = restore_ssa_transform pdesc assigned_at_least_twice in
     let restore_ssa_fuel = restore_ssa_fuel - 1 in
@@ -1070,7 +1085,8 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
         assigned_at_least_twice new_errors
     in
     let nodes =
-      (* note: this filter also removes nodes that are not reachable from the entry node *)
+      (* note: outside C and Java, this filter also removes nodes that are not reachable from the
+         entry node *)
       List.filter_map pdesc.nodes ~f:(fun node ->
           NodeName.Map.find_opt node.Node.label typechecked_nodes )
     in
