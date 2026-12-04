@@ -531,5 +531,5 @@ expression:
           Exp.Closure {proc; captured; params; attributes}
         else syntax_error ()
      }
-  | LABRACKET typ=typ RABRACKET
-    { Exp.Typ typ }
+  | LABRACKET at=annotated_typ RABRACKET
+    { Exp.Typ (Typ.merge_attrs_into_ptr at) }
