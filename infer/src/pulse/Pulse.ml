@@ -3285,6 +3285,66 @@ let python_register_info_per_source_lines proc_desc initial invariant_map =
           SourcePrinter.add_info_after ~sourcefile:loc.file ~line:loc.line ~info ) )
 
 
+(* Whether no path can leave the procedure, proven from its CFG alone: no path from the start
+   node, over normal and exceptional edges, reaches the exit node or the exception sink. A prune on
+   a constant false condition passes nothing on; clang ends every loop, [for (;;)] included, with a
+   [PRUNE(!1)] branch to the code after it. Some ways out have no edge in a clang CFG, so reaching
+   one counts as leaving: a [throw], which falls through to the next statement; a statement clang
+   skipped untranslated, such as a computed [goto]; inline assembly, which may be an [asm goto].
+   Messaging nil returns, and so does calling a coroutine, at its first suspension: those
+   procedures are never classified. *)
+let never_leaves proc_desc =
+  let proc_name = Procdesc.get_proc_name proc_desc in
+  Language.curr_language_is Clang
+  && (not (Procname.is_objc_instance_method proc_name))
+  && (not (Procdesc.get_attributes proc_desc).ProcAttributes.is_cpp_coroutine)
+  &&
+  let exit_node = Procdesc.get_exit_node proc_desc in
+  let exn_sink = Procdesc.get_exn_sink proc_desc in
+  let leaves_without_edge (instr : Sil.instr) =
+    match instr with
+    | Call (_, Const (Cfun callee), _, _, _) ->
+        List.mem ~equal:Procname.equal
+          BuiltinDecl.[objc_cpp_throw; __infer_skip; __infer_skip_gcc_asm_stmt]
+          callee
+    | _ ->
+        false
+  in
+  let rec is_constant (exp : Exp.t) ~value =
+    match exp with
+    | Const (Cint i) ->
+        Bool.equal value (not (IntLit.iszero i))
+    | UnOp (Unop.LNot, exp, _) ->
+        is_constant exp ~value:(not value)
+    | _ ->
+        false
+  in
+  let passes_nothing_on instrs =
+    Instrs.exists instrs ~f:(function
+      | Sil.Prune (cond, _, _, _) ->
+          is_constant cond ~value:false
+      | _ ->
+          false )
+  in
+  let visited = Procdesc.NodeHashSet.create 16 in
+  let rec can_leave = function
+    | [] ->
+        false
+    | node :: todo when Procdesc.NodeHashSet.mem visited node ->
+        can_leave todo
+    | node :: todo ->
+        Procdesc.NodeHashSet.add node visited ;
+        let instrs = Procdesc.Node.get_instrs node in
+        Procdesc.Node.equal node exit_node
+        || Option.exists exn_sink ~f:(Procdesc.Node.equal node)
+        || Instrs.exists instrs ~f:leaves_without_edge
+        || can_leave
+             ( if passes_nothing_on instrs then todo
+               else Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node @ todo )
+  in
+  not (can_leave [Procdesc.get_start_node proc_desc])
+
+
 let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let proc_attrs = Procdesc.get_attributes proc_desc in
@@ -3425,6 +3485,34 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
           (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id exit_node) invariant_map)
       in
       let exit_esink_summaries = PulseSummary.join summaries_for_exit summaries_at_exn_sink in
+      let exit_esink_summaries =
+        (* An empty summary is read by callers as an unknown call, which they continue past. When
+           no path can leave, end the path instead: the procedure is [noreturn] without saying so,
+           and gets the exit that a declared one gets at its call sites. Left alone: a procedure
+           declared [noreturn], which callers already end the path at, and a summary that dropped
+           disjuncts, which callers continue past because of the drop. *)
+        if
+          List.is_empty exit_esink_summaries.PulseSummary.pre_post_list
+          && (not (NonDisjDomain.Summary.has_dropped_disjuncts exit_esink_summaries.non_disj))
+          && (not proc_attrs.ProcAttributes.is_no_return)
+          && never_leaves proc_desc
+        then (
+          L.d_printfln "no path leaves %a, summarising it as an exit" Procname.pp proc_name ;
+          let exit =
+            { ExecutionDomain.location
+            ; kind= ExecutionDomain.exit_kind_of_no_return_callee proc_name
+            ; fatal_callee= Some proc_name
+            ; failure_origins= Attribute.FailureOriginSet.empty }
+          in
+          let pre_post_list =
+            List.filter_map (fst initial) ~f:(fun (exec_state, path) ->
+                PulseSummary.force_exit_program ~ignore_leaks:true ~exit analysis_data path location
+                  exec_state
+                |> SatUnsat.sat )
+          in
+          {exit_esink_summaries with PulseSummary.pre_post_list} )
+        else exit_esink_summaries
+      in
       report_on_and_return_summaries exit_esink_summaries )
 
 
