@@ -286,6 +286,79 @@ module AtomicInteger = struct
       store_backing_int path location this_address (new_value, Hist.add_event event new_hist) astate
     in
     PulseOperations.write_id ret_id (old_int, Hist.add_event event old_hist) astate
+
+
+  (** the argument of [operator=(T)] converted to [T]. Pulse evaluates the implicit conversion to
+      [bool] and symbolic integral casts as the identity, so normalise the former and forget the
+      value of the latter rather than store and return a value [T] cannot hold. *)
+  let converted_arg ({exp; typ; arg_payload= value, hist} : _ FuncArg.t) astate =
+    match (typ.Typ.desc, exp) with
+    | Tint IBool, _ ->
+        let++ astate, value =
+          PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Ne (AbstractValueOperand value)
+            (ConstOperand (Cint IntLit.zero)) astate
+        in
+        (astate, (value, hist))
+    | (Tint _ | Tfloat _), Cast _ when Option.is_none (PulseArithmetic.as_constant_q astate value)
+      ->
+        Sat (Ok (astate, (AbstractValue.mk_fresh (), hist)))
+    | _ ->
+        Sat (Ok (astate, (value, hist)))
+
+
+  (** [operator=(T)] is [store(T)] that returns the stored value *)
+  let assign_value this_address arg : model_no_non_disj =
+   fun {path; location; ret= ret_id, _} astate ->
+    let<**> astate, (value, hist) = converted_arg arg astate in
+    let hist = Hist.add_call path location "std::atomic::operator=()" hist in
+    let<+> astate = store_backing_int path location this_address (value, hist) astate in
+    PulseOperations.write_id ret_id (value, hist) astate
+
+
+  (** marks the object of an atomic that a running thread may write, see [Thread] *)
+  let shared_with_thread =
+    Fieldname.make
+      (Typ.CStruct (QualifiedCppName.of_list ["std"; "atomic"]))
+      "__infer_model_shared_with_thread"
+
+
+  let is_shared_with_thread this_address astate =
+    Memory.find_edge_opt this_address Dereference astate
+    |> Option.exists ~f:(fun (obj, _) ->
+        Option.is_some (Memory.find_edge_opt obj (FieldAccess shared_with_thread) astate) )
+
+
+  (** where another thread may write the atomic, what this one assigned is not what it reads back,
+      so the call keeps the semantics it has without this model *)
+  let assign (this : _ FuncArg.t) (arg : _ FuncArg.t) : model =
+   fun ({analysis_data; path; location; callee_procname; ret} as model_data) astate non_disj ->
+    if is_shared_with_thread (fst this.arg_payload) astate then
+      let results, non_disj, _, _ =
+        PulseCallOperations.call analysis_data path location callee_procname ~ret
+          ~actuals:[(this.arg_payload, this.typ); (arg.arg_payload, arg.typ)]
+          ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+      in
+      (results, non_disj)
+    else (assign_value this.arg_payload arg model_data astate, non_disj)
+
+
+  let std_atomic_base = QualifiedCppName.Match.of_fuzzy_qual_names ["std::__atomic_base"]
+
+  (** libc++ declares [operator=(T)] on [std::atomic] itself, which derives from
+      [std::__atomic_base], the object the other models store to. libstdc++'s [std::atomic] for
+      [bool], pointers and the primary template keep an [std::__atomic_base] or a plain value in a
+      member instead, so a store through [this] there would not be seen by the loads. The class name
+      and the arity are checked before the type environment. *)
+  let derives_from_atomic_base (tenv, callee) class_name =
+    String.equal
+      (String.lsplit2 class_name ~on:'<' |> Option.value_map ~f:fst ~default:class_name)
+      "atomic"
+    && Int.equal (List.length (Procname.get_parameters callee)) 1
+    && Procname.get_class_type_name callee
+       |> Option.bind ~f:(Tenv.lookup tenv)
+       |> Option.exists ~f:(fun {Struct.supers} ->
+           List.exists supers ~f:(fun super ->
+               QualifiedCppName.Match.match_qualifiers std_atomic_base (Typ.Name.qual_name super) ) )
 end
 
 (* Model bookkeeping must not look like a write by the program: [Memory.add_edge] marks its
@@ -1485,7 +1558,12 @@ module Thread = struct
                 |> AddressAttributes.add_all obj
                      (Attributes.singleton (UnknownEffect (reason, hist))) )
           in
-          link path location hist (fst this.arg_payload) written astate
+          let* astate = link path location hist (fst this.arg_payload) written astate in
+          PulseResult.list_fold written ~init:astate ~f:(fun astate obj ->
+              PulseOperations.write_field path location ~ref:(obj, hist)
+                AtomicInteger.shared_with_thread
+                ~obj:(AbstractValue.mk_fresh (), hist)
+                astate )
         in
         (map_continue start results, non_disj)
     | _ ->
@@ -5945,6 +6023,9 @@ let simple_matchers =
       $--> AtomicInteger.load |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "store" <>$ capt_arg_payload $+ capt_arg_payload
       $+ capt_arg_payload $--> AtomicInteger.store |> with_non_disj
+    ; -"std" &:: "__atomic_base" &:: "operator=" <>$ capt_arg $+ capt_arg $--> AtomicInteger.assign
+    ; -"std" &::+ AtomicInteger.derives_from_atomic_base &:: "operator=" <>$ capt_arg $+ capt_arg
+      $--> AtomicInteger.assign
     ; -"std" &:: "__atomic_base" &:: "operator++" <>$ capt_arg_payload
       $--> AtomicInteger.operator_plus_plus_pre |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "operator++" <>$ capt_arg_payload $+ capt_arg_payload
