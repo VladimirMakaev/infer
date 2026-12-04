@@ -2541,6 +2541,7 @@ int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
 //@atd   ~is_copy_constructor : bool;
 //@atd   ~is_move_constructor : bool;
 //@atd   ~is_empty_user_provided_constructor : bool;
+//@atd   ~is_trivial_destructor : bool;
 //@atd   ?constructor_is_nothrow : bool option;
 //@atd   ~cxx_ctor_initializers : cxx_ctor_initializer list;
 //@atd   ~overriden_methods : decl_ref list;
@@ -2589,6 +2590,10 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
     return true;
   };
   bool IsEmptyUserConstructor = IsEmptyUserProvidedConstructor(C);
+  // A trivial destructor does nothing. Clang gives it no body, also when it is
+  // declared as defaulted on its first declaration.
+  const auto *Dtor = dyn_cast<CXXDestructorDecl>(D);
+  bool IsTrivialDestructor = Dtor && Dtor->isTrivial();
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {
@@ -2618,7 +2623,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   ObjectScope Scope(OF,
                     IsVirtual + IsStatic + isConst + isCopyAssignment +
                         isCopyConstructor + isMoveConstructor + IsEmptyUserConstructor +
-                        HasCtorInitializers + (OB != OE) +
+                        IsTrivialDestructor + HasCtorInitializers + (OB != OE) +
                         HasConstructorExceptionSpec);
 
   OF.emitFlag("is_virtual", IsVirtual);
@@ -2628,6 +2633,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   OF.emitFlag("is_copy_constructor", isCopyConstructor);
   OF.emitFlag("is_move_constructor", isMoveConstructor);
   OF.emitFlag("is_empty_user_provided_constructor", IsEmptyUserConstructor);
+  OF.emitFlag("is_trivial_destructor", IsTrivialDestructor);
   if (HasConstructorExceptionSpec) {
     OF.emitTag("constructor_is_nothrow");
     OF.emitBoolean(ConstructorIsNothrow);

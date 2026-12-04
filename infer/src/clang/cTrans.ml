@@ -1989,9 +1989,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       ~return:res_trans_call.return all_res_trans
 
 
-  and cxx_method_construct_call_trans trans_state_pri result_trans_callee params_stmt si
-      function_type ~is_cpp_call_virtual ~is_injected_destructor extra_res_trans ~is_inherited_ctor
-      =
+  and cxx_method_construct_call_trans ?(is_trivial_destructor = false) trans_state_pri
+      result_trans_callee params_stmt si function_type ~is_cpp_call_virtual ~is_injected_destructor
+      extra_res_trans ~is_inherited_ctor =
     let context = trans_state_pri.context in
     let sil_loc = CLocation.location_of_stmt_info context.translation_unit_context.source_file si in
     let callee_pname = Option.value_exn result_trans_callee.method_name in
@@ -2027,7 +2027,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let call_flags =
           { CallFlags.default with
             cf_virtual= is_cpp_call_virtual
-          ; cf_injected_destructor= is_injected_destructor }
+          ; cf_injected_destructor= is_injected_destructor
+          ; cf_caller_ret_annots=
+              (if is_trivial_destructor then [CallFlags.trivial_destructor] else []) }
         in
         let res_trans_call =
           create_call_instr trans_state_pri function_type sil_method actual_params sil_loc
@@ -2283,8 +2285,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     assert (Option.is_some res_trans_callee.method_name) ;
     let is_cpp_call_virtual = res_trans_callee.is_cpp_call_virtual in
-    cxx_method_construct_call_trans trans_state_pri res_trans_callee [] si' StdTyp.void
-      ~is_injected_destructor ~is_cpp_call_virtual None ~is_inherited_ctor:false
+    (* the declaration this call refers to: another class of the same name, in an inline namespace
+       or in another translation unit, may have a destructor with effects *)
+    let is_trivial_destructor =
+      CAst_utils.get_decl destructor_decl_ref.Clang_ast_t.dr_decl_pointer
+      |> Option.exists ~f:CMethodProperties.is_cpp_trivial_destructor
+    in
+    cxx_method_construct_call_trans ~is_trivial_destructor trans_state_pri res_trans_callee [] si'
+      StdTyp.void ~is_injected_destructor ~is_cpp_call_virtual None ~is_inherited_ctor:false
 
 
   and is_receiver_instance = function `Instance | `SuperInstance -> true | _ -> false

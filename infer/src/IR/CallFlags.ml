@@ -36,21 +36,28 @@ type t =
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
             the callee's [ret_annots] when checkers consult nullability. Also carries the facts
-            below that the clang frontend knows about the [delete] expression a call comes from. *)
-  }
+            below that the clang frontend knows about the expression a call comes from. *) }
 [@@deriving compare, equal, hash, normalize]
 
 let destroying_delete = {Annot.class_name= "__infer_destroying_delete"; parameters= []}
 
 let virtual_delete = {Annot.class_name= "__infer_virtual_delete"; parameters= []}
 
-let call_facts = [("destroying_delete", destroying_delete); ("virtual_delete", virtual_delete)]
+let trivial_destructor = {Annot.class_name= "__infer_trivial_destructor"; parameters= []}
+
+let call_facts =
+  [ ("destroying_delete", destroying_delete)
+  ; ("virtual_delete", virtual_delete)
+  ; ("trivial_destructor", trivial_destructor) ]
+
 
 let has_annot annot {cf_caller_ret_annots} = List.exists cf_caller_ret_annots ~f:(Annot.equal annot)
 
 let is_destroying_delete = has_annot destroying_delete
 
 let is_virtual_delete = has_annot virtual_delete
+
+let is_trivial_destructor_call = has_annot trivial_destructor
 
 let pp f
     ({ cf_assign_last_arg
