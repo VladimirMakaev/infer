@@ -552,13 +552,15 @@ val initialize_array_after_store :
      ?initialize_backing:bool
   -> tenv:Tenv.t
   -> element_typ:Typ.t
-  -> get_struct_name:(unit -> Typ.Name.t option)
+  -> get_record:(unit -> (AbstractValue.t * Typ.Name.t) option)
   -> AbstractValue.t
   -> AbstractValue.t
   -> t
   -> t
 (** Preserve closed scalar-array defaults after known stores; retain coarse effects elsewhere.
-    [initialize_backing=false] limits the effect to the guarded existing named field. *)
+    [get_record] names the record viewed by the subscript, whose guarded named field is initialized,
+    materializing its cell when absent. [initialize_backing=false] limits the effect to that field.
+*)
 
 val incorporate_new_eqs :
      Formula.new_eqs

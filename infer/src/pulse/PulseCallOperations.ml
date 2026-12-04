@@ -777,16 +777,18 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
               | Tptr _ ->
                   let open IOption.Let_syntax in
                   let* (attrs : ProcAttributes.t) = IRAttributes.load callee_proc_name in
-                  let* record_name, element_typ = attrs.ProcAttributes.cpp_scalar_indexed_return in
+                  let* record_name, element_typ, base_field =
+                    attrs.ProcAttributes.cpp_scalar_indexed_return
+                  in
                   let+ base, _ = List.hd actuals in
-                  (record_name, element_typ, base)
+                  (record_name, element_typ, base_field, base)
               | _ ->
                   None
             in
             match indexed_return with
-            | Some (record_name, element_typ, base) ->
-                PulseOperations.write_id_indexed_return ~proc_desc ~record_name ~element_typ ~base
-                  (fst ret) return_val_hist post
+            | Some (record_name, element_typ, base_field, base) ->
+                PulseOperations.write_id_indexed_return ~tenv ~proc_desc ~record_name ~element_typ
+                  ~base_field ~base (fst ret) return_val_hist post
             | None ->
                 PulseOperations.write_id (fst ret) return_val_hist post )
         | None ->

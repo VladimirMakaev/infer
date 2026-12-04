@@ -211,6 +211,31 @@ let scalar_indexed_return tenv (ms : CMethodSignature.t) (fbody : Clang_ast_t.st
     | _ ->
         false
   in
+  let this_record_name (stmt : Clang_ast_t.stmt) =
+    match unparen stmt with
+    | `CXXThisExpr (_, _, this_info) -> (
+      match CType_decl.get_type_from_expr_info this_info tenv with
+      | {Typ.desc= Tptr ({Typ.desc= Tstruct record_name}, Pk_pointer)} ->
+          Some record_name
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  (* The first declared field shares the record's address, so [(&this->first)[i]] views the
+     record like [reinterpret_cast<T*>(this)[i]]; another field's address does not. The proof
+     records which of the two the subscript is based on. *)
+  let first_field record_name decl_ref =
+    match Tenv.lookup tenv record_name with
+    | Some {Struct.fields= {name= first} :: _} ->
+        let name_info, _, _ = CAst_utils.get_info_from_decl_ref decl_ref in
+        Option.some_if
+          ( Typ.Name.equal (Fieldname.get_class_name first) record_name
+          && String.equal (Fieldname.get_field_name first) name_info.Clang_ast_t.ni_name )
+          first
+    | Some _ | None ->
+        None
+  in
   let prove_return expr =
     match (fst ms.CMethodSignature.ret_type, expr) with
     | ( { Typ.desc=
@@ -220,14 +245,19 @@ let scalar_indexed_return tenv (ms : CMethodSignature.t) (fbody : Clang_ast_t.st
            && Typ.equal element_typ (CType_decl.get_type_from_expr_info info tenv) -> (
       match unparen base with
       | `CXXReinterpretCastExpr (_, [source], cast_info, _, _, _) -> (
-        match (CType_decl.get_type_from_expr_info cast_info tenv, unparen source) with
-        | {Typ.desc= Tptr (cast_element, Pk_pointer)}, `CXXThisExpr (_, _, source_info)
-          when Typ.equal cast_element element_typ -> (
-          match CType_decl.get_type_from_expr_info source_info tenv with
-          | {Typ.desc= Tptr ({Typ.desc= Tstruct record_name}, Pk_pointer)} ->
-              Some (record_name, element_typ)
-          | _ ->
-              None )
+        match CType_decl.get_type_from_expr_info cast_info tenv with
+        | {Typ.desc= Tptr (cast_element, Pk_pointer)} when Typ.equal cast_element element_typ ->
+            this_record_name source
+            |> Option.map ~f:(fun record_name -> (record_name, element_typ, None))
+        | _ ->
+            None )
+      | `UnaryOperator (_, [member], _, {Clang_ast_t.uoi_kind= `AddrOf}) -> (
+        match unparen member with
+        | `MemberExpr (_, [object_], _, {Clang_ast_t.mei_decl_ref; mei_is_arrow= true}) ->
+            let open IOption.Let_syntax in
+            let* record_name = this_record_name object_ in
+            let+ field = first_field record_name mei_decl_ref in
+            (record_name, element_typ, Some field)
         | _ ->
             None )
       | _ ->
@@ -240,13 +270,14 @@ let scalar_indexed_return tenv (ms : CMethodSignature.t) (fbody : Clang_ast_t.st
   match (ms.CMethodSignature.class_param, (fst ms.CMethodSignature.ret_type).Typ.desc) with
   | Some _, Tptr ({Typ.desc= Tint _ | Tfloat _ | Tptr _}, Pk_lvalue_reference) -> (
     match List.concat_map fbody ~f:returns |> List.map ~f:prove_return with
-    | Some (record_name, element_typ) :: rest
+    | Some ((record_name, element_typ, base_field) as proof) :: rest
       when List.for_all rest
              ~f:
-               (Option.exists ~f:(fun (other_record, other_element) ->
-                    Typ.Name.equal record_name other_record && Typ.equal element_typ other_element )
-               ) ->
-        Some (record_name, element_typ)
+               (Option.exists ~f:(fun (other_record, other_element, other_base) ->
+                    Typ.Name.equal record_name other_record
+                    && Typ.equal element_typ other_element
+                    && Option.equal Fieldname.equal base_field other_base ) ) ->
+        Some proof
     | _ ->
         None )
   | _ ->

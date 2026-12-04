@@ -389,41 +389,123 @@ let write_deref path ?must_be_valid_reason ?volatile_access location ~ref:addr_t
     addr_trace_obj astate
 
 
-let struct_name_at_address proc_desc address astate =
-  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+(* The objects denoted by the struct-typed locals and formals, and by the pointees of the
+   struct-pointer ones. *)
+let typed_record_roots proc_desc astate =
   let candidates =
     Procdesc.get_pvar_formals proc_desc
     @ List.map (Procdesc.get_locals proc_desc) ~f:(fun (local : ProcAttributes.var_data) ->
         (Pvar.mk local.name (Procdesc.get_proc_name proc_desc), local.typ) )
   in
-  List.fold candidates ~init:`None ~f:(fun found (pvar, typ) ->
-      let object_at_address =
-        Option.bind
-          (Stack.find_opt (Var.of_pvar pvar) astate)
-          ~f:(fun origin ->
-            let cell = ValueOrigin.value origin in
-            match typ.Typ.desc with
-            | Tstruct name ->
-                Some (cell, name)
-            | Tptr ({desc= Tstruct name}, _) ->
-                Memory.find_edge_opt cell Dereference astate
-                |> Option.map ~f:(fun (value, _) -> (value, name))
-            | _ ->
-                None )
-      in
-      match object_at_address with
-      | Some (object_address, name) when AbstractValue.equal (repr object_address) (repr address)
-        -> (
+  List.filter_map candidates ~f:(fun (pvar, typ) ->
+      Option.bind
+        (Stack.find_opt (Var.of_pvar pvar) astate)
+        ~f:(fun origin ->
+          let cell = ValueOrigin.value origin in
+          match typ.Typ.desc with
+          | Tstruct name ->
+              Some (cell, name)
+          | Tptr ({desc= Tstruct name}, _) ->
+              Memory.find_edge_opt cell Dereference astate
+              |> Option.map ~f:(fun (value, _) -> (value, name))
+          | _ ->
+              None ) )
+
+
+(* The record type of the unique typed root at [address], a representative. *)
+let unique_struct_name repr roots address =
+  List.fold roots ~init:`None ~f:(fun found (object_address, name) ->
+      if AbstractValue.equal (repr object_address) address then
         match found with
         | `None ->
             `One name
         | `One previous when Typ.Name.equal previous name ->
             found
         | `One _ | `Several ->
-            `Several )
-      | _ ->
-          found )
+            `Several
+      else found )
   |> function `One name -> Some name | `None | `Several -> None
+
+
+let struct_name_at_address proc_desc address astate =
+  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  unique_struct_name repr (typed_record_roots proc_desc astate) (repr address)
+
+
+let first_field_name tenv name =
+  match Tenv.lookup tenv name with
+  | Some {Struct.fields= {name= field} :: _} ->
+      Some field
+  | Some _ | None ->
+      None
+
+
+(* The unique typed root of type [name] whose [field] cell is [address], a representative. Only
+   roots of that type are probed, each with one lookup. *)
+let root_of_field_cell repr roots ~name ~field address astate =
+  List.fold roots ~init:`None ~f:(fun found (root, root_name) ->
+      if Typ.Name.equal root_name name then
+        let root = repr root in
+        if
+          Memory.find_edge_opt root (FieldAccess field) astate
+          |> Option.exists ~f:(fun (cell, _) -> AbstractValue.equal (repr cell) address)
+        then
+          match found with
+          | `None ->
+              `One root
+          | `One previous when AbstractValue.equal previous root ->
+              found
+          | `One _ | `Several ->
+              `Several
+        else found
+      else found )
+  |> function `One root -> Some (root, name) | `None | `Several -> None
+
+
+(* The record viewed from its first field [field], when [field] is the first declared field of
+   [name] and the elements are not characters: a character may be copied while indeterminate, so
+   a store through such a view may leave the field indeterminate. *)
+let first_field_view tenv repr roots ~element_typ ~name ~field address astate =
+  if
+    (not (Typ.is_char element_typ))
+    && Option.exists (first_field_name tenv name) ~f:(Fieldname.equal field)
+  then root_of_field_cell repr roots ~name ~field address astate
+  else None
+
+
+(* A scalar subscript views a typed record when its base is the record's address or, written as
+   [(&v.x)[i]], the cell of its first declared field: the first member of a standard-layout record
+   shares its address. The second form is recognized from the store's own address expression, so
+   an unrelated base costs no search. Whether an index names a field is still decided by the
+   dense-layout guard at the store. *)
+let record_view_at_address tenv proc_desc ~element_typ ~lhs_exp address astate =
+  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let address = repr address in
+  let roots = typed_record_roots proc_desc astate in
+  if List.exists roots ~f:(fun (root, _) -> AbstractValue.equal (repr root) address) then
+    unique_struct_name repr roots address |> Option.map ~f:(fun name -> (address, name))
+  else
+    match (lhs_exp : Exp.t) with
+    | Lindex (Lfield (_, field, {desc= Tstruct name}), _) ->
+        first_field_view tenv repr roots ~element_typ ~name ~field address astate
+    | _ ->
+        None
+
+
+(* The record a certified returned reference views, given the base its proof names: the record
+   itself, or its first field. Only that view's address is accepted, so the two index-zero views
+   of one record cannot be confused after an address comparison equates them. *)
+let certified_record_view tenv proc_desc ~record_name ~element_typ ~base_field address astate =
+  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let address = repr address in
+  let roots = typed_record_roots proc_desc astate in
+  match base_field with
+  | None ->
+      unique_struct_name repr roots address
+      |> Option.bind ~f:(fun name ->
+          Option.some_if (Typ.Name.equal record_name name) (address, record_name) )
+  | Some field ->
+      first_field_view tenv repr roots ~element_typ ~name:record_name ~field address astate
 
 
 let indexed_return_certificate proc_desc (var : Var.t) =
@@ -441,43 +523,51 @@ let indexed_return_certificate proc_desc (var : Var.t) =
       None
 
 
-let write_deref_with_origin ~tenv ~proc_desc ~element_typ path ?volatile_access location ~ref ~obj
-    (astate : t) =
+let write_deref_with_origin ~tenv ~proc_desc ~element_typ ~lhs_exp path ?volatile_access location
+    ~ref ~obj (astate : t) =
   let+ (astate : t) =
     write_deref path ?volatile_access location ~ref:(ValueOrigin.addr_hist ref) ~obj astate
   in
   let array_origin =
     match (ref : ValueOrigin.t) with
     | InMemory {src= addr, _; access= ArrayAccess (_, index)} ->
-        Some (addr, index, true)
+        Some
+          ( addr
+          , index
+          , true
+          , fun () -> record_view_at_address tenv proc_desc ~element_typ ~lhs_exp addr astate )
     | OnStack {var} -> (
       match Stack.find_opt var astate with
       | Some (InMemory {src= addr, _; access= ArrayAccess (proof_typ, index); dest})
         when Typ.equal proof_typ element_typ
-             && Option.exists (indexed_return_certificate proc_desc var)
-                  ~f:(fun (record_name, captured_typ) ->
-                    Typ.equal captured_typ proof_typ
-                    && Option.exists
-                         (struct_name_at_address proc_desc addr astate)
-                         ~f:(Typ.Name.equal record_name) )
              && AbstractValue.equal
                   (Formula.get_var_repr astate.AbductiveDomain.path_condition (fst dest))
                   (Formula.get_var_repr astate.AbductiveDomain.path_condition
-                     (ValueOrigin.value ref) ) ->
-          Some (addr, index, false)
+                     (ValueOrigin.value ref) ) -> (
+          let view =
+            let open IOption.Let_syntax in
+            let* record_name, captured_typ, base_field = indexed_return_certificate proc_desc var in
+            if Typ.equal captured_typ proof_typ then
+              certified_record_view tenv proc_desc ~record_name ~element_typ ~base_field addr astate
+            else None
+          in
+          match view with
+          | Some view ->
+              Some (addr, index, false, fun () -> Some view)
+          | None ->
+              None )
       | _ ->
           None )
     | InMemory _ | Unknown _ ->
         None
   in
   match array_origin with
-  | Some (addr, index, initialize_backing) ->
+  | Some (addr, index, initialize_backing, get_record) ->
       (* A subscript store can initialize a scalar passed by address, e.g. [p[0] = 42]. Keep the
          existing coarse backing-location effect at the actual store, not address computation.
          [Lindex] uses [void] in its access key; the SIL store supplies its scalar type. *)
       AbductiveDomain.initialize_array_after_store ~initialize_backing ~tenv ~element_typ
-        ~get_struct_name:(fun () -> struct_name_at_address proc_desc addr astate)
-        addr index astate
+        ~get_record addr index astate
   | None ->
       astate
 
@@ -976,34 +1066,54 @@ let write_load_id id vo astate = Stack.add (Var.of_id id) vo astate
 let write_id id addr_hist astate = Stack.add (Var.of_id id) (ValueOrigin.unknown addr_hist) astate
 
 (* The certificate supplies the erased element type; the applied summary supplies the existing
-   address/index relation. Several distinct indices naming the return address give no proof. *)
-let write_id_indexed_return ~proc_desc ~record_name ~element_typ ~base id dest (astate : t) =
+   address/index relation. The returned subscript is based on the record itself or, for
+   [(&this->first)[i]], on the cell of its first declared field. Several distinct bases or indices
+   naming the return address give no proof. *)
+let write_id_indexed_return ~tenv ~proc_desc ~record_name ~element_typ ~base_field ~base id dest
+    (astate : t) =
   let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
   let base_addr = repr (fst base) in
-  let origin =
+  (* The subscript's base named by the proof: the record itself, or its first field. Edges under
+     the other view are not consulted, even when an address comparison made them equal. *)
+  let view =
     if
       Option.exists
         (struct_name_at_address proc_desc base_addr astate)
         ~f:(Typ.Name.equal record_name)
     then
-      Memory.fold_edges base_addr astate ~init:`None ~f:(fun found (access, (cell, _)) ->
-          match access with
-          | ArrayAccess (_, index) when AbstractValue.equal (repr cell) (repr (fst dest)) -> (
-            match found with
-            | `None ->
-                `One index
-            | `One previous when AbstractValue.equal (repr previous) (repr index) ->
-                found
-            | `One _ | `Several ->
-                `Several )
-          | _ ->
-              found )
-      |> function
-      | `One index ->
-          ValueOrigin.InMemory {src= base; access= ArrayAccess (element_typ, index); dest}
-      | `None | `Several ->
-          ValueOrigin.unknown dest
-    else ValueOrigin.unknown dest
+      match base_field with
+      | None ->
+          Some base
+      | Some field when Option.exists (first_field_name tenv record_name) ~f:(Fieldname.equal field)
+        ->
+          Memory.find_edge_opt base_addr (FieldAccess field) astate
+      | Some _ ->
+          None
+    else None
+  in
+  let origin =
+    match view with
+    | Some ((view_addr, _) as view) -> (
+        let view_addr = repr view_addr in
+        Memory.fold_edges view_addr astate ~init:`None ~f:(fun found (access, (cell, _)) ->
+            match access with
+            | ArrayAccess (_, index) when AbstractValue.equal (repr cell) (repr (fst dest)) -> (
+              match found with
+              | `None ->
+                  `One index
+              | `One previous when AbstractValue.equal (repr previous) (repr index) ->
+                  found
+              | `One _ | `Several ->
+                  `Several )
+            | _ ->
+                found )
+        |> function
+        | `One index ->
+            ValueOrigin.InMemory {src= view; access= ArrayAccess (element_typ, index); dest}
+        | `None | `Several ->
+            ValueOrigin.unknown dest )
+    | None ->
+        ValueOrigin.unknown dest
   in
   Stack.add (Var.of_id id) origin astate
 

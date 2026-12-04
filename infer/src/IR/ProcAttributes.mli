@@ -59,8 +59,10 @@ type t =
   ; is_cpp_copy_assignment: bool  (** true if the procedure is a copy assignment *)
   ; is_cpp_copy_ctor: bool  (** true if the procedure is a copy constructor *)
   ; is_cpp_coroutine: bool  (** true if the procedure is a C++ coroutine *)
-  ; cpp_scalar_indexed_return: (Typ.Name.t * Typ.t) option
-        (** capture proof of a scalar subscript reference returned from a whole-record view *)
+  ; cpp_scalar_indexed_return: (Typ.Name.t * Typ.t * Fieldname.t option) option
+        (** capture proof of a scalar subscript reference returned from a whole-record view: the
+            record, the element type, and the subscript's base, either the record itself or its
+            first field *)
   ; is_cpp_virtual: bool  (** true if the procedure is a virtual C++ method *)
   ; is_override: bool
         (** clang says this method overrides one it inherits: a non-empty [xmdi_overriden_methods]

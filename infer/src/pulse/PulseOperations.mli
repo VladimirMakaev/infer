@@ -225,15 +225,19 @@ val write_id : Ident.t -> AbstractValue.t * ValueHistory.t -> t -> t
 (** does not record the value origin, unlike [write_load_id], so only use for return values *)
 
 val write_id_indexed_return :
-     proc_desc:Procdesc.t
+     tenv:Tenv.t
+  -> proc_desc:Procdesc.t
   -> record_name:Typ.Name.t
   -> element_typ:Typ.t
+  -> base_field:Fieldname.t option
   -> base:AbstractValue.t * ValueHistory.t
   -> Ident.t
   -> AbstractValue.t * ValueHistory.t
   -> t
   -> t
-(** Preserve a capture-certified scalar indexed-return origin for the actual store only. *)
+(** Preserve a capture-certified scalar indexed-return origin for the actual store only.
+    [base_field] is the subscript base named by the proof: the record itself, or that first field.
+*)
 
 val write_load_id : Ident.t -> ValueOrigin.t -> t -> t
 
@@ -284,6 +288,7 @@ val write_deref_with_origin :
      tenv:Tenv.t
   -> proc_desc:Procdesc.t
   -> element_typ:Typ.t
+  -> lhs_exp:Exp.t
   -> PathContext.t
   -> ?volatile_access:bool
   -> Location.t

@@ -520,6 +520,11 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
           next qt_type_ptr
       | Some (ElaboratedType (_, {eti_named_type= Some {qt_type_ptr}})) ->
           next qt_type_ptr
+      | Some (SubstTemplateTypeParmType {ti_desugared_type= Some type_ptr}) ->
+          (* A class template member declared with a template parameter, e.g. [T x]. Templates
+             are instantiated with canonical arguments, so the replacement carries no typedef
+             attribute to lose; the member's own attributes are checked below. *)
+          next type_ptr
       | Some (PointerType (info, {qt_type_ptr})) when plain_pointee (depth - 1) qt_type_ptr ->
           Some info.ti_pointer
       | _ ->
@@ -558,6 +563,21 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
           Option.is_some (plain_type depth type_ptr)
   in
   let declarations = get_struct_decls definition_decl in
+  (* Members under different access control may be laid out in any order relative to each
+     other, so such a record does not have the standard layout this proof relies on. *)
+  let one_access_control =
+    match
+      List.filter_map declarations ~f:(function
+        | FieldDecl ({di_access}, _, _, _) ->
+            Some di_access
+        | _ ->
+            None )
+    with
+    | first :: rest ->
+        List.for_all rest ~f:(Poly.equal first)
+    | [] ->
+        true
+  in
   let field_types =
     List.filter_map declarations ~f:(function
       | FieldDecl ({di_attributes}, _, {qt_type_ptr}, {fldi_bit_width_expr}) ->
@@ -579,7 +599,7 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
     | _ ->
         false
   in
-  not_union
+  not_union && one_access_control
   && List.is_empty decl_info.di_attributes
   && Option.for_all cxx_record_decl_info ~f:(fun info ->
       List.is_empty info.xrdi_bases && List.is_empty info.xrdi_vbases )

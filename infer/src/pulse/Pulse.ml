@@ -2568,8 +2568,9 @@ module PulseTransferFunctions = struct
                        ~dst:lhs_addr_hist astate )
               | _ ->
                   Sat
-                    (PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ path
-                       ~volatile_access loc ~ref:lhs_value_origin ~obj:(rhs_addr, hist) astate )
+                    (PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ
+                       ~lhs_exp path ~volatile_access loc ~ref:lhs_value_origin
+                       ~obj:(rhs_addr, hist) astate )
             in
             let* astate =
               PulseRetainCycleChecker.check_retain_cycles_store tenv loc (rhs_addr, hist) astate

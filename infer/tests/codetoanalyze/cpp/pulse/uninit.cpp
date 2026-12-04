@@ -162,6 +162,27 @@ float FP_fieldptr_offset() {
   return v.y;
 }
 
+// The first field shares the record's address, so indexing from it names the
+// fields in order.
+float first_field_subscript_ok() {
+  Vec3 v;
+  (&v.x)[1] = 2;
+  return v.y;
+}
+
+float first_field_subscript_unwritten_bad() {
+  Vec3 v;
+  (&v.x)[1] = 2;
+  return v.z;
+}
+
+// Another field's address is not the record's: this writes y, not x.
+float other_field_subscript_bad() {
+  Vec3 v;
+  (&v.y)[0] = 2;
+  return v.x;
+}
+
 // Same scalar types alone do not prove dense member layout.
 struct Padded {
   float x;
@@ -350,6 +371,294 @@ float returned_reference_loop_in_callee_ok() {
   Vec3 v;
   initialize_loop_via_returned_reference(v);
   return v.x + v.y + v.z;
+}
+
+// The callee never names the fields, so the indexed stores must create them for
+// the caller to see them initialized.
+void initialize_unnamed_fields(Vec3& v) {
+  v[0] = 1;
+  v[1] = 2;
+  v[2] = 3;
+}
+
+float unnamed_fields_in_callee_ok() {
+  Vec3 v;
+  initialize_unnamed_fields(v);
+  return v.x + v.y + v.z;
+}
+
+void initialize_unnamed_xy(Vec3& v) {
+  v[0] = 1;
+  v[1] = 2;
+}
+
+float unnamed_xy_in_callee_bad() {
+  Vec3 v;
+  initialize_unnamed_xy(v);
+  return v.z;
+}
+
+// Accessors indexing from the address of the first field.
+struct FirstFieldVec3 {
+  float x, y, z;
+  FirstFieldVec3() = default;
+  FirstFieldVec3(float a, float b, float c) {
+    at(0) = a;
+    at(1) = b;
+    at(2) = c;
+  }
+  FirstFieldVec3(float a, float b) {
+    at(0) = a;
+    at(1) = b;
+  }
+  FirstFieldVec3& operator=(const FirstFieldVec3&) = default;
+  float& at(int i) { return (&x)[i]; }
+  float& from_y(int i) { return (&y)[i]; }
+};
+
+float first_field_accessor_ok() {
+  FirstFieldVec3 v;
+  v.at(0) = 1;
+  v.at(1) = 2;
+  v.at(2) = 3;
+  return v.x + v.y + v.z;
+}
+
+void assign_first_field_ctor_ok(FirstFieldVec3& out,
+                                float a,
+                                float b,
+                                float c) {
+  out = FirstFieldVec3(a, b, c);
+}
+
+float read_first_field_ctor_ok(float a, float b, float c) {
+  FirstFieldVec3 v(a, b, c);
+  return v.x + v.y + v.z;
+}
+
+float partial_first_field_ctor_bad(float a, float b) {
+  FirstFieldVec3 v(a, b);
+  return v.z;
+}
+
+float first_field_symbolic_index_bad(int i) {
+  FirstFieldVec3 v;
+  v.at(i) = 1;
+  return v.x;
+}
+
+float other_field_accessor_bad() {
+  FirstFieldVec3 v;
+  v.from_y(0) = 1;
+  return v.x;
+}
+
+template <class T>
+struct FirstFieldTVec3 {
+  T x, y, z;
+  FirstFieldTVec3() = default;
+  FirstFieldTVec3(T a, T b, T c) {
+    at(0) = a;
+    at(1) = b;
+    at(2) = c;
+  }
+  FirstFieldTVec3& operator=(const FirstFieldTVec3&) = default;
+  T& at(int i) { return (&x)[i]; }
+};
+
+void assign_template_first_field_ctor_ok(FirstFieldTVec3<float>& out,
+                                         float a,
+                                         float b,
+                                         float c) {
+  out = FirstFieldTVec3<float>(a, b, c);
+}
+
+float template_first_field_unwritten_bad(float a) {
+  FirstFieldTVec3<float> v;
+  v.at(0) = a;
+  return v.y;
+}
+
+struct FirstFieldSubscriptVec3 {
+  float x, y, z;
+  FirstFieldSubscriptVec3(float a, float b, float c) {
+    (&x)[0] = a;
+    (&x)[1] = b;
+    (&x)[2] = c;
+  }
+};
+
+float read_first_field_subscript_ctor_ok(float a, float b, float c) {
+  FirstFieldSubscriptVec3 v(a, b, c);
+  return v.x + v.y + v.z;
+}
+
+// An address comparison can equate the two index-zero views of one record. Each
+// accessor's proof names its own base, so the store is still recognized.
+struct Pair {
+  int x, y;
+  int& field(int i) { return (&x)[i]; }
+  int& cast(int i) { return reinterpret_cast<int*>(this)[i]; }
+};
+
+int compare_first_then_cast_ok() {
+  Pair p;
+  if (&p.field(0) != &p.cast(0)) {
+    return 42;
+  }
+  p.cast(0) = 1;
+  return p.x;
+}
+
+int compare_cast_then_first_ok() {
+  Pair p;
+  if (&p.cast(0) != &p.field(0)) {
+    return 42;
+  }
+  p.field(0) = 1;
+  return p.x;
+}
+
+// A character may be copied while indeterminate, so storing one through a view
+// does not show that the field holds a value, and reading it as an int is
+// undefined.
+struct Bytes {
+  unsigned char x, y;
+  unsigned char& field(int i) { return (&x)[i]; }
+  unsigned char& cast(int i) {
+    return reinterpret_cast<unsigned char*>(this)[i];
+  }
+};
+
+int promote_indeterminate_bad() {
+  unsigned char source;
+  Bytes b;
+  b.field(0) = source;
+  return b.x;
+}
+
+// Copying an indeterminate character is defined, but Pulse reports it.
+void FP_write_indeterminate_byte(Bytes& b) {
+  unsigned char source;
+  b.cast(0) = source;
+}
+
+int promote_indeterminate_in_callee_bad() {
+  Bytes b;
+  FP_write_indeterminate_byte(b);
+  return b.x;
+}
+
+// Hence character stores through the first field are not recognized at all.
+int FP_byte_first_field_accessor() {
+  Bytes b;
+  b.field(0) = 1;
+  return b.x;
+}
+
+// Fields under different access control have no fixed relative order, so an
+// index past the first field names none of them.
+class MixedAccess {
+ public:
+  int x;
+  int& at(int i) { return (&x)[i]; }
+  int read_y() const { return y; }
+
+ private:
+  int y;
+};
+
+int mixed_access_unwritten_bad() {
+  MixedAccess m;
+  m.at(0) = 0;
+  m.at(1) = 1;
+  return m.read_y();
+}
+
+// An address keeps a bounded number of edges (--pulse-recency-limit), so a
+// recognized store must not add one that drops another field's state: y is
+// never written.
+struct Wide {
+  int x;
+  int f01, f02, f03, f04, f05, f06, f07, f08, f09, f10;
+  int f11, f12, f13, f14, f15, f16, f17, f18, f19, f20;
+  int f21, f22, f23, f24, f25, f26, f27, f28, f29, f30;
+  int f31, y, f33, f34, f35, f36, f37, f38, f39, f40;
+  int f41, f42, f43, f44, f45, f46, f47, f48, f49, f50;
+  int f51, f52, f53, f54, f55, f56, f57, f58, f59, f60;
+  int f61, f62, f63;
+  void initialize_x() { reinterpret_cast<int*>(this)[0] = 1; }
+};
+
+int wide_direct_keeps_y_bad() {
+  Wide p;
+  p.f01 = 1;
+  p.f02 = 1;
+  p.f03 = 1;
+  p.f04 = 1;
+  p.f05 = 1;
+  p.f06 = 1;
+  p.f07 = 1;
+  p.f08 = 1;
+  p.f09 = 1;
+  p.f10 = 1;
+  p.f11 = 1;
+  p.f12 = 1;
+  p.f13 = 1;
+  p.f14 = 1;
+  p.f15 = 1;
+  p.f16 = 1;
+  p.f17 = 1;
+  p.f18 = 1;
+  p.f19 = 1;
+  p.f20 = 1;
+  p.f21 = 1;
+  p.f22 = 1;
+  p.f23 = 1;
+  p.f24 = 1;
+  p.f25 = 1;
+  p.f26 = 1;
+  p.f27 = 1;
+  p.f28 = 1;
+  p.f29 = 1;
+  p.f30 = 1;
+  reinterpret_cast<int*>(&p)[0] = 1;
+  return p.y;
+}
+
+int wide_callee_keeps_y_bad() {
+  Wide p;
+  p.f01 = 1;
+  p.f02 = 1;
+  p.f03 = 1;
+  p.f04 = 1;
+  p.f05 = 1;
+  p.f06 = 1;
+  p.f07 = 1;
+  p.f08 = 1;
+  p.f09 = 1;
+  p.f10 = 1;
+  p.f11 = 1;
+  p.f12 = 1;
+  p.f13 = 1;
+  p.f14 = 1;
+  p.f15 = 1;
+  p.f16 = 1;
+  p.f17 = 1;
+  p.f18 = 1;
+  p.f19 = 1;
+  p.f20 = 1;
+  p.f21 = 1;
+  p.f22 = 1;
+  p.f23 = 1;
+  p.f24 = 1;
+  p.f25 = 1;
+  p.f26 = 1;
+  p.f27 = 1;
+  p.f28 = 1;
+  p.f29 = 1;
+  p.initialize_x();
+  return p.y;
 }
 
 } // namespace indexed_store_field_initialization
