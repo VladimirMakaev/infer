@@ -717,10 +717,11 @@ module ExpBridge = struct
             L.die InternalError "field %a.%a has not been declared" TypeName.pp
               field.enclosing_class FieldName.pp field.name
         | Some field ->
+            (* as in SIL, the type of a field offset is the type of the struct it is a field of *)
             Lfield
               ( {exp= aux exp; is_implicit= false}
               , FieldDeclBridge.to_sil lang field
-              , TypBridge.to_sil lang ~attrs:field.attributes field.typ ) )
+              , TypBridge.to_sil lang (Typ.Struct field.qualified_name.enclosing_class) ) )
       | Index (exp1, exp2) ->
           Lindex (aux exp1, aux exp2)
       | Const const ->
