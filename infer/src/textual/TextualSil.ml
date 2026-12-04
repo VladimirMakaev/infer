@@ -384,6 +384,35 @@ module ConstBridge = struct
         Cfloat f
 end
 
+module GlobalBridge = struct
+  open Global
+
+  let to_sil {name; attributes} =
+    let mangled = VarName.to_mangled name in
+    let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
+    let translation_unit =
+      List.find_map attributes ~f:Attr.find_translation_unit
+      |> Option.map ~f:(SilSourceFile.create ~check_abs_path:false)
+    in
+    SilPvar.mk_global ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
+      ~is_pod:(not (has Attr.Not_pod))
+      ~is_static_local:(has Attr.Static_local) ~is_static_global:(has Attr.Static_global)
+      ~is_constant_array:(has Attr.Constant_array) ~is_const:(has Attr.Const)
+      ~is_volatile:(has Attr.Volatile) ~is_weak:(has Attr.Weak)
+      ~is_thread_local:(has Attr.Thread_local) ?translation_unit mangled
+end
+
+(* The SIL name of a C global initializer [__infer_globals_initializer_g] is
+   [Pvar.get_initializer_pname] of its global [g], which Pulse uses to find it. For a static global,
+   the name carries the CRC of the file defining it, which Textual does not print; it is rebuilt
+   from the declaration of [g]. *)
+let c_global_initializer_procname decls_env name =
+  let open IOption.Let_syntax in
+  let* global_name = String.chop_prefix name ~prefix:Config.clang_initializer_prefix in
+  let* global = TextualDecls.get_global decls_env (VarName.of_string global_name) in
+  SilPvar.get_initializer_pname (GlobalBridge.to_sil global)
+
+
 module ProcDeclBridge = struct
   open ProcDecl
 
@@ -436,7 +465,7 @@ module ProcDeclBridge = struct
         SilProcname.ObjC_Cpp.ObjCClassMethod
 
 
-  let to_sil_tenv lang sourcefile t : SilStruct.tenv_method =
+  let to_sil_tenv ?decls_env lang sourcefile t : SilStruct.tenv_method =
     let method_name = t.qualified_name.name.ProcName.value in
     match (lang : Lang.t) with
     | Java ->
@@ -499,7 +528,9 @@ module ProcDeclBridge = struct
           in
           SilProcname.make_python_builtin builtin |> SilStruct.mk_tenv_method )
     | C ->
-        SilProcname.C (SilProcname.C.from_string t.qualified_name.name.value)
+        let name = t.qualified_name.name.value in
+        Option.bind decls_env ~f:(fun decls_env -> c_global_initializer_procname decls_env name)
+        |> Option.value_or_thunk ~default:(fun () -> SilProcname.C (SilProcname.C.from_string name))
         |> SilStruct.mk_tenv_method
     | Rust ->
         SilProcname.Rust (SilProcname.C.from_string t.qualified_name.name.value)
@@ -556,17 +587,17 @@ module ProcDeclBridge = struct
         L.die InternalError "ObjectiveC not supported yet"
 
 
-  let to_sil lang sourcefile t : Procname.t =
-    let m = to_sil_tenv lang sourcefile t in
+  let to_sil ?decls_env lang sourcefile t : Procname.t =
+    let m = to_sil_tenv ?decls_env lang sourcefile t in
     m.name
 
 
-  let call_to_sil (lang : Lang.t) sourcefile (callsig : ProcSig.t) t : SilProcname.t =
+  let call_to_sil ?decls_env (lang : Lang.t) sourcefile (callsig : ProcSig.t) t : SilProcname.t =
     match lang with
     | Java | Python | C | Rust | Swift | ObjectiveC ->
-        to_sil lang sourcefile t
+        to_sil ?decls_env lang sourcefile t
     | Hack when Option.is_some t.formals_types ->
-        to_sil lang sourcefile t
+        to_sil ?decls_env lang sourcefile t
     | Hack ->
         (* When we translate function calls in Hack, the ProcDecl we get from TextualDecls may have
            unknown args. In such case we need to conjure up a procname with the arity matching that
@@ -577,24 +608,6 @@ module ProcDeclBridge = struct
         let class_name = hack_class_name_to_sil t.qualified_name.enclosing_class in
         let function_name = t.qualified_name.name.value in
         Procname.make_hack ~class_name ~function_name ~arity
-end
-
-module GlobalBridge = struct
-  open Global
-
-  let to_sil {name; attributes} =
-    let mangled = VarName.to_mangled name in
-    let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
-    let translation_unit =
-      List.find_map attributes ~f:Attr.find_translation_unit
-      |> Option.map ~f:(SilSourceFile.create ~check_abs_path:false)
-    in
-    SilPvar.mk_global ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
-      ~is_pod:(not (has Attr.Not_pod))
-      ~is_static_local:(has Attr.Static_local) ~is_static_global:(has Attr.Static_global)
-      ~is_constant_array:(has Attr.Constant_array) ~is_const:(has Attr.Const)
-      ~is_volatile:(has Attr.Volatile) ~is_weak:(has Attr.Weak)
-      ~is_thread_local:(has Attr.Thread_local) ?translation_unit mangled
 end
 
 module FieldDeclBridge = struct
@@ -648,7 +661,7 @@ module StructBridge = struct
               None )
       |> List.map
            ~f:
-             (ProcDeclBridge.to_sil_tenv lang
+             (ProcDeclBridge.to_sil_tenv ~decls_env lang
                 (Textual.SourceFile.create (SilSourceFile.to_string source_file)) )
     in
     let fields =
@@ -689,7 +702,7 @@ module ExpBridge = struct
                 GlobalBridge.to_sil global
             | None ->
                 let mangled = VarName.to_mangled name in
-                let pname = ProcDeclBridge.to_sil lang sourcefile procname in
+                let pname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procname in
                 SilPvar.mk mangled pname
           in
           Lvar pvar
@@ -1029,7 +1042,7 @@ module InstrBridge = struct
               in
               raise (TextualTransformError [{loc; msg}])
         in
-        let pname = ProcDeclBridge.call_to_sil lang sourcefile procsig callee_procdecl in
+        let pname = ProcDeclBridge.call_to_sil ~decls_env lang sourcefile procsig callee_procdecl in
         let result_type =
           TypBridge.to_sil lang ~attrs:callee_procdecl.result_type.attributes
             callee_procdecl.result_type.typ
@@ -1115,7 +1128,9 @@ module TerminatorBridge = struct
 
   let to_sil lang sourcefile decls_env procname pdesc loc (t : t) : Sil.instr list =
     let write_to_ret_var exp =
-      let ret_var = SilPvar.get_ret_pvar (ProcDeclBridge.to_sil lang sourcefile procname) in
+      let ret_var =
+        SilPvar.get_ret_pvar (ProcDeclBridge.to_sil ~decls_env lang sourcefile procname)
+      in
       let ret_type = SilProcdesc.get_ret_type pdesc in
       let e2 = ExpBridge.to_sil lang sourcefile decls_env procname exp in
       Sil.Store {e1= SilExp.Lvar ret_var; typ= ret_type; e2; loc}
@@ -1152,7 +1167,9 @@ module NodeBridge = struct
           []
       | [(id, _typ)] ->
           let sil_param_ident = IdentBridge.to_sil id in
-          let ret_var = SilPvar.get_ret_pvar (ProcDeclBridge.to_sil lang sourcefile procname) in
+          let ret_var =
+            SilPvar.get_ret_pvar (ProcDeclBridge.to_sil ~decls_env lang sourcefile procname)
+          in
           let ret_type = SilProcdesc.get_ret_type pdesc in
           let load_param : Sil.instr =
             Sil.Load
@@ -1333,7 +1350,7 @@ module ProcDescBridge = struct
 
   let attributes lang decls_env ~is_defined ({procdecl; exit_loc} as pdesc) =
     let sourcefile = TextualDecls.source_file decls_env in
-    let sil_procname = ProcDeclBridge.to_sil lang sourcefile procdecl in
+    let sil_procname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl in
     let sil_ret_type =
       TypBridge.to_sil lang ~attrs:procdecl.result_type.attributes procdecl.result_type.typ
     in
