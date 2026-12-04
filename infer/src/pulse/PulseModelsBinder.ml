@@ -416,6 +416,120 @@ module HidlReturn = struct
     @@> assign_ret this
 end
 
+(** The methods of an NDK AIDL interface, [ndk::ICInterface], and of the classes implementing it.
+
+    A transport method returns an [ndk::ScopedAStatus] by value, and every status the generated code
+    hands back is built by an [AStatus_*] factory, which does not return null: an implementation
+    returning a null status would crash the generated stub that writes it to the reply. When the
+    caller cannot see the method's body - a pure virtual interface method, or an implementation
+    defined in another file - the call is unknown and the status it hands back is unconstrained, so
+    a failure path that describes the status passes null to the [_Nonnull] accessors as far as the
+    analysis can tell.
+
+    So such a call keeps every effect of an unknown call, its out-parameters included, and then
+    hands back a fresh non-null [AStatus]. Whether the call succeeded is left unknown. A method with
+    a body is analysed as it is. *)
+module NdkInterface = struct
+  let scoped_astatus =
+    Typ.CppClass
+      { name= QualifiedCppName.of_qual_string "ndk::ScopedAStatus"
+      ; template_spec_info= NoTemplate
+      ; is_union= false }
+
+
+  let has_qual_name qual_name (name : Typ.Name.t) =
+    String.equal (QualifiedCppName.to_qual_string (Typ.Name.qual_name name)) qual_name
+
+
+  (** [ndk::ICInterface], and the class templates every generated stub and proxy derives from:
+      [ndk::BnCInterface<I>] and [ndk::BpCInterface<I>] override methods of [ndk::ICInterface], so
+      they derive from it whatever [I] is. These are checked by name because the type environment of
+      a file need not have them: the frontend records only the names of a class's bases, and a base
+      whose header is not translated is never added. *)
+  let is_ndk_interface_base (name : Typ.Name.t) =
+    match name with
+    | CppClass {name= qual_name; template_spec_info} -> (
+      match (QualifiedCppName.to_qual_string qual_name, template_spec_info) with
+      | "ndk::ICInterface", NoTemplate | ("ndk::BnCInterface" | "ndk::BpCInterface"), Template _ ->
+          true
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let rec derives_from_icinterface tenv ~visited name =
+    is_ndk_interface_base name
+    || (not (Typ.Name.Set.mem name visited))
+       &&
+       match Tenv.lookup tenv name with
+       | Some {Struct.supers} ->
+           let visited = Typ.Name.Set.add name visited in
+           List.exists supers ~f:(derives_from_icinterface tenv ~visited)
+       | None ->
+           false
+
+
+  let is_scoped_astatus_pointer (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        has_qual_name "ndk::ScopedAStatus" name
+    | _ ->
+        false
+
+
+  (** a virtual instance method without a body, of a class that is or implements an NDK interface,
+      returning an [ndk::ScopedAStatus] through the return parameter the frontend adds *)
+  let is_status_call (tenv, (proc_name : Procname.t)) _ =
+    match proc_name with
+    | ObjC_Cpp {kind= CPPMethod _; class_name} ->
+        Option.exists (Attributes.load proc_name)
+          ~f:(fun
+              ({is_defined; is_cpp_virtual; clang_method_kind; has_added_return_param; formals} :
+                ProcAttributes.t )
+            ->
+            (not is_defined) && is_cpp_virtual
+            && ClangMethodKind.equal clang_method_kind CPP_INSTANCE
+            && has_added_return_param
+            && Option.exists (List.last formals) ~f:(fun (_, typ, _) ->
+                is_scoped_astatus_pointer typ )
+            && derives_from_icinterface tenv ~visited:Typ.Name.Set.empty class_name )
+    | _ ->
+        false
+
+
+  (** the pointer an [ndk::ScopedAStatus] owns, named after the class that declares it: the SDK
+      declares it in a base class, whose accessors read it under that name, and the frontend copies
+      it into [ndk::ScopedAStatus]'s fields with that name *)
+  let status_field tenv =
+    Tenv.lookup tenv scoped_astatus
+    |> Option.bind ~f:(fun {Struct.fields} ->
+        List.find_map fields ~f:(fun ({name} : Struct.field) ->
+            Option.some_if (String.equal (Fieldname.get_field_name name) "mT") name ) )
+
+
+  let fresh_status args : model =
+    let open DSL.Syntax in
+    start_named_model "an NDK AIDL interface call returns a status built by a factory"
+    @@ fun () ->
+    let* () =
+      lift_to_monad
+        (lift_model
+           (PulseModelsImport.Basic.skipped_known_call (PulseValueOrigin.addr_hist_args args)) )
+    in
+    match List.last args with
+    | Some {FuncArg.arg_payload= result} -> (
+        let* {analysis_data= {tenv}} = get_data in
+        match status_field tenv with
+        | Some status_field ->
+            let* status = fresh () in
+            prune_ne_zero status @@> store_field ~ref:(to_aval result) status_field status
+        | None ->
+            ret () )
+    | None ->
+        ret ()
+end
+
 (* A HIDL interface is generated as [android::hardware::<package>::V<major>_<minor>::I<Name>] and
    its methods are pure virtual, so there is no body for a model to displace. The concrete classes
    generated alongside it - [BpHw...], [BnHw...], [Bs...] - are deliberately NOT matched: those DO
@@ -452,7 +566,8 @@ let matchers : matcher list =
     -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface
   in
-  [ -"AStatus_newOk" <>--> NdkStatus.new_ok
+  [ +NdkInterface.is_status_call &::.*++> NdkInterface.fresh_status
+  ; -"AStatus_newOk" <>--> NdkStatus.new_ok
   ; -"AStatus_fromExceptionCode" <>$ capt_arg_payload $--> NdkStatus.from_exception_code
   ; -"AStatus_fromExceptionCodeWithMessage"
     <>$ capt_arg_payload $+ any_arg $--> NdkStatus.from_exception_code
