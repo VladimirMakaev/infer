@@ -761,6 +761,9 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       let** post, return_val_opt, subst, hist_map = sat_unsat in
       let post = unbind_variadic_actuals variadic_globals post in
       let post =
+        PulseDeleterFacts.forget_flagged_by_callee tenv path call_loc ~callee_summary ~subst post
+      in
+      let post =
         match (implicit_copy, actuals) with
         | Some {class_name}, ((dst, _), _) :: ((src, _), _) :: _ ->
             copy_uninitialized_fields tenv

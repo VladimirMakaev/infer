@@ -8,13 +8,11 @@
 #include <cstddef>
 #include <memory>
 
-// Known false positives. The std::unique_ptr model of default construction makes the stored
-// pointer null but does not run the deleter's default constructor, so a stateful deleter's fields
-// are unknown afterwards. A container that keeps its bucket count in the deleter of its
-// bucket-array unique_ptr (as libc++'s hash tables do) then has the infeasible state "count > 0
-// and array null", and a read guarded by the count is reported as a null dereference. The FP_ rows
-// disappear when the deleter's constructed state is kept; the _bad control dereferences the
-// default-constructed pointer without a guard and must stay reported.
+// The std::unique_ptr model of default construction makes the stored pointer null and runs the
+// deleter's default constructor when it is confined. A container that keeps its bucket count in
+// the deleter of its bucket-array unique_ptr (as libc++'s hash tables do) then has a count of 0
+// while the array is null, and a read guarded by the count is not reported. The _bad control
+// dereferences the default-constructed pointer without a guard and must stay reported.
 
 namespace unique_ptr_deleter_constructed_state {
 
@@ -29,7 +27,7 @@ struct Buckets {
   std::size_t count() const { return list.get_deleter().n; }
 };
 
-int FP_first_bucket_if_counted_ok() {
+int first_bucket_if_counted_ok() {
   Buckets b;
   if (b.count() > 0) {
     return b.list[0];
@@ -37,7 +35,7 @@ int FP_first_bucket_if_counted_ok() {
   return 0;
 }
 
-int FP_local_first_if_counted_ok() {
+int local_first_if_counted_ok() {
   std::unique_ptr<int[], SizedDeleter> list;
   if (list.get_deleter().n > 0) {
     return list[0];

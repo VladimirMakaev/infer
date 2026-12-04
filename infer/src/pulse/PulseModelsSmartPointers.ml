@@ -1210,32 +1210,36 @@ module UniquePtr = struct
 
   let default_delete = QualifiedCppName.Match.of_fuzzy_qual_names ["std::default_delete"]
 
-  (** the type of the pointer managed by a [unique_ptr], and the kind of its deleter *)
-  let get_pointer_type_and_deleter_kind =
+  (** the element type and the deleter type of a [unique_ptr] *)
+  let get_element_and_deleter_types =
     let matchers : (unit, Typ.t * Typ.t, unit) ProcnameDispatcher.TypName.dispatcher =
       let open ProcnameDispatcher.TypName in
       make_dispatcher
         [ ( -"std" &:: "unique_ptr" < capt_typ &+ capt_typ
           &+...>--> fun elem_typ deleter_typ -> (elem_typ, deleter_typ) ) ]
     in
-    fun tenv typ ->
-      find_element_type_common matchers tenv typ
-      |> Option.map ~f:(fun (elem_typ, (deleter_typ : Typ.t)) ->
-          let pointer_typ, delete = pointer_type_and_delete elem_typ in
-          let kind =
-            match deleter_typ.desc with
-            | Tstruct (CppClass {name})
-              when QualifiedCppName.Match.match_qualifiers default_delete name ->
-                DefaultDelete delete
-            | _ when Typ.is_pointer_to_function deleter_typ ->
-                FunctionPointer
-            | Tstruct class_name
-              when Option.is_some (find_deleter_call_operator tenv class_name ~pointer_typ) ->
-                Functor class_name
-            | _ ->
-                UnknownDeleter
-          in
-          (pointer_typ, kind) )
+    fun tenv typ -> find_element_type_common matchers tenv typ
+
+
+  (** the type of the pointer managed by a [unique_ptr], and the kind of its deleter *)
+  let get_pointer_type_and_deleter_kind tenv typ =
+    get_element_and_deleter_types tenv typ
+    |> Option.map ~f:(fun (elem_typ, (deleter_typ : Typ.t)) ->
+        let pointer_typ, delete = pointer_type_and_delete elem_typ in
+        let kind =
+          match deleter_typ.desc with
+          | Tstruct (CppClass {name})
+            when QualifiedCppName.Match.match_qualifiers default_delete name ->
+              DefaultDelete delete
+          | _ when Typ.is_pointer_to_function deleter_typ ->
+              FunctionPointer
+          | Tstruct class_name
+            when Option.is_some (find_deleter_call_operator tenv class_name ~pointer_typ) ->
+              Functor class_name
+          | _ ->
+              UnknownDeleter
+        in
+        (pointer_typ, kind) )
 
 
   let has_function_pointer_deleter tenv typ =
@@ -1250,6 +1254,422 @@ module UniquePtr = struct
    fun {path; location} astate ->
     let<++> astate = assign_value_nullptr path location this ~desc astate in
     astate
+
+
+  let max_constructor_depth = 4
+
+  (** for each constructor, the result of [is_confined_constructor] and the depth it was computed
+      at: a result at one depth decides deeper (resp. shallower) lookups only when it is false
+      (resp. true) *)
+  let confined_constructors = Procname.Hash.create 16
+
+  let is_unary_move_or_forward =
+    let names = QualifiedCppName.Match.of_fuzzy_qual_names ["std::move"; "std::forward"] in
+    fun callee actuals ->
+      Int.equal (List.length actuals) 1
+      && QualifiedCppName.Match.match_qualifiers names (Procname.get_qualifiers callee)
+
+
+  (** Whether the constructor [procname] depends on nothing but constants and what its caller owns,
+      and changes nothing but the object it constructs and its own locals. It loads only from that
+      object, from its locals, from its formals' own cells and through the formals at
+      [owned_formals] (the positions after [this] of references to objects its caller owns); it
+      stores only into that object and its locals; it calls only the one-argument [std::move] and
+      [std::forward] and constructors of parts of that object that are confined in turn. *)
+  let rec is_confined_constructor ?(owned_formals = []) ~depth procname =
+    let cached =
+      if List.is_empty owned_formals then Procname.Hash.find_opt confined_constructors procname
+      else None
+    in
+    match cached with
+    | Some (confined, at_depth)
+      when (confined && at_depth >= depth) || ((not confined) && at_depth <= depth) ->
+        confined
+    | _ ->
+        let confined =
+          depth <= max_constructor_depth
+          &&
+          match Procdesc.load procname with
+          | None ->
+              false
+          | Some proc_desc -> (
+            match Procdesc.get_formals proc_desc with
+            | (this, _, _) :: other_formals when Mangled.is_this this ->
+                let is_own_var pvar =
+                  (not (Pvar.is_global pvar)) && not (Pvar.is_static_local pvar)
+                in
+                let owned_formal_names =
+                  List.filter_mapi other_formals ~f:(fun i (name, _, _) ->
+                      Option.some_if (List.mem owned_formals i ~equal:Int.equal) name )
+                in
+                let is_owned_reference pvar =
+                  Pvar.is_this pvar
+                  || List.exists owned_formal_names ~f:(fun name ->
+                      Mangled.equal name (Pvar.get_name pvar) )
+                in
+                let rec is_owned owned_ids (exp : Exp.t) =
+                  match exp with
+                  | Var id ->
+                      Ident.Set.mem id owned_ids
+                  | Lvar pvar ->
+                      is_own_var pvar
+                  | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+                      is_owned owned_ids exp
+                  | _ ->
+                      false
+                in
+                (* the identifiers holding the address of an owned object: copies of [this] and of
+                   the owned references, and what [std::move] and [std::forward] return for them;
+                   nodes are not folded in order, so iterate to a fixpoint *)
+                let add_owned_ids owned_ids =
+                  Procdesc.fold_instrs proc_desc ~init:owned_ids
+                    ~f:(fun owned_ids _node (instr : Sil.instr) ->
+                      match instr with
+                      | Load {id; e= Lvar pvar} when is_owned_reference pvar ->
+                          Ident.Set.add id owned_ids
+                      | Call ((ret, _), Const (Cfun callee), ([(arg, _)] as actuals), _, _)
+                        when is_unary_move_or_forward callee actuals && is_owned owned_ids arg ->
+                          Ident.Set.add ret owned_ids
+                      | _ ->
+                          owned_ids )
+                in
+                let rec fixpoint owned_ids =
+                  let owned_ids' = add_owned_ids owned_ids in
+                  if Int.equal (Ident.Set.cardinal owned_ids') (Ident.Set.cardinal owned_ids) then
+                    owned_ids
+                  else fixpoint owned_ids'
+                in
+                let owned_ids = fixpoint Ident.Set.empty in
+                let is_owned = is_owned owned_ids in
+                let is_owned_object (exp : Exp.t) =
+                  match exp with
+                  | Lvar pvar ->
+                      (not (Pvar.is_this pvar)) && is_owned exp
+                  | _ ->
+                      is_owned exp
+                in
+                Procdesc.fold_instrs proc_desc ~init:true
+                  ~f:(fun confined _node (instr : Sil.instr) ->
+                    confined
+                    &&
+                    match instr with
+                    | Load {e} ->
+                        is_owned e
+                    | Store {e1} ->
+                        is_owned_object e1
+                    | Prune _ | Metadata _ ->
+                        true
+                    | Call (_, Const (Cfun callee), actuals, _, _) -> (
+                      match actuals with
+                      | _ when is_unary_move_or_forward callee actuals ->
+                          true
+                      | (receiver, _) :: arguments when Procname.is_constructor callee ->
+                          let owned_formals =
+                            List.filter_mapi arguments ~f:(fun i (argument, _) ->
+                                Option.some_if (is_owned argument) i )
+                          in
+                          is_owned_object receiver
+                          && is_confined_constructor ~owned_formals ~depth:(depth + 1) callee
+                      | _ ->
+                          false )
+                    | Call _ ->
+                        false )
+            | _ ->
+                false )
+        in
+        if List.is_empty owned_formals then
+          Procname.Hash.replace confined_constructors procname (confined, depth) ;
+        confined
+
+
+  (** the argument-free constructor of the deleter of a [unique_ptr] of type [typ], when the deleter
+      class has fields and that constructor is defined and confined *)
+  let get_confined_deleter_constructor tenv typ =
+    let open IOption.Let_syntax in
+    let* _, (deleter_typ : Typ.t) = get_element_and_deleter_types tenv typ in
+    let* class_name =
+      match deleter_typ.desc with
+      | Tstruct (CppClass {name} as class_name)
+        when (not (QualifiedCppName.Match.match_qualifiers default_delete name))
+             && Tenv.mem_supers tenv class_name ~f:(fun _ struct_opt ->
+                 Option.exists struct_opt ~f:(fun {Struct.fields} -> not (List.is_empty fields)) )
+        ->
+          Some class_name
+      | _ ->
+          None
+    in
+    let* {Struct.methods} = Tenv.lookup tenv class_name in
+    let+ constructor =
+      List.find_map methods ~f:(fun {Struct.name= method_name} ->
+          if Procname.is_constructor method_name then
+            let* {ProcAttributes.formals; is_defined} = IRAttributes.load method_name in
+            Option.some_if
+              ( is_defined
+              && Int.equal (List.length formals) 1
+              && is_confined_constructor ~depth:0 method_name )
+              method_name
+          else None )
+    in
+    (class_name, constructor)
+
+
+  (** the [unique_ptr] pointer type an argument stands for *)
+  let unique_ptr_typ (typ : Typ.t) =
+    match typ.desc with Tptr _ -> Some typ | Tstruct _ -> Some (Typ.mk_ptr typ) | _ -> None
+
+
+  (** the deleter class of a [unique_ptr] whose default constructor runs a confined constructor *)
+  let confined_deleter_class tenv typ =
+    Option.bind (unique_ptr_typ typ) ~f:(get_confined_deleter_constructor tenv) |> Option.map ~f:fst
+
+
+  let is_transfer_member class_name method_name (attributes : ProcAttributes.t) =
+    attributes.is_cpp_copy_ctor || attributes.is_cpp_move_ctor || attributes.is_cpp_copy_assignment
+    || String.equal (Procname.get_method method_name) "operator="
+       &&
+       match attributes.formals with
+       | [_; (_, {Typ.desc= Tptr ({desc= Tstruct name}, _)}, _)] ->
+           Typ.Name.equal name class_name
+       | _ ->
+           false
+
+
+  (** When copying or moving a deleter of class [class_name] only copies plain values, leaving the
+      source as it was, the paths of fields to each of those values: its copy and move constructors
+      and assignments are all implicit, it has no base class and its members are scalars or parts of
+      such a class. *)
+  let rec copied_value_paths ~depth tenv class_name =
+    let open IOption.Let_syntax in
+    let* {Struct.fields; supers; methods} =
+      if depth > max_constructor_depth then None else Tenv.lookup tenv class_name
+    in
+    let implicit_transfers =
+      List.for_all methods ~f:(fun {Struct.name= method_name} ->
+          match IRAttributes.load method_name with
+          | Some attributes ->
+              (not (is_transfer_member class_name method_name attributes))
+              || (attributes.is_cpp_implicit && not attributes.is_cpp_deleted)
+          | None ->
+              (not (Procname.is_constructor method_name))
+              && not (String.equal (Procname.get_method method_name) "operator=") )
+    in
+    let* () = Option.some_if (List.is_empty supers && implicit_transfers) () in
+    List.fold fields ~init:(Some []) ~f:(fun paths {Struct.name; typ} ->
+        let* paths in
+        match typ.desc with
+        | (Tint _ | Tfloat _ | Tptr _) when not (Typ.is_reference typ) ->
+            Some ([name] :: paths)
+        | Tstruct member_class ->
+            let+ member_paths = copied_value_paths ~depth:(depth + 1) tenv member_class in
+            List.map member_paths ~f:(fun path -> name :: path) @ paths
+        | _ ->
+            None )
+
+
+  let std_swap = QualifiedCppName.Match.of_fuzzy_qual_names ["std::swap"]
+
+  let is_deleter_reference class_name (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        Typ.Name.equal name class_name
+    | _ ->
+        false
+
+
+  (** Whether [unique_ptr::swap], as the captured library defines it, swaps the deleters with
+      [std::swap] rather than with a [swap] that argument-dependent lookup finds for the class. The
+      deleters may be swapped in a [swap] of a part of the [unique_ptr], e.g. of its implementation
+      class; every procedure involved must have been captured. *)
+  let swaps_deleters_with_std_swap callee_procname class_name =
+    let rec deleter_swaps ~depth procname =
+      let open IOption.Let_syntax in
+      let* () = Option.some_if (depth <= 2) () in
+      let* proc_desc = Procdesc.load procname in
+      Procdesc.fold_instrs proc_desc ~init:(Some []) ~f:(fun swaps _node (instr : Sil.instr) ->
+          let* swaps in
+          match instr with
+          | Call (_, Const (Cfun callee), [(_, typ1); (_, typ2)], _, _)
+            when is_deleter_reference class_name typ1 && is_deleter_reference class_name typ2 ->
+              Some (callee :: swaps)
+          | Call (_, Const (Cfun callee), _, _, _)
+            when String.equal (Procname.get_method callee) "swap"
+                 && not
+                      (QualifiedCppName.Match.match_qualifiers std_swap
+                         (Procname.get_qualifiers callee) ) ->
+              let+ inner_swaps = deleter_swaps ~depth:(depth + 1) callee in
+              inner_swaps @ swaps
+          | _ ->
+              Some swaps )
+    in
+    match deleter_swaps ~depth:0 callee_procname with
+    | Some (_ :: _ as swaps) ->
+        List.for_all swaps ~f:(fun callee ->
+            QualifiedCppName.Match.match_qualifiers std_swap (Procname.get_qualifiers callee) )
+    | _ ->
+        false
+
+
+  let deleter_of path location this astate =
+    PulseOperations.eval_access path Read location this deleter_access astate
+
+
+  let eval_value_path path location deleter fields astate =
+    let* astate, cell =
+      PulseResult.list_fold fields ~init:(astate, deleter) ~f:(fun (astate, addr) field ->
+          PulseOperations.eval_access path Read location addr (FieldAccess field) astate )
+    in
+    let+ astate, value = PulseOperations.eval_access path Read location cell Dereference astate in
+    (astate, (cell, value))
+
+
+  (** the deleter of [arg] may have changed in a way not modelled: forget what its constructor set,
+      here and, through the [constructed] field, in callers *)
+  let invalidate_constructor_facts tenv path location FuncArg.{arg_payload= this; typ} astate =
+    match confined_deleter_class tenv typ with
+    | None ->
+        Ok astate
+    | Some _ ->
+        let+ astate, deleter = deleter_of path location this astate in
+        PulseDeleterFacts.forget tenv path location (fst deleter) astate
+        |> PulseDeleterFacts.set_constructed path location deleter ~constructed:0
+
+
+  (** [into]'s deleter is assigned [from]'s, or exchanged with it when [exchange], by implicit
+      transfers of plain values when [selected_transfer_copies]: copy those values, which carry
+      whether the constructor set them; otherwise forget what the constructor set in both *)
+  let transfer_deleter tenv path location ~selected_transfer_copies ~exchange
+      (FuncArg.{arg_payload= into; typ} as into_arg) (FuncArg.{arg_payload= from} as from_arg)
+      astate =
+    match confined_deleter_class tenv typ with
+    | None ->
+        Ok astate
+    | Some class_name -> (
+      match
+        Option.bind (copied_value_paths ~depth:0 tenv class_name) ~f:(fun paths ->
+            Option.some_if (selected_transfer_copies class_name) paths )
+      with
+      | Some paths ->
+          let* astate, into_deleter = deleter_of path location into astate in
+          let* astate, from_deleter = deleter_of path location from astate in
+          PulseResult.list_fold paths ~init:astate ~f:(fun astate fields ->
+              let* astate, (into_cell, into_value) =
+                eval_value_path path location into_deleter fields astate
+              in
+              let* astate, (from_cell, from_value) =
+                eval_value_path path location from_deleter fields astate
+              in
+              let* astate =
+                PulseOperations.write_deref path location ~ref:into_cell ~obj:from_value astate
+              in
+              if exchange then
+                PulseOperations.write_deref path location ~ref:from_cell ~obj:into_value astate
+              else Ok astate )
+      | None ->
+          let* astate = invalidate_constructor_facts tenv path location into_arg astate in
+          if exchange then invalidate_constructor_facts tenv path location from_arg astate
+          else Ok astate )
+
+
+  (** Whether the call operator of the deleter class, which the model does not run for a deleter
+      with fields, leaves the deleter as it was: it stores nothing through [this] and passes nothing
+      reached from it to a call. *)
+  let call_operator_keeps_deleter tenv class_name ~pointer_typ =
+    let open IOption.Let_syntax in
+    (let* call_operator = find_call_operator tenv class_name ~pointer_typ in
+     let* proc_desc = Procdesc.load call_operator in
+     let+ () =
+       match Procdesc.get_formals proc_desc with
+       | (this, _, _) :: _ when Mangled.is_this this ->
+           Some ()
+       | _ ->
+           None
+     in
+     let rec reaches ids (exp : Exp.t) =
+       match exp with
+       | Var id ->
+           Ident.Set.mem id ids
+       | Lvar pvar ->
+           Pvar.is_this pvar
+       | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) | UnOp (_, exp, _) ->
+           reaches ids exp
+       | BinOp (_, exp1, exp2) ->
+           reaches ids exp1 || reaches ids exp2
+       | _ ->
+           false
+     in
+     (* identifiers holding [this] or what is loaded through it; nodes are not folded in order *)
+     let rec reached ids =
+       let ids' =
+         Procdesc.fold_instrs proc_desc ~init:ids ~f:(fun ids _node (instr : Sil.instr) ->
+             match instr with Load {id; e} when reaches ids e -> Ident.Set.add id ids | _ -> ids )
+       in
+       if Int.equal (Ident.Set.cardinal ids') (Ident.Set.cardinal ids) then ids else reached ids'
+     in
+     let reaches = reaches (reached Ident.Set.empty) in
+     Procdesc.fold_instrs proc_desc ~init:true ~f:(fun keeps _node (instr : Sil.instr) ->
+         keeps
+         &&
+         match instr with
+         | Store {e1} ->
+             not (reaches e1)
+         | Call (_, _, actuals, _, _) ->
+             not (List.exists actuals ~f:(fun (actual, _) -> reaches actual))
+         | _ ->
+             true ) )
+    |> Option.value ~default:false
+
+
+  (** [arg]'s deleter is moved from: implicit transfers of plain values leave it as it was *)
+  let moved_from tenv path location (FuncArg.{typ} as arg) astate =
+    match confined_deleter_class tenv typ with
+    | Some class_name when Option.is_some (copied_value_paths ~depth:0 tenv class_name) ->
+        Ok astate
+    | _ ->
+        invalidate_constructor_facts tenv path location arg astate
+
+
+  (** [unique_ptr()] value-initializes its deleter. Run the argument-free constructor of a deleter
+      with fields when it is confined, so that what it sets is known: a deleter that also records
+      the size of the array it frees says that a null pointer holds no element. Nothing else of the
+      deleter is modelled. *)
+  let default_constructor_and_deleter FuncArg.{arg_payload= this; typ} ~desc : model =
+   fun ( {analysis_data= {tenv} as analysis_data; dispatch_call_eval_args; path; location; ret} as
+         model_data ) astate non_disj ->
+    let astates = default_constructor this ~desc model_data astate in
+    match get_confined_deleter_constructor tenv typ with
+    | None ->
+        (astates, non_disj)
+    | Some (class_name, constructor) ->
+        let construct astate non_disj =
+          bind_sat_result non_disj
+            (Sat (PulseOperations.eval_access path Read location this deleter_access astate))
+            (fun (astate, deleter) ->
+              let constructed, non_disj =
+                dispatch_call_eval_args analysis_data path ret (Const (Cfun constructor))
+                  [mk_fake_arg deleter (Typ.mk_ptr (Typ.mk_struct class_name))]
+                  location CallFlags.default astate non_disj (Some constructor)
+              in
+              ( List.map constructed ~f:(fun exec_state_result ->
+                    PulseResult.map exec_state_result ~f:(function
+                      | ExecutionDomain.ContinueProgram astate ->
+                          ExecutionDomain.ContinueProgram
+                            (PulseDeleterFacts.mark tenv path location deleter astate)
+                      | exec_state ->
+                          exec_state ) )
+              , non_disj ) )
+        in
+        List.fold astates ~init:([], non_disj) ~f:(fun (results, non_disj) exec_state_result ->
+            let constructed, non_disj =
+              match (exec_state_result : ExecutionDomain.t AccessResult.t) with
+              | Ok (ContinueProgram astate) ->
+                  construct astate non_disj
+              | Recoverable (ContinueProgram astate, errors) ->
+                  let constructed, non_disj = construct astate non_disj in
+                  (List.map constructed ~f:(PulseResult.append_errors errors), non_disj)
+              | _ ->
+                  ([exec_state_result], non_disj)
+            in
+            (results @ constructed, non_disj) )
 
 
   let assign_pointer this value ~desc : model_no_non_disj =
@@ -1286,13 +1706,11 @@ module UniquePtr = struct
     (null_case @ non_null_case, non_disj)
 
 
-  (** dispose of the pointer managed by [this] like its deleter does *)
-  let destructor FuncArg.{arg_payload= this; typ} ~desc : model =
+  (** dispose of [value], the pointer [this] managed, like its deleter does *)
+  let dispose_value (FuncArg.{arg_payload= this; typ} as arg) (value_addr, value_hist) ~desc : model
+      =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-    let<*> astate, (value_addr, value_hist) =
-      to_internal_value_deref path Read location this astate
-    in
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     match get_pointer_type_and_deleter_kind tenv typ with
     | Some (pointer_typ, DefaultDelete invalidation) ->
@@ -1304,24 +1722,55 @@ module UniquePtr = struct
           (apply_custom_deleter ~desc (`Value function_pointer) (value, pointer_typ))
           model_data astate non_disj
     | Some (pointer_typ, Functor class_name) ->
-        let<*> astate, deleter =
-          PulseOperations.eval_access path Read location this deleter_access astate
-        in
+        let<*> astate, deleter = deleter_of path location this astate in
+        let astate = PulseDeleterFacts.forget_if_flagged tenv path location (fst deleter) astate in
         if_non_null value_addr
           (apply_custom_deleter ~desc (`Object (class_name, deleter)) (value, pointer_typ))
           model_data astate non_disj
     | Some (pointer_typ, UnknownDeleter) ->
         if_non_null value_addr
-          (apply_custom_deleter ~desc `Unknown (value, pointer_typ))
+          (fun model_data astate non_disj ->
+            let<*> astate =
+              match confined_deleter_class tenv typ with
+              | Some class_name when not (call_operator_keeps_deleter tenv class_name ~pointer_typ)
+                ->
+                  invalidate_constructor_facts tenv path location arg astate
+              | _ ->
+                  Ok astate
+            in
+            apply_custom_deleter ~desc `Unknown (value, pointer_typ) model_data astate non_disj )
           model_data astate non_disj
     | None ->
         L.internal_error "Cannot find template arguments@." ;
         (Basic.ok_continue astate, non_disj)
 
 
+  (** dispose of the pointer managed by [this] like its deleter does *)
+  let dispose (FuncArg.{arg_payload= this} as arg) ~desc : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    bind_sat_result non_disj
+      (Sat (to_internal_value_deref path Read location this astate))
+      (fun (astate, value) -> dispose_value arg value ~desc model_data astate non_disj)
+
+
+  (** the object is gone: forget what the constructor set in its deleter *)
+  let destructor arg ~desc : model =
+   fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
+    let astates, non_disj = dispose arg ~desc model_data astate non_disj in
+    ( List.concat_map astates ~f:(fun exec_state_result ->
+          let<*> exec_state = exec_state_result in
+          match exec_state with
+          | ContinueProgram astate ->
+              let<+> astate = invalidate_constructor_facts tenv path location arg astate in
+              astate
+          | _ ->
+              [Ok exec_state] )
+    , non_disj )
+
+
   let default_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = dispose arg ~desc model_data astate non_disj in
     ( List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
           match exec_state with
@@ -1335,7 +1784,7 @@ module UniquePtr = struct
 
   let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = dispose arg ~desc model_data astate non_disj in
     ( List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
           match exec_state with
@@ -1347,6 +1796,7 @@ module UniquePtr = struct
     , non_disj )
 
 
+  (** the deleter is left as it was *)
   let release this ~desc : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let<*> astate, (old_value_addr, old_value_hist) =
@@ -1359,10 +1809,9 @@ module UniquePtr = struct
 
 
   let get_deleter this ~desc : model_no_non_disj =
-   fun {path; location; ret= ret_id, _} astate ->
-    let<+> astate, (deleter_addr, deleter_hist) =
-      PulseOperations.eval_access path Read location this deleter_access astate
-    in
+   fun {analysis_data= {tenv}; path; location; ret= ret_id, _} astate ->
+    let<+> astate, (deleter_addr, deleter_hist) = deleter_of path location this astate in
+    let astate = PulseDeleterFacts.forget_if_flagged tenv path location deleter_addr astate in
     PulseOperations.write_id ret_id
       (deleter_addr, Hist.add_call path location desc deleter_hist)
       astate
@@ -1375,17 +1824,30 @@ module UniquePtr = struct
     else Ok astate
 
 
-  let move_constructor FuncArg.{arg_payload= this; typ} other ~desc : model_no_non_disj =
+  (** the deleter of [this] is moved from the one of [other], of the same class *)
+  let same_deleter_class tenv FuncArg.{typ= other_typ} class_name =
+    Option.exists (confined_deleter_class tenv other_typ) ~f:(Typ.Name.equal class_name)
+
+
+  let move_constructor (FuncArg.{arg_payload= this; typ} as arg)
+      (FuncArg.{arg_payload= other} as other_arg) ~desc : model_no_non_disj =
    fun {analysis_data= {tenv}; path; location} astate ->
     let<*> astate, value = to_internal_value_deref path Read location other astate in
     let<*> astate = move_deleter tenv path location ~this_typ:typ this other astate in
+    let<*> astate =
+      transfer_deleter tenv path location ~exchange:false
+        ~selected_transfer_copies:(same_deleter_class tenv other_arg)
+        arg other_arg astate
+    in
+    let<*> astate = moved_from tenv path location other_arg astate in
     let<**> astate = assign_value_nullptr path location other ~desc astate in
     let<+> astate, _ = write_value path location this ~value ~desc astate in
     astate
 
 
   (** [operator=(unique_ptr&& other)] is [reset(other.release())] followed by moving the deleter *)
-  let move_assignment (FuncArg.{arg_payload= this; typ} as arg) other ~desc : model =
+  let move_assignment (FuncArg.{arg_payload= this; typ} as arg)
+      (FuncArg.{arg_payload= other} as other_arg) ~desc : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let<**> astate, value = Sat (to_internal_value_deref path Read location other astate) in
@@ -1395,15 +1857,29 @@ module UniquePtr = struct
           let<*> exec_state = exec_state_result in
           match exec_state with
           | ContinueProgram astate ->
-              let<+> astate = move_deleter tenv path location ~this_typ:typ this other astate in
+              let<*> astate = move_deleter tenv path location ~this_typ:typ this other astate in
+              let<*> astate =
+                transfer_deleter tenv path location ~exchange:false
+                  ~selected_transfer_copies:(same_deleter_class tenv other_arg)
+                  arg other_arg astate
+              in
+              let<+> astate = moved_from tenv path location other_arg astate in
               astate
           | _ ->
               [Ok exec_state] )
     , non_disj )
 
 
-  let swap FuncArg.{arg_payload= this; typ} other ~desc : model_no_non_disj =
-   fun ({analysis_data= {tenv}; path; location} as model_data) astate ->
+  let swap (FuncArg.{arg_payload= this; typ} as arg) (FuncArg.{arg_payload= other} as other_arg)
+      ~desc : model_no_non_disj =
+   fun ({analysis_data= {tenv}; path; location; callee_procname} as model_data) astate ->
+    let<*> astate =
+      transfer_deleter tenv path location ~exchange:true
+        ~selected_transfer_copies:(fun class_name ->
+          same_deleter_class tenv other_arg class_name
+          && swaps_deleters_with_std_swap callee_procname class_name )
+        arg other_arg astate
+    in
     let<*> astate =
       if has_function_pointer_deleter tenv typ then
         let* astate, this_deleter = read_deleter path location this astate in
@@ -1416,8 +1892,10 @@ module UniquePtr = struct
 end
 
 (** takes the pointer and the deleter of [unique_ptr&& other] and leaves [other] empty *)
-let take_unique_ptr tenv path location FuncArg.{arg_payload= other; typ= other_typ} ~desc astate =
+let take_unique_ptr tenv path location (FuncArg.{arg_payload= other; typ= other_typ} as other_arg)
+    ~desc astate =
   let fresh_deleter () = (AbstractValue.mk_fresh (), Hist.single_call path location desc) in
+  let=* astate = UniquePtr.moved_from tenv path location other_arg astate in
   let=* astate, deleter_opt =
     match UniquePtr.get_pointer_type_and_deleter_kind tenv other_typ with
     | Some (_, DefaultDelete _) | None ->
@@ -1555,17 +2033,16 @@ let nullable_return ?nullable_origin tenv FuncArg.{arg_payload= this; typ} ~desc
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ (* matchers for unique_ptr *)
-    -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg_payload
-    $--> UniquePtr.default_constructor ~desc:"std::unique_ptr::unique_ptr()"
-    |> with_non_disj
+    -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg
+    $--> UniquePtr.default_constructor_and_deleter ~desc:"std::unique_ptr::unique_ptr()"
     |> observe_matcher ~rule:"std.unique_ptr.unique_ptr.1"
   ; -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg
-    $+ capt_arg_payload_of_typ (-"std" &:: "unique_ptr")
+    $+ capt_arg_of_typ (-"std" &:: "unique_ptr")
     $--> UniquePtr.move_constructor ~desc:"std::unique_ptr::unique_ptr(std::unique_ptr<T>)"
     |> with_non_disj
     |> observe_matcher ~rule:"std.unique_ptr.unique_ptr.2"
   ; -"std" &:: "unique_ptr" &:: "operator=" $ capt_arg
-    $+ capt_arg_payload_of_typ (-"std" &:: "unique_ptr")
+    $+ capt_arg_of_typ (-"std" &:: "unique_ptr")
     $--> UniquePtr.move_assignment ~desc:"std::unique_ptr::operator=(std::unique_ptr<T>)"
     |> observe_matcher ~rule:"std.unique_ptr.assign.1"
   ; -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg_payload $+ capt_arg_payload
@@ -1607,7 +2084,7 @@ let matchers : matcher list =
     $--> dereference ~desc:"std::unique_ptr::operator->()"
     |> with_non_disj
     |> observe_matcher ~rule:"std.unique_ptr.arrow.1"
-  ; -"std" &:: "unique_ptr" &:: "swap" $ capt_arg $+ capt_arg_payload
+  ; -"std" &:: "unique_ptr" &:: "swap" $ capt_arg $+ capt_arg
     $--> UniquePtr.swap ~desc:"std::unique_ptr::swap(std::unique_ptr<T>)"
     |> with_non_disj
     |> observe_matcher ~rule:"std.unique_ptr.swap.1"
