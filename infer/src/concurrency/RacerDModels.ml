@@ -817,19 +817,37 @@ let is_initializer tenv proc_name =
    method returns, so like [requires_capability(mu)] it is a precondition that [mu] is held, which
    is how clang's own thread safety analysis reads it. The release itself is a call-site effect and
    is modelled separately. *)
-let num_required_capabilities proc_name =
+let num_required_capabilities ~touches_locks proc_name =
   if Procname.is_clang proc_name then
     Attributes.load proc_name
-    |> Option.value_map ~default:0 ~f:(fun {ProcAttributes.ret_annots} ->
-        List.sum
-          (module Int)
-          ret_annots
-          ~f:(fun {Annot.class_name; parameters} ->
-            if
-              String.equal class_name Annotations.requires_capability
-              || String.equal class_name Annotations.release_capability
-            then List.length parameters
-            else 0 ) )
+    |> Option.value_map ~default:0 ~f:(fun {ProcAttributes.ret_annots; formals} ->
+        let declared =
+          List.sum
+            (module Int)
+            ret_annots
+            ~f:(fun {Annot.class_name; parameters} ->
+              if
+                String.equal class_name Annotations.requires_capability
+                || String.equal class_name Annotations.release_capability
+              then List.length parameters
+              else 0 )
+        in
+        (* A guard formal describes a caller-held lock only while the body leaves locks alone.
+           Adding its count after an unlock would otherwise cancel the release and hide a race.
+           Explicit capability contracts retain their existing semantics. *)
+        let from_guards =
+          if touches_locks then 0
+          else
+            let tenv = Exe_env.get_proc_tenv proc_name in
+            List.count formals ~f:(fun (_, typ, _) ->
+                match (typ : Typ.t).desc with
+                | Tstruct typename
+                | Tptr ({desc= Tstruct typename}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+                    ConcurrencyModels.is_guard_type tenv typename
+                | _ ->
+                    false )
+        in
+        declared + from_guards )
   else 0
 
 

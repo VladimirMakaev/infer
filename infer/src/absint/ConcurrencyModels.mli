@@ -38,6 +38,11 @@ val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list ->
     no-argument [lock] and [unlock] methods, for a tracked guard with an empty lock-state summary.
     Other ordinary annotated methods keep their body semantics. *)
 
+val is_guard_type : Tenv.t -> Typ.name -> bool
+(** A built-in scope guard or a class annotated [scoped_lockable]. Uses the same built-in list and
+    unmodelled-mutex exclusion as guard construction. This says nothing about an instance's state.
+*)
+
 val get_thread_assert_effect : Procname.t -> thread
 (** In Java, certain methods can be used to assert execution on a specific kind of thread, or return
     a boolean equivalent to such a fact. *)
