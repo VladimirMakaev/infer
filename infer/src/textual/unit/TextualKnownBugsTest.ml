@@ -746,26 +746,6 @@ let%expect_test "T17e: a procedure declared in one file and defined in another k
     |}]
 
 
-let%expect_test "known bug T17h: an aggregate argument is passed by address" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" and g = c_fun "g" in
-  let s_typ = Typ.mk_struct (Typ.CStruct (QualifiedCppName.of_list ["S"])) in
-  let n0 = fresh () in
-  add_proc cfg f ~formals:[]
-    ~locals:[("s", s_typ)]
-    ~ret_type:StdTyp.int
-    [stmt [call n0 StdTyp.int g [(local_var f "s", s_typ)]; ret_store f (Exp.Var n0) StdTyp.int]]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"g(") ;
-  [%expect
-    {|
-    declare g(S) : int
-          n0 = g(&s) @?
-    --
-    Textual: Type Error: expression &s has type *S, while a subtype of S was expected in known_bugs.sil at line 16, column 14
-    |}]
-
-
 let java_class = Typ.Name.Java.from_string "T"
 
 let java_method ?(parameters = []) name ~ret_type =

@@ -146,6 +146,18 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       false
 
 
+(** a C struct or array argument passed by value is captured as its address, with the aggregate as
+    the argument type: [g(s)] with [s: S] is [g(&s)] where the formal is [S] *)
+let aggregate_by_address lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  Textual.Lang.is_c lang
+  &&
+  match (t1, t2) with
+  | (Struct _ | Array _), Ptr (t2, _) ->
+      compat lang ~assigned:t1 ~given:t2
+  | _ ->
+      false
+
+
 let is_ptr typ = match typ with Typ.Ptr _ -> true | Typ.Void -> true | _ -> false
 
 let is_ptr_struct lang typ =
@@ -801,7 +813,9 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                 let+ exp =
                   typecheck_exp exp
                     ~check:(fun given ->
-                      compat lang ~assigned ~given || is_c_arithmetic_call lang exp )
+                      compat lang ~assigned ~given
+                      || aggregate_by_address lang ~assigned ~given
+                      || is_c_arithmetic_call lang exp )
                     ~expected:(SubTypeOf assigned) ~loc
                 in
                 exp )
