@@ -20,18 +20,18 @@ define test_sizeof_pack() : int {
   #node_1: @[16:47]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <int>) @[16:47]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$1` <- 2:int @[16:47]
-      jmp node_4 @[16:47]
+      jmp node_2 @[16:47]
       
-  #node_4: @[16:50]
+  #node_2: @[16:50]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$2`, <int>) @[16:50]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$2` <- 3:int @[16:50]
       jmp node_3 @[16:50]
       
   #node_3: @[16:26]
       n3 = `count_args<int,_int,_int>`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, &`0$?%__sil_tmpSIL_materialize_temp__n$1`, &`0$?%__sil_tmpSIL_materialize_temp__n$2`) @[16:33]
-      jmp node_2 @[16:33]
+      jmp node_4 @[16:33]
       
-  #node_2: @[16:26]
+  #node_4: @[16:26]
       ret n3 @[16:26]
       
 } @[16:1]
@@ -40,21 +40,21 @@ define `count_args<int,_int,_int>`(ts: .lvalue_reference *int, ts: .lvalue_refer
   #node_0: @[9:1]
       jmp node_1, node_2 @[9:1]
       
-  #node_5: @[13:3]
+  #node_3: @[13:3]
       ret __sil_cast(<int>, 3) @[13:3]
       
   #node_4: @[10:3]
-      jmp node_5 @[10:3]
+      jmp node_3 @[10:3]
       
   #node_1: @[10:7]
       prune __sil_eq(3, __sil_cast(<int<unsigned long>>, 0)) @[10:7]
-      jmp node_3 @[10:7]
+      jmp node_5 @[10:7]
       
   #node_2: @[10:7]
       prune __sil_lnot(__sil_eq(3, __sil_cast(<int<unsigned long>>, 0))) @[10:7]
       jmp node_4 @[10:7]
       
-  #node_3: @[11:5]
+  #node_5: @[11:5]
       ret __sil_neg(1) @[11:5]
       
 } @[9:1]

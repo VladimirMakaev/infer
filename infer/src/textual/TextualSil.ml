@@ -1454,15 +1454,21 @@ module ProcDescBridge = struct
       | Throw _ | Unreachable ->
           []
     in
-    Hashtbl.iter
-      (fun _ ((node : Node.t), sil_node) ->
-        let exn : P.Node.t list =
-          List.map ~f:(fun name -> Hashtbl.find node_map name.NodeName.value |> snd) node.exn_succs
-        in
-        let exn = if List.is_empty exn then Option.to_list exn_sink_node else exn in
-        let normal = normal_succ node.last in
-        P.node_set_succs pdesc sil_node ~normal ~exn )
-      node_map
+    let set_succs ((node : Node.t), sil_node) =
+      let exn : P.Node.t list =
+        List.map ~f:(fun name -> Hashtbl.find node_map name.NodeName.value |> snd) node.exn_succs
+      in
+      let exn = if List.is_empty exn then Option.to_list exn_sink_node else exn in
+      let normal = normal_succ node.last in
+      P.node_set_succs pdesc sil_node ~normal ~exn
+    in
+    (* the order of these calls is the order of each node's predecessors, in which the analyses
+       join the states that reach it. The clang and Java frontends set a node's successors when
+       they create it, so C and Java procedures follow the block order, which is the order the
+       nodes were created in *)
+    if Lang.is_c lang || Lang.equal lang Java then
+      List.iter nodes ~f:(fun (node : Node.t) -> set_succs (Hashtbl.find node_map node.label.value))
+    else Hashtbl.iter (fun _ data -> set_succs data) node_map
 end
 
 module ModuleBridge = struct

@@ -21,28 +21,28 @@ define test_funptr_store() : int {
       store &x <- 1:int @[22:3]
       jmp node_1 @[22:3]
       
-  #node_4: @[26:3]
+  #node_2: @[26:3]
       n0:*int = load &p @[26:11]
       n1:int = load n0 @[26:10]
-      jmp node_5 @[26:10]
+      jmp node_3 @[26:10]
       
-  #node_5: @[26:3]
+  #node_3: @[26:3]
       ret n1 @[26:3]
       
-  #node_3: @[25:3]
+  #node_4: @[25:3]
       n2:*(fun _ -> _) = load &f @[25:5]
       n3 = __call_c_function_ptr(n2, &p) @[25:3]
-      jmp node_4 @[25:3]
+      jmp node_2 @[25:3]
       
-  #node_2: @[24:3]
+  #node_5: @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&f, <*(fun _ -> _)>) @[24:3]
       store &f <- __sil_cfun("set_null"):*(fun _ -> _) @[24:3]
-      jmp node_3 @[24:3]
+      jmp node_4 @[24:3]
       
   #node_1: @[23:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[23:3]
       store &p <- &x:*int @[23:3]
-      jmp node_2 @[23:3]
+      jmp node_5 @[23:3]
       
 } @[21:1]
 
@@ -53,22 +53,22 @@ define test_funptr_call() : int {
       store &x <- 1:int @[15:3]
       jmp node_1 @[15:3]
       
-  #node_3: @[18:3]
+  #node_2: @[18:3]
       n0:*int = load &p @[18:11]
       n1:int = load n0 @[18:10]
-      jmp node_4 @[18:10]
+      jmp node_3 @[18:10]
       
-  #node_4: @[18:3]
+  #node_3: @[18:3]
       ret n1 @[18:3]
       
-  #node_2: @[17:3]
+  #node_4: @[17:3]
       n2 = apply(__sil_cfun("set_null"), &p) @[17:3]
-      jmp node_3 @[17:3]
+      jmp node_2 @[17:3]
       
   #node_1: @[16:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[16:3]
       store &p <- &x:*int @[16:3]
-      jmp node_2 @[16:3]
+      jmp node_4 @[16:3]
       
 } @[14:1]
 

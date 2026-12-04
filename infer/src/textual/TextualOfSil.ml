@@ -717,6 +717,54 @@ module ProcDescBridge = struct
                 map ) )
 
 
+  (* TextualSil sets the successors of C and Java blocks in block order, and each call adds the
+     block in front of its successors' predecessors, so a node's predecessors read back in the
+     reverse of the order in which their blocks are printed. The predecessors are the order in
+     which the analyses join the states that reach a node: the blocks are printed so that every
+     node gets its native predecessors back (the frontend set them by one sequence of calls), the
+     first block first, and otherwise in the order the nodes were created ([nodes]) *)
+  let order_by_predecessors pdesc ~first nodes =
+    let module P = SilProcdesc in
+    let index = P.NodeHash.create 32 in
+    List.iteri nodes ~f:(fun i node -> P.NodeHash.replace index node i) ;
+    let nodes = Array.of_list nodes in
+    let before = Array.create ~len:(Array.length nodes) [] in
+    List.iter (P.get_nodes pdesc) ~f:(fun node ->
+        (* [q1; q2; ...]: q1 was added last, so q2's block comes before q1's *)
+        let rec pairs = function
+          | q1 :: (q2 :: _ as rest) ->
+              if not (Int.equal q1 q2) then before.(q1) <- q2 :: before.(q1) ;
+              pairs rest
+          | [] | [_] ->
+              ()
+        in
+        P.Node.get_preds node |> List.filter_map ~f:(P.NodeHash.find_opt index) |> pairs ) ;
+    let emitted = Array.create ~len:(Array.length nodes) false in
+    let order = ref [] in
+    let emit i =
+      emitted.(i) <- true ;
+      order := nodes.(i) :: !order
+    in
+    Option.iter (P.NodeHash.find_opt index first) ~f:emit ;
+    let rec loop () =
+      let ready i = (not emitted.(i)) && List.for_all before.(i) ~f:(fun j -> emitted.(j)) in
+      match Array.findi nodes ~f:(fun i _ -> ready i) with
+      | Some (i, _) ->
+          emit i ;
+          loop ()
+      | None -> (
+        (* not expected: the constraints come from one sequence of calls *)
+        match Array.findi nodes ~f:(fun i _ -> not emitted.(i)) with
+        | Some (i, _) ->
+            emit i ;
+            loop ()
+        | None ->
+            () )
+    in
+    loop () ;
+    List.rev !order
+
+
   let of_sil decls tenv pdesc =
     let lang = TextualDecls.lang decls in
     let module P = SilProcdesc in
@@ -767,9 +815,11 @@ module ProcDescBridge = struct
     in
     let start_node = node_of_sil first_node in
     let nodes =
-      List.filter (P.get_nodes pdesc) ~f:(fun n -> not (is_omitted n)) |> List.map ~f:node_of_sil
+      List.filter (P.get_nodes pdesc) ~f:(fun n -> not (is_omitted n))
+      |> List.rev
+      |> order_by_predecessors pdesc ~first:first_node
+      |> List.map ~f:node_of_sil
     in
-    let nodes = List.rev nodes in
     let nodes =
       match nodes with
       | head :: _ when Node.equal head start_node ->

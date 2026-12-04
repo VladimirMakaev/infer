@@ -40,21 +40,21 @@ define use_method() : int {
       n2 = Point.Point(&p) @[15:9]
       jmp node_1 @[15:9]
       
-  #node_3: @[18:3]
+  #node_2: @[18:3]
       n0:Point = load &p @[18:10]
       n1 = Point.sum(&p) @[18:10]
-      jmp node_4 @[18:10]
+      jmp node_3 @[18:10]
       
-  #node_4: @[18:3]
+  #node_3: @[18:3]
       ret n1 @[18:3]
       
-  #node_2: @[17:3]
+  #node_4: @[17:3]
       store &p.Point.y <- 2:int @[17:3]
-      jmp node_3 @[17:3]
+      jmp node_2 @[17:3]
       
   #node_1: @[16:3]
       store &p.Point.x <- 1:int @[16:3]
-      jmp node_2 @[16:3]
+      jmp node_4 @[16:3]
       
 } @[14:1]
 

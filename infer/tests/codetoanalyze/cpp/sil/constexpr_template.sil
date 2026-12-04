@@ -38,8 +38,8 @@ define X.isZero(this: *X) : int<bool> {
   #node_0: @[12:3]
       jmp node_1, node_2 @[12:3]
       
-  #node_6: @[12:26]
-      jmp node_3 @[12:26]
+  #node_3: @[12:26]
+      jmp node_4 @[12:26]
       
   #node_1: @[12:26]
       prune __sil_eq(3, 0) @[12:26]
@@ -47,15 +47,15 @@ define X.isZero(this: *X) : int<bool> {
       
   #node_2: @[12:26]
       prune __sil_lnot(__sil_eq(3, 0)) @[12:26]
-      jmp node_4 @[12:26]
+      jmp node_6 @[12:26]
       
   #node_5: @[12:26]
       ret 1 @[12:26]
       
-  #node_4: @[12:26]
+  #node_6: @[12:26]
       ret 0 @[12:26]
       
-  #node_3: @[12:19]
+  #node_4: @[12:19]
       jmp  @[12:19]
       
 } @[12:3]

@@ -83,34 +83,34 @@ define throw_or_return(p: *int) : int {
       store &g.Guard.p <- n9:*int @[39:10]
       jmp node_1 @[39:10]
       
-  #node_6: @[43:3]
+  #node_2: @[43:3]
       n0:*int = load &p @[43:11]
       n1:int = load n0 @[43:10]
-      jmp node_7 @[43:10]
+      jmp node_3 @[43:10]
       
-  #node_7: @[43:3]
+  #node_3: @[43:3]
       n2:Guard = load &g @[43:11]
       n3 = Guard.`~Guard`(&g) @[43:11]
       ret n1 @[43:11]
       
-  #node_3: @[40:3]
-      jmp node_6 @[40:3]
+  #node_4: @[40:3]
+      jmp node_2 @[40:3]
       
   #node_1: @[40:7]
       n5:*int = load &p @[40:7]
-      jmp node_5, node_4 @[40:7]
+      jmp node_5, node_6 @[40:7]
       
   #node_5: @[40:7]
       prune __sil_eq(n5, 0) @[40:7]
-      jmp node_2 @[40:7]
+      jmp node_7 @[40:7]
       
-  #node_4: @[40:7]
-      prune __sil_lnot(__sil_eq(n5, 0)) @[40:7]
-      jmp node_3 @[40:7]
-      
-  #node_2: @[41:5]
+  #node_7: @[41:5]
       n6 = __infer_objc_cpp_throw(1) @[41:5]
-      jmp node_3 @[41:5]
+      jmp node_4 @[41:5]
+      
+  #node_6: @[40:7]
+      prune __sil_lnot(__sil_eq(n5, 0)) @[40:7]
+      jmp node_4 @[40:7]
       
 } @[38:1]
 
