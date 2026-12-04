@@ -477,6 +477,15 @@ let rec get_mangled_method_name function_decl_info method_decl_info =
           assert false )
 
 
+(* Clang gives a trivial destructor no body when it is implicit or defaulted on its first
+   declaration, so the call is otherwise unknown and forgets what the object points to. *)
+let has_trivial_destructor cxx_record_decl_info =
+  Option.exists cxx_record_decl_info ~f:(fun {Clang_ast_t.xrdi_destructor} ->
+      Option.exists xrdi_destructor ~f:(fun {Clang_ast_t.dr_decl_pointer} ->
+          CAst_utils.get_decl dr_decl_pointer
+          |> Option.exists ~f:CMethodProperties.is_cpp_trivial_destructor ) )
+
+
 (* Do not desugar before checking attributes: an aligned typedef still becomes an ordinary
    scalar in SIL. Missing type/declaration information is not a layout proof. *)
 let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl_info
@@ -966,10 +975,10 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
-          @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
-          else []
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
+          @ if has_trivial_destructor cxx_record_decl_info then [Struct.trivial_destructor] else []
         in
         let class_info =
           let is_trivially_copyable =
