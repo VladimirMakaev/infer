@@ -5558,6 +5558,74 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(** [std::clamp(v, lo, hi)] for an integral type, in one disjunct (the library body costs up to
+    three per call). When the path condition decides the comparisons, the result is the reference to
+    [lo], [hi] or [v] itself; otherwise it is a fresh value between the bounds. The precondition
+    [lo <= hi] is assumed unless the path condition contradicts it, in which case (undefined
+    behaviour) the result is unconstrained. The overload with a comparator and the other types are
+    not modelled. *)
+module Clamp = struct
+  let is_integral_std_clamp (_tenv, procname) _ =
+    match procname with
+    | Procname.C {c_name; c_template_args= Template {args= [TType typ]}} -> (
+        Typ.is_int typ
+        &&
+        match QualifiedCppName.to_rev_list c_name with
+        | [fname; "std"] ->
+            String.equal
+              (String.lsplit2 fname ~on:'<' |> Option.value_map ~default:fname ~f:fst)
+              "clamp"
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  let integral v_ref lo_ref hi_ref : model =
+    let open PulseModelsDSL.Syntax in
+    start_model
+    @@ fun () ->
+    let* v = load v_ref in
+    let* lo = load lo_ref in
+    let* hi = load hi_ref in
+    let may binop (x, _) (y, _) =
+      exec_pure_operation (fun astate ->
+          match
+            PulseArithmetic.prune_binop ~negated:false binop (AbstractValueOperand x)
+              (AbstractValueOperand y) astate
+          with
+          | Unsat _ ->
+              false
+          | Sat _ ->
+              true )
+    in
+    let return_ref (addr, hist) =
+      let* hist = add_model_call hist in
+      assign_ret (addr, hist)
+    in
+    let return_fresh ~between_bounds =
+      let* result = fresh () in
+      let* () = if between_bounds then prune_le lo result @@> prune_le result hi else ret () in
+      let* cell = fresh () in
+      store ~ref:cell result @@> assign_ret cell
+    in
+    (* the result is one of the arguments only if both comparisons are decided *)
+    let ordered_bounds =
+      let* may_be_below = may Lt v lo in
+      let* may_reach_lo = may Ge v lo in
+      if not may_reach_lo then return_ref lo_ref
+      else if may_be_below then return_fresh ~between_bounds:true
+      else
+        let* may_be_above = may Gt v hi in
+        let* may_reach_hi = may Le v hi in
+        if not may_reach_hi then return_ref hi_ref
+        else if may_be_above then return_fresh ~between_bounds:true
+        else return_ref v_ref
+    in
+    let* may_be_ordered = may Le lo hi in
+    if may_be_ordered then prune_le lo hi @@> ordered_bounds else return_fresh ~between_bounds:false
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -5607,6 +5675,8 @@ let simple_matchers =
       $ capt_arg_payload_of_typ (-"std" &:: "basic_string")
       $+ capt_arg_payload_of_typ (-"std" &:: "basic_string")
       $--> string_equal
+    ; +Clamp.is_integral_std_clamp &:: "clamp" $ capt_arg_payload $+ capt_arg_payload
+      $+ capt_arg_payload $--> Clamp.integral
     ; -"android" &:: "base" &:: "LogMessage" &:: "LogMessage" $ any_arg $+ any_arg $+ any_arg
       $+ capt_arg_payload $+...$--> log_message_fatal
     ; +BuiltinDecl.(match_builtin __builtin_add_overflow)
