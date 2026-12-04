@@ -166,3 +166,45 @@ define f() : void {
 |} ;
   [%expect
     {| Textual: Type Error: expression __sil_cfun("g") has type *(fun _ -> _), while a subtype of S was expected in cfun.sil at line 11, column 18 |}]
+
+
+(* static void obj_free(void) {}  void g() { register_callback(obj_free); }: a static function's
+   procname carries the CRC of its file, [obj_free{crc}] *)
+let%expect_test "the address of a static C function reads back as its procname" =
+  let obj_free =
+    Procname.C
+      (Procname.C.c
+         (QualifiedCppName.of_qual_string "obj_free")
+         ~mangled:"1a57012866dcca30" NoTemplate )
+  in
+  let cfg = Cfg.create () in
+  add_proc cfg obj_free ~ret_type:StdTyp.void [] ;
+  add_proc cfg (Procname.from_string_c_fun "g") ~ret_type:StdTyp.void
+    [ Sil.Call
+        ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+        , Const (Cfun register)
+        , [(Const (Cfun obj_free), fun_ptr)]
+        , loc
+        , CallFlags.default ) ] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"cfun.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(String.is_substring ~substring:"__sil_cfun")
+  |> List.iter ~f:(fun line -> print_endline (String.strip line)) ;
+  ( match capture text with
+  | Error errs ->
+      pp_errors errs
+  | Ok back ->
+      List.iter (fun_constants back) ~f:(function
+        | Exp.Const (Cfun pname) ->
+            printf "read back: %s, the same procname as captured: %b@\n"
+              (Procname.to_unique_id pname) (Procname.equal pname obj_free)
+        | _ ->
+            () ) ) ;
+  [%expect
+    {|
+    n9 = register_callback(__sil_cfun("obj_free{1a57012866dcca30}")) @?
+    read back: obj_free{1a57012866dcca30}, the same procname as captured: true
+    |}]

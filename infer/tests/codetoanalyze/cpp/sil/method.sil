@@ -8,19 +8,19 @@
 
 .source_file = "method.cpp" @?
 
-declare Point.Point(*Point) : void
+declare .plain_name = "Point" Point.`Point{5640362180579640987}`(*Point) : void
 
-declare Point.sum(.lvalue_reference *Point) : int
+declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.lvalue_reference *Point) : int
 
 type Point = {x: int; y: int}
 
-define Point.Point(this: *Point) : void {
+define .plain_name = "Point" Point.`Point{5640362180579640987}`(this: *Point) : void {
   #node_0: @[8:8]
       ret null @[8:8]
       
 } @[8:8]
 
-define Point.sum(this: *Point) : int {
+define .plain_name = "sum" Point.`sum(14090162625473487274)`(this: *Point) : int {
   #node_0: @[11:15]
       n0:*Point = load &this @[11:22]
       n1:int = load n0.Point.x @[11:22]
@@ -33,16 +33,16 @@ define Point.sum(this: *Point) : int {
       
 } @[11:3]
 
-define use_method() : int {
+define .plain_name = "use_method" `use_method{14631690022531332422}`() : int {
   local p: Point
   #node_0: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <Point>) @[15:3]
-      n2 = Point.Point(&p) @[15:9]
+      n2 = Point.`Point{5640362180579640987}`(&p) @[15:9]
       jmp node_1 @[15:9]
       
   #node_2: @[18:3]
       n0:Point = load &p @[18:10]
-      n1 = Point.sum(&p) @[18:10]
+      n1 = Point.`sum(14090162625473487274)`(&p) @[18:10]
       jmp node_3 @[18:10]
       
   #node_3: @[18:3]

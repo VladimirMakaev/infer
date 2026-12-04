@@ -490,6 +490,90 @@ module ProcDeclBridge = struct
         SilProcname.ObjC_Cpp.ObjCClassMethod
 
 
+  (* Textual does not tell a C struct from a C++ class; the class of a C++ method, and the classes
+     its procname mentions, are C++ classes *)
+  let cpp_class_name (name : SilTyp.Name.t) : SilTyp.Name.t =
+    match name with
+    | CStruct name ->
+        CppClass {name; template_spec_info= NoTemplate; is_union= false}
+    | name ->
+        name
+
+
+  (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
+     method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
+  let c_procname_of_unique_name lang t ~plain_name unique_name : SilProcname.t option =
+    let open IOption.Let_syntax in
+    match t.qualified_name.enclosing_class with
+    | TopLevel ->
+        let* rest = String.chop_prefix unique_name ~prefix:(plain_name ^ "{") in
+        let+ mangled = String.chop_suffix rest ~suffix:"}" in
+        SilProcname.C
+          (SilProcname.C.c (QualifiedCppName.of_qual_string plain_name) ~mangled NoTemplate)
+    | Enclosing class_name ->
+        let* rest = String.chop_prefix unique_name ~prefix:plain_name in
+        let* open_char =
+          if String.is_suffix rest ~suffix:"}" then Some '{'
+          else if String.is_suffix rest ~suffix:")" then Some '('
+          else None
+        in
+        (* a mangled name has no brackets; the parameters may *)
+        let* kind_start = String.rindex rest open_char in
+        let parameters_string = String.prefix rest kind_start in
+        let mangled =
+          match
+            String.sub rest ~pos:(kind_start + 1) ~len:(String.length rest - kind_start - 2)
+          with
+          | "" ->
+              None
+          | mangled ->
+              Some mangled
+        in
+        let class_name = TypeNameBridge.to_sil lang class_name |> cpp_class_name in
+        let kind : SilProcname.ObjC_Cpp.kind =
+          let name =
+            String.chop_prefix plain_name ~prefix:Config.clang_inner_destructor_prefix
+            |> Option.value ~default:plain_name
+          in
+          if Char.equal open_char '{' then CPPConstructor mangled
+          else if String.mem name '~' && not (String.is_prefix name ~prefix:"operator") then
+            CPPDestructor mangled
+          else CPPMethod mangled
+        in
+        (* the procname's parameters are its formals but [this], each the class of a pointer to a
+           class, or nothing: take the reading of the formals that prints as [parameters_string] *)
+        let formals =
+          Option.value t.formals_types ~default:[]
+          |> List.map ~f:(fun ({typ} : Typ.annotated) ->
+              SilProcname.Parameter.of_typ (TypBridge.to_sil lang typ)
+              |> Option.map ~f:cpp_class_name )
+        in
+        (* as Procname.Parameter.pp_parameters prints them in the unique id *)
+        let prints_as parameters =
+          let names = List.filter_map parameters ~f:(Option.map ~f:SilTyp.Name.to_string) in
+          String.equal parameters_string
+            (if List.is_empty names then "" else "(" ^ String.concat ~sep:"," names ^ ")")
+        in
+        let without_this =
+          match formals with
+          | Some this :: parameters when SilTyp.Name.equal this class_name ->
+              Some parameters
+          | _ ->
+              None
+        in
+        (* the formals of a static method are its parameters *)
+        let parameters =
+          match List.find (Option.to_list without_this @ [formals]) ~f:prints_as with
+          | Some parameters ->
+              parameters
+          | None ->
+              Option.value without_this ~default:formals
+        in
+        Some
+          (SilProcname.ObjC_Cpp
+             (SilProcname.ObjC_Cpp.make class_name plain_name kind NoTemplate parameters) )
+
+
   let to_sil_tenv ?decls_env lang sourcefile t : SilStruct.tenv_method =
     let method_name = t.qualified_name.name.ProcName.value in
     match (lang : Lang.t) with
@@ -554,8 +638,16 @@ module ProcDeclBridge = struct
           SilProcname.make_python_builtin builtin |> SilStruct.mk_tenv_method )
     | C ->
         let name = t.qualified_name.name.value in
-        Option.bind decls_env ~f:(fun decls_env -> c_global_initializer_procname decls_env name)
-        |> Option.value_or_thunk ~default:(fun () -> SilProcname.C (SilProcname.C.from_string name))
+        let procname =
+          match List.find_map ~f:Attr.get_plain_name t.attributes with
+          | Some plain_name ->
+              c_procname_of_unique_name lang t ~plain_name name
+          | None ->
+              Option.bind decls_env ~f:(fun decls_env ->
+                  c_global_initializer_procname decls_env name )
+        in
+        Option.value_or_thunk procname ~default:(fun () ->
+            SilProcname.C (SilProcname.C.from_string name) )
         |> SilStruct.mk_tenv_method
     | Rust ->
         SilProcname.Rust (SilProcname.C.from_string t.qualified_name.name.value)
@@ -778,7 +870,29 @@ module ExpBridge = struct
             ; subtype= Subtype.exact
             ; nullable= false }
       | Call {proc; args= [Const (Str name)]} when ProcDecl.is_cfun_builtin proc ->
-          Const (SilConst.Cfun (SilProcname.C (SilProcname.C.from_string name)))
+          (* the address of a C function: the conversion writes the function's unique name, for a
+             static function [plain{crc}], and declares it with its [.plain_name], from which its
+             procname is rebuilt *)
+          let declared =
+            TextualDecls.fold_procdecls decls_env ~init:None
+              ~f:(fun found (procdecl : ProcDecl.t) ->
+                match (found, procdecl.qualified_name) with
+                | None, {enclosing_class= TopLevel; name= {value}}
+                  when String.equal value name
+                       && List.exists procdecl.attributes ~f:(fun attr ->
+                           Option.is_some (Attr.get_plain_name attr) ) ->
+                    Some procdecl
+                | _ ->
+                    found )
+          in
+          let pname =
+            match declared with
+            | Some procdecl ->
+                ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl
+            | None ->
+                SilProcname.C (SilProcname.C.from_string name)
+          in
+          Const (SilConst.Cfun pname)
       | Call {proc; args} -> (
           let nb_args = List.length args in
           let procsig = Exp.call_sig proc nb_args (TextualDecls.lang decls_env) in
@@ -1415,8 +1529,23 @@ module ProcDescBridge = struct
           List.findi formals_types ~f:(fun _ typ -> Typ.is_annotated typ ~f:Attr.is_variadic)
           |> Option.map ~f:fst )
     in
+    (* as in the clang frontend: an instance method has [this] as an extra first formal, which is
+       not one of its procname's parameters *)
+    let clang_method_kind : ClangMethodKind.t =
+      match sil_procname with
+      | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _; parameters} ->
+          if
+            Int.equal
+              (Option.value_map procdecl.formals_types ~default:0 ~f:List.length)
+              (List.length parameters + 1)
+          then CPP_INSTANCE
+          else CPP_CLASS
+      | _ ->
+          C_FUNCTION
+    in
     { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
       is_defined
+    ; clang_method_kind
     ; is_async
     ; is_abstract
     ; is_closure_wrapper

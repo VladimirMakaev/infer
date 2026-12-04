@@ -198,6 +198,32 @@ module ProcDeclBridge = struct
 
   open ProcDecl
 
+  (* A C/C++ procedure is named by its unique id, which keeps the mangled part: the C++ mangled
+     name, or the file of a static function or of [main]. Without it, overloads and the statics of
+     two files have the same name. As in the LLVM frontend, [.plain_name] holds the source name, and
+     TextualSil rebuilds the procname from the two. *)
+  let c_unique_name (pname : SilProcname.t) =
+    match pname with
+    | C {c_name; c_mangled= Some _} ->
+        Some (SilProcname.to_unique_id pname, QualifiedCppName.to_qual_string c_name)
+    | ObjC_Cpp ({kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} as objc_cpp) ->
+        (* the unique id without its class, which is the enclosing class:
+           [method_name(parameters)(mangled)], or [{mangled}] for a constructor *)
+        let class_prefix = F.asprintf "%a::" SilTyp.Name.pp objc_cpp.class_name in
+        String.chop_prefix (SilProcname.to_unique_id pname) ~prefix:class_prefix
+        |> Option.map ~f:(fun name -> (name, objc_cpp.method_name))
+    | _ ->
+        None
+
+
+  let name_and_attributes pname ~default =
+    match c_unique_name pname with
+    | Some (name, plain_name) ->
+        (ProcName.of_string name, [Attr.mk_plain_name plain_name])
+    | None ->
+        (ProcName.of_string default, [])
+
+
   let of_sil (pname : SilProcname.t) ret_typ args_typ =
     let module Procname = SilProcname in
     match pname with
@@ -238,23 +264,25 @@ module ProcDeclBridge = struct
         ; result_type= Typ.mk_without_attributes result_type
         ; attributes= [] }
     | C {c_name} ->
-        let name = QualifiedCppName.to_qual_string c_name |> ProcName.of_string in
+        let name, attributes =
+          name_and_attributes pname ~default:(QualifiedCppName.to_qual_string c_name)
+        in
         let qualified_name : QualifiedProcName.t =
           {enclosing_class= TopLevel; name; metadata= None}
         in
         { qualified_name
         ; formals_types= Some (List.map ~f:TypBridge.annotated_of_sil args_typ)
         ; result_type= TypBridge.annotated_of_sil ret_typ
-        ; attributes= [] }
+        ; attributes }
     | ObjC_Cpp objc_cpp ->
         let class_name = Procname.ObjC_Cpp.get_class_type_name objc_cpp |> TypeNameBridge.of_sil in
         let enclosing_class = QualifiedProcName.Enclosing class_name in
-        let name = objc_cpp.method_name |> ProcName.of_string in
+        let name, attributes = name_and_attributes pname ~default:objc_cpp.method_name in
         let qualified_name : QualifiedProcName.t = {enclosing_class; name; metadata= None} in
         { qualified_name
         ; formals_types= Some (List.map ~f:TypBridge.annotated_of_sil args_typ)
         ; result_type= TypBridge.annotated_of_sil ret_typ
-        ; attributes= [] }
+        ; attributes }
     | _ ->
         unsupported "procedure name %a" Procname.describe pname
 

@@ -8,7 +8,7 @@
 
 .source_file = "loop.cpp" @?
 
-define sum(n: int) : int {
+define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int {
   local i: int, s: int
   #node_0: @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&s, <int>) @[9:3]

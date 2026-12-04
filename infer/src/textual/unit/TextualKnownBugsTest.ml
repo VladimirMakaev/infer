@@ -225,10 +225,15 @@ let find_proc cfg name =
       String.equal (Procname.to_string (Procdesc.get_proc_name pdesc)) name )
 
 
-let class_a = Typ.CStruct (QualifiedCppName.of_list ["A"])
+(* clang gives a C++ method a C++ class, and the parameters of its procname: its formals but
+   [this], each one the class of a pointer to a class, or [None] *)
+let class_a =
+  Typ.CppClass
+    {name= QualifiedCppName.of_list ["A"]; template_spec_info= NoTemplate; is_union= false}
 
-let cpp_method ?mangled name =
-  Procname.ObjC_Cpp (Procname.ObjC_Cpp.make class_a name (CPPMethod mangled) NoTemplate [None])
+
+let cpp_method ?mangled ~parameters name =
+  Procname.ObjC_Cpp (Procname.ObjC_Cpp.make class_a name (CPPMethod mangled) NoTemplate parameters)
 
 
 let this_a = ("this", Typ.mk_ptr (Typ.mk_struct class_a))
@@ -237,7 +242,7 @@ let this_a = ("this", Typ.mk_ptr (Typ.mk_struct class_a))
 
 let%expect_test "known bug F5: a C++ method comes back as a C function without its class" =
   let cfg = new_cfg () in
-  let get = cpp_method ~mangled:"_ZN1A3getEv" "get" in
+  let get = cpp_method ~mangled:"_ZN1A3getEv" ~parameters:[] "get" in
   add_proc cfg get ~formals:[this_a] ~ret_type:StdTyp.int [stmt [ret_store get Exp.one StdTyp.int]]
   |> ignore ;
   print_procnames cfg ;
@@ -245,16 +250,16 @@ let%expect_test "known bug F5: a C++ method comes back as a C function without i
   round_trip ~lang:C cfg ~f:print_procnames ;
   [%expect
     {|
-    struct A::get(_ZN1A3getEv) (defined)
+    class A::get(_ZN1A3getEv) (defined)
     -- after the round trip
-    get (defined)
+    class A::get(_ZN1A3getEv) (defined)
     |}]
 
 
 let%expect_test "known bug F5: two C++ overloads print the same name and are implemented twice" =
   let cfg = new_cfg () in
   let over mangled typ =
-    let pname = cpp_method ~mangled "over" in
+    let pname = cpp_method ~mangled ~parameters:[None] "over" in
     add_proc cfg pname
       ~formals:[this_a; ("x", typ)]
       ~ret_type:StdTyp.int
@@ -266,10 +271,10 @@ let%expect_test "known bug F5: two C++ overloads print the same name and are imp
   export_and_verify ~lang:C cfg ~keep:(String.is_prefix ~prefix:"define") ;
   [%expect
     {|
-    define .source_file = "DUMMY from src/base/Location.ml" A.over(this: *A, x: int) : int {
-    define .source_file = "DUMMY from src/base/Location.ml" A.over(this: *A, x: float<double>) : int {
+    define .source_file = "DUMMY from src/base/Location.ml" .plain_name = "over" A.`over(_ZN1A4overEi)`(this: *A, x: int) : int {
+    define .source_file = "DUMMY from src/base/Location.ml" .plain_name = "over" A.`over(_ZN1A4overEd)`(this: *A, x: float<double>) : int {
     --
-    SIL: Consistency Error: function A.over is implemented twice in the same file in known_bugs.sil at line 17, column 56
+    ACCEPTED
     |}]
 
 

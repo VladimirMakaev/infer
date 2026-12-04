@@ -8,9 +8,9 @@
 
 .source_file = "sizeof_pack.cpp" @?
 
-declare `count_args<int,_int,_int>`(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
+declare .plain_name = "count_args<int,_int,_int>" `count_args<int,_int,_int>{3795761207696761655}`(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
 
-define test_sizeof_pack() : int {
+define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`() : int {
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: int
   #node_0: @[16:44]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
@@ -28,7 +28,7 @@ define test_sizeof_pack() : int {
       jmp node_3 @[16:50]
       
   #node_3: @[16:26]
-      n3 = `count_args<int,_int,_int>`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, &`0$?%__sil_tmpSIL_materialize_temp__n$1`, &`0$?%__sil_tmpSIL_materialize_temp__n$2`) @[16:33]
+      n3 = `count_args<int,_int,_int>{3795761207696761655}`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, &`0$?%__sil_tmpSIL_materialize_temp__n$1`, &`0$?%__sil_tmpSIL_materialize_temp__n$2`) @[16:33]
       jmp node_4 @[16:33]
       
   #node_4: @[16:26]
@@ -36,7 +36,7 @@ define test_sizeof_pack() : int {
       
 } @[16:1]
 
-define `count_args<int,_int,_int>`(ts: .lvalue_reference *int, ts: .lvalue_reference *int, ts: .lvalue_reference *int) : int {
+define .plain_name = "count_args<int,_int,_int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .lvalue_reference *int, ts: .lvalue_reference *int, ts: .lvalue_reference *int) : int {
   #node_0: @[9:1]
       jmp node_1, node_2 @[9:1]
       

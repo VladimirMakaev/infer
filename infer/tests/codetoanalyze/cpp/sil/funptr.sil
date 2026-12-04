@@ -10,11 +10,11 @@
 
 declare __call_c_function_ptr((fun _ -> _), **int) : void
 
-declare apply(*(fun _ -> _), **int) : void
+declare .plain_name = "apply" `apply{1119722697702499859}`(*(fun _ -> _), **int) : void
 
-declare set_null() : void
+declare .plain_name = "set_null" `set_null{10766207529517429851}`() : void
 
-define test_funptr_store() : int {
+define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964}`() : int {
   local f: *(fun _ -> _), p: *int, x: int
   #node_0: @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[22:3]
@@ -36,7 +36,7 @@ define test_funptr_store() : int {
       
   #node_5: @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&f, <*(fun _ -> _)>) @[24:3]
-      store &f <- __sil_cfun("set_null"):*(fun _ -> _) @[24:3]
+      store &f <- __sil_cfun("set_null{10766207529517429851}"):*(fun _ -> _) @[24:3]
       jmp node_4 @[24:3]
       
   #node_1: @[23:3]
@@ -46,7 +46,7 @@ define test_funptr_store() : int {
       
 } @[21:1]
 
-define test_funptr_call() : int {
+define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`() : int {
   local p: *int, x: int
   #node_0: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[15:3]
@@ -62,7 +62,7 @@ define test_funptr_call() : int {
       ret n1 @[18:3]
       
   #node_4: @[17:3]
-      n2 = apply(__sil_cfun("set_null"), &p) @[17:3]
+      n2 = `apply{1119722697702499859}`(__sil_cfun("set_null{10766207529517429851}"), &p) @[17:3]
       jmp node_2 @[17:3]
       
   #node_1: @[16:3]
@@ -72,7 +72,7 @@ define test_funptr_call() : int {
       
 } @[14:1]
 
-define set_null(p: **int) : void {
+define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void {
   #node_0: @[8:26]
       n0:**int = load &p @[8:27]
       store n0 <- 0:*int @[8:26]
@@ -80,13 +80,13 @@ define set_null(p: **int) : void {
       
 } @[8:1]
 
-define do_nothing(p: **int) : void {
+define .plain_name = "do_nothing" `do_nothing{16531969749570742189}`(p: **int) : void {
   #node_0: @[10:1]
       ret null @[10:1]
       
 } @[10:1]
 
-define apply(f: *(fun _ -> _), p: **int) : void {
+define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: **int) : void {
   #node_0: @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
