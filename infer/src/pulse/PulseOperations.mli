@@ -164,6 +164,19 @@ val eval_deref_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
 
+val normalize_unsigned_load :
+     Tenv.t
+  -> Procdesc.t
+  -> load_typ:Typ.t
+  -> Exp.t
+  -> ValueOrigin.t
+  -> t
+  -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
+(** [normalize_unsigned_load tenv proc_desc ~load_typ rhs_exp rhs_vo astate] is the value that the
+    load [*rhs_exp] of type [load_typ] reads from a cell holding [rhs_vo]: an unsigned load of an
+    object declared with the signed type of the same width reads the value converted to the type of
+    the load, and does not constrain the value of the object. *)
+
 val eval_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason

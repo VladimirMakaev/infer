@@ -2415,6 +2415,12 @@ module PulseTransferFunctions = struct
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
              | _ ->
                  () ) ;
+             let** astate, rhs_vo =
+               if Option.is_some model_opt then Sat (Ok (astate, rhs_vo))
+               else
+                 PulseOperations.normalize_unsigned_load tenv proc_desc ~load_typ:typ rhs_exp rhs_vo
+                   astate
+             in
              and_type_info tenv path loc typ rhs_exp rhs_vo astate
              >>|| PulseOperations.write_load_id lhs_id rhs_vo )
             |> SatUnsat.to_list

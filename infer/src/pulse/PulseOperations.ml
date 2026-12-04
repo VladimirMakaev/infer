@@ -949,6 +949,216 @@ let eval_deref path ?must_be_valid_reason location exp astate =
   (astate, ValueOrigin.addr_hist value_origin)
 
 
+(** the width of the signed integer type [declared] (or of the elements of an array of it) when it
+    is the width of [load_ikind] *)
+let signed_same_width widths ~load_ikind (declared : Typ.t) =
+  let rec scalar (typ : Typ.t) = match typ.desc with Tarray {elt} -> scalar elt | _ -> typ in
+  let width = IntegerWidths.width_of_ikind widths in
+  match (scalar declared).desc with
+  | Tint ikind
+    when (not (Typ.ikind_is_unsigned ikind)) && Int.equal (width ikind) (width load_ikind) ->
+      Some (width ikind)
+  | _ ->
+      None
+
+
+let declared_typ_of_local proc_desc pvar =
+  if
+    Pvar.is_local pvar
+    && Option.exists
+         (Pvar.get_declaring_function pvar)
+         ~f:(Procname.equal (Procdesc.get_proc_name proc_desc))
+  then
+    match List.Assoc.find (Procdesc.get_pvar_formals proc_desc) ~equal:Pvar.equal pvar with
+    | Some typ ->
+        Some typ
+    | None ->
+        let name = Pvar.get_name pvar in
+        List.find_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local; typ} ->
+            Option.some_if (Mangled.equal local name) typ )
+  else None
+
+
+(** the declared type of the object that the lvalue [exp] names, if it names one *)
+let rec declared_typ_of_lvalue tenv proc_desc (exp : Exp.t) =
+  match exp with
+  | Lvar pvar ->
+      declared_typ_of_local proc_desc pvar
+  | Lfield (_, fieldname, struct_typ) ->
+      Struct.fld_typ_opt ~lookup:(Tenv.lookup tenv) fieldname struct_typ
+  | Lindex (base, _) ->
+      (* the type of the array, of which [signed_same_width] takes the element type *)
+      declared_typ_of_lvalue tenv proc_desc base
+  | _ ->
+      None
+
+
+(** the parameters and the other local variables of [proc_desc] of signed integer type (or arrays of
+    it) whose address is used as a value somewhere in the procedure, e.g. stored or passed to a
+    call, with their declared types: the only variables of such a type whose address can reach a
+    load through a pointer *)
+let address_taken_signed_locals proc_desc =
+  let add_vars taken exp =
+    Sequence.fold (Exp.program_vars exp) ~init:taken ~f:(fun taken pvar -> Pvar.Set.add pvar taken)
+  in
+  (* [Lvar x] as the address of a load or store reads or writes [x] itself *)
+  let add_address taken (exp : Exp.t) =
+    match exp with Lvar _ -> taken | _ -> add_vars taken exp
+  in
+  let taken =
+    Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun taken _node (instr : Sil.instr) ->
+        match instr with
+        | Load {e} ->
+            add_address taken e
+        | Store {e1; e2} ->
+            add_vars (add_address taken e1) e2
+        | Prune (e, _, _, _) ->
+            add_vars taken e
+        | Call (_, e, args, _, _) ->
+            List.fold args ~init:(add_vars taken e) ~f:(fun taken (arg, _) -> add_vars taken arg)
+        | Metadata _ ->
+            taken )
+  in
+  let rec is_signed_int (typ : Typ.t) =
+    match typ.desc with
+    | Tint ikind ->
+        not (Typ.ikind_is_unsigned ikind)
+    | Tarray {elt} ->
+        is_signed_int elt
+    | _ ->
+        false
+  in
+  let is_candidate (pvar, typ) = is_signed_int typ && Pvar.Set.mem pvar taken in
+  let proc_name = Procdesc.get_proc_name proc_desc in
+  let formals = List.filter (Procdesc.get_pvar_formals proc_desc) ~f:is_candidate in
+  let locals =
+    List.filter_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name; typ} ->
+        let local = (Pvar.mk name proc_name, typ) in
+        Option.some_if (is_candidate local) local )
+  in
+  (formals, locals)
+
+
+let address_taken_signed_locals_key = DLS.new_key (fun () -> lazy ([], []))
+
+let () =
+  if Config.is_checker_enabled Pulse then
+    AnalysisGlobalState.register_dls_with_proc_desc_and_tenv address_taken_signed_locals_key
+      ~init:(fun proc_desc _tenv -> lazy (address_taken_signed_locals proc_desc) )
+
+
+(** the declared type of the local variable or parameter whose address is [addr], if any. The
+    address of a variable that has left the stack, e.g. because it is not read directly again,
+    records the variable. Otherwise, a heap allocation is no variable, and a cell of the pre is the
+    address of a parameter or of no variable at all, so most loads look at no variable or only at
+    the parameters. *)
+let declared_typ_at_stack_address addr astate =
+  match Lazy.force (DLS.get address_taken_signed_locals_key) with
+  | [], [] ->
+      None
+  | formals, locals -> (
+      let addr = Formula.get_var_repr astate.AbductiveDomain.path_condition addr in
+      match AddressAttributes.get_address_of_stack_variable addr astate with
+      | Some (ProgramVar pvar, _, _) ->
+          List.Assoc.find (formals @ locals) ~equal:Pvar.equal pvar
+      | Some (LogicalVar _, _, _) ->
+          None
+      | None ->
+          if Option.is_some (AddressAttributes.get_allocation_attr addr astate) then None
+          else
+            let candidates =
+              if Memory.exists_edge ~pre_or_post:`Pre addr astate ~f:(fun _ -> true) then formals
+              else formals @ locals
+            in
+            List.find_map candidates ~f:(fun (pvar, typ) ->
+                match Stack.find_opt (Var.of_pvar pvar) astate with
+                | Some var_origin when AbstractValue.equal (ValueOrigin.value var_origin) addr ->
+                    Some typ
+                | _ ->
+                    None ) )
+
+
+(** The value that the load [*rhs_exp] of type [load_typ] reads, given the value [rhs_vo] of the
+    memory cell. A load of an unsigned type [T] reads the value [v] of the cell as is, and [v] is
+    then assumed to be in the range of [T]. When the address names a local variable, parameter or
+    field declared with the signed type of the same width [n], the load reads the converted value
+    [v + 2^n * (v < 0)] instead, which is [v] or [v + 2^n] as soon as the sign of [v] is known: only
+    it gets the range of [T], and the object keeps its value and its own range. The value read
+    carries the taint of [v], unless it is [v] itself or a constant, which equal values of other
+    objects share. Other types and widths are read as before. *)
+let normalize_unsigned_load tenv proc_desc ~load_typ rhs_exp rhs_vo astate :
+    (t * ValueOrigin.t) PulseOperationResult.t =
+  let unchanged = Sat (Ok (astate, rhs_vo)) in
+  match ((load_typ : Typ.t).desc, PulseContext.integer_widths ()) with
+  | Tint load_ikind, Some widths
+    when Typ.ikind_is_unsigned load_ikind
+         && (not (Typ.equal_ikind load_ikind IBool))
+         && Language.curr_language_is Clang -> (
+      let rec strip_casts (exp : Exp.t) =
+        match exp with Cast (_, exp) -> strip_casts exp | _ -> exp
+      in
+      let at_address () =
+        match (rhs_vo : ValueOrigin.t) with
+        | InMemory {src= addr, _; access= Dereference} ->
+            declared_typ_at_stack_address addr astate
+        | InMemory _ | OnStack _ | Unknown _ ->
+            None
+      in
+      let declared_typ =
+        match (rhs_exp : Exp.t) with
+        | Var _ ->
+            at_address ()
+        | Cast (_, exp) -> (
+          match strip_casts exp with
+          | Var _ ->
+              at_address ()
+          | lvalue ->
+              (* a load through a cast of the address of a declared object *)
+              declared_typ_of_lvalue tenv proc_desc lvalue )
+        | _ ->
+            (* a variable, field or element read as declared *)
+            None
+      in
+      match Option.bind declared_typ ~f:(signed_same_width widths ~load_ikind) with
+      | None ->
+          unchanged
+      | Some width -> (
+          let v, hist = ValueOrigin.addr_hist rhs_vo in
+          let constant n = Const.Cint (IntLit.of_big_int n) in
+          let** astate, is_negative =
+            PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Lt (AbstractValueOperand v)
+              (ConstOperand (constant Z.zero))
+              astate
+          in
+          let** astate, wrap =
+            PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (Mult None)
+              (AbstractValueOperand is_negative)
+              (ConstOperand (constant Z.(shift_left one width)))
+              astate
+          in
+          let++ astate, converted =
+            PulseArithmetic.eval_binop_absval (AbstractValue.mk_fresh ()) (PlusA None) v wrap astate
+          in
+          let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+          let constant_of value = PulseArithmetic.as_constant_q astate value in
+          match (constant_of v, constant_of converted) with
+          | Some q, Some q' when Q.equal q q' ->
+              (astate, rhs_vo)
+          | _, Some _ ->
+              (astate, ValueOrigin.Unknown (converted, hist))
+          | _, None when AbstractValue.equal (repr converted) (repr v) ->
+              (astate, rhs_vo)
+          | _, None ->
+              let astate =
+                AddressAttributes.add_one converted
+                  (PropagateTaintFrom (InternalModel, [{v; history= hist}]))
+                  astate
+              in
+              (astate, ValueOrigin.Unknown (converted, hist)) ) )
+  | _ ->
+      unchanged
+
+
 let eval_proc_name path location call_exp astate =
   match (call_exp : Exp.t) with
   | Const (Cfun proc_name) | Closure {name= proc_name} ->

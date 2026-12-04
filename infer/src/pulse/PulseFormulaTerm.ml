@@ -776,6 +776,22 @@ let eval_const_shallow t =
 let simplify_shallow t =
   let exception Undefined in
   let exception UnsatExn of unsat_info in
+  (* a bound of [t] that holds because its variables are restricted (non-negative) *)
+  let restricted_bound t =
+    match t with
+    | Var v when Var.is_restricted v ->
+        `Lower Q.zero
+    | Linear l -> (
+      match LinArith.classify_minimized_maximized l with
+      | `Minimized ->
+          `Lower (LinArith.get_constant_part l)
+      | `Maximized ->
+          `Upper (LinArith.get_constant_part l)
+      | `Constant | `Neither ->
+          `None )
+    | _ ->
+        `None
+  in
   let rec simplify_shallow_or_raise t =
     match t with
     | Var _ | Const _ | Opaque _ ->
@@ -921,6 +937,15 @@ let simplify_shallow t =
     | Not (Or (t1, t2)) ->
         (* prefer conjunctive normal form *)
         simplify_shallow_or_raise (And (Not t1, Not t2))
+    | LessThan (t1, Const c) -> (
+      (* decided by a bound of [t1], e.g. [t < 0] for a non-negative [t] *)
+      match restricted_bound t1 with
+      | `Lower lower when Q.geq lower c ->
+          zero
+      | `Upper upper when Q.lt upper c ->
+          one
+      | `Lower _ | `Upper _ | `None ->
+          t )
     | IsInt (Linear l, ikind) -> (
       match LinArith.classify_minimized_maximized l with
       | `Minimized -> (
