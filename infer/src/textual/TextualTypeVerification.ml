@@ -600,9 +600,14 @@ let rec typecheck_exp exp ~check ~expected ~loc : Exp.t monad =
 
 
 and get_typeof_array_content exp : (Exp.t * Typ.t) monad =
+  let* lang = get_lang in
   let* exp, typ = typeof_exp exp in
   match (typ : Typ.t) with
   | Ptr (Array (content_typ, _), _) ->
+      ret (exp, Typ.mk_ptr content_typ)
+  | Ptr (content_typ, _) when Textual.Lang.is_c lang ->
+      (* in C, [p[i]] indexes through any pointer value, as SIL [Lindex] does: the element has the
+         pointee type, and a local SIL types as [void] (a clang vector) has [void] elements *)
       ret (exp, Typ.mk_ptr content_typ)
   | _ ->
       let* loc = get_location in

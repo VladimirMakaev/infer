@@ -688,28 +688,6 @@ let%expect_test "known bug T17c: a C string literal is typed *String" =
     |}]
 
 
-let%expect_test "known bug T17d: indexing through a pointer that is not an array" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" in
-  let char_ptr = Typ.mk_ptr StdTyp.char in
-  let n0 = fresh () and n1 = fresh () in
-  add_proc cfg f
-    ~formals:[("s", char_ptr)]
-    ~ret_type:StdTyp.char
-    [ stmt
-        [ load n0 (local_var f "s") char_ptr
-        ; load n1 (Exp.Lindex (Exp.Var n0, Exp.int (IntLit.of_int 6))) StdTyp.char
-        ; ret_store f (Exp.Var n1) StdTyp.char ] ]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"[6]") ;
-  [%expect
-    {|
-          n1:int<char> = load n0[6] @?
-    --
-    Textual: Type Error: expression n0 has type *int<char>, while a pointer of array type was expected in known_bugs.sil at line 14, column 6
-    |}]
-
-
 let%expect_test "known bug T17e: an undefined procdesc is printed as an empty define" =
   let cfg = new_cfg () in
   let f = c_fun "f" and ext = c_fun "ext" in
