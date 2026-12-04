@@ -21,3 +21,29 @@ capture: $(SOURCES) $(INFER_BIN)
 	    -- $(JAVAC) $(JAVAC_FLAGS) $(SOURCES))
 
 include $(TESTS_DIR)/export-textual.make
+
+# The native analysis of a --store-textual capture keeps its findings, also in a procedure whose
+# Textual copy is only a declaration. It uses its own results directory because the parse step
+# re-captures the exported files into infer-out.
+issues.exp.test: $(SOURCES) $(INFER_BIN)
+	$(QUIET)$(REMOVE_DIR) infer-out-native && \
+	$(INFER_BIN) --store-textual --pulse-only --project-root $(TESTS_DIR) -o infer-out-native \
+	  -- $(JAVAC) $(JAVAC_FLAGS) $(SOURCES) && \
+	$(INFER_BIN) report -q -o infer-out-native --issues-tests $@
+
+# A procedure using an unsupported construct is exported as a declaration; the others stay
+# definitions.
+textual.exp.test: export
+	$(QUIET)sed -nE 's/^(declare|define) Unsupported\.([A-Za-z_]+)\(.*/\1 \2/p' \
+	  $(EXPORT_DIR)/Unsupported.sil | LC_ALL=C sort > $@
+
+.PHONY: check_native check_textual_structure
+check_native: issues.exp.test
+	$(QUIET)diff -u issues.exp issues.exp.test
+
+check_textual_structure: textual.exp.test
+	$(QUIET)diff -u textual.exp textual.exp.test
+
+test: check_native check_textual_structure
+
+CLEAN_EXTRA += issues.exp.test textual.exp.test infer-out-native

@@ -1,0 +1,6 @@
+declare classLiteral
+declare classLiteralThenNullBad
+declare classLiteralThenObjectOk
+declare throwsException
+define __sil_java_constructor
+define plain_I

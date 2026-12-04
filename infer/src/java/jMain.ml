@@ -33,7 +33,7 @@ let do_source_file program tenv source_basename package_opt source_file =
     if Config.dump_textual || Config.store_textual then (
       let filename = Filename.chop_extension (SourceFile.to_abs_path source_file) ^ ".sil" in
       if Config.dump_textual then TextualOfSil.from_java ~filename tenv cfg ;
-      Some (TextualOfSil.to_string ~lang:Java ~filename tenv cfg) )
+      TextualOfSil.to_string ~lang:Java ~filename tenv cfg )
     else None
   in
   store_icfg ?textual source_file cfg

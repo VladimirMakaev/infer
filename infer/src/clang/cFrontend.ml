@@ -89,7 +89,7 @@ let do_source_file (translation_unit_context : CFrontend_config.translation_unit
           let ext = if Config.frontend_tests then ".test.sil" else ".sil" in
           let dump_filename = Filename.chop_extension (SourceFile.to_abs_path source_file) ^ ext in
           TextualOfSil.from_c source_file dump_filename tenv cfg ) ;
-      Some (TextualOfSil.to_string ~lang:C ~sil_source_file:source_file ~filename tenv cfg) )
+      TextualOfSil.to_string ~lang:C ~sil_source_file:source_file ~filename tenv cfg )
     else None
   in
   SourceFiles.add ?textual ?target:translation_unit_context.CFrontend_config.target source_file cfg

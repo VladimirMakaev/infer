@@ -20,6 +20,13 @@ module SilStruct = Struct
 module SilTyp = Typ
 open Textual
 
+(** Raised on a SIL construct that Textual cannot express yet. The procedure that contains it is
+    printed as a declaration instead of a definition (see [ModuleBridge]): converting a program to
+    Textual must never abort the capture that requested it. *)
+exception Unsupported of string
+
+let unsupported fmt = F.kasprintf (fun msg -> raise (Unsupported msg)) fmt
+
 module LocationBridge = struct
   open Location
 
@@ -95,7 +102,7 @@ module TypeNameBridge = struct
     | CppClass {name} ->
         of_string (QualifiedCppName.to_qual_string name |> sanitize_ident)
     | _ ->
-        L.die InternalError "Textual conversion: unsupported type name %a" SilTyp.Name.pp tname
+        unsupported "type name %a" SilTyp.Name.pp tname
 
 
   let of_global_pvar (lang : Lang.t) pvar =
@@ -148,7 +155,7 @@ module TypBridge = struct
     | Tstruct name ->
         Struct (TypeNameBridge.of_sil name)
     | TVar _ ->
-        L.die InternalError "Textual conversion: TVar type not expected"
+        unsupported "type variable"
     | Tarray {elt} ->
         Array (of_sil elt)
 
@@ -177,9 +184,9 @@ module ConstBridge = struct
     | Cfloat f ->
         Float f
     | Cfun _ ->
-        L.die InternalError "Textual conversion: Cfun constant should not appear at this position"
+        unsupported "function constant in this position"
     | Cclass _ ->
-        L.die InternalError "Textual conversion: Cclass constant is not supported yet"
+        unsupported "class constant"
 end
 
 let mangle_java_procname jpname =
@@ -203,10 +210,10 @@ let mangle_java_procname jpname =
       | IShort ->
           "S"
       | _ ->
-          L.die InternalError "pp_java int"
+          unsupported "Java integer kind %s" (SilTyp.ikind_to_string i)
     in
     let string_of_float (float : SilTyp.fkind) =
-      match float with FFloat -> "F" | FDouble -> "D" | _ -> L.die InternalError "pp_java float"
+      match float with FFloat -> "F" | FDouble -> "D" | _ -> unsupported "Java float kind"
     in
     match desc with
     | Tint ik ->
@@ -214,7 +221,7 @@ let mangle_java_procname jpname =
     | Tfloat fk ->
         F.pp_print_string f (string_of_float fk)
     | Tvoid ->
-        L.die InternalError "pp_java void"
+        unsupported "Java void parameter type"
     | Tptr (typ, _) ->
         pp_java_typ f typ
     | Tstruct (JavaClass java_class_name) ->
@@ -222,7 +229,7 @@ let mangle_java_procname jpname =
     | Tarray {elt} ->
         F.fprintf f "A__%a" pp_java_typ elt
     | _ ->
-        L.die InternalError "pp_java rec"
+        unsupported "Java parameter type"
   in
   let rec pp_java_types fmt l =
     match l with [] -> () | typ :: q -> F.fprintf fmt "_%a%a" pp_java_typ typ pp_java_types q
@@ -276,7 +283,7 @@ module ProcDeclBridge = struct
         ; result_type= TypBridge.annotated_of_sil ret_typ
         ; attributes= [] }
     | _ ->
-        L.die InternalError "Unsupported procname %a in of_sil conversion" Procname.describe pname
+        unsupported "procedure name %a" Procname.describe pname
 end
 
 module FieldDeclBridge = struct
@@ -360,7 +367,7 @@ module ExpBridge = struct
         let pname = ProcDecl.of_binop o in
         call_non_virtual pname [of_sil decls tenv e1; of_sil decls tenv e2]
     | Exn _ ->
-        L.die InternalError "Exp Exn translation not supported"
+        unsupported "exception expression"
     | Closure {name} ->
         (* TODO: SIL closures and Textual closures have different semantics. A proper translation
            requires understanding the differences. For now, emit the closure's procedure name as a
@@ -508,7 +515,7 @@ module InstrBridge = struct
         let caller_ret_annots = call_flags.cf_caller_ret_annots in
         Let {id= Some (IdentBridge.of_sil id); exp= Call {proc; args; kind; caller_ret_annots}; loc}
     | Call _ ->
-        L.die InternalError "Translation of a SIL call that is not const not supported"
+        unsupported "call with a non-constant callee"
     | Metadata meta ->
         of_sil_metadata decls meta
 end
@@ -647,8 +654,24 @@ module ModuleBridge = struct
     let env = TextualDecls.init sourcefile lang in
     let decls =
       Cfg.fold_sorted cfg ~init:[] ~f:(fun decls pdesc ->
-          let textual_pdesc = ProcDescBridge.of_sil env tenv pdesc in
-          Proc textual_pdesc :: decls )
+          match ProcDescBridge.of_sil env tenv pdesc with
+          | textual_pdesc ->
+              Proc textual_pdesc :: decls
+          | exception Unsupported msg ->
+              (* keep the procedure visible to callers as a declaration *)
+              let pname = SilProcdesc.get_proc_name pdesc in
+              L.debug Capture Medium "Textual conversion: %a is printed as a declaration (%s)@\n"
+                SilProcname.pp pname msg ;
+              ( match
+                  ProcDeclBridge.of_sil pname (SilProcdesc.get_ret_type pdesc)
+                    (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
+                with
+              | procdecl ->
+                  TextualDecls.declare_proc env (Decl procdecl)
+              | exception Unsupported msg ->
+                  L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp
+                    pname msg ) ;
+              decls )
     in
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
@@ -659,9 +682,13 @@ module ModuleBridge = struct
             (not sil_struct.SilStruct.dummy)
             && Option.equal SilSourceFile.equal sil_source_file sil_struct.SilStruct.source_file
           then
-            let tname = TypeNameBridge.of_sil sil_tname in
-            if Option.is_none (TextualDecls.get_struct env tname) then
-              StructBridge.of_sil tname sil_struct |> TextualDecls.declare_struct env ) ;
+            match TypeNameBridge.of_sil sil_tname with
+            | tname ->
+                if Option.is_none (TextualDecls.get_struct env tname) then
+                  StructBridge.of_sil tname sil_struct |> TextualDecls.declare_struct env
+            | exception Unsupported msg ->
+                L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"
+                  SilTyp.Name.pp sil_tname msg ) ;
     let globals =
       TextualDecls.fold_globals env ~init:[] ~f:(fun acc _ pvar -> Global pvar :: acc)
       |> List.sort ~compare:(fun a b ->
@@ -695,13 +722,43 @@ let pp_copyright fmt =
   F.fprintf fmt "\n"
 
 
+(** The errors the conversion itself can raise on input it does not handle. Only these are recovered
+    from: interrupts, resource exhaustion, timeouts and exits are not conversion errors and must
+    keep stopping infer. *)
+let is_conversion_error = function
+  | Unsupported _
+  | Die.InferInternalError _
+  | Die.InferExternalError _
+  | Die.InferUserError _
+  | Textual.TextualTransformError _
+  | Failure _
+  | Invalid_argument _
+  | Stdlib.Not_found
+  | Not_found_s _
+  | Assert_failure _
+  | Match_failure _ ->
+      true
+  | _ ->
+      false
+
+
+(** A conversion error must not escape: the caller is a frontend capturing the program, and the
+    Textual copy is a by-product of that capture. *)
+let to_string_opt ~lang ?sil_source_file ~show_location ~filename tenv cfg =
+  try
+    let sourcefile = SourceFile.create ~check_abs_path:false filename in
+    let module_ = ModuleBridge.of_sil ?sil_source_file ~sourcefile ~lang tenv cfg in
+    Some (F.asprintf "%t%a" pp_copyright (Module.pp ~show_location) module_)
+  with exn when is_conversion_error exn ->
+    L.internal_error "Textual conversion of %s failed, no textual is stored for it: %s@\n" filename
+      (Exn.to_string exn) ;
+    None
+
+
 let from_sil ~lang ?sil_source_file ?(show_location = false) ~filename tenv cfg =
-  Utils.with_file_out filename ~f:(fun oc ->
-      let fmt = F.formatter_of_out_channel oc in
-      let sourcefile = SourceFile.create filename in
-      pp_copyright fmt ;
-      Module.pp ~show_location fmt (ModuleBridge.of_sil ?sil_source_file ~sourcefile ~lang tenv cfg) ;
-      Format.pp_print_flush fmt () )
+  to_string_opt ~lang ?sil_source_file ~show_location ~filename tenv cfg
+  |> Option.iter ~f:(fun textual ->
+      Utils.with_file_out filename ~f:(fun oc -> Out_channel.output_string oc textual) )
 
 
 let from_java ~filename tenv cfg = from_sil ~lang:Java ~filename tenv cfg
@@ -711,6 +768,4 @@ let from_c source_file filename tenv cfg =
 
 
 let to_string ~lang ?sil_source_file ~filename tenv cfg =
-  let sourcefile = SourceFile.create ~check_abs_path:false filename in
-  let module_ = ModuleBridge.of_sil ?sil_source_file ~sourcefile ~lang tenv cfg in
-  F.asprintf "%t%a" pp_copyright (Module.pp ~show_location:true) module_
+  to_string_opt ~lang ?sil_source_file ~show_location:true ~filename tenv cfg

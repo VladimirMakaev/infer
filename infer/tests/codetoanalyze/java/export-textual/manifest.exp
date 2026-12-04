@@ -5,5 +5,15 @@
     "procedures": [
       "Basic.<init>()", "int Basic.add(int,int)", "Object Basic.returnNull()"
     ]
+  },
+  {
+    "source": "codetoanalyze/java/export-textual/Unsupported.java",
+    "sil": "Unsupported.sil",
+    "procedures": [
+      "Unsupported.<init>()", "Class Unsupported.classLiteral()",
+      "int Unsupported.classLiteralThenNullBad()",
+      "int Unsupported.classLiteralThenObjectOk()",
+      "int Unsupported.plain(int)", "void Unsupported.throwsException()"
+    ]
   }
 ]

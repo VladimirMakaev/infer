@@ -9,7 +9,9 @@ open! IStd
 
 val from_c : SourceFile.t -> string -> Tenv.t -> Cfg.t -> unit
 (** generate a .sil (named [filename]) file from the source file, containing all the functions and
-    type declarations in the given cfg *)
+    type declarations in the given cfg. Procedures that use a construct Textual cannot express are
+    printed as declarations; if the conversion fails anyway, the failure is logged and no file is
+    written. *)
 
 val from_java : filename:string -> Tenv.t -> Cfg.t -> unit
 (** generate a .sil file with name [filename] containing all the functions in the given cfg (Java)
@@ -21,5 +23,10 @@ val to_string :
   -> filename:string
   -> Tenv.t
   -> Cfg.t
-  -> string
-(** return textual SIL as a string *)
+  -> string option
+(** return textual SIL as a string, or [None] if the conversion failed (the failure is logged) *)
+
+val is_conversion_error : exn -> bool
+(** the exceptions the conversion recovers from: errors raised on input it cannot handle.
+    Interrupts, timeouts, resource exhaustion and exits are not among them and stop infer. Exposed
+    for tests. *)
