@@ -10,8 +10,280 @@ module AccessExpression = HilExp.AccessExpression
 module F = Format
 module L = Logging
 
+(** Which guards can carry a proof that they hold their lock, decided once per procedure before it
+    is analysed, from every mention of a guard in its body. Such a local guard's address is only
+    ever the receiver of the guard's own operations or an argument that a direct, non-virtual call
+    to a defined callee only queries. Its address is never stored, captured, compared or handed to
+    any other call, so nothing outside the lock model can take its lock over without unlocking it: a
+    const member of an object holding the guard, a lambda capture, an array element. A guard formal
+    (pointer or reference) is exportable as queried only on the same terms. Being flow-insensitive
+    is the point: no proof made before an escape can be trusted after it. *)
+module GuardTracking = struct
+  type t =
+    { followed: Mangled.Set.t  (** the built-in local guards, by name, whose address never escapes *)
+    ; observe_only: (int * bool) list  (** guard formals by index, and whether they are observed *)
+    }
+
+  let empty = {followed= Mangled.Set.empty; observe_only= []}
+
+  (** What a call does to the guard it receives as its receiver, told by the method's name: one of
+      the guard's own constructors, its destructor, [lock], [unlock], [try_lock], [owns_lock] or
+      [mutex], which the lock model handles for every built-in guard. *)
+  type receiver_use = Construct | Observe | AskMutex | Operate | NotReceiver
+
+  let receiver_use (callee : Procname.t) (receiver_typ : Typ.t) =
+    match (callee, receiver_typ.desc) with
+    | ObjC_Cpp {class_name; kind; method_name}, Tptr ({desc= Tstruct guard_class}, _)
+      when Typ.Name.equal class_name guard_class -> (
+      match kind with
+      | CPPConstructor _ ->
+          Construct
+      | CPPDestructor _ ->
+          Operate
+      | CPPMethod _ -> (
+        match method_name with
+        | "owns_lock" ->
+            Observe
+        | "mutex" ->
+            AskMutex
+        | "lock" | "unlock" | "try_lock" ->
+            Operate
+        | _ ->
+            NotReceiver )
+      | ObjCClassMethod | ObjCInstanceMethod ->
+          NotReceiver )
+    | _ ->
+        NotReceiver
+
+
+  (** Only a guard class with a modelled [owns_lock()] can be observed, so only the built-in guards
+      are followed. Their names are matched with regular expressions, so the answers are kept for
+      the whole process. *)
+  let builtin_guard_class =
+    let memo = Typ.Name.Hash.create 16 in
+    fun (name : Typ.Name.t) ->
+      match Typ.Name.Hash.find memo name with
+      | is_guard ->
+          is_guard
+      | exception Stdlib.Not_found ->
+          let is_guard = ConcurrencyModels.is_builtin_guard_type name in
+          Typ.Name.Hash.add memo name is_guard ;
+          is_guard
+
+
+  let is_guard_class (typ : Typ.t) =
+    match typ.desc with Tstruct name -> builtin_guard_class name | _ -> false
+
+
+  let is_guard_pointer (typ : Typ.t) =
+    match typ.desc with Tptr (pointee, _) -> is_guard_class pointee | _ -> false
+
+
+  (* Every C++ procedure is asked, and few have a guard: answering allocates nothing. *)
+  let rec has_guard_local = function
+    | [] ->
+        false
+    | {ProcAttributes.typ} :: locals ->
+        is_guard_class typ || has_guard_local locals
+
+
+  let rec has_guard_formal = function
+    | [] ->
+        false
+    | (_, typ, _) :: formals ->
+        is_guard_pointer typ || has_guard_formal formals
+
+
+  let rec has_guard_pointer_arg = function
+    | [] ->
+        false
+    | (_, typ) :: args ->
+        is_guard_pointer typ || has_guard_pointer_arg args
+
+
+  let compute analyze_dependency proc_desc =
+    if
+      not
+        ( has_guard_local (Procdesc.get_locals proc_desc)
+        || has_guard_formal (Procdesc.get_formals proc_desc) )
+    then empty
+    else
+      (* within one procedure a variable is identified by its name *)
+      let locals =
+        List.fold (Procdesc.get_locals proc_desc) ~init:Mangled.Set.empty
+          ~f:(fun acc {ProcAttributes.name; typ} ->
+            if is_guard_class typ then Mangled.Set.add name acc else acc )
+      in
+      let formals =
+        Procdesc.get_formals proc_desc
+        |> List.filter_mapi ~f:(fun index (name, typ, _) ->
+            Option.some_if (is_guard_pointer typ) (name, index) )
+      in
+      let has_formals = not (List.is_empty formals) in
+      let is_local pvar =
+        (not (Pvar.is_global pvar)) && Mangled.Set.mem (Pvar.get_name pvar) locals
+      in
+      let formal_index pvar =
+        if has_formals && not (Pvar.is_global pvar) then
+          List.Assoc.find formals (Pvar.get_name pvar) ~equal:Mangled.equal
+        else None
+      in
+      (* the identifiers that hold the value of a guard formal *)
+      let formal_of_ident =
+        if not has_formals then Ident.Map.empty
+        else
+          let add_ident acc (instr : Sil.instr) =
+            match instr with
+            | Load {id; e= Lvar pvar} -> (
+              match formal_index pvar with Some index -> Ident.Map.add id index acc | None -> acc )
+            | _ ->
+                acc
+          in
+          List.fold (Procdesc.get_nodes proc_desc) ~init:Ident.Map.empty ~f:(fun acc node ->
+              Instrs.fold (Procdesc.Node.get_instrs node) ~init:acc ~f:add_ident )
+      in
+      let escaped_locals = ref Mangled.Set.empty in
+      let escaped_formals = ref IInt.Set.empty in
+      let observed_formals = ref IInt.Set.empty in
+      let escape_local pvar =
+        escaped_locals := Mangled.Set.add (Pvar.get_name pvar) !escaped_locals
+      in
+      let escape_formal index = escaped_formals := IInt.Set.add index !escaped_formals in
+      let observe_formal index = observed_formals := IInt.Set.add index !observed_formals in
+      (* every guard the expression mentions, including the address of a guard formal itself *)
+      let rec escape_mentions (exp : Exp.t) =
+        match exp with
+        | Lvar pvar ->
+            if is_local pvar then escape_local pvar
+            else Option.iter (formal_index pvar) ~f:escape_formal
+        | Var id ->
+            if has_formals then Option.iter (Ident.Map.find_opt id formal_of_ident) ~f:escape_formal
+        | UnOp (_, exp, _)
+        | Exn exp
+        | Cast (_, exp)
+        | Lfield ({exp}, _, _)
+        | Sizeof {dynamic_length= Some exp} ->
+            escape_mentions exp
+        | BinOp (_, exp1, exp2) | Lindex (exp1, exp2) ->
+            escape_mentions exp1 ;
+            escape_mentions exp2
+        | Closure {captured_vars} ->
+            List.iter captured_vars ~f:(fun (exp, _) -> escape_mentions exp)
+        | Const _ | Sizeof {dynamic_length= None} ->
+            ()
+      in
+      (* the callee's guard formals it only queries, if it is a defined callee with a summary *)
+      let observe_only_of_callee =
+        let memo = ref [] in
+        fun callee ->
+          match
+            List.find_map !memo ~f:(fun (known, observe_only) ->
+                Option.some_if (phys_equal known callee || Procname.equal known callee) observe_only )
+          with
+          | Some observe_only ->
+              observe_only
+          | None ->
+              let observe_only =
+                if
+                  Attributes.load callee
+                  |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_defined)
+                then
+                  match analyze_dependency callee with
+                  | Ok ({observer} : RacerDDomain.summary) ->
+                      let queried =
+                        Option.bind observer ~f:(fun ({queried} : RacerDDomain.observer_summary) ->
+                            queried )
+                      in
+                      Some
+                        (Option.value_map queried ~default:[] ~f:(fun (observed, _, _, _) ->
+                             List.map observed ~f:(fun index -> (index, true)) ) )
+                  | Error _ ->
+                      None
+                else None
+              in
+              memo := (callee, observe_only) :: !memo ;
+              observe_only
+      in
+      (* whether a direct, non-virtual, defined callee only queries its formal [index] *)
+      let callee_observes callee (call_flags : CallFlags.t) index =
+        if call_flags.cf_virtual || call_flags.cf_interface then None
+        else
+          Option.bind (observe_only_of_callee callee) ~f:(fun observe_only ->
+              List.Assoc.find observe_only index ~equal:Int.equal )
+      in
+      let rec classify_args callee call_flags args index = function
+        | [] ->
+            ()
+        | (arg, typ) :: rest ->
+            ( match (arg : Exp.t) with
+            | Lvar pvar when is_local pvar -> (
+              match if Int.equal index 0 then receiver_use callee typ else NotReceiver with
+              | Construct ->
+                  (* a guard constructed from another guard takes over its mutex *)
+                  let others = match args with _ :: others -> others | [] -> [] in
+                  if has_guard_pointer_arg others then escape_local pvar
+              | Observe | AskMutex | Operate ->
+                  ()
+              | NotReceiver ->
+                  if Option.is_none (callee_observes callee call_flags index) then escape_local pvar
+              )
+            | Var id when has_formals && Ident.Map.mem id formal_of_ident -> (
+                let formal = Ident.Map.find id formal_of_ident in
+                match if Int.equal index 0 then receiver_use callee typ else NotReceiver with
+                | Observe ->
+                    observe_formal formal
+                | AskMutex ->
+                    ()
+                | Construct | Operate ->
+                    escape_formal formal
+                | NotReceiver -> (
+                  match callee_observes callee call_flags index with
+                  | Some true ->
+                      observe_formal formal
+                  | Some false ->
+                      ()
+                  | None ->
+                      escape_formal formal ) )
+            | _ ->
+                escape_mentions arg ) ;
+            classify_args callee call_flags args (index + 1) rest
+      in
+      let visit () (instr : Sil.instr) =
+        match instr with
+        | Load _ ->
+            (* a load reads at its address, it never stores it: reading a guard, one of its fields,
+               or a guard formal's value lets nothing escape *)
+            ()
+        | Store {e1; e2} ->
+            escape_mentions e1 ;
+            escape_mentions e2
+        | Prune (exp, _, _, _) ->
+            escape_mentions exp
+        | Call (_, (Const (Cfun callee) as fun_exp), args, _, call_flags) ->
+            escape_mentions fun_exp ;
+            classify_args callee call_flags args 0 args
+        | Call (_, fun_exp, args, _, _) ->
+            escape_mentions fun_exp ;
+            List.iter args ~f:(fun (arg, _) -> escape_mentions arg)
+        | Metadata _ ->
+            ()
+      in
+      (* one visitor for the whole body: [Procdesc.iter_instrs] would make a closure per node *)
+      List.iter (Procdesc.get_nodes proc_desc) ~f:(fun node ->
+          Instrs.fold (Procdesc.Node.get_instrs node) ~init:() ~f:visit ) ;
+      let observe_only =
+        List.filter_map formals ~f:(fun (_, index) ->
+            Option.some_if
+              (not (IInt.Set.mem index !escaped_formals))
+              (index, IInt.Set.mem index !observed_formals) )
+      in
+      {followed= Mangled.Set.diff locals !escaped_locals; observe_only}
+end
+
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; guard_tracking: GuardTracking.t }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -640,6 +912,68 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
+  (** whether the guard can carry a proof that it holds its lock: a local guard or a guard formal
+      whose address nothing outside the lock model can reach *)
+  let has_proof ({followed; observe_only} : GuardTracking.t) formals guard =
+    match HilExp.get_access_exprs guard with
+    | [(AddressOf (Base ((var, _) as base)) | Base ((var, _) as base))] -> (
+      match FormalMap.get_formal_index base formals with
+      | Some index ->
+          List.Assoc.mem observe_only index ~equal:Int.equal
+      | None -> (
+        match Var.get_pvar var with
+        | Some pvar ->
+            (not (Pvar.is_global pvar)) && Mangled.Set.mem (Pvar.get_name pvar) followed
+        | None ->
+            false ) )
+    | _ ->
+        false
+
+
+  (** An undefined function handed a mutex may lock it where the lock count never sees it, and the
+      count would then hold that lock only by the accident of an [owns_lock()] it counts twice: from
+      such a call on, no path is known to hold none. A mutex reached through a guard, e.g. the one a
+      condition wait hands on, is the guard's own; a value a call returned is not followed. *)
+  let is_lock_typ (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+        Option.is_some (ConcurrencyModels.lock_type_recursion name)
+    | _ ->
+        false
+
+
+  let is_guard_typ (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+        GuardTracking.builtin_guard_class name
+    | _ ->
+        false
+
+
+  (* asked at every call nothing is known about, so it allocates nothing until a mutex is found *)
+  let rec hands_on_mutex tenv = function
+    | [] ->
+        false
+    | HilExp.AccessExpression access_exp :: actuals -> (
+      match AccessExpression.get_base access_exp with
+      | Var.ProgramVar _, base_typ when not (is_guard_typ base_typ) ->
+          Option.exists (AccessExpression.get_typ access_exp tenv) ~f:is_lock_typ
+          || hands_on_mutex tenv actuals
+      | _ ->
+          hands_on_mutex tenv actuals )
+    | _ :: actuals ->
+        hands_on_mutex tenv actuals
+
+
+  let may_lock_uncounted proc_desc tenv actuals (astate : Domain.t) =
+    let proc_name = Procdesc.get_proc_name proc_desc in
+    if
+      (not (Procname.is_java proc_name || Procname.is_csharp proc_name))
+      && hands_on_mutex tenv actuals
+    then Domain.observe_uncounted astate
+    else astate
+
+
   let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
       actuals loc astate =
     match analyze_dependency callee_pname with
@@ -665,8 +999,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            proof -- so an unresolved call has to count as "may touch". This is where every erased
            call lands: a [std::function], a function pointer, and a virtual call on an abstract
            base all reach here with no body to analyse. Marking costs credit, never soundness. *)
+        (* nothing says what an unknown callee does with a guard passed to it *)
+        let astate = Domain.observe_unknown_callee formals actuals astate in
         process_call_without_summary tenv ret_access_exp callee_pname actuals astate
         |> Domain.mark_touches_locks
+        |> may_lock_uncounted proc_desc tenv actuals
 
 
   (* A modelled call is not analysed, so its lock effect has to be recovered some other way. A
@@ -707,8 +1044,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals guard_tracking
+      ret_access_exp callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
@@ -719,40 +1056,58 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Lock locks ->
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
-        Fn.apply_n_times ~n:(Int.max 1 (List.length locks)) Domain.acquire_lock astate
-    | GuardLock _ ->
+        let n = Int.max 1 (List.length locks) in
+        Fn.apply_n_times ~n Domain.acquire_lock astate |> Domain.observe_acquire n
+    | GuardLock guard ->
         Domain.acquire_lock astate
-    | GuardTransfer _ ->
+        |> Domain.observe_guard_acquire formals guard ~acquired:1
+             ~proof:(has_proof guard_tracking formals guard)
+    | GuardTransfer {guard; from} ->
         (* a move used to reach the case below with the source guard as its one lock;
            keep counting it the same way, so that the two destructors stay balanced *)
         Domain.acquire_lock astate
-    | GuardConstruct {locks; acquire_now= true} ->
+        |> Domain.observe_guard_acquire formals guard ~acquired:1
+             ~proof:(has_proof guard_tracking formals guard)
+        |> Domain.observe_guard_forget formals from
+    | GuardConstruct {guard; locks; acquire_now= true} ->
         Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
+        |> Domain.observe_guard_acquire formals guard ~acquired:(List.length locks)
+             ~proof:(has_proof guard_tracking formals guard)
     | Unlock _ ->
         Domain.release_lock ~only_acquired:false astate
     | GuardUnlock guard ->
         Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
+        |> Domain.observe_guard_release formals guard ~released:1 ~destroyed:false
     | GuardDestroy guard ->
         (* a guard that is not a local variable is assumed to own a lock when destroyed, unless this
            procedure has already released a lock held on entry, e.g. by unlocking the guard *)
         let only_acquired =
           is_local_guard proc_desc formals guard || Domain.LockDomain.has_released astate.locks
         in
-        Fn.apply_n_times
-          ~n:(RacerDModels.get_guard_destructor_lock_count callee_pname)
-          (Domain.release_lock ~only_acquired)
-          astate
+        let released = RacerDModels.get_guard_destructor_lock_count callee_pname in
+        Fn.apply_n_times ~n:released (Domain.release_lock ~only_acquired) astate
+        |> Domain.observe_guard_release formals guard ~released ~destroyed:true
     | LockedIfTrue _ ->
         Domain.lock_if_true ~guard:false ret_access_exp astate
-    | GuardLockedIfTrue _ ->
-        Domain.lock_if_true ~guard:true ret_access_exp astate
+    | GuardLockedIfTrue guard ->
+        let astate = Domain.lock_if_true ~guard:true ret_access_exp astate in
+        if String.equal (Procname.get_method callee_pname) "owns_lock" then
+          Domain.observe_query ~result:ret_access_exp guard astate
+        else astate
     | LockedIfZero _ ->
         Domain.lock_if_zero ret_access_exp astate
-    | GuardConstruct {acquire_now= false} ->
-        astate
+    | GuardConstruct {guard; acquire_now= false} ->
+        Domain.observe_guard_forget formals guard astate
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
+        let astate =
+          match (callee_pname : Procname.t) with
+          | ObjC_Cpp {kind= CPPMethod _} ->
+              Domain.record_call callee_pname loc astate
+          | _ ->
+              astate
+        in
         process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
           actuals loc astate
 
@@ -779,12 +1134,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; guard_tracking} (astate : Domain.t)
+      =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals guard_tracking
+         ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -822,19 +1178,19 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       ReturnAliasDomain.assign formals ~lhs:lhs_access_exp ~rhs:rhs_exp astate.return_alias
     in
     {astate with ownership; attribute_map; return_alias}
+    |> Domain.observe_assign ~lhs:lhs_access_exp rhs_exp
 
 
   let do_assume formals assume_exp loc tenv (astate : Domain.t) =
     let open Domain in
-    let rec apply_choice bool_value (acc : Domain.t) = function
+    let rec apply_choice access_expr bool_value (acc : Domain.t) = function
       | Attribute.(LockHeld | GuardLockHeld) ->
-          let locks =
-            if bool_value then LockDomain.acquire_lock acc.locks
-            else LockDomain.release_acquired_lock acc.locks
-          in
-          {acc with locks}
+          if bool_value then
+            {acc with locks= LockDomain.acquire_lock acc.locks}
+            |> Domain.observe_success formals access_expr
+          else {acc with locks= LockDomain.release_acquired_lock acc.locks}
       | Attribute.LockHeldIfZero ->
-          apply_choice (not bool_value) acc Attribute.LockHeld
+          apply_choice access_expr (not bool_value) acc Attribute.LockHeld
       | Attribute.OnMainThread ->
           let threads =
             if bool_value then ThreadsDomain.AnyThreadButSelf else ThreadsDomain.AnyThread
@@ -876,7 +1232,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         |> Option.value_map ~default:astate ~f:(fun bool_value ->
             (* prune (prune_exp) can only evaluate to true if the choice is [bool_value].
                   add the constraint that the choice must be [bool_value] to the state *)
-            apply_choice bool_value astate attribute )
+            apply_choice access_expr bool_value astate attribute )
     | _ ->
         astate
 
@@ -904,13 +1260,15 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             astate
           |> join_modelled_callee_lock_effect analyze_dependency callee_pname
         else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
-    | Call (_, Indirect _, _, _, _) ->
+    | Call (_, Indirect _, actuals, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
         else
           (* a call through a value this analysis cannot name: nothing is known about it, least of
              all whether it touches a lock *)
           Domain.mark_touches_locks astate
+          |> Domain.observe_unknown_callee formals actuals
+          |> may_lock_uncounted proc_desc tenv actuals
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
@@ -1015,7 +1373,12 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let guard_tracking =
+      if Procname.is_java proc_name || Procname.is_csharp proc_name then GuardTracking.empty
+      else GuardTracking.compute interproc.analyze_dependency proc_desc
+    in
+    let analysis_data = {interproc; formals; guard_tracking} in
+    let exportable index = List.Assoc.mem guard_tracking.observe_only index ~equal:Int.equal in
     Analyzer.compute_post analysis_data ~initial proc_desc
-    |> Option.map ~f:(astate_to_summary proc_desc formals)
+    |> Option.map ~f:(astate_to_summary ~exportable proc_desc formals)
   else Some empty_summary

@@ -238,6 +238,8 @@ module LockDomain = struct
 
   let is_locked = function NonBottom {Counts.held} -> held > 0 | Bottom -> false
 
+  let held_count = function NonBottom {Counts.held} -> held | Bottom -> 0
+
   let has_released = function NonBottom {Counts.released} -> released > 0 | Bottom -> false
 
   let is_guard_pair ~constructor ~destructor ~acquired ~released ~caller_visible =
@@ -681,6 +683,421 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** Locks this procedure really holds, as opposed to the lock count. A successful [owns_lock()]
+    query only observes a guard, but the count takes it as an acquisition: when the guard's lock is
+    counted already, it is counted twice, and the second count outlives the guard. libc++'s timed
+    condition-variable waits query the guard they are given, so a guard that was waited on leaves a
+    lock counted after its scope.
+
+    [real] over-approximates, on every path, the locks acquired since entry that are still held: it
+    follows every acquisition the count makes except a query of a guard that provably holds its
+    counted lock, and it drops a lock only when such a guard releases it. A guard keeps that proof
+    only while nothing but queries and const members touch it. The join takes the maximum, so a
+    [real] of zero means that no path holds a lock. *)
+module Observations = struct
+  open AbstractDomain.Types
+  module Guards = PrettyPrintable.MakePPSet (AccessExpression)
+  module Results = PrettyPrintable.MakePPMap (AccessExpression)
+
+  (** A set of guards, without repeats and the latest first: guards come and go in scope order, so
+      the latest acquired is the first released. A balanced tree would copy a path of nodes at each
+      of those steps, in every state the analysis keeps; here an acquisition costs one cell and a
+      release in scope order none. *)
+  module Counted = struct
+    type t = AccessExpression.t list [@@deriving compare, equal]
+
+    let empty = []
+
+    let is_empty = List.is_empty
+
+    let mem key counted = List.mem counted key ~equal:AccessExpression.equal
+
+    (** [key] must not be in [counted] *)
+    let add key counted = key :: counted
+
+    let remove key counted =
+      match counted with
+      | latest :: earlier when AccessExpression.equal latest key ->
+          earlier
+      | _ ->
+          if mem key counted then
+            List.filter counted ~f:(fun guard -> not (AccessExpression.equal guard key))
+          else counted
+
+
+    let subset lhs rhs = phys_equal lhs rhs || List.for_all lhs ~f:(fun guard -> mem guard rhs)
+
+    let inter lhs rhs =
+      if subset lhs rhs then lhs else List.filter lhs ~f:(fun guard -> mem guard rhs)
+
+
+    let pp fmt counted = F.fprintf fmt "{%a}" (Pp.seq ~sep:", " AccessExpression.pp) counted
+  end
+
+  module Facts = struct
+    type t =
+      { counted: Counted.t  (** guards that provably hold the lock they counted, on every path *)
+      ; results: AccessExpression.t Results.t  (** the guard that a query result is about *)
+      ; queried: Guards.t  (** formal guards that a successful query observed, on some path *)
+      ; touched: Guards.t  (** formal guards that something other than a query may have changed *)
+      ; real: int  (** locks really held, at most, on any path *)
+      ; real_other: int
+            (** the same, leaving out locks represented only by queries of formal guards *)
+      ; doubled: bool  (** a lock was counted twice on some path *) }
+    [@@deriving compare, equal]
+
+    let join lhs rhs =
+      if phys_equal lhs rhs then lhs
+      else
+        let results =
+          if Results.is_empty lhs.results || Results.is_empty rhs.results then Results.empty
+          else
+            Results.merge
+              (fun _ l r ->
+                match (l, r) with
+                | Some l, Some r when AccessExpression.equal l r ->
+                    Some l
+                | _ ->
+                    None )
+              lhs.results rhs.results
+        in
+        { counted=
+            ( if phys_equal lhs.counted rhs.counted then lhs.counted
+              else Counted.inter lhs.counted rhs.counted )
+        ; results
+        ; queried=
+            ( if phys_equal lhs.queried rhs.queried then lhs.queried
+              else Guards.union lhs.queried rhs.queried )
+        ; touched=
+            ( if phys_equal lhs.touched rhs.touched then lhs.touched
+              else Guards.union lhs.touched rhs.touched )
+        ; real= Int.max lhs.real rhs.real
+        ; real_other= Int.max lhs.real_other rhs.real_other
+        ; doubled= lhs.doubled || rhs.doubled }
+
+
+    let leq ~lhs ~rhs =
+      phys_equal lhs rhs
+      || lhs.real <= rhs.real && lhs.real_other <= rhs.real_other
+         && ((not lhs.doubled) || rhs.doubled)
+         && Counted.subset rhs.counted lhs.counted
+         && Guards.subset lhs.queried rhs.queried
+         && Guards.subset lhs.touched rhs.touched
+         && Results.for_all
+              (fun result guard ->
+                Option.exists
+                  (Results.find_opt result lhs.results)
+                  ~f:(AccessExpression.equal guard) )
+              rhs.results
+
+
+    let widen ~prev ~next ~num_iters:_ = join prev next
+
+    let pp fmt {counted; queried; touched; real; real_other; doubled} =
+      F.fprintf fmt "counted=%a queried=%a touched=%a real=%d real_other=%d%s" Counted.pp counted
+        Guards.pp queried Guards.pp touched real real_other
+        (if doubled then " doubled" else "")
+  end
+
+  include AbstractDomain.BottomLifted (Facts)
+
+  (* most transfers change nothing here, so keep the value as it is when the facts are unchanged *)
+  let map ~f = function
+    | Bottom ->
+        Bottom
+    | NonBottom facts as astate ->
+        let facts' = f facts in
+        if phys_equal facts' facts then astate else NonBottom facts'
+
+
+  let initial =
+    NonBottom
+      { Facts.counted= Counted.empty
+      ; results= Results.empty
+      ; queried= Guards.empty
+      ; touched= Guards.empty
+      ; real= 0
+      ; real_other= 0
+      ; doubled= false }
+
+
+  (** One more lock than the lock count's cap: [real] overflows for good, so a lock still held can
+      never be counted down to zero. Bounded, so that loops converge. *)
+  let overflow = 6
+
+  let bound n = if n > 5 then overflow else n
+
+  let guard_key (exp : HilExp.t) =
+    match HilExp.get_access_exprs exp with [AddressOf guard] | [guard] -> Some guard | _ -> None
+
+
+  let is_formal formals (guard : AccessExpression.t) =
+    match guard with Base base -> FormalMap.is_formal base formals | _ -> false
+
+
+  (* once [real] overflowed, no path through here holds none and no proof is ever asked for again *)
+  let drop_proofs_if_overflowed (facts : Facts.t) =
+    if facts.real >= overflow && not (Counted.is_empty facts.counted) then
+      {facts with counted= Counted.empty}
+    else facts
+
+
+  let add_count count n = if count >= overflow then overflow else bound (count + n)
+
+  let subtract_count count n = if count >= overflow then overflow else Int.max 0 (count - n)
+
+  let add_real (facts : Facts.t) ~real ~real_other =
+    let real = add_count facts.real real and real_other = add_count facts.real_other real_other in
+    if Int.equal real facts.real && Int.equal real_other facts.real_other then facts
+    else drop_proofs_if_overflowed {facts with real; real_other}
+
+
+  (* the facts with these fields, the same value when none changed: guards are counted and released
+     at every lock of a guard, and the states the analysis keeps hold each record made *)
+  let with_counts (facts : Facts.t) ~real ~real_other ~counted ~touched =
+    if
+      Int.equal real facts.real
+      && Int.equal real_other facts.real_other
+      && phys_equal counted facts.counted && phys_equal touched facts.touched
+    then facts
+    else {facts with real; real_other; counted; touched}
+
+
+  (** a lock may be held that the lock count never saw, e.g. one an undefined function took: from
+      here on no path is known to hold none *)
+  let uncounted =
+    map ~f:(fun (facts : Facts.t) ->
+        drop_proofs_if_overflowed {facts with real= overflow; real_other= overflow} )
+
+
+  let acquire n = map ~f:(fun facts -> add_real facts ~real:n ~real_other:n)
+
+  (** the guard no longer provably holds its lock *)
+  let forget formals key (facts : Facts.t) =
+    let counted = Counted.remove key facts.counted in
+    let touched = if is_formal formals key then Guards.add key facts.touched else facts.touched in
+    if phys_equal counted facts.counted && phys_equal touched facts.touched then facts
+    else {facts with counted; touched}
+
+
+  (** a guard acquires [n] locks, which it then provably holds if [proof]: only a guard whose
+      address nothing outside the lock model can reach keeps a proof *)
+  let count_guard formals guard ~acquired ~proof astate =
+    match astate with
+    | Bottom ->
+        astate
+    | NonBottom (facts : Facts.t) ->
+        let real = add_count facts.real acquired
+        and real_other = add_count facts.real_other acquired in
+        let facts' =
+          match guard_key guard with
+          | Some key ->
+              (* the guard is forgotten, then counted anew if it keeps its proof *)
+              let counted =
+                if real >= overflow then Counted.empty
+                else
+                  let counted = Counted.remove key facts.counted in
+                  if proof then Counted.add key counted else counted
+              in
+              let touched =
+                if is_formal formals key then Guards.add key facts.touched else facts.touched
+              in
+              with_counts facts ~real ~real_other ~counted ~touched
+          | None ->
+              let counted = if real >= overflow then Counted.empty else facts.counted in
+              with_counts facts ~real ~real_other ~counted ~touched:facts.touched
+        in
+        if phys_equal facts' facts then astate else NonBottom facts'
+
+
+  let forget_guard formals guard =
+    Option.value_map (guard_key guard) ~default:Fn.id ~f:(fun key -> map ~f:(forget formals key))
+
+
+  (* once [real] overflowed, a query decides nothing on this path: its result is not followed, and
+     a later test of it counts as frontier's does *)
+  let query_result ~result guard =
+    Option.value_map (guard_key guard) ~default:Fn.id ~f:(fun key ->
+        map ~f:(fun (facts : Facts.t) ->
+            if facts.real >= overflow then facts
+            else {facts with results= Results.add result key facts.results} ) )
+
+
+  (* every assignment comes here, and almost none while a query result is followed: then nothing is
+     allocated *)
+  let assign ~lhs (rhs : HilExp.t) astate =
+    match astate with
+    | NonBottom (facts : Facts.t) when not (Results.is_empty facts.results) ->
+        let key =
+          match rhs with AccessExpression rhs -> Results.find_opt rhs facts.results | _ -> None
+        in
+        let results = Results.update lhs (fun _ -> key) facts.results in
+        if phys_equal results facts.results then astate else NonBottom {facts with results}
+    | _ ->
+        astate
+
+
+  (** a successful lock test, through its result: the count acquires a lock. The result is used up,
+      so it is forgotten. *)
+  let succeeded formals result =
+    map ~f:(fun (facts : Facts.t) ->
+        match Results.find_opt result facts.results with
+        | Some key when Counted.mem key facts.counted ->
+            (* the guard's lock is counted already *)
+            {facts with results= Results.remove result facts.results; doubled= true}
+        | Some key when is_formal formals key ->
+            add_real
+              { facts with
+                results= Results.remove result facts.results
+              ; queried= Guards.add key facts.queried }
+              ~real:1 ~real_other:0
+        | Some _ ->
+            add_real {facts with results= Results.remove result facts.results} ~real:1 ~real_other:1
+        | None ->
+            add_real facts ~real:1 ~real_other:1 )
+
+
+  (** a guard releases its locks: fewer are held only if the guard provably held them *)
+  let release_guard formals guard ~released ~destroyed astate =
+    match (astate, guard_key guard) with
+    | NonBottom (facts : Facts.t), Some key ->
+        let held = Counted.mem key facts.counted in
+        let real = if held then subtract_count facts.real released else facts.real
+        and real_other = if held then subtract_count facts.real_other released else facts.real_other
+        and touched =
+          if is_formal formals key then Guards.add key facts.touched else facts.touched
+        in
+        (* a result about a destroyed guard is harmless: the guard is no longer counted, so a test of
+           the result counts as frontier's does; results are used up when tested *)
+        ignore destroyed ;
+        let facts' =
+          with_counts facts ~real ~real_other ~counted:(Counted.remove key facts.counted) ~touched
+        in
+        if phys_equal facts' facts then astate else NonBottom facts'
+    | _ ->
+        astate
+
+
+  (** a callee that nothing is known about may do anything with the guards passed to it *)
+  let rec forget_actuals formals (facts : Facts.t) = function
+    | [] ->
+        facts
+    | actual :: actuals ->
+        let facts =
+          match guard_key actual with Some key -> forget formals key facts | None -> facts
+        in
+        forget_actuals formals facts actuals
+
+
+  (* a formal guard handed on is touched whatever is known so far: it may be queried later *)
+  let unknown_callee formals actuals astate =
+    match astate with
+    | NonBottom facts ->
+        let facts' = forget_actuals formals facts actuals in
+        if phys_equal facts' facts then astate else NonBottom facts'
+    | Bottom ->
+        astate
+
+
+  let holds_none = function
+    | NonBottom {Facts.real; doubled} ->
+        doubled && Int.equal real 0
+    | Bottom ->
+        false
+
+
+  (** a lock was counted twice on some path *)
+  let doubled = function NonBottom {Facts.doubled} -> doubled | Bottom -> false
+
+  (** what callers need: the formal guards that were queried and otherwise left alone, and the real
+      locks held on return when the count says otherwise *)
+  let export formals ~exportable ~held = function
+    | NonBottom {Facts.queried; touched; real; real_other; doubled} ->
+        let observed =
+          Guards.fold
+            (fun (guard : AccessExpression.t) acc ->
+              match guard with
+              | Base base when not (Guards.mem guard touched) ->
+                  Option.value_map (FormalMap.get_formal_index base formals) ~default:acc
+                    ~f:(fun index -> if exportable index then index :: acc else acc )
+              | _ ->
+                  acc )
+            queried []
+        in
+        if List.is_empty observed && not (doubled && real < held) then None
+        else Some (observed, real, real_other, doubled)
+    | Bottom ->
+        None
+
+
+  (** A call. A guard passed to it keeps its proof only if the callee provably leaves it alone: it
+      is the receiver of a const member, or the callee's export names it as only queried. The
+      callee's queries of a guard whose lock the caller counted count that lock twice. *)
+  let integrate_callee formals actuals ~callee_held ~preserves_receiver export astate =
+    match astate with
+    | Bottom ->
+        astate
+    | NonBottom (facts : Facts.t) ->
+        let facts' =
+          if
+            Option.is_none export && Counted.is_empty facts.counted && Guards.is_empty facts.queried
+          then add_real facts ~real:callee_held ~real_other:callee_held
+          else
+            let observed, (real, real_other, doubled) =
+              match export with
+              | Some (observed, real, real_other, doubled) ->
+                  (observed, (real, real_other, doubled))
+              | None ->
+                  ([], (callee_held, callee_held, false))
+            in
+            let facts, observed_counted, observed_uncounted =
+              List.foldi actuals ~init:(facts, true, true)
+                ~f:(fun index ((facts : Facts.t), observed_counted, observed_uncounted) actual ->
+                  match guard_key actual with
+                  | Some key when List.mem observed index ~equal:Int.equal ->
+                      if Counted.mem key facts.counted then
+                        ({facts with doubled= true}, observed_counted, observed_uncounted)
+                      else
+                        let queried =
+                          if is_formal formals key then Guards.add key facts.queried
+                          else facts.queried
+                        in
+                        ({facts with queried}, false, observed_uncounted && is_formal formals key)
+                  | Some _ when Int.equal index 0 && preserves_receiver ->
+                      (facts, observed_counted, observed_uncounted)
+                  | Some key when Counted.mem key facts.counted || is_formal formals key ->
+                      (forget formals key facts, observed_counted, observed_uncounted)
+                  | _ ->
+                      (facts, observed_counted, observed_uncounted) )
+            in
+            let real_delta = if observed_counted then real_other else real in
+            let other_delta = if observed_counted || observed_uncounted then real_other else real in
+            add_real
+              {facts with doubled= facts.doubled || doubled}
+              ~real:real_delta ~real_other:other_delta
+        in
+        if phys_equal facts' facts then astate else NonBottom facts'
+end
+
+(** The callees this procedure calls while the lock count is positive only because of stale queries.
+    Such a call site does not hold the lock that a protected callee's credit needs. *)
+module UnheldCalls = AbstractDomain.FiniteSet (CallSite)
+
+(** The calls made while the lock count is positive after a lock was counted twice, each with
+    whether no lock was really held on every visit to it. A loop revisits a call with what later
+    iterations hold, so a first pass that holds nothing only because it has not seen them yet does
+    not decide. *)
+module CallVisits = AbstractDomain.Map (CallSite) (AbstractDomain.BooleanAnd)
+
+(** what callers need of a procedure's queries: the formals whose queries its lock count holds on
+    return, and the calls it made holding only stale counts *)
+type observer_summary =
+  { queried: (int list * int * int * bool) option
+        (** formals a successful query observed, real locks held on return, the same leaving out
+            locks represented only by queries of formals, and whether a lock was counted twice *)
+  ; unheld_calls: UnheldCalls.t }
+[@@deriving compare, equal]
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -690,7 +1107,9 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; observations: Observations.t
+  ; call_visits: CallVisits.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -711,7 +1130,9 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; observations= Observations.initial
+  ; call_visits= CallVisits.empty }
 
 
 type summary =
@@ -724,7 +1145,8 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; observer: observer_summary option }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +1158,20 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; observer= None }
+
+
+let pp_observer_summary fmt = function
+  | None ->
+      ()
+  | Some {queried; unheld_calls} ->
+      F.fprintf fmt "Queried: %a, UnheldCalls: %a @\n"
+        (Pp.option (fun fmt (formals, real, real_other, doubled) ->
+             F.fprintf fmt "formals=%a real=%d real_other=%d%s" (Pp.seq ~sep:"," Int.pp) formals
+               real real_other
+               (if doubled then " doubled" else "") ) )
+        queried UnheldCalls.pp unheld_calls
 
 
 let pp_summary fmt
@@ -749,7 +1184,8 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; observer } =
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +1194,12 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     %a"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks pp_observer_summary observer
 
 
 let pp fmt
@@ -774,17 +1211,21 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; observations
+    ; call_visits } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     Observations: %a, UnheldCalls: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks Observations.pp observations
+    CallVisits.pp call_visits
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -797,7 +1238,7 @@ let add_unannotated_call_access formals pname actuals loc (astate : t) =
       {astate with accesses= AccessDomain.add_opt access_opt astate.accesses} )
 
 
-let astate_to_summary proc_desc formals
+let astate_to_summary ?(exportable = fun _ -> true) proc_desc formals
     { threads
     ; locks
     ; never_returns
@@ -806,7 +1247,9 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; observations
+    ; call_visits } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
@@ -856,6 +1299,18 @@ let astate_to_summary proc_desc formals
     ReturnAliasDomain.to_summary proc_desc return_alias
     |> Option.filter ~f:(fun alias -> not (is_read_under_lock alias))
   in
+  let observer =
+    let queried =
+      Observations.export formals ~exportable ~held:(LockDomain.held_count locks) observations
+    in
+    let unheld_calls =
+      CallVisits.fold
+        (fun site unheld acc -> if unheld then UnheldCalls.add site acc else acc)
+        call_visits UnheldCalls.empty
+    in
+    if Option.is_none queried && UnheldCalls.is_empty unheld_calls then None
+    else Some {queried; unheld_calls}
+  in
   if Procname.is_destructor proc_name then
     (* destructors seldom run concurrently with other methods, so only keep the effect on locks, e.g.
        a RAII guard releasing its lock. [touches_locks] has to survive with it: a hand-written RAII
@@ -873,7 +1328,8 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; observer }
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
@@ -970,7 +1426,9 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; observations= Observations.bottom
+  ; call_visits= CallVisits.empty }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
@@ -1005,10 +1463,78 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
        a pure forwarder. *)
     let touches_locks = TouchesLocks.join astate.touches_locks summary.touches_locks in
     let uses_locks = UsesLocks.join astate.uses_locks summary.uses_locks in
-    {astate with locks; never_returns; threads; ownership; attribute_map; touches_locks; uses_locks}
+    let observations =
+      Observations.integrate_callee formals actuals
+        ~callee_held:(LockDomain.held_count summary.locks)
+        ~preserves_receiver:callee_proc_attrs.ProcAttributes.is_cpp_const_member_fun
+        (Option.bind summary.observer ~f:(fun ({queried} : observer_summary) -> queried))
+        astate.observations
+    in
+    { astate with
+      locks
+    ; never_returns
+    ; threads
+    ; ownership
+    ; attribute_map
+    ; touches_locks
+    ; uses_locks
+    ; observations }
 
 
 let mark_touches_locks (astate : t) = {astate with touches_locks= true}
+
+let with_observations (astate : t) observations =
+  if phys_equal observations astate.observations then astate else {astate with observations}
+
+
+let observe_acquire n (astate : t) =
+  with_observations astate (Observations.acquire n astate.observations)
+
+
+let observe_guard_acquire formals guard ~acquired ~proof (astate : t) =
+  with_observations astate
+    (Observations.count_guard formals guard ~acquired ~proof astate.observations)
+
+
+let observe_uncounted (astate : t) =
+  with_observations astate (Observations.uncounted astate.observations)
+
+
+let observe_guard_forget formals guard (astate : t) =
+  with_observations astate (Observations.forget_guard formals guard astate.observations)
+
+
+let observe_unknown_callee formals actuals (astate : t) =
+  with_observations astate (Observations.unknown_callee formals actuals astate.observations)
+
+
+let observe_query ~result guard (astate : t) =
+  with_observations astate (Observations.query_result ~result guard astate.observations)
+
+
+let observe_assign ~lhs rhs (astate : t) =
+  with_observations astate (Observations.assign ~lhs rhs astate.observations)
+
+
+let observe_success formals result (astate : t) =
+  with_observations astate (Observations.succeeded formals result astate.observations)
+
+
+let observe_guard_release formals guard ~released ~destroyed (astate : t) =
+  with_observations astate
+    (Observations.release_guard formals guard ~released ~destroyed astate.observations)
+
+
+let record_call callee loc (astate : t) =
+  if LockDomain.is_locked astate.locks && Observations.doubled astate.observations then
+    let site = CallSite.make callee loc in
+    let unheld =
+      Observations.holds_none astate.observations
+      && Option.value (CallVisits.find_opt site astate.call_visits) ~default:true
+    in
+    {astate with call_visits= CallVisits.add site unheld astate.call_visits}
+  else astate
+
 
 let acquire_lock (astate : t) =
   { astate with

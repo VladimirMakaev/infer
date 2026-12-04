@@ -987,8 +987,15 @@ let protected_methods_with_locked_callers ~analyze summaries =
       match summary_of caller with
       | None ->
           [(caller, false)]
-      | Some {accesses; touches_locks} ->
+      | Some {accesses; touches_locks; observer} ->
           let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks caller in
+          (* a call made while the count is positive only because of [owns_lock()] queries of
+             guards that are gone does not hold the lock *)
+          let stale_only call_site =
+            Int.equal locks_held_on_entry 0
+            && Option.exists observer ~f:(fun ({unheld_calls} : observer_summary) ->
+                UnheldCalls.mem call_site unheld_calls )
+          in
           AccessDomain.fold
             (fun snapshot sites ->
               let ({elem; trace} : AccessSnapshot.t) =
@@ -996,7 +1003,7 @@ let protected_methods_with_locked_callers ~analyze summaries =
               in
               match trace with
               | call_site :: _ when Procname.equal (CallSite.pname call_site) callee ->
-                  (caller, LockDomain.is_locked elem.lock) :: sites
+                  (caller, LockDomain.is_locked elem.lock && not (stale_only call_site)) :: sites
               | _ ->
                   sites )
             accesses []
