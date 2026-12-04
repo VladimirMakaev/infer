@@ -1305,8 +1305,15 @@ module ProcDescBridge = struct
     let exit_loc = LocationBridge.to_sil sourcefile exit_loc in
     let exit_node = P.create_node pdesc exit_loc P.Node.Exit_node [] in
     P.set_exit_node pdesc exit_node ;
-    let exn_sink_node = P.create_node pdesc exit_loc P.Node.exn_sink_kind [] in
-    P.node_set_succs pdesc exn_sink_node ~normal:[exit_node] ~exn:[exit_node] ;
+    (* the clang frontend gives C, C++ and Objective-C procedures no exceptions sink: their blocks
+       have no exceptional successor unless the Textual names handlers *)
+    let exn_sink_node =
+      if Lang.is_c lang then None
+      else
+        let exn_sink_node = P.create_node pdesc exit_loc P.Node.exn_sink_kind [] in
+        P.node_set_succs pdesc exn_sink_node ~normal:[exit_node] ~exn:[exit_node] ;
+        Some exn_sink_node
+    in
     let node_map : (string, Node.t * P.Node.t) Hashtbl.t = Hashtbl.create 32 in
     List.iter nodes ~f:(fun node ->
         let data = (node, NodeBridge.to_sil lang decls_env procdecl pdesc node) in
@@ -1336,7 +1343,7 @@ module ProcDescBridge = struct
         let exn : P.Node.t list =
           List.map ~f:(fun name -> Hashtbl.find node_map name.NodeName.value |> snd) node.exn_succs
         in
-        let exn = if List.is_empty exn then [exn_sink_node] else exn in
+        let exn = if List.is_empty exn then Option.to_list exn_sink_node else exn in
         let normal = normal_succ node.last in
         P.node_set_succs pdesc sil_node ~normal ~exn )
       node_map

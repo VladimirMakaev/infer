@@ -445,9 +445,8 @@ let%expect_test "known bug F11: prune polarity and node kinds do not survive the
     node 1 start
     node 2 exit
     node 3 stmt
-    node 4 stmt
+    node 4 prune(true, if) Prune(true, if)
     node 5 prune(true, if) Prune(true, if)
-    node 6 prune(true, if) Prune(true, if)
     |}]
 
 
@@ -481,7 +480,7 @@ let%expect_test "known bug NK: the node keys reported issues carry change throug
       let after = node_keys (find_proc cfg "f") in
       printf "nodes %d -> %d; node keys equal: %b@\n" (List.length native) (List.length after)
         (List.equal String.equal native after) ) ;
-  [%expect {| nodes 4 -> 5; node keys equal: false |}]
+  [%expect {| nodes 4 -> 4; node keys equal: true |}]
 
 
 let%expect_test "known bug CFG-shape: node numbering changes through the round trip" =
@@ -494,7 +493,7 @@ let%expect_test "known bug CFG-shape: node numbering changes through the round t
         (String.concat ~sep:" " (List.map after ~f:Int.to_string)) ) ;
   [%expect {|
     native node ids: 1 2 3 4
-    round-trip node ids: 1 2 3 4 5
+    round-trip node ids: 1 2 3 4
     |}]
 
 
