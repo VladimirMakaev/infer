@@ -48,6 +48,7 @@ type var_data =
   ; is_constexpr: bool
   ; is_declared_unused: bool
   ; is_empty_pod_reference_only: bool
+  ; is_value_construction: bool
   ; is_structured_binding: bool
   ; has_cleanup_attribute: bool
   ; tmp_id: Ident.t option }
@@ -60,6 +61,7 @@ let default_var_data pvar typ =
   ; is_constexpr= false
   ; is_declared_unused= false
   ; is_empty_pod_reference_only= false
+  ; is_value_construction= false
   ; is_structured_binding= false
   ; has_cleanup_attribute= false
   ; tmp_id= Pvar.get_tmp_id pvar }
@@ -94,6 +96,9 @@ type t =
   { access: access  (** visibility access *)
   ; captured: CapturedVar.t list  (** name and type of variables captured in blocks *)
   ; mutable changed: bool  (** true if proc has changed since last analysis *)
+  ; mutable changed_for_itself: bool
+        (** true if only the results of the procedure itself, not those of its callers, may have
+            changed since last analysis *)
   ; exceptions: string list  (** exceptions thrown by the procedure *)
   ; formals: (Mangled.t * Typ.t * Annot.Item.t) list  (** name and type of formal parameters *)
   ; const_formals: int list  (** list of indices of formals that are const-qualified *)
@@ -205,6 +210,7 @@ let default translation_unit proc_name =
   { access= Default
   ; captured= []
   ; changed= true
+  ; changed_for_itself= false
   ; exceptions= []
   ; formals= []
   ; const_formals= []
@@ -268,6 +274,7 @@ let pp f
     ({ access
      ; captured
      ; changed
+     ; changed_for_itself
      ; exceptions
      ; formals
      ; const_formals
@@ -331,6 +338,8 @@ let pp f
     F.fprintf f "; captured= [@[%a@]]@," pp_captured captured ;
   if not (Bool.equal default.changed changed) then
     F.fprintf f "; changed_since_last_capture= %b@," changed ;
+  if not (Bool.equal default.changed_for_itself changed_for_itself) then
+    F.fprintf f "; changed_for_itself= %b@," changed_for_itself ;
   if not ([%equal: string list] default.exceptions exceptions) then
     F.fprintf f "; exceptions= [@[%a@]]@,"
       (Pp.semicolon_seq ~print_env:Pp.text_break F.pp_print_string)

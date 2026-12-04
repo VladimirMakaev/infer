@@ -87,9 +87,10 @@ let add ?textual source_file cfg tenv integer_type_widths =
         IOption.iter2 (Procdesc.load pname) (Procname.Hash.find_opt cfg pname)
           ~f:(fun old_pdesc new_pdesc ->
             Procdesc.mark_if_unchanged ~old_pdesc ~new_pdesc ;
+            let {ProcAttributes.changed; changed_for_itself} = Procdesc.get_attributes new_pdesc in
             (* If there are already stored attributes for this procedure, delete them from the DB
                to ensure that the one we have in [cfg] is persisted deterministically. *)
-            if (Procdesc.get_attributes new_pdesc).changed then
+            if changed || changed_for_itself then
               DBWriter.delete_attributes ~proc_uid:(Procname.to_unique_id pname) ) ) ;
   let tenv = Tenv.normalize tenv in
   (* None of these three columns can be left out of the row, so when one does not fit the file is

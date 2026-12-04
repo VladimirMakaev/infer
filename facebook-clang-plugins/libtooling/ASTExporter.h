@@ -30,8 +30,12 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
+#include <string>
+#include <vector>
 
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
@@ -342,6 +346,26 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   // The \c FullComment parent of the comment being dumped.
   const FullComment *FC;
 
+  // What the raw text of a file shows about preprocessing (see directivesOf).
+  struct FileDirectives {
+    // the conditional regions, include guards left out, as file offsets of
+    // their opening and closing directives, sorted
+    std::vector<std::pair<unsigned, unsigned>> Regions;
+    // the largest closing offset of each prefix of Regions
+    std::vector<unsigned> MaxEnd;
+    // the file offsets of the inclusion directives, in order
+    std::vector<unsigned> Includes;
+  };
+  // filled on first use
+  std::map<FileID, FileDirectives> Directives;
+  // Caches of the decisions about classes, files, scopes and constructors
+  // (see isPrimitiveValueClass, isIncludedInEveryBuild, isBuildStableScope and
+  // isValueDefaultConstructor).
+  std::map<const RecordDecl *, bool> BuildStableRecords;
+  std::map<FileID, bool> StableInclusions;
+  std::map<const DeclContext *, bool> StableScopes;
+  std::map<const CXXConstructorDecl *, bool> ValueConstructors;
+
   NamePrinter<ATDWriter> NamePrint;
 
  public:
@@ -397,6 +421,21 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   void dumpTypeOld(const Type *T);
   void dumpDeclRef(const Decl &Node);
   bool shouldSkipBodyOf(const FunctionDecl *D);
+  const FileDirectives &directivesOf(FileID FID);
+  bool hasBuildDirective(FileID FID, unsigned Begin, unsigned End);
+  bool hasMacroToken(SourceRange R, ArrayRef<SourceRange> Skipped);
+  bool isBuildStableRange(SourceRange R, ArrayRef<SourceRange> Skipped = {});
+  bool isIncludedInEveryBuild(FileID FID);
+  bool isBuildStableScope(const DeclContext *Ctx);
+  bool isPrimitiveValueClass(const CXXRecordDecl *Class);
+  bool nextTokenIs(SourceLocation After, SourceLocation Expected);
+  const CompoundStmt *emptyUserConstructorBody(
+      const CXXConstructorDecl *Ctor, const CXXConstructorDecl *&Definition);
+  bool isValueDefaultConstructor(const CXXConstructorDecl *Ctor);
+  bool isDirectlyNamed(QualType T,
+                       const CXXRecordDecl *Class,
+                       const DeclContext *UseSite);
+  bool isValueConstruction(const VarDecl *D);
   bool hasNodes(const DeclContext *DC);
   void dumpLookups(const DeclContext &DC);
   void dumpSelector(const Selector sel);
@@ -1976,6 +2015,625 @@ bool ASTExporter<ATDWriter>::shouldSkipBodyOf(const FunctionDecl *D) {
   return SkipBodiesRegex->match(Path);
 }
 
+// What the raw text of FID shows about the preprocessing that can make it read
+// differently in another build, found by lexing the file once: the regions
+// between a conditional directive (#if, #ifdef, #ifndef) and its #endif, and
+// the inclusion directives. Each directive is read as a whole logical line, so
+// that a null directive or a short one never takes a token of the next line,
+// and its words as the compiler reads them, line splices removed. An include
+// guard is left out: an #ifndef that is the first token of the file, whose next
+// line is the #define of the same macro, with no #elif or #else and nothing
+// after its #endif.
+template <class ATDWriter>
+const typename ASTExporter<ATDWriter>::FileDirectives &
+ASTExporter<ATDWriter>::directivesOf(FileID FID) {
+  auto Found = Directives.find(FID);
+  if (Found != Directives.end()) {
+    return Found->second;
+  }
+  FileDirectives &Result = Directives[FID];
+  std::vector<std::pair<unsigned, unsigned>> &Regions = Result.Regions;
+  const SourceManager &SM = Context.getSourceManager();
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(FID, &Invalid);
+  if (Invalid) {
+    // nothing is known about the file: all of it may change with the build
+    Regions.emplace_back(0, ~0U);
+    Result.MaxEnd.push_back(~0U);
+    return Result;
+  }
+  Lexer Raw(SM.getLocForStartOfFile(FID),
+            Context.getLangOpts(),
+            Buffer.begin(),
+            Buffer.begin(),
+            Buffer.end());
+  struct Open {
+    unsigned Start;
+    bool MaybeGuard;
+  };
+  std::vector<Open> Stack;
+  bool SeenToken = false;
+  // the macro of an include guard candidate opened on the previous line, which
+  // the line being read can define
+  std::optional<std::string> GuardMacro;
+  // the closing offset of an include guard candidate, while nothing follows it
+  std::optional<std::pair<unsigned, unsigned>> Guard;
+  Token Tok;
+  auto Lex = [&]() {
+    Raw.LexFromRawLexer(Tok);
+    return Tok.isNot(tok::eof);
+  };
+  auto Word = [&]() -> std::string {
+    if (!Tok.is(tok::raw_identifier)) {
+      return std::string();
+    }
+    if (Tok.needsCleaning()) {
+      return Lexer::getSpelling(Tok, SM, Context.getLangOpts());
+    }
+    return Tok.getRawIdentifier().str();
+  };
+  bool More = Lex();
+  while (More) {
+    if (Guard && Tok.isAtStartOfLine()) {
+      Regions.push_back(*Guard);
+      Guard.reset();
+    }
+    std::optional<std::string> DefinableGuard = std::move(GuardMacro);
+    GuardMacro.reset();
+    if (!Tok.is(tok::hash) || !Tok.isAtStartOfLine()) {
+      SeenToken = true;
+      More = Lex();
+      continue;
+    }
+    unsigned Start = SM.getFileOffset(Tok.getLocation());
+    bool First = !SeenToken;
+    SeenToken = true;
+    // the words of the directive; the token after them starts the next line
+    std::vector<std::string> Words;
+    while ((More = Lex()) && !Tok.isAtStartOfLine()) {
+      Words.push_back(Word());
+    }
+    const std::string Directive = Words.empty() ? std::string() : Words[0];
+    if (DefinableGuard && Directive == "define" && Words.size() > 1 &&
+        Words[1] == *DefinableGuard && !Stack.empty()) {
+      Stack.back().MaybeGuard = true;
+    }
+    if (Directive == "if" || Directive == "ifdef" || Directive == "ifndef") {
+      if (First && Stack.empty() && Directive == "ifndef" &&
+          Words.size() > 1 && !Words[1].empty()) {
+        GuardMacro = Words[1];
+      }
+      Stack.push_back({Start, false});
+    } else if (StringRef(Directive).starts_with("el")) {
+      if (!Stack.empty()) {
+        Stack.back().MaybeGuard = false;
+      }
+    } else if (Directive == "endif" && !Stack.empty()) {
+      Open Opened = Stack.back();
+      Stack.pop_back();
+      if (Opened.MaybeGuard && Stack.empty()) {
+        Guard = std::make_pair(Opened.Start, Start);
+      } else {
+        Regions.emplace_back(Opened.Start, Start);
+      }
+    } else if (Directive == "include" || Directive == "include_next" ||
+               Directive == "import" || Directive == "embed") {
+      Result.Includes.push_back(Start);
+    }
+  }
+  for (const Open &Opened : Stack) {
+    Regions.emplace_back(Opened.Start, ~0U);
+  }
+  std::sort(Regions.begin(), Regions.end());
+  unsigned MaxEnd = 0;
+  for (const auto &Region : Regions) {
+    MaxEnd = std::max(MaxEnd, Region.second);
+    Result.MaxEnd.push_back(MaxEnd);
+  }
+  return Result;
+}
+
+// Whether the text of FID between the offsets Begin and End overlaps a
+// conditional region or holds an inclusion directive, by binary search.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::hasBuildDirective(FileID FID,
+                                               unsigned Begin,
+                                               unsigned End) {
+  const FileDirectives &Found = directivesOf(FID);
+  // the regions opening at or before End, sorted: one of them reaches Begin
+  // when the largest of their closing offsets does
+  auto Opened = std::upper_bound(
+      Found.Regions.begin(),
+      Found.Regions.end(),
+      End,
+      [](unsigned Offset, const std::pair<unsigned, unsigned> &Region) {
+        return Offset < Region.first;
+      });
+  if (Opened != Found.Regions.begin() &&
+      Found.MaxEnd[Opened - Found.Regions.begin() - 1] >= Begin) {
+    return true;
+  }
+  auto Include =
+      std::lower_bound(Found.Includes.begin(), Found.Includes.end(), Begin);
+  return Include != Found.Includes.end() && *Include <= End;
+}
+
+// Whether a token in R, outside the Skipped ranges, names a macro defined at
+// some point of the translation unit. One pass over the text of R lexes each
+// token outside the Skipped ranges once and none inside them.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::hasMacroToken(SourceRange R,
+                                           ArrayRef<SourceRange> Skipped) {
+  const SourceManager &SM = Context.getSourceManager();
+  std::pair<FileID, unsigned> Begin = SM.getDecomposedLoc(R.getBegin());
+  unsigned End = SM.getFileOffset(R.getEnd());
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(Begin.first, &Invalid);
+  if (Invalid || End >= Buffer.size()) {
+    return true;
+  }
+  // the Skipped ranges written inside R, by file offsets, in source order
+  std::vector<std::pair<unsigned, unsigned>> Skips;
+  for (SourceRange S : Skipped) {
+    if (S.getBegin().isMacroID() || S.getEnd().isMacroID()) {
+      continue;
+    }
+    std::pair<FileID, unsigned> SkipBegin = SM.getDecomposedLoc(S.getBegin());
+    unsigned SkipEnd = SM.getFileOffset(S.getEnd());
+    if (SkipBegin.first == Begin.first && Begin.second <= SkipBegin.second &&
+        SkipBegin.second <= SkipEnd && SkipEnd <= End) {
+      Skips.emplace_back(SkipBegin.second, SkipEnd);
+    }
+  }
+  std::sort(Skips.begin(), Skips.end());
+  // whether a token starting from offset From and before offset Stop names a
+  // macro; From is where a token starts
+  auto HasMacroTokenBetween = [&](unsigned From, unsigned Stop) {
+    Lexer Raw(SM.getLocForStartOfFile(Begin.first),
+              Context.getLangOpts(),
+              Buffer.begin(),
+              Buffer.begin() + From,
+              Buffer.end());
+    Token Tok;
+    while (true) {
+      Raw.LexFromRawLexer(Tok);
+      if (Tok.is(tok::eof) || SM.getFileOffset(Tok.getLocation()) >= Stop) {
+        return false;
+      }
+      if (!Tok.is(tok::raw_identifier)) {
+        continue;
+      }
+      std::string Cleaned;
+      StringRef Name = Tok.getRawIdentifier();
+      if (Tok.needsCleaning()) {
+        Cleaned = Lexer::getSpelling(Tok, SM, Context.getLangOpts());
+        Name = Cleaned;
+      }
+      auto Ident = Context.Idents.find(Name);
+      if (Ident != Context.Idents.end() &&
+          Ident->getValue()->hadMacroDefinition()) {
+        return true;
+      }
+    }
+  };
+  unsigned From = Begin.second;
+  for (const auto &Skip : Skips) {
+    if (Skip.first < From) {
+      // nested in the previous skipped range
+      continue;
+    }
+    if (HasMacroTokenBetween(From, Skip.first)) {
+      return true;
+    }
+    // the closing token of the skipped range starts at its end offset
+    From = Skip.second;
+  }
+  return HasMacroTokenBetween(From, End + 1);
+}
+
+// Whether the source of R reads the same in every build: written in one file,
+// outside any macro expansion and any conditional region, with no inclusion
+// directive and no token naming a macro outside the Skipped ranges.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isBuildStableRange(SourceRange R,
+                                                ArrayRef<SourceRange> Skipped) {
+  const SourceManager &SM = Context.getSourceManager();
+  SourceLocation Begin = R.getBegin();
+  SourceLocation End = R.getEnd();
+  if (Begin.isInvalid() || End.isInvalid() || Begin.isMacroID() ||
+      End.isMacroID()) {
+    return false;
+  }
+  std::pair<FileID, unsigned> B = SM.getDecomposedLoc(Begin);
+  std::pair<FileID, unsigned> E = SM.getDecomposedLoc(End);
+  if (B.first != E.first || B.second > E.second) {
+    return false;
+  }
+  return !hasBuildDirective(B.first, B.second, E.second) &&
+         !hasMacroToken(R, Skipped);
+}
+
+// Whether the file FID is included the same way in every build: every
+// inclusion directive on the way from the main file to FID lies outside any
+// conditional region of the file that holds it. Include guards are not
+// conditional regions (see directivesOf).
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isIncludedInEveryBuild(FileID FID) {
+  const SourceManager &SM = Context.getSourceManager();
+  auto Found = StableInclusions.find(FID);
+  if (Found != StableInclusions.end()) {
+    return Found->second;
+  }
+  bool Stable = true;
+  FileID Current = FID;
+  while (Current != SM.getMainFileID()) {
+    SourceLocation Include = SM.getIncludeLoc(Current);
+    if (Include.isInvalid() || Include.isMacroID()) {
+      // a module, a predefines buffer or a macro-made inclusion: unknown
+      Stable = false;
+      break;
+    }
+    std::pair<FileID, unsigned> Site = SM.getDecomposedLoc(Include);
+    if (hasBuildDirective(Site.first, Site.second, Site.second)) {
+      Stable = false;
+      break;
+    }
+    Current = Site.first;
+  }
+  StableInclusions[FID] = Stable;
+  return Stable;
+}
+
+// Whether no block of the scope Ctx can declare a name in some builds only: no
+// block holds a conditional region or an inclusion, and no declaration that can
+// name a type (a type, a template, a using-declaration or -directive, a
+// namespace or an alias) directly in the scope comes from a macro. Namespaces
+// count all their blocks; functions and classes their definition.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isBuildStableScope(const DeclContext *Ctx) {
+  const SourceManager &SM = Context.getSourceManager();
+  Ctx = Ctx->getPrimaryContext();
+  auto Found = StableScopes.find(Ctx);
+  if (Found != StableScopes.end()) {
+    return Found->second;
+  }
+  auto IsStableBlock = [&](SourceRange R) {
+    if (R.isInvalid() || R.getBegin().isMacroID() || R.getEnd().isMacroID()) {
+      return false;
+    }
+    std::pair<FileID, unsigned> B = SM.getDecomposedLoc(R.getBegin());
+    std::pair<FileID, unsigned> E = SM.getDecomposedLoc(R.getEnd());
+    return B.first == E.first && B.second <= E.second &&
+           !hasBuildDirective(B.first, B.second, E.second) &&
+           isIncludedInEveryBuild(B.first);
+  };
+  auto HasMacroTypeName = [](const DeclContext *Block) {
+    for (const Decl *Member : Block->decls()) {
+      if ((isa<TypeDecl>(Member) || isa<TemplateDecl>(Member) ||
+           isa<UsingDecl>(Member) || isa<UsingShadowDecl>(Member) ||
+           isa<UsingDirectiveDecl>(Member) ||
+           isa<NamespaceAliasDecl>(Member) || isa<NamespaceDecl>(Member)) &&
+          Member->getLocation().isMacroID()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  bool Stable = true;
+  if (const auto *Namespace = dyn_cast<NamespaceDecl>(Ctx)) {
+    for (const NamespaceDecl *Block : Namespace->redecls()) {
+      if (!IsStableBlock(Block->getSourceRange()) || HasMacroTypeName(Block)) {
+        Stable = false;
+        break;
+      }
+    }
+  } else if (isa<FunctionDecl>(Ctx) || isa<RecordDecl>(Ctx)) {
+    Stable = IsStableBlock(cast<Decl>(Ctx)->getSourceRange()) &&
+             !HasMacroTypeName(Ctx);
+  } else {
+    Stable = false;
+  }
+  StableScopes[Ctx] = Stable;
+  return Stable;
+}
+
+// Whether Class only holds values in every build: a class, not a template
+// specialization, with no bases, no virtual function, nothing to destroy and
+// only fields written with builtin types, possibly in arrays, whose definition
+// reads the same in every build (no conditional region, inclusion or macro
+// outside member function bodies) in a file included the same way in every
+// build.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isPrimitiveValueClass(
+    const CXXRecordDecl *Class) {
+  const CXXRecordDecl *Definition = Class->getDefinition();
+  if (!Definition) {
+    return false;
+  }
+  auto Found = BuildStableRecords.find(Definition);
+  if (Found != BuildStableRecords.end()) {
+    return Found->second;
+  }
+  bool Primitive = !isa<ClassTemplateSpecializationDecl>(Definition) &&
+                   !Definition->getTemplateInstantiationPattern() &&
+                   Definition->getNumBases() == 0 &&
+                   Definition->getNumVBases() == 0 &&
+                   !Definition->isPolymorphic() &&
+                   Definition->hasTrivialDestructor();
+  if (Primitive) {
+    for (const FieldDecl *Field : Definition->fields()) {
+      const Type *Ty = Field->getType().getTypePtr();
+      while (const auto *Array = dyn_cast<ArrayType>(Ty)) {
+        if (!isa<ConstantArrayType>(Array) && !isa<IncompleteArrayType>(Array)) {
+          break;
+        }
+        Ty = Array->getElementType().getTypePtr();
+      }
+      if (!isa<BuiltinType>(Ty)) {
+        Primitive = false;
+        break;
+      }
+    }
+  }
+  if (Primitive) {
+    std::vector<SourceRange> Bodies;
+    for (const Decl *Member : Definition->decls()) {
+      if (const auto *Friend = dyn_cast<FriendDecl>(Member)) {
+        Member = Friend->getFriendDecl();
+        if (!Member) {
+          continue;
+        }
+      }
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member)) {
+        Member = Template->getTemplatedDecl();
+      }
+      if (const auto *Function = dyn_cast<FunctionDecl>(Member)) {
+        if (const Stmt *Body = Function->getBody()) {
+          Bodies.push_back(Body->getSourceRange());
+        }
+      }
+    }
+    SourceRange Range = Definition->getSourceRange();
+    Primitive = isBuildStableRange(Range, Bodies) &&
+                isIncludedInEveryBuild(
+                    Context.getSourceManager().getFileID(Range.getBegin()));
+  }
+  BuildStableRecords[Definition] = Primitive;
+  return Primitive;
+}
+
+// Whether the first token after the one at After, comments aside, starts at
+// Expected, in the same file.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::nextTokenIs(SourceLocation After,
+                                         SourceLocation Expected) {
+  const SourceManager &SM = Context.getSourceManager();
+  if (After.isInvalid() || Expected.isInvalid() || After.isMacroID() ||
+      Expected.isMacroID()) {
+    return false;
+  }
+  SourceLocation From =
+      Lexer::getLocForEndOfToken(After, 0, SM, Context.getLangOpts());
+  if (From.isInvalid()) {
+    return false;
+  }
+  std::pair<FileID, unsigned> Begin = SM.getDecomposedLoc(From);
+  std::pair<FileID, unsigned> End = SM.getDecomposedLoc(Expected);
+  if (Begin.first != End.first || Begin.second > End.second) {
+    return false;
+  }
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(Begin.first, &Invalid);
+  if (Invalid) {
+    return false;
+  }
+  Lexer Raw(SM.getLocForStartOfFile(Begin.first),
+            Context.getLangOpts(),
+            Buffer.begin(),
+            Buffer.begin() + Begin.second,
+            Buffer.end());
+  Token Next;
+  Raw.LexFromRawLexer(Next);
+  return Next.isNot(tok::eof) &&
+         SM.getFileOffset(Next.getLocation()) == End.second;
+}
+
+// The body of Ctor when it is an ordinary user-provided constructor whose
+// definition has an empty preprocessed body and no state-writing initializer,
+// null otherwise; Definition is set to that definition. Copies and moves do
+// not qualify.
+template <class ATDWriter>
+const CompoundStmt *ASTExporter<ATDWriter>::emptyUserConstructorBody(
+    const CXXConstructorDecl *Ctor, const CXXConstructorDecl *&Definition) {
+  if (!Ctor || !Ctor->isUserProvided() || Ctor->isCopyConstructor() ||
+      Ctor->isMoveConstructor() || Context.getDiagnostics().hasErrorOccurred()) {
+    return nullptr;
+  }
+  const FunctionDecl *FunctionDefinition = nullptr;
+  if (!Ctor->hasBody(FunctionDefinition)) {
+    return nullptr;
+  }
+  Definition = dyn_cast<CXXConstructorDecl>(FunctionDefinition);
+  if (!Definition || shouldSkipBodyOf(Definition)) {
+    return nullptr;
+  }
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(Definition->getBody());
+  if (!Body || !Body->body_empty()) {
+    return nullptr;
+  }
+  // Initializing a scalar or copying a member writes object state, even when
+  // the initializer expression has no external side effects. Only a trivial
+  // default construction with no zero-initialization is a no-op.
+  for (const auto *Initializer : Definition->inits()) {
+    const auto *Init = Initializer->getInit();
+    const auto *Construction = dyn_cast_or_null<CXXConstructExpr>(
+        Init ? Init->IgnoreParenImpCasts() : nullptr);
+    if (!Construction || !Construction->getConstructor()->isTrivial() ||
+        Construction->getNumArgs() != 0 ||
+        Construction->requiresZeroInitialization()) {
+      return nullptr;
+    }
+  }
+  return Body;
+}
+
+// Whether the constructor Ctor only builds a value: an ordinary user-provided
+// default constructor with nothing between its braces, or explicitly defaulted,
+// whose definition reads the same in every build, in a file included the same
+// way in every build, of a class that only holds values (see
+// isPrimitiveValueClass). Decided once per constructor: a construction site
+// costs a lookup.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isValueDefaultConstructor(
+    const CXXConstructorDecl *Ctor) {
+  const CXXConstructorDecl *Key = Ctor->getCanonicalDecl();
+  auto Found = ValueConstructors.find(Key);
+  if (Found != ValueConstructors.end()) {
+    return Found->second;
+  }
+  bool Value = false;
+  const CXXConstructorDecl *Definition = nullptr;
+  if (Ctor->getNumParams() == 0 && !Ctor->isVariadic()) {
+    if (const CompoundStmt *Body =
+            emptyUserConstructorBody(Ctor, Definition)) {
+      Value = (Definition->isExplicitlyDefaulted() ||
+               nextTokenIs(Body->getLBracLoc(), Body->getRBracLoc())) &&
+              isBuildStableRange(Definition->getSourceRange()) &&
+              isIncludedInEveryBuild(Context.getSourceManager().getFileID(
+                  Definition->getSourceRange().getBegin())) &&
+              isPrimitiveValueClass(Definition->getParent());
+    }
+  }
+  ValueConstructors[Key] = Value;
+  return Value;
+}
+
+// Whether the type T written at UseSite names Class directly in every build:
+// the class name alone, or qualified with namespaces named directly (no alias),
+// with no block of a nearer scope that could declare the name in some builds
+// only (see isBuildStableScope). An unqualified name must be declared in a
+// scope enclosing UseSite (anonymous and inline namespaces count as their
+// parent) or in the namespace of a using-directive visible from UseSite that
+// reads the same in every build and names that namespace directly.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isDirectlyNamed(QualType T,
+                                             const CXXRecordDecl *Class,
+                                             const DeclContext *UseSite) {
+  const Type *Ty = T.getTypePtr();
+  bool Qualified = false;
+  if (const auto *Elaborated = dyn_cast<ElaboratedType>(Ty)) {
+    for (const NestedNameSpecifier *Qualifier = Elaborated->getQualifier();
+         Qualifier;
+         Qualifier = Qualifier->getPrefix()) {
+      if (Qualifier->getKind() != NestedNameSpecifier::Namespace &&
+          Qualifier->getKind() != NestedNameSpecifier::Global) {
+        return false;
+      }
+      Qualified = true;
+    }
+    Ty = Elaborated->getNamedType().getTypePtr();
+  }
+  const auto *Record = dyn_cast<RecordType>(Ty);
+  if (!Record || Record->getDecl()->getCanonicalDecl() !=
+                     Class->getCanonicalDecl()) {
+    return false;
+  }
+  auto Normalize = [](const DeclContext *Ctx) {
+    Ctx = Ctx->getRedeclContext();
+    while (const auto *Namespace = dyn_cast<NamespaceDecl>(Ctx)) {
+      if (!Namespace->isAnonymousNamespace() && !Namespace->isInline()) {
+        break;
+      }
+      Ctx = Namespace->getParent()->getRedeclContext();
+    }
+    return Ctx;
+  };
+  // the scope that the name is found in; the scopes nearer to UseSite must not
+  // be able to declare it in some builds only
+  const DeclContext *Limit = nullptr;
+  const DeclContext *Owner = Normalize(Class->getDeclContext());
+  if (Qualified) {
+    Limit = Context.getTranslationUnitDecl();
+  } else if (Owner->Encloses(UseSite)) {
+    Limit = Owner;
+  } else {
+    for (const DeclContext *Ctx = UseSite; Ctx && !Limit;
+         Ctx = Ctx->getParent()) {
+      for (const UsingDirectiveDecl *Directive : Ctx->using_directives()) {
+        const auto *Written =
+            dyn_cast_or_null<NamespaceDecl>(
+                Directive->getNominatedNamespaceAsWritten());
+        const NestedNameSpecifier *Prefix =
+            Directive->getQualifier();
+        bool PlainPrefix = true;
+        for (; Prefix; Prefix = Prefix->getPrefix()) {
+          if (Prefix->getKind() != NestedNameSpecifier::Namespace &&
+              Prefix->getKind() != NestedNameSpecifier::Global) {
+            PlainPrefix = false;
+          }
+        }
+        if (!Written || !PlainPrefix ||
+            Normalize(Written)->getPrimaryContext() !=
+                Owner->getPrimaryContext() ||
+            !isBuildStableRange(Directive->getSourceRange())) {
+          continue;
+        }
+        // names of the namespace act as declared in the nearest scope
+        // enclosing both the directive and the namespace
+        const DeclContext *Common = Directive->getDeclContext();
+        while (Common && !Common->Encloses(Owner)) {
+          Common = Common->getParent();
+        }
+        Limit = Common;
+        break;
+      }
+    }
+    if (!Limit) {
+      return false;
+    }
+  }
+  for (const DeclContext *Ctx = UseSite;
+       Ctx && Ctx->getPrimaryContext() != Limit->getPrimaryContext();
+       Ctx = Ctx->getParent()) {
+    if (!isBuildStableScope(Ctx)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether the local D is initialized by a default constructor that only builds
+// a value (see isValueDefaultConstructor) through a declaration that reads the
+// same in every build and names the class directly (see isDirectlyNamed). The
+// decision belongs to this translation unit alone: liveness reads it from the
+// local, not from the constructor's attributes, which another translation unit
+// can have stored.
+//
+// Limitations: these are facts of the source as this translation unit reads
+// it. Another build of the same source can define the class differently
+// through a -D macro or a -I directory that this build's text does not show,
+// for instance by defining the guard of a header first, and an incremental
+// analysis whose changed files list a header but not the translation units
+// including it does not see an edit of the header that only preprocessing
+// shows.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isValueConstruction(const VarDecl *D) {
+  if (!D->isLocalVarDecl() || D->isStaticLocal() || !D->hasInit()) {
+    return false;
+  }
+  const auto *Construct =
+      dyn_cast<CXXConstructExpr>(D->getInit()->IgnoreImplicit());
+  if (!Construct || Construct->getNumArgs() != 0 ||
+      Construct->requiresZeroInitialization() ||
+      !isValueDefaultConstructor(Construct->getConstructor())) {
+    return false;
+  }
+  return isBuildStableRange(D->getSourceRange()) &&
+         isDirectlyNamed(D->getType(),
+                         Construct->getConstructor()->getParent(),
+                         D->getDeclContext());
+}
+
 template <class ATDWriter>
 int ASTExporter<ATDWriter>::FieldDeclTupleSize() {
   return ASTExporter::DeclaratorDeclTupleSize() + 1;
@@ -2030,6 +2688,7 @@ int ASTExporter<ATDWriter>::VarDeclTupleSize() {
 //@atd   ?init_expr : stmt option;
 //@atd   ~is_init_expr_cxx11_constant: bool;
 //@atd   ?parm_index_in_function : int option;
+//@atd   ~is_value_construction : bool;
 //@atd } <ocaml field_prefix="vdi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
@@ -2052,11 +2711,13 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
   const ParmVarDecl *ParmDecl = dyn_cast<ParmVarDecl>(D);
   bool HasParmIndex = (bool)ParmDecl;
   bool isInitExprCXX11ConstantExpr = false;
+  // a local whose construction only builds a value (see isValueConstruction)
+  bool IsValueConstruction = isValueConstruction(D);
   ObjectScope Scope(OF,
                     IsGlobal + IsExtern + IsStatic + IsStaticLocal +
                         IsStaticDataMember + IsThreadLocal + IsConstexpr +
                         IsInitICE + HasInit + HasParmIndex +
-                        isInitExprCXX11ConstantExpr);
+                        isInitExprCXX11ConstantExpr + IsValueConstruction);
 
   OF.emitFlag("is_global", IsGlobal);
   OF.emitFlag("is_extern", IsExtern);
@@ -2075,6 +2736,7 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
     OF.emitTag("parm_index_in_function");
     OF.emitInteger(ParmDecl->getFunctionScopeIndex());
   }
+  OF.emitFlag("is_value_construction", IsValueConstruction);
 }
 
 //@atd #define var_decl_tuple declarator_decl_tuple * var_decl_info
@@ -2556,39 +3218,9 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   bool isMoveConstructor = C && C->isMoveConstructor();
   // A user-provided lifetime constructor can be intentional even when its
   // preprocessed body is empty. Copies and moves remain value operations.
-  auto IsEmptyUserProvidedConstructor = [this](const CXXConstructorDecl *Ctor) {
-    if (!Ctor || !Ctor->isUserProvided() || Ctor->isCopyConstructor() ||
-        Ctor->isMoveConstructor() || Context.getDiagnostics().hasErrorOccurred()) {
-      return false;
-    }
-    const FunctionDecl *Definition = nullptr;
-    if (!Ctor->hasBody(Definition)) {
-      return false;
-    }
-    const auto *CtorDefinition = dyn_cast<CXXConstructorDecl>(Definition);
-    if (!CtorDefinition || shouldSkipBodyOf(CtorDefinition)) {
-      return false;
-    }
-    const auto *Body = dyn_cast_or_null<CompoundStmt>(CtorDefinition->getBody());
-    if (!Body || !Body->body_empty()) {
-      return false;
-    }
-    // Initializing a scalar or copying a member writes object state, even
-    // when the initializer expression has no external side effects. Only a
-    // trivial default construction with no zero-initialization is a no-op.
-    for (const auto *Initializer : CtorDefinition->inits()) {
-      const auto *Init = Initializer->getInit();
-      const auto *Construction = dyn_cast_or_null<CXXConstructExpr>(
-          Init ? Init->IgnoreParenImpCasts() : nullptr);
-      if (!Construction || !Construction->getConstructor()->isTrivial() ||
-          Construction->getNumArgs() != 0 ||
-          Construction->requiresZeroInitialization()) {
-        return false;
-      }
-    }
-    return true;
-  };
-  bool IsEmptyUserConstructor = IsEmptyUserProvidedConstructor(C);
+  const CXXConstructorDecl *CtorDefinition = nullptr;
+  bool IsEmptyUserConstructor =
+      C && emptyUserConstructorBody(C, CtorDefinition) != nullptr;
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {

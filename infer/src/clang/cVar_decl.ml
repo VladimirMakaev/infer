@@ -302,6 +302,7 @@ let add_var_to_locals procdesc var_decl typ pvar =
             modify_in_block
           ; is_declared_unused
           ; is_empty_pod_reference_only= is_empty_pod_reference_only decl_info qual_type
+          ; is_value_construction= vdi.Clang_ast_t.vdi_is_value_construction
           ; is_constexpr
           ; is_structured_binding
           ; has_cleanup_attribute }

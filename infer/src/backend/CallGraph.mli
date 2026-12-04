@@ -29,6 +29,9 @@ val mem : t -> int -> bool
 val mem_procname : t -> Procname.t -> bool
 (** is there a node for [procname] in the graph? *)
 
+val flag : t -> Procname.t -> unit
+(** flag the node of the given procname, if it exists, but none of the nodes reachable from it *)
+
 val flag_reachable : t -> Procname.t -> unit
 (** flag all nodes reachable from the node of the given procname, if it exists *)
 

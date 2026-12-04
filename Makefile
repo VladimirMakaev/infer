@@ -38,6 +38,7 @@ BUILD_SYSTEMS_TESTS += \
   fail_on_issue \
   infer-debug \
   j1 \
+  liveness_empty_user_ctor \
   liveness_messages \
   make_shared_unfinished_capture \
   merge_unfinished_capture \

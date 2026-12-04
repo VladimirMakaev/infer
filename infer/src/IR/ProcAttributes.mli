@@ -30,6 +30,10 @@ type var_data =
   ; is_empty_pod_reference_only: bool
         (** complete empty POD record without bases, referenced without a value use according to
             Clang; used only to avoid reporting implicit default construction as a dead store *)
+  ; is_value_construction: bool
+        (** C++ local initialized by a default constructor that only builds a value, as the
+            translation unit declaring the local sees the constructor, its class and the
+            declaration; set by the clang frontend *)
   ; is_structured_binding: bool  (** variable declared by structured binding *)
   ; has_cleanup_attribute: bool
         (** variable declared with attribute [cleanup], only set in clang frontend *)
@@ -47,6 +51,9 @@ type t =
   ; captured: CapturedVar.t list
         (** name, type, and mode of variables captured in blocks and lambdas *)
   ; mutable changed: bool  (** true if proc has changed since last analysis *)
+  ; mutable changed_for_itself: bool
+        (** true if only the results of the procedure itself, not those of its callers, may have
+            changed since last analysis *)
   ; exceptions: string list  (** exceptions thrown by the procedure *)
   ; formals: (Mangled.t * Typ.t * Annot.Item.t) list
         (** name, type, and annotation of formal parameters *)

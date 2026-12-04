@@ -53,6 +53,9 @@ let build ~changed_files =
   (* Then, flag in [graph] any procedure with a summary depending (transitively) on either (1) a
      deleted procedure, (2) the tenv of a changed file or (3) the summary of a changed procedure. *)
   List.iter !deleted_procs ~f:(CallGraph.flag_reachable graph) ;
+  (* procedures whose own results only may have changed, flagged once the dependencies of the
+     changed ones are, so as not to stop a traversal at them *)
+  let changed_for_themselves = ref [] in
   SourceFile.Set.iter
     (fun sf ->
       SourceFile.Hash.find_opt tenv_deps sf
@@ -64,8 +67,11 @@ let build ~changed_files =
           | None ->
               CallGraph.flag_reachable graph pname
           | Some attrs ->
-              if attrs.changed then CallGraph.flag_reachable graph pname ) )
+              if attrs.changed then CallGraph.flag_reachable graph pname
+              else if attrs.changed_for_itself then
+                changed_for_themselves := pname :: !changed_for_themselves ) )
     changed_files ;
+  List.iter !changed_for_themselves ~f:(CallGraph.flag graph) ;
   graph
 
 

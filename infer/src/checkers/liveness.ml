@@ -924,6 +924,16 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
     | _ ->
         false
   in
+  (* the clang frontend marks a local whose declaration builds a value with a default constructor
+     that does nothing, in the translation unit of the declaration: no lifetime operation can stand
+     behind that construction *)
+  let is_value_construction pvar actuals =
+    match actuals with
+    | [_] ->
+        Option.exists (find_local pvar) ~f:(fun local -> local.ProcAttributes.is_value_construction)
+    | _ ->
+        false
+  in
   let is_const_read_by_closure pvar =
     find_local pvar
     |> Option.exists ~f:(fun local -> Typ.is_const local.ProcAttributes.typ.Typ.quals)
@@ -976,6 +986,7 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
              && should_report pvar typ live_vars passed_by_ref_vars
              && (not (is_reference_only_empty_default_construction pvar pname actuals))
              && ( Procname.is_objc_method pname
+                || is_value_construction pvar actuals
                 || is_copy_or_move_constructor_call actuals
                 || (not
                       ( Attributes.load pname

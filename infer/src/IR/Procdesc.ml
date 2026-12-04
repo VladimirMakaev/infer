@@ -1065,6 +1065,14 @@ let load_uid ?capture_only proc_uid = load_uid_ ?capture_only proc_uid |> Option
 
 let load_exn proc_name = load proc_name |> Option.value_exn
 
+let value_constructions_changed ~old_pdesc ~new_pdesc =
+  let flags pdesc =
+    List.map (get_locals pdesc) ~f:(fun (local : ProcAttributes.var_data) ->
+        local.is_value_construction )
+  in
+  not ([%equal: bool list] (flags old_pdesc) (flags new_pdesc))
+
+
 let mark_if_unchanged ~old_pdesc ~new_pdesc =
   (* map from exp names in [old_pdesc] to exp names in [new_pdesc] *)
   let exp_map = ref Exp.Map.empty in
@@ -1075,10 +1083,16 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
   (* Locals are compared by position, on their type and flags but not their names, since the
      instructions are compared up to renaming of program variables (see [seed_exp_map]). A local's
      type can change without any instruction changing, e.g. the length of a local array coming from
-     a macro. *)
+     a macro. Whether a local is a value construction concerns liveness of this procedure only, not
+     its callers (see [value_constructions_changed]). *)
   let locals_eq =
     List.equal (fun (local : ProcAttributes.var_data) (local' : ProcAttributes.var_data) ->
-        ProcAttributes.equal_var_data {local with name= local'.name; tmp_id= local'.tmp_id} local' )
+        ProcAttributes.equal_var_data
+          { local with
+            name= local'.name
+          ; tmp_id= local'.tmp_id
+          ; is_value_construction= local'.is_value_construction }
+          local' )
   in
   (* two nodes are the same if they have the same ID, instructions, and succs/preds up to renaming with [exp_map] and [node_map] *)
   let node_eq n n' =
@@ -1151,8 +1165,18 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     (* in continue_capture mode keep the old changed bit *)
     (Config.continue_capture && (get_attributes old_pdesc).changed) || not is_structurally_equal
   in
-  if not (Bool.equal new_attrs.changed changed) then (
+  let changed_for_itself =
+    (not changed)
+    && ( (Config.continue_capture && (get_attributes old_pdesc).changed_for_itself)
+       || value_constructions_changed ~old_pdesc ~new_pdesc )
+  in
+  if
+    not
+      ( Bool.equal new_attrs.changed changed
+      && Bool.equal new_attrs.changed_for_itself changed_for_itself )
+  then (
     new_attrs.changed <- changed ;
+    new_attrs.changed_for_itself <- changed_for_itself ;
     replace_attributes_degrading ~check_stored_definition:None ~proc_desc:(Some new_pdesc) new_attrs
       ~analysis:true )
 

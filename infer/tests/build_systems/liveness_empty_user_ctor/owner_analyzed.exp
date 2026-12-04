@@ -1,0 +1,2 @@
+src/caller.cpp, unused_item, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+src/caller.cpp, unused_scalar, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

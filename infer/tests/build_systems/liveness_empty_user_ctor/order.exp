@@ -1,0 +1,4 @@
+src/off.cpp, off_plain, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `Plain*`)]
+src/off.cpp, off_scalar, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+src/on.cpp, on_plain, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `Plain*`)]
+src/on.cpp, on_scalar, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

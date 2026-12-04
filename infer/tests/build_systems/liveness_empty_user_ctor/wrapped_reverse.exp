@@ -1,0 +1,3 @@
+src/leaf.cpp, Wrapped::Wrapped, 8, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `Wrapped::Wrapped::Value*`)]
+src/outer.cpp, outer_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `Wrapped*`)]
+src/outer.cpp, outer_bad, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

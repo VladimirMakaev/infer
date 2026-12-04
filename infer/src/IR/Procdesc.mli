@@ -409,7 +409,9 @@ val load_uid : ?capture_only:bool -> string -> t option
     [Procname.to_unique_id]) and optionally only looks inside the capture database *)
 
 val mark_if_unchanged : old_pdesc:t -> new_pdesc:t -> unit
-(** Record the [changed] attribute in-place on [new_pdesc] if it is unchanged wrt [old_pdsec] *)
+(** Record the [changed] attribute in-place on [new_pdesc] if it is unchanged wrt [old_pdsec], and
+    the [changed_for_itself] attribute if only the locals marked as value constructions differ: only
+    the results of the procedure itself depend on them *)
 
 val replace_attributes_degrading :
      check_stored_definition:(Sqlite3.Data.t -> unit) option
