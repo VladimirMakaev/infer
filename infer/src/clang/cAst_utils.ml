@@ -541,6 +541,36 @@ let get_cxx_virtual_base_classes decl =
       []
 
 
+(** the definition of the record declared by [decl], when it has one *)
+let get_record_definition (decl : Clang_ast_t.decl) =
+  let open Clang_ast_t in
+  match decl with
+  | CXXRecordDecl (_, _, _, _, _, _, {rdi_is_complete_definition; rdi_definition_ptr}, _)
+  | ClassTemplateSpecializationDecl
+      (_, _, _, _, _, _, {rdi_is_complete_definition; rdi_definition_ptr}, _, _, _, _) ->
+      if rdi_is_complete_definition then Some decl else get_decl rdi_definition_ptr
+  | _ ->
+      None
+
+
+(** Whether a prvalue of the class [type_ptr] passed by value is the parameter object itself. That
+    is Clang's own call ABI decision: a class it may pass in registers can be copied into a separate
+    parameter object, as the C++ standard allows for trivially copyable types and as Clang does for
+    types with the trivial_abi attribute. Only a definition that records that Clang cannot pass it
+    in registers answers [true]; an unavailable definition, or an AST that does not record the
+    decision, answers [false]. *)
+let keeps_identity_when_passed type_ptr =
+  let open Clang_ast_t in
+  match Option.bind (get_decl_from_typ_ptr type_ptr) ~f:get_record_definition with
+  | Some
+      ( CXXRecordDecl (_, _, _, _, _, _, _, {xrdi_cannot_pass_in_registers})
+      | ClassTemplateSpecializationDecl
+          (_, _, _, _, _, _, _, {xrdi_cannot_pass_in_registers}, _, _, _) ) ->
+      xrdi_cannot_pass_in_registers
+  | _ ->
+      false
+
+
 let is_nonnull_param decl ~index param =
   match (Clang_ast_proj.get_function_decl_tuple decl, param) with
   | Some _, Clang_ast_t.ParmVarDecl (_, _, qual_type, _) ->

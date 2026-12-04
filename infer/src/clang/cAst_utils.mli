@@ -114,6 +114,11 @@ val get_cxx_base_classes : Clang_ast_t.decl -> Clang_ast_t.type_ptr list
 
 val get_cxx_virtual_base_classes : Clang_ast_t.decl -> Clang_ast_t.type_ptr list
 
+val keeps_identity_when_passed : Clang_ast_t.type_ptr -> bool
+(** whether a prvalue of this class passed by value is the parameter object itself, rather than a
+    separate object that the temporary materialization rules of C++ let the implementation copy it
+    into; [false] when the AST does not record Clang's decision *)
+
 val is_nonnull_param : Clang_ast_t.decl -> index:int -> Clang_ast_t.decl -> bool
 (** whether the parameter [param] at zero-based position [index] of the C function or C++ method
     [decl] must not be null: its type is [_Nonnull], also through typedefs, or it is not [_Nullable]

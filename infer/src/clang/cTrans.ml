@@ -2823,7 +2823,20 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let typ =
       CType_decl.qual_type_to_sil_type context.CContext.tenv expr_info.Clang_ast_t.ei_qual_type
     in
-    let var_typ = add_reference_if_glvalue typ expr_info in
+    let var_typ =
+      let var_typ = add_reference_if_glvalue typ expr_info in
+      match (trans_state.var_exp_typ, var_typ.Typ.desc) with
+      | None, Tstruct (CppClass _)
+        when CAst_utils.keeps_identity_when_passed
+               expr_info.Clang_ast_t.ei_qual_type.Clang_ast_t.qt_type_ptr ->
+          (* A class prvalue with no object to initialize, e.g. an argument passed by value: each
+             operand materializes its own temporary, and the result designates the selected one,
+             as for a glvalue. Copying it field by field would bypass its constructors. A class
+             that may be passed in a separate object keeps that copy. *)
+          Typ.mk (Tptr (typ, Pk_lvalue_reference))
+      | _ ->
+          var_typ
+    in
     let join_node =
       Procdesc.create_node trans_state.context.CContext.procdesc sil_loc Join_node []
     in

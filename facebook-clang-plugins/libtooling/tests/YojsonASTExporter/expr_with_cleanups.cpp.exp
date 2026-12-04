@@ -420,6 +420,7 @@
         "is_complete_definition" : true
       },
       {
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : <"CXXDestructor">,
           "decl_pointer" : 22,
@@ -692,6 +693,7 @@
         "is_complete_definition" : true
       },
       {
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : <"CXXDestructor">,
           "decl_pointer" : 30,

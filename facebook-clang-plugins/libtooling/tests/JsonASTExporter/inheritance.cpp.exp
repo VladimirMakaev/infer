@@ -989,6 +989,7 @@
         "is_complete_definition" : true
       },
       {
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 51,
@@ -2552,6 +2553,7 @@
         "bases" : [
           126
         ],
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 124,

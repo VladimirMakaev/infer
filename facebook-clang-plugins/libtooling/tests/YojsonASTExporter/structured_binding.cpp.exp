@@ -1654,7 +1654,8 @@
           },
           {
             "is_pod" : true,
-            "is_trivially_copyable" : true
+            "is_trivially_copyable" : true,
+            "cannot_pass_in_registers" : true
           },
           "",
           {

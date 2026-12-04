@@ -403,6 +403,7 @@
         "is_complete_definition" : true
       },
       {
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 13,
@@ -761,6 +762,7 @@
         "transitive_vbases" : [
           28
         ],
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 30,
@@ -1065,6 +1067,7 @@
         "is_complete_definition" : true
       },
       {
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 44,
@@ -1514,6 +1517,7 @@
           28,
           59
         ],
+        "cannot_pass_in_registers" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 63,
