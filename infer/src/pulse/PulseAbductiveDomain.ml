@@ -3476,6 +3476,28 @@ module AddressAttributes = struct
         astate
 
 
+  let forget_destructed_in_place v astate =
+    let v = CanonValue.canon' astate v in
+    let is_destructed_in_place (kind : Invalidation.t) =
+      match kind with CppDestructedInPlace -> true | _ -> false
+    in
+    match SafeAttributes.find_opt `Post v astate with
+    | Some attrs
+      when Option.exists (Attributes.get_invalid attrs) ~f:(fun (kind, _) ->
+               is_destructed_in_place kind ) ->
+        let attrs =
+          Attributes.filter attrs ~f:(function
+            | Invalid (kind, _) ->
+                not (is_destructed_in_place kind)
+            | _ ->
+                true )
+        in
+        SafeAttributes.map_post_attrs astate ~f:(fun memory ->
+            BaseAddressAttributes.add v Attributes.empty memory |> BaseAddressAttributes.add v attrs )
+    | _ ->
+        astate
+
+
   let initialize v astate = SafeAttributes.initialize (CanonValue.canon' astate v) astate
 
   let uninitialize v typ astate =

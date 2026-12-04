@@ -4812,18 +4812,31 @@ int ASTExporter<ATDWriter>::CXXDeleteExprTupleSize() {
 //@atd type cxx_delete_expr_info = {
 //@atd   ~is_array : bool;
 //@atd   destroyed_type : qual_type;
+//@atd   ?operator_delete : decl_ref option;
+//@atd   ~is_destroying_operator_delete : bool;
 //@atd } <ocaml field_prefix="xdei_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitCXXDeleteExpr(const CXXDeleteExpr *Node) {
   VisitExpr(Node);
 
   bool IsArray = Node->isArrayForm();
-  ObjectScope Scope(OF, 1 + IsArray);
+  // the deallocation function overload resolution selected; unknown in
+  // dependent contexts
+  const FunctionDecl *OperatorDelete = Node->getOperatorDelete();
+  bool IsDestroying =
+      OperatorDelete && OperatorDelete->isDestroyingOperatorDelete();
+  ObjectScope Scope(OF, 1 + IsArray + (bool)OperatorDelete + IsDestroying);
 
   OF.emitFlag("is_array", IsArray);
 
   OF.emitTag("destroyed_type");
   dumpQualType(Node->getDestroyedType());
+
+  if (OperatorDelete) {
+    OF.emitTag("operator_delete");
+    dumpDeclRef(*OperatorDelete);
+  }
+  OF.emitFlag("is_destroying_operator_delete", IsDestroying);
 }
 
 template <class ATDWriter>

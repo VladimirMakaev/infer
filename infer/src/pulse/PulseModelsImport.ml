@@ -315,7 +315,6 @@ module Basic = struct
   let call_destructor ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
    fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
        non_disj ->
-    (* TODO: lookup dynamic type; currently not set in C++, should update model of [new] *)
     match typ.Typ.desc with
     | Typ.Tptr ({desc= Tstruct class_name}, _) -> (
       match Tenv.find_cpp_destructor analysis_data.tenv class_name with
@@ -329,7 +328,14 @@ module Basic = struct
              [Pulse.get_explicitly_destructed_object] -- do not fire for it. The storage does not
              survive this one anyway: [free_or_delete] invalidates it with [CppDelete] next, and
              that is the more informative cause to report. *)
-          let callflags : CallFlags.t = {CallFlags.default with cf_injected_destructor= true} in
+          let cf_virtual =
+            IRAttributes.load destructor
+            |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_virtual)
+          in
+          (* a virtual destructor runs the destructor of the dynamic type, when it is known *)
+          let callflags : CallFlags.t =
+            {CallFlags.default with cf_injected_destructor= true; cf_virtual}
+          in
           dispatch_call_eval_args analysis_data path ret exp [deleted_arg] location callflags astate
             non_disj (Some destructor) )
     | _ ->

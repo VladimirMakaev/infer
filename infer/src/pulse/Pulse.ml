@@ -981,7 +981,24 @@ module PulseTransferFunctions = struct
         let tenv =
           Option.bind source_file_opt ~f:Exe_env.get_source_tenv |> Option.value ~default:tenv
         in
-        Result.map (tenv_resolve_method tenv dynamic_type_name proc_name) ~f:(fun method_info ->
+        let dynamic_destructor =
+          (* a destructor overrides the virtual destructor of its bases under another name *)
+          match proc_name with
+          | Procname.ObjC_Cpp cpp_pname
+            when Procname.ObjC_Cpp.(is_destructor cpp_pname && not (is_inner_destructor cpp_pname))
+            ->
+              Tenv.find_cpp_destructor tenv dynamic_type_name
+          | _ ->
+              None
+        in
+        let method_info_result =
+          match dynamic_destructor with
+          | Some destructor ->
+              Result.Ok (Tenv.MethodInfo.mk_class destructor)
+          | None ->
+              tenv_resolve_method tenv dynamic_type_name proc_name
+        in
+        Result.map method_info_result ~f:(fun method_info ->
             L.d_printfln "method_info is %a" Tenv.MethodInfo.pp method_info ;
             (method_info, ExactDevirtualization) )
     | None ->

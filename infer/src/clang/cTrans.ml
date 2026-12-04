@@ -5468,6 +5468,26 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and cxxDeleteExpr_trans trans_state stmt_info stmt_list delete_expr_info =
+    match selected_operator_delete delete_expr_info with
+    | Some operator_delete ->
+        operator_delete_call_trans trans_state stmt_info stmt_list delete_expr_info operator_delete
+    | None ->
+        builtin_delete_trans trans_state stmt_info stmt_list delete_expr_info
+
+
+  (** The deallocation function the delete expression selected, when the delete expression must call
+      it: a class-specific [operator delete], destroying or not. A global [operator delete],
+      replaced or not, is left to the [__delete] builtin, as a new-expression does not call
+      [operator new] either. *)
+  and selected_operator_delete delete_expr_info =
+    match delete_expr_info.Clang_ast_t.xdei_operator_delete with
+    | Some ({Clang_ast_t.dr_kind= `CXXMethod} as decl_ref) ->
+        Some decl_ref
+    | _ ->
+        None
+
+
+  and builtin_delete_trans trans_state stmt_info stmt_list delete_expr_info =
     let context = trans_state.context in
     let sil_loc =
       CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
@@ -5488,30 +5508,153 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         , CallFlags.default )
     in
     let call_res_trans = mk_trans_result call_return {empty_control with instrs= [call_instr]} in
-    let all_res_trans =
-      if false then
-        (* FIXME (t10135167): call destructor on deleted pointer if it's not null *)
-        (* Right now it's dead code hidden by the 'false' flag *)
-        let deleted_type = delete_expr_info.Clang_ast_t.xdei_destroyed_type in
-        (* create stmt_info with new pointer so that destructor call doesn't create a node *)
-        let destruct_stmt_info =
-          {stmt_info with Clang_ast_t.si_pointer= CAst_utils.get_fresh_pointer ()}
-        in
-        (* use mk_trans_result to avoid ending up with same instruction twice *)
-        (* otherwise it would happen due to structutre of all_res_trans *)
-        let this_res_trans_destruct = mk_trans_result result_trans_param.return empty_control in
-        let destruct_res_trans =
-          get_destructor_decl_ref deleted_type.Clang_ast_t.qt_type_ptr
-          |> Option.map ~f:(fun destructor_decl_ref ->
-              cxx_destructor_call_trans trans_state_pri destruct_stmt_info this_res_trans_destruct
-                destructor_decl_ref ~is_injected_destructor:false ~is_inner_destructor:false )
-        in
-        result_trans_param :: (Option.to_list destruct_res_trans @ [call_res_trans])
-        (* --- END OF DEAD CODE --- *)
-      else [result_trans_param; call_res_trans]
-    in
     PriorityNode.compute_results_to_parent trans_state_pri sil_loc (Call "delete") stmt_info
-      ~return:call_return all_res_trans
+      ~return:call_return
+      [result_trans_param; call_res_trans]
+
+
+  (** [delete p] as [if (p) { p->~T(); operator delete(p, ...); }], calling the [operator delete]
+      that the expression selected, after the destructor. A destroying [operator delete] is called
+      instead of the destructor. The destructor call is virtual when the destructor is, so that the
+      analyses can pick the destructor of the dynamic type. *)
+  and operator_delete_call_trans trans_state stmt_info stmt_list delete_expr_info operator_delete =
+    let pointee (typ : Typ.t) = match typ.desc with Tptr (typ, _) -> typ | _ -> typ in
+    let context = trans_state.context in
+    let sil_loc =
+      CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
+    in
+    let param = match stmt_list with [p] -> p | _ -> assert false in
+    let destroyed_qual_type = delete_expr_info.Clang_ast_t.xdei_destroyed_type in
+    let destroyed_typ = CType_decl.qual_type_to_sil_type context.tenv destroyed_qual_type in
+    let mk_operand trans_state stmt_info =
+      let trans_state_param = {trans_state with succ_nodes= []; var_exp_typ= None} in
+      let operand =
+        instruction trans_state_param param
+        |> PriorityNode.compute_result_to_parent trans_state sil_loc (Call "delete") stmt_info
+      in
+      (operand, operand.return)
+    in
+    let mk_calls ((object_exp, object_typ) as object_exp_typ) trans_state stmt_info =
+      let calls_trans_state =
+        PriorityNode.force_claim_priority_node {trans_state with succ_nodes= []} stmt_info
+      in
+      let destructor_results =
+        if
+          delete_expr_info.Clang_ast_t.xdei_is_destroying_operator_delete
+          || delete_expr_info.Clang_ast_t.xdei_is_array
+        then []
+        else
+          get_destructor_decl_ref destroyed_qual_type.Clang_ast_t.qt_type_ptr
+          |> Option.map ~f:(fun destructor_decl_ref ->
+              let object_res_trans =
+                mk_trans_result (object_exp, pointee object_typ) empty_control
+              in
+              let destructor_stmt_info =
+                {stmt_info with Clang_ast_t.si_pointer= CAst_utils.get_fresh_pointer ()}
+              in
+              cxx_destructor_call_trans calls_trans_state destructor_stmt_info object_res_trans
+                destructor_decl_ref ~is_injected_destructor:true ~is_inner_destructor:false )
+          |> Option.to_list
+      in
+      let callee_res_trans, callee_params =
+        let decl_ptr = operator_delete.Clang_ast_t.dr_decl_pointer in
+        let callee_res_trans =
+          method_deref_trans trans_state ~context:DeclRefExpr operator_delete stmt_info `CXXMethod
+        in
+        let qual_types =
+          match CAst_utils.get_decl decl_ptr with
+          | Some (FunctionDecl (_, _, _, {fdi_parameters}))
+          | Some (CXXMethodDecl (_, _, _, {fdi_parameters}, _)) ->
+              List.filter_map fdi_parameters ~f:(function
+                | Clang_ast_t.ParmVarDecl (_, _, qual_type, _) ->
+                    Some qual_type
+                | _ ->
+                    None )
+          | _ ->
+              []
+        in
+        let typs =
+          CMethod_trans.method_signature_of_pointer context.tenv decl_ptr
+          |> Option.value_map ~default:[] ~f:(fun {CMethodSignature.params} ->
+              List.map params ~f:(fun {CMethodSignature.typ} -> typ) )
+        in
+        match List.zip qual_types typs with
+        | Ok params ->
+            (callee_res_trans, params)
+        | Unequal_lengths ->
+            (callee_res_trans, [])
+      in
+      let args = operator_delete_args trans_state ~object_exp_typ ~destroyed_typ callee_params in
+      let callee_exp =
+        match callee_res_trans.method_name with
+        | Some pname ->
+            Exp.Const (Const.Cfun pname)
+        | None ->
+            fst callee_res_trans.return
+      in
+      let ret_id_typ, call_return = mk_fresh_void_return () in
+      let call_instr = Sil.Call (ret_id_typ, callee_exp, args, sil_loc, CallFlags.default) in
+      let call_res_trans =
+        mk_trans_result call_return
+          {empty_control with instrs= callee_res_trans.control.instrs @ [call_instr]}
+      in
+      let calls =
+        PriorityNode.compute_results_to_parent calls_trans_state sil_loc (Call "delete") stmt_info
+          ~return:call_return
+          (destructor_results @ [call_res_trans])
+      in
+      (* deleting a null pointer does nothing *)
+      let procdesc = context.procdesc in
+      let join_node = Procdesc.create_node procdesc sil_loc Join_node [] in
+      Procdesc.node_set_succs procdesc join_node ~normal:trans_state.succ_nodes ~exn:[] ;
+      List.iter calls.control.leaf_nodes ~f:(fun leaf ->
+          Procdesc.node_set_succs procdesc leaf ~normal:[join_node] ~exn:[] ) ;
+      let prune_non_null =
+        create_prune_node procdesc ~branch:true ~negate_cond:false object_exp [] sil_loc Sil.Ik_bexp
+      in
+      Procdesc.node_set_succs procdesc prune_non_null ~normal:calls.control.root_nodes ~exn:[] ;
+      let prune_null =
+        create_prune_node procdesc ~branch:false ~negate_cond:true object_exp [] sil_loc Sil.Ik_bexp
+      in
+      Procdesc.node_set_succs procdesc prune_null ~normal:[join_node] ~exn:[] ;
+      mk_trans_result call_return
+        {empty_control with root_nodes= [prune_non_null; prune_null]; leaf_nodes= [join_node]}
+    in
+    PriorityNode.force_sequential_with_acc sil_loc (Call "delete") trans_state stmt_info
+      ~mk_first:mk_operand ~mk_second:mk_calls ~mk_return:(fun ~fst:_ ~snd -> snd.return )
+
+
+  (** The actuals of a call to [operator delete] whose parameters are [params]: the deleted object,
+      then the tag of a destroying [operator delete], the size of the destroyed type and the
+      alignment, in the order the parameters ask for them. *)
+  and operator_delete_args trans_state ~object_exp_typ:(object_exp, _) ~destroyed_typ params =
+    let pointee (typ : Typ.t) = match typ.desc with Tptr (typ, _) -> typ | _ -> typ in
+    let procdesc = trans_state.context.CContext.procdesc in
+    match params with
+    | [] ->
+        [(object_exp, CType.add_pointer_to_typ destroyed_typ)]
+    | (_, object_param_typ) :: other_params ->
+        let other_args =
+          List.map other_params ~f:(fun ((qual_type : Clang_ast_t.qual_type), typ) ->
+              match CAst_utils.get_desugared_type qual_type.qt_type_ptr with
+              | Some (RecordType _) ->
+                  (* the empty [std::destroying_delete_t] tag, passed by reference *)
+                  let tag = CVar_decl.mk_temp_sil_var procdesc ~name:"__destroying_delete_tag_" in
+                  Procdesc.append_locals procdesc [ProcAttributes.default_var_data tag (pointee typ)] ;
+                  (Exp.Lvar tag, typ)
+              | Some (EnumType _) ->
+                  (* [std::align_val_t]: the alignment is not exported *)
+                  (Exp.zero, typ)
+              | _ ->
+                  ( Exp.Sizeof
+                      { typ= destroyed_typ
+                      ; nbytes= None
+                      ; dynamic_length= None
+                      ; subtype= Subtype.exact
+                      ; nullable= false }
+                  , typ ) )
+        in
+        (Exp.Cast (object_param_typ, object_exp), object_param_typ) :: other_args
 
 
   and materializeTemporaryExpr_trans trans_state stmt_info stmt_list expr_info =

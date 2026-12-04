@@ -40,6 +40,18 @@ let delete_array deleted_arg : model =
  fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
 
 
+(** A call to a replaceable global [operator delete] or [operator delete[]], as a class-specific
+    [operator delete] makes: it deallocates the storage, the destructor has already run. *)
+let global_operator_delete invalidation ({FuncArg.arg_payload} as deleted_arg) : model =
+ fun model_data astate ->
+  (* the storage of an object destroyed in place, e.g. by a destroying [operator delete], is
+     deallocated: that does not access the object *)
+  let astate =
+    AddressAttributes.forget_destructed_in_place (ValueOrigin.value arg_payload) astate
+  in
+  Basic.free_or_delete `Free invalidation deleted_arg model_data astate
+
+
 let new_ type_exp =
   let open PulseModelsDSL.Syntax in
   start_named_model "new" @@ fun () -> new_ type_exp >>= assign_ret
@@ -5258,7 +5270,9 @@ let nullable_model args : model =
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array
+  ; -"operator_delete" <>$ capt_arg $+...$--> global_operator_delete CppDelete
+  ; -"operator_delete[]" <>$ capt_arg $+...$--> global_operator_delete CppDeleteArray ]
 
 
 let map_matchers =
