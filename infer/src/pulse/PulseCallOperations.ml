@@ -1048,16 +1048,16 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
-  let posts, contradiction =
-    List.fold ~init:([], None) exec_states_callee
-      ~f:(fun (posts, contradiction) callee_exec_state ->
+  let posts, contradiction, given_up_on_aliasing =
+    List.fold ~init:([], None, false) exec_states_callee
+      ~f:(fun (posts, contradiction, given_up_on_aliasing) callee_exec_state ->
         if
           (not path.PathContext.is_non_disj)
           && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
-          (posts, contradiction) )
+          (posts, contradiction, given_up_on_aliasing) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
@@ -1070,9 +1070,38 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
               (* couldn't apply pre/post pair *)
-              (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              let given_up_on_aliasing =
+                given_up_on_aliasing
+                ||
+                match new_contradiction with
+                | Some (Aliasing _ | AliasingWithAllAliases _) ->
+                    true
+                | _ ->
+                    false
+              in
+              ( posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction
+              , given_up_on_aliasing )
+          | Sat post, Some (UnforcedAliases new_contradiction) ->
+              ( (post, `Unforced) :: posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction
+              , given_up_on_aliasing )
           | Sat post, new_contradiction ->
-              (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+              ( (post, `Plain) :: posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction
+              , given_up_on_aliasing ) ) )
+  in
+  let posts =
+    (* A pair applied with values the callee could not tell apart (see [PulseInterproc.visit]) is
+       the one that would have been given up on otherwise. When another pair of this call is given up
+       because of aliasing, give it up too: keeping it would make the call known and silently drop
+       the other, feasible pair, where giving up on every pair falls back to the unknown-call model. *)
+    List.filter_map posts ~f:(fun (post, how) ->
+        match how with
+        | `Unforced when given_up_on_aliasing ->
+            None
+        | `Unforced | `Plain ->
+            Some post )
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result

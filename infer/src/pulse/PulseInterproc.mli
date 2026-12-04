@@ -38,6 +38,11 @@ type contradiction = private
   | FormalActualLength of
       {formals: (Pvar.t * Typ.t) list; actuals: ((AbstractValue.t * ValueHistory.t) * Typ.t) list}
   | PathCondition of unsat_info
+  | UnforcedAliases of contradiction option
+      (** not a contradiction: the pre/post pair WAS applied, with callee values equal that an alias
+          specialization could not tell apart; [PulseCallOperations.call_aux] drops such pairs when
+          another pair of the same call is given up because of aliasing. Carries the pair's own
+          contradiction, if any. *)
 
 val pp_contradiction : Format.formatter -> contradiction -> unit
 [@@warning "-unused-value-declaration"]

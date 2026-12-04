@@ -170,7 +170,11 @@ module Unsafe : sig
     ; aliases: HeapPath.Set.t HeapPath.Map.t
           (** if an alias was detected between a [addr_callee] and [addr_callee'] with heap path
               accesses [path] nad [path'], then [aliases[addr_callee]] contains [addr_callee'],
-              where [rev_subst[addr_caller] = (addr_callee, path)]. *) }
+              where [rev_subst[addr_caller] = (addr_callee, path)]. *)
+    ; unforced_aliases: AddressSet.t
+          (** caller addresses standing for several callee values that matter, through a path that
+              cannot be expressed as an alias specialization, and that were applied as equal;
+              checked again once the pre is materialized, see [check_unforced_aliases] *) }
 
   val to_caller_value_ :
        AbductiveDomain.t
@@ -241,7 +245,8 @@ end = struct
     ; call_location: Location.t
     ; callee_proc_name: Procname.t
     ; callee_summary: AbductiveDomain.Summary.t
-    ; aliases: HeapPath.Set.t HeapPath.Map.t }
+    ; aliases: HeapPath.Set.t HeapPath.Map.t
+    ; unforced_aliases: AddressSet.t }
 
   let to_caller_value call_state x = to_caller_value_ call_state.astate call_state.subst x
 
@@ -303,7 +308,8 @@ let pp_call_state fmt
      ; call_location= _
      ; callee_proc_name= _
      ; callee_summary= _
-     ; aliases }
+     ; aliases
+     ; unforced_aliases }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_value_and_path fmt (value, path) =
     F.fprintf fmt "[value %a from %a]" AbstractValue.pp value LazyHeapPath.pp path
@@ -317,7 +323,8 @@ let pp_call_state fmt
     \ visited=@[%a@]@,\
     \ array_indices_to_visit=@[%a@]@,\
     \ %t@,\
-    \ %a@}@]"
+    \ %a@,\
+    \ unforced_aliases=@[%a@]@}@]"
     AbductiveDomain.pp astate pp_to_caller_subst subst
     (AddressMap.pp ~pp_value:pp_value_and_path)
     rev_subst pp_hist_map hist_map AddressSet.pp visited
@@ -330,7 +337,7 @@ let pp_call_state fmt
           ()
       | Some v ->
           F.fprintf fmt " first_error= ERROR ON %a@," AbstractValue.pp v )
-    pp_aliases aliases
+    pp_aliases aliases AddressSet.pp unforced_aliases
 
 
 let pp_call_state = Pp.html_collapsible_block ~name:"Show/hide the call state" HTML pp_call_state
@@ -352,13 +359,18 @@ type contradiction =
   | FormalActualLength of
       {formals: (Pvar.t * Typ.t) list; actuals: ((AbstractValue.t * ValueHistory.t) * Typ.t) list}
   | PathCondition of unsat_info
+  | UnforcedAliases of contradiction option
+      (** not a contradiction: the pre/post pair WAS applied, with callee values equal that an alias
+          specialization could not tell apart (see [visit]); [PulseCallOperations.call_aux] drops
+          such pairs when another pair of the same call is given up because of aliasing. Carries the
+          pair's own contradiction, if any. *)
 
 let pp_aliases fmt aliases =
   let pp fmt group = F.fprintf fmt "[%a]" (Pp.seq ~sep:";" HeapPath.pp) group in
   F.fprintf fmt "[%a]" (Pp.seq ~sep:"; " pp) aliases
 
 
-let pp_contradiction fmt = function
+let rec pp_contradiction fmt = function
   | Aliasing {addr_caller; addr_callee; addr_callee'; call_state} ->
       F.fprintf fmt
         "address %a in caller already bound to %a, not %a@\nnote: current call state was %a"
@@ -380,6 +392,10 @@ let pp_contradiction fmt = function
         (List.length actuals)
   | PathCondition unsat_info ->
       F.fprintf fmt "path condition evaluates to false: %a" SatUnsat.pp_unsat_info unsat_info
+  | UnforcedAliases contradiction ->
+      F.fprintf fmt "applied with unforced aliases%a"
+        (Pp.option (fun fmt c -> F.fprintf fmt ", and %a" pp_contradiction c))
+        contradiction
 
 
 let log_contradiction = function
@@ -393,11 +409,15 @@ let log_contradiction = function
       Stats.incr_pulse_captured_vars_length_contradictions ()
   | PathCondition unsat_info ->
       SatUnsat.log_unsat unsat_info
+  | UnforcedAliases _ ->
+      ()
 
 
-let is_dynamic_type_needed_contradiction = function
+let rec is_dynamic_type_needed_contradiction = function
   | DynamicTypeNeeded heap_paths ->
       Some heap_paths
+  | UnforcedAliases contradiction ->
+      Option.bind contradiction ~f:is_dynamic_type_needed_contradiction
   | Aliasing _
   | AliasingWithAllAliases _
   | TreeBorrowsNeeded _
@@ -407,9 +427,11 @@ let is_dynamic_type_needed_contradiction = function
       None
 
 
-let is_tree_borrows_needed_contradiction = function
+let rec is_tree_borrows_needed_contradiction = function
   | TreeBorrowsNeeded spec ->
       Some spec
+  | UnforcedAliases contradiction ->
+      Option.bind contradiction ~f:is_tree_borrows_needed_contradiction
   | _ ->
       None
 
@@ -501,85 +523,145 @@ let add_alias call_state ~current_head ~new_elem =
   {call_state with aliases}
 
 
+(** Does [invalidation] end a lifetime? A value the callee invalidated is not in its heap -- [free]
+    checks its argument with [NoAccess] and records an attribute, deliberately, since freeing does
+    not require the pointer to be dereferenceable. It is nonetheless a value whose identity the
+    caller can observe, and the only reason the aliasing matters. Only invalidations that END A
+    LIFETIME count. The others are facts about what a pointer's value is, not about something
+    ceasing to exist, and they are attached to perfectly live pointers throughout [PulseOperations];
+    counting them would make almost every argument alias-relevant and cost precision at every call.
+    The match is exhaustive on purpose: under a wildcard a constructor added to [Invalidation.t]
+    later would join whichever side the wildcard is on without anyone deciding that it should. *)
+let ends_a_lifetime (invalidation : Invalidation.t) =
+  match invalidation with
+  | CFree ->
+      (* the allocation goes back to the allocator, which may reissue the address *)
+      true
+  | CppDelete ->
+      (* the destructor runs and the storage is released *)
+      true
+  | CppDeleteArray ->
+      (* as [CppDelete], for an array *)
+      true
+  | CppDestructedInPlace ->
+      (* an explicit [p->~T()] ends the lifetime, and it evaluates its receiver with [NoAccess]
+         exactly as [free] does *)
+      true
+  | FClose _ ->
+      (* the descriptor goes back to the system, which may hand out the same number *)
+      true
+  | GoneOutOfScope _ ->
+      (* the stack slot is gone and the frame can be reused *)
+      true
+  | OptionalEmpty ->
+      (* the contained object was destroyed, e.g. by [reset] *)
+      true
+  | StdVector _ ->
+      (* the operation reallocated, so the old buffer was freed *)
+      true
+  | StdString _ ->
+      (* as [StdVector], for the character buffer *)
+      true
+  | StdContainer _ ->
+      (* the nodes the value pointed at were erased or freed *)
+      true
+  | CppMap _ ->
+      (* as [StdContainer], for the F14 maps *)
+      true
+  | ComparedToNullInThisProcedure _ ->
+      (* records that the pointer was compared to null; it is still live *)
+      false
+  | ConstantDereference _ ->
+      (* records that the pointer equals a constant; nothing's lifetime ended *)
+      false
+  | EndIterator ->
+      (* a position one past the last element, not the end of any storage *)
+      false
+  | HandedOverToStream _ ->
+      (* ownership moved to a stream, which will close it later; nothing yet has *)
+      false
+  | OutOfBounds _ ->
+      (* derived from a view by leaving its bounds: again where the value points, and both models
+         invalidate a value they create rather than one passed in *)
+      false
+
+
+let callee_invalidation call_state v =
+  UnsafeAttributes.find_opt v call_state.callee_post.BaseDomain.attrs
+  |> Option.bind ~f:Attributes.get_invalid
+
+
+let callee_has_cell call_state v =
+  UnsafeMemory.mem v call_state.callee_pre.BaseDomain.heap
+  || UnsafeMemory.mem v call_state.callee_post.BaseDomain.heap
+
+
+(** whether telling [v] apart from another callee value can change what the callee did *)
+let is_alias_relevant call_state v =
+  callee_has_cell call_state v
+  || Option.exists (callee_invalidation call_state v) ~f:(fun (invalidation, _) ->
+      ends_a_lifetime invalidation )
+
+
+(** The callee values that [call_state] maps to [addr_caller], up to the equalities known so far,
+    and [extra] if it is not one of them yet. *)
+let callee_values_of_caller call_state ?extra addr_caller =
+  let addr_caller =
+    (AbductiveDomain.CanonValue.canon' call_state.astate addr_caller :> AbstractValue.t)
+  in
+  let values =
+    to_caller_subst_fold_constant_astate call_state.astate
+      (fun addr_callee (addr_caller', _) values ->
+        if AbstractValue.equal addr_caller addr_caller' then AddressSet.add addr_callee values
+        else values )
+      call_state.subst AddressSet.empty
+  in
+  Option.fold extra ~init:values ~f:(Fn.flip AddressSet.add)
+
+
+(** Can a summary computed for distinct callee values be applied when all the values in [aliased]
+    are one caller value? Only in the shape of several elements of one [std::vector] that the callee
+    could not tell apart because it did not know how their indices compare, e.g. [v[i]] and the
+    [v[0]] that [begin()] reaches, called with [i == 0]: at most one of them has a cell, so the
+    callee never read or wrote through two of them, and each of them was invalidated by an operation
+    on the vector. The model makes such invalidations whenever it cannot prove an index is before
+    the position, so for the caller they are only possible: they are not transferred (see
+    [untransferable_invalidations]). Values that are not alias-relevant do not count. *)
+let aliased_values_are_indistinguishable call_state aliased =
+  let relevant = AddressSet.filter (is_alias_relevant call_state) aliased |> AddressSet.elements in
+  List.length relevant <= 1
+  || List.count relevant ~f:(callee_has_cell call_state) <= 1
+     && List.for_all relevant ~f:(fun v ->
+         match callee_invalidation call_state v with
+         | Some (StdVector _, _) ->
+             true
+         | Some _ | None ->
+             false )
+
+
+(** [visit] applied some values as equal from what it had seen so far; equalities learnt later can
+    merge the callee values of two caller addresses, so check each such set again on the
+    materialized pre *)
+let check_unforced_aliases call_state =
+  AddressSet.iter
+    (fun addr_caller ->
+      let aliased = callee_values_of_caller call_state addr_caller in
+      if not (aliased_values_are_indistinguishable call_state aliased) then
+        match AddressSet.elements aliased with
+        | addr_callee :: addr_callee' :: _ ->
+            raise_notrace
+              (Contradiction (Aliasing {addr_caller; addr_callee; addr_callee'; call_state}))
+        | [] | [_] ->
+            () )
+    call_state.unforced_aliases ;
+  call_state
+
+
 let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
   let addr_caller = fst addr_hist_caller in
   let check_if_alias =
     match to_callee_addr call_state addr_caller with
     | Some (addr_callee', path') when not (AbstractValue.equal addr_callee addr_callee') ->
-        let in_pre v = UnsafeMemory.mem v call_state.callee_pre.BaseDomain.heap in
-        let in_post v = UnsafeMemory.mem v call_state.callee_post.BaseDomain.heap in
-        (* A value the callee invalidated is not in its heap -- [free] checks its argument with
-           [NoAccess] and records an attribute, deliberately, since freeing does not require
-           the pointer to be dereferenceable. It is nonetheless a value whose identity the
-           caller can observe, and the only reason the aliasing matters.
-
-           Only invalidations that END A LIFETIME count. The others are facts about what a
-           pointer's value is, not about something ceasing to exist, and they are attached to
-           perfectly live pointers throughout [PulseOperations]; counting them would make
-           almost every argument alias-relevant and cost precision at every call. The match is
-           exhaustive on purpose: under a wildcard a constructor added to [Invalidation.t] later
-           would join whichever side the wildcard is on without anyone deciding that it should. *)
-        let invalidated v =
-          match
-            UnsafeAttributes.find_opt v call_state.callee_post.BaseDomain.attrs
-            |> Option.bind ~f:Attributes.get_invalid
-          with
-          | None ->
-              false
-          | Some (invalidation, _) -> (
-            match (invalidation : Invalidation.t) with
-            | CFree ->
-                (* the allocation goes back to the allocator, which may reissue the address *)
-                true
-            | CppDelete ->
-                (* the destructor runs and the storage is released *)
-                true
-            | CppDeleteArray ->
-                (* as [CppDelete], for an array *)
-                true
-            | CppDestructedInPlace ->
-                (* an explicit [p->~T()] ends the lifetime, and it evaluates its receiver with
-                   [NoAccess] exactly as [free] does, so it is the very shape this test missed *)
-                true
-            | FClose _ ->
-                (* the descriptor goes back to the system, which may hand out the same number *)
-                true
-            | GoneOutOfScope _ ->
-                (* the stack slot is gone and the frame can be reused *)
-                true
-            | OptionalEmpty ->
-                (* the contained object was destroyed, e.g. by [reset] *)
-                true
-            | StdVector _ ->
-                (* the operation reallocated, so the old buffer was freed *)
-                true
-            | StdString _ ->
-                (* as [StdVector], for the character buffer *)
-                true
-            | StdContainer _ ->
-                (* the nodes the value pointed at were erased or freed *)
-                true
-            | CppMap _ ->
-                (* as [StdContainer], for the F14 maps *)
-                true
-            | ComparedToNullInThisProcedure _ ->
-                (* records that the pointer was compared to null; it is still live *)
-                false
-            | ConstantDereference _ ->
-                (* records that the pointer equals a constant; nothing's lifetime ended *)
-                false
-            | EndIterator ->
-                (* a position one past the last element, not the end of any storage *)
-                false
-            | HandedOverToStream _ ->
-                (* ownership moved to a stream, which will close it later; nothing yet has *)
-                false
-            | OutOfBounds _ ->
-                (* derived from a view by leaving its bounds: again where the value points,
-                   and both models invalidate a value they create rather than one passed in *)
-                false )
-        in
-        let observable v = in_pre v || in_post v || invalidated v in
         if
           (* [addr_caller] corresponds to several values in the callee, see if that's a problem for
              applying the pre-condition, i.e. if telling the two values apart can change the
@@ -591,11 +673,25 @@ let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
              value in the pre of one and the post of the other is still two observable values. If
              neither is observable then continue, as it just means that the callee doesn't care
              about the value of these variables, but record that they are equal. *)
-          observable addr_callee && observable addr_callee'
+          is_alias_relevant call_state addr_callee && is_alias_relevant call_state addr_callee'
         then
           match (LazyHeapPath.force path, LazyHeapPath.force path') with
           | Some path, Some path' ->
               `AliasFound (add_alias ~current_head:path' ~new_elem:path call_state)
+          | _
+            when aliased_values_are_indistinguishable call_state
+                   (callee_values_of_caller call_state ~extra:addr_callee addr_caller) ->
+              (* Some path cannot be expressed as an alias specialization -- it goes through an
+                 array index -- but the callee could not have told the values apart (see
+                 [aliased_values_are_indistinguishable]): record the equality and apply the pair
+                 rather than give up on it and, with every pair, on the call's writes, without its
+                 invalidations of these values. The whole set of callee values for [addr_caller] is
+                 checked, not just [addr_callee'], and again once the pre is materialized, in case
+                 caller equalities merge sets later. *)
+              `NoAliasFound
+                (and_aliasing_arith ~addr_callee:addr_callee' ~addr_caller0:addr_caller
+                   { call_state with
+                     unforced_aliases= AddressSet.add addr_caller call_state.unforced_aliases } )
           | _ ->
               (* some path elements are not supported yet, then we gave up with alias specialization *)
               raise_notrace
@@ -1006,7 +1102,8 @@ let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals c
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
     conjoin_callee_arith (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
-    >>= materialize_pre_from_array_indices >>| forget_must_be_initialized_below_unknown_effects
+    >>= materialize_pre_from_array_indices >>| check_unforced_aliases
+    >>| forget_must_be_initialized_below_unknown_effects
     >>| fun call_state -> add_attributes `Pre path call_state.callee_pre.attrs call_state
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;
@@ -1456,13 +1553,65 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+(** The callee values whose invalidations are not transferred because [visit] applied them as equal
+    without an alias specialization: those values, the other elements of an array holding one of
+    them, and that array itself, whose erase or reallocation would invalidate every element the
+    caller knows (see [invalidates_all_elements]). The callee could not tell how their indices
+    compare, so the model only knew them to be possibly invalidated. *)
+let untransferable_invalidations call_state =
+  if AddressSet.is_empty call_state.unforced_aliases then AddressSet.empty
+  else
+    let merged =
+      AddressSet.fold
+        (fun addr_caller merged ->
+          AddressSet.union (callee_values_of_caller call_state addr_caller) merged )
+        call_state.unforced_aliases AddressSet.empty
+    in
+    let add_arrays heap values =
+      UnsafeMemory.fold
+        (fun array edges values ->
+          let elements =
+            UnsafeMemory.Edges.fold edges ~init:[] ~f:(fun elements (access, (elem, _)) ->
+                match (access : Access.t) with ArrayAccess _ -> elem :: elements | _ -> elements )
+          in
+          if List.exists elements ~f:(fun elem -> AddressSet.mem elem merged) then
+            List.fold elements ~init:(AddressSet.add array values) ~f:(Fn.flip AddressSet.add)
+          else values )
+        heap values
+    in
+    add_arrays call_state.callee_pre.BaseDomain.heap
+      (add_arrays call_state.callee_post.BaseDomain.heap merged)
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
+  let post_attrs = (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs in
+  let call_state, post_attrs =
+    let untransferable = untransferable_invalidations call_state in
+    if AddressSet.is_empty untransferable then (call_state, post_attrs)
+    else
+      let post_attrs =
+        UnsafeAttributes.fold
+          (fun v attrs post_attrs ->
+            let attrs =
+              if AddressSet.mem v untransferable then
+                Attributes.filter attrs ~f:(function
+                  | Attribute.Invalid _ | Attribute.StdVectorErased _ ->
+                      false
+                  | _ ->
+                      true )
+              else attrs
+            in
+            UnsafeAttributes.add v attrs post_attrs )
+          post_attrs UnsafeAttributes.empty
+      in
+      ({call_state with callee_post= {call_state.callee_post with attrs= post_attrs}}, post_attrs)
+  in
   let elems = elements_of_reallocated_arrays call_state in
   let r =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
-    >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
+    >>| add_attributes `Post path post_attrs
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
@@ -1757,7 +1906,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; call_location
       ; callee_proc_name
       ; callee_summary
-      ; aliases= HeapPath.Map.empty }
+      ; aliases= HeapPath.Map.empty
+      ; unforced_aliases= AddressSet.empty }
     in
     (* read the precondition *)
     match
@@ -1791,6 +1941,13 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
               (call_state.astate, call_state.subst)
           | FatalError (error, _) ->
               (AccessResult.astate_of_error error, empty_to_caller_subst)
+        in
+        let unforced =
+          match result with
+          | Ok call_state | Recoverable (call_state, _) ->
+              not (AddressSet.is_empty call_state.unforced_aliases)
+          | FatalError _ ->
+              false
         in
         let res =
           let* call_state = result in
@@ -1870,7 +2027,7 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
             in
             Some (DynamicTypeNeeded caller_heap_paths)
         in
-        (Sat res, contradiciton)
+        (Sat res, if unforced then Some (UnforcedAliases contradiciton) else contradiciton)
       with Contradiction contradiction ->
         let reason () =
           F.asprintf "Cannot apply post-condition: %a" pp_contradiction contradiction
@@ -1888,8 +2045,12 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       aux () )
 
 
-let merge_contradictions contradiction1 contradiction2 =
+let rec merge_contradictions contradiction1 contradiction2 =
   match (contradiction1, contradiction2) with
+  | Some (UnforcedAliases contradiction1), contradiction2
+  | contradiction1, Some (UnforcedAliases contradiction2) ->
+      (* a marker for [PulseCallOperations.call_aux], which consumes it before merging *)
+      merge_contradictions contradiction1 contradiction2
   | None, contradiction
   | contradiction, None
   | (Some (Aliasing _ | AliasingWithAllAliases _) as contradiction), _
