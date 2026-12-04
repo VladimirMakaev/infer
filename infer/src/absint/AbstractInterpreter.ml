@@ -463,7 +463,10 @@ struct
             let limit =
               if use_balanced_disjunct_strategy () then
                 (global_limit / nb_pre) + extra + if i < global_limit % nb_pre then 1 else 0
-              else global_limit
+              else
+                (* leave one slot for each pre disjunct still to be executed, so that one which
+                   expands into many disjuncts cannot use up the budget of the ones after it *)
+                Int.max 2 (global_limit - n_disjuncts - (nb_pre - i - 1))
             in
             L.with_indent ~escape_result:false "Executing instruction from disjunct #%d" i
               ~f:(fun () ->
@@ -476,9 +479,7 @@ struct
                     let n = List.length disjuncts' in
                     L.d_printfln "@[Got %d disjunct%s back@]" n (if Int.equal n 1 then "" else "s")
                 ) ;
-                let limit =
-                  if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
-                in
+                let limit = n_disjuncts + limit in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
                 ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
     in

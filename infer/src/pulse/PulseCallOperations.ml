@@ -1048,6 +1048,25 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  let exec_states_callee =
+    (* when not every pre/post can be applied, apply first the ones after which the caller can go
+       on or that still carry an issue to report, and last the ones that only end the program *)
+    match disjunct_limit with
+    | Some limit when (not path.PathContext.is_non_disj) && List.length exec_states_callee > limit
+      ->
+        let rank : ExecutionDomain.summary -> int = function
+          | ContinueProgram _ | ExceptionRaised _ ->
+              0
+          | Stopped (ExitProgram _ | AbortProgram _) ->
+              2
+          | Stopped _ ->
+              1
+        in
+        List.stable_sort exec_states_callee ~compare:(fun s1 s2 -> Int.compare (rank s1) (rank s2))
+    | _ ->
+        exec_states_callee
+  in
+  let truncated = ref false in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
@@ -1057,6 +1076,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
+          truncated := true ;
           (posts, contradiction) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
@@ -1102,6 +1122,13 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
         NonDisjDomain.join_to_astate non_disj_caller non_disj
     | _ ->
         non_disj
+  in
+  let non_disj =
+    (* the paths through the pre/posts left out are paths of the caller that are not followed, as
+       when the disjunct of the caller is dropped altogether *)
+    if !truncated then
+      NonDisjDomain.remember_dropped_disjuncts [(ContinueProgram astate, path)] non_disj
+    else non_disj
   in
   let contradiction =
     match contradiction with
