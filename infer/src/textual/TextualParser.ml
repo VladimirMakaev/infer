@@ -194,13 +194,13 @@ module TextualFile = struct
         Ok lang
 
 
-  let textual_to_sil ?external_procs sourcefile module_ =
+  let textual_to_sil ?locate_proc_errors ?external_procs sourcefile module_ =
     let translate () =
       let open IResult.Let_syntax in
       let* lang = lang sourcefile module_ |> Result.map_error ~f:snd in
       let module_, decls_env = TextualTransform.run_exn lang module_ in
       let* cfg, tenv =
-        TextualSil.module_to_sil ?external_procs lang module_ decls_env
+        TextualSil.module_to_sil ?locate_proc_errors ?external_procs lang module_ decls_env
         |> Result.map_error ~f:(fun errors -> [TransformError errors])
       in
       Ok ({sourcefile; cfg; tenv}, module_)
@@ -254,7 +254,7 @@ module TextualFile = struct
       let external_procs = List.map declared ~f:fst in
       let result =
         let* verified = verify sourcefile module_ in
-        textual_to_sil ~external_procs sourcefile verified
+        textual_to_sil ~locate_proc_errors:true ~external_procs sourcefile verified
       in
       match result with
       | Ok (sil, textual_module) ->

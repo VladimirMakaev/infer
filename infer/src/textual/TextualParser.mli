@@ -40,11 +40,14 @@ module TextualFile : sig
     -> (Textual.Module.t, Textual.SourceFile.t * error list) result
 
   val textual_to_sil :
-       ?external_procs:Textual.ProcDesc.t list
+       ?locate_proc_errors:bool
+    -> ?external_procs:Textual.ProcDesc.t list
     -> Textual.SourceFile.t
     -> Textual.Module.t
     -> (sil * Textual.Module.t, Textual.SourceFile.t * error list) result
-  (** The [external_procs] are captured as declarations: their signatures, with no body. *)
+  (** The [external_procs] are captured as declarations: their signatures, with no body. With
+      [locate_proc_errors], an internal error in one procedure is located at that procedure (see
+      {!TextualSil.module_to_sil}). *)
 
   type translated =
     { sil: sil

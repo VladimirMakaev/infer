@@ -54,8 +54,13 @@ let translate text =
   with_buffer (fun fmt ->
       let module_ = parse text in
       match TextualParser.TextualFile.translate_keeping_procs sourcefile module_ with
-      | Ok _ ->
-          F.fprintf fmt "captured@\n"
+      | Ok {declared} ->
+          F.fprintf fmt "captured@\n" ;
+          List.iter declared ~f:(fun ((pdesc : Textual.ProcDesc.t), errs) ->
+              List.iter errs ~f:(fun err ->
+                  F.fprintf fmt "declared %a because of: %s@\n" Textual.QualifiedProcName.pp
+                    pdesc.procdecl.qualified_name
+                    (String.strip (TextualParser.error_to_string sourcefile err)) ) )
       | Error (_, errs) ->
           List.iter errs ~f:(fun err ->
               F.fprintf fmt "rejected: %s@\n"
@@ -212,7 +217,9 @@ define get(p: *S) : int {
   [%expect
     {|
     logged: SIL: Consistency Error: field S.f is not declared in f.sil at line 9, column 13
-    rejected: Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in f.sil at <unknown location>
+    captured
+    declared get because of: Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in f.sil at line 6, column 7
     logged: SIL: Consistency Error: field S.f is not declared in f.sil at line 9, column 23
-    rejected: Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in f.sil at <unknown location>
+    captured
+    declared get because of: Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in f.sil at line 6, column 7
     |}]

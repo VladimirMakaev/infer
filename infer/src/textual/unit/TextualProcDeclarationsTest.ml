@@ -158,26 +158,19 @@ define f(x: int) : int {
 
 
 let%expect_test "a file rejected after a procedure is declared reports every error" =
-  (* [bad] becomes a declaration; then the translation to SIL rejects the file with an error that
-     has no location (a wildcard field outside Hack, Python and Swift) *)
+  (* [bad] becomes a declaration; then the translation to SIL rejects the file with an error outside
+     any procedure (a C type name with arguments) *)
   let out =
     translate_to_string
       {|
 .source_language = "C"
 
-type S = {f: int}
+type S<T> = {f: int}
 
 define bad() : void {
   #b0:
       n0 = missing()
       ret null
-}
-
-define wildcard_field(p: *S) : int {
-  #b0:
-      n0:*S = load &p
-      n1:int = load n0.?.f
-      ret n1
 }
 |}
   in
@@ -186,5 +179,58 @@ define wildcard_field(p: *S) : int {
   [%expect
     {|
     rejected: SIL: Consistency Error: function missing which can be called with 0 arguments is not declared in p.sil at line 8, column 11
-    rejected: Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in p.sil at <unknown location>
+    rejected: Textual: Transformation Error: to_sil conversion failed on C type name with non-empty args in p.sil at <unknown location>
+    |}]
+
+
+let%expect_test "an internal error while translating a procedure declares that procedure" =
+  (* type expressions where values are expected, passed to a callee ([alloc]) or to an arithmetic
+     builtin ([iterate_arraysize], sizeof(a) / sizeof(a[0])): verification accepts them, the
+     translation to SIL cannot represent them *)
+  let out =
+    translate_to_string
+      {|
+.source_language = "C"
+
+type node = {next: *node}
+
+declare malloc(node) : *void
+
+define alloc() : *void {
+  #b0:
+      n0 = malloc(<node>)
+      ret n0
+}
+
+define iterate_arraysize(n: int) : int {
+  #b0:
+      n0:int = load &n
+      jmp b1, b2
+  #b1:
+      prune __sil_lt(n0, __sil_divi(<int>, <int>))
+      ret 1
+  #b2:
+      prune __sil_lnot(__sil_lt(n0, __sil_divi(<int>, <int>)))
+      ret 0
+}
+
+define good(p: *int) : int {
+  #b0:
+      n0:*int = load &p
+      n1:int = load n0
+      ret n1
+}
+|}
+  in
+  ignore ([%expect.output] : string) ;
+  print_string out ;
+  [%expect
+    {|
+    declared alloc because of:
+      Textual: Transformation Error: Internal error: type expressions should not appear outside builtins, proc: alloc() : *void, exp: <node> in p.sil at line 8, column 7
+    declared iterate_arraysize because of:
+      Textual: Transformation Error: Internal error: type expressions should not appear outside builtins, proc: iterate_arraysize(int) : int, exp: __sil_lt(n0, __sil_divi(<int>, <int>)) in p.sil at line 14, column 7
+    alloc() : void* declared
+    good(p: int*) : int defined
+    iterate_arraysize(n: int) : int declared
     |}]

@@ -11,7 +11,8 @@ val proc_decl_to_sil : Textual.Lang.t -> Textual.SourceFile.t -> Textual.ProcDec
 [@@warning "-unused-value-declaration"]
 
 val module_to_sil :
-     ?external_procs:Textual.ProcDesc.t list
+     ?locate_proc_errors:bool
+  -> ?external_procs:Textual.ProcDesc.t list
   -> Textual.Lang.t
   -> Textual.Module.t
   -> TextualDecls.t
@@ -19,7 +20,9 @@ val module_to_sil :
 (** convert a Textual unit into Infer internal representation (cfg + tenv). During the process the
     textual representation undergoes several transformations. The result is passed as the third
     element of the returned tuple. The [external_procs] are captured as declarations: their
-    signatures, with no body. *)
+    signatures, with no body. With [locate_proc_errors] (default [false]), an internal error while
+    translating a procedure is returned as a transformation error located at that procedure instead
+    of being raised. *)
 
 val dump_module : show_location:bool -> filename:string -> Textual.Module.t -> unit
 (** generate a .sil file with name [filename] with all the content of the input module *)

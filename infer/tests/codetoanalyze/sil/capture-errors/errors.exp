@@ -1,3 +1,3 @@
 SIL: Consistency Error: function undeclared_function which can be called with 0 arguments is not declared in bad_undeclared_callee.sil at line 12, column 11
-Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in bad_wildcard_field.sil at <unknown location>
+Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in bad_wildcard_field.sil at line 13, column 7
 Textual: Transformation Error: source_language attribute is either missing or has no value in bad_no_language.sil at <unknown location>

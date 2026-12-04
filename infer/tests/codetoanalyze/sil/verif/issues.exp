@@ -26,7 +26,7 @@ Textual: Type Error: variable b0 has not been declared in basic.sil at line 125,
 Textual: Type Error: variable x has not been declared in basic.sil at line 125, column 24
 Textual: Type Error: branch at location line 132, column 2 is given the type int, but the other branch is given a different type float in basic.sil at line 132, column 2
 Textual: Type Error: expression n0 has type int, while a subtype of float was expected in basic.sil at line 133, column 2
-Textual: Transformation Error: Expected java type but got int* in basic.sil at <unknown location>
+Textual: Transformation Error: to_sil conversion failed on Java type name with non-empty args in basic.sil at <unknown location>
 error1.sil, line 14, column 4: SIL syntax error: unexpected token x
 SIL: Consistency Error: field cell.n is not declared in error2.sil at line 19, column 13
 SIL: Consistency Error: function g which can be called with 0 arguments is not declared in error2.sil at line 20, column 9
@@ -42,7 +42,8 @@ SIL: Consistency Error: field S.e is not declared in field_in_terminator.sil at 
 SIL: Consistency Error: field S.c is not declared in field_in_terminator.sil at line 21, column 10
 SIL: Consistency Error: field S.f is not declared in field_in_terminator.sil at line 15, column 11
 SIL: Consistency Error: field S.f is not declared in field_in_terminator_c.sil at line 16, column 11
-Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in field_in_terminator_c.sil at <unknown location>
+Textual: Transformation Error: a wildcard fieldname is only supported in Hack, Python or Swift in field_in_terminator_c.sil at line 13, column 7
+Textual: procedure ret_field is captured as a declaration in field_in_terminator_c.sil at line 13, column 7
 Textual: Type Error: expression [&f1:(fun () -> void)] has type (fun () -> void), while a subtype of float was expected in fun_type.sil at line 14, column 8
 Textual: procedure main is captured as a declaration in fun_type.sil at line 12, column 7
 syntax_error_closure1.sil, line 15, column 13: SIL syntax error: call inside closure should end with y,z

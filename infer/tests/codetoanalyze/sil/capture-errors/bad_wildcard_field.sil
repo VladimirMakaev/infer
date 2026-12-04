@@ -6,7 +6,7 @@
 .source_language = "C"
 
 // A field of unknown type (?.f) is only supported in Hack, Python and Swift: the translation to
-// SIL stops with an internal error on this file.
+// SIL stops with an internal error in wildcard_field, which is captured as a declaration.
 
 type S = {f: int}
 
