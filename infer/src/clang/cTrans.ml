@@ -223,6 +223,51 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt
 
 
+  (** [stmt], the operand of an lvalue-to-rvalue conversion, is a call returning a reference to a
+      non-volatile builtin integer type, possibly in parentheses: the caller reads the referenced
+      value at once and the returned address is never observed. Enumerations, which can have their
+      own comparison operators, floating-point types and volatile objects, whose final read can see
+      a new value, are excluded. *)
+  let is_call_result_read_by_value stmt =
+    let is_builtin_integer ({qt_type_ptr; qt_is_volatile} : Clang_ast_t.qual_type) =
+      (not qt_is_volatile)
+      &&
+      match CAst_utils.get_desugared_type qt_type_ptr with
+      | Some
+          (BuiltinType
+             ( _
+             , ( `Char_U
+               | `UChar
+               | `Char8
+               | `Char_S
+               | `SChar
+               | `UShort
+               | `Char16
+               | `Short
+               | `UInt
+               | `WChar_U
+               | `Char32
+               | `UInt128
+               | `ULong
+               | `ULongLong
+               | `Int
+               | `WChar_S
+               | `Int128
+               | `Long
+               | `LongLong ) ) ) ->
+          true
+      | _ ->
+          false
+    in
+    match strip_parens stmt with
+    | `CallExpr (_, _, {Clang_ast_t.ei_value_kind= `LValue | `XValue; ei_qual_type})
+    | `CXXMemberCallExpr (_, _, {ei_value_kind= `LValue | `XValue; ei_qual_type})
+    | `CXXOperatorCallExpr (_, _, {ei_value_kind= `LValue | `XValue; ei_qual_type}) ->
+        is_builtin_integer ei_qual_type
+    | _ ->
+        false
+
+
   (** the object and the pointer to member of [obj.*pm] or [ptr->*pm], possibly in parentheses *)
   let ptr_to_member_operands stmt =
     match strip_parens stmt with
@@ -1887,6 +1932,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and callExpr_trans trans_state si stmt_list expr_info =
+    let result_read_by_value = trans_state.result_read_by_value in
+    let trans_state =
+      if result_read_by_value then {trans_state with result_read_by_value= false} else trans_state
+    in
     let context = trans_state.context in
     let sil_loc = CLocation.location_of_stmt_info context.translation_unit_context.source_file si in
     (* First stmt is the function expr and the rest are params *)
@@ -1962,7 +2011,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let res_trans_call =
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc
             ~is_inherited_ctor:false
-            {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+            { CallFlags.default with
+              cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt
+            ; cf_result_read_by_value= result_read_by_value }
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_fe) in
         let all_res_trans = res_trans_callee :: (result_trans_params @ [res_trans_call]) in
@@ -1989,9 +2040,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       ~return:res_trans_call.return all_res_trans
 
 
-  and cxx_method_construct_call_trans trans_state_pri result_trans_callee params_stmt si
-      function_type ~is_cpp_call_virtual ~is_injected_destructor extra_res_trans ~is_inherited_ctor
-      =
+  and cxx_method_construct_call_trans ?(result_read_by_value = false) trans_state_pri
+      result_trans_callee params_stmt si function_type ~is_cpp_call_virtual ~is_injected_destructor
+      extra_res_trans ~is_inherited_ctor =
     let context = trans_state_pri.context in
     let sil_loc = CLocation.location_of_stmt_info context.translation_unit_context.source_file si in
     let callee_pname = Option.value_exn result_trans_callee.method_name in
@@ -2027,7 +2078,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let call_flags =
           { CallFlags.default with
             cf_virtual= is_cpp_call_virtual
-          ; cf_injected_destructor= is_injected_destructor }
+          ; cf_injected_destructor= is_injected_destructor
+          ; cf_result_read_by_value= result_read_by_value }
         in
         let res_trans_call =
           create_call_instr trans_state_pri function_type sil_method actual_params sil_loc
@@ -2126,6 +2178,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and cxxMemberCallExpr_trans trans_state si stmt_list expr_info =
+    let result_read_by_value = trans_state.result_read_by_value in
+    let trans_state =
+      if result_read_by_value then {trans_state with result_read_by_value= false} else trans_state
+    in
     let context = trans_state.context in
     (* Structure is the following: *)
     (* CXXMemberCallExpr: first stmt is method+this expr and the rest are normal params *)
@@ -2150,8 +2206,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let trans_state_callee = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
         let result_trans_callee = instruction trans_state_callee fun_exp_stmt in
         let is_cpp_call_virtual = result_trans_callee.is_cpp_call_virtual in
-        cxx_method_construct_call_trans trans_state_pri result_trans_callee params_stmt si
-          function_type ~is_injected_destructor:false ~is_cpp_call_virtual None
+        cxx_method_construct_call_trans ~result_read_by_value trans_state_pri result_trans_callee
+          params_stmt si function_type ~is_injected_destructor:false ~is_cpp_call_virtual None
           ~is_inherited_ctor:false
 
 
@@ -4593,6 +4649,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             , ({Clang_ast_t.boi_kind= `PtrMemD | `PtrMemI} as boi) ) ) ->
           binaryOperator_trans ~is_ptr_to_member_read:true trans_state boi bo_stmt_info bo_expr_info
             bo_stmt_list
+      | `LValueToRValue, _ when is_call_result_read_by_value stmt ->
+          instruction {trans_state with result_read_by_value= true} stmt
       | _ ->
           instruction trans_state stmt
     in

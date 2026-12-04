@@ -35,6 +35,9 @@ val and_equal :
 val and_not_equal :
   operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
 
+val and_less_equal :
+  operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+
 val and_equal_string_concat :
      AbstractValue.t
   -> operand

@@ -30,6 +30,11 @@ type t =
   ; cf_optional_value_caught: bool
         (** a single matching C++ handler catches bad_optional_access from this optional::value call
         *)
+  ; cf_result_read_by_value: bool
+        (** set by the clang frontend on a C++ call that returns a reference to a builtin integer
+            type when the caller only reads the referenced value, immediately: the call is the
+            operand of an lvalue-to-rvalue conversion, possibly in parentheses. The returned address
+            is then never observed. *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

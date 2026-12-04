@@ -784,9 +784,27 @@ let pulse_models_to_treat_as_unknown_for_taint =
   |> List.map ~f:dummy_matcher_of_procedure_matcher
 
 
+(* [PulseModelsCpp.Clamp] models some calls to a std::clamp without a definition: their taint is
+   that of an unknown call, as for the calls it leaves unknown *)
+let is_declared_only_std_clamp ?proc_attributes (proc_name : Procname.t) =
+  ( match proc_name with
+    | C {c_name} -> (
+      match QualifiedCppName.to_rev_list c_name with
+      | [fname; "std"] ->
+          String.equal
+            (String.lsplit2 fname ~on:'<' |> Option.value_map ~default:fname ~f:fst)
+            "clamp"
+      | _ ->
+          false )
+    | _ ->
+        false )
+  && not (Option.exists proc_attributes ~f:(fun attrs -> attrs.ProcAttributes.is_defined))
+
+
 let should_treat_as_unknown_for_taint tenv ?proc_attributes proc_name =
   Option.exists proc_attributes ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_implicit)
   && Procname.is_constructor proc_name
+  || is_declared_only_std_clamp ?proc_attributes proc_name
   || TaintItemMatcher.procedure_matches_any tenv proc_name proc_attributes
        pulse_models_to_treat_as_unknown_for_taint
 

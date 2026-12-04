@@ -14,6 +14,10 @@ val abort_matchers : matcher list
 
 val matchers : matcher list
 
+val result_read_by_value_matchers : matcher list
+(** models for calls whose reference result is read by value at once
+    ([CallFlags.cf_result_read_by_value]) *)
+
 val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 (** whether destroying a value of this class runs anything, so that something it owns is reclaimed
     with it *)

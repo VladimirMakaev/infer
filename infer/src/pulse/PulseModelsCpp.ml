@@ -5558,6 +5558,308 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(** [std::clamp(v, lo, hi)] on a builtin integer type [T], in one disjunct, for a call whose result
+    is read by value at once ([CallFlags.cf_result_read_by_value]); a volatile [T] and a callee
+    whose definition was captured are not modelled.
+
+    Pulse cells are untyped and keep full-width values, so an operand is used only when the SIL of
+    the procedure proves that it holds a value of [T]: the argument is the address of a local whose
+    address is otherwise only loaded from and stored to, and every value stored into it is a
+    constant, integer arithmetic over such locals or the result of a call without a captured
+    definition. Formals, fields, globals, bitfields and objects whose bytes can be written otherwise
+    are never used. When the three operands are used, the result [r] is a function of their values,
+    so calls on equal values agree, stored in a fresh cell whose address the caller never observes.
+    Otherwise the call is unknown, and the facts below that need only used operands are added to its
+    result, unless they contradict it. Taint follows the unknown-call policy in both cases
+    ([PulseTaintOperations]).
+
+    Facts on [r], from the decided comparisons of the used operands:
+    - [hi < lo] (undefined behaviour): none;
+    - [lo <= hi]: [r] is [lo], [hi] or [v] when the comparisons of [v] with the bounds select it,
+      otherwise [lo <= r <= hi], and [r <= v] when [lo <= v];
+    - undecided order: [r <= v] when [lo <= v], since [r] is then the smaller of [v] and [hi]
+      whatever the order. It does not constrain the bounds, so a caller passing reversed bounds
+      still reaches the errors before the call.
+
+    The facts are properties of the result, not conditions tested by the program: they are added to
+    the path condition without making later errors latent. *)
+module Clamp = struct
+  let integer_type procname =
+    match (procname : Procname.t) with
+    | C {c_template_args= Template {args= [TType ({desc= Tint ikind} as typ)]}}
+      when not (Typ.is_volatile typ.quals) ->
+        Some ikind
+    | _ ->
+        None
+
+
+  let is_defined procname =
+    IRAttributes.load procname |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_defined)
+
+
+  let is_std_on_integer_type (_tenv, procname) qualifier =
+    String.equal qualifier "std"
+    && Option.is_some (integer_type procname)
+    && not (is_defined procname)
+
+
+  let is_std_clamp (procname : Procname.t) =
+    match procname with
+    | C {c_name} -> (
+      match QualifiedCppName.to_rev_list c_name with
+      | [fname; "std"] ->
+          String.equal
+            (String.lsplit2 fname ~on:'<' |> Option.value_map ~default:fname ~f:fst)
+            "clamp"
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  (** the integer locals of the procedure proven to hold values of their declared type, with that
+      type (see the module comment) *)
+  let compute_proven_locals proc_desc =
+    let procname = Procdesc.get_proc_name proc_desc in
+    let candidates =
+      List.fold (Procdesc.get_locals proc_desc) ~init:Pvar.Map.empty
+        ~f:(fun candidates {ProcAttributes.name; typ} ->
+          match typ.Typ.desc with
+          | Tint ikind ->
+              Pvar.Map.add (Pvar.mk name procname) ikind candidates
+          | _ ->
+              candidates )
+    in
+    let defs, stores, disqualified =
+      Procdesc.fold_instrs proc_desc ~init:(Ident.Map.empty, [], Pvar.Set.empty)
+        ~f:(fun (defs, stores, disqualified) _node (instr : Sil.instr) ->
+          let defs =
+            match instr with
+            | Load {id; e} ->
+                Ident.Map.add id (`Load e) defs
+            | Call ((id, typ), Const (Cfun callee), _, _, _) ->
+                Ident.Map.add id (`Call (callee, typ)) defs
+            | _ ->
+                defs
+          in
+          let occurrences =
+            List.concat_map (Sil.exps_of_instr instr) ~f:(fun e ->
+                Exp.program_vars e |> Sequence.to_list )
+          in
+          let same_type x (typ : Typ.t) =
+            match (Pvar.Map.find_opt x candidates, typ.desc) with
+            | Some ikind, Tint ikind' ->
+                Typ.equal_ikind ikind ikind'
+            | _ ->
+                false
+          in
+          let allowed, stores =
+            match instr with
+            | Load {e= Lvar x} ->
+                ([x], stores)
+            | Store {e1= Lvar x; typ; e2} when same_type x typ ->
+                ([x], (x, e2) :: stores)
+            | Call (_, Const (Cfun callee), args, _, flags)
+              when flags.CallFlags.cf_result_read_by_value && is_std_clamp callee ->
+                (List.filter_map args ~f:(function Exp.Lvar x, _ -> Some x | _ -> None), stores)
+            | Metadata (ExitScope _ | Nullify _ | VariableLifetimeBegins _) ->
+                (occurrences, stores)
+            | _ ->
+                ([], stores)
+          in
+          let disqualified =
+            List.fold occurrences ~init:disqualified ~f:(fun disqualified x ->
+                let count l = List.count l ~f:(Pvar.equal x) in
+                if count occurrences > count allowed then Pvar.Set.add x disqualified
+                else disqualified )
+          in
+          (defs, stores, disqualified) )
+    in
+    let rec proven_value proven (e : Exp.t) =
+      match e with
+      | Const (Cint _) | Cast ({desc= Tint _}, Const (Cint _)) ->
+          true
+      | Var id -> (
+        match Ident.Map.find_opt id defs with
+        | Some (`Load (Exp.Lvar y)) ->
+            Pvar.Map.mem y proven
+        | Some (`Call (callee, {Typ.desc= Tint _})) ->
+            not (is_defined callee)
+        | _ ->
+            false )
+      | UnOp (Neg, e, _) ->
+          proven_value proven e
+      | BinOp ((PlusA _ | MinusA _ | Mult _ | DivI | Mod), e1, e2) ->
+          proven_value proven e1 && proven_value proven e2
+      | _ ->
+          false
+    in
+    let rec fixpoint proven =
+      let proven' =
+        Pvar.Map.filter
+          (fun x _ ->
+            List.for_all stores ~f:(fun (y, e) -> (not (Pvar.equal x y)) || proven_value proven e) )
+          proven
+      in
+      if Int.equal (Pvar.Map.cardinal proven') (Pvar.Map.cardinal proven) then proven
+      else fixpoint proven'
+    in
+    fixpoint (Pvar.Map.filter (fun x _ -> not (Pvar.Set.mem x disqualified)) candidates)
+
+
+  let proven_locals_cache = AnalysisGlobalState.make_dls ~init:(fun () -> None)
+
+  let proven_locals proc_desc =
+    let procname = Procdesc.get_proc_name proc_desc in
+    match DLS.get proven_locals_cache with
+    | Some (cached, proven) when Procname.equal cached procname ->
+        proven
+    | _ ->
+        let proven = compute_proven_locals proc_desc in
+        DLS.set proven_locals_cache (Some (procname, proven)) ;
+        proven
+
+
+  let call_as_unknown actuals : model =
+   fun {analysis_data; path; callee_procname; location; ret; call_flags} astate non_disj ->
+    let formals_opt =
+      IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call_as_unknown analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+    in
+    (results, non_disj)
+
+
+  let integral (v_arg : PulseModelsDSL.aval FuncArg.t) (lo_arg : PulseModelsDSL.aval FuncArg.t)
+      (hi_arg : PulseModelsDSL.aval FuncArg.t) : model =
+   fun ({analysis_data= {proc_desc}; callee_procname} as model_data) astate non_disj ->
+    let actuals =
+      List.map [v_arg; lo_arg; hi_arg] ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ))
+    in
+    let ikind = integer_type callee_procname in
+    let proven = proven_locals proc_desc in
+    let is_proven {FuncArg.exp} =
+      match exp with
+      | Exp.Lvar x ->
+          Option.equal Typ.equal_ikind (Pvar.Map.find_opt x proven) ikind
+      | _ ->
+          false
+    in
+    let v_proven = is_proven v_arg
+    and lo_proven = is_proven lo_arg
+    and hi_proven = is_proven hi_arg in
+    (* every fact needs [lo] and one of the other two *)
+    if not (lo_proven && (v_proven || hi_proven)) then
+      call_as_unknown actuals model_data astate non_disj
+    else
+      (let open PulseModelsDSL.Syntax in
+       start_model
+       @@ fun () ->
+       let range =
+         let open IOption.Let_syntax in
+         let* ikind in
+         let+ widths = PulseContext.integer_widths () in
+         IntegerWidths.range_of_ikind widths ikind
+       in
+       let operand (x, _) = PulseArithmetic.AbstractValueOperand x in
+       (* a satisfiability query on the path condition alone, which is left unchanged *)
+       let may_op binop x y =
+         exec_pure_operation (fun astate ->
+             Formula.prune_binop ~negated:false binop x y astate.AbductiveDomain.path_condition
+             |> SatUnsat.sat |> Option.is_some )
+       in
+       (* clamp reads its three operands *)
+       let* v = load v_arg.FuncArg.arg_payload in
+       let* lo = load lo_arg.FuncArg.arg_payload in
+       let* hi = load hi_arg.FuncArg.arg_payload in
+       (* the value of a proven operand, if it is in the range of [T] (unsigned arithmetic wraps) *)
+       let in_range proven_operand ((x, _) as value) =
+         match range with
+         | Some (lower, upper) when proven_operand -> (
+             let* constant = as_constant_q value in
+             match constant with
+             | Some q ->
+                 ret
+                   (Option.some_if
+                      Z.(equal (Q.den q) one && leq lower (Q.num q) && leq (Q.num q) upper)
+                      value )
+             | None ->
+                 let bound z = PulseArithmetic.ConstOperand (Cint (IntLit.of_big_int z)) in
+                 let* may_be_below = may_op Lt (AbstractValueOperand x) (bound lower) in
+                 if may_be_below then ret None
+                 else
+                   let* may_be_above = may_op Gt (AbstractValueOperand x) (bound upper) in
+                   ret (if may_be_above then None else Some value) )
+         | _ ->
+             ret None
+       in
+       let* lo_t = in_range lo_proven lo in
+       let* v_t, hi_t =
+         match lo_t with
+         | None ->
+             ret (None, None)
+         | Some _ ->
+             let* hi_t = in_range hi_proven hi in
+             let* v_t = in_range v_proven v in
+             ret (v_t, hi_t)
+       in
+       (* [true] when the comparison cannot be made: it may then hold *)
+       let may binop x y =
+         match (x, y) with Some x, Some y -> may_op binop (operand x) (operand y) | _ -> ret true
+       in
+       let* may_be_ordered = may Le lo_t hi_t in
+       let* may_be_reversed = may Lt hi_t lo_t in
+       let* may_be_below_lo = may Lt v_t lo_t in
+       let* may_reach_lo = may Ge v_t lo_t in
+       let facts r =
+         let r_t = Some r in
+         let and_le x y =
+           match (x, y) with
+           | Some x, Some y ->
+               PulseArithmetic.and_less_equal (operand x) (operand y) |> exec_partial_command
+           | _ ->
+               ret ()
+         in
+         let and_eq_known x = Option.value_map x ~default:(ret ()) ~f:(and_eq r) in
+         let between_bounds () = and_le lo_t r_t @@> and_le r_t hi_t in
+         let at_most_value = if may_be_below_lo then ret () else and_le r_t v_t in
+         if not may_be_ordered then ret ()
+         else if may_be_reversed then at_most_value
+         else if may_be_below_lo then if may_reach_lo then between_bounds () else and_eq_known lo_t
+         else
+           let* may_stay_within_hi = may Le v_t hi_t in
+           if not may_stay_within_hi then and_eq_known hi_t
+           else
+             let* may_exceed_hi = may Gt v_t hi_t in
+             if may_exceed_hi then at_most_value @@> between_bounds () else and_eq_known v_t
+       in
+       match (v_t, lo_t, hi_t) with
+       | Some v_value, Some lo_value, Some hi_value ->
+           let* r = fresh () in
+           let* () =
+             PulseArithmetic.and_equal (operand r)
+               (FunctionApplicationOperand
+                  { f= Formula.Procname callee_procname
+                  ; actuals= [fst v_value; fst lo_value; fst hi_value] } )
+             |> exec_partial_command
+           in
+           let* () = facts r in
+           let* cell = fresh () in
+           store ~ref:cell r @@> assign_ret cell
+       | _ ->
+           let* returned = lift_to_monad_and_get_result (call_as_unknown actuals) in
+           (* reading the result unbinds it *)
+           let* () = assign_ret returned in
+           if Option.is_some lo_t && may_be_ordered then
+             let* r = load returned in
+             (* skipped if it contradicts what is known of the result of an earlier call *)
+             is_unsat (facts r) |> ignore
+           else ret () )
+        model_data astate non_disj
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -6205,3 +6507,9 @@ let matchers =
   matchers
   @ List.map simple_matchers
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+let result_read_by_value_matchers =
+  let open ProcnameDispatcher.Call in
+  [+Clamp.is_std_on_integer_type &:: "clamp" $ capt_arg $+ capt_arg $+ capt_arg $--> Clamp.integral]
+  |> List.map ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)

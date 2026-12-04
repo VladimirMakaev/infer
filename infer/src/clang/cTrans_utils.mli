@@ -43,7 +43,11 @@ type trans_state =
             needed for translating [ArrayInitIndexExpr] nodes *)
   ; is_objc_getter_setter_call: bool
   ; is_fst_arg_objc_instance_method_call: bool
-  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option }
+  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
+  ; result_read_by_value: bool
+        (** the expression being translated, through parentheses, is a call whose reference result
+            is only read by value (see [CallFlags.cf_result_read_by_value]); the translation of the
+            call consumes it, and translates its callee and arguments without it *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 
