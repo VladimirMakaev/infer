@@ -5,14 +5,17 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-// Known false positive. A call through an unresolved function pointer havocs each pointer
-// argument, but unlike a call to a declared-only function it does not mark the values reachable
-// from the callee's formals as possibly written in the callee's summary. When the caller's buffer
-// reaches the unknown target only through a descriptor built inside a helper, callers of the
-// helper still see their buffer as uninitialized after a successful call, and a read of it is
-// reported. The FP_ row disappears when the unresolved call has the same caller-visible effect as
-// a call to a declared-only function; the extern-function shape next to it is silent today, and
-// the _bad control, which never hands the buffer over, must stay reported.
+// A call through an unresolved function pointer havocs each pointer argument, but unlike a call
+// to a declared-only function it does not mark the values reachable from the callee's formals as
+// possibly written in the callee's summary. When the caller's buffer reaches the unknown target
+// only through a descriptor built inside a helper, callers of the helper still see their buffer
+// as uninitialized after the call returns 0, and a read of it is reported; the same read after a
+// declared-only function is silent. Neither outcome is known to be right: nothing guarantees that
+// the target writes the buffer before returning 0, and a target that does nothing, or fails
+// without saying so, leaves it untouched, so the read can be real in both shapes. The two reads
+// therefore carry no FP_, FN_, _ok or _bad label, and a change to either outcome must justify the
+// write it assumes or denies. The _bad control, which never hands the buffer over, must stay
+// reported.
 
 namespace uninit_unresolved_function_pointer {
 
@@ -52,7 +55,7 @@ struct ViaExternFunction {
   }
 };
 
-int FP_read_after_function_pointer_fill_ok(ViaFunctionPointer& h) {
+int read_after_function_pointer_fill(ViaFunctionPointer& h) {
   Response r;
   if (h.call(&r, sizeof r) != 0) {
     return -1;
@@ -60,7 +63,7 @@ int FP_read_after_function_pointer_fill_ok(ViaFunctionPointer& h) {
   return r.status;
 }
 
-int read_after_extern_fill_ok(ViaExternFunction& h) {
+int read_after_extern_fill(ViaExternFunction& h) {
   Response r;
   if (h.call(&r, sizeof r) != 0) {
     return -1;
