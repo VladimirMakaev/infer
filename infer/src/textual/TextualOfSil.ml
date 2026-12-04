@@ -190,6 +190,12 @@ let mangle_java_procname jpname =
 
 
 module ProcDeclBridge = struct
+  let is_polymorphic_memory_builtin pname =
+    List.mem ~equal:SilProcname.equal
+      [BuiltinDecl.__new; BuiltinDecl.__delete; BuiltinDecl.__delete_array]
+      pname
+
+
   open ProcDecl
 
   let of_sil (pname : SilProcname.t) ret_typ args_typ =
@@ -216,6 +222,21 @@ module ProcDeclBridge = struct
         let result_type = Procname.Java.get_return_typ jpname |> TypBridge.annotated_of_sil in
         (* FIXME when adding inheritance *)
         {qualified_name; formals_types= Some formals_types; result_type; attributes}
+    | C {c_name} when is_polymorphic_memory_builtin pname ->
+        (* C++ [new] and [delete] take and return any type: declaring them from one call site's
+           types makes every other call a type error, so their formals are unknown, [delete]
+           returns nothing and [new] returns a pointer *)
+        let name = QualifiedCppName.to_qual_string c_name |> ProcName.of_string in
+        let qualified_name : QualifiedProcName.t =
+          {enclosing_class= TopLevel; name; metadata= None}
+        in
+        let result_type =
+          if Procname.equal pname BuiltinDecl.__new then Typ.(mk_ptr Void) else Typ.Void
+        in
+        { qualified_name
+        ; formals_types= None
+        ; result_type= Typ.mk_without_attributes result_type
+        ; attributes= [] }
     | C {c_name} ->
         let name = QualifiedCppName.to_qual_string c_name |> ProcName.of_string in
         let qualified_name : QualifiedProcName.t =
