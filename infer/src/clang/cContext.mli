@@ -72,6 +72,9 @@ type t =
             vector *)
   ; has_atomic_expression: bool ref
         (** whether an atomic expression was translated, even if its node merged into a parent *)
+  ; struct_copy_budget: int ref
+        (** how many more instructions the field-by-field copies of struct assignments from calls
+            may add to the procedure *)
   ; mutable omp_private_copies: Pvar.t IInt.Map.t
         (** inside an OpenMP region, the region-local copy standing in for a variable named by a
             [private] or [firstprivate] clause, keyed on the clang pointer of its original
@@ -96,6 +99,9 @@ val create_context :
   -> Typ.t option
   -> t option
   -> t
+
+val consume_struct_copy_budget : t -> int -> bool
+(** whether a copy of this many instructions fits in [struct_copy_budget], which it then uses *)
 
 val add_block_static_var : t -> Procname.t -> Pvar.t * Typ.t -> unit
 

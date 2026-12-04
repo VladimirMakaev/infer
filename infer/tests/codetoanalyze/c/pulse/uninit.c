@@ -241,7 +241,7 @@ struct my_pair make_pair(int x, int y) {
 
 struct my_pair twice(int n) { return make_pair(n, n); }
 
-int FP_build_struct_after_var_init_ok() {
+int build_struct_after_var_init_ok() {
   struct my_pair p;
   p = twice(42);
   return p.x + p.y;

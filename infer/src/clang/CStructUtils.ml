@@ -30,6 +30,10 @@ let unrolled_array_length (typ : Typ.t) =
    unrolled copy *)
 let max_scalar_copies = 16
 
+(* a load and a store per scalar for [max_scalar_copies] such copies: about 3% of the default
+   maximal size of a procedure that Pulse and bufferoverrun analyze *)
+let max_procedure_copy_instrs = 2 * max_scalar_copies * max_scalar_copies
+
 (** the number of scalar copies of an unrolled copy of [typ], at most [max_scalar_copies + 1] *)
 let rec count_scalar_copies tenv (typ : Typ.t) =
   let saturate n = Int.min n (max_scalar_copies + 1) in
@@ -105,6 +109,31 @@ and copy_fields tenv ~unroll loc e1 e2 typ struct_name rev_acc =
   List.fold fields ~init:rev_acc ~f:(fun rev_acc {Struct.name= field_name; typ= field_typ} ->
       let mk_field e = Exp.Lfield ({exp= e; is_implicit= false}, field_name, typ) in
       copy tenv ~unroll loc (mk_field e1) (mk_field e2) field_typ rev_acc )
+
+
+(** whether [struct_name] ends with an array of unknown size, directly or through a struct or union
+    member: copying it field by field would read past the storage its type covers. An unknown or too
+    deeply nested member counts as one. *)
+let has_flexible_array_member tenv struct_name =
+  let rec has_flexible ~depth (typ : Typ.t) =
+    match typ.desc with
+    | Tarray {length= None} ->
+        true
+    | Tarray {elt} ->
+        has_flexible ~depth elt
+    | Tstruct name -> (
+        depth > max_scalar_copies
+        ||
+        match Tenv.lookup tenv name with
+        | Some {Struct.fields} ->
+            List.exists fields ~f:(fun ({typ} : Struct.field) ->
+                has_flexible ~depth:(depth + 1) typ )
+        | None ->
+            true )
+    | _ ->
+        false
+  in
+  has_flexible ~depth:0 (Typ.mk_struct struct_name)
 
 
 let struct_copy tenv loc e1 e2 ~typ ~struct_name =

@@ -1313,6 +1313,31 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     mk_trans_result (array_exp, typ) control
 
 
+  (** whether the destination [lhs] of a struct assignment can take a field-by-field copy: it is not
+      atomic or volatile, its struct has no flexible array member, and the copy stays small (as many
+      scalars as an unrolled copy); others keep the whole-struct store *)
+  and is_plain_struct_destination tenv lhs struct_name =
+    match Clang_ast_proj.get_expr_tuple lhs with
+    | Some (_, _, {Clang_ast_t.ei_qual_type= {qt_type_ptr; qt_is_volatile}}) ->
+        let is_atomic type_ptr =
+          match CAst_utils.get_type type_ptr with
+          | Some (AtomicType _) ->
+              true
+          | _ -> (
+            match CAst_utils.get_desugared_type type_ptr with
+            | Some (AtomicType _) ->
+                true
+            | _ ->
+                false )
+        in
+        (not qt_is_volatile)
+        && (not (is_atomic qt_type_ptr))
+        && CStructUtils.is_copy_unrolled tenv (Typ.mk_struct struct_name)
+        && not (CStructUtils.has_flexible_array_member tenv struct_name)
+    | None ->
+        false
+
+
   and binaryOperator_trans ?(is_ptr_to_member_read = false) trans_state binary_operator_info
       stmt_info expr_info stmt_list =
     L.debug Capture Verbose "  BinaryOperator '%a' "
@@ -1374,9 +1399,37 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           exec_with_block_priority_exception instruction trans_state' s2 stmt_info
         in
         let binop_control, return =
-          let exp_op, instr_bin =
-            CArithmetic_trans.binary_operation_instruction stmt_info.Clang_ast_t.si_source_range
-              binary_operator_info exp_typ1 res_typ exp_typ2 sil_loc
+          let field_copy =
+            match (res_typ.Typ.desc, binary_operator_info.Clang_ast_t.boi_kind, exp_typ2) with
+            | Tstruct ((CStruct _ | CUnion _) as struct_name), `Assign, ((Exp.Lvar _ as exp2), _)
+              when List.mem ~equal:Exp.equal control2.initd_exps exp2
+                   && is_plain_struct_destination context.CContext.tenv s1 struct_name ->
+                (* The right operand built its value in a temporary, e.g. a call returning a
+                   struct: copy it field by field, as for an lvalue operand above. Storing the
+                   temporary's address into the destination would leave its fields as they were.
+                   The copies of a procedure stay within a budget so that it does not grow past
+                   the size the analyses accept. *)
+                let instrs =
+                  CStructUtils.struct_copy context.CContext.tenv sil_loc exp1 exp2 ~typ:res_typ
+                    ~struct_name
+                in
+                Option.some_if
+                  (CContext.consume_struct_copy_budget context (List.length instrs))
+                  instrs
+            | _ ->
+                None
+          in
+          let copied_fields, exp_op, instr_bin =
+            match field_copy with
+            | Some instrs ->
+                (true, exp1, instrs)
+            | None ->
+                let exp_op, instr_bin =
+                  CArithmetic_trans.binary_operation_instruction
+                    stmt_info.Clang_ast_t.si_source_range binary_operator_info exp_typ1 res_typ
+                    exp_typ2 sil_loc
+                in
+                (false, exp_op, instr_bin)
           in
           (* Create a node if the priority if free and there are instructions *)
           let creating_node =
@@ -1384,7 +1437,11 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             && not (List.is_empty instr_bin)
           in
           let extra_instrs, exp_to_parent =
-            if
+            if copied_fields then
+              (* the value of the assignment is the value assigned, which the temporary keeps even if
+                 the destination changes before the value is used *)
+              ([], fst exp_typ2)
+            else if
               is_binary_assign_op binary_operator_info
               (* assignment operator result is lvalue in CPP, rvalue in C, *)
               (* hence the difference *)

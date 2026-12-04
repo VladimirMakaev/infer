@@ -1,0 +1,194 @@
+/* @generated */
+digraph cfg {
+"assign_atomic.b13469e127195977_1" [label="1: Start assign_atomic\nFormals:  p:void*\nLocals:  0$?%__sil_tmp__temp_return_n$1:pair \n  " color=yellow style=filled]
+	
+
+	 "assign_atomic.b13469e127195977_1" -> "assign_atomic.b13469e127195977_3" ;
+"assign_atomic.b13469e127195977_2" [label="2: Exit assign_atomic \n  " color=yellow style=filled]
+	
+
+"assign_atomic.b13469e127195977_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=*&p:void* [line 27, column 47]\n  n$2=_fun_make_pair(&0$?%__sil_tmp__temp_return_n$1:pair*) assign_last [line 27, column 51]\n  n$4=*&0$?%__sil_tmp__temp_return_n$1.a:unsigned int [line 27, column 46]\n  *n$3.a:unsigned int=n$4 [line 27, column 46]\n  n$5=*&0$?%__sil_tmp__temp_return_n$1.b:unsigned int [line 27, column 46]\n  *n$3.b:unsigned int=n$5 [line 27, column 46]\n " shape="box"]
+	
+
+	 "assign_atomic.b13469e127195977_3" -> "assign_atomic.b13469e127195977_2" ;
+"assign_flexible.1321b30ede9eafdf_1" [label="1: Start assign_flexible\nFormals:  s:sized*\nLocals:  0$?%__sil_tmp__temp_return_n$2:sized \n  " color=yellow style=filled]
+	
+
+	 "assign_flexible.1321b30ede9eafdf_1" -> "assign_flexible.1321b30ede9eafdf_3" ;
+"assign_flexible.1321b30ede9eafdf_2" [label="2: Exit assign_flexible \n  " color=yellow style=filled]
+	
+
+"assign_flexible.1321b30ede9eafdf_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_sized(&0$?%__sil_tmp__temp_return_n$2:sized*) assign_last [line 39, column 46]\n  n$0=*&s:sized* [line 39, column 42]\n  *n$0:sized=&0$?%__sil_tmp__temp_return_n$2 [line 39, column 41]\n " shape="box"]
+	
+
+	 "assign_flexible.1321b30ede9eafdf_3" -> "assign_flexible.1321b30ede9eafdf_2" ;
+"assign_nested_flexible.647b706d33513064_1" [label="1: Start assign_nested_flexible\nFormals:  s:nested_sized*\nLocals:  0$?%__sil_tmp__temp_return_n$2:nested_sized \n  " color=yellow style=filled]
+	
+
+	 "assign_nested_flexible.647b706d33513064_1" -> "assign_nested_flexible.647b706d33513064_3" ;
+"assign_nested_flexible.647b706d33513064_2" [label="2: Exit assign_nested_flexible \n  " color=yellow style=filled]
+	
+
+"assign_nested_flexible.647b706d33513064_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_nested_sized(&0$?%__sil_tmp__temp_return_n$2:nested_sized*) assign_last [line 50, column 60]\n  n$0=*&s:nested_sized* [line 50, column 56]\n  *n$0:nested_sized=&0$?%__sil_tmp__temp_return_n$2 [line 50, column 55]\n " shape="box"]
+	
+
+	 "assign_nested_flexible.647b706d33513064_3" -> "assign_nested_flexible.647b706d33513064_2" ;
+"assign_plain.a4f7bf391d39a337_1" [label="1: Start assign_plain\nFormals:  p:pair*\nLocals:  0$?%__sil_tmp__temp_return_n$2:pair \n  " color=yellow style=filled]
+	
+
+	 "assign_plain.a4f7bf391d39a337_1" -> "assign_plain.a4f7bf391d39a337_3" ;
+"assign_plain.a4f7bf391d39a337_2" [label="2: Exit assign_plain \n  " color=yellow style=filled]
+	
+
+"assign_plain.a4f7bf391d39a337_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_pair(&0$?%__sil_tmp__temp_return_n$2:pair*) assign_last [line 19, column 42]\n  n$0=*&p:pair* [line 19, column 38]\n  n$4=*&0$?%__sil_tmp__temp_return_n$2.a:unsigned int [line 19, column 37]\n  *n$0.a:unsigned int=n$4 [line 19, column 37]\n  n$5=*&0$?%__sil_tmp__temp_return_n$2.b:unsigned int [line 19, column 37]\n  *n$0.b:unsigned int=n$5 [line 19, column 37]\n " shape="box"]
+	
+
+	 "assign_plain.a4f7bf391d39a337_3" -> "assign_plain.a4f7bf391d39a337_2" ;
+"assign_union_flexible.ebd726fc12687280_1" [label="1: Start assign_union_flexible\nFormals:  u:sized_or_long*\nLocals:  0$?%__sil_tmp__temp_return_n$2:sized_or_long \n  " color=yellow style=filled]
+	
+
+	 "assign_union_flexible.ebd726fc12687280_1" -> "assign_union_flexible.ebd726fc12687280_3" ;
+"assign_union_flexible.ebd726fc12687280_2" [label="2: Exit assign_union_flexible \n  " color=yellow style=filled]
+	
+
+"assign_union_flexible.ebd726fc12687280_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_sized_or_long(&0$?%__sil_tmp__temp_return_n$2:sized_or_long*) assign_last [line 62, column 59]\n  n$0=*&u:sized_or_long* [line 62, column 55]\n  *n$0:sized_or_long=&0$?%__sil_tmp__temp_return_n$2 [line 62, column 54]\n " shape="box"]
+	
+
+	 "assign_union_flexible.ebd726fc12687280_3" -> "assign_union_flexible.ebd726fc12687280_2" ;
+"assign_volatile.52168e78ec9ff30f_1" [label="1: Start assign_volatile\nFormals:  p:pair volatile *\nLocals:  0$?%__sil_tmp__temp_return_n$2:pair \n  " color=yellow style=filled]
+	
+
+	 "assign_volatile.52168e78ec9ff30f_1" -> "assign_volatile.52168e78ec9ff30f_3" ;
+"assign_volatile.52168e78ec9ff30f_2" [label="2: Exit assign_volatile \n  " color=yellow style=filled]
+	
+
+"assign_volatile.52168e78ec9ff30f_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_pair(&0$?%__sil_tmp__temp_return_n$2:pair*) assign_last [line 24, column 54]\n  n$0=*&p:pair volatile * [line 24, column 50]\n  *n$0:pair=&0$?%__sil_tmp__temp_return_n$2 [line 24, column 49]\n " shape="box"]
+	
+
+	 "assign_volatile.52168e78ec9ff30f_3" -> "assign_volatile.52168e78ec9ff30f_2" ;
+"assign_wide.bd0912d88c4b7f3d_1" [label="1: Start assign_wide\nFormals:  w:wide*\nLocals:  0$?%__sil_tmp__temp_return_n$2:wide \n  " color=yellow style=filled]
+	
+
+	 "assign_wide.bd0912d88c4b7f3d_1" -> "assign_wide.bd0912d88c4b7f3d_3" ;
+"assign_wide.bd0912d88c4b7f3d_2" [label="2: Exit assign_wide \n  " color=yellow style=filled]
+	
+
+"assign_wide.bd0912d88c4b7f3d_3" [label="3:  BinaryOperatorStmt: Assign \n   n$3=_fun_make_wide(&0$?%__sil_tmp__temp_return_n$2:wide*) assign_last [line 74, column 41]\n  n$0=*&w:wide* [line 74, column 37]\n  *n$0:wide=&0$?%__sil_tmp__temp_return_n$2 [line 74, column 36]\n " shape="box"]
+	
+
+	 "assign_wide.bd0912d88c4b7f3d_3" -> "assign_wide.bd0912d88c4b7f3d_2" ;
+"assignment_value.b3dc88c716cfedc7_1" [label="1: Start assignment_value\nFormals:  p:pair*\nLocals:  0$?%__sil_tmp__temp_return_n$3:pair 0$?%__sil_tmpSIL_materialize_temp__n$0:pair \n  " color=yellow style=filled]
+	
+
+	 "assignment_value.b3dc88c716cfedc7_1" -> "assignment_value.b3dc88c716cfedc7_3" ;
+"assignment_value.b3dc88c716cfedc7_2" [label="2: Exit assignment_value \n  " color=yellow style=filled]
+	
+
+"assignment_value.b3dc88c716cfedc7_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:pair); [line 21, column 52]\n  n$4=_fun_make_pair(&0$?%__sil_tmp__temp_return_n$3:pair*) assign_last [line 21, column 58]\n  n$1=*&p:pair* [line 21, column 54]\n  n$5=*&0$?%__sil_tmp__temp_return_n$3.a:unsigned int [line 21, column 53]\n  *n$1.a:unsigned int=n$5 [line 21, column 53]\n  n$6=*&0$?%__sil_tmp__temp_return_n$3.b:unsigned int [line 21, column 53]\n  *n$1.b:unsigned int=n$6 [line 21, column 53]\n  n$7=*&0$?%__sil_tmp__temp_return_n$3.a:unsigned int [line 21, column 52]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0.a:unsigned int=n$7 [line 21, column 52]\n  n$8=*&0$?%__sil_tmp__temp_return_n$3.b:unsigned int [line 21, column 52]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0.b:unsigned int=n$8 [line 21, column 52]\n " shape="box"]
+	
+
+	 "assignment_value.b3dc88c716cfedc7_3" -> "assignment_value.b3dc88c716cfedc7_4" ;
+"assignment_value.b3dc88c716cfedc7_4" [label="4:  Return Stmt \n   n$9=*&0$?%__sil_tmpSIL_materialize_temp__n$0.a:unsigned int [line 21, column 52]\n " shape="box"]
+	
+
+	 "assignment_value.b3dc88c716cfedc7_4" -> "assignment_value.b3dc88c716cfedc7_5" ;
+"assignment_value.b3dc88c716cfedc7_5" [label="5:  Return Stmt \n   *&return:unsigned int=n$9 [line 21, column 45]\n " shape="box"]
+	
+
+	 "assignment_value.b3dc88c716cfedc7_5" -> "assignment_value.b3dc88c716cfedc7_2" ;
+"make_nested_sized.61a454e52c0d7c8a_1" [label="1: Start make_nested_sized\nFormals:  __return_param:nested_sized*\nLocals:  s:nested_sized \n  " color=yellow style=filled]
+	
+
+	 "make_nested_sized.61a454e52c0d7c8a_1" -> "make_nested_sized.61a454e52c0d7c8a_5" ;
+"make_nested_sized.61a454e52c0d7c8a_2" [label="2: Exit make_nested_sized \n  " color=yellow style=filled]
+	
+
+"make_nested_sized.61a454e52c0d7c8a_3" [label="3:  Return Stmt \n   n$0=*&__return_param:nested_sized* [line 47, column 3]\n " shape="box"]
+	
+
+	 "make_nested_sized.61a454e52c0d7c8a_3" -> "make_nested_sized.61a454e52c0d7c8a_4" ;
+"make_nested_sized.61a454e52c0d7c8a_4" [label="4:  Return Stmt \n   n$1=*&s.inner.n:unsigned int [line 47, column 3]\n  *n$0.inner.n:unsigned int=n$1 [line 47, column 3]\n  n$2=*&s.inner.tail:int[_*4] [line 47, column 3]\n  *n$0.inner.tail:int[_*4]=n$2 [line 47, column 3]\n " shape="box"]
+	
+
+	 "make_nested_sized.61a454e52c0d7c8a_4" -> "make_nested_sized.61a454e52c0d7c8a_2" ;
+"make_nested_sized.61a454e52c0d7c8a_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(s:nested_sized); [line 46, column 3]\n  *&s.inner.n:unsigned int=(unsigned int)2 [line 46, column 28]\n  n$3=_fun___infer_zero_initialization(&s.inner.tail:int[_*4]) [line 46, column 29]\n " shape="box"]
+	
+
+	 "make_nested_sized.61a454e52c0d7c8a_5" -> "make_nested_sized.61a454e52c0d7c8a_3" ;
+"make_pair.b7b3965439e15411_1" [label="1: Start make_pair\nFormals:  __return_param:pair*\nLocals:  p:pair \n  " color=yellow style=filled]
+	
+
+	 "make_pair.b7b3965439e15411_1" -> "make_pair.b7b3965439e15411_5" ;
+"make_pair.b7b3965439e15411_2" [label="2: Exit make_pair \n  " color=yellow style=filled]
+	
+
+"make_pair.b7b3965439e15411_3" [label="3:  Return Stmt \n   n$0=*&__return_param:pair* [line 15, column 3]\n " shape="box"]
+	
+
+	 "make_pair.b7b3965439e15411_3" -> "make_pair.b7b3965439e15411_4" ;
+"make_pair.b7b3965439e15411_4" [label="4:  Return Stmt \n   n$1=*&p.a:unsigned int [line 15, column 3]\n  *n$0.a:unsigned int=n$1 [line 15, column 3]\n  n$2=*&p.b:unsigned int [line 15, column 3]\n  *n$0.b:unsigned int=n$2 [line 15, column 3]\n " shape="box"]
+	
+
+	 "make_pair.b7b3965439e15411_4" -> "make_pair.b7b3965439e15411_2" ;
+"make_pair.b7b3965439e15411_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(p:pair); [line 14, column 3]\n  *&p.a:unsigned int=(unsigned int)1 [line 14, column 19]\n  *&p.b:unsigned int=(unsigned int)2 [line 14, column 19]\n " shape="box"]
+	
+
+	 "make_pair.b7b3965439e15411_5" -> "make_pair.b7b3965439e15411_3" ;
+"make_sized.e785eadd0649006d_1" [label="1: Start make_sized\nFormals:  __return_param:sized*\nLocals:  s:sized \n  " color=yellow style=filled]
+	
+
+	 "make_sized.e785eadd0649006d_1" -> "make_sized.e785eadd0649006d_5" ;
+"make_sized.e785eadd0649006d_2" [label="2: Exit make_sized \n  " color=yellow style=filled]
+	
+
+"make_sized.e785eadd0649006d_3" [label="3:  Return Stmt \n   n$0=*&__return_param:sized* [line 36, column 3]\n " shape="box"]
+	
+
+	 "make_sized.e785eadd0649006d_3" -> "make_sized.e785eadd0649006d_4" ;
+"make_sized.e785eadd0649006d_4" [label="4:  Return Stmt \n   n$1=*&s.n:unsigned int [line 36, column 3]\n  *n$0.n:unsigned int=n$1 [line 36, column 3]\n  n$2=*&s.tail:int[_*4] [line 36, column 3]\n  *n$0.tail:int[_*4]=n$2 [line 36, column 3]\n " shape="box"]
+	
+
+	 "make_sized.e785eadd0649006d_4" -> "make_sized.e785eadd0649006d_2" ;
+"make_sized.e785eadd0649006d_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(s:sized); [line 35, column 3]\n  *&s.n:unsigned int=(unsigned int)2 [line 35, column 20]\n  n$3=_fun___infer_zero_initialization(&s.tail:int[_*4]) [line 35, column 21]\n " shape="box"]
+	
+
+	 "make_sized.e785eadd0649006d_5" -> "make_sized.e785eadd0649006d_3" ;
+"make_sized_or_long.5ca02b35c9990b2b_1" [label="1: Start make_sized_or_long\nFormals:  __return_param:sized_or_long*\nLocals:  u:sized_or_long \n  " color=yellow style=filled]
+	
+
+	 "make_sized_or_long.5ca02b35c9990b2b_1" -> "make_sized_or_long.5ca02b35c9990b2b_5" ;
+"make_sized_or_long.5ca02b35c9990b2b_2" [label="2: Exit make_sized_or_long \n  " color=yellow style=filled]
+	
+
+"make_sized_or_long.5ca02b35c9990b2b_3" [label="3:  Return Stmt \n   n$0=*&__return_param:sized_or_long* [line 59, column 3]\n " shape="box"]
+	
+
+	 "make_sized_or_long.5ca02b35c9990b2b_3" -> "make_sized_or_long.5ca02b35c9990b2b_4" ;
+"make_sized_or_long.5ca02b35c9990b2b_4" [label="4:  Return Stmt \n   *n$0:sized_or_long=&u [line 59, column 3]\n " shape="box"]
+	
+
+	 "make_sized_or_long.5ca02b35c9990b2b_4" -> "make_sized_or_long.5ca02b35c9990b2b_2" ;
+"make_sized_or_long.5ca02b35c9990b2b_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(u:sized_or_long); [line 58, column 3]\n  *&u.l:long=2 [line 58, column 27]\n " shape="box"]
+	
+
+	 "make_sized_or_long.5ca02b35c9990b2b_5" -> "make_sized_or_long.5ca02b35c9990b2b_3" ;
+"make_wide.27abbc084dee3ea1_1" [label="1: Start make_wide\nFormals:  __return_param:wide*\nLocals:  w:wide \n  " color=yellow style=filled]
+	
+
+	 "make_wide.27abbc084dee3ea1_1" -> "make_wide.27abbc084dee3ea1_5" ;
+"make_wide.27abbc084dee3ea1_2" [label="2: Exit make_wide \n  " color=yellow style=filled]
+	
+
+"make_wide.27abbc084dee3ea1_3" [label="3:  Return Stmt \n   n$0=*&__return_param:wide* [line 71, column 3]\n " shape="box"]
+	
+
+	 "make_wide.27abbc084dee3ea1_3" -> "make_wide.27abbc084dee3ea1_4" ;
+"make_wide.27abbc084dee3ea1_4" [label="4:  Return Stmt \n   n$1=*&w.a:int [line 71, column 3]\n  *n$0.a:int=n$1 [line 71, column 3]\n  n$2=*&w.b:int [line 71, column 3]\n  *n$0.b:int=n$2 [line 71, column 3]\n  n$3=*&w.c:int [line 71, column 3]\n  *n$0.c:int=n$3 [line 71, column 3]\n  n$4=*&w.d:int [line 71, column 3]\n  *n$0.d:int=n$4 [line 71, column 3]\n  n$5=*&w.e:int [line 71, column 3]\n  *n$0.e:int=n$5 [line 71, column 3]\n  n$6=*&w.f:int [line 71, column 3]\n  *n$0.f:int=n$6 [line 71, column 3]\n  n$7=*&w.g:int [line 71, column 3]\n  *n$0.g:int=n$7 [line 71, column 3]\n  n$8=*&w.h:int [line 71, column 3]\n  *n$0.h:int=n$8 [line 71, column 3]\n  n$9=*&w.i:int [line 71, column 3]\n  *n$0.i:int=n$9 [line 71, column 3]\n  n$10=*&w.j:int [line 71, column 3]\n  *n$0.j:int=n$10 [line 71, column 3]\n  n$11=*&w.k:int [line 71, column 3]\n  *n$0.k:int=n$11 [line 71, column 3]\n  n$12=*&w.l:int [line 71, column 3]\n  *n$0.l:int=n$12 [line 71, column 3]\n  n$13=*&w.m:int [line 71, column 3]\n  *n$0.m:int=n$13 [line 71, column 3]\n  n$14=*&w.n:int [line 71, column 3]\n  *n$0.n:int=n$14 [line 71, column 3]\n  n$15=*&w.o:int [line 71, column 3]\n  *n$0.o:int=n$15 [line 71, column 3]\n  n$16=*&w.p:int [line 71, column 3]\n  *n$0.p:int=n$16 [line 71, column 3]\n  n$17=*&w.q:int [line 71, column 3]\n  *n$0.q:int=n$17 [line 71, column 3]\n " shape="box"]
+	
+
+	 "make_wide.27abbc084dee3ea1_4" -> "make_wide.27abbc084dee3ea1_2" ;
+"make_wide.27abbc084dee3ea1_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(w:wide); [line 70, column 3]\n  *&w.a:int=0 [line 70, column 19]\n  *&w.b:int=0 [line 70, column 20]\n  *&w.c:int=0 [line 70, column 20]\n  *&w.d:int=0 [line 70, column 20]\n  *&w.e:int=0 [line 70, column 20]\n  *&w.f:int=0 [line 70, column 20]\n  *&w.g:int=0 [line 70, column 20]\n  *&w.h:int=0 [line 70, column 20]\n  *&w.i:int=0 [line 70, column 20]\n  *&w.j:int=0 [line 70, column 20]\n  *&w.k:int=0 [line 70, column 20]\n  *&w.l:int=0 [line 70, column 20]\n  *&w.m:int=0 [line 70, column 20]\n  *&w.n:int=0 [line 70, column 20]\n  *&w.o:int=0 [line 70, column 20]\n  *&w.p:int=0 [line 70, column 20]\n  *&w.q:int=0 [line 70, column 20]\n " shape="box"]
+	
+
+	 "make_wide.27abbc084dee3ea1_5" -> "make_wide.27abbc084dee3ea1_3" ;
+}

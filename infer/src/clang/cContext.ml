@@ -63,6 +63,7 @@ type t =
   ; vars_in_discarded_branches: Mangled.Set.t ref
   ; has_unmodeled_init_list: bool ref
   ; has_atomic_expression: bool ref
+  ; struct_copy_budget: int ref
   ; mutable omp_private_copies: Pvar.t IInt.Map.t
         (** inside an OpenMP region, the region-local copy standing in for a variable named by a
             [private] or [firstprivate] clause, keyed on the clang pointer of its original
@@ -86,7 +87,15 @@ let create_context translation_unit_context tenv cfg procdesc immediate_curr_cla
   ; vars_in_discarded_branches= ref Mangled.Set.empty
   ; has_unmodeled_init_list= ref false
   ; has_atomic_expression= ref false
+  ; struct_copy_budget= ref CStructUtils.max_procedure_copy_instrs
   ; omp_private_copies= IInt.Map.empty }
+
+
+let consume_struct_copy_budget {struct_copy_budget} num_instrs =
+  num_instrs <= !struct_copy_budget
+  &&
+  ( struct_copy_budget := !struct_copy_budget - num_instrs ;
+    true )
 
 
 let rec is_objc_method context =

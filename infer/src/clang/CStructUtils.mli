@@ -18,6 +18,16 @@ val unrolled_member_array_length : Tenv.t -> Exp.t -> Typ.t -> int option
 (** [unrolled_copy_length tenv ~dest:exp typ] if [exp] is an array member of a class or an element
     of one, [None] otherwise *)
 
+val max_procedure_copy_instrs : int
+(** how many instructions the field-by-field copies of struct assignments from calls add to a
+    procedure at most *)
+
+val is_copy_unrolled : Tenv.t -> Typ.t -> bool
+(** whether a copy of a value of this type copies at most [max_scalar_copies] scalars *)
+
+val has_flexible_array_member : Tenv.t -> Typ.Name.t -> bool
+(** whether the struct ends with an array of unknown size, directly or through a member *)
+
 val struct_copy :
   Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> struct_name:Typ.name -> Sil.instr list
 
