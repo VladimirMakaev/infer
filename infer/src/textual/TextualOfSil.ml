@@ -856,27 +856,52 @@ module ModuleBridge = struct
       | _ ->
           textual_pdesc
     in
+    let declaration_of pdesc =
+      let pname = SilProcdesc.get_proc_name pdesc in
+      match
+        ProcDeclBridge.of_sil pname (SilProcdesc.get_ret_type pdesc)
+          (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
+      with
+      | procdecl ->
+          Some procdecl
+      | exception Unsupported msg ->
+          L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp pname
+            msg ;
+          None
+    in
+    (* a procedure without a body (an external callee) is a declaration, not an empty [define]:
+       read back, it stays undefined, as in the native capture. The declaration a call site makes
+       from its arguments is kept when there is one, since the procdesc of an implicitly declared
+       function has no formals. *)
+    let undefined = ref [] in
     let decls =
       Cfg.fold_sorted cfg ~init:[] ~f:(fun decls pdesc ->
-          match ProcDescBridge.of_sil env tenv pdesc with
-          | textual_pdesc ->
-              Proc (with_own_file pdesc textual_pdesc) :: decls
-          | exception Unsupported msg ->
-              (* keep the procedure visible to callers as a declaration *)
-              let pname = SilProcdesc.get_proc_name pdesc in
-              L.debug Capture Medium "Textual conversion: %a is printed as a declaration (%s)@\n"
-                SilProcname.pp pname msg ;
-              ( match
-                  ProcDeclBridge.of_sil pname (SilProcdesc.get_ret_type pdesc)
-                    (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
-                with
-              | procdecl ->
-                  TextualDecls.declare_proc env (Decl procdecl)
-              | exception Unsupported msg ->
-                  L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp
-                    pname msg ) ;
-              decls )
+          if not (SilProcdesc.is_defined pdesc) then (
+            undefined := pdesc :: !undefined ;
+            decls )
+          else
+            match ProcDescBridge.of_sil env tenv pdesc with
+            | textual_pdesc ->
+                Proc (with_own_file pdesc textual_pdesc) :: decls
+            | exception Unsupported msg ->
+                (* keep the procedure visible to callers as a declaration *)
+                L.debug Capture Medium "Textual conversion: %a is printed as a declaration (%s)@\n"
+                  SilProcname.pp (SilProcdesc.get_proc_name pdesc) msg ;
+                Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
+                    TextualDecls.declare_proc env (Decl procdecl) ) ;
+                decls )
     in
+    let name_of (procdecl : ProcDecl.t) =
+      Format.asprintf "%a" QualifiedProcName.pp procdecl.qualified_name
+    in
+    let declared =
+      TextualDecls.fold_procdecls env ~init:IString.Set.empty ~f:(fun names procdecl ->
+          IString.Set.add (name_of procdecl) names )
+    in
+    List.iter (List.rev !undefined) ~f:(fun pdesc ->
+        Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
+            if not (IString.Set.mem (name_of procdecl) declared) then
+              TextualDecls.declare_proc env (Decl procdecl) ) ) ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
        Skip dummy structs and structs not defined in the current source file. *)

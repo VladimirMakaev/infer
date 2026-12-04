@@ -729,12 +729,41 @@ let%expect_test "known bug T17e: an undefined procdesc is printed as an empty de
     --
     declare ext(int) : int
           n0 = ext(1) @?
-    define .source_file = "DUMMY from src/base/Location.ml" ext(x: int) : int {
     --
     ACCEPTED
     -- after the round trip
-    ext (defined)
     f (defined)
+    |}]
+
+
+(* the shape of T17e that made the round trip keep another definition than the native capture: a.c
+   only declares [g] (its procdesc has no body), b.c defines it. The capture keeps one definition
+   per procedure, so a.c must not bring an empty one. *)
+let%expect_test "T17e: a procedure declared in one file and defined in another keeps one definition"
+    =
+  let a = new_cfg () in
+  let f = c_fun "f" and g = c_fun "g" in
+  add_proc a g ~is_defined:false
+    ~formals:[("fd", StdTyp.int); ("how", StdTyp.int)]
+    ~ret_type:StdTyp.int []
+  |> ignore ;
+  let n0 = fresh () in
+  add_proc a f ~formals:[] ~ret_type:StdTyp.int
+    [ stmt
+        [ call n0 StdTyp.int g [(Exp.zero, StdTyp.int); (Exp.int (IntLit.of_int 2), StdTyp.int)]
+        ; ret_store f (Exp.Var n0) StdTyp.int ] ]
+  |> ignore ;
+  let b = Cfg.create () in
+  add_proc b g ~formals:[] ~ret_type:StdTyp.void [stmt []] |> ignore ;
+  print_endline "a.c:" ;
+  round_trip ~lang:C a ~f:print_procnames ;
+  print_endline "b.c:" ;
+  round_trip ~lang:C b ~f:print_procnames ;
+  [%expect {|
+    a.c:
+    f (defined)
+    b.c:
+    g (defined)
     |}]
 
 

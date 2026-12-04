@@ -105,9 +105,3 @@ define use_constexpr_lambda() : void {
       
 } @[20:1]
 
-define foo(a: int) : int {
-  #node_0: @?
-      jmp  @?
-      
-} @[8:1]
-

@@ -10,12 +10,6 @@
 
 declare live_across_call() : int
 
-define live_across_call() : int {
-  #node_0: @?
-      jmp  @?
-      
-} @[8:1]
-
 define call_then_use() : int {
   local x: int
   #node_0: @[10:1]
