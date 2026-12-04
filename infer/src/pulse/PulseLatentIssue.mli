@@ -26,8 +26,18 @@ val to_diagnostic : t -> Diagnostic.t
 
 val should_report : AbductiveDomain.Summary.t -> Diagnostic.t -> [> `DelayReport of t | `ReportNow]
 
+val is_constant_deref_without_invalidation : Invalidation.t -> Trace.t -> bool
+(** a constant dereference whose access trace does not contain the source of the constant *)
+
+val is_borrowed_null : ValueHistory.t CellId.Map.t -> t -> bool
+(** [is_borrowed_null hist_map latent_issue] is [latent_issue] a null dereference whose pointer only
+    shares its null with another value, which the caller cannot supply? To be asked before applying
+    the call, on the callee's issue: [hist_map] is the call's map from the cells of the callee's
+    pre-condition to caller histories. Such an issue stays latent in every caller. *)
+
 val add_call :
-     CallEvent.t * Location.t
+     is_borrowed_null:bool
+  -> CallEvent.t * Location.t
   -> (AbstractValue.t * ValueHistory.t) AbstractValue.Map.t * ValueHistory.t CellId.Map.t
   -> AbductiveDomain.t
   -> t

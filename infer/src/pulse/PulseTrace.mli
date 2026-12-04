@@ -45,6 +45,9 @@ val redact_compiler_generated_locations : fallback:Location.t -> t -> t
 val get_start_location : t -> Location.t
 (** initial step in the history if not empty, or else same as {!get_outer_location} *)
 
+val get_outer_history : t -> ValueHistory.t
+(** the history of the outermost step, i.e. in the procedure the trace belongs to *)
+
 val add_call :
      CallEvent.t
   -> Location.t

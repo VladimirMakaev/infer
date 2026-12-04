@@ -705,44 +705,7 @@ let report_latent_issue analysis_data latent_issue ~is_suppressed =
   LatentIssue.to_diagnostic latent_issue |> report analysis_data ~latent:true ~is_suppressed
 
 
-(* skip reporting for constant dereference (eg null dereference) if the source of the null value is
-   not on the path of the access, otherwise the report will probably be too confusing: the actual
-   source of the null value can be obscured as any value equal to 0 (or the constant) can be
-   selected as the candidate for the trace, even if it has nothing to do with the error besides
-   being equal to the value being dereferenced *)
-let is_constant_deref_without_invalidation (invalidation : Invalidation.t) access_trace =
-  let res =
-    match invalidation with
-    | ConstantDereference _ | ComparedToNullInThisProcedure _ ->
-        not
-          (Trace.exists access_trace ~f:(function
-            | Invalidated (trace_invalidation, _, _)
-              when Invalidation.is_same_type trace_invalidation invalidation ->
-                true
-            | _ ->
-                false ))
-    | CFree
-    | CppDelete
-    | CppDeleteArray
-    | EndIterator
-    | FClose _
-    | GoneOutOfScope _
-    | HandedOverToStream _
-    | OptionalEmpty
-    | OutOfBounds _
-    | StdVector _
-    | StdString _
-    | CppMap _
-    | StdContainer _
-    | CppDestructedInPlace ->
-        false
-  in
-  if res then
-    L.d_printfln "no invalidation in acces trace %a"
-      (Trace.pp ~pp_immediate:(fun fmt -> F.fprintf fmt "immediate"))
-      access_trace ;
-  res
-
+let is_constant_deref_without_invalidation = LatentIssue.is_constant_deref_without_invalidation
 
 let is_constant_deref_without_invalidation_diagnostic (diagnostic : Diagnostic.t) =
   match diagnostic with

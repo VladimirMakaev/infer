@@ -847,8 +847,8 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
                 match report.ExecutionDomain.diagnostic with
                 | Diagnostic.AccessToInvalidAddress access ->
                     LatentIssue.AccessToInvalidAddress access
-                    |> LatentIssue.add_call (Call callee_proc_name, call_loc) (subst, hist_map)
-                         astate_post_call
+                    |> LatentIssue.add_call ~is_borrowed_null:false
+                         (Call callee_proc_name, call_loc) (subst, hist_map) astate_post_call
                     |> LatentIssue.to_diagnostic
                 | diagnostic ->
                     diagnostic
@@ -877,12 +877,19 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
               Sat (Ok (Stopped (ExitProgram {astate= astate_summary; exit})))
           | Stopped (LatentAbortProgram {latent_issue}) -> (
               let open SatUnsat.Import in
+              (* the callee dropped this error when it was manifest there, and the caller can make
+                 it manifest only by passing a value that is equal to the null without being the
+                 pointer: keep it latent *)
+              let is_borrowed_null = LatentIssue.is_borrowed_null hist_map latent_issue in
               let latent_issue =
-                LatentIssue.add_call (Call callee_proc_name, call_loc) (subst, hist_map)
-                  astate_post_call latent_issue
+                LatentIssue.add_call ~is_borrowed_null (Call callee_proc_name, call_loc)
+                  (subst, hist_map) astate_post_call latent_issue
               in
               let diagnostic = LatentIssue.to_diagnostic latent_issue in
-              match LatentIssue.should_report astate_summary diagnostic with
+              match
+                if is_borrowed_null then `DelayReport latent_issue
+                else LatentIssue.should_report astate_summary diagnostic
+              with
               | `DelayReport latent_issue ->
                   L.d_printfln ~color:Orange "issue is still latent, recording a LatentAbortProgram" ;
                   Sat (Ok (Stopped (LatentAbortProgram {astate= astate_summary; latent_issue})))
