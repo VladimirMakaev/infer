@@ -1086,11 +1086,26 @@ module ConditionVariable = struct
     && String.equal (Fieldname.get_field_name field) (Mangled.to_string Mangled.this)
 
 
+  let is_scalar_or_pointer (typ : Typ.t) =
+    match typ.desc with
+    | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        false
+    | Tint _ | Tfloat _ | Tptr _ ->
+        true
+    | _ ->
+        false
+
+
+  (** how many objects deep [havoc_predicate_state] looks below a reference member of [this] *)
+  let max_referent_depth = 4
+
   (** The closure's capture cells and the [this] binding belong to the predicate. Keep those
       addresses stable, but overwrite the mutable cells reachable from the captured values while the
-      lock is released. Old cell contents may be released by another thread. *)
-  let havoc_predicate_state {analysis_data= {tenv}; path; location} predicate_procname hist pred
-      astate =
+      lock is released. Old cell contents may be released by another thread. The reference members
+      of [this] cannot be re-seated either: keep the objects they refer to, but overwrite their
+      contents. *)
+  let havoc_predicate_state {analysis_data= {tenv; proc_desc}; path; location} predicate_procname
+      hist pred astate =
     let closure =
       Memory.find_edge_opt pred Dereference astate
       |> Option.map ~f:fst
@@ -1108,16 +1123,72 @@ module ConditionVariable = struct
       |> Option.bind ~f:(Tenv.lookup tenv)
       |> Option.value_map ~default:[] ~f:(fun {Struct.fields} -> fields)
     in
-    let materialize_this this state =
-      (* A callee may not have read these cells yet. Materialize them so its summary also
-         overwrites values known only to the caller, without an [UnknownEffect] attribute. *)
-      List.fold this_fields ~init:state ~f:(fun state {Struct.name; typ} ->
+    (* A lambda written in a class template has one class for all the instantiations of the
+       template, so its captured [this] may have the type of another instantiation. When the
+       predicate captures the [this] of the waiting method, take the fields of the method's class. *)
+    let waiting_this =
+      List.find_map (Procdesc.get_pvar_formals proc_desc) ~f:(fun (pvar, typ) ->
           match typ.Typ.desc with
-          | Tint _ | Tfloat _ | Tptr _ ->
-              let state, (cell, _) = Memory.eval_edge (this, hist) (FieldAccess name) state in
-              fst (Memory.eval_edge (cell, hist) Dereference state)
+          | Tptr (typ, _) when Pvar.is_this pvar ->
+              let open IOption.Let_syntax in
+              let* addr = Stack.find_opt (Var.of_pvar pvar) astate >>| ValueOrigin.value in
+              let* this, _ = Memory.find_edge_opt addr Dereference astate in
+              let+ {Struct.fields} = Typ.name typ >>= Tenv.lookup tenv in
+              (this, fields)
           | _ ->
-              state )
+              None )
+    in
+    let fields_of this =
+      match waiting_this with
+      | Some (waiting_this, fields) when AbstractValue.equal waiting_this this ->
+          fields
+      | _ ->
+          this_fields
+    in
+    let field_cell addr name state = Memory.eval_edge (addr, hist) (FieldAccess name) state in
+    let materialize_value cell state = fst (Memory.eval_edge (cell, hist) Dereference state) in
+    (* A callee may not have read these cells yet. Materialize them so its summary also overwrites
+       values known only to the caller, without an [UnknownEffect] attribute: the scalar and pointer
+       fields of [this] and, for each reference member to a non-const object, the object it refers
+       to, which keeps its address. In that object, also look into member objects and further
+       references, but leave its const fields alone. A reference to a const object cannot be written
+       through, so treat it as a pointer, as before. *)
+    let rec materialize_object ~depth ~seen addr (typ : Typ.t) acc =
+      match typ.desc with
+      | Tstruct name when depth < max_referent_depth && not (Typ.Name.Set.mem name seen) ->
+          let seen = Typ.Name.Set.add name seen in
+          Tenv.lookup tenv name
+          |> Option.value_map ~default:acc ~f:(fun {Struct.fields} ->
+              List.fold fields ~init:acc ~f:(fun acc field ->
+                  materialize_field ~depth:(depth + 1) ~seen addr field acc ) )
+      | _ when is_scalar_or_pointer typ ->
+          let state, kept = acc in
+          (materialize_value addr state, kept)
+      | _ ->
+          acc
+    and materialize_field ~depth ~seen addr {Struct.name; typ} ((state, kept) as acc) =
+      let in_referent = depth > 0 in
+      match typ.desc with
+      | Tptr (referent_typ, (Pk_lvalue_reference | Pk_rvalue_reference))
+        when not (Typ.is_const referent_typ.quals) ->
+          let state, (cell, _) = field_cell addr name state in
+          let state, (referent, _) = Memory.eval_edge (cell, hist) Dereference state in
+          materialize_object ~depth ~seen referent referent_typ
+            (state, AbstractValue.Set.add cell kept)
+      | _ when in_referent && Typ.is_const typ.quals ->
+          acc
+      | Tptr _ | Tint _ | Tfloat _ ->
+          let state, (cell, _) = field_cell addr name state in
+          (materialize_value cell state, kept)
+      | Tstruct _ when in_referent ->
+          let state, (cell, _) = field_cell addr name state in
+          materialize_object ~depth ~seen cell typ (state, kept)
+      | _ ->
+          acc
+    in
+    let materialize_this this acc =
+      List.fold (fields_of this) ~init:acc ~f:(fun acc field ->
+          materialize_field ~depth:0 ~seen:Typ.Name.Set.empty this field acc )
     in
     let kept, roots, astate =
       Memory.fold_edges closure astate
@@ -1125,10 +1196,11 @@ module ConditionVariable = struct
         ~f:(fun ((kept, roots, state) as acc) (access, (cell, _)) ->
           match (access, Memory.find_edge_opt cell Dereference astate) with
           | FieldAccess field, Some (this_var, _) when is_this_captured_by_ref field ->
-              let roots, state =
+              let kept, roots, state =
                 Memory.find_edge_opt this_var Dereference astate
-                |> Option.fold ~init:(roots, state) ~f:(fun (roots, state) (this, _) ->
-                    (this :: roots, materialize_this this state) )
+                |> Option.fold ~init:(kept, roots, state) ~f:(fun (kept, roots, state) (this, _) ->
+                    let state, kept = materialize_this this (state, kept) in
+                    (kept, this :: roots, state) )
               in
               (AbstractValue.Set.add cell kept |> AbstractValue.Set.add this_var, roots, state)
           | FieldAccess _, Some (captured, _) ->
