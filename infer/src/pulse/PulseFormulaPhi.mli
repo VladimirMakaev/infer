@@ -256,6 +256,10 @@ val fold_variables : t -> init:'a -> f:('a -> Var.t -> 'a) -> 'a
 
 val is_non_pointer : t -> Var.t -> bool
 
+val is_int_ikind : t -> Var.t -> Typ.ikind option
+(** the integer kind of the [is_int] fact on [var], if any: the first type it was read or written
+    with *)
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig

@@ -294,6 +294,9 @@ module Unsafe : sig
   (** [remove_term_eq t v phi] removes [t] from the [term_eqs] map and updates the occurrences maps
       appropriately; [v] is the existing (representative for the) binding for [t] *)
 
+  val find_is_int_atom : Atom.Set.t -> Term.t -> Atom.t option
+  (** the [is_int(t, ikind) = 1] atom for [t] in the atoms, if any *)
+
   val has_is_int_atom : t -> Term.t -> bool
   (** whether [phi.atoms] has [is_int(t, ikind) = 1] for some [ikind] *)
 
@@ -1134,6 +1137,23 @@ let is_non_pointer ({var_eqs; linear_eqs; intervals} as phi) var =
       Option.is_some (LinArith.get_as_const v) )
   || Option.exists (Var.Map.find_opt repr intervals) ~f:CItv.is_non_pointer
   || has_is_int_atom phi (Var repr)
+
+
+let is_int_ikind phi var =
+  let repr = (get_repr phi var :> Var.t) in
+  (* atoms are maximally expanded: a variable with a linear equation appears as its linear form *)
+  let term =
+    match Var.Map.find_opt repr phi.linear_eqs with
+    | Some l ->
+        Term.simplify_linear (Term.Linear l)
+    | None ->
+        Term.Var repr
+  in
+  match find_is_int_atom phi.atoms term with
+  | Some (Equal (IsInt (_, ikind), _)) ->
+      Some ikind
+  | _ ->
+      None
 
 
 (** module that breaks invariants more often that the rest, with an interface that is safer to use

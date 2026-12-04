@@ -51,7 +51,7 @@ void call_result_negative_bad() {
   }
 }
 
-// casts of non-constant values are the identity: [r] is [u], which is not negative
+// a cast of a value that may be in range is the identity: [r] is [u], which is not negative
 // (this was reported only because [u] was read as an [int32_t])
 void FN_unsigned_to_signed_negative_bad(uint32_t u) {
   int32_t r = (int32_t)u;
@@ -121,10 +121,90 @@ void byte_comparison_then_negative_bad(int c) {
   }
 }
 
-// the other operand of the comparison is assumed to be below 2^31 unless it is a constant: a
-// negative [n] converts to a value above any non-negative [i]
-void FN_negative_bound_bad(int i, int n) {
+// a negative [n] converts to a value above any non-negative [i]
+void negative_bound_bad(int i, int n) {
   if (i >= 0 && n < 0 && (unsigned)i < (unsigned)n) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+// a value known to be outside the range of the type of a cast is converted: by one cycle when its
+// type spans one cycle, so the converted value is exact
+
+int get_int_value(void);
+unsigned int get_unsigned_value(void);
+
+void negative_to_unsigned_bad() {
+  int len = get_int_value();
+  if (len < 0) {
+    unsigned int u = (unsigned int)len;
+    int* p = NULL;
+    *p = (int)(u & 1);
+  }
+}
+
+void minus_one_to_unsigned_max_bad() {
+  int len = get_int_value();
+  if (len < 0) {
+    unsigned int u = (unsigned int)len;
+    if (len == -1 && u == 4294967295u) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+void minus_one_to_other_unsigned_ok() {
+  int len = get_int_value();
+  if (len < 0) {
+    unsigned int u = (unsigned int)len;
+    if (len == -1 && u != 4294967295u) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+void large_unsigned_to_negative_bad() {
+  unsigned int u = get_unsigned_value();
+  if (u > 2147483648u) {
+    int s = (int)u;
+    if (s < 0) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+void large_unsigned_to_positive_ok() {
+  unsigned int u = get_unsigned_value();
+  if (u > 2147483648u) {
+    int s = (int)u;
+    if (s >= 0) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+// a value that may be in range keeps its value, and its relations
+void unknown_sign_to_size_ok() {
+  int len = get_int_value();
+  size_t n = (size_t)len;
+  if (len == 0 && n != 0) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void nonnegative_to_size_ok() {
+  int len = get_int_value();
+  if (len < 0) {
+    return;
+  }
+  size_t n = (size_t)len;
+  if (n != (size_t)len || (len == 0 && n != 0)) {
     int* p = NULL;
     *p = 42;
   }

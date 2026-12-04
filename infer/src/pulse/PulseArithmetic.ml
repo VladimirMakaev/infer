@@ -173,4 +173,10 @@ let absval_of_string astate s =
 
 let as_constant_q astate v = Formula.as_constant_q astate.AbductiveDomain.path_condition v
 
+let is_int_ikind astate v = Formula.is_int_ikind astate.AbductiveDomain.path_condition v
+
+let is_known_lt astate v bound = Formula.is_known_lt astate.AbductiveDomain.path_condition v bound
+
+let is_known_gt astate v bound = Formula.is_known_gt astate.AbductiveDomain.path_condition v bound
+
 let as_constant_string astate v = Formula.as_constant_string astate.AbductiveDomain.path_condition v

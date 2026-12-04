@@ -82,8 +82,8 @@ void same_type_copy_then_in_range_bad() {
   }
 }
 
-// the fact of a later type is still checked when it is added
-void FN_narrowing_copy_after_large_bad() {
+// a cast of a value known to be out of range does not keep the value
+void narrowing_copy_after_large_bad() {
   long l = get_long();
   if (l > 200) {
     char c = (char)l;
@@ -129,7 +129,8 @@ void unsigned_equal_then_negative_bad() {
   }
 }
 
-// [len == -1] and [n == SIZE_MAX] reach the dereference, but the range of [size_t] is kept here
+// [len == -1] and [n == SIZE_MAX] reach the dereference, but the range of [size_t] is kept here:
+// the sign of [len] is unknown at the cast, which keeps its value
 void FN_unsigned_equal_read_first_then_negative_bad() {
   size_t n = get_size();
   int len = get_int();

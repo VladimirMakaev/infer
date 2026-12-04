@@ -1208,6 +1208,25 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
+let is_int_ikind formula v = Formula.is_int_ikind formula.phi v
+
+let is_known bop formula v bound =
+  (* [v bop bound] holds when its negation is unsatisfiable *)
+  match
+    prune_binop ~negated:true bop (AbstractValueOperand v)
+      (ConstOperand (Cint (IntLit.of_big_int bound)))
+      formula
+  with
+  | Unsat _ ->
+      true
+  | Sat _ ->
+      false
+
+
+let is_known_lt formula v bound = is_known Lt formula v bound
+
+let is_known_gt formula v bound = is_known Gt formula v bound
+
 let is_manifest ~is_allocated formula =
   Atom.Map.for_all
     (fun atom depth ->
