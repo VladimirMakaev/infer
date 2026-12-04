@@ -147,7 +147,8 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
 
 
 (** a C struct or array argument passed by value is captured as its address, with the aggregate as
-    the argument type: [g(s)] with [s: S] is [g(&s)] where the formal is [S] *)
+    the argument type: [g(s)] with [s: S] is [g(&s)] where the formal is [S]. A struct or array copy
+    is captured the same way: [store &x <- &y : S] *)
 let aggregate_by_address lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   Textual.Lang.is_c lang
   &&
@@ -985,7 +986,9 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
           let* exp2 =
             typecheck_exp exp2
               ~check:(fun given ->
-                compat lang ~assigned:typ ~given || is_c_arithmetic_call lang exp2
+                compat lang ~assigned:typ ~given
+                || aggregate_by_address lang ~assigned:typ ~given
+                || is_c_arithmetic_call lang exp2
                 || is_c_string_literal_for_struct lang ~assigned:typ exp2 )
               ~expected:(SubTypeOf typ) ~loc
           in

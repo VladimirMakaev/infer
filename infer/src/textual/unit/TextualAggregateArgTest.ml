@@ -167,7 +167,7 @@ define f() : int {
     {| Textual: Type Error: expression &i has type *int, while a subtype of S was expected in aggregate.sil at line 11, column 14 |}]
 
 
-let%expect_test "the address of a struct is not a struct outside a call" =
+let%expect_test "a struct copy stores the address of the source (TextualAggregateStoreTest)" =
   verify
     {|
 .source_language = "C"
@@ -181,8 +181,7 @@ define f() : int {
       ret 0
 }
 |} ;
-  [%expect
-    {| Textual: Type Error: expression &s has type *S, while a subtype of S was expected in aggregate.sil at line 9, column 19 |}]
+  [%expect {| ACCEPTED |}]
 
 
 let%expect_test "outside C, a struct formal still needs a struct" =
