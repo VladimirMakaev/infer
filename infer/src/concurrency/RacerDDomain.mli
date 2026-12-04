@@ -49,6 +49,9 @@ module LockDomain : sig
   val is_locked : t -> bool
   (** whether a lock acquired since entry is held *)
 
+  val held_count : t -> int
+  (** how many locks acquired since entry are held *)
+
   val has_released : t -> bool
   (** whether a lock held on entry has been released *)
 
@@ -176,6 +179,23 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** the locks really held, as opposed to the count, which takes a successful [owns_lock()] query as
+    an acquisition even when the guard's lock is counted already *)
+module Observations : AbstractDomain.WithBottom
+
+(** call sites reached while the lock count is positive and no path really holds a lock *)
+module UnheldCalls : AbstractDomain.FiniteSetS with type elt = CallSite.t
+
+(** calls made while the lock count is positive after a lock was counted twice, with whether no lock
+    was really held on every visit *)
+module CallVisits : AbstractDomain.MapS with type key = CallSite.t and type value = bool
+
+type observer_summary =
+  { queried: (int list * int * int * bool) option
+        (** formals a successful query observed, real locks held on return, the same leaving out
+            locks represented only by queries of formals, and whether a lock was counted twice *)
+  ; unheld_calls: UnheldCalls.t }
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +208,9 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; observations: Observations.t
+  ; call_visits: CallVisits.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,13 +232,17 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; observer: observer_summary option
+        (** the queries of formals and the stale-only calls, when there are any *) }
 
 val empty_summary : summary
 
 val pp_summary : F.formatter -> summary -> unit
 
-val astate_to_summary : Procdesc.t -> FormalMap.t -> t -> summary
+val astate_to_summary : ?exportable:(int -> bool) -> Procdesc.t -> FormalMap.t -> t -> summary
+(** [exportable]: the guard formals whose queries callers may rely on, those whose address nothing
+    outside the lock model can reach *)
 
 val add_access : Tenv.t -> FormalMap.t -> Location.t -> is_write:bool -> t -> HilExp.t -> t
 
@@ -250,6 +276,24 @@ val mark_touches_locks : t -> t
 (** record that this procedure acquires or releases a lock, so it may not pass its callers' lock
     credit down a chain *)
 
+val observe_acquire : int -> t -> t
+(** locks are acquired that no guard of this procedure holds *)
+
+val observe_uncounted : t -> t
+(** a lock may now be held that the lock count never saw, e.g. after an undefined function was
+    handed a mutex *)
+
+val observe_guard_forget : FormalMap.t -> HilExp.t -> t -> t
+(** a guard no longer provably holds its lock *)
+
+val observe_unknown_callee : FormalMap.t -> HilExp.t list -> t -> t
+(** a callee without a summary was passed these arguments *)
+
+val observe_assign : lhs:AccessExpression.t -> HilExp.t -> t -> t
+
+val record_call : Procname.t -> Location.t -> t -> t
+(** record a call made while the lock count is positive and no path really holds a lock *)
+
 val acquire_lock : t -> t
 
 val release_lock : only_acquired:bool -> t -> t
@@ -259,5 +303,21 @@ val release_lock : only_acquired:bool -> t -> t
 val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 
 val lock_if_zero : HilExp.access_expression -> t -> t
+
+val guard_acquire :
+  ?forget:HilExp.t -> FormalMap.t -> HilExp.t -> acquired:int -> proof:(HilExp.t -> bool) -> t -> t
+(** the guard acquires [acquired] locks, which it then provably holds if [proof guard] says that
+    nothing outside the lock model can reach its address; [proof] is asked only when it matters.
+    With [~forget], the guard takes over the locks of that guard. *)
+
+val guard_release :
+  only_acquired:bool -> FormalMap.t -> HilExp.t -> released:int -> destroyed:bool -> t -> t
+(** the guard releases [released] locks (see [release_lock] for [~only_acquired]) *)
+
+val guard_query : result:AccessExpression.t -> HilExp.t -> t -> t
+(** [result] holds the answer of [owns_lock()] on the guard: the lock is held if it is true *)
+
+val lock_on_success : FormalMap.t -> AccessExpression.t -> t -> t
+(** a lock test succeeded through [result]: the lock is counted, and so is its observation *)
 
 val branch_never_returns : unit -> t

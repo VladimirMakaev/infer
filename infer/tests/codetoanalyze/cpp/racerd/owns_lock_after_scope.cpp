@@ -8,12 +8,12 @@
 #include <mutex>
 #include <thread>
 
-// Known false negative. A condition-variable wait checks the guard's owns_lock(), which is read
-// as a try-lock: on the successful branch the lock count goes up once more, so it is still
-// positive after the guard's scope has closed and the lock has been released. A protected helper
-// called after that scope is then credited with the lock, and its unprotected read racing with
-// the write under the mutex is not reported. The FN_ row appears when the count stops treating
-// owns_lock() as an acquisition; the _bad control without the wait is reported today.
+// A condition-variable wait checks the guard's owns_lock(), which is read as a try-lock: on the
+// successful branch the lock count goes up once more, so it is still positive after the guard's
+// scope has closed and the lock has been released. A protected helper called after that scope is
+// not credited with that lock, since no lock is really held there, so its unprotected read racing
+// with the write under the mutex is reported, like the control without the wait. A helper called
+// while the guard still holds the lock keeps its credit.
 namespace owns_lock_after_scope {
 
 [[noreturn]] void die();
@@ -35,7 +35,7 @@ class AfterWaitScope {
           std::unique_lock<std::mutex> lock(mutex_);
           wait_like(lock);
         }
-        if (FN_read_after_wait_scope_bad()) {
+        if (read_after_wait_scope_bad()) {
           return;
         }
       }
@@ -48,7 +48,7 @@ class AfterWaitScope {
   }
 
  protected:
-  bool FN_read_after_wait_scope_bad() { return ready_; }
+  bool read_after_wait_scope_bad() { return ready_; }
 
  private:
   std::mutex mutex_;

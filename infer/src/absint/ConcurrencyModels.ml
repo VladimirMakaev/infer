@@ -831,6 +831,8 @@ let runs_on_ui_thread tenv pname =
 
 let get_scoped_capability_lock_effect = Clang.get_scoped_capability_lock_effect
 
+let is_builtin_guard_type = Clang.is_guard_type
+
 let is_guard_type tenv typename =
   Clang.is_guard_type typename
   || Tenv.lookup tenv typename
