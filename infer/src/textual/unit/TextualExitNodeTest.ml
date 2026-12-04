@@ -121,3 +121,21 @@ let%expect_test "a return value stored before a later call becomes the ret expre
           ret 1 @?
     h: exit node reachable
     |}]
+
+
+let%expect_test "a non-void procedure that falls off its end still reaches the exit node" =
+  (* e.g. after a call that does not return: the native capture links the block to the exit node
+     and stores no return value *)
+  let cfg = Cfg.create () in
+  proc cfg "k" ~ret_type:StdTyp.int [call_g ()] ;
+  round_trip cfg ;
+  ignore ([%expect.output] : string) ;
+  round_trip cfg ;
+  [%expect
+    {|
+    define k() : int {
+      #node_0: @?
+          n0 = g() @?
+          jmp  @?
+    k: exit node reachable
+    |}]

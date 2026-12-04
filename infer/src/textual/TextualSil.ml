@@ -1443,6 +1443,10 @@ module ProcDescBridge = struct
           L.die InternalError "to_sil should not be called on If terminator"
       | Ret _ ->
           [exit_node]
+      | Jump [] when Textual.Lang.is_c lang || Textual.Lang.equal lang Java ->
+          (* the conversion of captured C or Java writes an empty jmp for a block that falls into
+             the exit node without a return value *)
+          [exit_node]
       | Jump l ->
           List.map
             ~f:(fun ({label} : Terminator.node_call) -> Hashtbl.find node_map label.value |> snd)

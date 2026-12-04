@@ -670,11 +670,18 @@ module NodeBridge = struct
           Ret (ExpBridge.of_sil decls tenv e2)
       | None when to_exit && ret_is_void ->
           Ret (Exp.Const Const.Null)
-      | None ->
-          Jump
-            ( List.filter succs ~f:(fun n -> not (is_omitted n))
-            |> List.map ~f:(fun n : Terminator.node_call -> {label= label_of_node n; ssa_args= []})
-            )
+      | None -> (
+        match List.filter succs ~f:(fun n -> not (is_omitted n)) with
+        | [] when not to_exit ->
+            (* only the exceptions sink follows: a dead end, as before *)
+            Unreachable
+        | succs ->
+            (* a block that falls into the exit node without a return value (after a call that
+               does not return, or off the end of a non-void C function) ends with an empty jmp,
+               which TextualSil reads back as a jump to the exit node *)
+            Jump
+              (List.map succs ~f:(fun n : Terminator.node_call ->
+                   {label= label_of_node n; ssa_args= []} ) ) )
     in
     let last_loc = Node.get_last_loc node |> LocationBridge.of_sil in
     let label_loc = Node.get_loc node |> LocationBridge.of_sil in
