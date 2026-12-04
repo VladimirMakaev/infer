@@ -550,6 +550,70 @@ let count_generics_args args : int monad =
           ret count )
 
 
+(* The result type of a C arithmetic builtin ([__sil_plusa_int], [__sil_lt], [__sil_neg], ...) from
+   its operator and the types of its arguments. In C these names are builtins, whose arguments are
+   not checked: only the result gets a type here. Where the operator and arguments do not tell, as
+   an addition without an integer kind on a pointer, the result stays [Void], as before. *)
+let typeof_c_arithmetic proc arg_types =
+  let arithmetic_of typs =
+    let typs = List.map typs ~f:as_int_or_float in
+    if List.exists typs ~f:(Typ.equal Float) then Typ.Float
+    else if (not (List.is_empty typs)) && List.for_all typs ~f:(Typ.equal Int) then Typ.Int
+    else Typ.Void
+  in
+  match ProcDecl.to_binop proc with
+  | Some (PlusPI | MinusPI) ->
+      List.hd arg_types
+  | Some
+      ( PlusA (Some _)
+      | MinusA (Some _)
+      | Mult (Some _)
+      | MinusPP
+      | DivI
+      | Mod
+      | Shiftlt
+      | Shiftrt
+      | Lt
+      | Gt
+      | Le
+      | Ge
+      | Eq
+      | Ne
+      | BAnd
+      | BXor
+      | BOr
+      | LAnd
+      | LOr ) ->
+      Some Typ.Int
+  | Some DivF ->
+      Some Typ.Float
+  | Some (PlusA None | MinusA None | Mult None) ->
+      Some (arithmetic_of arg_types)
+  | None -> (
+    match ProcDecl.to_unop proc with
+    | Some (BNot | LNot) ->
+        Some Typ.Int
+    | Some Neg ->
+        Some (arithmetic_of arg_types)
+    | None ->
+        None )
+
+
+(* In C an arithmetic value converts implicitly to the type it is stored, passed or returned as, and
+   SIL writes no conversion: [*&f := i + 1] with [f: float], or [memcpy(a, b, -1)] against a formal
+   that a first call typed with a sizeof. So a C arithmetic builtin is accepted wherever a value is
+   stored, passed or returned, as it was when its result was typed void; its result type still counts
+   where an integer is required, as an index. *)
+let is_c_arithmetic_call lang (exp : Exp.t) =
+  Textual.Lang.is_c lang
+  &&
+  match exp with
+  | Call {proc} ->
+      Option.is_some (ProcDecl.to_binop proc) || Option.is_some (ProcDecl.to_unop proc)
+  | _ ->
+      false
+
+
 let skip_type_verification lang proc =
   QualifiedProcName.contains_wildcard proc
   || QualifiedProcName.is_python_builtin proc
@@ -581,7 +645,13 @@ let rec typeof_procname (procsig : ProcSig.t) args nb_generics state =
   | None
     when ProcSig.to_qualified_procname procsig
          |> skip_type_verification (TextualDecls.lang state.decls) ->
-      ret (Typ.Void, None, TextualDecls.NotVariadic, procsig, args) state
+      let result_type =
+        if Textual.Lang.is_c (TextualDecls.lang state.decls) then
+          typeof_c_arithmetic (ProcSig.to_qualified_procname procsig) (List.map args ~f:snd)
+          |> Option.value ~default:Typ.Void
+        else Typ.Void
+      in
+      ret (result_type, None, TextualDecls.NotVariadic, procsig, args) state
   | None when nb_generics > 0 ->
       (* second and last attempt where the arity does not take into account the generics args *)
       let procsig = ProcSig.decr_arity procsig nb_generics in
@@ -730,7 +800,8 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
             mapM2 loc args formals_types ~f:(fun (exp, _typ) assigned ->
                 let+ exp =
                   typecheck_exp exp
-                    ~check:(fun given -> compat lang ~assigned ~given)
+                    ~check:(fun given ->
+                      compat lang ~assigned ~given || is_c_arithmetic_call lang exp )
                     ~expected:(SubTypeOf assigned) ~loc
                 in
                 exp )
@@ -884,7 +955,8 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
         ~some:(fun typ ->
           let* exp2 =
             typecheck_exp exp2
-              ~check:(fun given -> compat lang ~assigned:typ ~given)
+              ~check:(fun given ->
+                compat lang ~assigned:typ ~given || is_c_arithmetic_call lang exp2 )
               ~expected:(SubTypeOf typ) ~loc
           in
           let+ exp1 =
@@ -940,7 +1012,8 @@ let rec typecheck_terminator loc (term : Terminator.t) : Terminator.t monad =
       let* result_typ = get_result_type in
       let+ exp =
         typecheck_exp exp
-          ~check:(fun given -> compat lang ~assigned:result_typ ~given)
+          ~check:(fun given ->
+            compat lang ~assigned:result_typ ~given || is_c_arithmetic_call lang exp )
           ~expected:(SubTypeOf result_typ) ~loc
       in
       Terminator.Ret exp

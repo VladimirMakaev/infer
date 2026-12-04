@@ -746,23 +746,6 @@ let%expect_test "T17e: a procedure declared in one file and defined in another k
     |}]
 
 
-let%expect_test "known bug T17g: C arithmetic builtins are typed void" =
-  verify_text
-    {|
-.source_language = "C"
-
-define f(i: int) : int {
-  local a: int[]
-  #entry:
-      n0:int = load &i
-      n1:int = load &a[__sil_minusa_int(n0, 1)]
-      ret n1
-}
-|} ;
-  [%expect
-    {| Textual: Type Error: expression __sil_minusa_int(n0, 1) has type void, while a subtype of int was expected in known_bugs.sil at line 8, column 23 |}]
-
-
 let%expect_test "known bug T17h: an aggregate argument is passed by address" =
   let cfg = new_cfg () in
   let f = c_fun "f" and g = c_fun "g" in
