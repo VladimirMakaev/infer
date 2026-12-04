@@ -1260,6 +1260,247 @@ module ConditionVariable = struct
         (outcomes holds fails @ woken_up @ stopped, non_disj)
 end
 
+(** [std::thread] and [std::jthread] run their callable on another thread. The interleaving is not
+    modelled, but the atomics the callable reaches and may write are the state that thread can
+    change under this one: their values are forgotten when the thread starts, and they are linked
+    from the thread object so that an unknown call on it, such as [join()], [detach()] or the
+    destructor, forgets them again. Other memory keeps the unknown constructor's semantics. *)
+module Thread = struct
+  let shared_atomic_prefix = "__infer_model_shared_atomic_"
+
+  let shared_atomic_field i =
+    Fieldname.make
+      (Typ.CStruct (QualifiedCppName.of_list ["std"; "thread"]))
+      (shared_atomic_prefix ^ Int.to_string i)
+
+
+  let is_shared_atomic_field field =
+    String.is_prefix (Fieldname.get_field_name field) ~prefix:shared_atomic_prefix
+
+
+  let std_atomic = QualifiedCppName.Match.of_fuzzy_qual_names ["std::atomic"; "std::__atomic_base"]
+
+  let is_atomic (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct name ->
+        QualifiedCppName.Match.match_qualifiers std_atomic (Typ.Name.qual_name name)
+    | _ ->
+        false
+
+
+  (** the object holding the value of the atomic at address [atomic], as the atomic models see it *)
+  let add_atomic_object hist atomic (objects, astate) =
+    let astate, (obj, _) = Memory.eval_edge (atomic, hist) Dereference astate in
+    (AbstractValue.Set.add obj objects, astate)
+
+
+  (** the atomics at [addr], an object of type [typ]: the object itself or its atomic fields *)
+  let add_atomics_of_object tenv hist addr (typ : Typ.t) acc =
+    if is_atomic typ then add_atomic_object hist addr acc
+    else
+      match typ.desc with
+      | Tstruct name ->
+          Tenv.lookup tenv name
+          |> Option.value_map ~default:[] ~f:(fun {Struct.fields} -> fields)
+          |> List.fold ~init:acc ~f:(fun ((objects, astate) as acc) {Struct.name; typ} ->
+              if is_atomic typ then
+                let astate, (field, _) = Memory.eval_edge (addr, hist) (FieldAccess name) astate in
+                add_atomic_object hist field (objects, astate)
+              else acc )
+      | _ ->
+          acc
+
+
+  (** the atomics the closure [callable] captures, directly or as fields of a captured object such
+      as [this]. They may not have been used yet, so their cells are materialized. *)
+  let add_captured_atomics tenv hist (callable : _ FuncArg.t) ((_, astate) as acc) =
+    let callable_value = fst callable.arg_payload in
+    let captured_vars =
+      ConditionVariable.resolve_call_operator tenv callable_value callable.typ astate
+      |> Option.bind ~f:Procdesc.load
+      |> Option.value_map ~default:[] ~f:Procdesc.get_captured
+    in
+    match Memory.find_edge_opt callable_value Dereference astate with
+    | None ->
+        acc
+    | Some (closure, _) ->
+        List.fold captured_vars ~init:acc
+          ~f:(fun ((objects, astate) as acc) {CapturedVar.pvar; typ; capture_mode} ->
+            let field =
+              Fieldname.mk_capture_field_in_closure (Pvar.get_name pvar)
+                {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
+                ~is_weak:(Typ.is_weak_pointer typ)
+            in
+            match
+              Memory.find_edge_opt closure (FieldAccess field) astate
+              |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+            with
+            | None ->
+                acc
+            | Some (captured, _) -> (
+                (* a capture by reference of a variable that is not itself a reference, such as
+                   [this], holds the address of the variable *)
+                let pointer, (typ : Typ.t) =
+                  match (capture_mode, typ.desc) with
+                  | ByReference, Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) | ByValue, _
+                    ->
+                      (Some captured, typ)
+                  | ByReference, _ ->
+                      (Option.map ~f:fst (Memory.find_edge_opt captured Dereference astate), typ)
+                in
+                match (pointer, typ.desc) with
+                | Some pointer, Tptr (pointee, _) ->
+                    add_atomics_of_object tenv hist pointer pointee (objects, astate)
+                | _ ->
+                    acc ) )
+
+
+  (** atomics the arguments already reach in memory: the objects holding an atomic's value *)
+  let add_reachable_atomics (args : _ FuncArg.t list) (objects, astate) =
+    let roots =
+      List.fold args ~init:Seq.empty ~f:(fun roots {FuncArg.arg_payload= value, _} ->
+          Seq.cons value roots )
+    in
+    let reachable =
+      AbductiveDomain.reachable_addresses_from roots astate `Post
+      |> AbstractValue.Set.filter (fun addr ->
+          Option.is_some (Memory.find_edge_opt addr (FieldAccess AtomicInteger.internal_int) astate) )
+    in
+    (AbstractValue.Set.union objects reachable, astate)
+
+
+  let links_of thread astate =
+    Memory.fold_edges thread astate ~init:[] ~f:(fun links (access, (obj, _)) ->
+        match (access : Access.t) with
+        | FieldAccess field when is_shared_atomic_field field ->
+            obj :: links
+        | _ ->
+            links )
+
+
+  (** link [objects] from [thread] after the links it already has *)
+  let link path location hist thread objects astate =
+    let start = List.length (links_of thread astate) in
+    List.foldi objects ~init:(Ok astate) ~f:(fun i astate obj ->
+        let* astate = astate in
+        PulseOperations.write_field path location ~ref:(thread, hist)
+          (shared_atomic_field (start + i))
+          ~obj:(obj, hist) astate )
+
+
+  let map_continue f results =
+    List.map results ~f:(fun result ->
+        PulseResult.bind result ~f:(fun (exec : ExecutionDomain.t) ->
+            match exec with
+            | ContinueProgram astate ->
+                PulseResult.map (f astate) ~f:(fun astate -> ExecutionDomain.ContinueProgram astate)
+            | _ ->
+                Ok exec ) )
+
+
+  (** the call as it would be without this model *)
+  let call_unmodelled {analysis_data; path; location; callee_procname; ret} args astate non_disj =
+    let actuals = List.map args ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ)) in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+    in
+    (results, non_disj)
+
+
+  let is_thread (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        QualifiedCppName.Match.match_qualifiers
+          (QualifiedCppName.Match.of_fuzzy_qual_names ["std::thread"; "std::jthread"])
+          (Typ.Name.qual_name name)
+    | _ ->
+        false
+
+
+  (** the objects among [objects] whose value [callable()] may change: those whose backing value
+      differs once its summary is applied to [astate]. The results are only inspected: what the
+      callable does is not known to have happened at any particular point. When the callable cannot
+      be analysed, or takes arguments, every object is assumed to be written. *)
+  let written_by (callable : _ FuncArg.t) ~has_args objects
+      ({analysis_data= {tenv} as analysis_data; path; location; ret} : model_data) astate non_disj =
+    let backing astate obj =
+      (* [obj --backing--> cell --*--> value], as [AtomicInteger.load_backing_int] reads it *)
+      Memory.find_edge_opt obj (FieldAccess AtomicInteger.internal_int) astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+      |> Option.map ~f:fst
+    in
+    let callee =
+      if has_args then None
+      else
+        ConditionVariable.resolve_call_operator tenv (fst callable.arg_payload) callable.typ astate
+    in
+    match
+      Option.map callee ~f:(fun callee ->
+          PulseCallOperations.call analysis_data path location callee ~ret
+            ~actuals:[(callable.arg_payload, callable.typ)]
+            ~formals_opt:None ResolvedCall CallFlags.default astate non_disj )
+    with
+    | Some ((_ :: _ as results), _, _, `KnownCall) ->
+        let changes obj =
+          let before = backing astate obj in
+          List.exists results ~f:(fun (result : ExecutionDomain.t AccessResult.t) ->
+              match result with
+              | Ok (ContinueProgram post) | Recoverable (ContinueProgram post, _) ->
+                  not (Option.equal AbstractValue.equal before (backing post obj))
+              | _ ->
+                  true )
+        in
+        List.filter objects ~f:changes
+    | _ ->
+        objects
+
+
+  (** [std::thread(f, args...)] starts [f(args...)]; moving a thread moves its links *)
+  let constructor (args : _ FuncArg.t list) : model =
+   fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
+    let hist = Hist.single_call path location "std::thread::thread()" in
+    match args with
+    | [this; other] when is_thread other.typ ->
+        let links = links_of (fst other.arg_payload) astate in
+        let results, non_disj = call_unmodelled model_data args astate non_disj in
+        (map_continue (link path location hist (fst this.arg_payload) links) results, non_disj)
+    | this :: (callable :: callable_args as started) ->
+        let objects, astate =
+          add_captured_atomics tenv hist callable (AbstractValue.Set.empty, astate)
+          |> add_reachable_atomics started
+        in
+        let written =
+          written_by callable
+            ~has_args:(not (List.is_empty callable_args))
+            (AbstractValue.Set.elements objects)
+            model_data astate non_disj
+        in
+        let results, non_disj = call_unmodelled model_data args astate non_disj in
+        let reason = CallEvent.Model "std::thread::thread()" in
+        let start astate =
+          let astate =
+            List.fold written ~init:astate ~f:(fun astate obj ->
+                AbductiveDomain.apply_unknown_effect hist obj astate
+                |> AddressAttributes.add_all obj
+                     (Attributes.singleton (UnknownEffect (reason, hist))) )
+          in
+          link path location hist (fst this.arg_payload) written astate
+        in
+        (map_continue start results, non_disj)
+    | _ ->
+        call_unmodelled model_data args astate non_disj
+
+
+  (** [thread = std::move(other)] *)
+  let move_assign (this : _ FuncArg.t) (other : _ FuncArg.t) : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    let hist = Hist.single_call path location "std::thread::operator=()" in
+    let links = links_of (fst other.arg_payload) astate in
+    let results, non_disj = call_unmodelled model_data [this; other] astate non_disj in
+    (map_continue (link path location hist (fst this.arg_payload) links) results, non_disj)
+end
+
 module Std = struct
   let make_move_iterator_legacy vector : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
@@ -5684,6 +5925,14 @@ let simple_matchers =
     ; -"std" &:: "function" &:: "operator=" $ capt_arg_payload $+ capt_arg
       $--> Function.assign ~desc:"std::function::operator="
       |> with_non_disj
+    ; -"std" &:: "thread" &:: "thread" &++> Thread.constructor
+    ; -"std" &:: "jthread" &:: "jthread" &++> Thread.constructor
+    ; -"std" &:: "thread" &:: "operator=" <>$ capt_arg
+      $+ capt_arg_of_typ (-"std" &:: "thread")
+      $--> Thread.move_assign
+    ; -"std" &:: "jthread" &:: "operator=" <>$ capt_arg
+      $+ capt_arg_of_typ (-"std" &:: "jthread")
+      $--> Thread.move_assign
     ; -"std" &:: "atomic" &:: "atomic" <>$ capt_arg_payload $+ capt_arg_payload
       $--> AtomicInteger.constructor |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "fetch_add" <>$ capt_arg_payload $+ capt_arg_payload
