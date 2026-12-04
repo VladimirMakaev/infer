@@ -68,4 +68,6 @@ type error
 
 val pp_error : Format.formatter -> error -> unit
 
+val error_loc : error -> Textual.Location.t
+
 val make_decls : Textual.Module.t -> error list * t

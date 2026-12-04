@@ -22,6 +22,16 @@ let pp_error fmt err =
       TextualDecls.pp_error fmt err
 
 
+let error_loc err =
+  match err with
+  | BasicError err ->
+      TextualBasicVerification.error_loc err
+  | TypeError err ->
+      TextualTypeVerification.error_loc err
+  | DeclaredTwiceError err ->
+      TextualDecls.error_loc err
+
+
 let pp_error_with_sourcefile sourcefile fmt err =
   let open Textual in
   match err with
@@ -34,8 +44,9 @@ let pp_error_with_sourcefile sourcefile fmt err =
       F.fprintf fmt "Textual: Type Error: %a in %a at %a" TextualTypeVerification.pp_error err
         SourceFile.pp sourcefile Location.pp loc
   | DeclaredTwiceError err ->
-      F.fprintf fmt "SIL: Consistency Error: %a in %a" TextualDecls.pp_error err SourceFile.pp
-        sourcefile
+      let loc = TextualDecls.error_loc err in
+      F.fprintf fmt "SIL: Consistency Error: %a in %a at %a" TextualDecls.pp_error err SourceFile.pp
+        sourcefile Location.pp loc
 
 
 let verify_common ~restore_ssa ~lenient module_ =

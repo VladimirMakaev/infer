@@ -1,5 +1,6 @@
 Textual: Type Error: expression &y has type *float, while a subtype of *int was expected in annotated.sil at line 21, column 19
 Textual: Type Error: expression &n has type **node, while a pointer of array type was expected in annotated.sil at line 22, column 19
+Textual: procedure f is captured as a declaration in annotated.sil at line 19, column 16
 Textual: Type Error: expression &y has type *float, while a subtype of *int was expected in basic.sil at line 17, column 19
 Textual: Type Error: expression &n has type **node, while a pointer of array type was expected in basic.sil at line 18, column 19
 Textual: Type Error: expression n1 has type int, while a subtype of *node was expected in basic.sil at line 20, column 4
@@ -25,32 +26,47 @@ Textual: Type Error: variable b0 has not been declared in basic.sil at line 125,
 Textual: Type Error: variable x has not been declared in basic.sil at line 125, column 24
 Textual: Type Error: branch at location line 132, column 2 is given the type int, but the other branch is given a different type float in basic.sil at line 132, column 2
 Textual: Type Error: expression n0 has type int, while a subtype of float was expected in basic.sil at line 133, column 2
+Textual: Transformation Error: Expected java type but got int* in basic.sil at <unknown location>
+error1.sil, line 14, column 4: SIL syntax error: unexpected token x
+SIL: Consistency Error: field cell.n is not declared in error2.sil at line 19, column 13
 SIL: Consistency Error: function g which can be called with 0 arguments is not declared in error2.sil at line 20, column 9
 SIL: Consistency Error: label lab2 is not declared in function f in error2.sil at line 16, column 8
-SIL: Consistency Error: label lab2 is not declared in function B.f in error_label.sil at line 17, column 8
-Textual: Type Error: expression [&f1:(fun () -> void)] has type (fun () -> void), while a subtype of float was expected in fun_type.sil at line 14, column 8
-SIL: Consistency Error: node entry is implemented twice in the same function f in twice.sil
-SIL: Consistency Error: parameter x is declared twice in the same function f in twice.sil
-SIL: Consistency Error: function f is implemented twice in the same file in twice.sil
-SIL: Consistency Error: field next is declared twice in type node in twice.sil
-SIL: Consistency Error: type node is declared twice in the same file in twice.sil
-SIL: Consistency Error: global I is declared twice in the same file in twice.sil
-Textual: Type Error: expression n0 has type *HackMixed, while a subtype of bool was expected in type_error_argnum.sil at line 19, column 2
-SIL: Consistency Error: variadic parameter is not in second-to-last position in trait function T.with_generics_bad2 which has a reified generics parameter in variadic.sil at line 55, column 7
-SIL: Consistency Error: variadic parameter is not in second-to-last position in trait function T.with_generics_bad1 which has a reified generics parameter in variadic.sil at line 50, column 7
-SIL: Consistency Error: variadic parameter is not in penultimate position in trait function T.bad in variadic.sil at line 40, column 7
-SIL: Consistency Error: variadic parameter is not in penultimate position in function with_generics_bad which has a reified generics parameter in variadic.sil at line 28, column 7
-SIL: Consistency Error: variadic parameter is not in last position in function f3 in variadic.sil at line 18, column 7
-SIL: Consistency Error: field cell.n is not declared in error2.sil at line 19, column 13
-error1.sil, line 14, column 4: SIL syntax error: unexpected token x
+Textual: procedure f is captured as a declaration in error2.sil at line 12, column 7
 error3.sil, line 4, column 0: SIL syntax error: unexpected token ^
+SIL: Consistency Error: label lab2 is not declared in function B.f in error_label.sil at line 17, column 8
+Textual: procedure B.f is captured as a declaration in error_label.sil at line 15, column 7
 error_lit_float.sil, line 10, column 13: SIL syntax error: unexpected token d
 error_lit_int.sil, line 10, column 7: SIL syntax error: unexpected token 9b
 error_lit_local.sil, line 10, column 2: SIL syntax error: unexpected token n00b
+Textual: Type Error: expression [&f1:(fun () -> void)] has type (fun () -> void), while a subtype of float was expected in fun_type.sil at line 14, column 8
+Textual: procedure main is captured as a declaration in fun_type.sil at line 12, column 7
 syntax_error_closure1.sil, line 15, column 13: SIL syntax error: call inside closure should end with y,z
 syntax_error_closure2.sil, line 15, column 13: SIL syntax error: call inside closure should end with y,z
 syntax_error_closure3.sil, line 15, column 13: SIL syntax error: call inside closure should end with y,z
 syntax_error_node_call.sil, line 10, column 15: SIL syntax error: foo.lab
 syntax_error_procname1.sil, line 8, column 8: SIL syntax error: ?.bar
 syntax_error_procname2.sil, line 8, column 7: SIL syntax error: ?.bar
+SIL: Consistency Error: node entry is implemented twice in the same function f in twice.sil at line 25, column 2
+SIL: Consistency Error: parameter x is declared twice in the same function f in twice.sil at line 22, column 17
+SIL: Consistency Error: function f is implemented twice in the same file in twice.sil at line 22, column 7
+SIL: Consistency Error: field next is declared twice in type node in twice.sil at line 14, column 37
+SIL: Consistency Error: type node is declared twice in the same file in twice.sil at line 14, column 5
+SIL: Consistency Error: global I is declared twice in the same file in twice.sil at line 10, column 7
+Textual: Type Error: expression n0 has type *HackMixed, while a subtype of bool was expected in type_error_argnum.sil at line 19, column 2
+Textual: procedure caller_unknown_args_number_bad_result_type is captured as a declaration in type_error_argnum.sil at line 16, column 7
 type_token_clash.sil, line 9, column 2: SIL syntax error: unexpected token n00b
+SIL: Consistency Error: variadic parameter is not in second-to-last position in trait function T.with_generics_bad2 which has a reified generics parameter in variadic.sil at line 55, column 7
+Textual: procedure T.with_generics_bad2 is captured as a declaration in variadic.sil at line 55, column 7
+SIL: Consistency Error: variadic parameter is not in second-to-last position in trait function T.with_generics_bad1 which has a reified generics parameter in variadic.sil at line 50, column 7
+Textual: procedure T.with_generics_bad1 is captured as a declaration in variadic.sil at line 50, column 7
+SIL: Consistency Error: variadic parameter is not in penultimate position in trait function T.bad in variadic.sil at line 40, column 7
+Textual: procedure T.bad is captured as a declaration in variadic.sil at line 40, column 7
+SIL: Consistency Error: variadic parameter is not in penultimate position in function with_generics_bad which has a reified generics parameter in variadic.sil at line 28, column 7
+Textual: procedure with_generics_bad is captured as a declaration in variadic.sil at line 28, column 7
+SIL: Consistency Error: variadic parameter is not in last position in function f3 in variadic.sil at line 18, column 7
+Textual: procedure f3 is captured as a declaration in variadic.sil at line 18, column 7
+Textual: Type Error: expression 0 has type int, while a subtype of mixed was expected in variadic.sil at line 15, column 4
+Textual: Type Error: expression 1 has type int, while a subtype of mixed was expected in variadic.sil at line 15, column 4
+Textual: procedure f2 is captured as a declaration in variadic.sil at line 13, column 7
+Procedure A.f is supposed to have this/self as a first parameter
+Procedure A.f is supposed to have this/self as a first parameter

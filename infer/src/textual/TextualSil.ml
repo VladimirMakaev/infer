@@ -1209,7 +1209,7 @@ module ProcDescBridge = struct
         make_var_data name typ )
 
 
-  let to_sil lang decls_env cfgs ({procdecl; nodes; start; exit_loc} as pdesc) =
+  let attributes lang decls_env ~is_defined ({procdecl; exit_loc} as pdesc) =
     let sourcefile = TextualDecls.source_file decls_env in
     let sil_procname = ProcDeclBridge.to_sil lang sourcefile procdecl in
     let sil_ret_type =
@@ -1234,22 +1234,34 @@ module ProcDescBridge = struct
           |> Option.map ~f:fst )
     in
     let formals = build_formals lang pdesc in
-    let locals = build_locals lang pdesc in
-    let pattributes =
-      { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
-        is_defined= true
-      ; is_async
-      ; is_abstract
-      ; is_closure_wrapper
-      ; swift_captures_self_weakly
-      ; is_hack_wrapper
-      ; hack_variadic_position
-      ; python_args
-      ; formals
-      ; locals
-      ; ret_type= sil_ret_type
-      ; loc= definition_loc }
-    in
+    let locals = if is_defined then build_locals lang pdesc else [] in
+    { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
+      is_defined
+    ; is_async
+    ; is_abstract
+    ; is_closure_wrapper
+    ; swift_captures_self_weakly
+    ; is_hack_wrapper
+    ; hack_variadic_position
+    ; python_args
+    ; formals
+    ; locals
+    ; ret_type= sil_ret_type
+    ; loc= definition_loc }
+
+
+  (* a procedure that is captured as a declaration: its signature, with no body, like the external
+     procedures of the clang frontend *)
+  let external_to_sil lang decls_env cfgs pdesc =
+    let attributes = attributes lang decls_env ~is_defined:false pdesc in
+    if not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name) then
+      Cfg.create_proc_desc cfgs attributes |> ignore
+
+
+  let to_sil lang decls_env cfgs ({procdecl; nodes; start; exit_loc} as pdesc) =
+    let sourcefile = TextualDecls.source_file decls_env in
+    let pattributes = attributes lang decls_env ~is_defined:true pdesc in
+    let definition_loc = pattributes.ProcAttributes.loc in
     let pdesc = Cfg.create_proc_desc cfgs pattributes in
     (* Create standalone start, end, and exn_sink nodes. Note that SIL start node does not correspond to the start node in
        Textual. The latter is more like a _first node_. *)
@@ -1299,7 +1311,7 @@ end
 module ModuleBridge = struct
   open Module
 
-  let to_sil lang module_ decls_env =
+  let to_sil ~external_procs lang module_ decls_env =
     let all_proc_entries, types_used_as_enclosing_but_not_defined =
       TextualDecls.get_proc_entries_by_enclosing_class decls_env
     in
@@ -1346,13 +1358,17 @@ module ModuleBridge = struct
               Tenv.mk_struct ~dummy:true tenv sil_tname |> ignore )
       else errors
     in
+    let errors =
+      Stdlib.List.to_seq external_procs
+      |> seq_fallible_iter ~errors ~f:(ProcDescBridge.external_to_sil lang decls_env cfgs)
+    in
     ((cfgs, tenv), errors)
 end
 
 let proc_decl_to_sil lang procdecl = ProcDeclBridge.to_sil lang procdecl
 
-let module_to_sil lang (module_ : Module.t) decls_env =
-  match ModuleBridge.to_sil lang module_ decls_env with
+let module_to_sil ?(external_procs = []) lang (module_ : Module.t) decls_env =
+  match ModuleBridge.to_sil ~external_procs lang module_ decls_env with
   | (cfgs, tenv), [] ->
       Ok (cfgs, tenv)
   | (cfgs, tenv), errors when Config.textual_sil_keep_going ->

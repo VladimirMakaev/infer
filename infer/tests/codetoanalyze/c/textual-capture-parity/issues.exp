@@ -1,0 +1,10 @@
+calls_declared_bad, NULLPTR_DEREFERENCE
+good_bad, NULLPTR_DEREFERENCE
+calls_declared_bad
+  defined: true
+good_bad
+  defined: true
+not_defined_here
+  defined: false
+formals= [(x,int);  (p,int*)]
+ret_type= int 

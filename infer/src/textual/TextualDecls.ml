@@ -92,6 +92,23 @@ let pp_error fmt err =
       F.fprintf fmt "type %a is declared twice in the same file" TypeName.pp tname
 
 
+(* the location of the second declaration or implementation *)
+let error_loc err : Location.t =
+  match err with
+  | FieldDeclaredTwice {name} ->
+      (name : FieldName.t).loc
+  | GlobalDeclaredTwice global ->
+      VarName.location global.Global.name
+  | NodeImplementedTwice (_, label) ->
+      (label : NodeName.t).loc
+  | ParameterDeclatedTwice (_, varname) ->
+      VarName.location varname
+  | ProcImplementedTwice qualified_procname ->
+      (qualified_procname.QualifiedProcName.name : ProcName.t).loc
+  | StructDeclaredTwice tname ->
+      (tname.TypeName.name : BaseTypeName.t).loc
+
+
 let declare_global decls (global : Global.t) =
   VarName.Hashtbl.replace decls.globals global.name global
 

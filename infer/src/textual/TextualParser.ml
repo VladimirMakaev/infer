@@ -20,12 +20,34 @@ let pp_error sourcefile fmt err =
   | SyntaxError {loc; msg} ->
       F.fprintf fmt "%a, %a: SIL syntax error: %s@\n" SourceFile.pp sourcefile Location.pp loc msg
   | VerificationError errs ->
-      List.iter errs ~f:(F.printf "%a@\n" (TextualVerification.pp_error_with_sourcefile sourcefile))
+      List.iter errs
+        ~f:(F.fprintf fmt "%a@\n" (TextualVerification.pp_error_with_sourcefile sourcefile))
   | TransformError errs ->
       List.iter errs ~f:(F.fprintf fmt "%a@\n" (pp_transform_error sourcefile))
 
 
 let error_to_string sourcefile error = Format.asprintf "%a" (pp_error sourcefile) error
+
+(* one error per location *)
+let split_error err =
+  match err with
+  | SyntaxError _ ->
+      [err]
+  | VerificationError errs ->
+      List.map errs ~f:(fun err -> VerificationError [err])
+  | TransformError errs ->
+      List.map errs ~f:(fun err -> TransformError [err])
+
+
+let error_loc err : Textual.Location.t =
+  match err with
+  | SyntaxError {loc} | TransformError [{loc}] ->
+      loc
+  | VerificationError [err] ->
+      TextualVerification.error_loc err
+  | VerificationError _ | TransformError _ ->
+      Unknown
+
 
 (* A file printed by the Textual conversion ends each construct with its source location and
    names its source file in a [.source_file] attribute. When such annotations are present, they
@@ -172,18 +194,97 @@ module TextualFile = struct
         Ok lang
 
 
-  let textual_to_sil sourcefile module_ =
+  let textual_to_sil ?external_procs sourcefile module_ =
     let translate () =
       let open IResult.Let_syntax in
       let* lang = lang sourcefile module_ |> Result.map_error ~f:snd in
       let module_, decls_env = TextualTransform.run_exn lang module_ in
       let* cfg, tenv =
-        TextualSil.module_to_sil lang module_ decls_env
+        TextualSil.module_to_sil ?external_procs lang module_ decls_env
         |> Result.map_error ~f:(fun errors -> [TransformError errors])
       in
       Ok ({sourcefile; cfg; tenv}, module_)
     in
     reject_on_internal_error translate |> Result.map_error ~f:(fun errs -> (sourcefile, errs))
+
+
+  (* the procedure whose text contains [loc] *)
+  let enclosing_proc (module_ : Textual.Module.t) (loc : Textual.Location.t) =
+    match loc with
+    | Unknown ->
+        None
+    | Known {line} ->
+        List.find_map module_.decls ~f:(function
+          | Textual.Module.Proc
+              ({procdecl= {qualified_name= {name= {loc= Known {line= first}}}}; exit_loc} as pdesc)
+            -> (
+            match exit_loc with
+            | Known {line= last} when first <= line && line <= last ->
+                Some pdesc
+            | _ ->
+                None )
+          | _ ->
+              None )
+
+
+  let demote (module_ : Textual.Module.t) (procs : Textual.ProcDesc.t list) =
+    let is_demoted (pdesc : Textual.ProcDesc.t) = List.mem procs pdesc ~equal:phys_equal in
+    let decls =
+      List.map module_.decls ~f:(function
+        | Textual.Module.Proc pdesc when is_demoted pdesc ->
+            Textual.Module.Procdecl pdesc.procdecl
+        | decl ->
+            decl )
+    in
+    {module_ with decls}
+
+
+  type translated =
+    { sil: sil
+    ; textual_module: Textual.Module.t
+    ; declared: (Textual.ProcDesc.t * error list) list
+          (** the procedures captured as declarations, each with the errors found in it *) }
+
+  (* Like a frontend that cannot translate a method: an error found inside a procedure makes that
+     procedure a declaration, and the rest of the file is captured. A file with an error outside
+     any procedure is rejected. *)
+  let translate_keeping_procs sourcefile module_ =
+    let open IResult.Let_syntax in
+    let rec loop module_ declared =
+      let external_procs = List.map declared ~f:fst in
+      let result =
+        let* verified = verify sourcefile module_ in
+        textual_to_sil ~external_procs sourcefile verified
+      in
+      match result with
+      | Ok (sil, textual_module) ->
+          Ok {sil; textual_module; declared= List.rev declared}
+      | Error (_, errs) -> (
+          let located =
+            List.concat_map errs ~f:split_error
+            |> List.map ~f:(fun err -> (err, enclosing_proc module_ (error_loc err)))
+          in
+          match Option.all (List.map located ~f:snd) with
+          | None ->
+              (* the errors of the procedures declared so far are errors of the file too *)
+              let earlier = List.concat_map (List.rev declared) ~f:snd in
+              Error (sourcefile, earlier @ errs)
+          | Some procs ->
+              let located = List.zip_exn (List.map located ~f:fst) procs in
+              let procs =
+                List.fold procs ~init:[] ~f:(fun acc proc ->
+                    if List.mem acc proc ~equal:phys_equal then acc else proc :: acc )
+                |> List.rev
+              in
+              let newly_declared =
+                List.map procs ~f:(fun proc ->
+                    ( proc
+                    , List.filter_map located ~f:(fun (err, p) ->
+                          Option.some_if (phys_equal p proc) err ) ) )
+              in
+              loop (demote module_ procs) (List.rev_append newly_declared declared) )
+    in
+    loop module_ []
 
 
   let capture ?textual_module ~use_global_tenv {sourcefile; cfg; tenv} =
@@ -213,30 +314,36 @@ module TextualFrontend = struct
     let open IResult.Let_syntax in
     let open TextualFile in
     let* sourcefile, textual = parse file in
-    let* textual_verified = verify sourcefile textual in
-    textual_to_sil sourcefile textual_verified
+    translate_keeping_procs sourcefile textual
 
 
   let capture files =
     let global_tenv = Tenv.create () in
     let rejected = ref 0 in
+    let declared = ref 0 in
     let capture_one file =
       match translate file with
       | Error (sourcefile, errs) ->
           incr rejected ;
           List.iter errs ~f:(fun error -> L.external_error "%a" (pp_error sourcefile) error)
-      | Ok (sil, textual_module) ->
+      | Ok {sil; textual_module; declared= declared_procs} ->
+          List.iter declared_procs ~f:(fun ((pdesc : Textual.ProcDesc.t), errs) ->
+              incr declared ;
+              List.iter errs ~f:(fun error -> L.external_error "%a" (pp_error sil.sourcefile) error) ;
+              L.external_error "Textual: procedure %a is captured as a declaration in %a at %a@\n"
+                Textual.QualifiedProcName.pp pdesc.procdecl.qualified_name Textual.SourceFile.pp
+                sil.sourcefile Textual.Location.pp pdesc.procdecl.qualified_name.name.loc ) ;
           TextualFile.capture ~textual_module ~use_global_tenv:true sil ;
           Tenv.merge ~src:sil.tenv ~dst:global_tenv
     in
     List.iter files ~f:capture_one ;
     Tenv.Global.store ~normalize:true global_tenv ;
     (* like the other frontends: a capture with errors fails, unless --keep-going *)
-    if !rejected > 0 && not Config.keep_going then
+    if (!rejected > 0 || !declared > 0) && not Config.keep_going then
       L.die ExternalError
-        "There were errors during capture: %d of %d Textual files were rejected. Re-run with \
-         --keep-going to ignore the errors."
-        !rejected (List.length files)
+        "There were errors during capture: %d of %d Textual files were rejected and %d procedures \
+         were captured as declarations. Re-run with --keep-going to ignore the errors."
+        !rejected (List.length files) !declared
 end
 
 let textual_frontend_capture = TextualFrontend.capture

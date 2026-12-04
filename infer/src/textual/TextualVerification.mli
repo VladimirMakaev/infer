@@ -11,6 +11,8 @@ type error
 
 val pp_error : Format.formatter -> error -> unit [@@warning "-unused-value-declaration"]
 
+val error_loc : error -> Textual.Location.t
+
 val pp_error_with_sourcefile : Textual.SourceFile.t -> Format.formatter -> error -> unit
 
 val verify_strict : Textual.Module.t -> (Textual.Module.t, error list) result

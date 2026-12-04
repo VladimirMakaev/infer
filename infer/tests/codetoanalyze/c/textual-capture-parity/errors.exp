@@ -1,0 +1,3 @@
+errors on stdout: 0
+SIL: Consistency Error: function undeclared_helper which can be called with 1 arguments is not declared in parity.sil at line 14, column 11
+Textual: procedure not_defined_here is captured as a declaration in parity.sil at line 12, column 7

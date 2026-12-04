@@ -1,0 +1,4 @@
+native without --keep-going: exit 0
+textual without --keep-going: exit 3
+native --keep-going: exit 0
+textual --keep-going: exit 0

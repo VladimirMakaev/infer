@@ -1,0 +1,36 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// native.c in Textual. not_defined_here calls an undeclared function: it is captured as a
+// declaration, as the clang frontend captures a procedure without a body, and the rest of the
+// file is captured as usual.
+
+define not_defined_here(x: int, p: *int) : int {
+  #b0:
+      n0 = undeclared_helper(x)
+      ret n0
+}
+
+define calls_declared_bad() : int {
+  local q: *int
+  #b0:
+      store &q <- null:*int
+      n0:*int = load &q
+      n1 = not_defined_here(1, n0)
+      n2:*int = load &q
+      n3:int = load n2
+      ret n3
+}
+
+define good_bad() : int {
+  local q: *int
+  #b0:
+      store &q <- null:*int
+      n0:*int = load &q
+      n1:int = load n0
+      ret n1
+}

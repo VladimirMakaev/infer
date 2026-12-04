@@ -40,9 +40,25 @@ module TextualFile : sig
     -> (Textual.Module.t, Textual.SourceFile.t * error list) result
 
   val textual_to_sil :
-       Textual.SourceFile.t
+       ?external_procs:Textual.ProcDesc.t list
+    -> Textual.SourceFile.t
     -> Textual.Module.t
     -> (sil * Textual.Module.t, Textual.SourceFile.t * error list) result
+  (** The [external_procs] are captured as declarations: their signatures, with no body. *)
+
+  type translated =
+    { sil: sil
+    ; textual_module: Textual.Module.t
+    ; declared: (Textual.ProcDesc.t * error list) list
+          (** the procedures captured as declarations, each with the errors found in it *) }
+
+  val translate_keeping_procs :
+       Textual.SourceFile.t
+    -> Textual.Module.t
+    -> (translated, Textual.SourceFile.t * error list) result
+  (** verify and translate a module to SIL. An error found inside a procedure makes that procedure a
+      declaration, and the rest of the module is translated; an error outside any procedure rejects
+      the module, with all the errors found. *)
 
   val capture : ?textual_module:Textual.Module.t -> use_global_tenv:bool -> sil -> unit
   (** Store the captured CFG and tenv in capture.db. When [textual_module] is provided and

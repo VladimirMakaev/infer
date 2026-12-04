@@ -235,8 +235,7 @@ define f(x: int) : void {
     EXIT_SCOPE(n$0,y)
     NULLIFY(&y)
     --
-    SIL: Consistency Error: function __sil_metadata_skip which can be called with 0 arguments is not declared in m.sil at line 6, column 10
-    rejected:
+    rejected: SIL: Consistency Error: function __sil_metadata_skip which can be called with 0 arguments is not declared in m.sil at line 6, column 10
     --
     rejected: Textual: Transformation Error: unexpected arguments for the SIL metadata builtin __sil_metadata_nullify: 42 in m.sil at line 6, column 6
     --
