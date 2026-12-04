@@ -10,8 +10,50 @@ module AccessExpression = HilExp.AccessExpression
 module F = Format
 module L = Logging
 
+(* What a store to a destination no access expression names needs to know about the procedure:
+   the variables whose address it uses as a value rather than only to load or store them, which
+   such a store may change, and the identifiers an SIL load defines, the only ones whose use in an
+   address reads memory. *)
+type procedure_facts = {address_taken: Pvar.Set.t; loaded_ids: Ident.Set.t}
+
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; procedure_facts: procedure_facts Lazy.t }
+
+let procedure_facts proc_desc =
+  let add_pvars exp pvars =
+    Sequence.fold (Exp.program_vars exp) ~init:pvars ~f:(fun pvars pvar -> Pvar.Set.add pvar pvars)
+  in
+  let rec add_lvalue_pvars (exp : Exp.t) pvars =
+    match exp with
+    | Lvar _ ->
+        pvars
+    | Lfield ({exp}, _, _) ->
+        add_lvalue_pvars exp pvars
+    | Lindex (exp, index) ->
+        add_lvalue_pvars exp pvars |> add_pvars index
+    | _ ->
+        add_pvars exp pvars
+  in
+  Procdesc.fold_instrs proc_desc ~init:{address_taken= Pvar.Set.empty; loaded_ids= Ident.Set.empty}
+    ~f:(fun ({address_taken; loaded_ids} as facts) _ (instr : Sil.instr) ->
+      match instr with
+      | Load {id; e} ->
+          {address_taken= add_lvalue_pvars e address_taken; loaded_ids= Ident.Set.add id loaded_ids}
+      | Store {e1; e2} ->
+          {facts with address_taken= add_lvalue_pvars e1 address_taken |> add_pvars e2}
+      | Prune (exp, _, _, _) ->
+          {facts with address_taken= add_pvars exp address_taken}
+      | Call (_, callee, actuals, _, _) ->
+          let address_taken =
+            List.fold actuals ~init:(add_pvars callee address_taken) ~f:(fun pvars (actual, _) ->
+                add_pvars actual pvars )
+          in
+          {facts with address_taken}
+      | Metadata _ ->
+          facts )
+
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -231,7 +273,7 @@ module GuardIdentity = struct
                         then None
                         else call tenv (pname :: stack) current callee actuals
                     | Instr (Metadata (LoopBackEdge _ | LoopEntry _))
-                    | Instr (Call (_, Indirect _, _, _, _) | Assume _) ->
+                    | Instr (AssignThrough _ | Call (_, Indirect _, _, _, _) | Assume _) ->
                         None
                     | Instr (Metadata _) ->
                         Some current )
@@ -913,6 +955,36 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           Domain.mark_touches_locks astate
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
+    | AssignThrough {address_operands; rhs; loc} ->
+        (* The destination is unknown, so there is no write to record, but computing the address
+           and the value still reads memory: the value, and the loads among the address's operands
+           (an identifier bound to what a call returns reads nothing here). The store may then
+           change any value held in memory reached through a pointer, in a global or in a variable
+           whose address is taken: forget what is known about them. *)
+        let {address_taken; loaded_ids} = Lazy.force analysis_data.procedure_facts in
+        let may_be_overwritten access_expr =
+          let rec through_pointer : AccessExpression.t -> bool = function
+            | Dereference _ ->
+                true
+            | AddressOf prefix | FieldOffset (prefix, _) | ArrayOffset (prefix, _, _) ->
+                through_pointer prefix
+            | Base _ ->
+                false
+          in
+          through_pointer access_expr
+          ||
+          match AccessExpression.get_base access_expr with
+          | ProgramVar pvar, _ ->
+              Pvar.is_global pvar || Pvar.Set.mem pvar address_taken
+          | LogicalVar _, _ ->
+              false
+        in
+        let address_reads =
+          List.filter_map address_operands ~f:(fun (id, operand) ->
+              Option.some_if (Ident.Set.mem id loaded_ids) (HilExp.AccessExpression operand) )
+        in
+        Domain.add_reads_of_hilexps tenv formals (rhs :: address_reads) loc astate
+        |> Domain.forget_values ~f:may_be_overwritten
     | Assume (assume_exp, _, _, loc) ->
         do_assume formals assume_exp loc tenv astate
     | Metadata _ ->
@@ -1015,7 +1087,7 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let analysis_data = {interproc; formals; procedure_facts= lazy (procedure_facts proc_desc)} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

@@ -7,7 +7,6 @@
 
 open! IStd
 module F = Format
-module L = Logging
 
 type call = Direct of Procname.t | Indirect of HilExp.t [@@deriving compare]
 
@@ -20,6 +19,11 @@ let pp_call fmt = function
 
 type t =
   | Assign of HilExp.AccessExpression.t * HilExp.t * Location.t
+  | AssignThrough of
+      { address: HilExp.t
+      ; address_operands: (Ident.t * HilExp.AccessExpression.t) list
+      ; rhs: HilExp.t
+      ; loc: Location.t }
   | Assume of HilExp.t * [`Then | `Else] * Sil.if_kind * Location.t
   | Call of AccessPath.base * call * HilExp.t list * CallFlags.t * Location.t
   | Metadata of Sil.instr_metadata
@@ -29,6 +33,8 @@ let pp fmt = function
   | Assign (access_expr, exp, loc) ->
       F.fprintf fmt "%a := %a [%a]" HilExp.AccessExpression.pp access_expr HilExp.pp exp Location.pp
         loc
+  | AssignThrough {address; rhs; loc} ->
+      F.fprintf fmt "*(%a) := %a [%a]" HilExp.pp address HilExp.pp rhs Location.pp loc
   | Assume (exp, _, _, loc) ->
       F.fprintf fmt "assume %a [%a]" HilExp.pp exp Location.pp loc
   | Call (ret, call, actuals, _, loc) ->
@@ -72,16 +78,28 @@ let of_sil ~include_array_indexes ~f_resolve_id (instr : Sil.instr) =
       , _ )
     when Procname.equal callee_pname BuiltinDecl.__cast ->
       analyze_id_assignment (Var.of_id ret_id) target_exp cast_typ loc
-  | Store {e1= lhs_exp; typ; e2= rhs_exp; loc} ->
-      let lhs_access_expr =
-        match HilExp.access_expr_of_exp ~include_array_indexes ~f_resolve_id lhs_exp typ with
-        | Some access_expr ->
-            access_expr
-        | None ->
-            L.die InternalError "Non-assignable LHS expression %a at %a" Exp.pp lhs_exp
-              Location.pp_file_pos loc
-      in
-      Instr (Assign (lhs_access_expr, exp_of_sil rhs_exp typ, loc))
+  | Store {e1= lhs_exp; typ; e2= rhs_exp; loc} -> (
+      let rhs_hil_exp = exp_of_sil rhs_exp typ in
+      match HilExp.access_expr_of_exp ~include_array_indexes ~f_resolve_id lhs_exp typ with
+      | Some lhs_access_expr ->
+          Instr (Assign (lhs_access_expr, rhs_hil_exp, loc))
+      | None ->
+          (* No access expression names the destination, as when the address is computed by a
+             unary operator ([*(int* )~encoded = v]) or is a function or a string literal. Keep the
+             address as a value rather than guess a destination from it, and what the identifiers
+             it uses stand for. *)
+          let address_operands =
+            Exp.free_vars lhs_exp
+            |> Sequence.filter_map ~f:(fun id ->
+                f_resolve_id (Var.of_id id) |> Option.map ~f:(fun operand -> (id, operand)) )
+            |> Sequence.to_list
+          in
+          Instr
+            (AssignThrough
+               { address= exp_of_sil lhs_exp (Typ.mk_ptr typ)
+               ; address_operands
+               ; rhs= rhs_hil_exp
+               ; loc } ) )
   | Call ((ret_id, ret_typ), call_exp, formals, loc, call_flags) ->
       let hil_ret = (Var.of_id ret_id, ret_typ) in
       let hil_call =

@@ -1,3 +1,8 @@
+codetoanalyze/c/purity/absolute_address.c, FP_write_literal_bad, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function FP_write_literal_bad]
+codetoanalyze/c/purity/absolute_address.c, FP_write_offset_bad, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function FP_write_offset_bad]
+codetoanalyze/c/purity/absolute_address.c, FP_write_field_bad, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function FP_write_field_bad]
+codetoanalyze/c/purity/absolute_address.c, local_store_ok, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function local_store_ok]
+codetoanalyze/c/purity/absolute_address.c, masked_ok, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function masked_ok]
 codetoanalyze/c/purity/array.c, fresh_arr_ok, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function fresh_arr_ok]
 codetoanalyze/c/purity/array.c, call_impure_with_local_ok, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function call_impure_with_local_ok]
 codetoanalyze/c/purity/global_test.c, local_write_ok, 0, PURE_FUNCTION, no_bucket, ERROR, [Side-effect free function local_write_ok]

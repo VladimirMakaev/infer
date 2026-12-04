@@ -933,6 +933,28 @@ let add_reads_of_hilexps tenv formals exps loc astate =
   List.fold exps ~init:astate ~f:(add_access tenv formals loc ~is_write:false)
 
 
+let forget_values ~f (astate : t) =
+  (* ownership is joined by union, so a forgotten value is marked [Unowned], the top, rather than
+     removed: the ownership another branch has for it must not survive the join. Only the entries
+     that change are touched, so a store that changes nothing leaves the state as it is. *)
+  let ownership =
+    OwnershipDomain.fold
+      (fun access_expr (ownership : OwnershipAbstractValue.t) acc ->
+        match ownership with
+        | OwnedIf _ when f access_expr ->
+            OwnershipDomain.add access_expr OwnershipAbstractValue.unowned acc
+        | OwnedIf _ | Unowned ->
+            acc )
+      astate.ownership astate.ownership
+  in
+  let attribute_map =
+    AttributeMapDomain.filter (fun access_expr _ -> not (f access_expr)) astate.attribute_map
+  in
+  if phys_equal ownership astate.ownership && phys_equal attribute_map astate.attribute_map then
+    astate
+  else {astate with ownership; attribute_map}
+
+
 let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
     ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in

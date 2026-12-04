@@ -233,6 +233,11 @@ val add_container_access :
 
 val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t -> t -> t
 
+val forget_values : f:(AccessExpression.t -> bool) -> t -> t
+(** forget the ownership and the attributes of the access expressions satisfying [f], whose values
+    may have changed: their ownership becomes [Unowned], which a join keeps, and their attributes
+    are dropped *)
+
 val integrate_summary :
      FormalMap.t
   -> callee_proc_attrs:ProcAttributes.t

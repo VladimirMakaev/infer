@@ -152,6 +152,9 @@ module TransferFunctions = struct
     | Assign (ae, _, _), Some inferbo_mem
       when is_heap_access ae || (Language.curr_language_is Clang && modified_global ae) ->
         track_modified_params inferbo_mem formals ae |> Domain.join astate
+    | AssignThrough _, _ ->
+        (* a store to a destination no access expression names may write any memory *)
+        Domain.join astate Domain.impure_global
     | Call (_, Direct called_pname, args, _, _), Some inferbo_mem ->
         Domain.join astate
           ( match PurityModels.ProcName.dispatch tenv called_pname with

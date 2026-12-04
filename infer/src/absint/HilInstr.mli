@@ -16,6 +16,14 @@ val pp_call : F.formatter -> call -> unit [@@warning "-unused-value-declaration"
 type t =
   | Assign of HilExp.AccessExpression.t * HilExp.t * Location.t
       (** LHS access expression, RHS expression *)
+  | AssignThrough of
+      { address: HilExp.t
+      ; address_operands: (Ident.t * HilExp.AccessExpression.t) list
+            (** the identifiers the address uses with what they stand for: a load of that access
+                expression, or another binding such as the value a call returns *)
+      ; rhs: HilExp.t
+      ; loc: Location.t }
+      (** a store to a destination no access expression names, as in [*(int* )~encoded = v] *)
   | Assume of HilExp.t * [`Then | `Else] * Sil.if_kind * Location.t
       (** Assumed expression, true_branch boolean, source of the assume (conditional, ternary, etc.)
       *)
