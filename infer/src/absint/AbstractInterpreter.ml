@@ -292,6 +292,35 @@ struct
       join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
 
 
+    (** The disjunctive part of widening at a loop head. Returns the new disjuncts, how many states
+        of [next] were admitted, and the dropped states. While [prev] has room this is
+        [join_up_to_with_leq]. Once [prev] is at [limit], the states of [next] not implied by a
+        state of [prev] are still admitted, up to half of [limit], in place of the most recently
+        added states of [prev]; the oldest ones are kept. Without this, a head that is full when the
+        loop is entered converges on its first states and no later iteration is ever explored. The
+        displaced states have already been executed, so their successors are still in the posts of
+        the loop's nodes. *)
+    let widen_up_to ~limit ~into:prev next =
+      let leq = T.DisjDomain.leq in
+      let prev, dropped_from_prev, prev_length = length_and_cap_to_limit limit prev in
+      if phys_equal prev next then (prev, 0, dropped_from_prev)
+      else if prev_length < limit then
+        let kept, kept_length, dropped, _ =
+          append_no_duplicates_up_to leq ~limit (List.rev next) ~into:prev ~into_length:prev_length
+        in
+        (kept, kept_length - prev_length, dropped_from_prev @ dropped)
+      else
+        let novel =
+          List.rev next |> List.filter ~f:(fun disj -> not (has_geq_disj ~leq ~than:disj prev))
+        in
+        let admitted, rejected = List.split_n novel (limit / 2) in
+        let n_admitted = List.length admitted in
+        if Int.equal n_admitted 0 then (prev, 0, dropped_from_prev)
+        else
+          let displaced, kept = List.split_n prev n_admitted in
+          (List.rev_append admitted kept, n_admitted, dropped_from_prev @ displaced @ rejected)
+
+
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
     let join _ _ = assert false
 
@@ -326,31 +355,42 @@ struct
       F.fprintf fmt "[%a]" (Pp.semicolon_seq pp) disjs
 
 
+    (** how many more times than the widening policy says a loop head may be widened, as long as
+        each of these extra widenings admits a new state *)
+    let max_extra_widen_iterations = 4
+
     let widen ~prev ~next ~num_iters =
       let max_iter =
         match DConfig.widen_policy with UnderApproximateAfterNumIterations max_iter -> max_iter
       in
-      if phys_equal prev next then prev
-      else if num_iters > max_iter then (
+      let stop () =
         L.d_printfln "Iteration %d is greater than max iter %d, stopping." num_iters max_iter ;
         DisjunctiveMetadata.incr_interrupted_loops () ;
-        prev )
+        prev
+      in
+      if phys_equal prev next then prev
+      else if num_iters > max_iter + max_extra_widen_iterations then stop ()
       else
-        let into = fst prev in
-        let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+        let post_disj, n_admitted, dropped =
+          widen_up_to ~limit:disjunct_limit ~into:(fst prev) (fst next)
         in
-        let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
-        let res =
-          if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
-          else (post_disj, add_dropped_disjuncts dropped next_non_disj)
-        in
-        if Config.pulse_eternal then
-          AnalysisState.get_node ()
-          |> Option.iter ~f:(fun node ->
-              L.debug Analysis Quiet "[LOOP INVARIANT]     widen at %a = %a@\n" Procdesc.Node.pp
-                node pp_active_in_disjs (fst next) ) ;
-        res
+        (* Past [max_iter], keep going only while the loop still produces new states: a head is
+           revisited only after its previous visit changed it, and the loop body only executes the
+           states newly admitted at the head, so new states here are the progress made by the
+           previous iteration. This lets a loop over a constant table reach its exit. *)
+        if num_iters > max_iter && Int.equal n_admitted 0 then stop ()
+        else
+          let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
+          let res =
+            if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
+            else (post_disj, add_dropped_disjuncts dropped next_non_disj)
+          in
+          if Config.pulse_eternal then
+            AnalysisState.get_node ()
+            |> Option.iter ~f:(fun node ->
+                L.debug Analysis Quiet "[LOOP INVARIANT]     widen at %a = %a@\n" Procdesc.Node.pp
+                  node pp_active_in_disjs (fst next) ) ;
+          res
 
 
     let pp_ (pp_kind : Pp.print_kind) f (disjuncts, non_disj) =
