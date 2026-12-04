@@ -747,7 +747,15 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       (exp, Typ.mk_ptr typ)
   | Field {exp; field} ->
       let* loc = get_location in
-      let* exp = typecheck_exp exp ~check:(is_ptr_struct lang) ~expected:PtrStruct ~loc in
+      let* exp =
+        match exp with
+        | Const (Int _) when Textual.Lang.is_c lang ->
+            (* a constant address, as clang captures [((struct S* )0)->f] and the offsetof idiom
+               [&((struct S* )0)->f]: the field's struct is the pointee *)
+            ret exp
+        | _ ->
+            typecheck_exp exp ~check:(is_ptr_struct lang) ~expected:PtrStruct ~loc
+      in
       (* remark: we could check if field is declared in the type of exp, but this may be too
          strong for some weakly typed frontend langages *)
       let+ field_typ = typeof_field field in

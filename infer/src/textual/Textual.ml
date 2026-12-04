@@ -1556,7 +1556,10 @@ end = struct
     | Lvar x ->
         F.fprintf fmt "&%a" VarName.pp x
     | Field {exp; field} ->
-        F.fprintf fmt "%a.%a.%a" pp exp TypeName.pp field.enclosing_class FieldName.pp field.name
+        (* a space after a number: [0.item.node] would lex as the float [0.] *)
+        let sep = match exp with Const (Int _ | Float _) -> " ." | _ -> "." in
+        F.fprintf fmt "%a%s%a.%a" pp exp sep TypeName.pp field.enclosing_class FieldName.pp
+          field.name
     | Index (e1, e2) ->
         F.fprintf fmt "%a[%a]" pp e1 pp e2
     | Const c ->
