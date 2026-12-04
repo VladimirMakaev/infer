@@ -111,9 +111,54 @@ let held_count = function
         state 0
 
 
+(* C++ captures use a lambda-scoped pvar in the body, not a formal of operator(). A reference
+   capture nevertheless acts on the original guard. Preserve its effect and resolve that identity
+   at the summary boundary, using the original declaration type rather than the synthetic reference
+   type used to read the capture. Attribute loads are cached and record capture dependencies. *)
+let captured_guard guard =
+  let var, _ = AE.get_base guard in
+  Var.get_pvar var
+  |> Option.bind ~f:(fun pvar ->
+      Pvar.get_declaring_function pvar
+      |> Option.filter ~f:Procname.is_cpp_lambda
+      |> Option.bind ~f:Attributes.load
+      |> Option.bind ~f:(fun {ProcAttributes.captured} ->
+          List.find captured ~f:(fun {CapturedVar.pvar= original; capture_mode} ->
+              CapturedVar.is_captured_by_ref capture_mode
+              && Mangled.equal (Pvar.get_name pvar) (Pvar.get_name original) ) )
+      |> Option.bind ~f:(fun {CapturedVar.pvar= original} ->
+          Pvar.get_declaring_function original
+          |> Option.bind ~f:Attributes.load
+          |> Option.bind ~f:(fun {ProcAttributes.formals; locals; captured} ->
+              let name = Pvar.get_name original in
+              let typ =
+                List.find_map formals ~f:(fun (formal, typ, _) ->
+                    if Mangled.equal name formal then Some typ else None )
+                |> fun formal_typ ->
+                match formal_typ with
+                | Some _ ->
+                    formal_typ
+                | None -> (
+                    List.find_map locals ~f:(fun ({name= local; typ} : ProcAttributes.var_data) ->
+                        if Mangled.equal name local then Some typ else None )
+                    |> fun local_typ ->
+                    match local_typ with
+                    | Some _ ->
+                        local_typ
+                    | None ->
+                        List.find_map captured ~f:(fun {CapturedVar.pvar; typ} ->
+                            if Mangled.equal name (Pvar.get_name pvar) then Some typ else None ) )
+              in
+              Option.map typ ~f:(fun typ ->
+                  AE.replace_base ~remove_deref_after_base:true
+                    (AccessPath.base_of_pvar original typ)
+                    guard
+                  |> normalize ) ) ) )
+
+
 let is_visible formals guard =
   let ((var, _) as base) = AE.get_base guard in
-  Var.is_global var || FormalMap.is_formal base formals
+  Var.is_global var || FormalMap.is_formal base formals || Option.is_some (captured_guard guard)
 
 
 let export formals =
@@ -154,7 +199,7 @@ let subst_guard ~callee_formals ~actuals guard =
   in
   match FormalMap.get_formal_index (AE.get_base guard) callee_formals with
   | None ->
-      Some guard
+      Some (Option.value (captured_guard guard) ~default:guard)
   | Some index ->
       List.nth actuals index |> Option.bind ~f:access_of_actual
       |> Option.bind ~f:(fun actual -> AE.append ~onto:actual guard |> Option.map ~f:normalize)

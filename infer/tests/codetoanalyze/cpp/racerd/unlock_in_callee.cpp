@@ -470,4 +470,41 @@ class ReadInDestructor {
   int y_;
 };
 
+class ReferenceCapturedGuard {
+ public:
+  void set(int value) {
+    std::lock_guard<std::mutex> guard(mu_);
+    x_ = value;
+  }
+
+  int unlock_in_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    [&guard] { guard.unlock(); }();
+    return x_;
+  }
+
+  int observe_in_lambda_ok() {
+    std::unique_lock<std::mutex> guard(mu_);
+    [&guard] { return guard.owns_lock(); }();
+    return x_;
+  }
+
+  int unlock_in_nested_lambda_bad() {
+    std::unique_lock<std::mutex> guard(mu_);
+    [&guard] { [&guard] { guard.unlock(); }(); }();
+    return x_;
+  }
+
+  int unlock_other_guard_in_lambda_ok() {
+    std::lock_guard<std::mutex> guard(mu_);
+    std::unique_lock<std::mutex> other(mu2_);
+    [&other] { other.unlock(); }();
+    return x_;
+  }
+
+ private:
+  std::mutex mu_, mu2_;
+  int x_;
+};
+
 } // namespace unlock_in_callee
