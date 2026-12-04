@@ -2221,8 +2221,53 @@ let std_iterator_libstdcpp_detail _ str =
   List.exists ~f:(String.equal str) ["_Node_const_iterator"; "_Node_iterator"]
 
 
+(* [std::__partial_sort(first, middle, last, comp)] of libc++ and libstdc++, the heap select that
+   reorders [first, last) and returns [last]. [std::sort] calls it with [middle == last] to heap sort,
+   in constant evaluation or when it partitions too deep, where its loop over [middle, last) is
+   empty, but the analysis of its body does not relate [middle] to [last] and reads past the end.
+   On pointers, only check that the three of them are in the bounds of the array. *)
+module HeapSelect = struct
+  let partial_sort = QualifiedCppName.Match.of_fuzzy_qual_names ["std::__partial_sort"]
+
+  let model first middle last =
+    let exec {integer_type_widths} ~ret:(id, _) mem =
+      Dom.Mem.add_stack (Loc.of_id id) (Sem.eval integer_type_widths last mem) mem
+    and check {location; integer_type_widths} mem cond_set =
+      let latest_prune = Dom.Mem.get_latest_prune mem in
+      List.fold [first; middle; last] ~init:cond_set ~f:(fun cond_set exp ->
+          let arr = Sem.eval integer_type_widths exp mem in
+          BoUtils.Check.array_access ~arr ~idx:Dom.Val.Itv.zero ~is_plus:true ~last_included:true
+            ~latest_prune location cond_set )
+    in
+    {exec; check}
+
+
+  (* the iterators are pointers, and not objects of an iterator class passed by address *)
+  let is_pointer_iterator template_args {FuncArg.typ} =
+    Typ.is_pointer typ
+    && List.exists template_args ~f:(function
+      | Typ.TType iterator_typ ->
+          Typ.equal_ignore_quals iterator_typ typ
+      | _ ->
+          false )
+
+
+  let dispatch pname (args : _ FuncArg.t list) =
+    match (pname, args) with
+    | ( Procname.C {c_name; c_template_args= Template {args= template_args}}
+      , [first; middle; last; _comp] )
+      when Option.exists (QualifiedCppName.extract_last c_name) ~f:(fun (name, _) ->
+               (* the last qualifier carries the template arguments *)
+               String.is_prefix name ~prefix:"__partial_sort" )
+           && List.for_all [first; middle; last] ~f:(is_pointer_iterator template_args)
+           && QualifiedCppName.Match.match_qualifiers partial_sort c_name ->
+        Some (model first.exp middle.exp last.exp)
+    | _ ->
+        None
+end
+
 module Call = struct
-  let dispatch : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
+  let dispatch_by_name : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
     let open ProcnameDispatcher.Call in
     let int_typ = Typ.mk (Typ.Tint Typ.IInt) in
     let char_typ = Typ.mk (Typ.Tint Typ.IChar) in
@@ -2709,4 +2754,13 @@ module Call = struct
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
       ; +PatternMatch.Java.implements_view_parent
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next ]
+
+
+  let dispatch : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
+   fun tenv pname args ->
+    match HeapSelect.dispatch pname args with
+    | Some _ as model ->
+        model
+    | None ->
+        dispatch_by_name tenv pname args
 end
