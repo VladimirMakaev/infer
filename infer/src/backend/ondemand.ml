@@ -336,7 +336,13 @@ let run_proc_analysis tenv analysis_req specialization ?caller_pname callee_pdes
         log_begin_event logger ~name:"ondemand" ~categories:["backend"]
           ~arguments:[("proc", `String (Procname.to_string callee_pname))]
           () ) ) ;
-  let summary = run_proc_analysis tenv analysis_req specialization ?caller_pname callee_pdesc in
+  let summary =
+    (* the pre-analysis may record a snapshot of [callee_pdesc] for liveness: drop it however this
+       analysis ends, including by an exception out of the pre-analysis or the debug output *)
+    Exn.protect
+      ~f:(fun () -> run_proc_analysis tenv analysis_req specialization ?caller_pname callee_pdesc)
+      ~finally:(fun () -> Checkers.Liveness.release_cut_reads callee_pdesc)
+  in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;
   summary
 

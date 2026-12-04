@@ -593,15 +593,342 @@ let pvars_read_anywhere proc_desc =
           acc )
 
 
+(** Reads deleted with the code that follows a call that does not return.
+
+    The pre-analysis points such a call at the exit node and deletes the code that only it led to,
+    so a value stored before the call and read only in that code looks unused. That code is still in
+    the program: a macro shared by fatal and non-fatal loggers saves a value, logs, and restores it.
+    Just before the deletion, the pre-analysis [record]s, for each reachable cut node, the
+    straight-line chain of deleted nodes that follows it, up to a few nodes. Only when it is about
+    to report a dead store, and only for a cut node whose terminating call is its only one and its
+    last executable instruction, does the checker walk that chain: a local loaded into a value that
+    its node uses, before being written, counts as used at the end of the cut node, and the checker
+    analyses again. The walk stops at a throw, at a branch, and at a call that does not return or
+    may not: one that does not go to one known function, such as a call through a pointer, a block,
+    a function object or dynamic dispatch; a local whose address the procedure uses otherwise than
+    by a direct load or store does not count. An entry lives only as long as the analysis of its
+    procedure: the checker takes it, or the on-demand driver [release]s it however that analysis
+    ends. *)
+module CutReads = struct
+  let recorded =
+    DLS.new_key (fun () : (Procdesc.t * (Procdesc.Node.t * Procdesc.Node.t list) list) list -> [])
+
+
+  let without proc_desc entries =
+    List.filter entries ~f:(fun (pdesc, _) -> not (phys_equal pdesc proc_desc))
+
+
+  let take proc_desc =
+    match DLS.get recorded with
+    | [] ->
+        None
+    | entries ->
+        List.find entries ~f:(fun (pdesc, _) -> phys_equal pdesc proc_desc)
+        |> Option.map ~f:(fun (_, cut_reads) ->
+            DLS.set recorded (without proc_desc entries) ;
+            cut_reads )
+
+
+  let release proc_desc =
+    match DLS.get recorded with [] -> () | entries -> DLS.set recorded (without proc_desc entries)
+
+
+  (** a call after which control may not go on normally: a throw, whose successor in the captured
+      graph is a placeholder; a call that does not go to one known function, through a pointer, a
+      block, a function object or dynamic dispatch, which may not return; or, in a node cut by the
+      pre-analysis, a call that does not return *)
+  let is_terminator ~in_cut_node (instr : Sil.instr) =
+    match instr with
+    | Call (_, Const (Cfun callee), _, _, {cf_virtual; cf_interface}) ->
+        cf_virtual || cf_interface
+        || Procname.equal callee BuiltinDecl.objc_cpp_throw
+        || Procname.equal callee BuiltinDecl.__call_c_function_ptr
+        || Procname.equal callee BuiltinDecl.__call_objc_block
+        || Procname.is_cpp_call_operator callee
+        || Procname.is_objc_block callee
+        || (in_cut_node && Attributes.is_no_return callee)
+    | Call _ ->
+        true
+    | _ ->
+        false
+
+
+  (** only a node the pre-analysis cut can hold a call that does not return, and it goes to the exit
+  *)
+  let may_be_cut proc_desc node =
+    match Procdesc.Node.get_succs node with
+    | [succ] ->
+        Procdesc.Node.equal succ (Procdesc.get_exit_node proc_desc)
+    | _ ->
+        false
+
+
+  (** whether the only terminating call of the cut [node] is its last executable instruction *)
+  let ends_with_its_only_terminator node =
+    let count, last_terminates =
+      Instrs.fold (Procdesc.Node.get_instrs node) ~init:(0, false)
+        ~f:(fun ((count, _) as acc) (instr : Sil.instr) ->
+          match instr with
+          | Metadata _ ->
+              acc
+          | _ ->
+              if is_terminator ~in_cut_node:true instr then (count + 1, true) else (count, false) )
+    in
+    Int.equal count 1 && last_terminates
+
+
+  (** the index of the first terminating call of [node], if any *)
+  let first_terminator ~in_cut_node node =
+    Instrs.foldi (Procdesc.Node.get_instrs node) ~init:None ~f:(fun i first instr ->
+        match first with
+        | Some _ ->
+            first
+        | None ->
+            if is_terminator ~in_cut_node instr then Some i else None )
+
+
+  let rec root (exp : Exp.t) =
+    match exp with
+    | Lvar pvar ->
+        Some pvar
+    | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+        root exp
+    | _ ->
+        None
+
+
+  let assigned_last_arg actuals {CallFlags.cf_assign_last_arg} =
+    if cf_assign_last_arg then
+      match List.last actuals with Some (Exp.Lvar pvar, _) -> Some pvar | _ -> None
+    else None
+
+
+  let rec add_idents acc (exp : Exp.t) =
+    match exp with
+    | Var id ->
+        Ident.Set.add id acc
+    | Lvar _ | Const _ | Sizeof {dynamic_length= None} ->
+        acc
+    | Cast (_, e)
+    | Exn e
+    | Lfield ({exp= e}, _, _)
+    | Sizeof {dynamic_length= Some e}
+    | UnOp (_, e, _) ->
+        add_idents acc e
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        add_idents (add_idents acc e1) e2
+    | Closure {captured_vars} ->
+        List.fold captured_vars ~init:acc ~f:(fun acc (e, _) -> add_idents acc e)
+
+
+  let rec add_names acc (exp : Exp.t) =
+    match exp with
+    | Lvar pvar ->
+        Mangled.Set.add (Pvar.get_name pvar) acc
+    | Var _ | Const _ | Sizeof {dynamic_length= None} ->
+        acc
+    | Cast (_, e)
+    | Exn e
+    | Lfield ({exp= e}, _, _)
+    | Sizeof {dynamic_length= Some e}
+    | UnOp (_, e, _) ->
+        add_names acc e
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        add_names (add_names acc e1) e2
+    | Closure {captured_vars} ->
+        List.fold captured_vars ~init:acc ~f:(fun acc (e, _) -> add_names acc e)
+
+
+  (** the names of the variables whose address [instr] uses other than to load or store them
+      directly *)
+  let add_taken taken (instr : Sil.instr) =
+    let add_address taken exp = if Option.is_some (root exp) then taken else add_names taken exp in
+    match instr with
+    | Load {e} ->
+        add_address taken e
+    | Store {e1; e2} ->
+        add_names (add_address taken e1) e2
+    | Prune (e, _, _, _) ->
+        add_names taken e
+    | Call (_, call_exp, actuals, _, flags) ->
+        let actuals =
+          if Option.is_some (assigned_last_arg actuals flags) then List.drop_last_exn actuals
+          else actuals
+        in
+        List.fold actuals ~init:(add_names taken call_exp) ~f:(fun taken (e, _) ->
+            add_names taken e )
+    | Metadata _ ->
+        taken
+
+
+  (** the identifiers that the instructions of [node] use, up to the one at [stop] *)
+  let used_idents node ~stop =
+    Instrs.foldi (Procdesc.Node.get_instrs node) ~init:Ident.Set.empty
+      ~f:(fun i used (instr : Sil.instr) ->
+        if Option.exists stop ~f:(fun stop -> i > stop) then used
+        else
+          match instr with
+          | Load {e} | Prune (e, _, _, _) ->
+              add_idents used e
+          | Store {e1; e2} ->
+              add_idents (add_idents used e1) e2
+          | Call (_, call_exp, actuals, _, _) ->
+              List.fold actuals ~init:(add_idents used call_exp) ~f:(fun used (e, _) ->
+                  add_idents used e )
+          | Metadata _ ->
+              used )
+
+
+  let max_chain = 32
+
+  (** the deleted straight-line chain from [start]: each node is the only successor of the previous
+      one *)
+  let chain ~is_live start =
+    let rec go length node chain =
+      if length >= max_chain || is_live node then chain
+      else
+        let chain = node :: chain in
+        match Procdesc.Node.get_succs node with [succ] -> go (length + 1) succ chain | _ -> chain
+    in
+    List.rev (go 0 start [])
+
+
+  (** the locals that [chain] loads into a value its node uses before writing them, and the names
+      whose address it uses otherwise than to load or store them directly *)
+  let walk proc_desc chain =
+    let rec go chain resolved taken reads =
+      match chain with
+      | [] ->
+          (taken, reads)
+      | node :: chain -> (
+          let stop = first_terminator ~in_cut_node:(may_be_cut proc_desc node) node in
+          let used = used_idents node ~stop in
+          let index = ref (-1) in
+          let step (resolved, taken, reads) (instr : Sil.instr) : _ Continue_or_stop.t =
+            incr index ;
+            let resolve pvar = Mangled.Set.add (Pvar.get_name pvar) resolved in
+            let taken = add_taken taken instr in
+            match instr with
+            | _ when Option.exists stop ~f:(Int.equal !index) ->
+                (* the reads before it in its node count, nothing after it does *)
+                Stop (`Stop (taken, reads))
+            | Prune _ ->
+                Stop (`Stop (taken, reads))
+            | Load {id; e} when Ident.Set.mem id used -> (
+              match root e with
+              | Some pvar when not (Mangled.Set.mem (Pvar.get_name pvar) resolved) ->
+                  Continue (resolve pvar, taken, pvar :: reads)
+              | _ ->
+                  Continue (resolved, taken, reads) )
+            | Store {e1} -> (
+              match root e1 with
+              | Some pvar ->
+                  Continue (resolve pvar, taken, reads)
+              | None ->
+                  Continue (resolved, taken, reads) )
+            | Call (_, _, actuals, _, flags) -> (
+              match assigned_last_arg actuals flags with
+              | Some pvar ->
+                  Continue (resolve pvar, taken, reads)
+              | None ->
+                  Continue (resolved, taken, reads) )
+            | Load _ | Metadata _ ->
+                Continue (resolved, taken, reads)
+          in
+          match
+            Container.fold_until ~fold:Instrs.fold (Procdesc.Node.get_instrs node)
+              ~init:(resolved, taken, reads) ~f:step ~finish:(fun acc -> `Continue acc )
+          with
+          | `Stop result ->
+              result
+          | `Continue (resolved, taken, reads) ->
+              go chain resolved taken reads )
+    in
+    go chain Mangled.Set.empty Mangled.Set.empty []
+
+
+  let record proc_desc ~cut ~is_live =
+    if
+      Config.is_checker_enabled Checker.Liveness
+      && Language.equal (Procname.get_language (Procdesc.get_proc_name proc_desc)) Language.Clang
+    then
+      let chains =
+        List.filter_map cut ~f:(fun (node, succs) ->
+            match succs with
+            | [succ] when is_live node && not (is_live succ) ->
+                Some (node, chain ~is_live succ)
+            | _ ->
+                None )
+      in
+      if not (List.is_empty chains) then
+        DLS.set recorded ((proc_desc, chains) :: without proc_desc (DLS.get recorded))
+
+
+  (** for each recorded cut node whose only terminating call is its last executable instruction, the
+      locals that its chain certainly reads first and whose address neither [proc_desc] nor the
+      chain uses otherwise than to load or store them directly *)
+  let compute proc_desc chains =
+    let reads =
+      List.filter_map chains ~f:(fun (node, chain) ->
+          if ends_with_its_only_terminator node then
+            let taken, reads = walk proc_desc chain in
+            match
+              List.filter reads ~f:(fun pvar ->
+                  not
+                    (Mangled.Set.mem (Pvar.get_name pvar) taken || is_always_in_scope proc_desc pvar) )
+            with
+            | [] ->
+                None
+            | pvars ->
+                Some (Procdesc.Node.get_id node, pvars)
+          else None )
+    in
+    if List.is_empty reads then Procdesc.IdMap.empty
+    else
+      let taken =
+        Procdesc.fold_instrs proc_desc ~init:Mangled.Set.empty ~f:(fun taken _ instr ->
+            add_taken taken instr )
+      in
+      List.fold reads ~init:Procdesc.IdMap.empty ~f:(fun cut_reads (id, pvars) ->
+          match
+            List.filter pvars ~f:(fun pvar -> not (Mangled.Set.mem (Pvar.get_name pvar) taken))
+          with
+          | [] ->
+              cut_reads
+          | pvars ->
+              Procdesc.IdMap.add id pvars cut_reads )
+end
+
+let record_cut_reads = CutReads.record
+
+let release_cut_reads = CutReads.release
+
 module CheckerTransferFunctions = struct
   module Base = TransferFunctions (CheckerMode) (CFG)
   include Base
 
   type analysis_data =
-    Procdesc.t * PassedByRefAnalyzer.invariant_map * AliasCFG.Node.IdSet.t * Pvar.Set.t Lazy.t
+    Procdesc.t
+    * PassedByRefAnalyzer.invariant_map
+    * AliasCFG.Node.IdSet.t
+    * Pvar.Set.t Lazy.t
+    * Pvar.t list Procdesc.IdMap.t
 
-  let exec_instr astate (proc_desc, aliases_map, infeasible_switches, read_pvars) node index
-      (instr : Sil.instr) =
+  let exec_instr astate (proc_desc, aliases_map, infeasible_switches, read_pvars, cut_reads) node
+      index (instr : Sil.instr) =
+    let astate =
+      (* the end of a cut node: the deleted code reads these after it *)
+      match node with
+      | pnode, 0 -> (
+        match Procdesc.IdMap.find_opt (Procdesc.Node.get_id pnode) cut_reads with
+        | Some pvars ->
+            List.fold pvars ~init:astate ~f:(fun astate pvar ->
+                Domain.add (Var.of_pvar pvar) astate )
+        | None ->
+            astate )
+      | _ ->
+          astate
+    in
     let aliases, escaped =
       PassedByRefAnalyzer.extract_pre (alias_node_id node) aliases_map
       |> Option.value_map ~default:(LocalAliases.Domain.empty, VarSet.empty)
@@ -810,7 +1137,7 @@ let names_read_by_closures proc_desc =
     (closures_of proc_desc) Mangled.Set.empty
 
 
-let checker {IntraproceduralAnalysis.proc_desc; err_log} =
+let check ~cut_reads {IntraproceduralAnalysis.proc_desc; err_log} =
   let passed_by_ref_invariant_map = get_passed_by_ref_invariant_map proc_desc in
   let infeasible_switches = LivenessOutParameters.infeasible_switches proc_desc in
   let cfg = CFG.from_pdesc proc_desc in
@@ -819,7 +1146,8 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
       ( proc_desc
       , passed_by_ref_invariant_map
       , infeasible_switches
-      , lazy (pvars_read_anywhere proc_desc) )
+      , lazy (pvars_read_anywhere proc_desc)
+      , cut_reads )
       ~initial:ExtendedDomain.bottom
   in
   (* Integer negation uses the captured target widths: unsigned values wrap, while signed
@@ -1005,3 +1333,19 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
             () )
   in
   Container.iter cfg ~fold:CFG.fold_nodes ~f:report_on_node
+
+
+let checker ({IntraproceduralAnalysis.proc_desc; err_log} as analysis_data) =
+  match CutReads.take proc_desc with
+  | None ->
+      check ~cut_reads:Procdesc.IdMap.empty analysis_data
+  | Some cut_reads ->
+      (* the code deleted after a cut can only save a store this would report *)
+      let reported = Errlog.empty () in
+      check ~cut_reads:Procdesc.IdMap.empty {analysis_data with err_log= reported} ;
+      let cut_reads =
+        if Errlog.fold (fun _ _ _ -> true) reported false then CutReads.compute proc_desc cut_reads
+        else Procdesc.IdMap.empty
+      in
+      if Procdesc.IdMap.is_empty cut_reads then Errlog.update err_log reported
+      else check ~cut_reads analysis_data

@@ -500,13 +500,15 @@ module NoReturn = struct
             false )
 
 
+  (** returns the nodes it cut, each with its successors before the cut *)
   let process tenv proc_desc =
     let exit_node = Procdesc.get_exit_node proc_desc in
-    Procdesc.iter_nodes
-      (fun node ->
-        if has_noreturn_call tenv node then
-          Procdesc.set_succs node ~normal:(Some [exit_node]) ~exn:None )
-      proc_desc
+    Procdesc.fold_nodes proc_desc ~init:[] ~f:(fun cut node ->
+        if has_noreturn_call tenv node then (
+          let succs = Procdesc.Node.get_succs node in
+          Procdesc.set_succs node ~normal:(Some [exit_node]) ~exn:None ;
+          (node, succs) :: cut )
+        else cut )
 end
 
 module InjectTraitInterfaceConstinit = struct
@@ -562,7 +564,7 @@ end
 
 (** pre-analysis to remove nodes unreachable from start node *)
 module RemoveDeadNodes = struct
-  let process proc_desc =
+  let process ~cut proc_desc =
     let visited = Procdesc.NodeHashSet.create 16 in
     let queue = Queue.create ~capacity:(Procdesc.size proc_desc) () in
     let visit n = Procdesc.NodeHashSet.add n visited in
@@ -583,10 +585,12 @@ module RemoveDeadNodes = struct
     (* do not remove the exit/exn nodes *)
     Procdesc.get_exit_node proc_desc |> visit ;
     Procdesc.get_exn_sink proc_desc |> Option.iter ~f:visit ;
+    let is_live n = Procdesc.NodeHashSet.mem visited n in
+    let dead = Procdesc.get_nodes proc_desc |> List.filter ~f:(fun n -> not (is_live n)) in
+    (* the liveness checker counts the reads of code that only a call that does not return led to *)
+    if not (List.is_empty dead) then Checkers.Liveness.record_cut_reads proc_desc ~cut ~is_live ;
     (* remove unvisited nodes *)
-    Procdesc.get_nodes proc_desc
-    |> List.filter ~f:(fun n -> not (Procdesc.NodeHashSet.mem visited n))
-    |> List.iter ~f:(Procdesc.remove_node proc_desc)
+    List.iter dead ~f:(Procdesc.remove_node proc_desc)
 end
 
 let do_preanalysis tenv pdesc =
@@ -602,5 +606,5 @@ let do_preanalysis tenv pdesc =
       Liveness.process pdesc ;
       AddAbstractionInstructions.process pdesc ;
       if Procname.is_java proc_name then Devirtualizer.process pdesc tenv ;
-      NoReturn.process tenv pdesc ;
-      RemoveDeadNodes.process pdesc )
+      let cut = NoReturn.process tenv pdesc in
+      RemoveDeadNodes.process ~cut pdesc )
