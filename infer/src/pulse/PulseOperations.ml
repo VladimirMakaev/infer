@@ -331,6 +331,59 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+let unresolved_function_pointer_call_desc = Procname.to_string BuiltinDecl.__call_c_function_ptr
+
+let is_unresolved_function_pointer_call (call : CallEvent.t) =
+  match call with
+  | Model desc ->
+      String.equal desc unresolved_function_pointer_call_desc
+  | Call _ | ModelName _ | SkippedKnownCall _ | SkippedUnknownCall _ ->
+      false
+
+
+let add_unknown_effect_to_linked_pre_values ?(edge_filter = fun _ _ -> true) astate0 =
+  let pre_values =
+    lazy
+      (let roots =
+         AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+           (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+           astate0 Seq.empty
+       in
+       AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
+  in
+  fun call hist addr astate ->
+    let reachable_in_pre =
+      lazy (AbductiveDomain.reachable_addresses_from (Seq.return addr) astate0 `Pre)
+    in
+    let is_pre_edge src access dest =
+      AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
+        ~f:(fun (access', (dest', _)) ->
+          Access.equal access access' && AbstractValue.equal dest dest' )
+    in
+    let rec visit ((visited, astate) as acc) src =
+      if AbstractValue.Set.mem src visited then acc
+      else
+        AbductiveDomain.Memory.fold_edges src astate0
+          ~init:(AbstractValue.Set.add src visited, astate)
+          ~f:(fun ((visited, astate) as acc) (access, (dest, _)) ->
+            if not (edge_filter src access) then acc
+            else
+              let astate =
+                if
+                  is_pre_edge src access dest
+                  || AbstractValue.Set.mem dest (Lazy.force reachable_in_pre)
+                  || not (AbstractValue.Set.mem dest (Lazy.force pre_values))
+                then astate
+                else
+                  AddressAttributes.add_all dest
+                    (Attributes.singleton (UnknownEffect (call, hist)))
+                    astate
+              in
+              visit (visited, astate) dest )
+    in
+    visit (AbstractValue.Set.empty, astate) addr |> snd
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =

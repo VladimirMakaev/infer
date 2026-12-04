@@ -1306,20 +1306,31 @@ let apply_unknown_effects call_state =
          not (is_modified_by_call addr_caller Dereference) ) )
     |> Option.value ~default:astate
   in
+  (* An unresolved function pointer called by the callee may have written what the caller linked
+     below [addr_caller] before the call, values of the caller's own pre included: the callers of
+     the caller need the attribute on these too. Follow only the edges the callee left as they were:
+     one it wrote may have been replaced before the unknown call. *)
+  let add_unknown_effect_to_linked_pre_values =
+    PulseOperations.add_unknown_effect_to_linked_pre_values call_state.astate
+      ~edge_filter:(fun addr_caller access -> not (is_modified_by_call addr_caller access) )
+  in
   let astate =
     BaseAddressAttributes.fold
       (fun addr_callee attrs astate ->
-        (let* _, havoc_hist = Attributes.get_unknown_effect attrs in
+        (let* call, havoc_hist = Attributes.get_unknown_effect attrs in
          let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
          (* NOTE: could be optimized to remember the addresses already visited in case many
             addresses have the [UnknownEffect] attribute and share important parts of the memory
             graph (unlikely) *)
          L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
          let astate =
-           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
-             ~havoc_filter:(fun addr_caller access _ ->
-               (* havoc only fields that haven't been havoc'd already during the call *)
-               not (is_modified_by_call addr_caller access) )
+           ( if PulseOperations.is_unresolved_function_pointer_call call then
+               add_unknown_effect_to_linked_pre_values call havoc_hist addr_caller astate
+             else astate )
+           |> AbductiveDomain.apply_unknown_effect havoc_hist addr_caller
+                ~havoc_filter:(fun addr_caller access _ ->
+                  (* havoc only fields that haven't been havoc'd already during the call *)
+                  not (is_modified_by_call addr_caller access) )
          in
          L.d_printfln "@]" ;
          astate )

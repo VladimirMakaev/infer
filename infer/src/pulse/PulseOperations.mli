@@ -105,6 +105,29 @@ val forget_file_descriptors_passed_by_value : (AbstractValue.t * Typ.t) list -> 
 (** Remove the allocation attribute of the file descriptors among the given non-pointer arguments,
     for calls that can take ownership of them. *)
 
+val unresolved_function_pointer_call_desc : string
+(** how the model of a call through a function pointer that Pulse cannot resolve names it *)
+
+val is_unresolved_function_pointer_call : CallEvent.t -> bool
+(** whether an [UnknownEffect] was recorded by that model *)
+
+val add_unknown_effect_to_linked_pre_values :
+     ?edge_filter:(AbstractValue.t -> Access.t -> bool)
+  -> t
+  -> CallEvent.t
+  -> ValueHistory.t
+  -> AbstractValue.t
+  -> t
+  -> t
+(** [add_unknown_effect_to_linked_pre_values astate0 call hist addr astate] is for unknown code
+    called in [astate0] that may change anything reachable from [addr]. Callers of the current
+    procedure apply that effect again from the [UnknownEffect] attribute of [addr], but in their own
+    state, before the current procedure linked values of its pre below [addr], eg a formal stored in
+    a local descriptor passed to the unknown code. So add [UnknownEffect] in [astate] to the values
+    of the pre at the end of edges reachable from [addr] in [astate0] that are missing from its pre;
+    callers reach the rest from [addr]. Only edges [(src, access)] satisfying [edge_filter] are
+    followed. Apply to [astate0] once to share work between addresses. *)
+
 val eval :
      PathContext.t
   -> ?volatile_access:bool

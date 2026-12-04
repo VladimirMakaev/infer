@@ -170,11 +170,18 @@ let formal_types_of_function_ptr (function_ptr_typ : Typ.t) actuals =
 
 let apply_unknown_callee_effect_on_actuals ~desc hist actuals astate =
   let unknown_effect = Attribute.UnknownEffect (Model desc, hist) in
+  (* as for a call to a procedure without a summary: callers must also reach what the current
+     procedure linked below an actual before the call *)
+  let add_unknown_effect_to_linked_pre_values =
+    PulseOperations.add_unknown_effect_to_linked_pre_values astate (Model desc) hist
+  in
   let astate =
     List.fold actuals ~init:astate ~f:(fun acc (actual, typ) ->
         let acc =
           if Config.pulse_havoc_arguments && Typ.is_pointer typ && not (Typ.is_ptr_to_const typ)
-          then AbductiveDomain.apply_unknown_effect hist actual acc
+          then
+            add_unknown_effect_to_linked_pre_values actual acc
+            |> AbductiveDomain.apply_unknown_effect hist actual
           else acc
         in
         AddressAttributes.add_one actual unknown_effect acc )
@@ -204,7 +211,7 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
             (ValueOrigin.addr_hist function_ptr)
             Dereference astate
         in
-        let desc = Procname.to_string BuiltinDecl.__call_c_function_ptr in
+        let desc = PulseOperations.unresolved_function_pointer_call_desc in
         let hist = Hist.single_event (Hist.call_event path location desc) in
         let astate = PulseOperations.havoc_id ret_id hist astate in
         let astate =
