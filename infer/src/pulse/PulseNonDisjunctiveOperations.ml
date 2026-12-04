@@ -877,8 +877,223 @@ let mark_copies_of_moved_sources path location pname actuals (astate_n, astate) 
       None
 
 
-let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~astates_before astates
-    astate_n =
+(* The containers whose observers Pulse models from what it knows of their contents, and whose move
+   leaves the moved-from object empty. *)
+let modeled_containers =
+  QualifiedCppName.Match.of_fuzzy_qual_names ["std::basic_string"; "std::vector"]
+
+
+(* The implicitly-declared move constructor moves each member in turn. A user-written one may leave
+   any member as it was, and a class without a move constructor is copied. *)
+let has_memberwise_move tenv name =
+  match Tenv.lookup tenv name with
+  | Some {Struct.methods; dummy= false} ->
+      List.exists methods ~f:(fun {Struct.name= constructor} ->
+          Procname.is_constructor constructor
+          && Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
+              attrs.is_cpp_move_ctor && attrs.is_cpp_implicit && not attrs.is_cpp_deleted ) )
+  | _ ->
+      false
+
+
+let declared_field_typ tenv name field =
+  if Typ.Name.equal (Fieldname.get_class_name field) name then
+    Tenv.lookup tenv name
+    |> Option.bind ~f:(fun {Struct.fields} ->
+        List.find_map fields ~f:(fun {Struct.name= declared; typ} ->
+            Option.some_if (Fieldname.equal declared field) typ ) )
+  else None
+
+
+(* A memberwise move moves a member or an array element only if it is neither const nor volatile:
+   a const member is copied. *)
+let is_movable_member (typ : Typ.t) = not (Typ.is_const typ.quals || Typ.is_volatile typ.quals)
+
+(* Does moving an object of type [typ] empty the container at [accesses] in it? Only when each
+   enclosing level moves memberwise and every member on the way is moved rather than copied. *)
+let rec is_emptied_by_move tenv (typ : Typ.t) (accesses : Access.t list) =
+  match (accesses, typ.desc) with
+  | [], Tstruct (CppClass {name}) ->
+      QualifiedCppName.Match.match_qualifiers modeled_containers name
+  | FieldAccess field :: accesses, Tstruct (CppClass _ as name) when has_memberwise_move tenv name
+    ->
+      declared_field_typ tenv name field
+      |> Option.exists ~f:(fun typ ->
+          is_movable_member typ && is_emptied_by_move tenv typ accesses )
+  | ArrayAccess _ :: accesses, Tarray {elt} ->
+      is_movable_member elt && is_emptied_by_move tenv elt accesses
+  | _ ->
+      false
+
+
+(* the accesses leading from [root] to [target] through the fields and the inline array elements of
+   the object at [root], never through a pointer it holds *)
+let accesses_within_object astate ~root ~target =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let target = get_repr target in
+  let rec search visited = function
+    | [] ->
+        None
+    | (addr, rev_accesses) :: to_explore ->
+        if AbstractValue.equal (get_repr addr) target then Some (List.rev rev_accesses)
+        else if AbstractValue.Set.mem addr visited then search visited to_explore
+        else
+          let visited = AbstractValue.Set.add addr visited in
+          Memory.fold_edges addr astate ~init:to_explore ~f:(fun to_explore (access, (dest, _)) ->
+              match (access : Access.t) with
+              | FieldAccess _ | ArrayAccess _ ->
+                  (dest, access :: rev_accesses) :: to_explore
+              | Dereference ->
+                  to_explore )
+          |> search visited
+  in
+  search AbstractValue.Set.empty [(root, [])]
+
+
+(* Does the history record a local event after [after] and before [before]? Its local events are in
+   decreasing timestamp order from its head; the timestamps inside the calls it records belong to the
+   callees. *)
+let rec has_local_event_between ~(after : Timestamp.t) ~(before : Timestamp.t)
+    (hist : ValueHistory.t) =
+  let is_between (timestamp : Timestamp.t) =
+    (after :> int) < (timestamp :> int) && (timestamp :> int) < (before :> int)
+  in
+  match hist with
+  | ValueHistory.Epoch ->
+      false
+  | Sequence (event, hist) ->
+      let timestamp = ValueHistory.timestamp_of_event event in
+      is_between timestamp
+      || ((before :> int) <= (timestamp :> int) && has_local_event_between ~after ~before hist)
+  | UnknownCall {timestamp} ->
+      is_between timestamp
+  | BinaryOp (_, hist1, hist2) ->
+      has_local_event_between ~after ~before hist1 || has_local_event_between ~after ~before hist2
+  | FromCellIds (_, hist) ->
+      has_local_event_between ~after ~before hist
+  | Multiplex hists ->
+      List.exists hists ~f:(has_local_event_between ~after ~before)
+
+
+(* Was anything reachable from [addr] written between the copy and this call? This includes the
+   values an unknown call replaced, which get no [WrittenTo] attribute when the callee is a
+   constructor or an assignment operator. *)
+let is_written_since_copy ~(copied : Timestamp.t) ~(call : Timestamp.t) addr astate =
+  AbductiveDomain.reachable_addresses_from (Seq.return addr) astate `Post
+  |> AbstractValue.Set.exists (fun addr ->
+      Option.exists (AddressAttributes.get_written_to addr astate)
+        ~f:(fun ((written : Timestamp.t), _) -> (copied :> int) < (written :> int) )
+      || Memory.exists_edge addr astate ~f:(fun (_, (_, hist)) ->
+          has_local_event_between ~after:copied ~before:call hist ) )
+
+
+(* The modeled observers of a container whose result its move changes: the size of a moved-from
+   container is zero, and it is empty. *)
+let observation_of_callee pname =
+  match Procname.get_class_type_name pname with
+  | Some (CppClass {name}) when QualifiedCppName.Match.match_qualifiers modeled_containers name -> (
+    match Procname.get_method pname with
+    | "size" | "length" ->
+        Some `Size
+    | "empty" ->
+        Some `Empty
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+(* Is the result proven to differ from what the observer gives on a moved-from container? A result
+   the model leaves unknown is not. *)
+let is_proven_changed observation ret_value astate =
+  let is_unsat = function Sat _ -> false | Unsat _ -> true in
+  match observation with
+  | `Size ->
+      is_unsat (PulseArithmetic.prune_eq_zero ret_value astate)
+  | `Empty ->
+      is_unsat (PulseArithmetic.prune_ne_zero ret_value astate)
+
+
+(* Is the result assigned to [ret_id] returned as it is by the procedure, in the call's node or in
+   the ones that directly follow it? The return type must keep every value apart: an integer as wide
+   as the size type for a size, any integer for an emptiness. *)
+let is_returned_directly integer_type_widths proc_desc node observation ret_id =
+  let rec is_result (exp : Exp.t) =
+    match exp with Var id -> Ident.equal id ret_id | Cast (_, exp) -> is_result exp | _ -> false
+  in
+  let keeps_values =
+    match ((Procdesc.get_ret_type proc_desc).desc, observation) with
+    | Tint ikind, `Size ->
+        IntegerWidths.width_of_ikind integer_type_widths ikind
+        >= IntegerWidths.width_of_ikind integer_type_widths IULong
+    | Tint _, `Empty ->
+        true
+    | _ ->
+        false
+  in
+  keeps_values
+  && List.exists (node :: Procdesc.Node.get_succs node) ~f:(fun node ->
+      Instrs.exists (Procdesc.Node.get_instrs node) ~f:(fun (instr : Sil.instr) ->
+          match instr with
+          | Store {e1= Lvar pvar; e2} ->
+              Pvar.is_return pvar && is_result e2
+          | _ ->
+              false ) )
+
+
+(* A copy into an intermediate can be a move only if nothing needs the source after it. Uses of the
+   whole variable are checked when reporting. Here we look for one observation of a part of the
+   source that the move would surely change: the procedure returns the size or the emptiness of a
+   container in the source object that a memberwise move empties, and on every path that made the
+   copy and observes the container unwritten since then, the result is proven to differ from a
+   moved-from container's. A model that only splits the unknown cases does not prove it. Any other
+   read of the source, including one whose result is stored, compared or passed on, leaves the
+   advice in place. *)
+let mark_copies_with_source_read integer_type_widths tenv proc_desc node path location pname
+    ~ret:(ret_id, _) actuals astates astate_n =
+  match (observation_of_callee pname, actuals) with
+  | Some observation, (this, _) :: _
+    when is_returned_directly integer_type_widths proc_desc node observation ret_id ->
+      let observes_source (copied_into, _, source, source_typ, copied) astate observed =
+        Option.exists
+          (AddressAttributes.get_copied_into source astate)
+          ~f:(Attribute.CopiedInto.equal copied_into)
+        && Option.exists
+             (accesses_within_object astate ~root:source ~target:observed)
+             ~f:(is_emptied_by_move tenv (Typ.strip_ptr source_typ))
+        && not (is_written_since_copy ~copied ~call:path.PathContext.timestamp observed astate)
+      in
+      let observations =
+        List.filter_map astates ~f:(function
+          | ExecutionDomain.ContinueProgram astate ->
+              try_eval path location this astate
+              |> Option.map ~f:(fun (astate, observed) ->
+                  let is_changed =
+                    PulseOperations.read_id ret_id astate
+                    |> Option.exists ~f:(fun (ret_value, _) ->
+                        is_proven_changed observation ret_value astate )
+                  in
+                  (astate, observed, is_changed) )
+          | _ ->
+              None )
+      in
+      List.fold (NonDisjDomain.get_copies_of_variables astate_n) ~init:astate_n
+        ~f:(fun astate_n ((copied_into, pvar, _, _, _) as copy) ->
+          let observing =
+            List.filter observations ~f:(fun (astate, observed, _) ->
+                observes_source copy astate observed )
+          in
+          if
+            (not (List.is_empty observing))
+            && List.for_all observing ~f:(fun (_, _, is_changed) -> is_changed)
+          then NonDisjDomain.mark_source_read copied_into pvar astate_n
+          else astate_n )
+  | _ ->
+      astate_n
+
+
+let call integer_type_widths tenv proc_desc node path loc ~call_exp ~ret ~actuals ~astates_before
+    astates astate_n =
   match (call_exp : Exp.t) with
   | Const (Cfun pname) | Closure {name= pname} ->
       let astate_n =
@@ -902,6 +1117,10 @@ let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~as
                     (astate, (actual, address) :: addresses) )
               in
               NonDisjDomain.mark_intermediates_with_shared_source addresses astate astate_n )
+      in
+      let astate_n =
+        mark_copies_with_source_read integer_type_widths tenv proc_desc node path loc pname ~ret
+          actuals astates astate_n
       in
       (* the paths that reach the end of the scope of the copy may not include this assignment,
          e.g. when it is in a loop whose condition is an unknown call on the copy, which Pulse

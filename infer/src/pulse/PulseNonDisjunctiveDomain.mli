@@ -111,6 +111,16 @@ val mark_intermediate_with_moved_source : Var.t -> t -> t
     is moved from after the copy, so moving at the copy would empty the source before the later move
     reads it. *)
 
+val get_copies_of_variables :
+  t -> (Attribute.CopiedInto.t * Pvar.t * AbstractValue.t * Typ.t * Timestamp.t) list
+(** The copies into an intermediate whose source is a variable not yet known to be observed after
+    the copy: the intermediate, which identifies the copy site, the variable, the address and the
+    type of the source, and when the copy was made. *)
+
+val mark_source_read : Attribute.CopiedInto.t -> Pvar.t -> t -> t
+(** Do not report this copy of the variable: a path that made it then observes a part of the source
+    that moving it instead would change. *)
+
 val add_field : Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
 
 val add_parameter : Var.t -> parameter_spec_t -> t -> t

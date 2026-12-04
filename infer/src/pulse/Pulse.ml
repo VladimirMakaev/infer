@@ -2674,7 +2674,7 @@ module PulseTransferFunctions = struct
             let pname = Procdesc.get_proc_name proc_desc in
             let integer_type_widths = Exe_env.get_integer_type_widths pname in
             PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path loc
-              ~call_exp ~actuals ~astates_before astates astate_n
+              ~call_exp ~ret ~actuals ~astates_before astates astate_n
           in
           let astate_n =
             List.fold closure_calls ~init:astate_n

@@ -29,6 +29,7 @@ val call :
   -> PathContext.t
   -> Location.t
   -> call_exp:Exp.t
+  -> ret:Ident.t * Typ.t
   -> actuals:(Exp.t * Typ.t) list
   -> astates_before:AbductiveDomain.t list
   -> ExecutionDomain.t list

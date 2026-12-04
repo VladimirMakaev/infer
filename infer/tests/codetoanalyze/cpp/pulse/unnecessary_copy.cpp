@@ -1801,6 +1801,385 @@ void intermediate_copy_of_field_unused_bad(const std::string& h) {
   modify_string_arg(info.hash);
 }
 
+#include <cstddef>
+#include <forward_list>
+
+struct Record {
+  std::vector<int> values;
+  std::string name;
+  int count;
+};
+
+struct RecordAndTag {
+  Record record;
+  std::string tag;
+};
+
+Record make_record();
+Record make_known_record() { return Record{std::vector<int>{3, 5, 7}, "abc", 1}; }
+RecordAndTag make_known_record_and_tag() {
+  return RecordAndTag{Record{std::vector<int>{3, 5, 7}, "abc", 1}, "tag"};
+}
+void consume_record(Record r);
+void consume_record_and_tag(RecordAndTag x);
+void consume_values(std::vector<int> v);
+
+// moving `r` into the argument would empty `r.values`, whose size is returned
+std::size_t intermediate_copy_then_known_size_returned_ok() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.values.size();
+}
+
+std::size_t intermediate_copy_then_known_length_returned_ok() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.name.length();
+}
+
+bool intermediate_copy_then_known_emptiness_returned_ok() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.values.empty();
+}
+
+std::size_t intermediate_copy_then_nested_known_size_returned_ok() {
+  RecordAndTag x = make_known_record_and_tag();
+  consume_record_and_tag(x);
+  return x.record.values.size();
+}
+
+std::size_t intermediate_copy_of_field_then_known_size_returned_ok() {
+  Record r = make_known_record();
+  consume_values(r.values);
+  return r.values.size();
+}
+
+std::size_t intermediate_copy_then_size_of_local_returned_ok() {
+  Record r{std::vector<int>{3, 5, 7}, "abc", 1};
+  consume_record(r);
+  return r.values.size();
+}
+
+std::size_t intermediate_copy_then_size_returned_through_alias_ok() {
+  Record r = make_known_record();
+  const std::vector<int>& alias = r.values;
+  consume_record(r);
+  return alias.size();
+}
+
+// the source was checked to be non-empty before the copy
+std::size_t intermediate_copy_of_checked_source_then_size_returned_ok() {
+  Record r = make_record();
+  if (r.values.empty()) {
+    return 0;
+  }
+  consume_record(r);
+  return r.values.size();
+}
+
+bool intermediate_copy_of_checked_source_then_emptiness_returned_ok() {
+  Record r = make_record();
+  if (r.name.empty()) {
+    return false;
+  }
+  consume_record(r);
+  return r.name.empty();
+}
+
+// FP: moving `r` would empty `r.values`, but nothing proves that `r.values` is not empty already
+std::size_t FP_intermediate_copy_then_unknown_size_returned_ok() {
+  Record r = make_record();
+  consume_record(r);
+  return r.values.size();
+}
+
+// FP: moving `r` would make `r.values` empty, but nothing proves that it is not empty already: the
+// model only considers both cases
+bool FP_intermediate_copy_then_unknown_emptiness_returned_ok() {
+  Record r = make_record();
+  consume_record(r);
+  return r.values.empty();
+}
+
+// FP: the size feeds the result, but only a result returned as it is is matched
+std::size_t FP_intermediate_copy_then_known_size_added_ok() {
+  Record r = make_known_record();
+  consume_record(r);
+  return 1 + r.values.size();
+}
+
+// FP: `use_string` reads `r.name`, but what a callee does with a const reference is not known here
+void FP_intermediate_copy_then_field_passed_by_const_ref_ok() {
+  Record r = make_known_record();
+  consume_record(r);
+  use_string(r.name);
+}
+
+// the move copies `r.count`, so the read sees the same value and moving is fine
+int intermediate_copy_then_scalar_returned_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.count;
+}
+
+int intermediate_copy_then_no_read_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  return 0;
+}
+
+Record make_record_without_values() { return Record{std::vector<int>(), "", 0}; }
+
+// `r.values` is empty already, so moving `r` leaves the returned result as it was
+std::size_t intermediate_copy_then_size_of_empty_field_returned_bad() {
+  Record r = make_record_without_values();
+  consume_record(r);
+  return r.values.size();
+}
+
+bool intermediate_copy_then_emptiness_of_empty_field_returned_bad() {
+  Record r = make_record_without_values();
+  consume_record(r);
+  return r.name.empty();
+}
+
+// an `int` return may not keep every size apart
+int intermediate_copy_then_size_returned_narrowed_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.values.size();
+}
+
+// the returned size is of the vector assigned after the copy
+std::size_t intermediate_copy_then_size_of_overwritten_field_returned_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  r.values.assign(2, 1);
+  return r.values.size();
+}
+
+// the size is returned on a path that did not make the copy
+std::size_t intermediate_copy_then_size_returned_on_other_path_bad(bool take) {
+  Record r = make_known_record();
+  if (take) {
+    consume_record(r);
+  }
+  if (!take) {
+    return r.values.size();
+  }
+  return 0;
+}
+
+// only the copy in the first branch is observed
+std::size_t intermediate_copies_in_exclusive_branches_bad(bool observe) {
+  Record r = make_known_record();
+  if (observe) {
+    consume_record(r);
+    return r.values.size();
+  } else {
+    consume_record(r);
+    return 0;
+  }
+}
+
+// `r.name` only shares the prefix `r` with the copied `r.values`, so moving is fine
+std::size_t intermediate_copy_of_field_then_sibling_size_returned_bad() {
+  Record r = make_known_record();
+  consume_values(r.values);
+  return r.name.size();
+}
+
+struct RecordAndPointer {
+  std::vector<int> values;
+  Record* other;
+};
+
+RecordAndPointer make_record_and_pointer();
+void consume_record_and_pointer(RecordAndPointer x);
+
+// the move copies the pointer and leaves what it points to alone
+std::size_t intermediate_copy_then_size_returned_through_pointer_member_bad() {
+  RecordAndPointer x = make_record_and_pointer();
+  consume_record_and_pointer(x);
+  return x.other->values.size();
+}
+
+struct RecordWithConstValues {
+  std::vector<int> values;
+  const std::vector<int> fixed;
+};
+
+RecordWithConstValues make_record_with_const_values() {
+  return RecordWithConstValues{std::vector<int>{1}, std::vector<int>{2, 3}};
+}
+void consume_record_with_const_values(RecordWithConstValues x);
+
+// a const member is copied by the move, so its size is the same afterwards
+std::size_t intermediate_copy_then_size_of_const_member_returned_bad() {
+  RecordWithConstValues x = make_record_with_const_values();
+  consume_record_with_const_values(x);
+  return x.fixed.size();
+}
+
+struct NameKeptByHand {
+  NameKeptByHand() : name("kept"), values{3, 5, 7} {}
+  NameKeptByHand(const NameKeptByHand& other) : name(other.name), values(other.values) {}
+  NameKeptByHand(NameKeptByHand&& other) noexcept
+      : name(other.name), values(std::move(other.values)) {}
+  std::string name;
+  std::vector<int> values;
+};
+
+NameKeptByHand make_name_kept_by_hand() { return NameKeptByHand(); }
+void consume_name_kept_by_hand(NameKeptByHand x);
+
+// the move constructor written by hand copies `x.name`, so it is unchanged
+std::size_t intermediate_copy_then_size_of_part_kept_by_hand_returned_bad() {
+  NameKeptByHand x = make_name_kept_by_hand();
+  consume_name_kept_by_hand(x);
+  return x.name.size();
+}
+
+struct NameMovedByHand {
+  NameMovedByHand() : name("moved"), values{3, 5, 7} {}
+  NameMovedByHand(const NameMovedByHand& other) : name(other.name), values(other.values) {}
+  NameMovedByHand(NameMovedByHand&& other) noexcept
+      : name(std::move(other.name)), values(std::move(other.values)) {}
+  std::string name;
+  std::vector<int> values;
+};
+
+NameMovedByHand make_name_moved_by_hand() { return NameMovedByHand(); }
+void consume_name_moved_by_hand(NameMovedByHand x);
+
+// FP: the move constructor written by hand empties `x.name`, but what such a constructor moves is
+// not known here
+std::size_t FP_intermediate_copy_then_size_of_part_moved_by_hand_returned_ok() {
+  NameMovedByHand x = make_name_moved_by_hand();
+  consume_name_moved_by_hand(x);
+  return x.name.size();
+}
+
+// the observations below do not decide what is returned
+std::size_t intermediate_copy_then_dead_size_store_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  std::size_t n = r.values.size();
+  n = 0;
+  return n;
+}
+
+bool intermediate_copy_then_dead_emptiness_store_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  bool empty = r.values.empty();
+  empty = false;
+  return empty;
+}
+
+std::size_t intermediate_copy_then_dead_size_store_in_loop_bad(bool repeat) {
+  Record r = make_known_record();
+  consume_record(r);
+  std::size_t total = 0;
+  for (int i = 0; i < (repeat ? 2 : 1); ++i) {
+    std::size_t n = r.values.size();
+    n = 0;
+    total += n;
+  }
+  return total;
+}
+
+bool intermediate_copy_then_length_compared_to_unreached_bound_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  return r.name.length() == 17;
+}
+
+int intermediate_copy_then_size_compared_to_checked_bound_bad() {
+  Record r = make_known_record();
+  if (r.values.size() < 100) {
+    consume_record(r);
+    return r.values.size() < 100;
+  }
+  return -1;
+}
+
+int ignore_size(std::size_t) { return 4; }
+
+int intermediate_copy_then_size_passed_to_ignoring_callee_bad() {
+  Record r = make_known_record();
+  consume_record(r);
+  return ignore_size(r.values.size());
+}
+
+std::size_t intermediate_copy_then_size_masked_on_copy_path_bad(bool take) {
+  Record r = make_known_record();
+  if (take) {
+    consume_record(r);
+  }
+  std::size_t n = r.values.size();
+  return take ? 0 : n;
+}
+
+std::size_t intermediate_copy_then_alias_size_masked_bad() {
+  Record r = make_known_record();
+  const std::vector<int>& alias = r.values;
+  consume_record(r);
+  return alias.size() % 1;
+}
+
+struct RecordWithList {
+  std::vector<int> values;
+  std::forward_list<int> items;
+};
+
+void consume_record_with_list(RecordWithList x);
+
+// the empty list stays empty, and its emptiness is not modeled
+bool intermediate_copy_then_emptiness_of_empty_list_returned_bad() {
+  RecordWithList x{std::vector<int>{3, 5, 7}, std::forward_list<int>()};
+  consume_record_with_list(x);
+  return x.items.empty();
+}
+
+struct RecordHolder {
+  Record record;
+};
+
+// copies into a field are left as they were: the field does not tell the copy sites apart
+std::size_t field_copy_observed_then_copied_again_bad() {
+  Record r = make_known_record();
+  RecordHolder first{r};
+  std::size_t n = first.record.values.size() + r.name.size();
+  RecordHolder second{r};
+  return n + second.record.values.size();
+}
+
+std::size_t field_copies_in_exclusive_branches_bad(bool observe) {
+  Record r = make_known_record();
+  if (observe) {
+    RecordHolder first{r};
+    return first.record.values.size() + r.name.size();
+  } else {
+    RecordHolder second{r};
+    return second.record.values.size();
+  }
+}
+
+// a field does not tell the two copy sites apart, so the size returned after the first copy must
+// not hide the second, whose source nothing reads afterwards
+std::size_t field_copies_in_exclusive_branches_with_returned_size_bad(bool observe) {
+  Record r = make_known_record();
+  if (observe) {
+    RecordHolder first{r};
+    return r.values.size();
+  } else {
+    RecordHolder second{r};
+    return 0;
+  }
+}
+
 class Text {
  public:
   Text(const Text& other);
