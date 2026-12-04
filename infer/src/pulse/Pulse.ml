@@ -1665,7 +1665,7 @@ module PulseTransferFunctions = struct
               let model = PulseModelsDSL.Syntax.start_model monadic_dsl in
               OCamlModel (model, callee_pname)
           | None ->
-              PulseModels.dispatch tenv callee_pname func_args
+              PulseModels.dispatch tenv ~call_flags callee_pname func_args
               |> Option.value_map ~default:NoModel ~f:(fun model ->
                   OCamlModel (model, callee_pname) ) ) )
       | None ->

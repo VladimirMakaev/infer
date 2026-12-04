@@ -176,7 +176,8 @@ let call ?(optional_value_caught = false) ~object_name ~method_name ~parameters 
   in
   IRAttributes.store ~proc_desc:None {attrs with formals; ret_type= return_typ} ~analysis:false ;
   let ret = Ident.create_fresh Ident.knormal in
-  match PulseModels.dispatch analysis_data.tenv callee args with
+  let call_flags = {CallFlags.default with cf_optional_value_caught= optional_value_caught} in
+  match PulseModels.dispatch analysis_data.tenv ~call_flags callee args with
   | None ->
       PulseTestObservability.call ~caller ~callee:(Some callee) ~loc:location ~route:"unknown"
         ~reason:"direct_model_unavailable" ;
@@ -191,7 +192,7 @@ let call ?(optional_value_caught = false) ~object_name ~method_name ~parameters 
         ; callee_procname= callee
         ; location
         ; ret= (ret, return_typ)
-        ; call_flags= {CallFlags.default with cf_optional_value_caught= optional_value_caught} }
+        ; call_flags }
       in
       (* [havoc_id] materializes a return only when the SSA binding exists. *)
       let heap =

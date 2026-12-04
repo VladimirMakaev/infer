@@ -5558,6 +5558,151 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(** [std::clamp(v, lo, hi)] on a builtin integer type [T], in one disjunct, for a call whose result
+    is read by value at once ([CallFlags.cf_result_read_by_value]); a volatile [T] and a callee
+    whose definition was captured are not modelled. The result [r] is a function of the three
+    values, so calls on equal values agree, it is stored in a fresh cell, whose address the caller
+    never observes, and it carries the taint of the three operands and their references.
+
+    The library compares the operands as values of [T], while Pulse values are unbounded: an operand
+    is used only if it is a constant, converted into the range of [T], or known to be in that range;
+    the facts below need the operands they mention, and an order involving an unused operand is
+    undecided. Facts on [r], from what the path condition decides:
+    - [hi < lo] (undefined behaviour): none;
+    - [lo <= hi]: [r] is [lo], [hi] or [v] when the comparisons of [v] with the bounds select it,
+      otherwise [lo <= r <= hi], and [r <= v] when [lo <= v];
+    - undecided order: [r <= v] when [lo <= v], since [r] is then the smaller of [v] and [hi]
+      whatever the order. It does not constrain the bounds, so a caller passing reversed bounds
+      still reaches the errors before the call.
+
+    Only decided comparisons add facts. The facts are properties of the result, not conditions
+    tested by the program: they are added to the path condition without making later errors latent.
+*)
+module Clamp = struct
+  let integer_type procname =
+    match (procname : Procname.t) with
+    | C {c_template_args= Template {args= [TType ({desc= Tint ikind} as typ)]}}
+      when not (Typ.is_volatile typ.quals) ->
+        Some ikind
+    | _ ->
+        None
+
+
+  let is_std_on_integer_type (_tenv, procname) qualifier =
+    String.equal qualifier "std"
+    && Option.is_some (integer_type procname)
+    && not
+         ( IRAttributes.load procname
+         |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_defined) )
+
+
+  let integral v_ref lo_ref hi_ref : model =
+    let open PulseModelsDSL.Syntax in
+    start_model
+    @@ fun () ->
+    let* v = load v_ref in
+    let* lo = load lo_ref in
+    let* hi = load hi_ref in
+    let* {callee_procname} = get_data in
+    let* r = fresh () in
+    let operand (x, _) = PulseArithmetic.AbstractValueOperand x in
+    let* () =
+      PulseArithmetic.and_equal (operand r)
+        (FunctionApplicationOperand
+           {f= Formula.Procname callee_procname; actuals= [fst v; fst lo; fst hi]} )
+      |> exec_partial_command
+    in
+    (* a satisfiability query on the path condition alone, which is left unchanged *)
+    let may_op binop x y =
+      exec_pure_operation (fun astate ->
+          Formula.prune_binop ~negated:false binop x y astate.AbductiveDomain.path_condition
+          |> SatUnsat.sat |> Option.is_some )
+    in
+    let range =
+      let open IOption.Let_syntax in
+      let* ikind = integer_type callee_procname in
+      let+ widths = PulseContext.integer_widths () in
+      IntegerWidths.range_of_ikind widths ikind
+    in
+    (* the operand as a value of the type, if it can be known *)
+    let as_value_of_type ((x, hist) as operand_value) =
+      match range with
+      | None ->
+          ret None
+      | Some (lower, upper) -> (
+          let* constant = as_constant_q operand_value in
+          match constant with
+          | Some q when Z.equal (Q.den q) Z.one ->
+              let z = Q.num q in
+              if Z.(leq lower z && leq z upper) then ret (Some operand_value)
+              else
+                let z = Z.(erem (z - lower) (upper - lower + one) + lower) in
+                let* converted =
+                  exec_operation (fun astate ->
+                      let astate, v = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z) in
+                      (v, astate) )
+                in
+                ret (Some (converted, hist))
+          | Some _ ->
+              ret None
+          | None ->
+              let bound z = PulseArithmetic.ConstOperand (Cint (IntLit.of_big_int z)) in
+              let* may_be_below = may_op Lt (AbstractValueOperand x) (bound lower) in
+              if may_be_below then ret None
+              else
+                let* may_be_above = may_op Gt (AbstractValueOperand x) (bound upper) in
+                ret (if may_be_above then None else Some operand_value) )
+    in
+    (* nothing is decided without the lower bound: the other operands are then not examined *)
+    let* lo_t = as_value_of_type lo in
+    let* v_t, hi_t =
+      match lo_t with
+      | None ->
+          ret (None, None)
+      | Some _ ->
+          let* hi_t = as_value_of_type hi in
+          let* v_t = as_value_of_type v in
+          ret (v_t, hi_t)
+    in
+    (* [false] when the comparison cannot be made: it may then hold *)
+    let may binop x y =
+      match (x, y) with Some x, Some y -> may_op binop (operand x) (operand y) | _ -> ret true
+    in
+    let and_le x y =
+      match (x, y) with
+      | Some x, Some y ->
+          PulseArithmetic.and_less_equal (operand x) (operand y) |> exec_partial_command
+      | _ ->
+          ret ()
+    in
+    let and_eq_known x = Option.value_map x ~default:(ret ()) ~f:(and_eq r) in
+    let r_t = Some r in
+    let between_bounds () = and_le lo_t r_t @@> and_le r_t hi_t in
+    let* may_be_ordered = may Le lo_t hi_t in
+    let* may_be_reversed = may Lt hi_t lo_t in
+    let* () =
+      if not may_be_ordered then ret ()
+      else
+        let* may_be_below_lo = may Lt v_t lo_t in
+        let at_most_value = if may_be_below_lo then ret () else and_le r_t v_t in
+        if may_be_reversed then at_most_value
+        else if may_be_below_lo then
+          let* may_reach_lo = may Ge v_t lo_t in
+          if may_reach_lo then between_bounds () else and_eq_known lo_t
+        else
+          let* may_stay_within_hi = may Le v_t hi_t in
+          if not may_stay_within_hi then and_eq_known hi_t
+          else
+            let* may_exceed_hi = may Gt v_t hi_t in
+            if may_exceed_hi then at_most_value @@> between_bounds () else and_eq_known v_t
+    in
+    let* cell = fresh () in
+    let* () = store ~ref:cell r @@> assign_ret cell in
+    data_dependency_to_ret
+      (List.map [v_ref; lo_ref; hi_ref; v; lo; hi] ~f:(fun (value, hist) ->
+           ValueOrigin.Unknown (value, hist) ) )
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -6205,3 +6350,10 @@ let matchers =
   matchers
   @ List.map simple_matchers
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+let result_read_by_value_matchers =
+  let open ProcnameDispatcher.Call in
+  [ +Clamp.is_std_on_integer_type &:: "clamp" $ capt_arg_payload $+ capt_arg_payload
+    $+ capt_arg_payload $--> Clamp.integral ]
+  |> List.map ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
