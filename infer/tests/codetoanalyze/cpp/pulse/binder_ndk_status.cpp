@@ -5,83 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <utility>
-
-// The status object the NDK binder API hands out. The AStatus_* functions live
-// in a shared library, so only these declarations are ever visible and every
-// status a factory returns would otherwise be an unconstrained pointer, leaving
-// both sides of a status check feasible.
-extern "C" {
-struct AStatus;
-typedef struct AStatus AStatus;
-
-enum {
-  STATUS_OK = 0,
-  STATUS_DEAD_OBJECT = -32,
-};
-typedef int binder_status_t;
-
-enum {
-  EX_NONE = 0,
-  EX_SECURITY = -1,
-  EX_ILLEGAL_STATE = -5,
-  EX_SERVICE_SPECIFIC = -8,
-  EX_TRANSACTION_FAILED = -129,
-};
-typedef int binder_exception_t;
-
-AStatus* AStatus_newOk();
-AStatus* AStatus_fromExceptionCode(binder_exception_t exception);
-AStatus* AStatus_fromExceptionCodeWithMessage(binder_exception_t exception,
-                                              const char* message);
-AStatus* AStatus_fromServiceSpecificError(int serviceSpecific);
-AStatus* AStatus_fromStatus(binder_status_t status);
-bool AStatus_isOk(const AStatus* status);
-binder_exception_t AStatus_getExceptionCode(const AStatus* _Nonnull status);
-int AStatus_getServiceSpecificError(const AStatus* status);
-binder_status_t AStatus_getStatus(const AStatus* status);
-void AStatus_delete(AStatus* status);
-}
-
-// The owning wrapper callers actually use. Its bodies are inline in the real
-// header too, so modelling the C functions is enough to make it precise.
-namespace ndk {
-class ScopedAStatus {
- public:
-  explicit ScopedAStatus(AStatus* a = nullptr) : mT(a) {}
-  ~ScopedAStatus() {
-    if (mT != nullptr) AStatus_delete(mT);
-  }
-  ScopedAStatus(ScopedAStatus&& other) noexcept : mT(other.mT) {
-    other.mT = nullptr;
-  }
-  ScopedAStatus(const ScopedAStatus&) = delete;
-
-  AStatus* get() const { return mT; }
-  bool isOk() const { return get() != nullptr && AStatus_isOk(get()); }
-  binder_exception_t getExceptionCode() const {
-    return AStatus_getExceptionCode(get());
-  }
-  int getServiceSpecificError() const {
-    return AStatus_getServiceSpecificError(get());
-  }
-  binder_status_t getStatus() const { return AStatus_getStatus(get()); }
-
-  static ScopedAStatus ok() { return ScopedAStatus(AStatus_newOk()); }
-  static ScopedAStatus fromExceptionCode(binder_exception_t exception) {
-    return ScopedAStatus(AStatus_fromExceptionCode(exception));
-  }
-  static ScopedAStatus fromServiceSpecificError(int serviceSpecific) {
-    return ScopedAStatus(AStatus_fromServiceSpecificError(serviceSpecific));
-  }
-  static ScopedAStatus fromStatus(binder_status_t status) {
-    return ScopedAStatus(AStatus_fromStatus(status));
-  }
-
- private:
-  AStatus* mT;
-};
-} // namespace ndk
+#include "binder_ndk.h"
 
 namespace binder_ndk_status {
 
@@ -225,20 +149,109 @@ void symbolic_exception_code_may_differ_bad(binder_exception_t code) {
   }
 }
 
+// The status an interface call hands back is not null, so describing a failure
+// does not pass null to the _Nonnull accessor. The zero colour matters: the
+// status would otherwise be equal to it on its null branch, and be reported as
+// a null constant.
+binder_exception_t interface_failure_code_ok(aidl::example::ILight* light) {
+  int off = 0;
+  ndk::ScopedAStatus status = light->setColor(off);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
+binder_exception_t implementation_failure_code_ok(
+    aidl::example::LightService* service) {
+  int off = 0;
+  ndk::ScopedAStatus status = service->setColor(off);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
+// TRUE-POSITIVE CONTROL: a status that is null really does pass null.
+binder_exception_t null_status_failure_code_bad() {
+  ndk::ScopedAStatus status(nullptr);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
+// Whether the call succeeded stays unknown: both outcomes remain possible.
+void interface_status_may_be_ok_bad(aidl::example::ILight* light) {
+  ndk::ScopedAStatus status = light->setColor(1);
+  if (status.isOk()) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void interface_status_may_be_not_ok_bad(aidl::example::ILight* light) {
+  ndk::ScopedAStatus status = light->setColor(1);
+  if (!status.isOk()) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The call may still write its out-parameters.
+void interface_out_parameter_written_bad(aidl::example::ILight* light) {
+  int color = 0;
+  ndk::ScopedAStatus status = light->getColor(&color);
+  if (color != 0) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// A method with a body is analysed as it is: this implementation hands back a
+// null status. Constructing it calls the stub's constructor, so the file knows
+// the stub class, while the stub's base template stays only a name.
+class NullLight : public aidl::example::BnLight {
+ public:
+  ndk::ScopedAStatus setColor(int color) override {
+    return ndk::ScopedAStatus();
+  }
+  ndk::ScopedAStatus getColor(int* _aidl_return) override {
+    return ndk::ScopedAStatus::ok();
+  }
+};
+
+binder_exception_t defined_method_null_status_bad() {
+  NullLight light;
+  ndk::ScopedAStatus status = light.setColor(1);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
+// A class that is not an NDK interface keeps an unknown status.
+class OpaqueService {
+ public:
+  virtual ndk::ScopedAStatus setColor(int color) = 0;
+};
+
+binder_exception_t non_interface_status_may_be_null_bad(OpaqueService* service) {
+  int off = 0;
+  ndk::ScopedAStatus status = service->setColor(off);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
 } // namespace binder_ndk_status
 
-// Known false positive. A generated NDK AIDL proxy method has no body in the client's translation
-// unit, so a call to it returns a ScopedAStatus around an unconstrained AStatus*. On the branch
-// where isOk() is false that pointer may be null, and reading the exception code passes null to a
-// _Nonnull parameter. The binder library never returns a null status from such a call. The FP_ row
-// disappears when a call to a body-less method of an ndk::ICInterface returning ScopedAStatus
-// yields a fresh non-null status; the _bad control, an explicitly null status, must stay reported.
-namespace ndk {
-class ICInterface {
- public:
-  virtual ~ICInterface() = default;
-};
-} // namespace ndk
+// A generated NDK AIDL proxy method has no body in the client's translation unit, and the binder
+// library never returns a null status from a call to it: a call to a body-less method of an
+// ndk::ICInterface returning ScopedAStatus yields a fresh non-null status, so reading the
+// exception code on the branch where isOk() is false does not pass null to the _Nonnull
+// parameter. The _bad control, an explicitly null status, stays reported.
 
 namespace binder_ndk_status {
 
@@ -252,8 +265,8 @@ class ILightsLike : public ndk::ICInterface {
   virtual ndk::ScopedAStatus setLight(int id, const LightState& state) = 0;
 };
 
-// The null is reported because the pruned status equals the 0 stored in state.color.
-binder_exception_t FP_aidl_call_exception_code_ok(ILightsLike* lights) {
+// The pruned status is not the 0 stored in state.color.
+binder_exception_t aidl_call_exception_code_ok(ILightsLike* lights) {
   LightState state;
   state.color = 0;
   state.mode = 1;
