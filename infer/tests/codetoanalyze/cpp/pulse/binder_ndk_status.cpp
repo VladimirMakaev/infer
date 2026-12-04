@@ -37,7 +37,7 @@ AStatus* AStatus_fromExceptionCodeWithMessage(binder_exception_t exception,
 AStatus* AStatus_fromServiceSpecificError(int serviceSpecific);
 AStatus* AStatus_fromStatus(binder_status_t status);
 bool AStatus_isOk(const AStatus* status);
-binder_exception_t AStatus_getExceptionCode(const AStatus* status);
+binder_exception_t AStatus_getExceptionCode(const AStatus* _Nonnull status);
 int AStatus_getServiceSpecificError(const AStatus* status);
 binder_status_t AStatus_getStatus(const AStatus* status);
 void AStatus_delete(AStatus* status);
@@ -223,6 +223,50 @@ void symbolic_exception_code_may_differ_bad(binder_exception_t code) {
     int* p = nullptr;
     *p = 1;
   }
+}
+
+} // namespace binder_ndk_status
+
+// Known false positive. A generated NDK AIDL proxy method has no body in the client's translation
+// unit, so a call to it returns a ScopedAStatus around an unconstrained AStatus*. On the branch
+// where isOk() is false that pointer may be null, and reading the exception code passes null to a
+// _Nonnull parameter. The binder library never returns a null status from such a call. The FP_ row
+// disappears when a call to a body-less method of an ndk::ICInterface returning ScopedAStatus
+// yields a fresh non-null status; the _bad control, an explicitly null status, must stay reported.
+namespace ndk {
+class ICInterface {
+ public:
+  virtual ~ICInterface() = default;
+};
+} // namespace ndk
+
+namespace binder_ndk_status {
+
+struct LightState {
+  int color;
+  int mode;
+};
+
+class ILightsLike : public ndk::ICInterface {
+ public:
+  virtual ndk::ScopedAStatus setLight(int id, const LightState& state) = 0;
+};
+
+// The null is reported because the pruned status equals the 0 stored in state.color.
+binder_exception_t FP_aidl_call_exception_code_ok(ILightsLike* lights) {
+  LightState state;
+  state.color = 0;
+  state.mode = 1;
+  ndk::ScopedAStatus status = lights->setLight(1, state);
+  if (!status.isOk()) {
+    return status.getExceptionCode();
+  }
+  return EX_NONE;
+}
+
+binder_exception_t explicit_null_status_exception_code_bad() {
+  ndk::ScopedAStatus status(nullptr);
+  return status.getExceptionCode();
 }
 
 } // namespace binder_ndk_status
