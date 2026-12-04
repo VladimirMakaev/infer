@@ -213,7 +213,10 @@ end
 (** build a disjunctive domain and transfer functions *)
 module MakeDisjunctiveTransferFunctions
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) =
+    (DConfig :
+      TransferFunctions.DisjunctiveConfig
+        with type disjunct = T.DisjDomain.t
+         and type non_disj = T.NonDisjDomain.t) =
 struct
   module CFG = T.CFG
 
@@ -351,6 +354,31 @@ struct
               L.debug Analysis Quiet "[LOOP INVARIANT]     widen at %a = %a@\n" Procdesc.Node.pp
                 node pp_active_in_disjs (fst next) ) ;
         res
+
+
+    (* the accounting as it was after the last node's post: whatever it gained since then was
+       discarded at the head now being widened, by the join of its predecessors or by the widening *)
+    let metadata_after_last_post =
+      AnalysisGlobalState.make_dls ~init:(fun () -> DisjunctiveMetadata.empty)
+
+
+    let widen =
+      match DConfig.observe_widen with
+      | None ->
+          widen
+      | Some observe ->
+          fun ~prev ~next ~num_iters ->
+            let result = widen ~prev ~next ~num_iters in
+            let before = DLS.get metadata_after_last_post in
+            let now = DLS.get DisjunctiveMetadata.proc_metadata in
+            let rejected =
+              now.DisjunctiveMetadata.dropped_disjuncts
+              > before.DisjunctiveMetadata.dropped_disjuncts
+              || now.interrupted_loops > before.interrupted_loops
+            in
+            Option.iter (AnalysisState.get_node ()) ~f:(fun node ->
+                observe node ~rejected (fst result) ) ;
+            result
 
 
     let pp_ (pp_kind : Pp.print_kind) f (disjuncts, non_disj) =
@@ -542,6 +570,20 @@ struct
         T.non_disj_of_non_executable disjuncts non_disj_astates
     in
     (disjuncts, non_disjunct)
+
+
+  let exec_node_instrs =
+    match DConfig.observe_post with
+    | None ->
+        exec_node_instrs
+    | Some observe ->
+        fun old_state_opt ~exec_instr pre instrs ->
+          let ((disjuncts, non_disj) as post) =
+            exec_node_instrs old_state_opt ~exec_instr pre instrs
+          in
+          Option.iter (AnalysisState.get_node ()) ~f:(fun node -> observe node disjuncts non_disj) ;
+          DLS.set Domain.metadata_after_last_post (DLS.get DisjunctiveMetadata.proc_metadata) ;
+          post
 
 
   let pp_session_name node f = T.pp_session_name node f
@@ -960,7 +1002,10 @@ module MakeWTO (T : TransferFunctions.SIL) = MakeWTONode (SimpleNodeTransferFunc
 
 module MakeDisjunctive
     (T : TransferFunctions.DisjReady)
-    (DConfig : TransferFunctions.DisjunctiveConfig) =
+    (DConfig :
+      TransferFunctions.DisjunctiveConfig
+        with type disjunct = T.DisjDomain.t
+         and type non_disj = T.NonDisjDomain.t) =
 struct
   module DisjunctiveTransferFunctions = MakeDisjunctiveTransferFunctions (T) (DConfig)
   include MakeWTONode (DisjunctiveTransferFunctions)

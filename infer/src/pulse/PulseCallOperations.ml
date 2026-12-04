@@ -265,6 +265,22 @@ let matches_iter =
     ; "__gnu_cxx::__normal_iterator" ]
 
 
+exception Unknown_fallback
+
+let unknown_fallback_forbidden = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
+let without_unknown_fallback ~f =
+  let saved = DLS.get unknown_fallback_forbidden in
+  Exn.protect
+    ~finally:(fun () -> DLS.set unknown_fallback_forbidden saved)
+    ~f:(fun () ->
+      DLS.set unknown_fallback_forbidden true ;
+      f () )
+
+
+(** a callee with a summary is about to be treated as unknown *)
+let check_unknown_fallback () = if DLS.get unknown_fallback_forbidden then raise Unknown_fallback
+
 module GlobalForStats = struct
   type t = {node_is_not_stuck: bool; one_call_is_stuck: bool}
 
@@ -1712,6 +1728,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   let non_disj_caller = record_direct_call non_disj_caller in
   match analyze_dependency callee_pname with
   | Ok _ when is_arity_mismatch_with_c_definition call_flags callee_pname ~actuals ->
+      check_unknown_fallback () ;
       L.d_printfln_escaped ~color:Orange
         "The formals of %a cannot be matched with the %d actuals, treating the call as unknown"
         Procname.pp callee_pname (List.length actuals) ;
@@ -1747,6 +1764,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
              knowing what the call did, so fall back to the unknown-call model. This is not
              guarded by [pulse_force_continue]: that option is about a callee with no normal
              post, whereas here the summary is fine and it is the application that failed. *)
+          check_unknown_fallback () ;
           L.d_printfln_escaped ~color:Orange
             "Could not apply the summary of %a, treating the call as unknown" Procname.pp
             callee_pname ;
@@ -1761,6 +1779,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           (* When a function call does not have a post of type ContinueProgram, we may want to treat
              the call as unknown to make the analysis continue. This may introduce false positives but
              could uncover additional true positives too. *)
+          check_unknown_fallback () ;
           L.d_printfln_escaped ~color:Orange
             "No disjuncts of type ContinueProgram, treating the call to %a as unknown" Procname.pp
             callee_pname ;

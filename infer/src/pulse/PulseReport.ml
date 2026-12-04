@@ -24,6 +24,27 @@ let register_conditional report =
   Option.iter (DLS.get reporting_scope) ~f:(fun scope -> scope.pending <- report :: scope.pending)
 
 
+(* Diagnostics of a procedure-local auxiliary loop continuation (see [Pulse]) are held apart from
+   the procedure's: [log] collects them until the analysis of the procedure keeps or drops the
+   origin, and its leak candidates never take the place of an ordinary one. *)
+type auxiliary = {origin: string; log: Errlog.t}
+
+let auxiliary_scope : auxiliary option DLS.key = AnalysisGlobalState.make_dls ~init:(fun () -> None)
+
+let in_auxiliary_scope auxiliary ~f =
+  let saved_auxiliary = DLS.get auxiliary_scope in
+  let saved_scope = DLS.get reporting_scope in
+  (* an auxiliary state cannot expose the procedure's pending conditional reports, nor add any *)
+  DLS.set reporting_scope
+    (Option.map saved_scope ~f:(fun scope -> {scope with pending= []; exposed= false})) ;
+  DLS.set auxiliary_scope (Some auxiliary) ;
+  Exn.protect
+    ~finally:(fun () ->
+      DLS.set auxiliary_scope saved_auxiliary ;
+      DLS.set reporting_scope saved_scope )
+    ~f
+
+
 let current_specialization () =
   Option.bind (DLS.get reporting_scope) ~f:(fun scope -> scope.specialization)
 
@@ -217,6 +238,7 @@ type deferred_leak =
   ; issue_type: IssueType.t
   ; message: string
   ; node: Procdesc.Node.t option
+  ; auxiliary_origin: string option
   ; emit: unit -> bool }
 
 let deferred_leaks : deferred_leak list ref DLS.key =
@@ -260,7 +282,15 @@ let defer_leak deferred =
     equal_leak_key deferred.leak other.leak
     && IssueType.equal deferred.issue_type other.issue_type
     && String.equal deferred.message other.message
+    && Option.equal String.equal deferred.auxiliary_origin other.auxiliary_origin
   in
+  (* An allocation the ordinary analysis reports is reported where it does: an auxiliary candidate
+     of the same allocation is dropped, whichever arrives first. *)
+  let is_ordinary {auxiliary_origin} = Option.is_none auxiliary_origin in
+  if is_ordinary deferred then
+    deferred_leaks :=
+      List.filter !deferred_leaks ~f:(fun other ->
+          is_ordinary other || not (equal_leak_key deferred.leak other.leak) ) ;
   (* Tail-recursive, and [rev_append] puts the prefix back in order. *)
   let rec replace prefix = function
     | [] ->
@@ -275,11 +305,24 @@ let defer_leak deferred =
     | other :: rest ->
         replace (other :: prefix) rest
   in
-  match replace [] !deferred_leaks with
-  | Some candidates ->
-      deferred_leaks := candidates
-  | None ->
-      deferred_leaks := deferred :: !deferred_leaks
+  if
+    (not (is_ordinary deferred))
+    && List.exists !deferred_leaks ~f:(fun other ->
+        is_ordinary other && equal_leak_key deferred.leak other.leak )
+  then ()
+  else
+    match replace [] !deferred_leaks with
+    | Some candidates ->
+        deferred_leaks := candidates
+    | None ->
+        deferred_leaks := deferred :: !deferred_leaks
+
+
+let drop_auxiliary_leaks origin =
+  let deferred = DLS.get deferred_leaks in
+  deferred :=
+    List.filter !deferred ~f:(fun {auxiliary_origin} ->
+        not (Option.exists auxiliary_origin ~f:(String.equal origin)) )
 
 
 let flush_deferred_leaks () =
@@ -490,18 +533,27 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
             extra_trace ltr )
     in
     let dedup_key = Option.map leak ~f:dedup_key_of_leak in
-    let emit () =
+    let emit_into err_log () =
       L.d_printfln ~color:Red "Reporting issue: %a: %s" IssueType.pp issue_type message ;
       Reporting.log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ~ltr ~extras ~autofix
         ?suggestion ?dedup_key Pulse issue_type message
     in
+    let auxiliary = DLS.get auxiliary_scope in
     match leak with
     | Some leak ->
         L.d_printfln "Holding this leak back until the procedure is done: %a at %a" IssueType.pp
           issue_type Location.pp loc ;
-        defer_leak {leak; location= loc; issue_type; message; node= AnalysisState.get_node (); emit}
+        defer_leak
+          { leak
+          ; location= loc
+          ; issue_type
+          ; message
+          ; node= AnalysisState.get_node ()
+          ; auxiliary_origin= Option.map auxiliary ~f:(fun {origin} -> origin)
+          ; emit= emit_into err_log }
     | None ->
-        emit () |> ignore
+        let err_log = Option.value_map auxiliary ~default:err_log ~f:(fun {log} -> log) in
+        emit_into err_log () |> ignore
 
 
 let report analysis_data ~is_suppressed ~latent diagnostic =
