@@ -90,6 +90,8 @@ codetoanalyze/c/pulse/compared_to_null.c, fill_buffer_bad, 8, COMPARED_TO_NULL_A
 codetoanalyze/c/pulse/compound_literal.c, detect_zero_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/c/pulse/compound_literal.c, return_address_of_compound_literal_bad, 0, STACK_VARIABLE_ADDRESS_ESCAPE, no_bucket, ERROR, [variable `infer intermediate variable` accessed here,returned here]
 codetoanalyze/c/pulse/constant_casts.c, minus_one_to_unsigned_char_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/c/pulse/constant_table_loop_exit.c, leak_after_two_entry_table_bad, 9, PULSE_RESOURCE_LEAK, no_bucket, ERROR, [allocation part of the trace starts here,allocated by `open()` here,file descriptor becomes unreachable here]
+codetoanalyze/c/pulse/constant_table_loop_exit.c, leak_after_symbolic_bound_loop_bad, 8, PULSE_RESOURCE_LEAK, no_bucket, ERROR, [allocation part of the trace starts here,allocated by `open()` here,file descriptor becomes unreachable here]
 codetoanalyze/c/pulse/dangling_deref.c, dangling_deref_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `y` declared here,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/dangling_deref.c, intraproc_dangling_deref_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `y` declared here,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/div_mod_literal.c, remainder_can_be_one_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
