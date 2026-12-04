@@ -12,15 +12,12 @@ declare `count_args<int,_int,_int>`(.lvalue_reference *int, .lvalue_reference *i
 
 define test_sizeof_pack() : int {
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: int
-  #node_0: @[16:1]
-      jmp node_1 @[16:1]
-      
-  #node_1: @[16:44]
+  #node_0: @[16:44]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- 1:int @[16:44]
-      jmp node_5 @[16:44]
+      jmp node_1 @[16:44]
       
-  #node_5: @[16:47]
+  #node_1: @[16:47]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <int>) @[16:47]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$1` <- 2:int @[16:47]
       jmp node_4 @[16:47]

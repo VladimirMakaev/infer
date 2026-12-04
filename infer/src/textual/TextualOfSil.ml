@@ -731,17 +731,34 @@ module ProcDescBridge = struct
     in
     let exit_node = P.get_exit_node pdesc in
     let is_exit n = P.Node.equal n exit_node in
-    let is_omitted n =
+    let is_exit_or_sink n =
       is_exit n
       || P.Node.equal_nodekind (P.Node.get_kind n) P.Node.Exit_node
       || P.Node.equal_nodekind (P.Node.get_kind n) P.Node.exn_sink_kind
+    in
+    (* TextualSil gives every procedure a fresh start node that flows into the first Textual block.
+       So the SIL start node is not printed when it is the usual empty node with one successor:
+       that successor is the first block, and the procedure reads back with the same nodes *)
+    let sil_start = P.get_start_node pdesc in
+    let first_node =
+      match P.Node.get_succs sil_start with
+      | [succ]
+        when Instrs.is_empty (P.Node.get_instrs sil_start)
+             && List.is_empty (P.Node.get_preds sil_start)
+             && not (is_exit_or_sink succ) ->
+          succ
+      | _ ->
+          sil_start
+    in
+    let is_omitted n =
+      is_exit_or_sink n || ((not (P.Node.equal first_node sil_start)) && P.Node.equal n sil_start)
     in
     let node_of_sil =
       make_label_of_node ()
       |> NodeBridge.of_sil decls tenv ~instrs ~is_exit ~is_omitted
            ~ret_is_void:(SilTyp.is_void ret_typ)
     in
-    let start_node = P.get_start_node pdesc |> node_of_sil in
+    let start_node = node_of_sil first_node in
     let nodes =
       List.filter (P.get_nodes pdesc) ~f:(fun n -> not (is_omitted n)) |> List.map ~f:node_of_sil
     in

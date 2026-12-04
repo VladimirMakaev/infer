@@ -93,8 +93,6 @@ let%expect_test "a void procedure ends with ret null" =
     {|
     define f() : void {
       #node_0: @?
-          jmp node_1 @?
-      #node_1: @?
           n0 = g() @?
           ret null @?
     f: exit node reachable
@@ -119,8 +117,6 @@ let%expect_test "a return value stored before a later call becomes the ret expre
     define h() : int {
       local x: int
       #node_0: @?
-          jmp node_1 @?
-      #node_1: @?
           n0 = g(&x) @?
           ret 1 @?
     h: exit node reachable

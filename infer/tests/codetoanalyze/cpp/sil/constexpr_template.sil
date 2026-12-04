@@ -21,10 +21,7 @@ type X = {}
 type `lambda_constexpr_template.cpp:22_HASH` = {}
 
 define `lambda_constexpr_template.cpp:22_HASH`.`operator()`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void {
-  #node_0: @[22:11]
-      jmp node_1 @[22:11]
-      
-  #node_1: @[22:15]
+  #node_0: @[22:15]
       n0:int = load &v @[22:19]
       n1 = foo(n0) @[22:15]
       ret null @[22:15]
@@ -65,43 +62,37 @@ define X.isZero(this: *X) : int<bool> {
 
 define use_template() : int {
   local x: X
-  #node_0: @[15:1]
-      jmp node_1 @[15:1]
-      
-  #node_2: @[17:3]
-      n0:X = load &x @[17:10]
-      n1 = X.isZero(&x) @[17:10]
-      jmp node_3 @[17:10]
-      
-  #node_3: @[17:3]
-      ret n1 @[17:3]
-      
-  #node_1: @[16:3]
+  #node_0: @[16:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <X>) @[16:3]
       n2 = X.X(&x) @[16:8]
-      jmp node_2 @[16:8]
+      jmp node_1 @[16:8]
+      
+  #node_1: @[17:3]
+      n0:X = load &x @[17:10]
+      n1 = X.isZero(&x) @[17:10]
+      jmp node_2 @[17:10]
+      
+  #node_2: @[17:3]
+      ret n1 @[17:3]
       
 } @[15:1]
 
 define use_constexpr_lambda() : void {
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: `lambda_constexpr_template.cpp:22_HASH`, x: int
-  #node_0: @[20:1]
-      jmp node_1 @[20:1]
+  #node_0: @[21:3]
+      _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[21:3]
+      store &x <- 10:int @[21:3]
+      jmp node_1 @[21:3]
       
-  #node_2: @[22:3]
+  #node_1: @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <`lambda_constexpr_template.cpp:22_HASH`>) @[22:3]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- "lambda_constexpr_template.cpp:22_HASH::operator()()":`lambda_constexpr_template.cpp:22_HASH` @[22:3]
-      jmp node_3 @[22:3]
+      jmp node_2 @[22:3]
       
-  #node_3: @[22:3]
+  #node_2: @[22:3]
       n2:int = load &x @[22:25]
       n3 = `lambda_constexpr_template.cpp:22_HASH`.`operator()`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, n2) @[22:3]
       ret null @[22:3]
-      
-  #node_1: @[21:3]
-      _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[21:3]
-      store &x <- 10:int @[21:3]
-      jmp node_2 @[21:3]
       
 } @[20:1]
 
