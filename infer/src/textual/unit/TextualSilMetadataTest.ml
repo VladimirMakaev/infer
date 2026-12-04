@@ -138,7 +138,7 @@ let%expect_test "metadata printed by the Textual conversion is read back as meta
     {|
     _ = __sil_metadata_variable_lifetime_begins(&y, <int>) @?
     _ = __sil_metadata_variable_lifetime_begins(&z, <int>, 1) @?
-    _ = __sil_metadata_exit_scope(n0, &y) @?
+    _ = __sil_metadata_exit_scope(n1, &y) @?
     _ = __sil_metadata_nullify(&z) @?
     _ = __sil_metadata_abstract() @?
     _ = __sil_metadata_skip() @?

@@ -757,6 +757,26 @@ module ExpBridge = struct
              expression"
       | Call {proc; args= [Typ typ; exp]} when ProcDecl.is_cast_builtin proc ->
           Cast (TypBridge.to_sil lang typ, aux exp)
+      | Call {proc; args= Typ typ :: rest} when ProcDecl.is_sizeof_builtin proc ->
+          (* the verifier checked the arguments: [__sil_sizeof(<T>[, nbytes[, dynamic_length]])] *)
+          let nbytes, dynamic_length =
+            match rest with
+            | [] ->
+                (None, None)
+            | [Const (Int n)] ->
+                (Some (Z.to_int n), None)
+            | [nbytes; length] ->
+                ( (match nbytes with Const (Int n) -> Some (Z.to_int n) | _ -> None)
+                , Some (aux length) )
+            | _ ->
+                L.die InternalError "unexpected arguments of __sil_sizeof"
+          in
+          Sizeof
+            { typ= TypBridge.to_sil lang typ
+            ; nbytes
+            ; dynamic_length
+            ; subtype= Subtype.exact
+            ; nullable= false }
       | Call {proc; args= [Const (Str name)]} when ProcDecl.is_cfun_builtin proc ->
           Const (SilConst.Cfun (SilProcname.C (SilProcname.C.from_string name)))
       | Call {proc; args} -> (

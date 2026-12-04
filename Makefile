@@ -89,6 +89,7 @@ DIRECT_TESTS += \
   c_summary-export-recency \
   c_summary-export-target \
   c_textual-locations \
+  c_textual-sizeof \
   c_topl \
   cpp_annotreach \
   cpp_bufferoverrun \
@@ -750,11 +751,11 @@ direct_tests: $(DIRECT_TESTS:%=direct_%_test)
 # `make test`: `make textual_roundtrip_tests` is the entry point, run by its own CI job. Left out:
 # the suites that analyze no compiled source (frontend, sil, export-textual and treesitter tests,
 # and the recapture of an existing capture), the suites that test the Textual round trip of their
-# own sources (textual-locations, textual-names), the Facebook-only suites, and ObjC/ObjC++, whose
-# round trip has not been run on macOS yet.
+# own sources (textual-locations, textual-names, textual-sizeof), the Facebook-only suites, and
+# ObjC/ObjC++, whose round trip has not been run on macOS yet.
 TEXTUAL_ROUNDTRIP_TESTS = $(filter-out \
   %_frontend %_frontend-17 %_frontend-20 %_sil %_export-textual c_treesitter \
-  %_textual-locations %_textual-names \
+  %_textual-locations %_textual-names %_textual-sizeof \
   c_capture-max-blob-size-recapture c_fb-% cpp_fb-% java_fb-%, \
   $(filter c_% cpp_% java_%,$(DIRECT_TESTS)))
 

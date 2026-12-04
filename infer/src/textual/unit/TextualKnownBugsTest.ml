@@ -663,9 +663,9 @@ let%expect_test "known bug T17b: sizeof is printed as a type expression" =
   [%expect
     {|
     declare malloc(int<unsigned int>) : *void
-          n0 = malloc(<int>) @?
+          n0 = malloc(__sil_sizeof(<int>, 4)) @?
     --
-    Textual: Type Error: expression <int> has type TYPE, while a subtype of int<unsigned int> was expected in known_bugs.sil at line 15, column 6
+    ACCEPTED
     |}]
 
 

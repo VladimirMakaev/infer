@@ -172,7 +172,7 @@ let%expect_test "news of different types pass type verification" =
   [%expect
     {|
     declare __new(...) : *void
-    n3 = __new(<int>) @?
-    n4 = __new(<int<char>>) @?
+    n3 = __new(__sil_sizeof(<int>)) @?
+    n4 = __new(__sil_sizeof(<int<char>>)) @?
     VERIFIED
     |}]

@@ -405,6 +405,21 @@ module ExpBridge = struct
         Field {exp= of_sil decls tenv e; field= fielddecl.qualified_name}
     | Lindex (e1, e2) ->
         Index (of_sil decls tenv e1, of_sil decls tenv e2)
+    | Sizeof {typ; nbytes; dynamic_length; subtype; nullable}
+      when Lang.is_c lang && Subtype.equal subtype Subtype.exact && Stdlib.not nullable ->
+        (* [__sil_sizeof(<T>[, nbytes[, dynamic_length]])], with [null] for no [nbytes] when there
+           is a dynamic length *)
+        let nbytes = Option.map nbytes ~f:(fun n -> Exp.Const (Int (Z.of_int n))) in
+        let args =
+          match (nbytes, dynamic_length) with
+          | None, None ->
+              []
+          | Some nbytes, None ->
+              [nbytes]
+          | _, Some length ->
+              [Option.value nbytes ~default:(Exp.Const Null); of_sil decls tenv length]
+        in
+        call_non_virtual ProcDecl.sizeof_name (Typ (TypBridge.of_sil typ) :: args)
     | Sizeof {typ} ->
         Typ (TypBridge.of_sil typ)
 end

@@ -484,7 +484,11 @@ module ProcDecl : sig
 
   val cfun_name : QualifiedProcName.t
 
+  val sizeof_name : QualifiedProcName.t
+
   val is_cfun_builtin : QualifiedProcName.t -> bool
+
+  val is_sizeof_builtin : QualifiedProcName.t -> bool
 
   val is_generics_constructor_builtin : QualifiedProcName.t -> bool
 

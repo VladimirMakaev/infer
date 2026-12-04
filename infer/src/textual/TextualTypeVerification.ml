@@ -170,6 +170,19 @@ let check_load_address lang typ given =
   compat lang ~assigned:(Typ.mk_ptr typ) ~given || load_pointer_as_pointer lang ~loaded:typ ~given
 
 
+(** clang gives a sizeof the type it measures as its own type, and SIL keeps that type where the
+    sizeof is passed or stored: [malloc(sizeof(S))] passes an [S] and [n = sizeof(buf)] stores a
+    [char[40]]. A declaration made from a call site copies it. So in C a [__sil_sizeof] value is
+    accepted where a value of any type is expected. *)
+let is_sizeof lang (exp : Exp.t) =
+  Textual.Lang.is_c lang
+  && match exp with Call {proc} -> ProcDecl.is_sizeof_builtin proc | _ -> false
+
+
+let sizeof_value lang exp ~(given : Typ.t) =
+  is_sizeof lang exp && match given with IntKind ULong -> true | _ -> false
+
+
 let is_ptr typ = match typ with Typ.Ptr _ -> true | Typ.Void -> true | _ -> false
 
 let is_ptr_struct lang typ =
@@ -197,7 +210,14 @@ let is_int lang typ =
 let sub_int lang = function ty -> compat lang ~assigned:Int ~given:ty
 
 (** for type errors *)
-type expected_kind = Ptr | PtrArray | PtrStruct | Typ | SubTypeOf of Typ.t | SuperTypeOf of Typ.t
+type expected_kind =
+  | Ptr
+  | PtrArray
+  | PtrStruct
+  | Typ
+  | IntLiteral
+  | SubTypeOf of Typ.t
+  | SuperTypeOf of Typ.t
 
 let pp_expected_kind fmt expected =
   match expected with
@@ -213,6 +233,8 @@ let pp_expected_kind fmt expected =
       F.fprintf fmt "a subtype of %a" Typ.pp typ
   | SuperTypeOf typ ->
       F.fprintf fmt "a supertype of %a" Typ.pp typ
+  | IntLiteral ->
+      F.pp_print_string fmt "an integer literal"
 
 
 type error =
@@ -793,6 +815,8 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       typeof_allocate_array_builtin lang proc args
   | Call {proc; args} when ProcDecl.is_cast_builtin proc ->
       typeof_cast_builtin proc args
+  | Call {proc; args} when ProcDecl.is_sizeof_builtin proc ->
+      typeof_sizeof_builtin lang proc args
   | Call {proc; args} when ProcDecl.is_instanceof_builtin proc ->
       typeof_instanceof_builtin proc args
   | Call {proc} when ProcDecl.is_generics_constructor_builtin proc ->
@@ -849,7 +873,8 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                       compat lang ~assigned ~given
                       || aggregate_by_address lang ~assigned ~given
                       || is_c_arithmetic_call lang exp
-                      || is_c_string_literal_for_struct lang ~assigned exp )
+                      || is_c_string_literal_for_struct lang ~assigned exp
+                      || sizeof_value lang exp ~given )
                     ~expected:(SubTypeOf assigned) ~loc
                 in
                 exp )
@@ -935,6 +960,37 @@ and typeof_cast_builtin (proc : QualifiedProcName.t) args =
       abort
 
 
+(* [__sil_sizeof(<T>[, nbytes[, dynamic_length]])] is the SIL [Sizeof] of a C type: [nbytes] is an
+   integer, or [null] when only a dynamic length is given, and the dynamic length is an integer *)
+and typeof_sizeof_builtin lang (proc : QualifiedProcName.t) args =
+  let* loc = get_location in
+  let mismatch expected exp =
+    let* _, typ = typeof_exp exp in
+    let* () = add_error (mk_type_mismatch_error expected loc exp typ) in
+    abort
+  in
+  let+ args =
+    match args with
+    | [Exp.Typ _] | [Exp.Typ _; Exp.Const (Const.Int _)] ->
+        ret args
+    | [(Exp.Typ _ as typ); (Exp.Const (Const.Int _ | Const.Null) as nbytes); length] ->
+        let+ length = typecheck_exp length ~check:(is_int lang) ~expected:(SubTypeOf Int) ~loc in
+        [typ; nbytes; length]
+    | [Exp.Typ _; nbytes] | [Exp.Typ _; nbytes; _] ->
+        mismatch IntLiteral nbytes
+    | [] | Exp.Typ _ :: _ ->
+        let* () =
+          add_error
+            (WrongNumberBuiltinArgs {proc; expected= 1; given= List.length args; at_least= true; loc}
+            )
+        in
+        abort
+    | exp :: _ ->
+        mismatch Typ exp
+  in
+  (Exp.call_non_virtual proc args, Typ.IntKind ULong)
+
+
 and typeof_instanceof_builtin (proc : QualifiedProcName.t) args =
   match args with
   | [exp1; (Exp.Typ _ as exp2)] ->
@@ -1006,13 +1062,16 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
                 compat lang ~assigned:typ ~given
                 || aggregate_by_address lang ~assigned:typ ~given
                 || is_c_arithmetic_call lang exp2
-                || is_c_string_literal_for_struct lang ~assigned:typ exp2 )
+                || is_c_string_literal_for_struct lang ~assigned:typ exp2
+                || sizeof_value lang exp2 ~given )
               ~expected:(SubTypeOf typ) ~loc
           in
+          (* the cell holds the integer a sizeof evaluates to, not the type it measures *)
+          let cell_typ = if is_sizeof lang exp2 then Typ.IntKind ULong else typ in
           let+ exp1 =
             typecheck_exp exp1
-              ~check:(fun assigned -> compat lang ~assigned ~given:(Typ.mk_ptr typ))
-              ~expected:(SuperTypeOf (Typ.mk_ptr typ))
+              ~check:(fun assigned -> compat lang ~assigned ~given:(Typ.mk_ptr cell_typ))
+              ~expected:(SuperTypeOf (Typ.mk_ptr cell_typ))
               ~loc
           in
           Instr.Store {exp1; typ= Some typ; exp2; loc} )
