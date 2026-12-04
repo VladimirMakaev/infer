@@ -1205,6 +1205,94 @@ module NodeBridge = struct
     SilProcdesc.create_node pdesc loc nkind instrs
 end
 
+(* The clang frontend names each source parameter of a procedure with its position among them
+   ([Mangled.mangled "x" "0"]): Pulse orders and identifies program variables by their full name.
+   The Textual of a C procedure prints the plain names, so its source parameters (all the formals
+   but [this], [self] and the return parameter clang adds) get their position back. *)
+module ClangParameterNames = struct
+  let not_source_parameter name =
+    List.mem ["this"; "self"; "__return_param"] name ~equal:String.equal
+
+
+  let rename ({params; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+    let _, renaming =
+      List.fold params ~init:(0, VarName.Map.empty) ~f:(fun (index, renaming) param ->
+          let name = VarName.to_string param in
+          if not_source_parameter name then (index, renaming)
+          else
+            let mangled = Mangled.mangled name (string_of_int index) in
+            ( index + 1
+            , VarName.Map.add param
+                (VarName.of_mangled ~loc:(VarName.location param) mangled)
+                renaming ) )
+    in
+    if VarName.Map.is_empty renaming then pdesc
+    else
+      let var name = VarName.Map.find_opt name renaming |> Option.value ~default:name in
+      let rec exp (e : Exp.t) : Exp.t =
+        match e with
+        | Var _ | Const _ | Typ _ ->
+            e
+        | Lvar name ->
+            Lvar (var name)
+        | Load load ->
+            Load {load with exp= exp load.exp}
+        | Field field ->
+            Field {field with exp= exp field.exp}
+        | Index (e1, e2) ->
+            Index (exp e1, exp e2)
+        | If {cond; then_; else_} ->
+            If {cond= bexp cond; then_= exp then_; else_= exp else_}
+        | Call call ->
+            Call {call with args= List.map call.args ~f:exp}
+        | Closure closure ->
+            Closure {closure with captured= List.map closure.captured ~f:exp}
+        | Apply {closure; args} ->
+            Apply {closure= exp closure; args= List.map args ~f:exp}
+      and bexp (b : BoolExp.t) : BoolExp.t =
+        match b with
+        | Exp e ->
+            Exp (exp e)
+        | Not b ->
+            Not (bexp b)
+        | And (b1, b2) ->
+            And (bexp b1, bexp b2)
+        | Or (b1, b2) ->
+            Or (bexp b1, bexp b2)
+      in
+      let instr (i : Instr.t) : Instr.t =
+        match i with
+        | Load load ->
+            Load {load with exp= exp load.exp}
+        | Store store ->
+            Store {store with exp1= exp store.exp1; exp2= exp store.exp2}
+        | Prune prune ->
+            Prune {prune with exp= exp prune.exp}
+        | Let lt ->
+            Let {lt with exp= exp lt.exp}
+      in
+      let rec terminator (t : Terminator.t) : Terminator.t =
+        match t with
+        | If {bexp= b; then_; else_} ->
+            If {bexp= bexp b; then_= terminator then_; else_= terminator else_}
+        | Ret e ->
+            Ret (exp e)
+        | Throw e ->
+            Throw (exp e)
+        | Jump calls ->
+            Jump
+              (List.map calls ~f:(fun (call : Terminator.node_call) ->
+                   {call with ssa_args= List.map call.ssa_args ~f:exp} ) )
+        | Unreachable ->
+            t
+      in
+      let nodes =
+        List.map nodes ~f:(fun (node : Node.t) ->
+            {node with instrs= List.map node.instrs ~f:instr; last= terminator node.last} )
+      in
+      {pdesc with params= List.map params ~f:var; nodes}
+end
+
 module ProcDescBridge = struct
   open ProcDesc
 
@@ -1292,7 +1380,10 @@ module ProcDescBridge = struct
       Cfg.create_proc_desc cfgs attributes |> ignore
 
 
-  let to_sil lang decls_env cfgs ({procdecl; nodes; start; exit_loc} as pdesc) =
+  let to_sil lang decls_env cfgs pdesc =
+    let ({procdecl; nodes; start; exit_loc} as pdesc : ProcDesc.t) =
+      if Lang.is_c lang then ClangParameterNames.rename pdesc else pdesc
+    in
     let sourcefile = TextualDecls.source_file decls_env in
     let pattributes = attributes lang decls_env ~is_defined:true pdesc in
     let definition_loc = pattributes.ProcAttributes.loc in
