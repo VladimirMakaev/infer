@@ -794,31 +794,6 @@ let%expect_test "known bug T17h: an aggregate argument is passed by address" =
     |}]
 
 
-let%expect_test "known bug T17i: a call through a function pointer" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" in
-  let fn = Typ.mk (Tfun None) in
-  let n0 = fresh () and n1 = fresh () and n2 = fresh () in
-  add_proc cfg f
-    ~formals:[("g", Typ.mk_ptr fn); ("x", StdTyp.int)]
-    ~ret_type:StdTyp.int
-    [ stmt
-        [ load n0 (local_var f "g") (Typ.mk_ptr fn)
-        ; load n1 (local_var f "x") StdTyp.int
-        ; call n2 StdTyp.int BuiltinDecl.__call_c_function_ptr
-            [(Exp.Var n0, fn); (Exp.Var n1, StdTyp.int)]
-        ; ret_store f (Exp.Var n2) StdTyp.int ] ]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"__call_c_function_ptr") ;
-  [%expect
-    {|
-    declare __call_c_function_ptr((fun _ -> _), int) : int
-          n2 = __call_c_function_ptr(n0, n1) @?
-    --
-    Textual: Type Error: expression n0 has type *(fun _ -> _), while a subtype of (fun _ -> _) was expected in known_bugs.sil at line 20, column 6
-    |}]
-
-
 let java_class = Typ.Name.Java.from_string "T"
 
 let java_method ?(parameters = []) name ~ret_type =

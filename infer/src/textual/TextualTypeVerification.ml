@@ -106,6 +106,11 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       compat lang ~assigned:t1 ~given:t2
   | (Fun _ as fun1), (Fun _ as fun2) ->
       Typ.equal fun1 fun2
+  | (Fun _ as fun1), Ptr ((Fun _ as fun2), _) when Textual.Lang.is_c lang ->
+      (* In C a function and a pointer to it are called alike. A call through a function pointer
+         is captured as [__call_c_function_ptr(f, ...)] whose first formal has the function type,
+         while [f] is the loaded pointer. *)
+      Typ.equal fun1 fun2
   | (_, Ptr (Void, _) | Ptr (Void, _), _) when Textual.Lang.is_c lang || Textual.Lang.is_swift lang
     ->
       true
