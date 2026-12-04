@@ -34,8 +34,10 @@ replace: issues.exp.test$(TEST_SUFFIX)
 # --store-textual, its capture is exported to Textual and captured again with the suite's
 # options, and the result must have the same issues as issues.exp and the same summaries as the
 # native run. Suites known to fail are listed in $(TEXTUAL_ROUNDTRIP_EXPECTED_FAILURES), a list
-# that may only shrink.
+# that may only shrink; the procedures listed in $(TEXTUAL_ROUNDTRIP_IDENTICAL) must keep an exact
+# round trip, also in a suite that is an expected failure, a list that may only grow.
 TEXTUAL_ROUNDTRIP_EXPECTED_FAILURES = $(TESTS_DIR)/textual-roundtrip-expected-failures
+TEXTUAL_ROUNDTRIP_IDENTICAL = $(TESTS_DIR)/textual-identical.list
 TEXTUAL_ROUNDTRIP_SUITE = $(patsubst codetoanalyze/%,%,$(TEST_REL_DIR))$(TEST_SUFFIX)
 TEXTUAL_ROUNDTRIP_OUT = infer-out$(TEST_SUFFIX)-textual
 # options the suite's own infer command passes outside of INFER_OPTIONS
@@ -56,6 +58,7 @@ textual_roundtrip_test:
 	  || status=$$?; \
 	python3 $(TESTS_DIR)/textual_roundtrip.py run --infer $(INFER_BIN) \
 	  --suite $(TEXTUAL_ROUNDTRIP_SUITE) --expected $(TEXTUAL_ROUNDTRIP_EXPECTED_FAILURES) \
+	  --identical $(TEXTUAL_ROUNDTRIP_IDENTICAL) \
 	  --native-dir $(TEXTUAL_ROUNDTRIP_OUT)-native --native-status $$status \
 	  --native-log $(TEXTUAL_ROUNDTRIP_OUT)-native.log \
 	  --export-dir $(TEXTUAL_ROUNDTRIP_OUT)-export --out $(TEXTUAL_ROUNDTRIP_OUT) \

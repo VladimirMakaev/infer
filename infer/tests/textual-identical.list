@@ -1,0 +1,8 @@
+# Procedures whose Textual round trip is exact, see textual_roundtrip.py: one per line,
+# `<round-trip suite> <procedure unique id>`. The round trip of each must keep the native summary
+# (every column of results.db) and the native issues of the procedure, even when its suite is
+# listed in textual-roundtrip-expected-failures. The list may only grow.
+c/annotreach not_sani_tizer
+c/annotreach not_si_nk
+c/annotreach sanitizer
+java/annotreach/negation codetoanalyze.java.checkers.C.sink():void

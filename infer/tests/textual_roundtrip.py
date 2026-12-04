@@ -6,18 +6,20 @@
 """Textual round trip of a test suite: native capture -> Textual -> capture again.
 
 usage:
-  textual_roundtrip.py run --infer INFER_BIN --suite NAME --expected LIST
+  textual_roundtrip.py run --infer INFER_BIN --suite NAME --expected LIST [--identical IDENTICAL]
       --native-dir DIR --native-status CODE [--native-log FILE] --export-dir DIR --out DIR
       --issues-exp FILE --issues-test FILE
       --infer-options OPTION... --report-options OPTION...    (these two groups last)
   textual_roundtrip.py check-list LIST SUITES
+  textual_roundtrip.py check-identical IDENTICAL SUITES [--base-rev REVISION]
   textual_roundtrip.py self-test
 
 `run` checks one suite. The native arm, the suite's own infer command with --store-textual, has
 already run into --native-dir (exit code --native-status). Then:
   1. `infer debug --export-textual` writes one .sil file per source file of the native capture;
-  2. `infer --capture-textual` captures every exported file again, with the suite's own options
-     (--infer-options), and analyzes them into --out;
+  2. `infer --capture-textual --keep-going` captures every exported file again, with the suite's
+     own options (--infer-options), and analyzes them into --out; a file that is rejected is
+     counted below, and the other files are still analyzed;
   3. `infer report` writes the round trip's issues (--report-options) to --issues-test, which must
      be the same as the suite's own --issues-exp;
   4. every procedure's summary in --out must equal the native one: same procedures (keyed by their
@@ -36,10 +38,21 @@ The list may only shrink:
 - a suite that fails and is not listed fails the test;
 - a listed suite that passes fails the test, so that its entry gets removed;
 - `check-list` fails on entries that name no round-trip suite that runs (stale entries).
+
+IDENTICAL is the list of procedures whose round trip is known to be exact, one per line,
+`<suite> <procedure unique id>`. It holds even in a suite that is an expected failure, and it may
+only grow:
+- `run` fails when a listed procedure of the suite is missing on either side, when its summary
+  differs in any column, or when its issues differ: the full report.json records whose
+  `procedure` is the listed one, native and round trip, must be the same;
+- `check-identical` fails on entries that name no round-trip suite that runs, on duplicate
+  entries and, given --base-rev (the git revision the change is based on), on any entry of the
+  list at that revision that is no longer listed.
 """
 
 import collections
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -246,10 +259,7 @@ def compare_summaries(native, roundtrip):
         elif uid not in native:
             kind = "round-trip-only"
         else:
-            differing = [c for c in SUMMARY_COLUMNS
-                         if not ((native[uid][c] is None and roundtrip[uid][c] is None)
-                                 or (native[uid][c] is not None and roundtrip[uid][c] is not None
-                                     and same_value(native[uid][c], roundtrip[uid][c])))]
+            differing = differing_columns(native[uid], roundtrip[uid])
             kind = "identical" if not differing else "different"
             if differing:
                 uid = f"{uid} ({', '.join(differing)})"
@@ -257,6 +267,54 @@ def compare_summaries(native, roundtrip):
         if kind != "identical" and len(examples[kind]) < 3:
             examples[kind].append(uid)
     return counts, examples
+
+
+def differing_columns(native, roundtrip):
+    return [c for c in SUMMARY_COLUMNS
+            if not ((native[c] is None and roundtrip[c] is None)
+                    or (native[c] is not None and roundtrip[c] is not None
+                        and same_value(native[c], roundtrip[c])))]
+
+
+def read_issues(results_dir):
+    """procedure unique id -> multiset of its report.json records (as canonical JSON); None if
+    there is no report.json."""
+    path = os.path.join(results_dir, "report.json")
+    if not os.path.exists(path):
+        return None
+    issues = collections.defaultdict(collections.Counter)
+    for record in json.load(open(path)):
+        issues[record.get("procedure")][json.dumps(record, sort_keys=True)] += 1
+    return issues
+
+
+def identical_regressions(procedures, native_dir, roundtrip_dir):
+    """The listed procedures whose round trip is no longer exact, each with the reason."""
+    if not procedures:
+        return []
+    native, roundtrip = read_summaries(native_dir) or {}, read_summaries(roundtrip_dir) or {}
+    native_issues, roundtrip_issues = read_issues(native_dir), read_issues(roundtrip_dir)
+    regressions = []
+    for uid in procedures:
+        if uid not in native:
+            why = "no native summary"
+        elif uid not in roundtrip:
+            why = "no round-trip summary"
+        elif differing_columns(native[uid], roundtrip[uid]):
+            why = "summary differs: " + ", ".join(differing_columns(native[uid], roundtrip[uid]))
+        elif native_issues is None or roundtrip_issues is None:
+            why = "no report.json on the " + ("native" if native_issues is None else "round-trip") \
+                + " side"
+        elif native_issues.get(uid, collections.Counter()) != \
+                roundtrip_issues.get(uid, collections.Counter()):
+            n, r = native_issues.get(uid, collections.Counter()), \
+                roundtrip_issues.get(uid, collections.Counter())
+            why = "issues differ: {} native only, {} round trip only".format(
+                sum((n - r).values()), sum((r - n).values()))
+        else:
+            continue
+        regressions.append(f"{uid}: {why}")
+    return regressions
 
 
 # ---------------------------------------------------------------------------------------------
@@ -284,6 +342,24 @@ def read_list(path):
     return entries
 
 
+def read_identical(path):
+    """(suite, procedure unique id) entries of the identical list, in order; exits on a malformed
+    line. Duplicates are kept, for check-identical to report."""
+    entries = []
+    if not os.path.exists(path):
+        return entries
+    with open(path) as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            suite, _, uid = line.partition(" ")
+            if not uid.strip():
+                sys.exit(f"{path}:{lineno}: missing procedure for {suite}")
+            entries.append((suite, uid.strip()))
+    return entries
+
+
 def run(cmd, log):
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log.append(f"$ {' '.join(cmd)}\n{p.stdout}exit code {p.returncode}\n")
@@ -293,6 +369,8 @@ def run(cmd, log):
 def roundtrip(a):
     """Run the round trip of one suite; return (failures, facts, log)."""
     failures, facts, log = [], [], []
+    shutil.rmtree(a.export_dir, ignore_errors=True)
+    shutil.rmtree(a.out, ignore_errors=True)
     native = read_summaries(a.native_dir)
     if a.native_status != 0 or native is None:
         if a.native_log and os.path.exists(a.native_log):
@@ -302,22 +380,24 @@ def roundtrip(a):
                        + "last lines:\n" + "".join(lines[-20:]))
         return [f"native capture with --store-textual failed (exit code {a.native_status})"], \
             facts, log
-    shutil.rmtree(a.export_dir, ignore_errors=True)
-    shutil.rmtree(a.out, ignore_errors=True)
     rc, _ = run([a.infer, "debug", "--export-textual", a.export_dir, "-o", a.native_dir], log)
     sils = sorted(f for f in os.listdir(a.export_dir) if f.endswith(".sil")) \
         if rc == 0 and os.path.isdir(a.export_dir) else []
     if not sils:
         return [f"export produced no .sil file (exit code {rc})"], facts, log
-    capture = [a.infer, "--results-dir", a.out] + a.infer_options
+    # since a rejected file stops the capture unless --keep-going, rejections are counted
+    # below instead, so that the files that are accepted are still compared
+    capture = [a.infer, "--results-dir", a.out, "--keep-going"] + a.infer_options
     for sil in sils:
         capture += ["--capture-textual", os.path.join(a.export_dir, sil)]
     rc, _ = run(capture, log)
     if rc != 0:
         return [f"round-trip capture or analysis failed (exit code {rc})"], facts, log
     rc, out = run([a.infer, "debug", "--source-files", "-o", a.out], log)
-    captured = {os.path.basename(l.strip()) for l in out.splitlines() if l.strip().endswith(".sil")}
-    accepted = len(set(sils) & captured)
+    manifest = os.path.join(a.export_dir, "manifest.json")
+    source_of = {m["sil"]: m["source"] for m in json.load(open(manifest))} \
+        if os.path.exists(manifest) else {}
+    accepted = captured_files(sils, out.split(), source_of)
     facts.append(f"files captured {accepted}/{len(sils)}")
     if accepted < len(sils):
         failures.append(f"{len(sils) - accepted} of {len(sils)} exported files rejected")
@@ -341,6 +421,14 @@ def roundtrip(a):
         failures.append("summaries differ: " + "; ".join(
             f"{k}: {', '.join(v)}" for k, v in sorted(examples.items())))
     return failures, facts, log
+
+
+def captured_files(sils, recorded, source_of):
+    """How many of the exported files `sils` were captured, given the source files the round
+    trip recorded: a .sil file is recorded under its own name, or under the name of the source file
+    it was exported from (`source_of`, the export's manifest) when it declares that source file."""
+    names = {os.path.basename(r) for r in recorded}
+    return sum(1 for sil in sils if sil in names or source_of.get(sil) in recorded)
 
 
 def verdict(suite, listed_reason, failures, list_path):
@@ -371,6 +459,7 @@ def parse_run_args(argv):
         ap.add_argument("--" + name, required=True)
     ap.add_argument("--native-status", type=int, required=True)
     ap.add_argument("--native-log", help="output of the native arm, shown when it failed")
+    ap.add_argument("--identical", help="the procedures whose round trip must stay exact")
     a = ap.parse_args(argv[:i])
     a.infer_options = argv[i + 1:r]
     a.report_options = argv[r + 1:]
@@ -385,9 +474,16 @@ def main_run(argv):
     print(message)
     if facts:
         print("  " + ", ".join(facts))
-    if not ok and failures:
+    procedures = [uid for suite, uid in read_identical(a.identical) if suite == a.suite] \
+        if a.identical else []
+    regressions = identical_regressions(procedures, a.native_dir, a.out)
+    for r in regressions:
+        print(f"REGRESSION: the round trip of {a.suite} {r} (listed in {a.identical})")
+    if procedures and not regressions:
+        print(f"  listed exact procedures still exact {len(procedures)}/{len(procedures)}")
+    if (not ok and failures) or regressions:
         print("".join(log), end="")
-    return 0 if ok else 1
+    return 0 if ok and not regressions else 1
 
 
 def stale_entries(entries, suites):
@@ -413,6 +509,62 @@ def main_check_list(argv):
         print(f"STALE ENTRY: {name} in {list_path} is not a Textual round-trip suite that runs")
         failed = True
     return 1 if failed else 0
+
+
+def identical_list_errors(entries, suites, base_entries):
+    """Stale and duplicate entries of the identical list, and entries of its base that were
+    removed."""
+    errors = []
+    for suite in sorted({s for s, _ in entries} - suites):
+        errors.append(f"STALE ENTRY: {suite} is not a Textual round-trip suite that runs")
+    for (suite, uid), n in sorted(collections.Counter(entries).items()):
+        if n > 1:
+            errors.append(f"DUPLICATE ENTRY: {suite} {uid}")
+    for suite, uid in sorted(set(base_entries) - set(entries)):
+        errors.append(f"REMOVED ENTRY: {suite} {uid}; the list of exact procedures may only grow")
+    return errors
+
+
+def list_at_revision(path, revision):
+    """The identical list `path` as it is at the git `revision`: [] if the file does not exist
+    there; exits if the revision does not."""
+    path = os.path.abspath(path)
+    where = os.path.dirname(path)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", where] + list(args), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True)
+    if git("rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}").returncode != 0:
+        sys.exit(f"check-identical: no commit {revision} (the base revision of the list)")
+    top = git("rev-parse", "--show-toplevel").stdout.strip()
+    spec = f"{revision}:{os.path.relpath(path, top)}"
+    if git("cat-file", "-e", spec).returncode != 0:
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "list"), "w") as f:
+            f.write(git("show", spec).stdout)
+        return read_identical(f.name)
+
+
+def main_check_identical(argv):
+    """SUITES as for check-list ("-": standard input)."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="textual_roundtrip.py check-identical")
+    ap.add_argument("identical")
+    ap.add_argument("suites")
+    ap.add_argument("--base-rev")
+    a = ap.parse_args(argv)
+    lines = (sys.stdin if a.suites == "-" else open(a.suites)).read().split()
+    if "FAILED:" in lines:
+        print(f"FAILED: could not list the round-trip suites of: "
+              f"{' '.join(lines[i + 1] for i, w in enumerate(lines) if w == 'FAILED:')}")
+        return 1
+    base_entries = list_at_revision(a.identical, a.base_rev) if a.base_rev else []
+    errors = identical_list_errors(read_identical(a.identical), {w for w in lines if "/" in w},
+                                   base_entries)
+    for e in errors:
+        print(f"{e} ({a.identical})")
+    return 1 if errors else 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -442,8 +594,11 @@ def _marshal(value, sharing):
     return bytes(header + out)
 
 
-def _results_db(directory, summaries):
+def _results_db(directory, summaries, issues=None):
     os.makedirs(directory)
+    if issues is not None:
+        with open(os.path.join(directory, "report.json"), "w") as f:
+            json.dump(issues, f)
     db = sqlite3.connect(os.path.join(directory, "results.db"))
     db.execute(f"CREATE TABLE specs (proc_uid TEXT PRIMARY KEY, proc_name BLOB, "
                f"{', '.join(c + ' BLOB' for c in SUMMARY_COLUMNS)})")
@@ -513,6 +668,79 @@ def self_test():
             got = (counts["identical"], counts["different"], counts["native-only"],
                    counts["round-trip-only"])
             checks.append((f"summaries, {name}: {got}", got == expected))
+        # the identical list: a planted regression of the listed procedure f fails, whatever
+        # happens to the unlisted g
+        issue = {"procedure": "f", "bug_type": "NULLPTR_DEREFERENCE", "line": 3, "column": 5}
+        native_issues = [issue, {"procedure": "g", "bug_type": "MEMORY_LEAK_C", "line": 9}]
+        _results_db(os.path.join(tmp, "native-f"), base, native_issues)
+        moved = dict(issue, line=4)
+        planted = {
+            "f exact (other sharing, issues reordered)": (
+                {"f": {"report_summary": unshared, "Pulse": shared}, "g": base["g"]},
+                native_issues[::-1], None),
+            "only g differs": ({"f": base["f"], "g": {"report_summary": other}},
+                               native_issues[:1], None),
+            "f payload differs": ({"f": {"report_summary": shared, "Pulse": other},
+                                   "g": base["g"]}, native_issues, "summary differs: Pulse"),
+            "f payload missing": ({"f": {"report_summary": shared}, "g": base["g"]},
+                                  native_issues, "summary differs: Pulse"),
+            "f missing": ({"g": base["g"]}, native_issues, "no round-trip summary"),
+            "f issue moved": (base, [moved, native_issues[1]],
+                              "issues differ: 1 native only, 1 round trip only"),
+            "f issue lost": (base, native_issues[1:], "issues differ: 1 native only, 0 round trip only"),
+            "no round-trip report": (base, None, "no report.json on the round-trip side"),
+        }
+        for i, (name, (rt, rt_issues, why)) in enumerate(planted.items()):
+            d = os.path.join(tmp, f"planted{i}")
+            _results_db(d, rt, rt_issues)
+            got = identical_regressions(["f"], os.path.join(tmp, "native-f"), d)
+            checks.append((f"identical list, {name}: {got}",
+                           got == ([] if why is None else [f"f: {why}"])))
+        checks.append(("identical list, no round trip at all",
+                       identical_regressions(["f"], os.path.join(tmp, "native-f"),
+                                             os.path.join(tmp, "absent"))
+                       == ["f: no round-trip summary"]))
+    sils, source_of = ["a.sil", "b.sil"], {"a.sil": "dir/a.c", "b.sil": "dir/b.c"}
+    for name, recorded, expected in [("under the .sil names", ["out/a.sil", "out/b.sil"], 2),
+                                     ("under the source names", ["dir/a.c", "dir/b.c"], 2),
+                                     ("one rejected", ["dir/b.c"], 1),
+                                     ("none", [], 0)]:
+        checks.append((f"captured files, {name}", captured_files(sils, recorded, source_of)
+                       == expected))
+    running = {"c/pulse", "java/topl/hasnext"}
+    entries = [("c/pulse", "f"), ("java/topl/hasnext", "A.m():void")]
+    list_cases = [
+        ("same as base", entries, entries, []),
+        ("grown", entries + [("c/pulse", "g")], entries, []),
+        ("new list", entries, [], []),
+        ("entry removed", entries[1:], entries,
+         ["REMOVED ENTRY: c/pulse f; the list of exact procedures may only grow"]),
+        ("duplicate", entries + entries[:1], entries, ["DUPLICATE ENTRY: c/pulse f"]),
+        ("stale suite", entries + [("java/topl", "B.m():void")], entries,
+         ["STALE ENTRY: java/topl is not a Textual round-trip suite that runs"]),
+    ]
+    for name, now, before, expected in list_cases:
+        got = identical_list_errors(now, running, before)
+        checks.append((f"identical list, {name}: {got}", got == expected))
+    with tempfile.TemporaryDirectory() as repo:
+        def git(*args):
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+                           + list(args), check=True, stdout=subprocess.DEVNULL)
+        git("init", "-q")
+        os.makedirs(os.path.join(repo, "tests"))
+        path = os.path.join(repo, "tests", "identical.list")
+        open(os.path.join(repo, "README"), "w").write("x\n")
+        git("add", "README")
+        git("commit", "-q", "-m", "without the list")
+        open(path, "w").write("# comment\nc/pulse f\njava/topl/hasnext A.m():void\n")
+        git("add", "tests/identical.list")
+        git("commit", "-q", "-m", "with the list")
+        open(path, "w").write("java/topl/hasnext A.m():void\n")
+        checks.append(("identical list at HEAD~1: none", list_at_revision(path, "HEAD~1") == []))
+        checks.append(("identical list at HEAD, one entry removed since",
+                       identical_list_errors(read_identical(path), running,
+                                             list_at_revision(path, "HEAD"))
+                       == ["REMOVED ENTRY: c/pulse f; the list of exact procedures may only grow"]))
     rule = [("listed, fails", "F1", ["x"], True), ("listed, passes", "F1", [], False),
             ("unlisted, fails", None, ["x"], False), ("unlisted, passes", None, [], True)]
     for name, reason, failures, expected_ok in rule:
@@ -529,13 +757,13 @@ def self_test():
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("run", "check-list", "self-test"):
+    commands = {"run": main_run, "check-list": main_check_list,
+                "check-identical": main_check_identical}
+    if len(sys.argv) < 2 or sys.argv[1] not in list(commands) + ["self-test"]:
         sys.exit(__doc__)
-    if sys.argv[1] == "run":
-        return main_run(sys.argv[2:])
-    if sys.argv[1] == "check-list":
-        return main_check_list(sys.argv[2:])
-    return self_test()
+    if sys.argv[1] == "self-test":
+        return self_test()
+    return commands[sys.argv[1]](sys.argv[2:])
 
 
 if __name__ == "__main__":

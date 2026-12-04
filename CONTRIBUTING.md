@@ -191,7 +191,10 @@ Follow `clang-format` (see ".clang-format" at the root of the repository).
   must report the same issues as "issues.exp" and compute the same summaries as the native run.
   Tests known to fail are listed with their cause in
   "infer/tests/textual-roundtrip-expected-failures". The list may only shrink: a listed test that
-  passes fails, so when your change makes one pass, remove its entry.
+  passes fails, so when your change makes one pass, remove its entry. The procedures whose round
+  trip is already exact are listed in "infer/tests/textual-identical.list", also in tests that are
+  known to fail: their summary and issues must stay the same as native. That list may only grow:
+  when your change makes more procedures exact, add them.
 
 - If relevant, add a test for your change.
 

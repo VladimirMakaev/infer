@@ -21,6 +21,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          # the base revision too: the list of exact procedures may only grow
+          fetch-depth: 0
 
       - name: Install Required Apt Packages
         run: |
@@ -78,4 +81,6 @@ jobs:
         run: ./build-infer.sh --yes --user-opam-switch
 
       - name: Textual round trip
-        run: make textual_roundtrip_tests -k NDKBUILD=no
+        run: make textual_roundtrip_tests -k NDKBUILD=no TEXTUAL_ROUNDTRIP_IDENTICAL_BASE=$BASE
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
