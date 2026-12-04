@@ -64,6 +64,13 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+(* Also kept in existing type metadata: captures without it treat the destructor as unknown. *)
+let trivial_destructor = {Annot.class_name= "__infer_trivial_destructor"; parameters= []}
+
+let has_trivial_destructor (struct_ : t) =
+  List.exists struct_.annots ~f:(Annot.equal trivial_destructor)
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

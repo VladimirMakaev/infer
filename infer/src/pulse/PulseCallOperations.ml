@@ -1338,6 +1338,14 @@ let check_uninit_method ({InterproceduralAnalysis.tenv} as analysis_data) call_l
         ()
 
 
+(** [tenv] is the one of the caller's translation unit: the proof is about the class the call was
+    compiled against, which another translation unit may define differently under the same name *)
+let is_trivial_destructor tenv callee_pname =
+  Procname.is_destructor callee_pname
+  && Option.exists (Procname.get_class_type_name callee_pname) ~f:(fun class_name ->
+      Tenv.lookup tenv class_name |> Option.exists ~f:Struct.has_trivial_destructor )
+
+
 let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags astate non_disj_caller =
   let res, (non_disj, contradiction) =
@@ -1672,6 +1680,15 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         else (res, non_disj)
       in
       (res, non_disj, contradiction, resolution_status)
+  | Error UnknownProcedure when is_trivial_destructor analysis_data.tenv callee_pname ->
+      (* A trivial destructor does nothing, but clang gives it no body when it is defaulted on its
+         first declaration. As an unknown call, it would forget everything reachable from the
+         object, e.g. the container an iterator points back to. *)
+      L.d_printfln "Trivial destructor %a does nothing" Procname.pp callee_pname ;
+      let astate =
+        PulseOperations.write_id (fst ret) (AbstractValue.mk_fresh (), ValueHistory.epoch) astate
+      in
+      ([Ok (ContinueProgram astate)], non_disj_caller, None, `KnownCall)
   | Error no_summary ->
       (* no spec found for some reason (unknown function, ...) *)
       L.d_printfln_escaped "No spec found for %a: %a@\n" Procname.pp callee_pname
