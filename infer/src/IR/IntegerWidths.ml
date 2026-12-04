@@ -15,6 +15,8 @@ type t = {char_width: int; short_width: int; int_width: int; long_width: int; lo
 
 let java = {char_width= 16; short_width= 16; int_width= 32; long_width= 64; longlong_width= 64}
 
+let c_lp64 = {char_width= 8; short_width= 16; int_width= 32; long_width= 64; longlong_width= 64}
+
 module SQLite = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
   type nonrec t = t
 end)

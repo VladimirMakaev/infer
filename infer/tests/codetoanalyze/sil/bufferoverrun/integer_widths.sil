@@ -1,0 +1,63 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+declare malloc(int<unsigned long>) : *void
+
+// char (*a)[] = malloc(10); (*a)[9] = 0; -- a char is one byte, so the buffer has 10 elements
+define widths_char_buffer_ok() : void {
+  local a: *(int<char>[])
+  #entry:
+      n0 = malloc(__sil_cast(<int<unsigned long>>, 10))
+      store &a <- __sil_cast(<*(int<char>[])>, n0):*(int<char>[])
+      n1:*(int<char>[]) = load &a
+      store n1[9] <- 0:int<char>
+      ret null
+}
+
+// char (*a)[] = malloc(10); (*a)[10] = 0;
+define widths_char_buffer_bad() : void {
+  local a: *(int<char>[])
+  #entry:
+      n0 = malloc(__sil_cast(<int<unsigned long>>, 10))
+      store &a <- __sil_cast(<*(int<char>[])>, n0):*(int<char>[])
+      n1:*(int<char>[]) = load &a
+      store n1[10] <- 0:int<char>
+      ret null
+}
+
+// char (*a)[] = malloc(256); (*a)[(unsigned char)300] = 0; -- an unsigned char is at most 255
+define widths_unsigned_char_index_ok() : void {
+  local a: *(int<char>[])
+  #entry:
+      n0 = malloc(__sil_cast(<int<unsigned long>>, 256))
+      store &a <- __sil_cast(<*(int<char>[])>, n0):*(int<char>[])
+      n1:*(int<char>[]) = load &a
+      store n1[__sil_cast(<int<unsigned char>>, 300)] <- 0:int<char>
+      ret null
+}
+
+// char (*a)[] = malloc(256); (*a)[(signed char)200] = 0; -- (signed char)200 is -56
+define widths_signed_char_index_bad() : void {
+  local a: *(int<char>[])
+  #entry:
+      n0 = malloc(__sil_cast(<int<unsigned long>>, 256))
+      store &a <- __sil_cast(<*(int<char>[])>, n0):*(int<char>[])
+      n1:*(int<char>[]) = load &a
+      store n1[__sil_cast(<int<signed char>>, 200)] <- 0:int<char>
+      ret null
+}
+
+// char (*a)[] = malloc(256); (*a)[256] = 0; -- does not depend on the widths
+define widths_index_past_end_bad() : void {
+  local a: *(int<char>[])
+  #entry:
+      n0 = malloc(__sil_cast(<int<unsigned long>>, 256))
+      store &a <- __sil_cast(<*(int<char>[])>, n0):*(int<char>[])
+      n1:*(int<char>[]) = load &a
+      store n1[256] <- 0:int<char>
+      ret null
+}

@@ -68,10 +68,16 @@ module TextualFile : sig
       its own, as the clang frontend does: the types defined by other files are not visible to its
       procedures. *)
 
-  val capture : ?textual_module:Textual.Module.t -> use_global_tenv:bool -> sil -> unit
+  val capture :
+       ?textual_module:Textual.Module.t
+    -> ?integer_widths:IntegerWidths.t
+    -> use_global_tenv:bool
+    -> sil
+    -> unit
   (** Store the captured CFG and tenv in capture.db. When [textual_module] is provided and
       [--store-textual] is set, the module is pretty-printed and stored in capture.db for later
-      export with [infer debug --export-textual]. *)
+      export with [infer debug --export-textual]. [integer_widths] are recorded for the source file
+      (default: none, and the analyses then take Java's). *)
 
   val line_map : t -> LineMap.t option [@@warning "-unused-value-declaration"]
 end

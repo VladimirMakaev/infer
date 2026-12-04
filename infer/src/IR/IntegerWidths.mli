@@ -15,6 +15,9 @@ type t = {char_width: int; short_width: int; int_width: int; long_width: int; lo
 
 val java : t
 
+val c_lp64 : t
+(** the widths of C on LP64 targets (Linux and macOS on x86_64 and arm64) *)
+
 val load : SourceFile.t -> t option
 
 module SQLite : sig

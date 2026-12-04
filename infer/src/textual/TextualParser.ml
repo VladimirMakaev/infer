@@ -291,7 +291,7 @@ module TextualFile = struct
     not (Option.exists (Textual.Module.lang_opt module_) ~f:Textual.Lang.is_c)
 
 
-  let capture ?textual_module ~use_global_tenv {sourcefile; cfg; tenv} =
+  let capture ?textual_module ?integer_widths ~use_global_tenv {sourcefile; cfg; tenv} =
     let sourcefile = Textual.SourceFile.file sourcefile in
     DB.Results_dir.init sourcefile ;
     let per_file_tenv = if use_global_tenv then Tenv.Global else Tenv.FileLocal tenv in
@@ -301,7 +301,7 @@ module TextualFile = struct
             Format.asprintf "%a" (Textual.Module.pp ~show_location:true) m )
       else None
     in
-    SourceFiles.add ?textual sourcefile cfg per_file_tenv None ;
+    SourceFiles.add ?textual sourcefile cfg per_file_tenv integer_widths ;
     if Config.debug_mode then Tenv.store_debug_file_for_source sourcefile tenv ;
     if
       Config.debug_mode || Config.testing_mode || Config.frontend_tests
@@ -338,8 +338,18 @@ module TextualFrontend = struct
               L.external_error "Textual: procedure %a is captured as a declaration in %a at %a@\n"
                 Textual.QualifiedProcName.pp pdesc.procdecl.qualified_name Textual.SourceFile.pp
                 sil.sourcefile Textual.Location.pp pdesc.procdecl.qualified_name.name.loc ) ;
+          (* Textual has no syntax for the integer widths the C frontend records, and without them
+             the analyses take Java's (a 16-bit char): a C file re-captured from its Textual export
+             gets the widths of LP64 C *)
+          let integer_widths =
+            match Textual.Module.lang textual_module with
+            | C ->
+                Some IntegerWidths.c_lp64
+            | _ ->
+                None
+          in
           let use_global_tenv = TextualFile.uses_global_tenv textual_module in
-          TextualFile.capture ~textual_module ~use_global_tenv sil ;
+          TextualFile.capture ~textual_module ?integer_widths ~use_global_tenv sil ;
           if use_global_tenv then (
             uses_global_tenv := true ;
             Tenv.merge ~src:sil.tenv ~dst:global_tenv )
