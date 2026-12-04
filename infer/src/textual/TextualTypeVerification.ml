@@ -77,6 +77,15 @@ let as_int_or_float (t : Typ.t) : Typ.t =
   match t with IntKind _ -> Int | FloatKind _ -> Float | t -> t
 
 
+(* in Java an array is an Object, a Cloneable and a Serializable, and nothing else *)
+let is_java_array_supertype ({name} : TypeName.t) =
+  match String.substr_replace_all name.value ~pattern:"::" ~with_:"." with
+  | "java.lang.Object" | "java.lang.Cloneable" | "java.io.Serializable" ->
+      true
+  | _ ->
+      false
+
+
 let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   match (as_int_or_float t1, as_int_or_float t2) with
   | Int, Int ->
@@ -99,6 +108,8 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       if is_any_type_llvm lang t1 || is_any_type_llvm lang t2 then true
       else compat lang ~assigned:t1 ~given:t2
   | Ptr _, Null ->
+      true
+  | Struct name, Array _ when Textual.Lang.equal lang Java && is_java_array_supertype name ->
       true
   | Struct _, Struct _ ->
       true (* no subtyping check yet *)
