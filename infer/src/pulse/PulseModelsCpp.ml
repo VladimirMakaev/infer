@@ -1825,12 +1825,21 @@ module Vector = struct
 
 
   let invalidate_element path location cause element astate =
-    let addresses =
-      AbductiveDomain.reachable_addresses_from
-        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-        (Seq.return (fst element))
-        astate `Post
+    (* The cells reached through fields and array accesses, but not the indices of the array
+       accesses: an index is an integer that unrelated cells may hold too, e.g. the 0 an iterator
+       at [begin()] records. *)
+    let rec collect addresses addr =
+      if AbstractValue.Set.mem addr addresses then addresses
+      else
+        Memory.fold_edges addr astate ~init:(AbstractValue.Set.add addr addresses)
+          ~f:(fun addresses (access, (dest, _)) ->
+            match (access : Access.t) with
+            | FieldAccess _ | ArrayAccess _ ->
+                collect addresses dest
+            | Dereference ->
+                addresses )
     in
+    let addresses = collect AbstractValue.Set.empty (fst element) in
     AbstractValue.Set.fold
       (fun addr astate ->
         PulseOperations.invalidate path UntraceableAccess location cause (addr, snd element) astate )
