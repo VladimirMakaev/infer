@@ -143,6 +143,19 @@ module TypeNameBridge = struct
       SwiftClassName.of_string (F.asprintf "%a" TypeName.pp arg)
 
 
+  (* Textual does not tell a C struct from a C++ class. Clang names every record of a C++
+     translation unit a C++ class (unions aside), so a module read as one names its structs so too:
+     see [is_cpp_module]. *)
+  let cpp_module = ref false
+
+  let cpp_class_name (name : SilTyp.Name.t) : SilTyp.Name.t =
+    match name with
+    | CStruct name ->
+        CppClass {name; template_spec_info= NoTemplate; is_union= false}
+    | name ->
+        name
+
+
   let to_sil (lang : Lang.t) ({name= {value}; args} as typ) : SilTyp.Name.t =
     match (lang, args) with
     | Java, [] ->
@@ -156,7 +169,8 @@ module TypeNameBridge = struct
     | Python, _ ->
         PythonClass (to_python_class_name value args)
     | C, [] ->
-        SilTyp.Name.C.from_string value
+        let name = SilTyp.Name.C.from_string value in
+        if !cpp_module then cpp_class_name name else name
     | C, _ ->
         L.die InternalError "to_sil conversion failed on C type name with non-empty args"
     | Rust, _ ->
@@ -490,16 +504,6 @@ module ProcDeclBridge = struct
         SilProcname.ObjC_Cpp.ObjCClassMethod
 
 
-  (* Textual does not tell a C struct from a C++ class; the class of a C++ method, and the classes
-     its procname mentions, are C++ classes *)
-  let cpp_class_name (name : SilTyp.Name.t) : SilTyp.Name.t =
-    match name with
-    | CStruct name ->
-        CppClass {name; template_spec_info= NoTemplate; is_union= false}
-    | name ->
-        name
-
-
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
   let c_procname_of_unique_name lang t ~plain_name unique_name : SilProcname.t option =
@@ -529,7 +533,7 @@ module ProcDeclBridge = struct
           | mangled ->
               Some mangled
         in
-        let class_name = TypeNameBridge.to_sil lang class_name |> cpp_class_name in
+        let class_name = TypeNameBridge.to_sil lang class_name |> TypeNameBridge.cpp_class_name in
         let kind : SilProcname.ObjC_Cpp.kind =
           let name =
             String.chop_prefix plain_name ~prefix:Config.clang_inner_destructor_prefix
@@ -546,7 +550,7 @@ module ProcDeclBridge = struct
           Option.value t.formals_types ~default:[]
           |> List.map ~f:(fun ({typ} : Typ.annotated) ->
               SilProcname.Parameter.of_typ (TypBridge.to_sil lang typ)
-              |> Option.map ~f:cpp_class_name )
+              |> Option.map ~f:TypeNameBridge.cpp_class_name )
         in
         (* as Procname.Parameter.pp_parameters prints them in the unique id *)
         let prints_as parameters =
@@ -1827,8 +1831,33 @@ end
 
 let proc_decl_to_sil lang procdecl = ProcDeclBridge.to_sil lang procdecl
 
+(* a C module with a C++ method: the C/C++ export names one by its unique id, with a
+   [.plain_name], in its class (TextualOfSil.ProcDeclBridge.c_unique_name) *)
+let is_cpp_module (lang : Lang.t) (module_ : Module.t) =
+  let is_cpp_method ({qualified_name; attributes} : ProcDecl.t) =
+    ( match qualified_name.enclosing_class with
+      | QualifiedProcName.Enclosing _ ->
+          true
+      | QualifiedProcName.TopLevel ->
+          false )
+    && List.exists attributes ~f:(fun attr -> Option.is_some (Attr.get_plain_name attr))
+  in
+  Lang.equal lang C
+  && List.exists module_.decls ~f:(function
+    | Module.Proc {procdecl} | Module.Procdecl procdecl ->
+        is_cpp_method procdecl
+    | Module.Global _ | Module.Struct _ ->
+        false )
+
+
 let module_to_sil ?locate_proc_errors ?(external_procs = []) lang (module_ : Module.t) decls_env =
-  match ModuleBridge.to_sil ?locate_proc_errors ~external_procs lang module_ decls_env with
+  TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
+  let result =
+    Exn.protect
+      ~f:(fun () -> ModuleBridge.to_sil ?locate_proc_errors ~external_procs lang module_ decls_env)
+      ~finally:(fun () -> TypeNameBridge.cpp_module := false)
+  in
+  match result with
   | (cfgs, tenv), [] ->
       Ok (cfgs, tenv)
   | (cfgs, tenv), errors when Config.textual_sil_keep_going ->

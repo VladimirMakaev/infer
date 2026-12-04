@@ -245,3 +245,74 @@ let%expect_test "the mains of two programs keep their files in their names" =
     helper{5b1f1c8a3d0e9f7a6c2b4d8e0f1a3c5e}: same procname
     main{5b1f1c8a3d0e9f7a6c2b4d8e0f1a3c5e}: same procname
     |}]
+
+
+(* the types of [cfg]'s procedures after the round trip: the tenv's names and each procedure's
+   formals *)
+let round_trip_types cfg =
+  let text = to_textual ~filename:"types.sil" cfg in
+  match
+    let open IResult.Let_syntax in
+    let* module_ = TextualParser.parse_string textual_sourcefile text in
+    let* module_ =
+      TextualParser.TextualFile.verify textual_sourcefile module_ |> Result.map_error ~f:snd
+    in
+    TextualParser.TextualFile.textual_to_sil textual_sourcefile module_ |> Result.map_error ~f:snd
+  with
+  | Error errs ->
+      pp_errors errs
+  | Ok (({cfg; tenv} : TextualParser.TextualFile.sil), _) ->
+      Tenv.fold tenv ~init:[] ~f:(fun name _ acc -> name :: acc)
+      |> List.sort ~compare:Typ.Name.compare
+      |> List.iter ~f:(fun name -> printf "type %a@\n" Typ.Name.pp name) ;
+      Cfg.fold_sorted cfg ~init:() ~f:(fun () pdesc ->
+          let pp_formal fmt (_, (typ : Typ.t), _) =
+            match typ.desc with
+            | Tptr ({desc= Tstruct name}, _) ->
+                F.fprintf fmt "%a*" Typ.Name.pp name
+            | _ ->
+                Typ.pp_full Pp.text fmt typ
+          in
+          printf "%a(%a)@\n" Procname.pp (Procdesc.get_proc_name pdesc) (Pp.comma_seq pp_formal)
+            (Procdesc.get_attributes pdesc).formals )
+
+
+let class_s =
+  Typ.CppClass
+    {name= QualifiedCppName.of_list ["S"]; template_spec_info= NoTemplate; is_union= false}
+
+
+let%expect_test "the structs of a C++ translation unit are C++ classes" =
+  (* clang names every record of a C++ file a C++ class, also one without methods ([S]); the method
+     of [A] makes the module a C++ one *)
+  let cfg = new_cfg () in
+  let get =
+    Procname.ObjC_Cpp
+      (Procname.ObjC_Cpp.make class_a "get" (CPPMethod (Some "_ZN1A3getEP1S")) NoTemplate
+         [Some class_s] )
+  in
+  add_proc cfg get
+    ~formals:[this_a; ("s", Typ.mk_ptr (Typ.mk_struct class_s))]
+    ~ret_type:StdTyp.int
+    [ret_store get Exp.one StdTyp.int] ;
+  round_trip_types cfg ;
+  [%expect {|
+    type class A
+    type class S
+    A::get(class A*,class S*)
+    |}]
+
+
+let%expect_test "the structs of a C translation unit stay C structs" =
+  let cfg = new_cfg () in
+  let struct_s = Typ.CStruct (QualifiedCppName.of_list ["S"]) in
+  let f = Procname.from_string_c_fun "f" in
+  add_proc cfg f
+    ~formals:[("s", Typ.mk_ptr (Typ.mk_struct struct_s))]
+    ~ret_type:StdTyp.int
+    [ret_store f Exp.one StdTyp.int] ;
+  round_trip_types cfg ;
+  [%expect {|
+    type struct S
+    f(struct S*)
+    |}]
