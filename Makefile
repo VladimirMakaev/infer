@@ -745,6 +745,42 @@ $(DIRECT_TESTS:%=direct_%_replace): infer
 .PHONY: direct_tests
 direct_tests: $(DIRECT_TESTS:%=direct_%_test)
 
+# Textual round trip of the native-capture suites, see infer/tests/textual_roundtrip.py. Not part of
+# `make test`: `make textual_roundtrip_tests` is the entry point, run by its own CI job. Left out:
+# the suites that analyze no compiled source (frontend, sil, export-textual and treesitter tests,
+# and the recapture of an existing capture), the Facebook-only suites, and ObjC/ObjC++, whose
+# round trip has not been run on macOS yet.
+TEXTUAL_ROUNDTRIP_TESTS = $(filter-out \
+  %_frontend %_frontend-17 %_frontend-20 %_sil %_export-textual c_treesitter \
+  c_capture-max-blob-size-recapture c_fb-% cpp_fb-% java_fb-%, \
+  $(filter c_% cpp_% java_%,$(DIRECT_TESTS)))
+
+TEXTUAL_ROUNDTRIP_EXPECTED_FAILURES = $(INFER_DIR)/tests/textual-roundtrip-expected-failures
+
+.PHONY: $(TEXTUAL_ROUNDTRIP_TESTS:%=textual_roundtrip_%_test)
+$(TEXTUAL_ROUNDTRIP_TESTS:%=textual_roundtrip_%_test): infer
+	$(QUIET)$(call silent_on_success,Running test: textual round trip $(subst _, ,$(@:textual_roundtrip_%_test=%)),\
+	$(call silence_make,\
+	$(MAKE) -C \
+	  $(INFER_DIR)/tests/codetoanalyze/$(shell printf $(@:textual_roundtrip_%_test=%) | cut -f 1 -d _)/$(shell printf $(@:textual_roundtrip_%_test=%) | cut -f 2 -d _) \
+	  textual_roundtrip_test))
+
+# the expected-failure list names only round-trip suites that run: each suite directory prints
+# the suites it runs (its own, or its SUBDIRS', or the forwarded one), and the tool checks itself
+.PHONY: textual_roundtrip_list_test
+textual_roundtrip_list_test:
+	$(QUIET)$(call silent_on_success,Running test: textual round trip expected failures,\
+	python3 $(INFER_DIR)/tests/textual_roundtrip.py self-test && \
+	{ $(foreach t,$(TEXTUAL_ROUNDTRIP_TESTS),\
+	    $(MAKE) -s --no-print-directory -C $(INFER_DIR)/tests/codetoanalyze/$(subst _,/,$(t)) \
+	      textual_roundtrip_suites || echo FAILED: $(t);) } | \
+	python3 $(INFER_DIR)/tests/textual_roundtrip.py check-list \
+	  $(TEXTUAL_ROUNDTRIP_EXPECTED_FAILURES) -)
+
+.PHONY: textual_roundtrip_tests
+textual_roundtrip_tests: textual_roundtrip_list_test \
+  $(TEXTUAL_ROUNDTRIP_TESTS:%=textual_roundtrip_%_test)
+
 
 # Custom Swift-only targets (Not included in main 'test' or 'endtoend_test')
 .PHONY: $(SWIFT_DIRECT_TESTS:%=direct_%_test)

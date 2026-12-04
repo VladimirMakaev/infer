@@ -184,6 +184,15 @@ Follow `clang-format` (see ".clang-format" at the root of the repository).
 - If your changes modified some of the expected outputs and if the changes make sense, you can
   update the expected test results by running `make test-replace`.
 
+- If you change Textual, also run the Textual round trip of the C, C++ and Java tests with
+  `make textual_roundtrip_tests` (or `make textual_roundtrip_c_pulse_test` for one test); the
+  "Textual round trip" CI job runs it on every pull request. Each test's capture is exported to
+  Textual (`infer debug --export-textual`) and captured again with `--capture-textual`; the result
+  must report the same issues as "issues.exp" and compute the same summaries as the native run.
+  Tests known to fail are listed with their cause in
+  "infer/tests/textual-roundtrip-expected-failures". The list may only shrink: a listed test that
+  passes fails, so when your change makes one pass, remove its entry.
+
 - If relevant, add a test for your change.
 
 - To add a test that infer finds (or does not find) a particular issue, add your test in

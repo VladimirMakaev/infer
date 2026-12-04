@@ -10,6 +10,18 @@ test-%:
 
 test: $(SUBDIRS:%=test-%)
 
+textual_roundtrip_test-%:
+	$(MAKE) -C $* textual_roundtrip_test
+
+.PHONY: textual_roundtrip_test
+textual_roundtrip_test: $(SUBDIRS:%=textual_roundtrip_test-%)
+
+textual_roundtrip_suites-%:
+	@$(MAKE) -s --no-print-directory -C $* textual_roundtrip_suites
+
+.PHONY: textual_roundtrip_suites
+textual_roundtrip_suites: $(SUBDIRS:%=textual_roundtrip_suites-%)
+
 replace-%:
 	$(MAKE) -C $* replace
 

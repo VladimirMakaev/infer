@@ -15,6 +15,7 @@ include $(TESTS_DIR)/infer.make
 CLEAN_EXTRA = *.class META-INF
 
 PROJECT_ROOT ?= $(TESTS_DIR)
+TEXTUAL_ROUNDTRIP_INFER_OPTIONS = --project-root $(PROJECT_ROOT)
 
 JAVAC_FLAGS = -g --release 21
 

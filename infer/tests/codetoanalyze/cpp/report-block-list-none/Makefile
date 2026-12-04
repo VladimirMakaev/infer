@@ -12,7 +12,7 @@ include $(ROOT_DIR)/Makefile.config
 
 default: compile
 
-.PHONY: print replace test clean
-print replace test clean:
+.PHONY: print replace test clean textual_roundtrip_test textual_roundtrip_suites
+print replace test clean textual_roundtrip_test textual_roundtrip_suites:
 	$(QUIET)INFER_ARGS=--report-block-list-spec^[] $(MAKE) -C ../report-block-list \
 	  TEST_SUFFIX=-none TEST_RESULT_SUFFIX=-none ROOT_REL_SUFFIX=-none $@

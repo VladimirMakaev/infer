@@ -1,0 +1,99 @@
+# Test suites whose Textual round trip is known to fail, see textual_roundtrip.py.
+#
+# One suite per line: `<suite> <reason>`, the suite being its directory under codetoanalyze/ (plus
+# its TEST_SUFFIX, if any). The list may only shrink: a listed suite that passes fails the test,
+# so a change that fixes a suite removes its line. The reasons name the causes below, then the
+# suite's numbers when the list was last updated.
+#
+# F1   SIL metadata instructions are printed as calls to undeclared __sil_metadata_* functions,
+#      so the file is rejected
+# F3   locations do not survive: issues and summaries name the exported .sil file and its lines
+#      instead of the source file
+# F4   identifiers are not escaped (C++ destructors, operators, template arguments), syntax error
+# F5   C++ procedure names: methods lose their class, overloads are "implemented twice"
+# F8   Java procedure names change in the round trip, so procedures are not found again
+# F12  declarations are lossy: variadic arity, union and template base fields, merged Java static
+#      fields
+# F16  a parameter pack prints the same parameter name several times
+# F17  an internal error on one file aborts the whole --capture-textual run
+# T17  type errors in the exported Java and C files
+# O6   --store-textual crashes the native Java capture (exceptions, class constants)
+
+c/annotreach F3: issues and summaries name the .sil file
+c/bufferoverrun F1 F12 T17 F3: 42/43 files rejected (F1 36, F12 4, T17 2); issues and summaries name the .sil file
+c/capture-max-blob-size F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+c/performance F1 F12 F3: 12/12 files rejected (F1 11, F12 1); issues and summaries name the .sil file
+c/pulse F1 F4 F5 F12 T17 F3: 88/94 files rejected (F1 77, F4 1, F12 9, T17 1); issues and summaries name the .sil file
+c/pulse-max-blob-size F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+c/pulse-no-nullability-annotations F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
+c/pulse-over-only F1 F4 F3: 3/4 files rejected (F1 2, F4 1); issues and summaries name the .sil file
+c/pulse-over-under F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+c/purity F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
+c/starvation F1 F5 F12 T17 F3: 7/16 files rejected (F1 5, F12 1, T17 1); issues and summaries name the .sil file
+c/starvation-dedup F5 F3: issues and summaries name the .sil file
+c/starvation-per-file F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+c/topl/lock-unlock F1 F5 F3: 1/2 files rejected (F1 1); issues and summaries name the .sil file
+cpp/annotreach F4 F3: 1/1 files rejected (F4 1); issues and summaries name the .sil file
+cpp/bufferoverrun F1 F4 F5 F12 T17 F3: 24/26 files rejected (F1 6, F4 13, F5 3, F12 1, T17 1); issues and summaries name the .sil file
+cpp/impurity F1 F4 F5 T17 F3: 7/9 files rejected (F1 3, F4 3, T17 1); issues and summaries name the .sil file
+cpp/liveness F1 F4 F5 F3: 13/13 files rejected (F1 6, F4 6, F5 1); issues and summaries name the .sil file
+cpp/liveness-20 F1 F4 F3: 6/6 files rejected (F1 3, F4 3); issues and summaries name the .sil file
+cpp/liveness-options F1 F4 F3: 2/2 files rejected (F1 1, F4 1); issues and summaries name the .sil file
+cpp/optimize-macros F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+cpp/optimize-macros-none F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+cpp/optimize-macros-user F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+cpp/performance F1 F4 F3: 14/14 files rejected (F1 3, F4 11); issues and summaries name the .sil file
+cpp/performance-11 F1 F4 F3: 14/14 files rejected (F1 3, F4 11); issues and summaries name the .sil file
+cpp/pulse F1 F4 F5 F12 F16 F3: 218/220 files rejected (F1 42, F4 165, F5 8, F12 2, F16 1); issues and summaries name the .sil file
+cpp/pulse-11 F1 F4 F5 F12 F16 F3: 206/220 files rejected (F1 37, F4 162, F5 5, F12 1, F16 1); issues and summaries name the .sil file
+cpp/pulse-17 F1 F4 F3: 20/20 files rejected (F1 4, F4 16); issues and summaries name the .sil file
+cpp/pulse-20 F1 F4 F3: 22/22 files rejected (F1 4, F4 18); issues and summaries name the .sil file
+cpp/pulse-failure-outcomes F4 F3: 1/1 files rejected (F4 1); issues and summaries name the .sil file
+cpp/pulse-force-continue F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+cpp/pulse-no-nullability-annotations F4 F3: 2/2 files rejected (F4 2); issues and summaries name the .sil file
+cpp/pulse-shared-ptr-fallback F4 F3: 1/1 files rejected (F4 1); issues and summaries name the .sil file
+cpp/pulse-unsafe-malloc F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
+cpp/racerd F17 F4 F12: the textual capture aborts (Internal Error: a wildcard fieldname is only supported in Hack, Python or Swift)
+cpp/racerd-dedup F4 F3: 2/2 files rejected (F4 2); issues and summaries name the .sil file
+cpp/report-block-list F5 F3: 1/1 files rejected (F5 1); issues and summaries name the .sil file
+cpp/report-block-list-none F5 F3: 1/1 files rejected (F5 1); issues and summaries name the .sil file
+cpp/siof F1 F4 F5 F12 T17 F3: 14/14 files rejected (F1 7, F4 3, F5 2, F12 1, T17 1); issues and summaries name the .sil file
+cpp/starvation F17 F4: the textual capture aborts (Internal Error: Creating two procdescs for the same procname.)
+cpp/starvation-20 F4 F3: 3/3 files rejected (F4 3); issues and summaries name the .sil file
+cpp/starvation-dedup F4 F5 F3: 8/9 files rejected (F4 8); issues and summaries name the .sil file
+java/annotreach/basic O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/annotreach/loops F8 F3: issues and summaries name the .sil file
+java/annotreach/negation F8 F3: issues and summaries name the .sil file
+java/annotreach/nosuperclass F8 F3: issues and summaries name the .sil file
+java/bufferoverrun O6: --store-textual kills the native capture (Cclass constant is not supported yet)
+java/config-gating T17 F3: 2/2 files rejected (T17 2); issues and summaries name the .sil file
+java/dependencies F8 F3: issues and summaries name the .sil file
+java/fragment-retains-view F12 T17 F3: 2/3 files rejected (F12 1, T17 1); issues and summaries name the .sil file
+java/hoisting F4 T17 F3: 8/8 files rejected (F4 2, T17 6); issues and summaries name the .sil file
+java/hoistingExpensive T17 F3: 2/2 files rejected (T17 2); issues and summaries name the .sil file
+java/immutability F4 F8 F3: 1/3 files rejected (F4 1); issues and summaries name the .sil file
+java/impurity O6: --store-textual kills the native capture (Cclass constant is not supported yet)
+java/inefficientKeysetIterator T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/litho-required-props O6: --store-textual kills the native capture (Cclass constant is not supported yet)
+java/performance O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/performance-exclusive T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/pulse O6: --store-textual kills the native capture (Cclass constant is not supported yet)
+java/purity O6: --store-textual kills the native capture (Cclass constant is not supported yet)
+java/racerd O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/racerd-dedup O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/racerd-extras O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/scopeleakage O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/starvation O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/starvation-dedup O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/starvation-whole-program O6: --store-textual kills the native capture (Exp Exn translation not supported)
+java/topl/compareArgs T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/topl/hasnext F8 T17 F3: 3/4 files rejected (T17 3); issues and summaries name the .sil file
+java/topl/immutableArray F4 F8 F3: 2/3 files rejected (F4 2); issues and summaries name the .sil file
+java/topl/latent T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/topl/latentNonnull F8 F3: issues and summaries name the .sil file
+java/topl/servlet F8 F3: issues and summaries name the .sil file
+java/topl/slowIter T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/topl/strLiteral F8 F3: issues and summaries name the .sil file
+java/topl/taint T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
+java/topl/typeFilter F8 F3: issues and summaries name the .sil file
+java/topl/validRange T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file

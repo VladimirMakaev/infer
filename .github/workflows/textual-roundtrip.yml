@@ -1,0 +1,81 @@
+name: Textual round trip
+
+# The Textual round trip of the C, C++ and Java tests (infer/tests/textual_roundtrip.py), in parallel
+# with the build and test job of install.yml: same triggers, same Linux build steps.
+
+on:
+  push:
+    branches:
+      - "main"
+  pull_request: {}
+
+env:
+  USER_LLVM: "no"
+  KOTLINC: "no"
+
+jobs:
+  textual-roundtrip:
+    name: Textual round trip
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install Required Apt Packages
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          sudo add-apt-repository -y "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-21 main"
+          sudo apt-get update
+          sudo apt-get install -y clang-21 llvm-21 llvm-21-dev libmpfr-dev libsqlite3-dev ninja-build
+          sudo apt-get clean
+          echo "USER_LLVM=yes" >> $GITHUB_ENV
+          echo "LLVM_CONFIG=/usr/lib/llvm-21/bin/llvm-config" >> $GITHUB_ENV
+
+      - name: Setup Java SDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+
+      - name: Force the use of test dependencies
+        run: cp opam/infer-tests.opam.locked opam/infer.opam.locked
+
+      - name: Use OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ocaml-variants.5.4.1+options,ocaml-option-flambda
+
+      - name: Compute hash of clang installation
+        id: clang-hash
+        run: |
+          echo "value=$(./facebook-clang-plugins/clang/setup.sh --clang-hash)" >> $GITHUB_OUTPUT
+
+      - name: Attempt to get clang from the cache
+        id: cache-clang-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: facebook-clang-plugins/clang/install
+          key: clang-${{ runner.os }}-${{ runner.arch }}-${{ steps.clang-hash.outputs.value }}
+
+      - name: Record that the clang cache was hit
+        if: steps.cache-clang-restore.outputs.cache-hit == 'true'
+        run: ./facebook-clang-plugins/clang/setup.sh --only-record-install
+
+      - name: Build clang on cache misses
+        if: steps.cache-clang-restore.outputs.cache-hit != 'true'
+        run: |
+          ./facebook-clang-plugins/clang/src/prepare_clang_src.sh
+          CC=clang CXX=clang++ ./facebook-clang-plugins/clang/setup.sh --ninja --sequential-link
+
+      - name: Build infer
+        run: ./build-infer.sh --yes --user-opam-switch
+
+      - name: Textual round trip
+        run: make textual_roundtrip_tests -k NDKBUILD=no
