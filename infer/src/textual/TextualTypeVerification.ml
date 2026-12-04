@@ -159,6 +159,17 @@ let aggregate_by_address lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       false
 
 
+(** a C pointer cast applied to a pointer variable is captured as a load of the variable at the cast
+    type: [(char* )pos] with [pos: list_node*] is [load &pos : *int<char>]. Converting one pointer
+    type to another keeps its value, so a pointer cell may be read at any pointer type. *)
+let load_pointer_as_pointer lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  Textual.Lang.is_c lang && match (t1, t2) with Ptr _, Ptr (Ptr _, _) -> true | _ -> false
+
+
+let check_load_address lang typ given =
+  compat lang ~assigned:(Typ.mk_ptr typ) ~given || load_pointer_as_pointer lang ~loaded:typ ~given
+
+
 let is_ptr typ = match typ with Typ.Ptr _ -> true | Typ.Void -> true | _ -> false
 
 let is_ptr_struct lang typ =
@@ -733,8 +744,7 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       option_value_map typ
         ~some:(fun typ ->
           let+ exp =
-            typecheck_exp exp
-              ~check:(fun given -> compat lang ~assigned:(Typ.mk_ptr typ) ~given)
+            typecheck_exp exp ~check:(check_load_address lang typ)
               ~expected:(SubTypeOf (Typ.mk_ptr typ))
               ~loc
           in
@@ -976,8 +986,7 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
       option_value_map typ
         ~some:(fun typ ->
           let* exp =
-            typecheck_exp exp
-              ~check:(fun given -> compat lang ~assigned:(Typ.mk_ptr typ) ~given)
+            typecheck_exp exp ~check:(check_load_address lang typ)
               ~expected:(SubTypeOf (Typ.mk_ptr typ))
               ~loc
           in
