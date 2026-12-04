@@ -276,6 +276,9 @@ module Val : sig
 
   val cast_boolean : t -> t
 
+  val wrap_unsigned_arith : IntegerWidths.t -> Typ.ikind -> t -> t
+  (** The result of an arithmetic operation of type [ikind] (see [Itv.wrap_unsigned_arith]). *)
+
   val cast : Typ.t -> t -> t
   (** Semantics of cast. This updates type information in pointer values, rather than re-calculating
       sizes of array blocks. *)

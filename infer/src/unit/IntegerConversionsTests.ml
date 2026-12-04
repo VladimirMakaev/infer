@@ -307,6 +307,109 @@ let test_symbolic_values _ =
     (phys_equal value (Dom.Val.cast_boolean value))
 
 
+let test_unsigned_arithmetic _ =
+  let lhs = Ident.create_fresh Ident.knormal in
+  let rhs = Ident.create_fresh Ident.knormal in
+  let env = environment [] in
+  let eval binop l r =
+    let mem =
+      Dom.Mem.init (fun _ -> None) env
+      |> Dom.Mem.add_stack (AbsLoc.Loc.of_var (Var.of_id lhs)) l
+      |> Dom.Mem.add_stack (AbsLoc.Loc.of_var (Var.of_id rhs)) r
+    in
+    Dom.Val.get_itv (Sem.eval widths (Exp.BinOp (binop, Exp.Var lhs, Exp.Var rhs)) mem)
+  in
+  let big s = Itv.of_big_int (Z.of_string s) in
+  let range l u = Itv.join (big l) (big u) in
+  let value = Dom.Val.of_itv in
+  let check binop l r expected =
+    let actual = eval binop (value l) (value r) in
+    assert_bool
+      (Format.asprintf "%a: expected %a, got %a" Binop.pp binop Itv.pp expected Itv.pp actual)
+      (Itv.leq ~lhs:actual ~rhs:expected && Itv.leq ~lhs:expected ~rhs:actual)
+  in
+  (* a result wholly in one cycle at or above 2^width can only be that cycle's residue *)
+  check (Binop.PlusA (Some Typ.IULong))
+    (range "18446744073709551613" "18446744073709551615")
+    (Itv.of_int 3) (interval 0 2) ;
+  check (Binop.PlusA (Some Typ.IUInt)) (range "4294967293" "4294967295") (Itv.of_int 3)
+    (interval 0 2) ;
+  check (Binop.Mult (Some Typ.IUInt)) (big "2147483649") (Itv.of_int 2) (Itv.of_int 2) ;
+  (* every other result keeps its unbounded value: below zero, across a boundary, several cycles *)
+  check (Binop.MinusA (Some Typ.IULong)) Itv.zero Itv.one (Itv.of_int (-1)) ;
+  check (Binop.MinusA (Some Typ.IULong)) (interval 0 3) Itv.one (interval (-1) 2) ;
+  check (Binop.PlusA (Some Typ.IUInt)) (range "4294967294" "4294967295") Itv.one
+    (range "4294967295" "4294967296") ;
+  check (Binop.Mult (Some Typ.IUInt)) (range "2147483647" "4294967295") (Itv.of_int 3)
+    (range "6442450941" "12884901885") ;
+  check (Binop.PlusA (Some Typ.IUInt)) (big "-4294967295") (big "-4294967295") (big "-8589934590") ;
+  (* signed (undefined on overflow), Boolean and untyped operations: unchanged *)
+  check (Binop.PlusA (Some Typ.IInt)) (big "2147483647") Itv.one (big "2147483648") ;
+  check (Binop.PlusA (Some Typ.IBool)) Itv.one Itv.one (Itv.of_int 2) ;
+  check (Binop.PlusA None)
+    (range "18446744073709551613" "18446744073709551615")
+    (Itv.of_int 3)
+    (range "18446744073709551616" "18446744073709551618") ;
+  (* symbolic bounds keep their dependencies *)
+  let pname = Procname.from_string_c_fun "integer_conversion_unit" in
+  let path = Symb.SymbolPath.of_pvar (Pvar.mk (Mangled.from_string "count") pname) in
+  let symbolic = Itv.of_normal_path ~unsigned:true path in
+  check (Binop.MinusA (Some Typ.IULong)) symbolic Itv.one (Itv.minus symbolic Itv.one) ;
+  (* a left shift of an unsigned operand agrees with the multiplication *)
+  let shifted =
+    let id = Ident.create_fresh Ident.knormal in
+    let env = environment [load id (Typ.mk (Typ.Tint Typ.IUInt))] in
+    let mem =
+      Dom.Mem.init (fun _ -> None) env
+      |> Dom.Mem.add_stack (AbsLoc.Loc.of_var (Var.of_id id)) (value (big "2147483649"))
+    in
+    Dom.Val.get_itv
+      (Sem.eval widths (Exp.BinOp (Binop.Shiftlt, Exp.Var id, Exp.int IntLit.one)) mem)
+  in
+  assert_interval (Itv.of_int 2) shifted ;
+  (* the shift the inverse of a comparison uses *)
+  let assert_wrap label expected itv =
+    assert_bool label
+      ( match (Itv.unsigned_wrap widths Typ.IUInt itv, expected) with
+      | `Unchanged, None ->
+          true
+      | `Shifted shift, Some expected ->
+          Z.equal shift (Z.of_string expected)
+      | _ ->
+          false )
+  in
+  assert_wrap "in range" None (range "0" "4294967295") ;
+  assert_wrap "below zero" None (interval (-2) (-1)) ;
+  assert_wrap "across zero" None (interval (-1) 2) ;
+  assert_wrap "one cycle up" (Some "4294967296") (range "4294967296" "4294967297") ;
+  assert_wrap "across 2^32" None (range "4294967295" "4294967296") ;
+  assert_wrap "two cycles up" (Some "8589934592") (range "8589934592" "8589934593") ;
+  assert_wrap "symbolic" None symbolic ;
+  assert_bool "signed has no wrap"
+    ( match Itv.unsigned_wrap widths Typ.IInt (big "4294967296") with
+    | `Unchanged ->
+        true
+    | _ ->
+        false ) ;
+  (* narrowing judges a numeric bound by value; widening keeps the source type's word *)
+  assert_bool "narrowing passed a wrapped value through"
+    (not (Itv.cast_is_identity ~source:Typ.IULong widths Typ.IUInt (Itv.of_int (-1)))) ;
+  assert_interval (big "4294967295") (Itv.cast_ikind widths Typ.IUInt (Itv.of_int (-1))) ;
+  assert_bool "narrowing changed a value that may be in the source range"
+    (Itv.cast_is_identity ~source:Typ.IULong widths Typ.IUInt (interval (-3) 3)) ;
+  assert_bool "widening changed a source-typed value"
+    (Itv.cast_is_identity ~source:Typ.IUInt widths Typ.IULong (Itv.of_int (-1))) ;
+  assert_bool "a symbolic bound lost the source type's word"
+    (Itv.cast_is_identity ~source:Typ.IULong widths Typ.IUInt
+       (Itv.set_lb
+          (Bound.of_normal_path Symb.Symbol.make_onevalue ~unsigned:false path)
+          (interval 0 3) ) ) ;
+  (* an unchanged result is the same value *)
+  let in_range = value (interval 0 2) in
+  assert_bool "an in-range result was rebuilt"
+    (phys_equal in_range (Dom.Val.wrap_unsigned_arith widths Typ.IULong in_range))
+
+
 let tests =
   "integer_conversions"
   >::: [ "narrowing and bool witnesses" >:: test_1
@@ -322,4 +425,5 @@ let tests =
        ; "ordinary Boolean versus integer storage" >:: test_boolean_storage
        ; "Boolean conversion and ordinary-load aliases" >:: test_boolean_aliases
        ; "symbolic and mixed bounds stay unchanged" >:: test_symbolic_bounds
-       ; "symbolic values preserve their dependencies" >:: test_symbolic_values ]
+       ; "symbolic values preserve their dependencies" >:: test_symbolic_values
+       ; "unsigned arithmetic wholly outside its range is reduced" >:: test_unsigned_arithmetic ]

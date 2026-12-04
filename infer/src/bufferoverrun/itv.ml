@@ -535,13 +535,30 @@ module ItvPure = struct
   let cast_is_identity ?source integer_type_widths ikind (l, u) =
     let lower, upper = integer_cast_range integer_type_widths ikind in
     let source_range = Option.map source ~f:(integer_cast_range integer_type_widths) in
+    let widening =
+      Option.exists source_range ~f:(fun (source_lower, source_upper) ->
+          Z.leq lower source_lower && Z.leq source_upper upper )
+    in
+    (* The source type vouches for the bounds, except when narrowing a value wholly outside the
+       source range: that is a wrapped value, such as an unsigned underflow kept negative, which
+       the conversion changes. *)
+    let wholly_outside_source =
+      match (source_range, Bound.get_const l, Bound.get_const u) with
+      | Some (source_lower, source_upper), Some l, Some u ->
+          Z.lt u source_lower || Z.gt l source_upper
+      | _ ->
+          false
+    in
+    let vouched = widening || not wholly_outside_source in
     let lower_fits =
       Bound.le (Bound.of_big_int lower) l
-      || Option.exists source_range ~f:(fun (source_lower, _) -> Z.leq lower source_lower)
+      || vouched
+         && Option.exists source_range ~f:(fun (source_lower, _) -> Z.leq lower source_lower)
     in
     let upper_fits =
       Bound.le u (Bound.of_big_int upper)
-      || Option.exists source_range ~f:(fun (_, source_upper) -> Z.leq source_upper upper)
+      || vouched
+         && Option.exists source_range ~f:(fun (_, source_upper) -> Z.leq source_upper upper)
     in
     lower_fits && upper_fits
 
@@ -566,6 +583,40 @@ module ItvPure = struct
           (* Keep symbolic dependencies rather than replacing them with a type-wide hull.
              Ignoring a symbolic conversion can miss feasible paths when it would wrap. *)
           x
+
+
+  let unsigned_wrap integer_type_widths (ikind : Typ.ikind) (l, u) =
+    match ikind with
+    | IBool ->
+        (* [bool] arithmetic is done on promoted operands, and a store to a [bool] tests for
+           non-zero rather than reducing modulo 2. *)
+        `Unchanged
+    | _ when not (Typ.ikind_is_unsigned ikind) ->
+        `Unchanged
+    | _ -> (
+      match (Bound.get_const l, Bound.get_const u) with
+      | Some l, Some u ->
+          (* Only a result wholly in one cycle at or above 2^width moves: no other value the
+             analysis represents gets there, a negative bound standing for a value that wrapped
+             below zero. *)
+          let modulus =
+            Z.shift_left Z.one (IntegerWidths.width_of_ikind integer_type_widths ikind)
+          in
+          let cycle = Z.fdiv l modulus in
+          if Z.gt cycle Z.zero && Z.equal cycle (Z.fdiv u modulus) then
+            `Shifted (Z.mul cycle modulus)
+          else `Unchanged
+      | _ ->
+          `Unchanged )
+
+
+  let wrap_unsigned_arith integer_type_widths ikind ((l, u) as x) =
+    match unsigned_wrap integer_type_widths ikind x with
+    | `Unchanged ->
+        x
+    | `Shifted shift ->
+        let shifted b = Bound.of_big_int (Z.sub (Option.value_exn (Bound.get_const b)) shift) in
+        (shifted l, shifted u)
 
 
   let cast_ikind integer_type_widths ikind ((l, u) as x) =
@@ -846,6 +897,21 @@ let cast_is_identity ?source integer_type_widths ikind =
 let has_numeric_bounds = bind1bool ItvPure.has_numeric_bounds
 
 let cast_ikind integer_type_widths ikind = lift1 (ItvPure.cast_ikind integer_type_widths ikind)
+
+let unsigned_wrap integer_type_widths ikind = function
+  | Bottom ->
+      `Unchanged
+  | NonBottom x ->
+      ItvPure.unsigned_wrap integer_type_widths ikind x
+
+
+let wrap_unsigned_arith integer_type_widths ikind = function
+  | Bottom ->
+      Bottom
+  | NonBottom x as itv ->
+      let x' = ItvPure.wrap_unsigned_arith integer_type_widths ikind x in
+      if phys_equal x x' then itv else NonBottom x'
+
 
 let max_of_ikind integer_type_widths ikind =
   NonBottom (ItvPure.max_of_ikind integer_type_widths ikind)

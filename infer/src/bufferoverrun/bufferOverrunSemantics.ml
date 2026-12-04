@@ -307,25 +307,37 @@ and eval_binop : ?typ:Typ.t -> IntegerWidths.t -> Binop.t -> Exp.t -> Exp.t -> M
         eval integer_type_widths e1 mem
   in
   let v2 = eval integer_type_widths e2 mem in
+  let sized ikind v =
+    Option.value_map ikind ~default:v ~f:(fun ikind ->
+        Val.wrap_unsigned_arith integer_type_widths ikind v )
+  in
+  (* A left shift is a multiplication of its promoted left operand's type. *)
+  let sized_like_left v =
+    match Mem.integer_source_of_exp e1 mem with
+    | BufferOverrunOndemandEnv.Integer (Some ikind) ->
+        Val.wrap_unsigned_arith integer_type_widths ikind v
+    | _ ->
+        v
+  in
   match (binop : Binop.t) with
-  | PlusA _ ->
-      Val.plus_a v1 v2
+  | PlusA ikind ->
+      Val.plus_a v1 v2 |> sized ikind
   | PlusPI ->
       Val.plus_pi v1 v2
-  | MinusA _ ->
-      Val.minus_a v1 v2
+  | MinusA ikind ->
+      Val.minus_a v1 v2 |> sized ikind
   | MinusPI ->
       Val.minus_pi v1 v2
   | MinusPP ->
       Val.minus_pp v1 v2
-  | Mult _ ->
-      Val.mult v1 v2
+  | Mult ikind ->
+      Val.mult v1 v2 |> sized ikind
   | DivI | DivF ->
       Val.div v1 v2
   | Mod ->
       Val.mod_sem v1 v2
   | Shiftlt ->
-      Val.shiftlt v1 v2
+      Val.shiftlt v1 v2 |> sized_like_left
   | Shiftrt ->
       Val.shiftrt v1 v2
   | Lt ->
@@ -916,6 +928,24 @@ module Prune = struct
     gen_prune_alias_functions ~prune_alias_core
 
 
+  (* [e1 bop e2 comp e3] compares [eval]'s value of [e1 bop e2], which for an unsigned [bop] is the
+     unbounded result [source] minus the shift [Itv.unsigned_wrap] gives. Its inverse is then
+     [source comp e3 + shift]. *)
+  let shifted_bound_of_wrap integer_type_widths ikind ~source e3 mem =
+    match ikind with
+    | Some ikind when Typ.ikind_is_unsigned ikind -> (
+      match
+        Itv.unsigned_wrap integer_type_widths ikind
+          (Val.get_itv (eval integer_type_widths source mem))
+      with
+      | `Unchanged ->
+          e3
+      | `Shifted shift ->
+          Exp.BinOp (Binop.PlusA None, e3, Exp.Const (Cint (IntLit.of_big_int shift))) )
+    | _ ->
+        e3
+
+
   let rec prune_binop_left : Location.t -> IntegerWidths.t -> Exp.t -> t -> t =
    fun location integer_type_widths e astate ->
     match e with
@@ -941,25 +971,36 @@ module Prune = struct
         |> prune_size_alias location integer_type_widths comp x e'
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
-        , Exp.BinOp (Binop.PlusA t, e1, e2)
+        , Exp.BinOp (Binop.PlusA ikind, e1, e2)
         , e3 ) ->
         (* NOTE: The transposition may introduce a new integer overflow or hide an existing one.
-           Be careful when you take into account integer overflows in the abstract semantics [eval]
-           in the future. *)
+           Its operations are untyped so that [eval] does not reduce them modulo the type's width
+           ([x - 1 < max] must not become [x < 0]); the wrap of the source operation is applied
+           to [e3] instead. *)
+        let e3 =
+          shifted_bound_of_wrap integer_type_widths ikind
+            ~source:(Exp.BinOp (Binop.PlusA None, e1, e2))
+            e3 astate.mem
+        in
         astate
         |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.MinusA t, e3, e2)))
+             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.MinusA None, e3, e2)))
         |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e2, Exp.BinOp (Binop.MinusA t, e3, e1)))
+             (Exp.BinOp (comp, e2, Exp.BinOp (Binop.MinusA None, e3, e1)))
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
-        , Exp.BinOp (Binop.MinusA t, e1, e2)
+        , Exp.BinOp (Binop.MinusA ikind, e1, e2)
         , e3 ) ->
+        let e3 =
+          shifted_bound_of_wrap integer_type_widths ikind
+            ~source:(Exp.BinOp (Binop.MinusA None, e1, e2))
+            e3 astate.mem
+        in
         astate
         |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.PlusA t, e3, e2)))
+             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.PlusA None, e3, e2)))
         |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp_rev comp, e2, Exp.BinOp (Binop.MinusA t, e1, e3)))
+             (Exp.BinOp (comp_rev comp, e2, Exp.BinOp (Binop.MinusA None, e1, e3)))
     | _ ->
         astate
 

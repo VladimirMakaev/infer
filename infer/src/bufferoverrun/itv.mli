@@ -253,6 +253,15 @@ val cast_is_identity : ?source:Typ.ikind -> IntegerWidths.t -> Typ.ikind -> t ->
 
 val cast_ikind : IntegerWidths.t -> Typ.ikind -> t -> t
 
+val unsigned_wrap : IntegerWidths.t -> Typ.ikind -> t -> [`Unchanged | `Shifted of Z.t]
+(** How [wrap_unsigned_arith] treats the unbounded result of an arithmetic operation of type
+    [ikind]: [`Shifted shift] when its numeric bounds lie wholly in one cycle at or above 2^width of
+    an unsigned type, [shift] being that cycle times 2^width. Every other result, including a
+    negative one (a value that wrapped below zero) and symbolic or infinite bounds, is [`Unchanged].
+*)
+
+val wrap_unsigned_arith : IntegerWidths.t -> Typ.ikind -> t -> t
+
 val max_of_ikind : IntegerWidths.t -> Typ.ikind -> t
 
 val of_normal_path : unsigned:bool -> ?non_int:bool -> Symb.SymbolPath.partial -> t

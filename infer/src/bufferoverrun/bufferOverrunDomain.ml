@@ -589,6 +589,12 @@ module Val = struct
     else of_itv ~traces:v.traces (Itv.cast_ikind integer_type_widths ikind v.itv)
 
 
+  let wrap_unsigned_arith integer_type_widths ikind v =
+    (* Arithmetic results carry no locations or array blocks (see [lift_itv]). *)
+    let itv = Itv.wrap_unsigned_arith integer_type_widths ikind v.itv in
+    if phys_equal itv v.itv then v else {v with itv}
+
+
   let cast typ v = {v with powloc= PowLoc.cast typ v.powloc}
 
   let of_path tenv ~may_last_field integer_type_widths location typ path =
