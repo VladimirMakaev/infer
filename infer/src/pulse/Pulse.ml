@@ -595,7 +595,32 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
-let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
+(** Is the address of [var] stored anywhere in the procedure, as [auto& alias = var] does?
+
+    A write through such an alias names the alias, not [var], so [instr_may_write_var] cannot see it
+    in code the analysis did not explore. Any stored address counts, a read-only alias included: the
+    question is asked where nothing else can tell the two apart. *)
+let address_is_stored proc_desc var =
+  Procdesc.fold_instrs proc_desc ~init:false ~f:(fun found _node (instr : Sil.instr) ->
+      found
+      ||
+      match instr with
+      | Store {e2} ->
+          Exp.program_vars e2 |> Sequence.exists ~f:(fun pvar -> Var.equal var (Var.of_pvar pvar))
+      | _ ->
+          false )
+
+
+(** Which paths reached the end of the procedure, as far as the copy checks are concerned. *)
+type exit_coverage =
+  | KeptPathExits  (** a path the analysis kept within the disjunct limit reaches the end *)
+  | OnlyExtraPathExits
+      (** The only path that reaches the end is the one the interpreter kept beyond the disjunct
+          limit because none of the others went on. It stands for the continuing paths dropped next
+          to it, so what it did not do proves nothing about them. *)
+  | NoPathExits
+
+let report_unnecessary_copies ~exit_coverage ~is_node_unexplored
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
@@ -631,19 +656,26 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                evidence that it is. *)
             true )
     |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
-        (not intermediates_only)
-        ||
-        match ((copied_into : Attribute.CopiedInto.t), source_opt) with
-        | IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _) ->
-            (* the intermediate itself cannot be modified later -- it dies with the full
-                  expression -- but the advice to move is only sound if the source is not read
-                  again, and here the analysis never got as far as finding out *)
-            not (source_used_after_node node pvar)
-        | IntoIntermediate _, _ ->
-            (* no program variable to check: the source is a temporary or a return value,
-                  which nothing later can name *)
+        match (exit_coverage, (copied_into : Attribute.CopiedInto.t), source_opt) with
+        | KeptPathExits, _, _ ->
             true
-        | (IntoVar _ | IntoField _), _ ->
+        | NoPathExits, IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _)
+        | OnlyExtraPathExits, (IntoIntermediate _ | IntoField _), Some (DecompilerExpr.PVar pvar, _)
+          ->
+            (* the intermediate itself cannot be modified later -- it dies with the full
+               expression -- but the advice to move is only sound if the source is not read
+               again, and here the analysis never got as far as finding out; the same holds of a
+               field, whose copy the analysis checks the same way when it does reach the end *)
+            not (source_used_after_node node pvar)
+        | (NoPathExits | OnlyExtraPathExits), IntoIntermediate _, _ ->
+            (* no program variable to check: the source is a temporary or a return value,
+               which nothing later can name *)
+            true
+        | OnlyExtraPathExits, IntoVar {copied_var}, _ ->
+            (* the walk above looked for writes of the variable itself in the code explored on
+               the extra path only; a write through an alias would not name it *)
+            not (address_is_stored proc_desc copied_var)
+        | OnlyExtraPathExits, IntoField _, _ | NoPathExits, (IntoVar _ | IntoField _), _ ->
             false )
     |> List.iter
          ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
@@ -3190,8 +3222,13 @@ let log_summary_count proc_name summary =
     budget, is a gap in what we know. Only the second kind is reported here, which is why the
     reachability test comes first.
 
-    Built once per procedure: the reachability walk is shared by every caller. *)
-let mk_is_node_unexplored proc_desc invariant_map =
+    Built once per procedure: the reachability walk is shared by every caller.
+
+    With [~beyond_limit_is_unexplored], a node reached only through the disjunct the interpreter
+    kept beyond the disjunct limit, because none of the others continued, also counts as unexplored:
+    it was explored on that one disjunct, and the continuing ones dropped next to it may have
+    written a copy differently there. *)
+let mk_is_node_unexplored ?(beyond_limit_is_unexplored = false) proc_desc invariant_map =
   let add, mem =
     let open Procdesc in
     let set = NodeHashSet.create 32 in
@@ -3222,7 +3259,9 @@ let mk_is_node_unexplored proc_desc invariant_map =
       let {AbstractInterpreter.State.post= disjs, _} =
         DisjunctiveAnalyzer.InvariantMap.find id invariant_map
       in
-      (not (has_continue_program disjs)) && significant_node node
+      ( (not (has_continue_program disjs))
+      || (beyond_limit_is_unexplored && DisjunctiveAnalyzer.kept_beyond_limit disjs) )
+      && significant_node node
 
 
 let log_number_of_unreachable_nodes proc_desc ~is_node_unexplored =
@@ -3306,6 +3345,9 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
+  let is_node_unexplored_for_copies =
+    mk_is_node_unexplored ~beyond_limit_is_unexplored:true proc_desc invariant_map
+  in
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
   let has_0_continue_program {PulseSummary.pre_post_list} =
@@ -3317,17 +3359,26 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
     | Some (posts, non_disj_astate) ->
         let node_loc = Procdesc.Node.get_loc node in
         let node_id = Procdesc.Node.get_id node in
-        let posts, non_disj_astate =
+        (* The disjunct kept beyond the limit is one sample of the continuing ones dropped next to
+           it, and a caller would apply it in place of a post it keeps without it: it never reaches
+           the summary. It still counts for what this procedure reports about itself. *)
+        let extra_post, posts = DisjunctiveAnalyzer.split_kept_beyond_limit posts in
+        let exit_posts posts non_disj_astate =
           (* Do final cleanup at the end of procdesc
              Forget path contexts on the way, we don't propagate them across functions *)
-          exit_function limit analysis_data node_loc posts non_disj_astate
+          let posts, non_disj_astate =
+            exit_function limit analysis_data node_loc posts non_disj_astate
+          in
+          let posts =
+            if convert_normal_to_exceptional then
+              List.map posts ~f:(fun ((exec_state, path) as post) ->
+                  match exec_state with ContinueProgram x -> (ExceptionRaised x, path) | _ -> post )
+            else posts
+          in
+          (posts, non_disj_astate)
         in
-        let posts =
-          if convert_normal_to_exceptional then
-            List.map posts ~f:(fun ((exec_state, path) as post) ->
-                match exec_state with ContinueProgram x -> (ExceptionRaised x, path) | _ -> post )
-          else posts
-        in
+        let posts, non_disj_astate = exit_posts posts non_disj_astate in
+        let extra_posts, non_disj_astate = exit_posts (Option.to_list extra_post) non_disj_astate in
         let summary =
           PulseSummary.of_posts analysis_data specialization node_loc posts non_disj_astate
         in
@@ -3344,10 +3395,9 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
         if Config.pulse_transitive_access_enabled then
           PulseTransitiveAccessChecker.report_errors analysis_data summary ;
         report_topl_errors analysis_data summary.pre_post_list ;
-        PulseFatalOnNullable.report_errors analysis_data posts ;
+        PulseFatalOnNullable.report_errors analysis_data (posts @ extra_posts) ;
         if Config.is_checker_enabled TreeBorrows then
           report_tree_borrows_errors analysis_data summary.pre_post_list ;
-        let has_0_continue_program = has_0_continue_program summary in
         (* Do not report unnecessary copy issues when no continue program, because the analysis
            may have missed the statements that modify the copied objects.
 
@@ -3358,11 +3408,25 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            this suppression was added for are the ones that can: a copy assigned into a variable
            and a parameter that could have been a reference both live on. Without the exception,
            resolving a callee that never returns -- which only happens when its own unit is in
-           the same results directory -- silently deletes the report. *)
-        report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
+           the same results directory -- silently deletes the report.
+
+           When only the extra disjunct reaches the end, the code after the point where it was
+           kept was explored on that one path: see [exit_coverage]. *)
+        let exit_coverage =
+          if not (has_0_continue_program summary) then KeptPathExits
+          else if List.exists extra_posts ~f:(function ContinueProgram _, _ -> true | _ -> false)
+          then OnlyExtraPathExits
+          else NoPathExits
+        in
+        report_unnecessary_copies ~exit_coverage ~is_node_unexplored:is_node_unexplored_for_copies
           analysis_data non_disj_astate ;
-        if not has_0_continue_program then
-          report_unnecessary_parameter_copies analysis_data non_disj_astate ;
+        (* a parameter lives as long as the procedure and its check has nothing but the explored
+           paths to go on, so the extra one alone cannot establish it *)
+        ( match exit_coverage with
+        | KeptPathExits ->
+            report_unnecessary_parameter_copies analysis_data non_disj_astate
+        | OnlyExtraPathExits | NoPathExits ->
+            () ) ;
         if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then
           { summary with
             non_disj=

@@ -232,6 +232,50 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (** a disjunct on which normal execution goes on *)
+  let continues disj = T.DisjDomain.is_executable disj && T.DisjDomain.is_normal disj
+
+  (** the balanced strategy shares the limit out per disjunct, so keeping one more there would take
+      a slot from a disjunct kept within the limit: the rule below only runs without it *)
+  let rescue_enabled () = not Config.pulse_balanced_disjuncts_strategy
+
+  (** The disjunct limit keeps disjuncts in the order they arrive. On its own that can leave no
+      disjunct on which execution goes on: a callee whose error paths end in a [[noreturn]] call or
+      [exit] returns one continuing path and many that stopped, a second call multiplies the stopped
+      ones, and when they arrive first they take every slot. The continuing paths are dropped and
+      the rest of the procedure is never analysed. [keep_one_continuing ~leq (kept, dropped)]
+      prevents exactly that: when no disjunct in [kept] continues, the first one in [dropped] that
+      continues and that [kept] does not already cover is kept as well, beyond the limit. Nothing
+      already kept is dropped, so the stopped disjuncts and what they tell callers stay where the
+      order put them. In every other case the argument is returned unchanged. *)
+  let keep_one_continuing ~leq ((kept, dropped) as kept_dropped) =
+    if (not (rescue_enabled ())) || List.is_empty dropped || List.exists kept ~f:continues then
+      kept_dropped
+    else
+      match
+        List.find dropped ~f:(fun disj -> continues disj && not (has_geq_disj ~leq ~than:disj kept))
+      with
+      | None ->
+          kept_dropped
+      | Some rescued ->
+          (rescued :: kept, List.filter dropped ~f:(fun disj -> not (phys_equal disj rescued)))
+
+
+  (** A list longer than the limit holds exactly one disjunct beyond it, the one
+      [keep_one_continuing] kept, and that disjunct is first: the next instruction executes the list
+      from its end, so it runs after the others and cannot take their place. *)
+  let kept_beyond_limit disjuncts = rescue_enabled () && List.length disjuncts > disjunct_limit
+
+  (** the disjunct kept beyond the limit, if [disjuncts] holds one, and the disjuncts kept within
+      it, in their order *)
+  let split_kept_beyond_limit disjuncts =
+    match disjuncts with
+    | extra :: retained when kept_beyond_limit disjuncts ->
+        (Some extra, retained)
+    | _ ->
+        (None, disjuncts)
+
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -276,16 +320,36 @@ struct
 
 
     (** Ignore states in [lhs] that are over-approximated in [rhs] according to [leq] and
-        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. *)
+        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts, plus one
+        that continues when none of those does (see [keep_one_continuing]). *)
     let join_up_to_with_leq ~limit leq ~into:lhs rhs =
-      let lhs, dropped_from_lhs, lhs_length = length_and_cap_to_limit limit lhs in
-      if phys_equal lhs rhs || lhs_length >= limit then (lhs, lhs_length, dropped_from_lhs)
+      let lhs, dropped_from_lhs, lhs_length =
+        let capped, dropped, length = length_and_cap_to_limit limit lhs in
+        let kept, dropped = keep_one_continuing ~leq (capped, dropped) in
+        (kept, dropped, if phys_equal kept capped then length else length + 1)
+      in
+      if phys_equal lhs rhs then (lhs, lhs_length, dropped_from_lhs)
+      else if lhs_length >= limit then
+        if (not (rescue_enabled ())) || List.exists lhs ~f:continues then
+          (lhs, lhs_length, dropped_from_lhs)
+        else
+          (* [lhs] is full and nothing in it continues: [rhs] may still keep one that does *)
+          match
+            List.find (List.rev rhs) ~f:(fun disj ->
+                continues disj && not (has_geq_disj ~leq ~than:disj lhs) )
+          with
+          | None ->
+              (lhs, lhs_length, dropped_from_lhs)
+          | Some rescued ->
+              (rescued :: lhs, lhs_length + 1, dropped_from_lhs)
       else
         (* this filters only in one direction for now, could be worth doing both ways *)
         let kept, kept_length, dropped, _ =
           append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
         in
-        (kept, kept_length, dropped_from_lhs @ dropped)
+        let dropped = dropped_from_lhs @ dropped in
+        let kept', dropped = keep_one_continuing ~leq (kept, dropped) in
+        (kept', (if phys_equal kept' kept then kept_length else kept_length + 1), dropped)
 
 
     let join_up_to ~limit ~into:lhs rhs =
@@ -370,14 +434,28 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
+    (* the leftovers in the order [join_hd] takes them: one from each predecessor in turn *)
+    let rec round_robin acc to_join =
+      match Fqueue.dequeue to_join with
+      | None ->
+          List.rev acc
+      | Some ([], to_join) ->
+          round_robin acc to_join
+      | Some (hd :: tl, to_join) ->
+          round_robin (hd :: acc) (Fqueue.enqueue to_join tl)
+    in
     let rec join_hd res nd res_n to_join =
       if res_n >= disjunct_limit then
-        let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
-        in
-        (res, nd)
+        if (not (rescue_enabled ())) || List.exists res ~f:continues then
+          let nd =
+            Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
+                DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+                T.remember_dropped_disjuncts disjuncts nd )
+          in
+          (res, nd)
+        else
+          let res, dropped = keep_one_continuing ~leq (res, round_robin [] to_join) in
+          (res, add_dropped_disjuncts dropped nd)
       else
         match Fqueue.dequeue to_join with
         | None ->
@@ -456,7 +534,16 @@ struct
             (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
             pre_disjunct
           ->
-          if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
+          (* a full post on which nothing continues can still keep one disjunct that does, see
+             [keep_one_continuing] *)
+          let may_keep_one_more () =
+            global_limit > 0 && continues pre_disjunct && not (List.exists post ~f:continues)
+          in
+          if
+            n_disjuncts >= global_limit
+            && (not (use_balanced_disjunct_strategy ()))
+            && not (may_keep_one_more ())
+          then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
             (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
           else
@@ -480,7 +567,17 @@ struct
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                if
+                  n_disjuncts >= global_limit
+                  && (not (use_balanced_disjunct_strategy ()))
+                  && phys_equal post_disj' post
+                then
+                  (* the post was full and none of the results continues: as if this disjunct had
+                     been skipped *)
+                  (post_astate, pre_disjunct :: dropped, n_disjuncts, 0)
+                else
+                  let post_astate = (post_disj', non_disj' :: non_disj_astates) in
+                  (post_astate, new_dropped @ dropped, n, limit - n) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
@@ -510,6 +607,16 @@ struct
           (post_disjuncts, post_non_disjunct)
     in
     let limit = disjunct_limit - List.length (fst current_post) in
+    let limit =
+      (* on a revisit whose recorded post is full and has nothing that continues, a new pre
+         disjunct that continues must still be executed, see [keep_one_continuing] *)
+      if
+        (not (rescue_enabled ()))
+        || List.is_empty (fst current_post)
+        || List.exists (fst current_post) ~f:continues
+      then limit
+      else max 1 limit
+    in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
@@ -969,6 +1076,11 @@ struct
     let metadata = DLS.get DisjunctiveMetadata.proc_metadata in
     DisjunctiveMetadata.record_cfg_stats metadata ;
     metadata
+
+
+  let kept_beyond_limit = DisjunctiveTransferFunctions.kept_beyond_limit
+
+  let split_kept_beyond_limit = DisjunctiveTransferFunctions.split_kept_beyond_limit
 end
 
 module type MakeExceptional = functor (T : TransferFunctions) -> S with module TransferFunctions = T

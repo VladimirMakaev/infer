@@ -99,6 +99,16 @@ module MakeDisjunctive
 
   val get_cfg_metadata : unit -> DisjunctiveMetadata.t
   (** return CFG-wide metadata about the analysis *)
+
+  val kept_beyond_limit : T.DisjDomain.t list -> bool
+  (** whether a node's disjuncts include one kept beyond the disjunct limit because none of the
+      others continued: the code reached through it was explored on that disjunct only *)
+
+  val split_kept_beyond_limit : T.DisjDomain.t list -> T.DisjDomain.t option * T.DisjDomain.t list
+  (** the disjunct kept beyond the limit, if a node's disjuncts include one, and the ones kept
+      within it, in their order. A summary must be made of the second part only: the first is one
+      sample of the continuing disjuncts dropped next to it, and a caller would apply it in place of
+      a disjunct it keeps without it. *)
 end
 
 module type TransferFunctions = sig
