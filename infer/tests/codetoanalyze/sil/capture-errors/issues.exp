@@ -1,0 +1,1 @@
+good_null_deref.sil, null_deref_bad, 5, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

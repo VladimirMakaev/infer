@@ -1,0 +1,3 @@
+files rejected: exit 3
+files rejected, --keep-going: exit 0
+no file rejected: exit 0

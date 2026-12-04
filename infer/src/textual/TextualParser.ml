@@ -22,7 +22,7 @@ let pp_error sourcefile fmt err =
   | VerificationError errs ->
       List.iter errs ~f:(F.printf "%a@\n" (TextualVerification.pp_error_with_sourcefile sourcefile))
   | TransformError errs ->
-      List.iter errs ~f:(pp_transform_error sourcefile fmt)
+      List.iter errs ~f:(F.fprintf fmt "%a@\n" (pp_transform_error sourcefile))
 
 
 let error_to_string sourcefile error = Format.asprintf "%a" (pp_error sourcefile) error
@@ -76,17 +76,37 @@ module TextualFile = struct
 
   type sil = {sourcefile: Textual.SourceFile.t; cfg: Cfg.t; tenv: Tenv.t}
 
+  (* An exception raised on one file's input (an internal error the reader runs into, see
+     [Textual.is_error_on_input]) rejects that file only: it becomes the file's transformation
+     error, and the caller goes on with the other files. *)
+  let reject_on_internal_error f =
+    match f () with
+    | result ->
+        result
+    | exception exn when Textual.is_error_on_input exn ->
+        let errors : Textual.transform_error list =
+          match exn with
+          | Textual.TextualTransformError errors ->
+              errors
+          | Die.InferInternalError msg | Die.InferExternalError msg | Die.InferUserError msg ->
+              [{loc= Textual.Location.Unknown; msg= lazy (String.strip msg)}]
+          | exn ->
+              [{loc= Textual.Location.Unknown; msg= lazy (Exn.to_string exn)}]
+        in
+        Error [TransformError errors]
+
+
   let parse file =
     let sourcefile, parsed =
       match file with
       | StandaloneFile path ->
           Utils.with_file_in path ~f:(fun cin ->
               let sourcefile = Textual.SourceFile.create (source_path file) in
-              let result = parse_chan sourcefile cin in
+              let result = reject_on_internal_error (fun () -> parse_chan sourcefile cin) in
               (sourcefile, result) )
       | TranslatedFile {content; line_map} ->
           let sourcefile = Textual.SourceFile.create ~line_map (source_path file) in
-          (sourcefile, parse_string sourcefile content)
+          (sourcefile, reject_on_internal_error (fun () -> parse_string sourcefile content))
     in
     match parsed with
     | Ok module_ ->
@@ -96,8 +116,10 @@ module TextualFile = struct
 
 
   let verify sourcefile textual =
-    TextualVerification.verify_strict textual
-    |> Result.map_error ~f:(fun err -> (sourcefile, [VerificationError err]))
+    reject_on_internal_error (fun () ->
+        TextualVerification.verify_strict textual
+        |> Result.map_error ~f:(fun err -> [VerificationError err]) )
+    |> Result.map_error ~f:(fun errs -> (sourcefile, errs))
 
 
   let lang sourcefile module_ =
@@ -113,14 +135,17 @@ module TextualFile = struct
 
 
   let textual_to_sil sourcefile module_ =
-    let open IResult.Let_syntax in
-    let* lang = lang sourcefile module_ in
-    let module_, decls_env = TextualTransform.run_exn lang module_ in
-    let* cfg, tenv =
-      TextualSil.module_to_sil lang module_ decls_env
-      |> Result.map_error ~f:(fun errors -> (sourcefile, [TransformError errors]))
+    let translate () =
+      let open IResult.Let_syntax in
+      let* lang = lang sourcefile module_ |> Result.map_error ~f:snd in
+      let module_, decls_env = TextualTransform.run_exn lang module_ in
+      let* cfg, tenv =
+        TextualSil.module_to_sil lang module_ decls_env
+        |> Result.map_error ~f:(fun errors -> [TransformError errors])
+      in
+      Ok ({sourcefile; cfg; tenv}, module_)
     in
-    Ok ({sourcefile; cfg; tenv}, module_)
+    reject_on_internal_error translate |> Result.map_error ~f:(fun errs -> (sourcefile, errs))
 
 
   let capture ?textual_module ~use_global_tenv {sourcefile; cfg; tenv} =
@@ -156,16 +181,24 @@ module TextualFrontend = struct
 
   let capture files =
     let global_tenv = Tenv.create () in
+    let rejected = ref 0 in
     let capture_one file =
       match translate file with
       | Error (sourcefile, errs) ->
+          incr rejected ;
           List.iter errs ~f:(fun error -> L.external_error "%a" (pp_error sourcefile) error)
       | Ok (sil, textual_module) ->
           TextualFile.capture ~textual_module ~use_global_tenv:true sil ;
           Tenv.merge ~src:sil.tenv ~dst:global_tenv
     in
     List.iter files ~f:capture_one ;
-    Tenv.Global.store ~normalize:true global_tenv
+    Tenv.Global.store ~normalize:true global_tenv ;
+    (* like the other frontends: a capture with errors fails, unless --keep-going *)
+    if !rejected > 0 && not Config.keep_going then
+      L.die ExternalError
+        "There were errors during capture: %d of %d Textual files were rejected. Re-run with \
+         --keep-going to ignore the errors."
+        !rejected (List.length files)
 end
 
 let textual_frontend_capture = TextualFrontend.capture

@@ -1,0 +1,14 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// Calls a function that is not declared: the verifier rejects this file with an error.
+
+define calls_undeclared() : void {
+  #b0:
+      n0 = undeclared_function()
+      ret null
+}

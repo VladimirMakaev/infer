@@ -122,6 +122,22 @@ let pp_transform_error sourcefile fmt {loc; msg} =
 
 exception TextualTransformError of transform_error list
 
+let is_error_on_input = function
+  | Die.InferInternalError _
+  | Die.InferExternalError _
+  | Die.InferUserError _
+  | TextualTransformError _
+  | Failure _
+  | Invalid_argument _
+  | Stdlib.Not_found
+  | Not_found_s _
+  | Assert_failure _
+  | Match_failure _ ->
+      true
+  | _ ->
+      false
+
+
 let seq_fallible_fold ?(errors = []) ~init ~f seq =
   Seq.fold_left
     (fun (acc, errors) x ->

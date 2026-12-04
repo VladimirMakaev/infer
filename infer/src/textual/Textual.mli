@@ -658,4 +658,9 @@ val seq_fallible_fold :
 
 exception TextualTransformError of transform_error list
 
+val is_error_on_input : exn -> bool
+(** the exceptions Textual code raises on input it does not handle: errors, failed assertions and
+    incomplete matches. Interrupts, timeouts, resource exhaustion and exits are not among them; they
+    must keep stopping infer. *)
+
 exception SpecialSyntaxError of Location.t * string

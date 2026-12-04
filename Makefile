@@ -354,6 +354,7 @@ DIRECT_TESTS += \
   java_starvation-whole-program \
   java_starvation-whole-program-separate \
   java_topl \
+  sil_capture-errors \
   sil_pulse \
   sil_topl \
   sil_verif \

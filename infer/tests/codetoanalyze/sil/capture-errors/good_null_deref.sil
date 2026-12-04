@@ -1,0 +1,22 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// Captured next to two files infer rejects with internal errors; still analysed.
+
+define null_deref_bad() : int {
+  local p: *int
+  #b0:
+      store &p <- null:*int
+      n0:*int = load &p
+      n1:int = load n0
+      ret n1
+}
+
+define no_deref_ok() : int {
+  #b0:
+      ret 0
+}

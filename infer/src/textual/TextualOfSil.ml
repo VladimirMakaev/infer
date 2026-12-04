@@ -725,22 +725,7 @@ let pp_copyright fmt =
 (** The errors the conversion itself can raise on input it does not handle. Only these are recovered
     from: interrupts, resource exhaustion, timeouts and exits are not conversion errors and must
     keep stopping infer. *)
-let is_conversion_error = function
-  | Unsupported _
-  | Die.InferInternalError _
-  | Die.InferExternalError _
-  | Die.InferUserError _
-  | Textual.TextualTransformError _
-  | Failure _
-  | Invalid_argument _
-  | Stdlib.Not_found
-  | Not_found_s _
-  | Assert_failure _
-  | Match_failure _ ->
-      true
-  | _ ->
-      false
-
+let is_conversion_error = function Unsupported _ -> true | exn -> Textual.is_error_on_input exn
 
 (** A conversion error must not escape: the caller is a frontend capturing the program, and the
     Textual copy is a by-product of that capture. *)

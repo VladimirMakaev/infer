@@ -17,7 +17,7 @@ CAPTURE_CMD = $(patsubst %.sil, --capture-textual %.sil, $(SOURCES))
 CLEAN_EXTRA = $(CAPTURE_DIR)
 
 issues.exp.test: $(SOURCES) $(INFER_BIN)
-	$(INFER_BIN) -j 1 --quiet --no-progress-bar -o $(CAPTURE_DIR) $(CAPTURE_CMD) &> $@
+	$(INFER_BIN) -j 1 --quiet --no-progress-bar --keep-going -o $(CAPTURE_DIR) $(CAPTURE_CMD) &> $@
 
 .PHONY: compile
 compile: issues.exp.test
