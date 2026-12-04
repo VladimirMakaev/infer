@@ -665,8 +665,11 @@ module StructBridge = struct
       List.filter_map attributes ~f:(fun attr ->
           if Attr.is_final attr then Some Annot.final else None )
     in
+    (* the Java frontend records no source file for a class (only clang does, for incremental
+       analysis); a Java class read back from Textual must not get one either *)
+    let source_file = match lang with Lang.Java -> None | _ -> Some source_file in
     (* FIXME: generate static fields *)
-    Tenv.mk_struct tenv ~fields ~annots ~supers ~methods ?class_info ~source_file name |> ignore
+    Tenv.mk_struct tenv ~fields ~annots ~supers ~methods ?class_info ?source_file name |> ignore
 end
 
 module ExpBridge = struct
