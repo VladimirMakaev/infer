@@ -1,0 +1,134 @@
+/* @generated */
+digraph cfg {
+"not_read_by_value#369813878115068.a912235c5ec88a85_1" [label="1: Start not_read_by_value\nFormals:  a:int const & lo:int const & hi:int const & ints:Ints& d:double\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$7:_Bool q:int& b:_Bool e:double 0$?%__sil_tmpSIL_materialize_temp__n$21:double const  0$?%__sil_tmpSIL_materialize_temp__n$22:double const  l:int 0$?%__sil_tmpSIL_materialize_temp__n$25:int const  0$?%__sil_tmpSIL_materialize_temp__n$26:int const  0$?%__sil_tmpSIL_materialize_temp__n$27:int const  p:int const * r:int const & \n  " color=yellow style=filled]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_1" -> "not_read_by_value#369813878115068.a912235c5ec88a85_24" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_2" [label="2: Exit not_read_by_value \n  " color=yellow style=filled]
+	
+
+"not_read_by_value#369813878115068.a912235c5ec88a85_3" [label="3: + \n  " ]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_3" -> "not_read_by_value#369813878115068.a912235c5ec88a85_9" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_4" [label="4:  BinaryOperatorStmt: EQ \n   n$8=*&l:int [line 43, column 46]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_4" -> "not_read_by_value#369813878115068.a912235c5ec88a85_5" ;
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_4" -> "not_read_by_value#369813878115068.a912235c5ec88a85_6" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_5" [label="5: Prune (true branch, boolean exp) \n   PRUNE((n$8 == 0), true); [line 43, column 46]\n " shape="invhouse"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_5" -> "not_read_by_value#369813878115068.a912235c5ec88a85_7" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_6" [label="6: Prune (false branch, boolean exp) \n   PRUNE(!(n$8 == 0), false); [line 43, column 46]\n " shape="invhouse"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_6" -> "not_read_by_value#369813878115068.a912235c5ec88a85_8" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$7:_Bool=1 [line 43, column 46]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_7" -> "not_read_by_value#369813878115068.a912235c5ec88a85_3" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_8" [label="8:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$7:_Bool=0 [line 43, column 46]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_8" -> "not_read_by_value#369813878115068.a912235c5ec88a85_3" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_9" [label="9:  Return Stmt \n   n$0=*&r:int const & [line 43, column 10]\n  n$1=*n$0:int [line 43, column 10]\n  n$2=*&p:int const * [line 43, column 15]\n  n$3=*n$2:int [line 43, column 14]\n  n$4=*&q:int& [line 43, column 19]\n  n$5=*n$4:int [line 43, column 19]\n  n$6=*&e:int [line 43, column 40]\n  n$9=*&0$?%__sil_tmpSIL_temp_conditional___n$7:_Bool [line 43, column 46]\n  n$10=*&b:_Bool [line 43, column 65]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_9" -> "not_read_by_value#369813878115068.a912235c5ec88a85_10" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_10" [label="10:  Return Stmt \n   *&return:int=(((((n$1 + n$3) + n$5) + n$6) + n$9) + n$10) [line 43, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_10" -> "not_read_by_value#369813878115068.a912235c5ec88a85_2" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(q:int&); [line 42, column 3]\n  n$12=*&ints:Ints& [line 42, column 12]\n  n$13=_fun_Ints::operator[](n$12:Ints&,0:int) [line 42, column 12]\n  *&q:int&=n$13 [line 42, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_11" -> "not_read_by_value#369813878115068.a912235c5ec88a85_4" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_12" [label="12:  BinaryOperatorStmt: Assign \n   n$14=*&ints:Ints& [line 41, column 3]\n  _=*n$14:Ints [line 41, column 3]\n  n$16=_fun_Ints::first(n$14:Ints&) [line 41, column 3]\n  *n$16:int=3 [line 41, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_12" -> "not_read_by_value#369813878115068.a912235c5ec88a85_11" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_13" [label="13:  DeclStmt \n   VARIABLE_DECLARED(b:_Bool); [line 40, column 3]\n  n$17=*&ints:Ints& [line 40, column 12]\n  _=*n$17:Ints [line 40, column 12]\n  n$19=_fun_Ints::flag(n$17:Ints&) [line 40, column 12]\n  n$20=*n$19:_Bool [line 40, column 12]\n  *&b:_Bool=n$20 [line 40, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_13" -> "not_read_by_value#369813878115068.a912235c5ec88a85_12" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_14" [label="14:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$21:double const ); [line 39, column 28]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$21:double=0. [line 39, column 28]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_14" -> "not_read_by_value#369813878115068.a912235c5ec88a85_15" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_15" [label="15:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$22:double const ); [line 39, column 33]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$22:double=1. [line 39, column 33]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_15" -> "not_read_by_value#369813878115068.a912235c5ec88a85_17" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_16" [label="16:  DeclStmt \n   VARIABLE_DECLARED(e:double); [line 39, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_16" -> "not_read_by_value#369813878115068.a912235c5ec88a85_14" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_17" [label="17:  DeclStmt \n   n$23=_fun_std::clamp<double>(&d:double&,&0$?%__sil_tmpSIL_materialize_temp__n$21:double const &,&0$?%__sil_tmpSIL_materialize_temp__n$22:double const &) [line 39, column 14]\n  n$24=*n$23:double [line 39, column 14]\n  *&e:double=n$24 [line 39, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_17" -> "not_read_by_value#369813878115068.a912235c5ec88a85_13" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_18" [label="18:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$25:int const ); [line 38, column 24]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$25:int=0 [line 38, column 24]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_18" -> "not_read_by_value#369813878115068.a912235c5ec88a85_19" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_19" [label="19:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$26:int const ); [line 38, column 36]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$26:int=0 [line 38, column 36]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_19" -> "not_read_by_value#369813878115068.a912235c5ec88a85_20" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_20" [label="20:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$27:int const ); [line 38, column 48]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$27:int=1 [line 38, column 48]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_20" -> "not_read_by_value#369813878115068.a912235c5ec88a85_22" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_21" [label="21:  DeclStmt \n   VARIABLE_DECLARED(l:int); [line 38, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_21" -> "not_read_by_value#369813878115068.a912235c5ec88a85_18" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_22" [label="22:  DeclStmt \n   n$28=_fun_std::clamp<Level>(&0$?%__sil_tmpSIL_materialize_temp__n$25:int const &,&0$?%__sil_tmpSIL_materialize_temp__n$26:int const &,&0$?%__sil_tmpSIL_materialize_temp__n$27:int const &) [line 38, column 13]\n  n$29=*n$28:int [line 38, column 13]\n  *&l:int=n$29 [line 38, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_22" -> "not_read_by_value#369813878115068.a912235c5ec88a85_16" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_23" [label="23:  DeclStmt \n   VARIABLE_DECLARED(p:int const *); [line 37, column 3]\n  n$30=*&a:int const & [line 37, column 30]\n  n$31=*&lo:int const & [line 37, column 33]\n  n$32=*&hi:int const & [line 37, column 37]\n  n$33=_fun_std::clamp<int>(n$30:int const &,n$31:int const &,n$32:int const &) [line 37, column 19]\n  *&p:int const *=n$33 [line 37, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_23" -> "not_read_by_value#369813878115068.a912235c5ec88a85_21" ;
+"not_read_by_value#369813878115068.a912235c5ec88a85_24" [label="24:  DeclStmt \n   VARIABLE_DECLARED(r:int const &); [line 36, column 3]\n  n$34=*&a:int const & [line 36, column 29]\n  n$35=*&lo:int const & [line 36, column 32]\n  n$36=*&hi:int const & [line 36, column 36]\n  n$37=_fun_std::clamp<int>(n$34:int const &,n$35:int const &,n$36:int const &) [line 36, column 18]\n  *&r:int const &=n$37 [line 36, column 3]\n " shape="box"]
+	
+
+	 "not_read_by_value#369813878115068.a912235c5ec88a85_24" -> "not_read_by_value#369813878115068.a912235c5ec88a85_23" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_1" [label="1: Start read_by_value\nFormals:  a:int const & lo:int const & hi:int const & ints:Ints&\nLocals:  w:int t:long z:int y:int x:int \n  " color=yellow style=filled]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_1" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_9" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_2" [label="2: Exit read_by_value \n  " color=yellow style=filled]
+	
+
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 29, column 10]\n  n$1=*&y:int [line 29, column 14]\n  n$2=*&z:int [line 29, column 18]\n  n$3=*&t:long [line 29, column 39]\n  n$4=*&w:int [line 29, column 44]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_3" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_4" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_4" [label="4:  Return Stmt \n   *&return:int=((((n$0 + n$1) + n$2) + (int)n$3) + n$4) [line 29, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_4" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_2" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(w:int); [line 28, column 3]\n  n$6=*&ints:Ints& [line 28, column 16]\n  n$7=_fun_Ints::operator[](n$6:Ints&,2:int) [line 28, column 16]\n  n$8=*&hi:int const & [line 28, column 25]\n  n$9=_fun_pick(n$7:int&,n$8:int const &) read_by_value [line 28, column 11]\n  n$10=*n$9:int [line 28, column 11]\n  *&w:int=n$10 [line 28, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_5" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_3" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(t:long); [line 27, column 3]\n  n$11=*&ints:Ints& [line 27, column 12]\n  _=*n$11:Ints [line 27, column 12]\n  n$13=_fun_Ints::total(n$11:Ints&) read_by_value [line 27, column 12]\n  n$14=*n$13:long [line 27, column 12]\n  *&t:long=n$14 [line 27, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_6" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_5" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(z:int); [line 26, column 3]\n  n$15=*&ints:Ints& [line 26, column 12]\n  _=*n$15:Ints [line 26, column 12]\n  n$17=_fun_Ints::first(n$15:Ints&) read_by_value [line 26, column 12]\n  n$18=*n$17:int [line 26, column 11]\n  *&z:int=n$18 [line 26, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_7" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_6" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(y:int); [line 25, column 3]\n  n$20=*&ints:Ints& [line 25, column 11]\n  n$21=_fun_Ints::operator[](n$20:Ints&,1:int) read_by_value [line 25, column 11]\n  n$22=*n$21:int [line 25, column 11]\n  *&y:int=n$22 [line 25, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_8" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_7" ;
+"read_by_value#1020852856210416236.a4be3f6bf168f9e6_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(x:int); [line 24, column 3]\n  n$23=*&a:int const & [line 24, column 22]\n  n$24=*&lo:int const & [line 24, column 25]\n  n$25=*&hi:int const & [line 24, column 29]\n  n$26=_fun_std::clamp<int>(n$23:int const &,n$24:int const &,n$25:int const &) read_by_value [line 24, column 11]\n  n$27=*n$26:int [line 24, column 11]\n  *&x:int=n$27 [line 24, column 3]\n " shape="box"]
+	
+
+	 "read_by_value#1020852856210416236.a4be3f6bf168f9e6_9" -> "read_by_value#1020852856210416236.a4be3f6bf168f9e6_8" ;
+}

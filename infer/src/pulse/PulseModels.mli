@@ -9,7 +9,8 @@ open! IStd
 open PulseBasicInterface
 open PulseModelsImport
 
-val dispatch : Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> model option
+val dispatch :
+  Tenv.t -> call_flags:CallFlags.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> model option
 
 val dispatch_builtins :
   Procname.t -> ValueOrigin.t FuncArg.t list -> (unit -> unit PulseModelsDSL.model_monad) option

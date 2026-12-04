@@ -5558,6 +5558,87 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(** [std::clamp(v, lo, hi)] on a builtin integer type, in one disjunct, for a call whose result is
+    read by value at once ([CallFlags.cf_result_read_by_value]); other calls are not modelled. The
+    result [r] is a function of the three values, so calls on equal values agree, and it is stored
+    in a fresh cell, whose address the caller never observes. Facts on [r], from what the path
+    condition decides:
+    - [hi < lo] (undefined behaviour): none;
+    - [lo <= hi]: [r] is [lo], [hi] or [v] when the comparisons of [v] with the bounds select it,
+      otherwise [lo <= r <= hi];
+    - undecided order: [r <= hi]. It does not constrain the bounds, so a caller passing reversed
+      bounds still reaches the errors before the call; it is false only if [hi < lo]. A lower bound
+      on [r] would imply [lo <= hi].
+
+    In the last two cases, [r <= v] too when [lo <= v]: [r] is then the smaller of [v] and [hi]
+    whatever the order. Inequalities are added only when one side is a known constant. The facts are
+    properties of the result, not conditions tested by the program: they are added to the path
+    condition without making later errors latent. *)
+module Clamp = struct
+  let is_std_on_integer_type (_tenv, procname) qualifier =
+    String.equal qualifier "std"
+    &&
+    match procname with
+    | Procname.C {c_template_args= Template {args= [TType typ]}} ->
+        Typ.is_int typ
+    | _ ->
+        false
+
+
+  let integral v_ref lo_ref hi_ref : model =
+    let open PulseModelsDSL.Syntax in
+    start_model
+    @@ fun () ->
+    let* v = load v_ref in
+    let* lo = load lo_ref in
+    let* hi = load hi_ref in
+    let* {callee_procname} = get_data in
+    let* r = fresh () in
+    let operand (x, _) = PulseArithmetic.AbstractValueOperand x in
+    let* () =
+      PulseArithmetic.and_equal (operand r)
+        (FunctionApplicationOperand
+           {f= Formula.Procname callee_procname; actuals= [fst v; fst lo; fst hi]} )
+      |> exec_partial_command
+    in
+    (* a satisfiability query on the path condition alone, which is left unchanged *)
+    let may binop x y =
+      exec_pure_operation (fun astate ->
+          Formula.prune_binop ~negated:false binop (operand x) (operand y)
+            astate.AbductiveDomain.path_condition
+          |> SatUnsat.sat |> Option.is_some )
+    in
+    (* an inequality between two symbolic values becomes a linear equation with a fresh slack
+       variable that every later step and summary carries: only bound by known constants *)
+    let and_le x y =
+      let* cx = as_constant_q x in
+      let* cy = as_constant_q y in
+      if Option.is_none cx && Option.is_none cy then ret ()
+      else PulseArithmetic.and_less_equal (operand x) (operand y) |> exec_partial_command
+    in
+    let between_bounds () = and_le lo r @@> and_le r hi in
+    let* may_be_ordered = may Le lo hi in
+    let* may_be_reversed = may Lt hi lo in
+    let* () =
+      if not may_be_ordered then ret ()
+      else
+        let* may_be_below_lo = may Lt v lo in
+        let at_most_value = if may_be_below_lo then ret () else and_le r v in
+        if may_be_reversed then at_most_value @@> and_le r hi
+        else if may_be_below_lo then
+          let* may_reach_lo = may Ge v lo in
+          if may_reach_lo then between_bounds () else and_eq r lo
+        else
+          let* may_stay_within_hi = may Le v hi in
+          if not may_stay_within_hi then and_eq r hi
+          else
+            let* may_exceed_hi = may Gt v hi in
+            if may_exceed_hi then at_most_value @@> between_bounds () else and_eq r v
+    in
+    let* cell = fresh () in
+    store ~ref:cell r @@> assign_ret cell
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -6205,3 +6286,10 @@ let matchers =
   matchers
   @ List.map simple_matchers
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+let result_read_by_value_matchers =
+  let open ProcnameDispatcher.Call in
+  [ +Clamp.is_std_on_integer_type &:: "clamp" $ capt_arg_payload $+ capt_arg_payload
+    $+ capt_arg_payload $--> Clamp.integral ]
+  |> List.map ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)

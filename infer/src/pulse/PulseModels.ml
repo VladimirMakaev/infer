@@ -22,12 +22,28 @@ module ProcNameDispatcher = struct
       @ Basic.matchers )
 end
 
-let dispatch tenv proc_name args =
-  match ProcNameDispatcher.dispatch (tenv, proc_name) proc_name args with
-  | None ->
-      PulseModelsErlang.get_model_from_db proc_name args |> Option.map ~f:lift_model
-  | m ->
-      m
+(** models that apply only to calls whose reference result is read by value at once (see
+    [CallFlags.cf_result_read_by_value]); other calls to the same functions are not modelled *)
+module ResultReadByValueDispatcher = struct
+  let dispatch : (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.dispatcher =
+    ProcnameDispatcher.Call.make_dispatcher PulseModelsCpp.result_read_by_value_matchers
+end
+
+let dispatch tenv ~call_flags proc_name args =
+  let result_read_by_value_model =
+    if call_flags.CallFlags.cf_result_read_by_value then
+      ResultReadByValueDispatcher.dispatch (tenv, proc_name) proc_name args
+    else None
+  in
+  match result_read_by_value_model with
+  | Some _ as model ->
+      model
+  | None -> (
+    match ProcNameDispatcher.dispatch (tenv, proc_name) proc_name args with
+    | None ->
+        PulseModelsErlang.get_model_from_db proc_name args |> Option.map ~f:lift_model
+    | m ->
+        m )
 
 
 let dispatch_builtins proc_name args =

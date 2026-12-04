@@ -1,0 +1,264 @@
+/*
+ * Copyright (c) Facebook, Inc. and its affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#include <algorithm>
+
+// distinct unknown functions: repeated calls to one of them return the same value
+int clamp_test_capacity();
+int clamp_test_found();
+int clamp_test_value();
+int clamp_test_first();
+int clamp_test_second();
+int clamp_test_third();
+int clamp_test_other();
+double clamp_test_ratio();
+
+class ClampedCounter {
+ public:
+  explicit ClampedCounter(int capacity)
+      : capacity_(capacity),
+        storage_(capacity > 0 ? new int[capacity]() : nullptr) {}
+  ~ClampedCounter() { delete[] storage_; }
+  // nothing orders [capacity_] here: the bounds of the clamp are not known
+  // to be ordered
+  void detect(int found) { count_ = std::clamp(found, 0, capacity_); }
+  void detect_one_more(int found) {
+    count_ = std::clamp(found, 0, capacity_ + 1);
+  }
+  int count() const { return count_; }
+  const int* storage() const { return storage_; }
+
+ private:
+  int capacity_;
+  int* storage_;
+  int count_ = 0;
+};
+
+// the storage is null only when the capacity is 0, and then so is the count;
+// bounds by symbolic values are not kept
+int FP_count_clamped_to_capacity_ok() {
+  const int capacity = clamp_test_capacity();
+  if (capacity < 0 || capacity > 1000) {
+    return 0;
+  }
+  ClampedCounter counter(capacity);
+  counter.detect(clamp_test_found());
+  int sum = 0;
+  for (int i = 0; i < counter.count(); i++) {
+    sum += counter.storage()[i];
+  }
+  return sum;
+}
+
+int count_clamped_above_capacity_bad() {
+  const int capacity = clamp_test_capacity();
+  if (capacity < 0 || capacity > 1000) {
+    return 0;
+  }
+  ClampedCounter counter(capacity);
+  counter.detect_one_more(clamp_test_found());
+  int sum = 0;
+  for (int i = 0; i < counter.count(); i++) {
+    sum += counter.storage()[i];
+  }
+  return sum;
+}
+
+// the storage is null only when nothing is found, and the count is at most the
+// number found, whatever the order of the bounds
+int count_bounded_by_found_ok() {
+  const int found = clamp_test_found();
+  if (found < 0 || found > 1000) {
+    return 0;
+  }
+  int* storage = found > 0 ? new int[found]() : nullptr;
+  const int count = std::clamp(found, 0, clamp_test_capacity());
+  int sum = 0;
+  for (int i = 0; i < count; i++) {
+    sum += storage[i];
+  }
+  delete[] storage;
+  return sum;
+}
+
+// the count is at most the number found when the bounds are ordered too;
+// bounds by symbolic values are not kept
+int FP_count_at_most_found_ordered_ok() {
+  const int found = clamp_test_found();
+  const int capacity = clamp_test_capacity();
+  if (found < 0 || capacity < 0) {
+    return 0;
+  }
+  const int count = std::clamp(found, 0, capacity);
+  if (count > found) {
+    int* p = nullptr;
+    return *p;
+  }
+  return count;
+}
+
+int count_above_found_bad() {
+  const int found = clamp_test_found();
+  if (found < 0 || found > 1000) {
+    return 0;
+  }
+  int* storage = found > 0 ? new int[found]() : nullptr;
+  const int count = std::clamp(found + 1, 0, clamp_test_capacity());
+  int sum = 0;
+  for (int i = 0; i < count; i++) {
+    sum += storage[i];
+  }
+  delete[] storage;
+  return sum;
+}
+
+int clamp_result_within_bounds_ok() {
+  const int x = std::clamp(clamp_test_value(), -5, 5);
+  if (x < -5 || x > 5) {
+    int* p = nullptr;
+    return *p;
+  }
+  return x;
+}
+
+int clamp_result_reaches_upper_bound_bad() {
+  const int x = std::clamp(clamp_test_other(), -5, 5);
+  if (x == 5) {
+    int* p = nullptr;
+    return *p;
+  }
+  return x;
+}
+
+int clamp_known_values_ok() {
+  const int below = std::clamp(-7, 0, 10);
+  const int above = std::clamp(42, 0, 10);
+  const int within = std::clamp(3, 0, 10);
+  if (below != 0 || above != 10 || within != 3) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// one disjunct per call: the error is still found with three calls
+int three_clamps_bad() {
+  const int x = std::clamp(clamp_test_first(), 0, 10);
+  const int y = std::clamp(clamp_test_second(), 0, 10);
+  const int z = std::clamp(clamp_test_third(), 0, 10);
+  if (x == 5 && y == 5 && z == 5) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int repeated_clamp_value_ok(int v, int lo, int hi) {
+  const int a = std::clamp(v, lo, hi);
+  const int b = std::clamp(v, lo, hi);
+  if (a != b) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int changed_input_clamp_values_bad() {
+  int v = clamp_test_first();
+  const int a = std::clamp(v, 0, 10);
+  v = clamp_test_second();
+  const int b = std::clamp(v, 0, 10);
+  if (a != b) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// taking the address of the result keeps the returned reference: not modelled
+int selected_pointer_can_be_lo_bad(int v) {
+  int lo = 0;
+  int hi = 10;
+  if (&std::clamp(v, lo, hi) == &lo) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct ClampValues {
+  int v;
+  int lo;
+  int hi;
+};
+
+int selected_field_after_writes_bad(int v) {
+  ClampValues vals{v, 0, 10};
+  const int* r = &std::clamp(vals.v, vals.lo, vals.hi);
+  vals.v = vals.lo = vals.hi = 42;
+  if (*r == 42) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int deref_before_clamp(const int* p, int lo, int hi) {
+  const int v = *p;
+  return std::clamp(v, lo, hi);
+}
+
+int deref_before_ordered_clamp_bad() {
+  return deref_before_clamp(nullptr, 0, 10);
+}
+
+// the null dereference happens before the call that would get reversed bounds
+int deref_before_reversed_clamp_bad() {
+  return deref_before_clamp(nullptr, 10, 0);
+}
+
+enum class Reordered { Lower = 0, Input = 1, Upper = 2 };
+
+bool operator<(Reordered a, Reordered b) {
+  auto rank = [](Reordered x) {
+    return x == Reordered::Input ? -1 : static_cast<int>(x);
+  };
+  return rank(a) < rank(b);
+}
+
+// an enumeration can have its own order: not modelled
+int enum_non_numeric_order_bad() {
+  if (std::clamp(Reordered::Input, Reordered::Lower, Reordered::Upper) ==
+      Reordered::Lower) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int deleted_referent_read_bad() {
+  int* p = new int(5);
+  delete p;
+  return std::clamp(*p, 0, 10);
+}
+
+// the returned reference can be one of the temporaries, destroyed at the end
+// of the declaration
+int FN_dangling_clamp_temporary_bad() {
+  const int& r = std::clamp(clamp_test_value(), 0, 10);
+  return r;
+}
+
+// floating-point types are not modelled
+int FP_clamp_double_within_bounds_ok() {
+  const double d = std::clamp(clamp_test_ratio(), 0.0, 1.0);
+  if (d > 1.0) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
