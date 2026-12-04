@@ -260,6 +260,15 @@ let is_fatal_exit (exec_state : t) : bool =
   match exec_state with Stopped (ExitProgram {exit= {kind= Fatal}}) -> true | _ -> false
 
 
+let same_fatal_exit_site (exec_state1 : t) (exec_state2 : t) : bool =
+  match (exec_state1, exec_state2) with
+  | ( Stopped (ExitProgram {exit= {kind= Fatal; location= location1; fatal_callee= callee1}})
+    , Stopped (ExitProgram {exit= {kind= Fatal; location= location2; fatal_callee= callee2}}) ) ->
+      Location.equal location1 location2 && Option.equal Procname.equal callee1 callee2
+  | _ ->
+      false
+
+
 let exceptional_to_normal : t -> t = function
   | ExceptionRaised astate ->
       ContinueProgram astate

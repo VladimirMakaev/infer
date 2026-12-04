@@ -41,6 +41,10 @@ module type Disjunct = sig
       preserve the non-disjunctive state when a node produces no disjuncts must treat it the same
       way. *)
 
+  val same_fatal_exit_site : t -> t -> bool
+  (** test if both abstract states are paths that ended in a FATAL exit at the same call to the same
+      callee: one of them is enough to know that this exit is reachable *)
+
   val exceptional_to_normal : t -> t
 
   val is_active_loop : t -> Procdesc.Node.id option
@@ -320,6 +324,10 @@ module PairDisjunct (Domain1 : Disjunct) (Domain2 : Disjunct) = struct
   let is_executable (x1, x2) = Domain1.is_executable x1 && Domain2.is_executable x2
 
   let is_fatal_exit (x1, x2) = Domain1.is_fatal_exit x1 || Domain2.is_fatal_exit x2
+
+  let same_fatal_exit_site (x1, x2) (y1, y2) =
+    Domain1.same_fatal_exit_site x1 y1 || Domain2.same_fatal_exit_site x2 y2
+
 
   let exceptional_to_normal (x1, x2) =
     (Domain1.exceptional_to_normal x1, Domain2.exceptional_to_normal x2)

@@ -50,6 +50,10 @@ module type Disjunct = sig
       preserve the non-disjunctive state when a node produces no disjuncts must treat it the same
       way. *)
 
+  val same_fatal_exit_site : t -> t -> bool
+  (** test if both abstract states are paths that ended in a FATAL exit at the same call to the same
+      callee: one of them is enough to know that this exit is reachable *)
+
   val exceptional_to_normal : t -> t
   (** convert all exceptional states into normal states (used when reaching a handler) *)
 

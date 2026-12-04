@@ -292,6 +292,47 @@ struct
       join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
 
 
+    (** the most recent fatal exit of [disjuncts] that ended at the same call as an older one *)
+    let rec find_repeated_fatal_exit disjuncts =
+      match disjuncts with
+      | [] ->
+          None
+      | disj :: older ->
+          if
+            T.DisjDomain.is_fatal_exit disj
+            && List.exists older ~f:(T.DisjDomain.same_fatal_exit_site disj)
+          then Some disj
+          else find_repeated_fatal_exit older
+
+
+    (** [join_up_to ~limit ~into rhs], except that the disjuncts of [rhs] that do not fit and are
+        not fatal exits take the places of fatal exits that only repeat an older one: a path that
+        can still go on (or that carries an issue) is worth more than a second copy of a crash
+        already recorded. The number of disjuncts stays the same, and so does the order of the
+        others. *)
+    let join_up_to_displacing ~limit ~into rhs =
+      let joined, n, dropped = join_up_to ~limit ~into rhs in
+      let rec displace joined dropped_acc = function
+        | [] ->
+            (joined, List.rev dropped_acc)
+        | disj :: rest
+          when T.DisjDomain.is_fatal_exit disj
+               || has_geq_disj
+                    ~leq:(fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs)
+                    ~than:disj into ->
+            displace joined (disj :: dropped_acc) rest
+        | disj :: rest -> (
+          match find_repeated_fatal_exit joined with
+          | None ->
+              (joined, List.rev_append dropped_acc (disj :: rest))
+          | Some repeated ->
+              let joined = disj :: List.filter joined ~f:(fun d -> not (phys_equal d repeated)) in
+              displace joined (repeated :: dropped_acc) rest )
+      in
+      let joined, dropped = displace joined [] dropped in
+      (joined, n, dropped)
+
+
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
     let join _ _ = assert false
 
@@ -479,7 +520,11 @@ struct
                 let limit =
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
-                let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
+                let post_disj', n, new_dropped =
+                  if use_balanced_disjunct_strategy () then
+                    Domain.join_up_to ~limit ~into:post disjuncts'
+                  else Domain.join_up_to_displacing ~limit ~into:post disjuncts'
+                in
                 ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
