@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "basic.c" @?
+
 define local_vars(a: int) : int {
   local c: int, b: int
   #node_0: @[10:1]

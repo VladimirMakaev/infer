@@ -32,6 +32,15 @@ module LocationBridge = struct
   let to_sil sourcefile loc =
     let file = SourceFile.file sourcefile in
     match loc with
+    | Known {line= textual_line} when Option.is_some (SourceFile.annotation sourcefile textual_line)
+      -> (
+        (* the location the Textual conversion annotated this construct with *)
+        let file = SourceFile.file_of_line sourcefile textual_line in
+        match SourceFile.annotation sourcefile textual_line with
+        | Some (Known {line; col}) ->
+            BaseLocation.{line; col; file; macro_file_opt= None; macro_line= -1}
+        | Some Unknown | None ->
+            BaseLocation.none file )
     | Known {line; col} -> (
       match SourceFile.line_map sourcefile with
       | None ->
@@ -1173,7 +1182,11 @@ module ProcDescBridge = struct
     let sil_ret_type =
       TypBridge.to_sil lang ~attrs:procdecl.result_type.attributes procdecl.result_type.typ
     in
-    let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
+    let definition_loc =
+      (* an annotated procedure carries its own location after its closing brace *)
+      if SourceFile.has_annotations sourcefile then LocationBridge.to_sil sourcefile exit_loc
+      else LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc
+    in
     let is_async = List.exists procdecl.attributes ~f:Attr.is_async in
     let is_abstract = List.exists procdecl.attributes ~f:Attr.is_abstract in
     let is_closure_wrapper = List.exists procdecl.attributes ~f:Attr.is_closure_wrapper in

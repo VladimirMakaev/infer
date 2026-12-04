@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "forward_decl.cpp" @?
+
 declare live_across_call() : int
 
 define live_across_call() : int {

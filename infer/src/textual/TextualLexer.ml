@@ -26,6 +26,21 @@ let lex_error (lexbuf : Sedlexing.lexbuf) =
   raise (LexingError (Textual.Location.known ~line ~col, token))
 
 
+(* The location annotations the printer writes at the end of each construct ([@[line:col]],
+   [@line], [@?]; see [Textual.Location.pp_optional]) produce no token. Each one is recorded
+   against the line of the .sil file it ends, for [TextualParser] to hand to the source file. *)
+let annotations : Textual.Location.t IInt.Hash.t = IInt.Hash.create 64
+
+let record_annotation (lexbuf : Sedlexing.lexbuf) location =
+  let pos, _ = Sedlexing.lexing_positions lexbuf in
+  IInt.Hash.replace annotations pos.Lexing.pos_lnum location
+
+
+let annotation_numbers lexeme =
+  String.filter lexeme ~f:(fun c -> Char.is_digit c || Char.equal c ':')
+  |> String.split ~on:':' |> List.map ~f:Int.of_string
+
+
 let textual_keywords =
   TextualMenhir.
     [ ("declare", DECLARE)
@@ -143,10 +158,21 @@ let build_mainlex keywords =
     | "/*" ->
         comment lexbuf
     | "@[", Plus digit, ":", Plus digit, "]" ->
+        ( match annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line; col] ->
+            record_annotation lexbuf (Textual.Location.known ~line ~col)
+        | _ ->
+            () ) ;
         mainlex lexbuf
     | "@", Plus digit ->
+        ( match annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line] ->
+            record_annotation lexbuf (Textual.Location.known ~line ~col:(-1))
+        | _ ->
+            () ) ;
         mainlex lexbuf
     | "@?" ->
+        record_annotation lexbuf Textual.Location.Unknown ;
         mainlex lexbuf
     | "&" ->
         AMPERSAND

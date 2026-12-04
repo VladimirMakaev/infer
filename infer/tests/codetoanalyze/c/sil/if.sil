@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "if.c" @?
+
 define max(x: int, y: int) : int {
   #node_0: @[8:1]
       jmp node_1 @[8:1]

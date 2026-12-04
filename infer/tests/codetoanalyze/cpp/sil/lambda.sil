@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "lambda.cpp" @?
+
 declare lambda_lambda_cpp_14_HASH.__operator_call(.lvalue_reference *lambda_lambda_cpp_14_HASH, int) : int
 
 declare lambda_lambda_cpp_9_HASH.__operator_call(.lvalue_reference *lambda_lambda_cpp_9_HASH, int) : int

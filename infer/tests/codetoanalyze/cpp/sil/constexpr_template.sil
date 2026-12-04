@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "constexpr_template.cpp" @?
+
 declare foo(int) : int
 
 declare X.X(*X) : void

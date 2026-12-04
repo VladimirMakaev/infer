@@ -88,6 +88,7 @@ DIRECT_TESTS += \
   c_summary-export \
   c_summary-export-recency \
   c_summary-export-target \
+  c_textual-locations \
   c_topl \
   cpp_annotreach \
   cpp_bufferoverrun \
@@ -122,6 +123,7 @@ DIRECT_TESTS += \
   cpp_starvation-20 \
   cpp_starvation-dedup \
   cpp_summary-export \
+  cpp_textual-locations \
 
 ifeq ($(BUILD_CPU),x86_64)
 DIRECT_TESTS += \
@@ -353,6 +355,7 @@ DIRECT_TESTS += \
   java_starvation-dedup \
   java_starvation-whole-program \
   java_starvation-whole-program-separate \
+  java_textual-locations \
   java_topl \
   sil_capture-errors \
   sil_pulse \

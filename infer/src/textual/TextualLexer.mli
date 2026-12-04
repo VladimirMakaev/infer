@@ -24,3 +24,7 @@ module Lexbuf : sig
 end
 
 val textual_mainlex : lexbuf -> TextualMenhir.token
+
+val annotations : Textual.Location.t IInt.Hash.t
+(** the location annotations met so far, by the .sil line they end; cleared by the caller before
+    lexing a file *)

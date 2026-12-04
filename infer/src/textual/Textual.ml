@@ -94,15 +94,44 @@ module Location = struct
 end
 
 module SourceFile = struct
-  type t = {file: SourceFile.t; line_map: LineMap.t option [@ignore]} [@@deriving compare]
+  type t =
+    { file: SourceFile.t
+    ; line_map: LineMap.t option [@ignore]
+    ; annotations: Location.t IInt.Hash.t [@ignore]
+    ; line_files: SourceFile.t IInt.Hash.t [@ignore]
+    ; mutable origin: SourceFile.t option [@ignore] }
+  [@@deriving compare]
 
   let create ?check_abs_path ?line_map filename =
-    {file= SourceFile.create ?check_abs_path filename; line_map}
+    { file= SourceFile.create ?check_abs_path filename
+    ; line_map
+    ; annotations= IInt.Hash.create 64
+    ; line_files= IInt.Hash.create 16
+    ; origin= None }
 
 
   let line_map {line_map} = line_map
 
-  let file {file} = file
+  (* the source file the Textual file was printed from (its [.source_file] attribute), when it is
+     known: locations, translation units and the capture use it; messages keep naming the Textual
+     file *)
+  let file {file; origin} = Option.value origin ~default:file
+
+  let set_origin t origin = t.origin <- Some origin
+
+  let add_annotation t ~line location = IInt.Hash.replace t.annotations line location
+
+  let annotation t line = IInt.Hash.find_opt t.annotations line
+
+  let has_annotations t = IInt.Hash.length t.annotations > 0
+
+  let set_line_file t ~line file = IInt.Hash.replace t.line_files line file
+
+  (* the file of a location annotated on [line]: a procedure's own [.source_file] (code from a
+     header), else the file of the whole Textual file *)
+  let file_of_line t line =
+    match IInt.Hash.find_opt t.line_files line with Some file -> file | None -> file t
+
 
   let pp fmt {file} = SourceFile.pp fmt file
 

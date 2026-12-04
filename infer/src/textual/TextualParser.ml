@@ -27,12 +27,50 @@ let pp_error sourcefile fmt err =
 
 let error_to_string sourcefile error = Format.asprintf "%a" (pp_error sourcefile) error
 
+(* A file printed by the Textual conversion ends each construct with its source location and
+   names its source file in a [.source_file] attribute. When such annotations are present, they
+   become the locations of the constructs and [.source_file] the file of the capture. A file
+   without annotations is read as before, with positions in the Textual file. Files translated
+   in memory carry their own line map and are left alone. *)
+let source_file_attr attrs =
+  List.find_map attrs ~f:(fun (attr : Textual.Attr.t) ->
+      match attr with {name= "source_file"; values= [path]} -> Some path | _ -> None )
+
+
+let use_annotations sourcefile (module_ : Textual.Module.t) =
+  if Option.is_none (Textual.SourceFile.line_map sourcefile) then (
+    IInt.Hash.iter
+      (fun line location -> Textual.SourceFile.add_annotation sourcefile ~line location)
+      TextualLexer.annotations ;
+    if Textual.SourceFile.has_annotations sourcefile then
+      source_file_attr module_.attrs
+      |> Option.iter ~f:(fun path ->
+          Textual.SourceFile.set_origin sourcefile (SourceFile.create ~check_abs_path:false path) ) ;
+    (* a procedure printed from another file than the module's (inline or template code from a
+       header) has its own [.source_file]: it applies to the lines of that procedure *)
+    if Textual.SourceFile.has_annotations sourcefile then
+      List.iter module_.decls ~f:(function
+        | Textual.Module.Proc {procdecl; exit_loc= Known {line= last}} -> (
+          match (procdecl.qualified_name.name.loc, source_file_attr procdecl.attributes) with
+          | Known {line= first}, Some path ->
+              let file = SourceFile.create ~check_abs_path:false path in
+              for line = first to last do
+                Textual.SourceFile.set_line_file sourcefile ~line file
+              done
+          | _ ->
+              () )
+        | _ ->
+            () ) )
+
+
 let parse_buf sourcefile filebuf =
   try
+    IInt.Hash.reset TextualLexer.annotations ;
     let lexer = TextualLexer.Lexbuf.with_tokenizer TextualLexer.textual_mainlex filebuf in
     let parsed =
       MenhirLib.Convert.Simplified.traditional2revised TextualMenhir.main lexer sourcefile
     in
+    use_annotations sourcefile parsed ;
     (* the parser needs context to understand ident(args) expression because ident may be
        a variable or a procname *)
     Ok (TextualTransform.fix_closure_app parsed)

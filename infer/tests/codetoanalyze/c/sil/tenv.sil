@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "tenv.c" @?
+
 type data = {value: int; weight: float}
 
 type has_union = {tag: int; payload: int_or_float}

@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "struct.c" @?
+
 type point = {x: int; y: int}
 
 define set_y(p: *point, v: int) : void {

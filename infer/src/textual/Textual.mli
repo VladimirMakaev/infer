@@ -631,6 +631,22 @@ module SourceFile : sig
   val line_map : t -> LineMap.t option
 
   val file : t -> SourceFile.t
+  (** the file locations and the capture use: the origin when set, else the Textual file *)
+
+  val set_origin : t -> SourceFile.t -> unit
+  (** the source file this Textual file was printed from, from its [.source_file] attribute *)
+
+  val add_annotation : t -> line:int -> Location.t -> unit
+  (** the location annotation ([@[l:c]], [@l], [@?]) that ends line [line] of the Textual file *)
+
+  val annotation : t -> int -> Location.t option
+
+  val has_annotations : t -> bool
+
+  val set_line_file : t -> line:int -> SourceFile.t -> unit
+  (** [line] belongs to a procedure whose own [.source_file] attribute names another file *)
+
+  val file_of_line : t -> int -> SourceFile.t
 
   val pp : F.formatter -> t -> unit
 

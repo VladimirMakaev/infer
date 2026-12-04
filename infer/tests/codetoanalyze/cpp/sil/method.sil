@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "method.cpp" @?
+
 declare Point.Point(*Point) : void
 
 declare Point.sum(.lvalue_reference *Point) : int

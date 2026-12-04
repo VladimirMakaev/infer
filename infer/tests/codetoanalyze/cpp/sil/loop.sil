@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "loop.cpp" @?
+
 define sum(n: int) : int {
   local i: int, s: int
   #node_0: @[8:1]

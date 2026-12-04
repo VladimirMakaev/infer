@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "sizeof_pack.cpp" @?
+
 declare count_args_int__int__int_(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
 
 define test_sizeof_pack() : int {

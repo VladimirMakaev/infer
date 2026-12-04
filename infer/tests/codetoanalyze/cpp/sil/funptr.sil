@@ -6,6 +6,8 @@
 
 .source_language = "C" @?
 
+.source_file = "funptr.cpp" @?
+
 declare __call_c_function_ptr((fun _ -> _), **int) : void
 
 declare apply(*(fun _ -> _), **int) : void

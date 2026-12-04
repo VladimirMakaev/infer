@@ -647,13 +647,43 @@ end
 module ModuleBridge = struct
   open Module
 
+  (* [.source_file]: the file the module was printed from, so that reading it back gives the
+     native locations and translation unit *)
+  let source_file_attr file =
+    {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown}
+
+
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
     let env = TextualDecls.init sourcefile lang in
+    let origin =
+      match sil_source_file with
+      | Some file ->
+          Some file
+      | None ->
+          Cfg.fold_sorted cfg ~init:None ~f:(fun acc pdesc ->
+              match acc with
+              | Some _ ->
+                  acc
+              | None ->
+                  Some (SilProcdesc.get_attributes pdesc).ProcAttributes.translation_unit )
+    in
+    (* a procedure whose code is in another file than the module's (inline or template code from
+       a header) names its own file *)
+    let with_own_file pdesc (textual_pdesc : ProcDesc.t) =
+      let file = (SilProcdesc.get_loc pdesc).BaseLocation.file in
+      match origin with
+      | Some origin when not (SilSourceFile.equal file origin) ->
+          let procdecl = textual_pdesc.procdecl in
+          { textual_pdesc with
+            procdecl= {procdecl with attributes= source_file_attr file :: procdecl.attributes} }
+      | _ ->
+          textual_pdesc
+    in
     let decls =
       Cfg.fold_sorted cfg ~init:[] ~f:(fun decls pdesc ->
           match ProcDescBridge.of_sil env tenv pdesc with
           | textual_pdesc ->
-              Proc textual_pdesc :: decls
+              Proc (with_own_file pdesc textual_pdesc) :: decls
           | exception Unsupported msg ->
               (* keep the procedure visible to callers as a declaration *)
               let pname = SilProcdesc.get_proc_name pdesc in
@@ -706,7 +736,9 @@ module ModuleBridge = struct
               0 )
     in
     let decls = procdecls @ structs @ globals @ decls in
-    let attrs = [Attr.mk_source_language lang] in
+    let attrs =
+      Attr.mk_source_language lang :: Option.to_list (Option.map origin ~f:source_file_attr)
+    in
     {attrs; decls; sourcefile}
 end
 
@@ -743,7 +775,7 @@ let from_sil ~lang ?sil_source_file ?(show_location = false) ~filename tenv cfg 
       Utils.with_file_out filename ~f:(fun oc -> Out_channel.output_string oc textual) )
 
 
-let from_java ~filename tenv cfg = from_sil ~lang:Java ~filename tenv cfg
+let from_java ~filename tenv cfg = from_sil ~lang:Java ~show_location:true ~filename tenv cfg
 
 let from_c source_file filename tenv cfg =
   from_sil ~lang:C ~sil_source_file:source_file ~show_location:true ~filename tenv cfg

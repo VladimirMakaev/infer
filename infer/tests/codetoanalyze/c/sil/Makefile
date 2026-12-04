@@ -15,12 +15,13 @@ default: test
 
 # We copy the source file to a temporary directory before capture so that
 # --dump-textual writes <name>.sil there instead of overwriting the committed
-# .sil file in the source directory.
+# .sil file in the source directory. That directory is also the project root, so
+# the dump's .source_file names the file relative to it, the same on every run.
 %.test.sil: %.c
 	$(QUIET)$(call silent_on_success,Testing infer/clang textual in $(TEST_REL_DIR),\
 	  tmpdir=$$(mktemp -d) && \
 	  cp $< $$tmpdir/ && \
-	  $(INFER_BIN) capture --dump-textual --project-root $(TESTS_DIR) -- clang -c $$tmpdir/$< && \
+	  $(INFER_BIN) capture --dump-textual --project-root $$tmpdir -- clang -c $$tmpdir/$< && \
 	  mv $$tmpdir/$*.sil $*.test.sil && \
 	  rm -rf $$tmpdir)
 
