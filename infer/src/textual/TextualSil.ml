@@ -1314,12 +1314,33 @@ module ProcDescBridge = struct
         P.node_set_succs pdesc exn_sink_node ~normal:[exit_node] ~exn:[exit_node] ;
         Some exn_sink_node
     in
+    (* the clang frontend makes an empty void procedure a start node that flows into the exit node;
+       its Textual needs one block, which is not created. That block is the SIL start node printed
+       as a block: it has the procedure's location, also printed after its closing brace (an empty
+       block at another location is a statement, e.g. [return;]) *)
+    let empty_void_body =
+      Lang.is_c lang
+      && SilTyp.is_void (P.get_ret_type pdesc)
+      &&
+      match nodes with
+      | [ { instrs= []
+          ; last= Ret (Exp.Const Const.Null)
+          ; exn_succs= []
+          ; ssa_parameters= []
+          ; label_loc } ] ->
+          BaseLocation.equal (LocationBridge.to_sil sourcefile label_loc) exit_loc
+      | _ ->
+          false
+    in
+    let nodes = if empty_void_body then [] else nodes in
     let node_map : (string, Node.t * P.Node.t) Hashtbl.t = Hashtbl.create 32 in
     List.iter nodes ~f:(fun node ->
         let data = (node, NodeBridge.to_sil lang decls_env procdecl pdesc node) in
         let key = node.Node.label.value in
         Hashtbl.replace node_map key data |> ignore ) ;
     ( match Hashtbl.find_opt node_map start.value with
+    | _ when empty_void_body ->
+        P.node_set_succs pdesc start_node ~normal:[exit_node] ~exn:[]
     | Some (_, first_node) ->
         P.node_set_succs pdesc start_node ~normal:[first_node] ~exn:[]
     | None ->
