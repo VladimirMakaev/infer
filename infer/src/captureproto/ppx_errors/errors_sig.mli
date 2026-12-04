@@ -8,6 +8,10 @@ type interned_in_signature [@@deriving capture] [@@pb.interned "types"]
 
 type container_on_a_record = {a: int} [@@deriving capture] [@@pb.container]
 
+type container_on_an_option = int option [@@deriving capture] [@@pb.container]
+
+type was_in_signature = {a: int [@pb.was "b"]} [@@deriving capture]
+
 (* no error *)
 type ok [@@deriving capture]
 

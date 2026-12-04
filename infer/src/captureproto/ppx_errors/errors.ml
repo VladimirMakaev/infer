@@ -61,5 +61,7 @@ type unsupported = {a: < x: int > [@pb 1]} [@@deriving capture]
 
 type functor_application = {a: F(X).t [@pb 1]} [@@deriving capture]
 
+type container_on_a_list = int list [@@deriving capture] [@@pb.container]
+
 (* no error: the declarations compile *)
 type ok = {a: int [@pb 1]; b: string option [@pb 2]} [@@deriving capture]

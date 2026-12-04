@@ -431,4 +431,6 @@ end
     write it. *)
 module ForCaptureTests : sig
   val set_dist_exit : Node.t -> int -> unit
+
+  val set_nodes : t -> Node.t list -> unit
 end

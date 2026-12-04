@@ -12,8 +12,9 @@ open! IStd
     - [CAPTURE_PROTOGEN=manifest]: print the corrected manifest, from the committed one named by
       [CAPTURE_MANIFEST]: the committed lines plus appended additions, or a fresh manifest when the
       major in [CAPTURE_VERSION] is newer than the manifest's;
-    - [CAPTURE_PROTOGEN=history]: check that the committed manifest [CAPTURE_MANIFEST] only appends
-      to the merge-base's [CAPTURE_MANIFEST_BASE] (or bumps the major). *)
+    - [CAPTURE_PROTOGEN=history]: check that the committed manifest [CAPTURE_MANIFEST] is the
+      protected base's [CAPTURE_MANIFEST_BASE] with the additions of the linked descriptors
+      appended, each allowed by the evolution rules (or a fresh manifest of a bumped major). *)
 
 let fail errs =
   List.iter errs ~f:(fun e -> Printf.eprintf "CaptureProtoGen: %s\n" e) ;
@@ -32,23 +33,29 @@ let read_lines var =
 
 let () =
   let major () =
-    let v = String.strip (Stdio.In_channel.read_all (Sys.getenv_exn "CAPTURE_VERSION")) in
-    match Int.of_string_opt v with
-    | Some m when m >= 1 ->
+    let v = Stdio.In_channel.read_all (Sys.getenv_exn "CAPTURE_VERSION") in
+    match CaptureSchema.parse_major (String.chop_suffix_if_exists v ~suffix:"\n") with
+    | Some m ->
         m
-    | _ ->
-        fail [Printf.sprintf "VERSION must hold the major only, a positive integer, not %S" v]
+    | None ->
+        fail
+          [ Printf.sprintf
+              "VERSION must hold the major only: a positive integer without sign or leading zero, \
+               and a newline, not %S"
+              v ]
   in
+  let schema () = CaptureSchema.build CaptureRow.roots in
   try
     match Sys.getenv "CAPTURE_PROTOGEN" with
     | Some "proto" ->
         print_string
           (CaptureSchema.proto_text ~major:(major ()) (CaptureSchema.build CaptureRow.roots))
     | Some "manifest" -> (
-        let current = CaptureSchema.manifest_lines (CaptureSchema.build CaptureRow.roots) in
+        let schema = schema () in
         match
-          CaptureSchema.manifest_file ~major:(major ()) ~committed:(read_lines "CAPTURE_MANIFEST")
-            ~current
+          CaptureSchema.manifest_file ~major:(major ()) ~renames:(CaptureSchema.renames schema)
+            ~committed:(read_lines "CAPTURE_MANIFEST")
+            ~current:(CaptureSchema.manifest_lines schema)
         with
         | Ok lines ->
             List.iter lines ~f:print_endline
@@ -58,12 +65,14 @@ let () =
         let get var =
           match read_lines var with Some l -> l | None -> fail [var ^ " is not set"]
         in
+        let schema = schema () in
         match
-          CaptureSchema.check_history ~base:(get "CAPTURE_MANIFEST_BASE")
-            ~committed:(get "CAPTURE_MANIFEST")
+          CaptureSchema.check_history ~major:(major ()) ~renames:(CaptureSchema.renames schema)
+            ~base:(get "CAPTURE_MANIFEST_BASE") ~committed:(get "CAPTURE_MANIFEST")
+            ~current:(CaptureSchema.manifest_lines schema)
         with
         | Ok () ->
-            print_endline "capture.manifest: append-only since the merge-base"
+            print_endline "capture.manifest: the base's lines with the additions appended"
         | Error errs ->
             fail errs )
     | _ ->

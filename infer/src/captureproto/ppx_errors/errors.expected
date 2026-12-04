@@ -28,7 +28,10 @@ errors.ml:56: capture: type parameters are not supported: write a hand codec
 errors.ml:58: capture: anonymous tuple: name it with a [@@pb.tuple] alias
 errors.ml:60: capture: unsupported type: write a hand codec
 errors.ml:62: capture: functor application in a type
+errors.ml:64: capture: container_on_a_list is an option or a list alias, a container already: drop [@@pb.container]
 errors_sig.mli:3: capture: a: [@pb ...] attributes belong in the .ml, not in the signature
 errors_sig.mli:5: capture: A: [@pb ...] attributes belong in the .ml, not in the signature
 errors_sig.mli:7: capture: interned_in_signature: [@@pb.interned] belongs in the .ml, not in the signature
-errors_sig.mli:9: capture: container_on_a_record: [@@pb.container] belongs on an abstract type of a signature
+errors_sig.mli:9: capture: container_on_a_record: [@@pb.container] belongs on an abstract type or an alias of a container (an option or list alias is one already)
+errors_sig.mli:11: capture: container_on_an_option: [@@pb.container] belongs on an abstract type or an alias of a container (an option or list alias is one already)
+errors_sig.mli:13: capture: a: [@pb ...] attributes belong in the .ml, not in the signature

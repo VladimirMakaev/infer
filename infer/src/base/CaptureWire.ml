@@ -45,9 +45,18 @@ module Desc = struct
     | ListAlias of t Lazy.t
 
   (** [name] of a scalar is its codec identity ([int], [int64], [IntLit.Z], ...) *)
-  and t = {name: string; kind: kind; pos: string}
+  and t =
+    { name: string  (** the proto name *)
+    ; kind: kind
+    ; pos: string  (** where it is declared, for diagnostics *)
+    ; id: string
+          (** the declaration's identity: its kind, module path and type name (a case's payload adds
+              the case; a synthetic wrapper is its parent's identity and field number) *)
+    ; renamed: (string * string) list
+          (** the members renamed within the major, [(name, old name)], from [[@pb.was "old"]] *) }
 
-  let scalar name proto = {name; kind= Scalar proto; pos= "CaptureWire"}
+  let scalar name proto =
+    {name; kind= Scalar proto; pos= "CaptureWire"; id= "scalar " ^ name; renamed= []}
 end
 
 (** {1 Rows and their intern tables}
@@ -96,6 +105,9 @@ module Enc = struct
 
   let max_kept_buffer = 1 lsl 20
 
+  (** the scratch buffers kept between rows *)
+  let max_pool = 8
+
   let small_tab = 256
 
   let new_tab () =
@@ -126,7 +138,8 @@ module Enc = struct
     e.row.gen <- e.row.gen + 1
 
 
-  (** forget the row: drop the references it holds (entries, keys, memo) and buffers above 1 MB *)
+  (** forget the row: drop the references it holds (entries, keys, memo), buffers above 1 MB and
+      scratch buffers beyond {!max_pool} *)
   let end_row e =
     Array.iteri e.row.tabs ~f:(fun id tab ->
         for i = 0 to tab.count - 1 do
@@ -142,7 +155,10 @@ module Enc = struct
     if Bytes.length e.buf > max_kept_buffer then (
       e.buf <- Bytes.create initial_buffer ;
       e.pos <- initial_buffer ) ;
-    e.row.pool <- List.filter e.row.pool ~f:(fun c -> Bytes.length c.buf <= max_kept_buffer)
+    e.row.pool <-
+      List.take
+        (List.filter e.row.pool ~f:(fun c -> Bytes.length c.buf <= max_kept_buffer))
+        max_pool
 
 
   let grow e need =
@@ -353,6 +369,9 @@ module Dec = struct
     ; mutable ref_len: int array
           (** the references entry [i] makes, for the canonical-order check: [ref_len.(i)]
               references from [ref_start.(i)] in the decoder's [store], in decoding order *)
+    ; mutable height: int array
+          (** the nesting of entry [i]'s value below the reference to it, through the entries it
+              references *)
     ; mutable state: Bytes.t  (** 0 not decoded, 1 in progress, 2 decoded, 3 visited by the check *)
     }
 
@@ -362,6 +381,9 @@ module Dec = struct
     ; mutable limit: int
     ; mutable key: int  (** the next key, already read; -1 at the end of the current message *)
     ; mutable depth: int
+    ; mutable reach: int
+          (** the deepest nesting of the value decoded so far in this row (or in the entry being
+              decoded), counting the values of cached entries at the depth they are referenced *)
     ; mutable deepest: int  (** the deepest nesting met by this decoder, a statistic *)
     ; mutable log: int array
           (** a stack of references, in decoding order: the payload's, then above [base] those of
@@ -371,6 +393,7 @@ module Dec = struct
     ; mutable store: int array  (** the references of the decoded entries *)
     ; mutable stored: int
     ; mutable slots: int array  (** scratch for the distinct-entries check *)
+    ; mutable stack: int array  (** scratch for the canonical-order check *)
     ; mutable busy: bool
     ; tabs: dtab array }
 
@@ -383,6 +406,7 @@ module Dec = struct
     ; cache= [||]
     ; ref_start= [||]
     ; ref_len= [||]
+    ; height= [||]
     ; state= Bytes.create 0 }
 
 
@@ -392,6 +416,7 @@ module Dec = struct
     ; limit= 0
     ; key= -1
     ; depth= 0
+    ; reach= 0
     ; deepest= 0
     ; log= [||]
     ; top= 0
@@ -399,6 +424,7 @@ module Dec = struct
     ; store= [||]
     ; stored= 0
     ; slots= [||]
+    ; stack= [||]
     ; busy= false
     ; tabs= Array.init n_tables ~f:(fun _ -> new_dtab ()) }
 
@@ -529,9 +555,11 @@ module Dec = struct
     else if d.pos <> d.limit then fail d "%s: trailing bytes" what
 
 
-  let[@inline never] deeper d =
-    d.deepest <- d.depth ;
-    if d.depth > max_depth then fail d "nesting deeper than %d" max_depth
+  (** the value now reaches nesting [r], deeper than [d.reach]: refused above [max_depth] *)
+  let[@inline never] deeper d r =
+    if r > max_depth then fail d "nesting deeper than %d" max_depth ;
+    d.reach <- r ;
+    if r > d.deepest then d.deepest <- r
 
 
   (** [sub d f]: the current key's LEN value, decoded by [f] as one message, consumed exactly; then
@@ -542,7 +570,7 @@ module Dec = struct
     let limit = d.limit in
     d.limit <- stop ;
     d.depth <- d.depth + 1 ;
-    if d.depth > d.deepest then deeper d ;
+    if d.depth > d.reach then deeper d d.depth ;
     read_key d ;
     let v = f d in
     if d.key <> -1 then fail d "field %d out of order, duplicated or unknown" (num d) ;
@@ -571,7 +599,7 @@ module Dec = struct
     d.pos <- start ;
     d.limit <- start + n ;
     d.depth <- d.depth + 1 ;
-    if d.depth > d.deepest then deeper d ;
+    if d.depth > d.reach then deeper d d.depth ;
     read_key d ;
     let v = f d in
     finish d "entry" ;
@@ -633,17 +661,21 @@ module Table = struct
   (** start decoding a row: forget the previous row's entries *)
   let[@inline] reset_row (d : Dec.t) = Array.iter d.Dec.tabs ~f:(fun (dt : Dec.dtab) -> dt.n <- 0)
 
-  (** release what the row's decoding holds: the decoded entries, and reference logs above 64K *)
+  (** release what the row's decoding holds: the decoded entries, tables above 2^14 entries and
+      scratch arrays above 2^16 *)
   let end_row (d : Dec.t) =
-    Array.iter d.Dec.tabs ~f:(fun (dt : Dec.dtab) ->
-        for i = 0 to dt.n - 1 do
-          dt.cache.(i) <- Obj.repr 0
-        done ;
-        dt.n <- 0 ) ;
+    Array.iteri d.Dec.tabs ~f:(fun id (dt : Dec.dtab) ->
+        if Array.length dt.starts > 1 lsl 14 then d.Dec.tabs.(id) <- Dec.new_dtab ()
+        else (
+          for i = 0 to dt.n - 1 do
+            dt.cache.(i) <- Obj.repr 0
+          done ;
+          dt.n <- 0 ) ) ;
     let big a = Array.length a > 1 lsl 16 in
     if big d.Dec.log then d.Dec.log <- [||] ;
     if big d.Dec.store then d.Dec.store <- [||] ;
-    if big d.Dec.slots then d.Dec.slots <- [||]
+    if big d.Dec.slots then d.Dec.slots <- [||] ;
+    if big d.Dec.stack then d.Dec.stack <- [||]
 
 
   (** append the entry [buf\[start, start+len)] to table [id] of the row *)
@@ -658,6 +690,7 @@ module Table = struct
       dt.cache <- grow dt.cache (Obj.repr 0) ;
       dt.ref_start <- grow dt.ref_start 0 ;
       dt.ref_len <- grow dt.ref_len 0 ;
+      dt.height <- grow dt.height 0 ;
       dt.state <- Bytes.init cap ~f:(fun i -> if i < n then Bytes.get dt.state i else '\000') ) ;
     dt.starts.(n) <- start ;
     dt.lens.(n) <- len ;
@@ -675,8 +708,13 @@ module Table = struct
     else (
       Bytes.unsafe_set dt.state i '\001' ;
       let base = d.Dec.base and mark = d.Dec.top in
+      let depth = d.Dec.depth and reach = d.Dec.reach in
       d.Dec.base <- mark ;
+      (* the entry's height is measured from the reference to it *)
+      d.Dec.reach <- depth ;
       let v = Dec.at d dt.starts.(i) dt.lens.(i) t.dec in
+      dt.height.(i) <- d.Dec.reach - depth ;
+      if reach > d.Dec.reach then d.Dec.reach <- reach ;
       (* move the entry's references from the log to the store *)
       let n = d.Dec.top - mark and stored = d.Dec.stored in
       if stored + n > Array.length d.Dec.store then
@@ -692,13 +730,15 @@ module Table = struct
       v )
 
 
-  (** entry [i] of the row's table: decoded on first use, then cached; the reference is logged for
-      the canonical-order check *)
+  (** entry [i] of the row's table: decoded on first use, then cached, its value's nesting counted
+      where it is referenced; the reference is logged for the canonical-order check *)
   let[@inline] get (type a) (d : Dec.t) (t : a t) (i : int) : a =
     let dt = d.Dec.tabs.(t.id) in
     let v =
-      if i >= 0 && i < dt.n && Char.equal (Bytes.unsafe_get dt.state i) '\002' then
-        Obj.obj dt.cache.(i)
+      if i >= 0 && i < dt.n && Char.equal (Bytes.unsafe_get dt.state i) '\002' then (
+        let r = d.Dec.depth + Array.unsafe_get dt.height i in
+        if r > d.Dec.reach then Dec.deeper d r ;
+        Obj.obj dt.cache.(i) )
       else get_slow d t i
     in
     Dec.log_ref d ((t.id lsl index_bits) lor i) ;
@@ -765,22 +805,37 @@ module Table = struct
         check_distinct d id dt ) ;
     let next = Array.create ~len:n_tables 0 in
     let mask = (1 lsl index_bits) - 1 in
-    let rec visit code =
+    (* a post-order walk with an explicit stack of codes: [code] visits an entry, [after lor code]
+       numbers it once its references are visited. Pushed first, visited last: the references are
+       visited latest first. *)
+    let after = 1 lsl 61 in
+    let sp = ref 0 in
+    let push x =
+      if !sp >= Array.length d.Dec.stack then d.Dec.stack <- Dec.grow_ints d.Dec.stack !sp 1 ;
+      Array.unsafe_set d.Dec.stack !sp x ;
+      incr sp
+    in
+    for k = 0 to d.Dec.top - 1 do
+      push d.Dec.log.(k)
+    done ;
+    while !sp > 0 do
+      decr sp ;
+      let x = Array.unsafe_get d.Dec.stack !sp in
+      let code = x land lnot after in
       let id = code lsr index_bits and i = code land mask in
       let dt = d.Dec.tabs.(id) in
-      if not (Char.equal (Bytes.unsafe_get dt.state i) '\003') then (
-        Bytes.unsafe_set dt.state i '\003' ;
-        let start = dt.ref_start.(i) in
-        for k = start + dt.ref_len.(i) - 1 downto start do
-          visit d.Dec.store.(k)
-        done ;
+      if x land after <> 0 then (
         if i <> next.(id) then
           Dec.fail d "table %s: entry %d where the canonical order has entry %d" row_tables.(id) i
             next.(id) ;
         next.(id) <- i + 1 )
-    in
-    for k = d.Dec.top - 1 downto 0 do
-      visit d.Dec.log.(k)
+      else if not (Char.equal (Bytes.unsafe_get dt.state i) '\003') then (
+        Bytes.unsafe_set dt.state i '\003' ;
+        push (after lor code) ;
+        let start = dt.ref_start.(i) in
+        for k = start to start + dt.ref_len.(i) - 1 do
+          push d.Dec.store.(k)
+        done )
     done
 end
 
@@ -827,6 +882,7 @@ module Row = struct
     d.Dec.pos <- 0 ;
     d.Dec.limit <- String.length s ;
     d.Dec.depth <- 0 ;
+    d.Dec.reach <- 0 ;
     d.Dec.top <- 0 ;
     d.Dec.base <- 0 ;
     d.Dec.stored <- 0 ;
@@ -835,8 +891,10 @@ module Row = struct
     if Dec.num d = 1 then (
       Dec.check_wt d wt_len ;
       let n = Dec.len d in
-      let stop = d.Dec.pos + n in
+      let stop = d.Dec.pos + n and limit = d.Dec.limit in
       if n = 0 then Dec.noncanonical d 1 "empty tables" ;
+      (* the entries' keys and lengths are read within the tables *)
+      d.Dec.limit <- stop ;
       let last = ref 0 in
       while d.Dec.pos < stop do
         let k = Dec.varint d in
@@ -845,11 +903,11 @@ module Row = struct
         if number < !last then Dec.noncanonical d number "tables out of order" ;
         last := number ;
         if number < 1 || number > n_tables then Dec.fail d "unknown table %d" number ;
-        let l = Dec.varint d in
-        if l > stop - d.Dec.pos then Dec.fail d "entry length %d past the end" l ;
+        let l = Dec.len d in
         Table.push_entry d (number - 1) d.Dec.pos l ;
         d.Dec.pos <- d.Dec.pos + l
       done ;
+      d.Dec.limit <- limit ;
       Dec.read_key d ) ;
     let v = body d 2 in
     Dec.finish d "row" ;
@@ -1123,6 +1181,9 @@ module MakeScalar (S : SCALAR) = struct
   let capture_decode_opt_list d n = Wrap.dec_opt_list capture_decode_opt d n
 
   let capture_descriptor = lazy (Desc.scalar S.name S.proto)
+
+  (** a scalar is not a container: its option and list-of-options contract exist *)
+  let capture_not_container = ()
 end
 [@@inline]
 

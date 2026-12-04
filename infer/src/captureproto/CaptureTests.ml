@@ -71,7 +71,7 @@ let qual = QualifiedCppName.of_list ["ns"; "A<int>"]
 
 let template =
   Typ.Template
-    { mangled= Some ""
+    { mangled= Some "_Z1AIiE"
     ; args=
         [Typ.TInt Int64.min_value; TInt 0L; TNull; TNullPtr; TOpaque; TType (Typ.mk (Tint IChar))]
     }
@@ -101,6 +101,8 @@ let typs =
   ; Typ.mk (Tfun (Some {params_type= [i; i]; return_type= i}))
   ; Typ.mk_ptr ~ptr_kind:Pk_objc_nonnull_block i
   ; Typ.mk (TVar "")
+  ; Typ.mk (TVar "T")
+  ; Typ.mk_array ~stride:(IntLit.of_int 8) i
   ; Typ.mk_array ~length:(IntLit.of_string "123456789012345678901234567890") ~stride:IntLit.zero i
   ; Typ.mk_array ~length:(IntLit.of_string "-98765432109876543210") i ]
   @ List.map names ~f:Typ.mk_struct
@@ -111,7 +113,7 @@ let pname_c = Procname.from_string_c_fun "foo"
 let pname_cpp =
   Procname.ObjC_Cpp
     { class_name= cpp_name
-    ; kind= CPPMethod (Some "")
+    ; kind= CPPMethod (Some "_ZN1A1fEv")
     ; method_name= ""
     ; parameters= [None; Some cpp_name; None]
     ; template_args= template }
@@ -156,9 +158,11 @@ let exps =
   ; Exp.Const (Cint (IntLit.of_int Int.max_value))
   ; Exp.Const (Cint IntLit.minus_one)
   ; Exp.Const (Cstr "")
+  ; Exp.Const (Cstr "s")
   ; Exp.Const (Cfun pname_cpp)
   ; Exp.Const (Cclass (Ident.string_to_name "Cls"))
   ; Exp.BinOp (PlusA (Some IChar), e, e)
+  ; Exp.BinOp (PlusA (Some IInt), e, e)
   ; Exp.BinOp (PlusA None, e, Exp.zero)
   ; Exp.BinOp (LOr, e, e)
   ; Exp.UnOp (Neg, e, None)
@@ -241,7 +245,7 @@ let mk_attributes ?(access = ProcAttributes.Default)
   ; is_specialized= all
   ; is_synthetic_method= all
   ; is_clang_variadic= all
-  ; hack_variadic_position= Some 0
+  ; hack_variadic_position= Some 2
   ; python_args
   ; sentinel_attr
   ; clang_method_kind
@@ -516,6 +520,7 @@ let oracle_names =
     ; Tuple 3
     ; Map
     ; GenServerPid {module_name= Some ""}
+    ; GenServerPid {module_name= Some "gen"}
     ; GenServerPid {module_name= None}
     ; ModuleInfo ]
   in
@@ -552,6 +557,7 @@ let oracle_pnames =
         ~class_name:(Some (HackClassName.make "C"))
         ~function_name:"f" ~arity:(Some 0)
     ; Procname.make_hack ~class_name:None ~function_name:"g" ~arity:None
+    ; Procname.make_hack ~class_name:None ~function_name:"h" ~arity:(Some 3)
     ; Procname.make_csharp
         ~class_name:(Typ.Name.CSharp.from_string "N.C")
         ~return_type:(Some i) ~method_name:"m" ~parameters:[i] ~kind:Procname.CSharp.Static
@@ -571,7 +577,7 @@ let oracle_pnames =
         ; template_args= NoTemplate }
     ; Procname.ObjC_Cpp
         { class_name= cpp_name
-        ; kind= CPPDestructor (Some "")
+        ; kind= CPPDestructor (Some "_ZN1AD1Ev")
         ; method_name= "~A"
         ; parameters= []
         ; template_args= NoTemplate }
@@ -588,7 +594,8 @@ let oracle_pnames =
         ; parameters= []
         ; template_args= NoTemplate }
     ; Procname.Block {class_name= None; name= "blk"; mangled= "_blk"}
-    ; Procname.Rust {c_name= qual; c_mangled= None; c_template_args= NoTemplate} ]
+    ; Procname.Rust {c_name= qual; c_mangled= None; c_template_args= NoTemplate}
+    ; Procname.Rust {c_name= qual; c_mangled= Some "_R1f"; c_template_args= NoTemplate} ]
 
 
 let oracle_files =
@@ -812,7 +819,10 @@ let coverage_exemptions : string list = []
 
 exception Walk_error of string
 
-let walk (schema : S.schema) hits name bytes =
+(** walk the row [bytes] against the schema, adding to [hits] the line keys whose field holds a
+    non-default value (an enum value line, the value itself, its 0 included), and calling
+    [on_double] with the offset of each double *)
+let walk ?(on_double = fun _ -> ()) (schema : S.schema) hits name bytes =
   let failwith m = raise (Walk_error m) in
   let messages =
     Hashtbl.of_alist_exn (module String) (List.map schema.messages ~f:(fun m -> (m.S.mname, m)))
@@ -829,6 +839,16 @@ let walk (schema : S.schema) hits name bytes =
       if b < 0x80 then acc else go acc (shift + 7)
     in
     go 0 0
+  in
+  (* a varint is not 0 when one of its bytes is not (its value may not fit in an int) *)
+  let nonzero_varint limit =
+    let start = !pos in
+    ignore (varint limit) ;
+    let nz = ref false in
+    for k = start to !pos - 1 do
+      if Char.to_int bytes.[k] land 0x7f <> 0 then nz := true
+    done ;
+    !nz
   in
   let rec message mname limit =
     hit (mname ^ " message") ;
@@ -851,16 +871,32 @@ let walk (schema : S.schema) hits name bytes =
             failwith (Printf.sprintf "walk: %s has no field %d" mname n)
       in
       present := n :: !present ;
-      hit (Printf.sprintf "%s.%d" mname n) ;
+      let field = Printf.sprintf "%s.%d" mname n in
       match k land 7 with
       | 0 ->
-          let v = varint limit in
-          if is_enum f.ptype then hit (Printf.sprintf "%s.%d" f.ptype v)
+          if is_enum f.ptype then (
+            let v = varint limit in
+            if v <> 0 then hit field ;
+            hit (Printf.sprintf "%s.%d" f.ptype v) )
+          else if nonzero_varint limit then hit field
       | 1 ->
+          if String.equal f.ptype "double" then on_double !pos ;
+          if
+            List.exists (List.init 8 ~f:(fun k -> !pos + k)) ~f:(fun j -> Char.to_int bytes.[j] <> 0)
+          then hit field ;
           pos := !pos + 8
       | 2 ->
           let len = varint limit in
           let stop = !pos + len in
+          (* a message without fields has presence only *)
+          let empty_message =
+            match Hashtbl.find messages f.ptype with
+            | Some m ->
+                List.is_empty m.S.fields
+            | None ->
+                false
+          in
+          if len > 0 || empty_message then hit field ;
           if Hashtbl.mem messages f.ptype then message f.ptype stop
           else if is_enum f.ptype then
             while !pos < stop do
@@ -921,6 +957,40 @@ type holder = {color: color [@pb 1]; typ: Typ.t [@pb 2]; s: sum [@pb 3]; l: Loca
 
 type pair = {t1: Typ.t [@pb 1]; t2: Typ.t [@pb 2]} [@@deriving capture]
 
+type typs = {ts: Typ.t list [@pb 1]} [@@deriving capture]
+
+(** the row payload is at depth 1, so [deep n] nests [n] deep *)
+type deep = {next: deep option [@pb 1]} [@@deriving capture]
+
+let rec deep n acc = if n <= 1 then acc else deep (n - 1) {next= Some acc}
+
+(** an array field is a repeated field *)
+type arrays = {xs: int array [@pb 1]; ts: Typ.t array [@pb 2]; ss: string array [@pb 3]}
+[@@deriving capture]
+
+let arrays () =
+  let v =
+    { xs= [|0; -1; Int.max_value|]
+    ; ts= [|Typ.mk (Tint IChar); Typ.mk_ptr (Typ.mk Tvoid)|]
+    ; ss= [|""; "a"|] }
+  in
+  rt "array fields"
+    ~encode:(W.Row.encode capture_encode_field_arrays)
+    ~decode:(W.Row.decode capture_decode_req_arrays)
+    ~equal:same v ;
+  rt "empty array fields"
+    ~encode:(W.Row.encode capture_encode_field_arrays)
+    ~decode:(W.Row.decode capture_decode_req_arrays)
+    ~equal:same {xs= [||]; ts= [||]; ss= [||]} ;
+  let lines = S.manifest_lines (S.build [("TestRow", D.Req, capture_descriptor_arrays)]) in
+  check "an array field is repeated in the manifest"
+    (List.for_all
+       [ "CaptureTestsArrays.xs 1 repeated sint64(int) absent=[]"
+       ; "CaptureTestsArrays.ts 2 repeated uint32 table=types absent=[]"
+       ; "CaptureTestsArrays.ss 3 repeated bytes absent=[]" ]
+       ~f:(List.mem lines ~equal:String.equal) )
+
+
 (** [type nonrec t = t] forwards to the outer [t], not to itself *)
 module NonRec = struct
   include struct
@@ -949,6 +1019,54 @@ let len_field n payload = key n 2 ^ varint (String.length payload) ^ payload
 (** a row whose payload (field 2) is [payload], and optional tables *)
 let row ?(tables = "") payload =
   (if String.is_empty tables then "" else len_field 1 tables) ^ len_field 2 payload
+
+
+(** the top-level fields of a message's bytes, as (number, the field's bytes, key included) *)
+let top_fields s =
+  let pos = ref 0 in
+  let varint () =
+    let rec go acc shift =
+      let b = Char.to_int s.[!pos] in
+      incr pos ;
+      let acc = acc lor ((b land 0x7f) lsl shift) in
+      if b < 0x80 then acc else go acc (shift + 7)
+    in
+    go 0 0
+  in
+  let rec go acc =
+    if !pos >= String.length s then List.rev acc
+    else
+      let start = !pos in
+      let k = varint () in
+      ( match k land 7 with
+      | 0 ->
+          ignore (varint ())
+      | 1 ->
+          pos := !pos + 8
+      | _ ->
+          let l = varint () in
+          pos := !pos + l ) ;
+      go ((k lsr 3, String.sub s ~pos:start ~len:(!pos - start)) :: acc)
+  in
+  go []
+
+
+(** the payload of a LEN field's bytes *)
+let field_value raw =
+  match top_fields raw with
+  | [_] ->
+      let pos = ref 0 in
+      let skip_varint () =
+        while Char.to_int raw.[!pos] >= 0x80 do
+          incr pos
+        done ;
+        incr pos
+      in
+      skip_varint () ;
+      skip_varint () ;
+      String.drop_prefix raw !pos
+  | _ ->
+      raw
 
 
 let rejects name ~decode bytes ~rule =
@@ -1087,6 +1205,16 @@ let rejections () =
   rejects "nesting deeper than the cap" ~decode:exp
     (enc (unops 200 Exp.zero))
     ~rule:"nesting deeper" ;
+  (* the cap holds on every row, not only on the first one to go that deep *)
+  let deep_row n = W.Row.encode capture_encode_field_deep (deep n {next= None}) in
+  let deep_dec = W.Row.decode capture_decode_req_deep in
+  rejects "nesting of 257: refused" ~decode:deep_dec (deep_row 257) ~rule:"nesting deeper" ;
+  rejects "nesting of 257 again: refused" ~decode:deep_dec (deep_row 257) ~rule:"nesting deeper" ;
+  accepts "nesting of 256: accepted" ~decode:deep_dec (deep_row 256) ;
+  (* the keys and lengths of the table entries are read within the tables *)
+  rejects "a varint truncated at the end of the tables" ~decode:small
+    (row ~tables:(key 1 2 ^ "\x80") a1)
+    ~rule:"truncated varint" ;
   (* long lists decode without growing the stack *)
   let many = List.init 1_000_000 ~f:(fun i -> i) in
   ( match
@@ -1135,6 +1263,39 @@ let entries_of s =
 
 let types_table entries = String.concat (List.map entries ~f:(len_field 1))
 
+(** a chain of interned types, each pointing to the previous one: the decoder meets every entry
+    cached at a shallow depth, but the value nests through all of them *)
+let interned_chains () =
+  let typs = W.Row.decode capture_decode_req_typs in
+  let a = Typ.mk (Tint IChar) in
+  let honest =
+    W.Row.encode capture_encode_field_typs {ts= [a; Typ.mk_ptr a; Typ.mk_ptr (Typ.mk_ptr a)]}
+  in
+  match entries_of honest with
+  | [ea; p1; _] -> (
+      (* a pointer entry: desc (field 1) = tptr (case 5) of elt (field 1), then the qualifiers *)
+      let desc r = len_field 1 (len_field 5 (key 1 0 ^ varint r)) in
+      match String.chop_prefix p1 ~prefix:(desc 1) with
+      | None ->
+          check "a pointer entry is its desc, then its qualifiers" false
+      | Some quals ->
+          (* entry [k] points to entry [k - 1]; the payload lists them all *)
+          let chain n =
+            row
+              ~tables:(types_table (ea :: List.init (n - 1) ~f:(fun k -> desc (k + 1) ^ quals)))
+              (len_field 1 (String.concat (List.init n ~f:(fun k -> varint (k + 1)))))
+          in
+          check "a hand-built chain is the encoder's row" (String.equal (chain 3) honest) ;
+          rejects "an entry that points to itself" ~decode:typs
+            (row ~tables:(types_table [desc 1 ^ quals]) (len_field 1 (varint 1)))
+            ~rule:"cycle through entry 0" ;
+          accepts "an interned chain of 50" ~decode:typs (chain 50) ;
+          rejects "an interned chain of 257" ~decode:typs (chain 257) ~rule:"nesting deeper" ;
+          rejects "an interned chain of 10^5" ~decode:typs (chain 100_000) ~rule:"nesting deeper" )
+  | _ ->
+      check "the chain row has three entries" false
+
+
 let canonical_tables () =
   let pair = W.Row.decode capture_decode_req_pair in
   let a = Typ.mk (Tint IChar) and b = Typ.mk (Tint IInt) and c = Typ.mk (Tint ILong) in
@@ -1182,8 +1343,7 @@ let canonical_tables () =
         ~rule:"canonical order"
   | _ ->
       check "the pair row has three entries" false ) ;
-  (* every oracle row and every round-trip row is canonical: it decodes *)
-  ()
+  interned_chains ()
 
 
 (** {1 Re-entrancy and memory} *)
@@ -1226,6 +1386,15 @@ let reentrancy_and_memory () =
   (* and a row whose interned entry is 4 MB leaves no decoded entry behind *)
   let big_type = Typ.mk_struct (Typ.Name.C.from_string big) in
   ignore (W.Row.decode Typ.capture_decode_req (W.Row.encode Typ.capture_encode_field big_type)) ;
+  (* a row of 10^5 entries leaves no large table behind *)
+  let structs =
+    List.init 100_000 ~f:(fun i -> Typ.mk_struct (Typ.Name.C.from_string (Int.to_string i)))
+  in
+  ignore
+    (W.Row.decode capture_decode_req_typs (W.Row.encode capture_encode_field_typs {ts= structs})) ;
+  (* an entry nested 1000 deep needs 1000 scratch buffers at once, and keeps few *)
+  let rec ptrs n t = if n = 0 then t else ptrs (n - 1) (Typ.mk_ptr t) in
+  ignore (W.Row.encode Typ.capture_encode_field (ptrs 1000 (Typ.mk (Tint IChar)))) ;
   let retained = W.Row.retained_words () in
   check
     (Printf.sprintf "memory released at the end of a row (%d words retained)" retained)
@@ -1288,7 +1457,55 @@ let cfg_codec () =
   let shared = procdesc_shared_endpoint () in
   let d = CaptureRow.decode_cfg (CaptureRow.encode_cfg shared) in
   check "a shared detached endpoint decodes as one node"
-    (phys_equal (Procdesc.get_start_node d) (Procdesc.get_exit_node d))
+    (phys_equal (Procdesc.get_start_node d) (Procdesc.get_exit_node d)) ;
+  check "oracle: distinct NaN payloads differ"
+    (not
+       (Procdesc.Capture.equal (with_float Float.nan)
+          (with_float (Int64.float_of_bits 0x7ff8000000000002L)) ) ) ;
+  (* a node listed twice *)
+  let twice = procdesc ~detached:false in
+  Procdesc.ForCaptureTests.set_nodes twice
+    (List.hd_exn (Procdesc.get_nodes twice) :: Procdesc.get_nodes twice) ;
+  check "oracle: a node listed twice fails it" (not (Procdesc.Capture.equal twice twice)) ;
+  ( match CaptureRow.encode_cfg twice with
+  | _ ->
+      check "a node listed twice is refused at encode" false
+  | exception _ ->
+      check "a node listed twice is refused at encode" true ) ;
+  (* the decoder's checks of the detached endpoints, on rows edited field by field: the CFG has one
+     listed node (0), a detached start (1) and a detached exit (2) *)
+  let p = procdesc ~detached:true in
+  ignore (Procdesc.create_node p loc (Stmt_node (Call "f")) []) ;
+  let honest = CaptureRow.encode_cfg p in
+  let edited f =
+    match top_fields honest with
+    | [(1, tables); (2, payload)] ->
+        tables
+        ^ len_field 2 (String.concat (List.map (f (top_fields (field_value payload))) ~f:snd))
+    | _ ->
+        check "a CFG row is its tables and its payload" false ;
+        honest
+  in
+  let set n v fields =
+    List.filter_map fields ~f:(fun (k, raw) ->
+        if k <> n then Some (k, raw)
+        else Option.map v ~f:(fun v -> (k, key n 0 ^ varint (v lsl 1)) (* sint64: zigzag *)) )
+  in
+  let drop n fields = List.filter fields ~f:(fun (k, _) -> k <> n) in
+  accepts "a CFG row edited with no edit" ~decode:CaptureRow.decode_cfg (edited Fn.id) ;
+  rejects "a detached start referenced at a listed position" ~decode:CaptureRow.decode_cfg
+    (edited (set 4 None))
+    ~rule:"detached endpoint at the wrong position" ;
+  rejects "a detached start that is not there" ~decode:CaptureRow.decode_cfg
+    (edited (drop 6))
+    ~rule:"no detached start node" ;
+  rejects "an exit at the position of a detached start that is not there"
+    ~decode:CaptureRow.decode_cfg
+    (edited (fun fs -> drop 7 (drop 6 (set 5 (Some 1) (set 4 None fs)))))
+    ~rule:"exit node at the position of a detached start" ;
+  rejects "a detached exit that is not there" ~decode:CaptureRow.decode_cfg
+    (edited (drop 7))
+    ~rule:"no detached exit node"
 
 
 (** the WTO rebuild adds its loop metadata once, however many times it runs, and in particular after
@@ -1309,6 +1526,38 @@ let wto_idempotent () =
     Procdesc.fold_instrs p ~init:0 ~f:(fun n _ i ->
         match i with Sil.Metadata (LoopEntry _ | LoopBackEdge _ | LoopExit _) -> n + 1 | _ -> n )
   in
+  (* a loop through the detached start: its metadata is on an endpoint that is not listed *)
+  let detached_loop () =
+    let p = Procdesc.from_proc_attributes attributes in
+    let start = Procdesc.get_start_node p and exit = Procdesc.get_exit_node p in
+    let body = Procdesc.create_node p loc (Stmt_node LoopIterIncr) [Sil.Metadata Skip] in
+    connect p ~start ~exit [(start, [body; exit], []); (body, [start], [])] ;
+    p
+  in
+  let count_all p =
+    let endpoints = [Procdesc.get_start_node p; Procdesc.get_exit_node p] in
+    List.fold
+      (endpoints @ Procdesc.get_nodes p)
+      ~init:0
+      ~f:(fun n node ->
+        Instrs.fold (Procdesc.Node.get_instrs node) ~init:n ~f:(fun n i ->
+            match i with
+            | Sil.Metadata (LoopEntry _ | LoopBackEdge _ | LoopExit _) ->
+                n + 1
+            | _ ->
+                n ) )
+  in
+  let d = detached_loop () in
+  ignore (Procdesc.get_wto d) ;
+  let d_once = count_all d in
+  check (Printf.sprintf "the WTO of a detached loop adds loop metadata (%d)" d_once) (d_once > 0) ;
+  ignore (Procdesc.create_node d loc (Skip_node "") []) ;
+  ignore (Procdesc.get_wto d) ;
+  check "a second WTO of a detached loop does not duplicate its metadata"
+    (Int.equal d_once (count_all d)) ;
+  let dq = CaptureRow.decode_cfg (CaptureRow.encode_cfg d) in
+  ignore (Procdesc.get_wto dq) ;
+  check "a rebuilt detached loop equals the original" (Procdesc.Capture.equal d dq) ;
   let p = loop () in
   ignore (Procdesc.get_wto p) ;
   let once = count p in
@@ -1326,14 +1575,23 @@ let wto_idempotent () =
 
 let fld ?(card = D.Req) fname number ty = {D.fname; number; card; ty; derived= false}
 
-let msg ?(pos = "test.ml:1") ?(oneof = false) name fields =
-  lazy {D.name; pos; kind= D.Message {fields; oneof}}
+(** a fake declaration: its identity is its kind, name and position unless given *)
+let msg ?(pos = "test.ml:1") ?id ?(renamed = []) ?(oneof = false) name fields =
+  let id = Option.value id ~default:(Printf.sprintf "message %s %s" name pos) in
+  lazy {D.name; pos; id; renamed; kind= D.Message {fields; oneof}}
 
 
-let enum ?(pos = "test.ml:2") name values = lazy {D.name; pos; kind= D.Enum values}
+let enum ?(pos = "test.ml:2") ?(renamed = []) name values =
+  lazy {D.name; pos; id= Printf.sprintf "enum %s %s" name pos; renamed; kind= D.Enum values}
+
 
 let interned ?(table = "types") entry =
-  lazy {D.name= "Ref"; pos= "test.ml:3"; kind= D.Interned {table; entry}}
+  lazy
+    { D.name= "Ref"
+    ; pos= "test.ml:3"
+    ; id= "interned Ref"
+    ; renamed= []
+    ; kind= D.Interned {table; entry} }
 
 
 let bool = W.CBool.capture_descriptor
@@ -1346,7 +1604,11 @@ let string = W.CString.capture_descriptor
 
 let zint = lazy (D.scalar "IntLit.Z" "bytes")
 
-let lines_of root = S.manifest_lines (S.build [("TestRow", D.Req, root)])
+let schema_of root = S.build [("TestRow", D.Req, root)]
+
+let lines_of root = S.manifest_lines (schema_of root)
+
+let renames_of root = S.renames (schema_of root)
 
 let schema_error name f ~rule =
   match f () with
@@ -1362,15 +1624,15 @@ let evolution () =
   let entry = msg "Entry" [fld "x" 1 int] in
   let color = enum "Color" [("Red", 0); ("Green", 1)] in
   let sub = msg "Sub" [] in
-  let base ?(a = fld "a" 1 bool) ?(extra = []) ?(e = fld "e" 3 color)
+  let base ?renamed ?(a = fld "a" 1 bool) ?(extra = []) ?(e = fld "e" 3 color)
       ?(t = fld "t" 4 (interned entry)) ?(s = fld ~card:D.Opt "s" 5 sub) () =
-    msg "M" ([a; fld ~card:D.Opt "b" 2 int; e; t; s; fld "z" 6 zint] @ extra)
+    msg ?renamed "M" ([a; fld ~card:D.Opt "b" 2 int; e; t; s; fld "z" 6 zint] @ extra)
   in
   let committed = lines_of (base ()) in
   check "an empty message has an existence line"
     (List.mem committed "Sub message" ~equal:String.equal) ;
-  let refused name current ~rule =
-    match S.check ~committed ~current with
+  let refused ?(renames = []) name current ~rule =
+    match S.check ~renames ~committed ~current with
     | Ok _ ->
         check (name ^ ": refused") false
     | Error errs ->
@@ -1378,8 +1640,8 @@ let evolution () =
           (Printf.sprintf "%s: refused (%s)" name rule)
           (List.exists errs ~f:(String.is_substring ~substring:rule))
   in
-  let accepted name current ~f =
-    match S.check ~committed ~current with
+  let accepted ?(renames = []) name current ~f =
+    match S.check ~renames ~committed ~current with
     | Ok l ->
         check name (f l)
     | Error errs ->
@@ -1441,7 +1703,10 @@ let evolution () =
     ~rule:"new required field" ;
   let tuple a b = msg "Tup" [fld "f1" a int; fld "f2" b bool] in
   let committed_t = lines_of (msg "M" [fld "p" 1 (tuple 1 2)]) in
-  ( match S.check ~committed:committed_t ~current:(lines_of (msg "M" [fld "p" 1 (tuple 2 1)])) with
+  ( match
+      S.check ~renames:[] ~committed:committed_t
+        ~current:(lines_of (msg "M" [fld "p" 1 (tuple 2 1)]))
+    with
   | Ok _ ->
       check "tuple position change refused" false
   | Error _ ->
@@ -1455,7 +1720,17 @@ let evolution () =
           ; fld "t" 4 (interned entry)
           ; fld ~card:D.Opt "s" 5 int
           ; fld "z" 6 zint ] ) )
-    ~rule:"changed" ;
+    ~rule:"removed (needs a major bump): Sub message" ;
+  refused "an existing empty message turned into a same-named enum"
+    (lines_of (base ~s:(fld ~card:D.Opt "s" 5 (enum "Sub" [("A", 0)])) ()))
+    ~rule:"Sub was a message and is now an enum" ;
+  refused "an existing empty message turned into a same-named enum loses its existence line"
+    (lines_of (base ~s:(fld ~card:D.Opt "s" 5 (enum "Sub" [("A", 0)])) ()))
+    ~rule:"removed (needs a major bump): Sub message" ;
+  refused "a required field added to an existing empty message"
+    (lines_of
+       (base ~s:(fld ~card:D.Opt "s" 5 (msg "Sub" [fld "loc" 1 (msg "Sub4" [fld "q" 1 int])])) ()) )
+    ~rule:"new required field" ;
   accepted "a field added to an empty message keeps its existence line"
     (lines_of (base ~s:(fld ~card:D.Opt "s" 5 (msg "Sub" [fld ~card:D.Opt "w" 1 int])) ()))
     ~f:(fun l ->
@@ -1470,23 +1745,69 @@ let evolution () =
           ~extra:[fld ~card:D.Opt "n" 7 (msg "New" [fld "loc" 1 (msg "Sub3" [fld "q" 1 int])])]
           () ) )
     ~f:(fun _ -> true) ;
-  accepted "a field renamed in place"
+  (* renames: only declared ones, so that a number is never reused under another name *)
+  refused "a field renamed without [@pb.was]"
     (lines_of (base ~a:(fld "renamed" 1 bool) ()))
-    ~f:(fun l ->
+    ~rule:"rename needs [@pb.was \"a\"]" ;
+  let renamed_a = base ~renamed:[("renamed", "a")] ~a:(fld "renamed" 1 bool) () in
+  accepted "a field renamed in place with [@pb.was]" (lines_of renamed_a)
+    ~renames:(renames_of renamed_a) ~f:(fun l ->
       Int.equal (List.length l) (List.length committed)
       && List.mem l "M.renamed 1 implicit bool absent=default" ~equal:String.equal ) ;
-  accepted "an enum value renamed in place"
+  let wrong_was = base ~renamed:[("renamed", "b")] ~a:(fld "renamed" 1 bool) () in
+  refused "a field renamed with a [@pb.was] naming another field" (lines_of wrong_was)
+    ~renames:(renames_of wrong_was) ~rule:"rename needs [@pb.was" ;
+  refused "an enum value renamed without [@pb.was]"
     (lines_of (base ~e:(fld "e" 3 (enum "Color" [("Rouge", 0); ("Green", 1)])) ()))
-    ~f:(fun l -> Int.equal (List.length l) (List.length committed)) ;
-  refused "a rename together with a type change"
-    (lines_of (base ~a:(fld "renamed" 1 int) ()))
+    ~rule:"rename needs [@pb.was \"Red\"]" ;
+  let rouge =
+    base ~e:(fld "e" 3 (enum ~renamed:[("Rouge", "Red")] "Color" [("Rouge", 0); ("Green", 1)])) ()
+  in
+  accepted "an enum value renamed in place with [@pb.was]" (lines_of rouge)
+    ~renames:(renames_of rouge) ~f:(fun l ->
+      Int.equal (List.length l) (List.length committed)
+      && List.mem l "Color.Rouge 0 enum" ~equal:String.equal ) ;
+  refused "a declared rename together with a type change"
+    (lines_of (base ~renamed:[("renamed", "a")] ~a:(fld "renamed" 1 int) ()))
+    ~renames:(renames_of (base ~renamed:[("renamed", "a")] ~a:(fld "renamed" 1 int) ()))
     ~rule:"changed" ;
+  (* a field whose type is a synthetic wrapper renames the wrapper too *)
+  let w_committed = lines_of (msg "W" [fld ~card:D.OptList "xs" 1 int]) in
+  let w_renamed = msg ~renamed:[("ys", "xs")] "W" [fld ~card:D.OptList "ys" 1 int] in
+  ( match
+      S.check ~renames:(renames_of w_renamed) ~committed:w_committed ~current:(lines_of w_renamed)
+    with
+  | Ok l ->
+      check "a wrapper-typed field renamed with [@pb.was] renames its wrapper"
+        ( List.mem l "W.ys 1 repeated WYs absent=[]" ~equal:String.equal
+        && List.exists l ~f:(String.is_prefix ~prefix:"WYs.v 1 ")
+        && Int.equal (List.length l) (List.length w_committed) )
+  | Error errs ->
+      check
+        ( "a wrapper-typed field renamed with [@pb.was] renames its wrapper: "
+        ^ String.concat ~sep:"; " errs )
+        false ) ;
+  ( match
+      S.check ~renames:[] ~committed:w_committed
+        ~current:(lines_of (msg "W" [fld ~card:D.OptList "ys" 1 int]))
+    with
+  | Ok _ ->
+      check "a wrapper-typed field renamed without [@pb.was]: refused" false
+  | Error _ ->
+      check "a wrapper-typed field renamed without [@pb.was]: refused" true ) ;
   (* cross-declaration errors *)
   schema_error "two declarations with one proto name"
     (fun () ->
       lines_of
         (msg "M" [fld "a" 1 (msg ~pos:"a.ml:1" "X" []); fld "b" 2 (msg ~pos:"b.ml:2" "X" [])]) )
     ~rule:"a.ml:1 and b.ml:2" ;
+  schema_error "two declarations with one proto name and one position"
+    (fun () ->
+      lines_of
+        (msg "M"
+           [ fld "a" 1 (msg ~pos:"a.ml:1" ~id:"message A.x" "X" [])
+           ; fld "b" 2 (msg ~pos:"a.ml:1" ~id:"message B.x" "X" []) ] ) )
+    ~rule:"two declarations give the proto name X" ;
   schema_error "an enum and a message with one name"
     (fun () ->
       lines_of
@@ -1521,8 +1842,11 @@ let evolution () =
     ~rule:"claimed by Entry" ;
   (* the manifest file: the major header *)
   let file major l = S.header ~major :: l in
+  let manifest_file ~major ~committed ~current =
+    S.manifest_file ~major ~renames:[] ~committed ~current
+  in
   ( match
-      S.manifest_file ~major:2
+      manifest_file ~major:2
         ~committed:(Some (file 1 committed))
         ~current:(lines_of (base ~a:(fld "a" 1 int) ()))
     with
@@ -1532,65 +1856,91 @@ let evolution () =
         && List.mem l "M.a 1 implicit sint64(int) absent=default" ~equal:String.equal )
   | _ ->
       check "a major bump starts a fresh manifest" false ) ;
-  ( match
-      S.manifest_file ~major:1
-        ~committed:(Some (file 1 committed))
-        ~current:(lines_of (base ~a:(fld "a" 1 int) ()))
-    with
-  | Ok _ ->
-      check "the same major refuses a change" false
-  | Error _ ->
-      check "the same major refuses a change" true ) ;
-  ( match
-      S.manifest_file ~major:1
-        ~committed:(Some ("# capture schema manifest, major one: x" :: committed))
-        ~current:committed
-    with
-  | Ok _ ->
-      check "a malformed header fails" false
-  | Error _ ->
-      check "a malformed header fails" true ) ;
-  ( match S.manifest_file ~major:1 ~committed:(Some committed) ~current:committed with
-  | Ok _ ->
-      check "a manifest without its header fails" false
-  | Error _ ->
-      check "a manifest without its header fails" true ) ;
-  ( match S.manifest_file ~major:1 ~committed:(Some (file 2 committed)) ~current:committed with
-  | Ok _ ->
-      check "a manifest newer than VERSION fails" false
-  | Error _ ->
-      check "a manifest newer than VERSION fails" true ) ;
-  (* the history against the merge-base *)
-  let history name ~base ~committed ~ok =
-    check name (Bool.equal ok (Result.is_ok (S.check_history ~base ~committed)))
+  let fails name r = check name (Result.is_error r) in
+  fails "the same major refuses a change"
+    (manifest_file ~major:1
+       ~committed:(Some (file 1 committed))
+       ~current:(lines_of (base ~a:(fld "a" 1 int) ())) ) ;
+  fails "a malformed header fails"
+    (manifest_file ~major:1
+       ~committed:(Some ("# capture schema manifest, major one: x" :: committed))
+       ~current:committed ) ;
+  fails "a header whose major has a leading zero fails"
+    (manifest_file ~major:1
+       ~committed:
+         (Some
+            (String.substr_replace_first (S.header ~major:1) ~pattern:"1" ~with_:"01" :: committed)
+         )
+       ~current:committed ) ;
+  fails "a header with another text fails"
+    (manifest_file ~major:1
+       ~committed:(Some ((S.header ~major:1 ^ "!") :: committed))
+       ~current:committed ) ;
+  fails "a manifest without its header fails"
+    (manifest_file ~major:1 ~committed:(Some committed) ~current:committed) ;
+  fails "a manifest newer than VERSION fails"
+    (manifest_file ~major:1 ~committed:(Some (file 2 committed)) ~current:committed) ;
+  check "VERSION holds a positive decimal without leading zero"
+    ( Option.equal Int.equal (S.parse_major "12") (Some 12)
+    && List.for_all ["0"; "01"; "+1"; "1 "; ""; "-1"; "1e3"] ~f:(fun v ->
+        Option.is_none (S.parse_major v) ) ) ;
+  (* the history against the protected base: the committed manifest is the one the rules derive *)
+  let history name ?(major = 1) ?(renames = []) ~base ~committed ~current ~ok () =
+    match S.check_history ~major ~renames ~base ~committed ~current with
+    | Ok () ->
+        check name ok
+    | Error errs ->
+        check (Printf.sprintf "%s (%s)" name (String.concat ~sep:"; " errs)) (not ok)
   in
   let c = file 1 committed in
-  history "history: unchanged" ~base:c ~committed:c ~ok:true ;
-  history "history: appended" ~base:c
+  history "history: unchanged" ~base:c ~committed:c ~current:committed ~ok:true () ;
+  let added = lines_of (base ~extra:[fld ~card:D.Opt "x" 7 int] ()) in
+  history "history: an addition appended" ~base:c
     ~committed:(c @ ["M.x 7 optional sint64(int) absent=None"])
-    ~ok:true ;
+    ~current:added ~ok:true () ;
+  history "history: an addition the descriptors do not have" ~base:c
+    ~committed:(c @ ["M.x 7 optional sint64(int) absent=None"])
+    ~current:committed ~ok:false () ;
+  history "history: a hand-appended required field in an existing message" ~base:c
+    ~committed:(c @ ["M.loc 7 implicit Sub2 absent=malformed"])
+    ~current:committed ~ok:false () ;
+  let required = lines_of (base ~extra:[fld "loc" 7 (msg "Sub2" [fld "q" 1 int])] ()) in
+  history "history: a required field in an existing message, appended" ~base:c
+    ~committed:
+      (c @ List.filter required ~f:(fun l -> not (List.mem committed l ~equal:String.equal)))
+    ~current:required ~ok:false () ;
+  history "history: an addition inserted, not appended" ~base:c
+    ~committed:(List.hd_exn c :: "M.x 7 optional sint64(int) absent=None" :: List.tl_exn c)
+    ~current:added ~ok:false () ;
   history "history: a line rewritten" ~base:c
     ~committed:
       (List.map c ~f:(fun l ->
            if String.is_prefix l ~prefix:"M.a " then "M.a 1 implicit sint64(int) absent=default"
            else l ) )
-    ~ok:false ;
-  history "history: a line renamed" ~base:c
-    ~committed:
-      (List.map c ~f:(fun l ->
-           if String.is_prefix l ~prefix:"M.a " then "M.aa 1 implicit bool absent=default" else l )
-      )
-    ~ok:true ;
+    ~current:(lines_of (base ~a:(fld "a" 1 int) ()))
+    ~ok:false () ;
+  let renamed_c =
+    List.map c ~f:(fun l ->
+        if String.is_prefix l ~prefix:"M.a " then "M.renamed 1 implicit bool absent=default" else l )
+  in
+  history "history: a declared rename" ~base:c ~committed:renamed_c ~current:(lines_of renamed_a)
+    ~renames:(renames_of renamed_a) ~ok:true () ;
+  history "history: an undeclared rename" ~base:c ~committed:renamed_c
+    ~current:(lines_of (base ~a:(fld "renamed" 1 bool) ()))
+    ~ok:false () ;
   history "history: a line removed" ~base:c
     ~committed:(List.filter c ~f:(fun l -> not (String.is_prefix l ~prefix:"M.a ")))
-    ~ok:false ;
+    ~current:committed ~ok:false () ;
   history "history: lines reordered" ~base:c
     ~committed:(List.hd_exn c :: List.rev (List.tl_exn c))
-    ~ok:false ;
-  history "history: a major bump" ~base:c
-    ~committed:(file 2 ["M.a 1 implicit sint64(int) absent=default"])
-    ~ok:true ;
-  history "history: a major going down" ~base:(file 2 committed) ~committed:c ~ok:false
+    ~current:committed ~ok:false () ;
+  let bumped = lines_of (base ~a:(fld "a" 1 int) ()) in
+  history "history: a major bump" ~major:2 ~base:c ~committed:(file 2 bumped) ~current:bumped
+    ~ok:true () ;
+  history "history: a major going down" ~base:(file 2 committed) ~committed:c ~current:committed
+    ~ok:false () ;
+  history "history: a manifest major that is not VERSION's" ~major:2 ~base:c ~committed:c
+    ~current:committed ~ok:false ()
 
 
 (** {1 The committed schema and the frozen fixtures} *)
@@ -1653,14 +2003,11 @@ let committed_schema ~major ~minor fixture_rows =
         | _ ->
             None )
   in
-  check
-    (Printf.sprintf "a frozen fixture exists for the current minor (%d.%d.rows)" major minor)
-    (List.exists fixtures ~f:(fun (m, n, _) -> Int.equal m major && Int.equal n minor)) ;
+  (* the fixtures of released minors (fixtures/README.md); the refusal of a fixture of another major
+     belongs to the production reader, which checks the row header *)
   List.iter fixtures ~f:(fun (m, n, file) ->
       let name = Printf.sprintf "fixture %d.%d" m n in
-      if not (S.readable ~major ~minor ~row_major:m ~row_minor:n) then
-        check (name ^ ": refused, from another major or a newer minor") (m <> major || n > minor)
-      else
+      if S.readable ~major ~minor ~row_major:m ~row_minor:n then (
         let rows = read_rows file in
         List.iteri rows ~f:(fun i (kind, s) ->
             match reencode kind s with
@@ -1670,7 +2017,20 @@ let committed_schema ~major ~minor fixture_rows =
                   (String.equal s s')
             | exception W.Malformed e ->
                 check (Printf.sprintf "%s row %d decodes (%s)" name i e) false ) ;
-        if Int.equal n minor then
+        if Int.equal n minor then (
+          (* the rows decode to the values of the oracle, not only to bytes that re-encode *)
+          check
+            (name ^ ": its rows decode to the oracle's values")
+            ( match
+                List.for_all2 rows fixture_rows ~f:(fun (k, s) r ->
+                    Int.equal k (kind_code r.kind) && r.same_as s )
+              with
+            | Ok b ->
+                b
+            | Unequal_lengths ->
+                false
+            | exception W.Malformed _ ->
+                false ) ;
           check
             (name ^ ": the current oracle writes it")
             ( match
@@ -1680,91 +2040,260 @@ let committed_schema ~major ~minor fixture_rows =
             | Ok b ->
                 b
             | Unequal_lengths ->
-                false ) )
+                false ) ) ) )
 
 
-(** {1 The protoc golden test, both ways} *)
+(** {1 protoc: our rows both ways, the fixtures' wire values, hand-written text rows} *)
 
-(** [a] and [b] differ only inside 8-byte windows that hold a NaN on both sides: protoc's text
-    format writes any NaN as [nan] *)
-let nan_only_difference a b =
-  let is_nan s j =
-    j >= 0
-    && j + 8 <= String.length s
-    &&
-    let bits = ref 0L in
+let kind_of_code = function 0 -> Attributes | 1 -> Cfg | _ -> Callees
+
+(** the offsets of the 8 bytes of every [double] field in the row [bytes] *)
+let double_offsets schema name bytes =
+  let offsets = ref [] in
+  ( try
+      walk
+        ~on_double:(fun p -> offsets := p :: !offsets)
+        schema
+        (Hash_set.create (module String))
+        name bytes
+    with Walk_error _ -> () ) ;
+  !offsets
+
+
+(** [a] and [b] differ only inside the 8 bytes of [double] fields (at [doubles], from the schema)
+    that hold a NaN on both sides: protoc's text format writes any NaN as [nan] *)
+let nan_only_difference ~doubles a b =
+  let bits s j =
+    let r = ref 0L in
     for k = 7 downto 0 do
-      let byte = Int64.of_int (Char.to_int s.[j + k]) in
-      bits := Int64.bit_or (Int64.shift_left !bits 8) byte
+      r := Int64.bit_or (Int64.shift_left !r 8) (Int64.of_int (Char.to_int s.[j + k]))
     done ;
-    Float.is_nan (Int64.float_of_bits !bits)
+    !r
   in
+  let is_nan s j = j + 8 <= String.length s && Float.is_nan (Int64.float_of_bits (bits s j)) in
+  let windows = List.filter doubles ~f:(fun j -> is_nan a j && is_nan b j) in
   Int.equal (String.length a) (String.length b)
   && List.for_all
        (List.init (String.length a) ~f:Fn.id)
-       ~f:(fun i ->
-         Char.equal a.[i] b.[i]
-         || List.exists (List.init 8 ~f:(fun k -> i - k)) ~f:(fun j -> is_nan a j && is_nan b j) )
+       ~f:(fun i -> Char.equal a.[i] b.[i] || List.exists windows ~f:(fun j -> i >= j && i < j + 8))
+
+
+(** [with_protoc ~major ~require f]: [f run] where [run ~proto ~mode input] runs protoc on the
+    schema text [proto] in [mode] ([decode=M], [encode=M] or [decode_raw]) and returns its output.
+    Without protoc, skipped, or a failure when [require]. *)
+let with_protoc ~major ~require f =
+  let dir = Stdlib.Filename.temp_dir "capture-protoc" "" in
+  Exn.protect
+    ~finally:(fun () -> ignore (Stdlib.Sys.command ("rm -rf " ^ Filename.quote dir)))
+    ~f:(fun () ->
+      let version_file = Filename.concat dir "version" in
+      let protoc =
+        Stdlib.Sys.command ("protoc --version > " ^ Filename.quote version_file ^ " 2> /dev/null")
+      in
+      if protoc <> 0 then
+        if require then check "protoc is installed (INFER_REQUIRE_PROTOC=1)" false
+        else print_endline "CaptureTests: protoc not found, the protoc tests are SKIPPED"
+      else
+        let version = String.strip (In_channel.read_all version_file) in
+        (* proto3 [optional] needs this flag before 3.15 *)
+        let flag =
+          match String.chop_prefix version ~prefix:"libprotoc 3." with
+          | Some rest -> (
+            match String.lsplit2 rest ~on:'.' with
+            | Some (m, _)
+              when Option.value_map (Int.of_string_opt m) ~default:false ~f:(fun m -> m < 15) ->
+                " --experimental_allow_proto3_optional"
+            | _ ->
+                "" )
+          | None ->
+              ""
+        in
+        let written = ref "" in
+        let proto_file = Filename.concat dir "capture.proto" in
+        let run ~proto ~mode input =
+          if not (String.equal proto !written) then (
+            Out_channel.write_all proto_file ~data:proto ;
+            written := proto ) ;
+          let inf = Filename.concat dir "in" and outf = Filename.concat dir "out" in
+          Out_channel.write_all inf ~data:input ;
+          let mode =
+            match String.lsplit2 mode ~on:'=' with
+            | Some (m, msg) ->
+                Printf.sprintf "--%s=infer.capture.v%d.%s capture.proto" m major msg
+            | None ->
+                "--" ^ mode
+          in
+          let cmd =
+            Printf.sprintf "protoc%s -I %s %s < %s > %s" flag (Filename.quote dir) mode
+              (Filename.quote inf) (Filename.quote outf)
+          in
+          if Int.equal (Stdlib.Sys.command cmd) 0 then Some (In_channel.read_all outf) else None
+        in
+        f run )
+
+
+(** the expected wire values of a fixture: protoc's raw decode of each row, schema-free, so that
+    neither our decoder nor a later [[@pb.was]] rename takes part *)
+let fixture_text run rows =
+  List.mapi rows ~f:(fun i (kind, s) ->
+      Option.map (run ~proto:"" ~mode:"decode_raw" s) ~f:(fun t ->
+          Printf.sprintf "# row %d %s\n%s" i (row_name (kind_of_code kind)) t ) )
+  |> Option.all |> Option.map ~f:String.concat
+
+
+let fixture_text_file rows_file = Filename.chop_suffix rows_file ".rows" ^ ".txt"
+
+let write_fixture_text ~major rows_file =
+  with_protoc ~major ~require:true (fun run ->
+      match fixture_text run (read_rows rows_file) with
+      | Some t ->
+          Out_channel.write_all (fixture_text_file rows_file) ~data:t
+      | None ->
+          Printf.eprintf "protoc could not decode %s\n" rows_file ;
+          Stdlib.exit 1 )
+
+
+(** hand-written protoc text, encoded by protoc, decoded by us and compared with OCaml literals *)
+type values =
+  { vi: int [@pb 1]
+  ; vj: int [@pb 2]
+  ; vf: float [@pb 3]
+  ; vc: color [@pb 4]
+  ; vl: color list [@pb 5]
+  ; vo: float option [@pb 6] }
+[@@deriving capture]
+
+let text_rows ~major run =
+  let roots = [("TestValues", D.Req, capture_descriptor_values)] in
+  let proto = S.proto_text ~major (S.build roots) in
+  let decode = W.Row.decode capture_decode_req_values in
+  let bits = Int64.bits_of_float in
+  let case name text expected =
+    match run ~proto ~mode:"encode=TestValues" ("payload { " ^ text ^ " }") with
+    | None ->
+        check (name ^ ": protoc encodes the text") false
+    | Some bytes -> (
+      match decode bytes with
+      | v ->
+          check (name ^ ": decodes to the literal") (expected v)
+      | exception W.Malformed m ->
+          check (Printf.sprintf "%s: protoc's bytes decode (%s)" name m) false )
+  in
+  case "text Int.min_value and -1" "vi: -4611686018427387904 vj: -1" (fun v ->
+      Int.equal v.vi Int.min_value && Int.equal v.vj (-1) ) ;
+  case "text Int.max_value" "vi: 4611686018427387903" (fun v -> Int.equal v.vi Int.max_value) ;
+  (* protoc 3.14 drops an implicit double -0.0 (it compares with 0.0), which we write: -0.0 goes
+     through an optional field here, and the production schema has no implicit double *)
+  case "text -0." "vo: -0.0" (fun v ->
+      Option.equal (fun a b -> Int64.equal (bits a) (bits b)) v.vo (Some (-0.)) ) ;
+  check "the production schema has no implicit double field"
+    (List.for_all (S.build CaptureRow.roots).messages ~f:(fun m ->
+         List.for_all m.S.fields ~f:(fun f ->
+             not (String.equal f.S.ptype "double" && Poly.equal f.S.label S.Implicit) ) ) ) ;
+  case "text enum by name"
+    "vc: CAPTURE_TESTS_COLOR_GREEN vl: [CAPTURE_TESTS_COLOR_RED, CAPTURE_TESTS_COLOR_GREEN]"
+    (fun v -> Poly.equal v.vc Green && Poly.equal v.vl [Red; Green] ) ;
+  case "text NaN at a double field" "vf: nan vo: 0" (fun v ->
+      Float.is_nan v.vf && Option.equal (fun a b -> Int64.equal (bits a) (bits b)) v.vo (Some 0.) ) ;
+  (* a value protoc must refuse: sint64(int) is checked by our decoder, not by protoc *)
+  match run ~proto ~mode:"encode=TestValues" "payload { vi: 4611686018427387904 }" with
+  | Some bytes ->
+      rejects "text int outside 63 bits" ~decode bytes ~rule:"does not fit in 63 bits"
+  | None ->
+      check "text int outside 63 bits: protoc encodes the text" false
+
+
+(** the coverage walk counts a line only for a non-default value; an enum value line for the value
+    itself, its 0 included *)
+let coverage_rule () =
+  let schema = S.build [("TestValues", D.Req, capture_descriptor_values)] in
+  let hits v =
+    let h = Hash_set.create (module String) in
+    walk schema h "TestValues" (W.Row.encode capture_encode_field_values v) ;
+    h
+  in
+  let zero = {vi= 0; vj= 0; vf= 0.; vc= Red; vl= []; vo= None} in
+  let h = hits {zero with vo= Some 0.; vl= [Red]} in
+  check "coverage: a present default (Some 0.) is not a hit"
+    (not (Hash_set.mem h "CaptureTestsValues.6")) ;
+  check "coverage: an explicit enum 0 hits the enum's 0" (Hash_set.mem h "CaptureTestsColor.0") ;
+  let h = hits {zero with vo= Some 1.; vf= -0.; vj= -1} in
+  check "coverage: non-default values are hits"
+    (List.for_all
+       ["CaptureTestsValues.6"; "CaptureTestsValues.3"; "CaptureTestsValues.2"]
+       ~f:(Hash_set.mem h) )
+
+
+(** [[@pb.was]] reaches the descriptors and the schema's renames *)
+type renamed = {fresh: int [@pb 1] [@pb.was "stale"]} [@@deriving capture]
+
+type renamed_enum = Neu [@pb 0] [@pb.was "Old"] | Other [@pb 1] [@@deriving capture]
+
+type renamed_case = Fresh_case of int [@pb 1] [@pb.was "Stale_case"] [@@deriving capture]
+
+let deriver_renames () =
+  let renamed d = (Lazy.force d).D.renamed in
+  let pairs = List.equal (Tuple2.equal ~eq1:String.equal ~eq2:String.equal) in
+  check "the deriver records [@pb.was] on a field"
+    (pairs (renamed capture_descriptor_renamed) [("fresh", "stale")]) ;
+  check "the deriver records [@pb.was] on an enum value"
+    (pairs (renamed capture_descriptor_renamed_enum) [("Neu", "Old")]) ;
+  check "the deriver records [@pb.was] on a case"
+    (pairs (renamed capture_descriptor_renamed_case) [("fresh_case", "stale_case")]) ;
+  check "the schema lists a declared rename"
+    (List.mem
+       (S.renames (S.build [("TestRow", D.Req, capture_descriptor_renamed)]))
+       ("CaptureTestsRenamed.fresh", "CaptureTestsRenamed.stale")
+       ~equal:(Tuple2.equal ~eq1:String.equal ~eq2:String.equal) )
 
 
 let protoc_golden ~major rows =
   let require = Option.equal String.equal (Sys.getenv "INFER_REQUIRE_PROTOC") (Some "1") in
-  let dir = Stdlib.Filename.temp_dir "capture-golden" "" in
-  let version_file = Filename.concat dir "version" in
-  let protoc =
-    Stdlib.Sys.command ("protoc --version > " ^ Filename.quote version_file ^ " 2> /dev/null")
-  in
-  if protoc <> 0 then
-    if require then check "protoc is installed (INFER_REQUIRE_PROTOC=1)" false
-    else print_endline "CaptureTests: protoc not found, the protoc golden test is SKIPPED"
-  else
-    let version = String.strip (In_channel.read_all version_file) in
-    (* proto3 [optional] needs this flag before 3.15 *)
-    let flag =
-      match String.chop_prefix version ~prefix:"libprotoc 3." with
-      | Some rest -> (
-        match String.lsplit2 rest ~on:'.' with
-        | Some (m, _)
-          when Option.value_map (Int.of_string_opt m) ~default:false ~f:(fun m -> m < 15) ->
-            " --experimental_allow_proto3_optional"
-        | _ ->
-            "" )
-      | None ->
-          ""
-    in
-    let proto = Filename.concat dir "capture.proto" in
-    Out_channel.write_all proto ~data:(In_channel.read_all (getenv_exn "CAPTURE_PROTO")) ;
-    let run mode row input output =
-      let cmd =
-        Printf.sprintf "protoc%s -I %s --%s=infer.capture.v%d.%s capture.proto < %s > %s" flag
-          (Filename.quote dir) mode major row (Filename.quote input) (Filename.quote output)
-      in
-      Int.equal (Stdlib.Sys.command cmd) 0
-    in
-    List.iteri rows ~f:(fun i r ->
-        let name = Printf.sprintf "protoc golden %s %d" (row_name r.kind) i in
-        let bin = Filename.concat dir "in.bin" and txt = Filename.concat dir "out.txt" in
-        let bin' = Filename.concat dir "re.bin" in
-        Out_channel.write_all bin ~data:r.bytes ;
-        if not (run "decode" (row_name r.kind) bin txt) then
-          check (name ^ ": protoc decodes our row") false
-        else if not (run "encode" (row_name r.kind) txt bin') then
-          check (name ^ ": protoc encodes its text") false
-        else
-          let b = In_channel.read_all bin' in
-          let identical = String.equal b r.bytes in
-          check
-            (name ^ ": protoc's bytes are ours, up to NaN payloads")
-            (identical || nan_only_difference b r.bytes) ;
-          (* equal bytes decode to the value; bytes that differ in NaN payloads only must still be
-             canonical *)
-          match (identical && r.same_as b, String.equal (reencode (kind_code r.kind) b) b) with
-          | value, canonical ->
-              check (name ^ ": protoc's bytes decode to the value") (value || not identical) ;
-              check (name ^ ": protoc's bytes are canonical") canonical
-          | exception W.Malformed m ->
-              check (Printf.sprintf "%s: protoc's bytes decode (%s)" name m) false ) ;
-    ignore (Stdlib.Sys.command ("rm -rf " ^ Filename.quote dir))
+  with_protoc ~major ~require (fun run ->
+      let proto = In_channel.read_all (getenv_exn "CAPTURE_PROTO") in
+      let schema = S.build CaptureRow.roots in
+      List.iteri rows ~f:(fun i r ->
+          let name = Printf.sprintf "protoc golden %s %d" (row_name r.kind) i in
+          match run ~proto ~mode:("decode=" ^ row_name r.kind) r.bytes with
+          | None ->
+              check (name ^ ": protoc decodes our row") false
+          | Some txt -> (
+            match run ~proto ~mode:("encode=" ^ row_name r.kind) txt with
+            | None ->
+                check (name ^ ": protoc encodes its text") false
+            | Some b -> (
+                let identical = String.equal b r.bytes in
+                let doubles = double_offsets schema (row_name r.kind) r.bytes in
+                check
+                  (name ^ ": protoc's bytes are ours, up to NaN payloads at double fields")
+                  (identical || nan_only_difference ~doubles b r.bytes) ;
+                (* equal bytes decode to the value; bytes that differ in NaN payloads only must
+                   still be canonical *)
+                match
+                  (identical && r.same_as b, String.equal (reencode (kind_code r.kind) b) b)
+                with
+                | value, canonical ->
+                    check (name ^ ": protoc's bytes decode to the value") (value || not identical) ;
+                    check (name ^ ": protoc's bytes are canonical") canonical
+                | exception W.Malformed m ->
+                    check (Printf.sprintf "%s: protoc's bytes decode (%s)" name m) false ) ) ) ;
+      (* the fixtures carry their expected wire values *)
+      let dir = getenv_exn "CAPTURE_FIXTURES" in
+      Stdlib.Sys.readdir dir |> Array.to_list
+      |> List.filter ~f:(String.is_suffix ~suffix:".rows")
+      |> List.sort ~compare:String.compare
+      |> List.iter ~f:(fun f ->
+          let file = Filename.concat dir f in
+          let txt = fixture_text_file file in
+          if not (Stdlib.Sys.file_exists txt) then
+            check (Printf.sprintf "fixture %s carries its protoc text" f) false
+          else
+            check
+              (Printf.sprintf "fixture %s: protoc's raw decode is its committed text" f)
+              (Option.equal String.equal
+                 (fixture_text run (read_rows file))
+                 (Some (In_channel.read_all txt)) ) ) ;
+      text_rows ~major run )
 
 
 let () =
@@ -1772,16 +2301,31 @@ let () =
   let minor = S.minor CaptureRow.roots in
   let fixture_rows = oracle_rows ~big:false in
   match Sys.getenv "CAPTURE_TESTS_WRITE_FIXTURE" with
-  | Some file ->
+  | Some "1" ->
+      (* make capture_fixture, at the release of a minor: a fixture is never rewritten *)
+      let file =
+        Filename.concat (getenv_exn "CAPTURE_FIXTURES") (Printf.sprintf "%d.%d.rows" major minor)
+      in
+      if Stdlib.Sys.file_exists file then (
+        Printf.eprintf "%s exists: the fixture of a released minor is frozen\n" file ;
+        Stdlib.exit 1 ) ;
       write_rows file fixture_rows ;
-      Printf.printf "wrote the fixture of %d.%d to %s\n" major minor file
+      write_fixture_text ~major file ;
+      Printf.printf "wrote the fixture of %d.%d to %s and its protoc text\n" major minor file
+  | Some v ->
+      Printf.eprintf
+        "CAPTURE_TESTS_WRITE_FIXTURE=1 writes the fixture of the current minor, not %S\n" v ;
+      Stdlib.exit 2
   | None ->
       let rows = oracle_rows ~big:true in
       round_trips () ;
       oracle rows ;
       coverage rows ;
+      coverage_rule () ;
+      deriver_renames () ;
       rejections () ;
       canonical_tables () ;
+      arrays () ;
       reentrancy_and_memory () ;
       cfg_codec () ;
       wto_idempotent () ;

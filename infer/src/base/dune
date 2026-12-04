@@ -15,8 +15,6 @@
  (public_name infer.IBase)
  (flags
   (:standard
-   -alert
-   ++capture_invalid
    -open
    Core
    -open

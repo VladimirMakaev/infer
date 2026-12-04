@@ -760,12 +760,17 @@ let is_loop_metadata = function
 
 
 (** the loop metadata of an earlier WTO goes, so that rebuilding the WTO (after the CFG changed, or
-    once it is loaded again from a database, which does not store the WTO) never duplicates it *)
+    once it is loaded again from a database, which does not store the WTO) never duplicates it; the
+    endpoints too, which need not be listed *)
 let strip_loop_metadata pdesc =
-  List.iter pdesc.nodes ~f:(fun (node : Node.t) ->
-      if Instrs.exists node.instrs ~f:is_loop_metadata then
-        node.instrs <-
-          Instrs.concat_map node.instrs ~f:(fun i -> if is_loop_metadata i then [||] else [|i|]) )
+  let strip (node : Node.t) =
+    if Instrs.exists node.instrs ~f:is_loop_metadata then
+      node.instrs <-
+        Instrs.concat_map node.instrs ~f:(fun i -> if is_loop_metadata i then [||] else [|i|])
+  in
+  strip pdesc.start_node ;
+  strip pdesc.exit_node ;
+  List.iter pdesc.nodes ~f:strip
 
 
 let add_loop_metadata pdesc wto =
@@ -994,6 +999,11 @@ type procdesc_ = t
 module Capture = struct
   module W = CaptureWire
   open Node
+
+  (* the record patterns below name every field, so that a new field is not left out silently *)
+  [@@@warning "+9"]
+
+  [@@@warnerror "+9"]
 
   let encode_node e (index : Node.t -> int)
       ({id; dist_exit; wto_index; exn; instrs; kind; loc; preds; pname; succs; code_block_exit} :
@@ -1261,6 +1271,8 @@ module Capture = struct
       lazy
         { W.Desc.name= "ProcdescNode"
         ; pos
+        ; id= "message Procdesc.Capture.node"
+        ; renamed= []
         ; kind=
             W.Desc.Message
               { fields=
@@ -1280,6 +1292,8 @@ module Capture = struct
     lazy
       { W.Desc.name= "Procdesc"
       ; pos
+      ; id= "message Procdesc.Capture.t"
+      ; renamed= []
       ; kind=
           W.Desc.Message
             { fields=
@@ -1483,4 +1497,6 @@ end
 
 module ForCaptureTests = struct
   let set_dist_exit (node : Node.t) d = node.dist_exit <- Some d
+
+  let set_nodes pdesc nodes = pdesc.nodes <- nodes
 end

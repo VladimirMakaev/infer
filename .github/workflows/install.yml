@@ -171,8 +171,11 @@ jobs:
           # the protoc golden test of the capture codec fails instead of skipping without protoc
           INFER_REQUIRE_PROTOC: 1
 
-      - name: Check that capture.manifest only appends to the merge-base's
-        run: infer/src/captureproto/check_manifest_history.sh "origin/${GITHUB_BASE_REF:-main}"
+      - name: Check the capture schema history against the protected base
+        # a pull request against its base, a push against the commit it started from
+        run: make capture_history CAPTURE_BASE="$CAPTURE_BASE"
+        env:
+          CAPTURE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
 
       - run: |
           sudo make install BUILD_MODE=opt

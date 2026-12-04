@@ -78,6 +78,22 @@ runtest: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST)
 	LD_LIBRARY_PATH=$(LDPATH) $(DUNE_BUILD) @runtest --auto-promote
 
 # we want dune to format test files *after* having promoted them
+.PHONY: capture_history
+# the capture manifest appends to the protected base's, and the base's frozen fixtures are unchanged
+# (CAPTURE_BASE: a commit, by default the merge-base with origin/main)
+capture_history: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST)
+	$(QUIET)$(DUNE_BUILD) captureproto/CaptureProtoGen.exe
+	$(QUIET)captureproto/check_manifest_history.sh $(CAPTURE_BASE)
+
+.PHONY: capture_fixture
+# freeze the fixture of the current minor when it is released: see captureproto/fixtures/README.md
+capture_fixture: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST)
+	$(QUIET)$(DUNE_BUILD) captureproto/CaptureTests.exe
+	$(QUIET)cd captureproto && CAPTURE_VERSION=VERSION CAPTURE_MANIFEST=capture.manifest \
+	  CAPTURE_PROTO=capture.proto CAPTURE_FIXTURES=fixtures CAPTURE_TESTS_WRITE_FIXTURE=1 \
+	  INFER_ARGS=--pulse-experimental-infinite-loop-checker \
+	  ../../_build/default/src/captureproto/CaptureTests.exe
+
 .PHONY: runtest_formatted
 runtest_formatted: $(SRC_BUILD_COMMON) $(MAKEFILE_LIST) runtest
 	$(DUNE_BUILD) @fmt --auto-promote

@@ -1,0 +1,39 @@
+; Copyright (c) Facebook, Inc. and its affiliates.
+;
+; This source code is licensed under the MIT license found in the
+; LICENSE file in the root directory of this source tree.
+
+; The container contracts of [@@deriving capture], type-checked: contracts_ok must compile and run;
+; each misuse in fail/ must fail to compile with the error its "expected:" comment names
+; (check_compile_fail.sh, through ocamlc and the deriver as a standalone ppx).
+
+(test
+ (name contracts_ok)
+ (modules contracts_ok)
+ (flags
+  (:standard -open Core -open IStdlib -open IStd -open IBase))
+ (libraries core IStdlib IBase)
+ (preprocess
+  (pps inferppx)))
+
+(executable
+ (name ppx_driver)
+ (modules ppx_driver)
+ (libraries inferppx ppxlib))
+
+(rule
+ (alias runtest)
+ (deps
+  (:cases
+   (glob_files fail/*.ml))
+  (glob_files ../../base/.IBase.objs/byte/*.cmi)
+  (glob_files ../../istd/.IStdlib.objs/byte/*.cmi))
+ (action
+  (run
+   bash
+   %{dep:check_compile_fail.sh}
+   %{exe:ppx_driver.exe}
+   ../../base/.IBase.objs/byte
+   ../../istd/.IStdlib.objs/byte
+   --
+   %{cases})))

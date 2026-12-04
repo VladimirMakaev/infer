@@ -7,21 +7,21 @@
  (name CaptureSchema)
  (modules CaptureSchema)
  (flags
-  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR))
 
 (executable
  (name CaptureProtoGen)
  (modules CaptureProtoGen)
  (flags
-  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR CaptureSchema))
 
 (executable
  (name CaptureTests)
  (modules CaptureTests)
  (flags
-  (:standard -alert ++capture_invalid -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
+  (:standard -open Core -open IStdlib -open IStd -open ATDGenerated -open IBase -open IR))
  (libraries core IStdlib ATDGenerated IBase IR CaptureSchema)
  (preprocess
   (pps inferppx)))
@@ -83,8 +83,9 @@
   (alias schema)))
 
 ; CaptureTests: the oracle and its coverage, the canonical and decoder-guard rejections, the CFG
-; codec, the evolution checks, the frozen fixtures, and the protoc golden test (skipped without
-; protoc, failing when INFER_REQUIRE_PROTOC=1, as on CI)
+; codec, the evolution checks, the frozen fixtures, and the protoc tests (skipped without protoc,
+; failing when INFER_REQUIRE_PROTOC=1, as on CI). The history check against a protected base needs
+; git and a base commit: make capture_history, a required CI step.
 
 (rule
  (alias runtest)
@@ -93,6 +94,7 @@
   capture.manifest
   capture.proto
   (glob_files fixtures/*.rows)
+  (glob_files fixtures/*.txt)
   (env_var INFER_REQUIRE_PROTOC))
  (action
   (setenv
@@ -110,4 +112,9 @@
       (setenv
        INFER_ARGS
        --pulse-experimental-infinite-loop-checker
-       (run %{exe:CaptureTests.exe}))))))))
+       ; a stack of 1M words (8 MB), so that a codec path whose stack grows with the length of a
+       ; list overflows on the long-list tests instead of passing on OCaml 5's 1 GB default
+       (setenv
+        OCAMLRUNPARAM
+        l=1M
+        (run %{exe:CaptureTests.exe})))))))))

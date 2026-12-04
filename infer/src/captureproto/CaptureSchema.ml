@@ -29,9 +29,20 @@ type field =
   ; table: string option
   ; absent: string  (** what an absent field decodes to *) }
 
-type message = {mname: string; fields: field list; oneof: bool; mpos: string}
+type message =
+  { mname: string
+  ; fields: field list
+  ; oneof: bool
+  ; mpos: string
+  ; mid: string  (** the declaration's identity *)
+  ; mrenamed: (string * string) list }
 
-type enum = {ename: string; values: (string * int) list; epos: string}
+type enum =
+  { ename: string
+  ; values: (string * int) list
+  ; epos: string
+  ; eid: string
+  ; erenamed: (string * string) list }
 
 type schema = {messages: message list; enums: enum list}
 
@@ -59,22 +70,22 @@ let scalar_mtype ~proto ~codec =
       proto ^ "(" ^ codec ^ ")"
 
 
-(** walk the descriptors from the roots, collecting messages and enums. Two declarations with one
-    proto name, an enum and a message with one name, an unknown intern table or a table claimed by
-    two types are errors that name both positions. *)
+(** walk the descriptors from the roots, collecting messages and enums. Two declarations (told apart
+    by their identities) with one proto name, an enum and a message with one name, an unknown intern
+    table or a table claimed by two types are errors that name both positions. *)
 let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
   let messages = Hashtbl.create (module String) in
   let enums = Hashtbl.create (module String) in
   let enum_values = Hashtbl.create (module String) in
   let tables = Hashtbl.create (module String) in
-  let claim_message name pos =
+  let claim_message name ~id pos =
     ( match Hashtbl.find enums name with
     | Some e ->
         error "the proto name %s is both the enum of %s and the message of %s" name e.epos pos
     | None ->
         () ) ;
     match Hashtbl.find messages name with
-    | Some m when String.equal m.mpos pos ->
+    | Some m when String.equal m.mid id ->
         `Seen
     | Some m ->
         error "two declarations give the proto name %s: %s and %s" name m.mpos pos
@@ -84,15 +95,16 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
   let rec visit_message (d : D.t) =
     match d.kind with
     | D.Message {fields; oneof} -> (
-      match claim_message d.name d.pos with
+      match claim_message d.name ~id:d.id d.pos with
       | `Seen ->
           ()
       | `New ->
+          let m = {mname= d.name; fields= []; oneof; mpos= d.pos; mid= d.id; mrenamed= d.renamed} in
           (* placeholder against cycles *)
-          Hashtbl.set messages ~key:d.name ~data:{mname= d.name; fields= []; oneof; mpos= d.pos} ;
+          Hashtbl.set messages ~key:d.name ~data:m ;
           let fs =
             List.filter_map fields ~f:(fun (f : D.field) ->
-                if f.derived then None else Some (field d.name f) )
+                if f.derived then None else Some (field ~parent:d f) )
           in
           let numbers = List.map fs ~f:(fun f -> f.number) in
           if List.contains_dup numbers ~compare:Int.compare then
@@ -100,7 +112,7 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
           List.iter fs ~f:(fun f ->
               if not (CaptureWire.valid_field_number f.number) then
                 error "%s.%s (%s): %d is not a valid field number" d.name f.name d.pos f.number ) ;
-          Hashtbl.set messages ~key:d.name ~data:{mname= d.name; fields= fs; oneof; mpos= d.pos} )
+          Hashtbl.set messages ~key:d.name ~data:{m with fields= fs} )
     | _ ->
         error "%s (%s) is not a message" d.name d.pos
   and visit_enum (d : D.t) values =
@@ -110,7 +122,7 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
     | None ->
         () ) ;
     match Hashtbl.find enums d.name with
-    | Some e when String.equal e.epos d.pos ->
+    | Some e when String.equal e.eid d.id ->
         ()
     | Some e ->
         error "two declarations give the proto enum name %s: %s and %s" d.name e.epos d.pos
@@ -126,15 +138,18 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
             | None ->
                 Hashtbl.set enum_values ~key:vname
                   ~data:(Printf.sprintf "%s.%s (%s)" d.name c d.pos) ) ;
-        Hashtbl.set enums ~key:d.name ~data:{ename= d.name; values; epos= d.pos}
-  and type_of ~parent ~fname (card : D.card) (d0 : D.t) :
+        Hashtbl.set enums ~key:d.name
+          ~data:{ename= d.name; values; epos= d.pos; eid= d.id; erenamed= d.renamed}
+  and type_of ~(parent : D.t) ~fname ~number (card : D.card) (d0 : D.t) :
       label * string * string * string option * string =
     let d = resolve d0 in
     let wrapper sub_card inner =
-      let wname = parent ^ String.capitalize fname in
+      let wname = parent.name ^ String.capitalize fname in
       let w =
         { D.name= wname
-        ; pos= Printf.sprintf "the wrapper of %s.%s" parent fname
+        ; pos= Printf.sprintf "the wrapper of %s.%s" parent.name fname
+        ; id= Printf.sprintf "wrapper %s #%d" parent.id number
+        ; renamed= []
         ; kind=
             D.Message
               { fields= [{D.fname= "v"; number= 1; card= sub_card; ty= inner; derived= false}]
@@ -215,41 +230,50 @@ let build (roots : (string * D.card * D.t Lazy.t) list) : schema =
     | D.OptAlias x -> (
       match card with
       | D.Req ->
-          type_of ~parent ~fname D.Opt (Lazy.force x)
+          type_of ~parent ~fname ~number D.Opt (Lazy.force x)
       | D.List ->
-          type_of ~parent ~fname D.OptList (Lazy.force x)
+          type_of ~parent ~fname ~number D.OptList (Lazy.force x)
       | D.Case ->
           named Member (wrapper D.Opt x) "-"
       | D.Opt | D.OptList ->
-          error "%s.%s: option of the option alias %s" parent fname d.name )
+          error "%s.%s: option of the option alias %s" parent.name fname d.name )
     | D.ListAlias x -> (
       match card with
       | D.Req ->
-          type_of ~parent ~fname D.List (Lazy.force x)
+          type_of ~parent ~fname ~number D.List (Lazy.force x)
       | D.Case ->
           named Member (wrapper D.List x) "-"
       | D.List ->
           named Repeated (wrapper D.List x) "[]"
       | D.Opt | D.OptList ->
-          error "%s.%s: option of the list alias %s" parent fname d.name )
+          error "%s.%s: option of the list alias %s" parent.name fname d.name )
     | D.Alias _ ->
         assert false
-  and field parent (f : D.field) : field =
+  and field ~parent (f : D.field) : field =
     let label, ptype, mtype, table, absent =
-      type_of ~parent ~fname:f.fname f.card (Lazy.force f.ty)
+      type_of ~parent ~fname:f.fname ~number:f.number f.card (Lazy.force f.ty)
     in
     {name= f.fname; number= f.number; label; ptype; mtype; table; absent}
   in
+  let row_desc name =
+    { D.name
+    ; pos= "CaptureRow"
+    ; id= "row " ^ name
+    ; renamed= []
+    ; kind= D.Message {fields= []; oneof= false} }
+  in
   let row_message ~name fields =
-    match claim_message name "CaptureRow" with
+    let d = row_desc name in
+    match claim_message name ~id:d.id d.pos with
     | `Seen ->
         error "two rows are named %s" name
     | `New ->
-        Hashtbl.set messages ~key:name ~data:{mname= name; fields; oneof= false; mpos= "CaptureRow"}
+        Hashtbl.set messages ~key:name
+          ~data:{mname= name; fields; oneof= false; mpos= d.pos; mid= d.id; mrenamed= []}
   in
   List.iter roots ~f:(fun (row, card, payload) ->
       let label, ptype, mtype, table, absent =
-        type_of ~parent:row ~fname:"payload" card (Lazy.force payload)
+        type_of ~parent:(row_desc row) ~fname:"payload" ~number:2 card (Lazy.force payload)
       in
       row_message ~name:row
         [ { name= "tables"
@@ -376,6 +400,16 @@ let minor_of_lines lines = List.count lines ~f:(fun l -> not (is_existence_line 
 
 let minor roots = minor_of_lines (manifest_lines (build roots))
 
+(** the renames the descriptors declare with [[@pb.was "old"]], as manifest name tokens:
+    [(current, old)] *)
+let renames (s : schema) =
+  let pairs name renamed = List.map renamed ~f:(fun (n, w) -> (name ^ "." ^ n, name ^ "." ^ w)) in
+  List.concat_map s.messages ~f:(fun m -> pairs m.mname m.mrenamed)
+  @ List.concat_map s.enums ~f:(fun e -> pairs e.ename e.erenamed)
+
+
+let is_enum_line l = match tokens l with [_; _; "enum"] -> true | _ -> false
+
 (** [l'] is [l] with only the name of the field (or enum value) changed, token by token *)
 let name_only_edit l l' =
   match (tokens l, tokens l') with
@@ -388,10 +422,35 @@ let name_only_edit l l' =
       false
 
 
-(** [check ~committed ~current]: the corrected manifest (the committed lines, with name-only edits
-    in place, then the additions), or the list of errors. Within a major only additions with a valid
-    absence policy are allowed. *)
-let check ~committed ~current =
+(** a field renamed from [M.old] to [M.new] renames its synthetic wrapper [MOld] to [MNew] too: the
+    committed line [l] with the wrapper names of [renames] replaced *)
+let rename_wrappers renames l =
+  let wrappers =
+    List.filter_map renames ~f:(fun (cur, old) ->
+        match (String.rsplit2 cur ~on:'.', String.rsplit2 old ~on:'.') with
+        | Some (m, n), Some (_, w) ->
+            Some (m ^ String.capitalize w, m ^ String.capitalize n)
+        | _ ->
+            None )
+  in
+  let rename_token t =
+    let msg, member =
+      match String.rsplit2 t ~on:'.' with Some (m, x) -> (m, Some x) | None -> (t, None)
+    in
+    match List.Assoc.find wrappers msg ~equal:String.equal with
+    | Some w ->
+        Option.value_map member ~default:w ~f:(fun x -> w ^ "." ^ x)
+    | None ->
+        t
+  in
+  if List.is_empty wrappers then l else String.concat ~sep:" " (List.map (tokens l) ~f:rename_token)
+
+
+(** [check ~renames ~committed ~current]: the corrected manifest (the committed lines, with declared
+    renames in place, then the additions), or the list of errors. Within a major only additions with
+    a valid absence policy are allowed. *)
+let check ~renames ~committed ~current =
+  let committed = List.map committed ~f:(rename_wrappers renames) in
   let index what lines =
     let tbl = Hashtbl.create (module String) in
     List.iter lines ~f:(fun l ->
@@ -404,14 +463,25 @@ let check ~committed ~current =
   in
   let cur = index "current" current in
   let com = index "committed" committed in
-  let current_messages = Hash_set.of_list (module String) (List.map current ~f:message_of) in
+  (* the declaration kind of each name: a message (fields or existence line) or an enum *)
+  let kinds lines =
+    let tbl = Hashtbl.create (module String) in
+    List.iter lines ~f:(fun l ->
+        Hashtbl.set tbl ~key:(message_of l) ~data:(if is_enum_line l then `Enum else `Message) ) ;
+    tbl
+  in
+  let current_kinds = kinds current and committed_kinds = kinds committed in
+  let kind_name = function `Enum -> "an enum" | `Message -> "a message" in
   let errors = ref [] in
   let err fmt = Printf.ksprintf (fun s -> errors := s :: !errors) fmt in
   let kept =
     List.map committed ~f:(fun l ->
         if is_existence_line l then (
-          if not (Hash_set.mem current_messages (message_of l)) then
-            err "removed (needs a major bump): %s" l ;
+          ( match Hashtbl.find current_kinds (message_of l) with
+          | Some `Message ->
+              ()
+          | Some `Enum | None ->
+              err "removed (needs a major bump): %s" l ) ;
           l )
         else
           match Hashtbl.find cur (line_key l) with
@@ -420,26 +490,41 @@ let check ~committed ~current =
               l
           | Some l' when String.equal l l' ->
               l
-          | Some l' when name_only_edit l l' ->
-              l'
+          | Some l' when name_only_edit l l' -> (
+              let old_name = List.hd_exn (tokens l) and new_name = List.hd_exn (tokens l') in
+              match List.Assoc.find renames new_name ~equal:String.equal with
+              | Some w when String.equal w old_name ->
+                  l'
+              | _ ->
+                  err "rename needs [@pb.was %S] on %s (a number cannot be reused): %s\n    now: %s"
+                    (Option.value ~default:old_name (List.last (String.split old_name ~on:'.')))
+                    new_name l l' ;
+                  l )
           | Some l' ->
               err "changed (needs a major bump): %s\n    now: %s" l l' ;
               l )
   in
-  let committed_messages = Hash_set.of_list (module String) (List.map committed ~f:message_of) in
   let additions =
     List.filter current ~f:(fun l ->
         (not (Hashtbl.mem com (line_key l)))
         (* an existence line of a message the committed manifest already has *)
-        && not (is_existence_line l && Hash_set.mem committed_messages (message_of l)) )
+        && not
+             ( is_existence_line l
+             && Poly.equal (Hashtbl.find committed_kinds (message_of l)) (Some `Message) ) )
   in
-  (* a required field is an error only in a message that rows of earlier minors can contain: a new
-     message (a new case or field type) cannot occur in them at all *)
   List.iter additions ~f:(fun l ->
-      if
-        Hash_set.mem committed_messages (message_of l)
-        && String.is_suffix l ~suffix:"absent=malformed"
-      then err "new required field, rows of earlier minors lack it (make it an option): %s" l ) ;
+      match Hashtbl.find committed_kinds (message_of l) with
+      | None ->
+          ()
+      | Some kind ->
+          let kind' = if is_enum_line l then `Enum else `Message in
+          if not (Poly.equal kind kind') then
+            err "%s was %s and is now %s (needs a major bump): %s" (message_of l) (kind_name kind)
+              (kind_name kind') l
+            (* a required field is an error only in a message that rows of earlier minors can contain:
+             a new message (a new case or field type) cannot occur in them at all *)
+          else if String.is_suffix l ~suffix:"absent=malformed" then
+            err "new required field, rows of earlier minors lack it (make it an option): %s" l ) ;
   match List.rev !errors with [] -> Ok (kept @ additions) | errs -> Error errs
 
 
@@ -450,30 +535,40 @@ let header ~major =
     major
 
 
-(** the major of a manifest file's header, and its lines *)
+(** a major as written in VERSION and in the header: a positive decimal without sign or leading zero
+*)
+let parse_major s =
+  if
+    (not (String.is_empty s))
+    && String.for_all s ~f:Char.is_digit
+    && (not (Char.equal s.[0] '0'))
+    && String.length s <= 9
+  then Some (Int.of_string s)
+  else None
+
+
+(** the major of a manifest file's header, and its lines. The header must be exactly {!header}. *)
 let parse_manifest_file lines =
   match List.filter lines ~f:(fun l -> not (String.is_empty l)) with
   | h :: rest -> (
     match String.chop_prefix h ~prefix:"# capture schema manifest, major " with
     | Some tail -> (
-      match String.lsplit2 tail ~on:':' with
-      | Some (m, _) -> (
-        match Int.of_string_opt m with
-        | Some major when major >= 1 ->
+        let m = match String.lsplit2 tail ~on:':' with Some (m, _) -> m | None -> tail in
+        match parse_major m with
+        | Some major when String.equal h (header ~major) ->
             Ok (major, rest)
         | _ ->
-            Error (Printf.sprintf "malformed manifest header (major %S): %s" m h) )
-      | None ->
-          Error ("malformed manifest header: " ^ h) )
+            Error ("malformed manifest header: " ^ h) )
     | None ->
         Error ("the manifest does not start with its header: " ^ h) )
   | [] ->
       Error "empty manifest"
 
 
-(** [manifest_file ~major ~committed ~current]: the contents of the corrected manifest file. When
-    the committed manifest's major is not [major] (a major bump), the manifest starts afresh. *)
-let manifest_file ~major ~committed ~current =
+(** [manifest_file ~major ~renames ~committed ~current]: the contents of the corrected manifest
+    file. When the committed manifest's major is not [major] (a major bump), the manifest starts
+    afresh. *)
+let manifest_file ~major ~renames ~committed ~current =
   let fresh () = Ok (header ~major :: current) in
   match committed with
   | None ->
@@ -487,39 +582,51 @@ let manifest_file ~major ~committed ~current =
     | Ok (m, _) when m < major ->
         fresh ()
     | Ok (_, lines) -> (
-      match check ~committed:lines ~current with
+      match check ~renames ~committed:lines ~current with
       | Ok lines ->
           Ok (header ~major :: lines)
       | Error errs ->
           Error errs ) )
 
 
-(** [check_history ~base ~committed]: the committed manifest is the merge-base's, line for line (or
-    with only a name edited), plus appended lines; unless its major is newer *)
-let check_history ~base ~committed =
+(** [check_history ~major ~renames ~base ~committed ~current]: the committed manifest is exactly the
+    one the evolution rules derive from the protected base's manifest and the current descriptors:
+    the base's lines (declared renames in place) and the appended additions, each checked by the
+    additions rules; or a fresh manifest of a bumped major *)
+let check_history ~major ~renames ~base ~committed ~current =
   match (parse_manifest_file base, parse_manifest_file committed) with
   | Error e, _ ->
-      Error ["merge-base manifest: " ^ e]
+      Error ["base manifest: " ^ e]
   | _, Error e ->
       Error [e]
   | Ok (mb, _), Ok (mc, _) when mc < mb ->
       Error [Printf.sprintf "the major went down from %d to %d" mb mc]
-  | Ok (mb, _), Ok (mc, _) when mc > mb ->
-      Ok ()
-  | Ok (_, base), Ok (_, committed) -> (
-      let rec go i b c =
-        match (b, c) with
-        | [], _ ->
-            []
-        | l :: _, [] ->
-            [Printf.sprintf "line %d removed: %s" i l]
-        | l :: b', l' :: c' ->
-            if String.equal l l' || name_only_edit l l' then go (i + 1) b' c'
-            else
-              [ Printf.sprintf "line %d rewritten (needs a major bump):\n    was: %s\n    now: %s" i
-                  l l' ]
-      in
-      match go 1 base committed with [] -> Ok () | errs -> Error errs )
+  | Ok _, Ok (mc, _) when mc <> major ->
+      Error [Printf.sprintf "the manifest's major %d is not VERSION's %d" mc major]
+  | Ok _, Ok _ -> (
+    match manifest_file ~major ~renames ~committed:(Some base) ~current with
+    | Error errs ->
+        Error errs
+    | Ok expected -> (
+        let committed = List.filter committed ~f:(fun l -> not (String.is_empty l)) in
+        let rec first_difference i e c =
+          match (e, c) with
+          | [], [] ->
+              []
+          | l :: _, [] ->
+              [Printf.sprintf "line %d missing: %s" i l]
+          | [], l :: _ ->
+              [Printf.sprintf "line %d is not derived from the descriptors: %s" i l]
+          | l :: e', l' :: c' ->
+              if String.equal l l' then first_difference (i + 1) e' c'
+              else
+                [ Printf.sprintf
+                    "line %d is not the base's or an appended addition:\n\
+                    \    expected: %s\n\
+                    \    committed: %s"
+                    i l l' ]
+        in
+        match first_difference 1 expected committed with [] -> Ok () | errs -> Error errs ) )
 
 
 (** a reader of [major].[minor] reads rows of its major written at its minor or an earlier one *)

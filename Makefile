@@ -645,6 +645,14 @@ clang_plugin_test_replace: clang_setup
 	  SDKPATH='$(XCODE_ISYSROOT)' \
 	)
 
+.PHONY: capture_history
+capture_history: src_build_common
+	$(QUIET)$(MAKE_SOURCE) capture_history CAPTURE_BASE=$(CAPTURE_BASE)
+
+.PHONY: capture_fixture
+capture_fixture: src_build_common
+	$(QUIET)$(MAKE_SOURCE) capture_fixture
+
 .PHONY: ocaml_unit_test
 ocaml_unit_test: src_build_common
 	$(QUIET)$(call silent_on_success,Running OCaml unit tests,\
