@@ -925,6 +925,900 @@ let transitive_callers_of seed =
   loop seed Procname.Set.empty Procname.Map.empty
 
 
+(** Whether a procedure certainly holds a lock at each of its calls, read from the procedure's own
+    CFG, for a procedure that has guard objects.
+
+    The lock count in [LockDomain] cannot answer this for a guard. [std::unique_lock::owns_lock] is
+    modelled as a try-lock, and the condition-variable waits of libc++ check it, so every wait adds
+    an acquisition that the guard's destructor does not cancel: the count stays positive after the
+    guard's scope has closed.
+
+    A forward must-analysis that only claims "nothing is held" when it can prove it. The state maps
+    each lock held on every path to who may hold it -- a local guard object, a raw [lock()], or
+    something not tracked -- and each guard to the locks it manages; a join keeps the locks held on
+    both sides, and remembers that something is held when both sides hold different locks. Any
+    acquisition counts, and one that cannot be placed counts as a lock held from then on: a callee
+    whose summary leaves a lock held, a guard or mutex that cannot be named exactly, a call a guard
+    is given to, other than a lock operation, a condition-variable wait (which returns with the lock
+    held) or a helper that only asks whether the guard owns its lock. A lock is given up only where
+    that is certain: [unlock()], destruction, a move out of or a move assignment over a local guard,
+    and a raw unlock of the same non-recursive mutex, named without an array index or a pointer that
+    could be rebound. [release()], [swap()] and a move into an object that is not a local guard hand
+    the lock to a holder that never gives it up. An ownership query acquires nothing; the outcome of
+    a try-lock acquires on the branch where it succeeded. A call that does not return ends its path.
+
+    From any point where "nothing is held" could rest on a confusion it gives up, and the count is
+    kept: where two locks may share a name -- an acquisition of a lock already held, or a lock named
+    through an array index or through a pointer that may be rebound, a global or thread-local one
+    included -- after a join of paths that held different locks, and after a call it cannot see into
+    -- through a pointer, virtual, or to a callee with no summary -- that may take a lock: one given
+    an object from which a lock is reachable by its type, or any such call in a procedure that locks
+    a global mutex. *)
+module GuardScopes : sig
+  (** a reachable call, the variables each actual is rooted at, and whether a lock is held there *)
+  type call = {actuals: Var.t list list; loc: Location.t; held: bool}
+
+  val is_query_helper :
+       callee_summary:(Procname.t -> RacerDDomain.summary option)
+    -> Procname.t
+    -> guard_positions:int list
+    -> bool
+  (** Whether the procedure only asks the guards it is passed at [guard_positions] whether they own
+      their lock, and takes no lock otherwise: the lock its summary may leave held is then the
+      inflated count of that question. *)
+
+  val calls :
+       tenv:Tenv.t
+    -> callee_summary:(Procname.t -> RacerDDomain.summary option)
+    -> is_query_helper:(Procname.t -> guard_positions:int list -> bool)
+    -> Procdesc.t
+    -> call list Procname.Map.t option
+  (** The calls of the procedure by callee, or [None] when the procedure has no guard object, whose
+      lock count then has no guard in it to be wrong about, or when it keeps the outcome of a
+      try-lock or the address of a guard somewhere this analysis does not follow. *)
+end = struct
+  type call = {actuals: Var.t list list; loc: Location.t; held: bool}
+
+  module Holder = struct
+    type t = Guard of Pvar.t | Raw | Other [@@deriving compare, equal]
+  end
+
+  module Holders = Stdlib.Set.Make (Holder)
+
+  (** a lock; one that cannot be named; or, after a join, whatever lock each side held *)
+  module Key = struct
+    type t = Lock of HilExp.AccessExpression.t | Unknown | Joined [@@deriving compare, equal]
+  end
+
+  module Keys = Stdlib.Set.Make (Key)
+  module Held = Stdlib.Map.Make (Key)
+
+  type state =
+    { held: Holders.t Held.t
+    ; manages: Keys.t Pvar.Map.t
+    ; uncertain: bool
+          (** whether "nothing is held" can no longer be trusted on this path: two locks may share a
+              name, a lock was named inexactly, or a join merged paths that held different locks *)
+    }
+
+  let initial = {held= Held.empty; manages= Pvar.Map.empty; uncertain= false}
+
+  let holders_of held =
+    Held.fold (fun _ holders all -> Holders.union holders all) held Holders.empty
+
+
+  let join s1 s2 =
+    let common =
+      Held.merge
+        (fun _ h1 h2 ->
+          match (h1, h2) with Some h1, Some h2 -> Some (Holders.union h1 h2) | _ -> None )
+        s1.held s2.held
+    in
+    let only held other = Held.filter (fun key _ -> not (Held.mem key other)) held in
+    let only1 = only s1.held s2.held and only2 = only s2.held s1.held in
+    let held =
+      if Held.is_empty only1 || Held.is_empty only2 then common
+      else
+        Held.update Joined
+          (fun holders ->
+            Some
+              (Holders.union
+                 (Option.value holders ~default:Holders.empty)
+                 (Holders.union (holders_of only1) (holders_of only2)) ) )
+          common
+    in
+    { held
+    ; manages= Pvar.Map.union (fun _ k1 k2 -> Some (Keys.union k1 k2)) s1.manages s2.manages
+    ; uncertain= s1.uncertain || s2.uncertain || not (Held.equal Holders.equal s1.held s2.held) }
+
+
+  let equal_state s1 s2 =
+    Held.equal Holders.equal s1.held s2.held
+    && Pvar.Map.equal Keys.equal s1.manages s2.manages
+    && Bool.equal s1.uncertain s2.uncertain
+
+
+  type query = QueryGuard of Pvar.t | QueryLocks of Keys.t
+
+  type event =
+    | Observe of {callee: Procname.t; actuals: Var.t list list; loc: Location.t}
+    | Construct of {guard: Pvar.t; locks: Keys.t; holds: bool}
+    | Transfer of {dst: Pvar.t option; src: Pvar.t option; over: bool}
+        (** a move from [src] into [dst]; [over]: a move assignment, which first gives up what [dst]
+            holds. [None] is an object that is not a local guard. *)
+    | Acquire of Pvar.t
+    | Release of Pvar.t
+    | Detach of Pvar.t list  (** the guards' locks go to a holder that never gives them up *)
+    | RawAcquire of Key.t
+    | RawRelease of Key.t
+    | AddUnknown
+    | Uncertain  (** a lock named inexactly, so that two locks may share the name *)
+    | Branch of {query: query; success: bool}
+    | Stop
+
+  (* acquiring a lock already held, by the same holder or another, may be a second lock under the
+     same name: two objects the capture names alike, such as the mutexes of two base classes *)
+  let add holder key state =
+    let holders = Held.find_opt key state.held in
+    let collides = Option.is_some holders in
+    { state with
+      held=
+        Held.add key (Holders.add holder (Option.value holders ~default:Holders.empty)) state.held
+    ; uncertain= state.uncertain || collides }
+
+
+  let add_all holder keys state = Keys.fold (add holder) keys state
+
+  let release_guard guard held =
+    Held.filter (fun _ holders -> not (Holders.mem (Guard guard) holders)) held
+
+
+  let hand_over ~from ~to_ state =
+    let collides =
+      Held.exists
+        (fun _ holders ->
+          Holders.mem from holders && Holders.mem to_ holders && not (Holder.equal from to_) )
+        state.held
+    in
+    { state with
+      held=
+        Held.map
+          (fun holders ->
+            if Holders.mem from holders then Holders.add to_ (Holders.remove from holders)
+            else holders )
+          state.held
+    ; uncertain= state.uncertain || collides }
+
+
+  let exec_event state event =
+    Option.bind state ~f:(fun ({held; manages} as state) ->
+        let locks_of guard =
+          match Pvar.Map.find_opt guard manages with
+          | Some locks when not (Keys.is_empty locks) ->
+              locks
+          | _ ->
+              Keys.singleton Unknown
+        in
+        match event with
+        | Observe _ ->
+            Some state
+        | Construct {guard; locks; holds} ->
+            let state =
+              {state with held= release_guard guard held; manages= Pvar.Map.add guard locks manages}
+            in
+            Some
+              ( if holds then
+                  add_all (Guard guard)
+                    (if Keys.is_empty locks then Keys.singleton Unknown else locks)
+                    state
+                else state )
+        | Transfer {dst; src; over} -> (
+            let state =
+              match dst with
+              | Some dst when over ->
+                  {state with held= release_guard dst held}
+              | _ ->
+                  state
+            in
+            match (src, dst) with
+            | Some src, Some dst ->
+                let manages =
+                  match Pvar.Map.find_opt src manages with
+                  | Some locks ->
+                      Pvar.Map.add dst locks manages
+                  | None ->
+                      Pvar.Map.remove dst manages
+                in
+                Some {(hand_over ~from:(Guard src) ~to_:(Guard dst) state) with manages}
+            | Some src, None ->
+                Some (hand_over ~from:(Guard src) ~to_:Other state)
+            | None, Some dst ->
+                Some
+                  { (add (Guard dst) Unknown state) with
+                    manages= Pvar.Map.add dst (Keys.singleton Unknown) manages }
+            | None, None ->
+                Some (add Other Unknown state) )
+        | Acquire guard ->
+            Some (add_all (Guard guard) (locks_of guard) state)
+        | Release guard ->
+            Some {state with held= release_guard guard held}
+        | Detach guards ->
+            Some
+              (List.fold guards ~init:state ~f:(fun state guard ->
+                   hand_over ~from:(Guard guard) ~to_:Other state ) )
+        | RawAcquire key ->
+            Some (add Raw key state)
+        | RawRelease key ->
+            Some {state with held= Held.remove key held}
+        | AddUnknown ->
+            Some (add Other Unknown state)
+        | Uncertain ->
+            Some {state with uncertain= true}
+        | Branch {success= false} ->
+            Some state
+        | Branch {query= QueryGuard guard; success= true} ->
+            Some (add_all (Guard guard) (locks_of guard) state)
+        | Branch {query= QueryLocks locks; success= true} ->
+            Some (add_all Raw locks state)
+        | Stop ->
+            None )
+
+
+  let tag_matcher tag =
+    let matcher = QualifiedCppName.Match.of_fuzzy_qual_names [tag] in
+    fun (_, (typ : Typ.t)) ->
+      match typ.desc with
+      | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+          QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name)
+      | _ ->
+          false
+
+
+  (** the tag argument of a guard that does not lock its mutex *)
+  let is_defer_lock_tag = tag_matcher "std::defer_lock_t"
+
+  let is_condition_variable_wait =
+    let waits =
+      List.concat_map ["std::condition_variable"; "std::condition_variable_any"] ~f:(fun cv ->
+          List.map ["wait"; "wait_for"; "wait_until"] ~f:(fun wait -> cv ^ "::" ^ wait) )
+      |> QualifiedCppName.Match.of_fuzzy_qual_names
+    in
+    fun callee -> QualifiedCppName.Match.match_qualifiers waits (Procname.get_qualifiers callee)
+
+
+  let is_ownership_query callee = String.equal (Procname.get_method callee) "owns_lock"
+
+  let rec key_of (exp : HilExp.t) : Key.t =
+    match exp with AccessExpression lock -> Lock lock | Cast (_, exp) -> key_of exp | _ -> Unknown
+
+
+  (** identifiers resolved through the loads that define them, as the HIL translation does, so that
+      a lock named at two calls compares equal; one defined twice is left unresolved *)
+  let load_bindings proc_desc =
+    let resolve bindings var =
+      Option.bind (Var.get_ident var) ~f:(fun id -> Ident.Map.find_opt id bindings)
+    in
+    let bindings, ambiguous =
+      Procdesc.fold_instrs proc_desc ~init:(Ident.Map.empty, Ident.Set.empty)
+        ~f:(fun ((bindings, ambiguous) as acc) _node (instr : Sil.instr) ->
+          match instr with
+          | Load {id; e; typ} -> (
+              let ambiguous =
+                if Ident.Map.mem id bindings then Ident.Set.add id ambiguous else ambiguous
+              in
+              match
+                HilExp.access_expr_of_exp ~include_array_indexes:false
+                  ~f_resolve_id:(resolve bindings) e typ
+              with
+              | Some access ->
+                  (Ident.Map.add id access bindings, ambiguous)
+              | None ->
+                  (bindings, ambiguous) )
+          | _ ->
+              acc )
+    in
+    Ident.Set.fold Ident.Map.remove ambiguous bindings
+
+
+  let resolved_hil bindings (exp, typ) =
+    HilExp.of_sil ~include_array_indexes:false
+      ~f_resolve_id:(fun var ->
+        Option.bind (Var.get_ident var) ~f:(fun id -> Ident.Map.find_opt id bindings) )
+      ~add_deref:false exp typ
+
+
+  let rec polarity (exp : Exp.t) =
+    match exp with
+    | Var id ->
+        Some (id, true)
+    | Cast (_, exp) ->
+        polarity exp
+    | UnOp (Unop.LNot, exp, _) ->
+        Option.map (polarity exp) ~f:(fun (id, positive) -> (id, not positive))
+    | BinOp (Binop.Ne, exp, Const (Const.Cint zero)) when IntLit.iszero zero ->
+        polarity exp
+    | BinOp (Binop.Eq, exp, Const (Const.Cint zero)) when IntLit.iszero zero ->
+        Option.map (polarity exp) ~f:(fun (id, positive) -> (id, not positive))
+    | _ ->
+        None
+
+
+  let is_assignment callee = String.equal (Procname.get_method callee) "operator="
+
+  let mentions_ident ids exp =
+    Sequence.exists (Exp.free_vars exp) ~f:(fun id -> Ident.Set.mem id ids)
+
+
+  let rec is_query_helper_at ~depth ~callee_summary callee ~guard_positions =
+    depth > 0
+    &&
+    match Procdesc.load callee with
+    | Some proc_desc when Procdesc.is_defined proc_desc ->
+        Stats.incr_racerd_guard_scope_cfg_loads () ;
+        let formals =
+          Procdesc.get_pvar_formals proc_desc
+          |> List.filter_mapi ~f:(fun index (formal, _) ->
+              Option.some_if (List.mem guard_positions index ~equal:Int.equal) formal )
+          |> Pvar.Set.of_list
+        in
+        let bindings = load_bindings proc_desc in
+        let on_formal exp =
+          List.exists (HilExp.get_access_exprs exp) ~f:(fun access ->
+              match HilExp.AccessExpression.get_base access with
+              | ProgramVar pvar, _ ->
+                  Pvar.Set.mem pvar formals
+              | LogicalVar _, _ ->
+                  false )
+        in
+        Procdesc.fold_instrs proc_desc ~init:true ~f:(fun helper _node (instr : Sil.instr) ->
+            helper
+            &&
+            match instr with
+            | Store {e2} ->
+                (* the guard is not kept anywhere *)
+                not (on_formal (resolved_hil bindings (e2, StdTyp.void_star)))
+            | Call (_, Const (Cfun inner), actuals, _, _) -> (
+                let hil_actuals = List.map actuals ~f:(resolved_hil bindings) in
+                let inner_positions =
+                  List.filter_mapi hil_actuals ~f:(fun index exp ->
+                      Option.some_if (on_formal exp) index )
+                in
+                match ConcurrencyModels.get_lock_effect inner hil_actuals with
+                | GuardLockedIfTrue _ ->
+                    is_ownership_query inner
+                | NoEffect -> (
+                    if not (List.is_empty inner_positions) then
+                      is_condition_variable_wait inner
+                      || is_query_helper_at ~depth:(depth - 1) ~callee_summary inner
+                           ~guard_positions:inner_positions
+                    else
+                      match (callee_summary inner : RacerDDomain.summary option) with
+                      | Some {locks} ->
+                          not (RacerDDomain.LockDomain.is_locked locks)
+                      | None ->
+                          true )
+                | _ ->
+                    false )
+            | Call _ ->
+                false
+            | Load _ | Prune _ | Metadata _ ->
+                true )
+    | _ ->
+        false
+
+
+  let is_query_helper ~callee_summary callee ~guard_positions =
+    is_query_helper_at ~depth:3 ~callee_summary callee ~guard_positions
+
+
+  let calls ~tenv ~callee_summary ~is_query_helper proc_desc =
+    let direct_hil (exp, typ) =
+      HilExp.of_sil ~include_array_indexes:false
+        ~f_resolve_id:(fun _ -> None)
+        ~add_deref:false exp typ
+    in
+    (* a guard only ever comes from a constructor call on a local, so look at those first *)
+    let has_guard =
+      Procdesc.fold_instrs proc_desc ~init:false ~f:(fun found _node (instr : Sil.instr) ->
+          found
+          ||
+          match instr with
+          | Call (_, Const (Cfun callee), ((Lvar pvar, _) :: _ as actuals), _, _)
+            when Procname.is_constructor callee && not (Pvar.is_global pvar) -> (
+            match ConcurrencyModels.get_lock_effect callee (List.map actuals ~f:direct_hil) with
+            | GuardConstruct _ | GuardTransfer _ ->
+                true
+            | _ ->
+                false )
+          | _ ->
+              false )
+    in
+    if not has_guard then None
+    else
+      let bindings = load_bindings proc_desc in
+      (* the values stored into each local, and the locals whose address is used for anything but
+         storing into them or loading from them *)
+      let stores, escaped =
+        Procdesc.fold_instrs proc_desc ~init:(Pvar.Map.empty, Pvar.Set.empty)
+          ~f:(fun (stores, escaped) _node (instr : Sil.instr) ->
+            let escape exps escaped =
+              List.fold exps ~init:escaped ~f:(fun escaped exp ->
+                  Sequence.fold (Exp.program_vars exp) ~init:escaped ~f:(Fn.flip Pvar.Set.add) )
+            in
+            match instr with
+            | Store {e1= Lvar pvar; e2} when not (Pvar.is_global pvar) ->
+                ( Pvar.Map.update pvar
+                    (fun values -> Some (e2 :: Option.value values ~default:[]))
+                    stores
+                , escape [e2] escaped )
+            | Store {e1; e2} ->
+                (stores, escape [e1; e2] escaped)
+            | Load {e= Lvar _} ->
+                (stores, escaped)
+            | Load {e} ->
+                (stores, escape [e] escaped)
+            | Call (_, callee, actuals, _, _) ->
+                (stores, escape (callee :: List.map actuals ~f:fst) escaped)
+            | Prune (condition, _, _, _) ->
+                (stores, escape [condition] escaped)
+            | Metadata _ ->
+                (stores, escaped) )
+      in
+      (* references and pointers to a local, only ever assigned its address, whose own address is
+         never used otherwise *)
+      let aliases =
+        Pvar.Map.filter_map
+          (fun pvar values ->
+            match values with
+            | Exp.Lvar target :: rest
+              when (not (Pvar.is_global target))
+                   && (not (Pvar.Set.mem pvar escaped))
+                   && List.for_all rest ~f:(fun value -> Exp.equal value (Exp.Lvar target)) ->
+                Some target
+            | _ ->
+                None )
+          stores
+      in
+      let decoded =
+        List.map (Procdesc.get_nodes proc_desc) ~f:(fun node ->
+            ( node
+            , Instrs.fold (Procdesc.Node.get_instrs node) ~init:[]
+                ~f:(fun acc (instr : Sil.instr) ->
+                  match instr with
+                  | Call ((ret, _), Const (Cfun callee), actuals, _, _) ->
+                      let hil_actuals = List.map actuals ~f:(resolved_hil bindings) in
+                      ( instr
+                      , Some
+                          ( ret
+                          , callee
+                          , actuals
+                          , hil_actuals
+                          , ConcurrencyModels.get_lock_effect callee hil_actuals ) )
+                      :: acc
+                  | _ ->
+                      (instr, None) :: acc )
+              |> List.rev ) )
+      in
+      let decoded_calls =
+        List.concat_map decoded ~f:(fun (_, instrs) -> List.filter_map instrs ~f:snd)
+      in
+      (* the identifiers holding [std::move] or [std::forward] of a local object *)
+      let moved =
+        List.fold decoded_calls ~init:Ident.Map.empty ~f:(fun moved (ret, callee, actuals, _, _) ->
+            match actuals with
+            | [(Exp.Lvar pvar, _)]
+              when (Procname.is_std_move callee || Procname.is_std_forward callee)
+                   && not (Pvar.is_global pvar) ->
+                Ident.Map.add ret pvar moved
+            | _ ->
+                moved )
+      in
+      let rec local_object (exp : HilExp.t) =
+        match exp with
+        | AccessExpression (AddressOf (Base (ProgramVar pvar, _))) when not (Pvar.is_global pvar) ->
+            Some pvar
+        | AccessExpression (Base (ProgramVar pvar, _)) ->
+            Pvar.Map.find_opt pvar aliases
+        | AccessExpression (Base (LogicalVar id, _)) ->
+            Ident.Map.find_opt id moved
+        | Cast (_, exp) ->
+            local_object exp
+        | _ ->
+            None
+      in
+      (* the local objects that some call constructs as a guard, moves a guard into, or assigns a
+         guard to *)
+      let guards =
+        let direct =
+          List.fold decoded_calls ~init:Pvar.Set.empty ~f:(fun guards (_, _, _, _, call_effect) ->
+              match (call_effect : ConcurrencyModels.lock_effect) with
+              | GuardConstruct {guard} | GuardTransfer {guard} ->
+                  Option.fold (local_object guard) ~init:guards ~f:(Fn.flip Pvar.Set.add)
+              | _ ->
+                  guards )
+        in
+        let rec close guards =
+          let guards' =
+            List.fold decoded_calls ~init:guards ~f:(fun guards (_, callee, _, hil_actuals, _) ->
+                match hil_actuals with
+                | [dst; src] when is_assignment callee -> (
+                  match (local_object dst, local_object src) with
+                  | Some dst, Some src when Pvar.Set.mem src guards ->
+                      Pvar.Set.add dst guards
+                  | _ ->
+                      guards )
+                | _ ->
+                    guards )
+          in
+          if Pvar.Set.equal guards guards' then guards else close guards'
+        in
+        close direct
+      in
+      let guard exp = local_object exp |> Option.filter ~f:(fun pvar -> Pvar.Set.mem pvar guards) in
+      (* A lock is named exactly when its expression denotes the same object everywhere in the
+         body: the address of a variable or of a field reached from one, or the value of a pointer
+         that is never stored to and whose address never escapes. Never through a global or
+         thread-local pointer, which any call may rebind, nor through an array index, which the
+         names here do not keep. *)
+      let value_fixed pvar =
+        (* [this] cannot be rebound; a closure capturing it by reference does not change that *)
+        (Pvar.is_this pvar && not (Pvar.Map.mem pvar stores))
+        || (not (Pvar.is_global pvar))
+           && not (Pvar.Map.mem pvar stores || Pvar.Set.mem pvar escaped)
+      in
+      let rec object_fixed (access : HilExp.AccessExpression.t) =
+        match access with
+        | Base (ProgramVar _, _) ->
+            true
+        | FieldOffset (inner, _) ->
+            object_fixed inner
+        | Dereference (Base (ProgramVar pvar, _)) ->
+            value_fixed pvar
+        | Base (LogicalVar _, _) | Dereference _ | ArrayOffset _ | AddressOf _ ->
+            false
+      in
+      let concrete (access : HilExp.AccessExpression.t) =
+        match access with
+        | AddressOf inner ->
+            object_fixed inner
+        | Base (ProgramVar pvar, _) ->
+            value_fixed pvar
+        | _ ->
+            false
+      in
+      let concrete_key (exp : HilExp.t) : Key.t option =
+        match key_of exp with Lock access as key when concrete access -> Some key | _ -> None
+      in
+      (* Whether a callee given a value of this type may reach a lock through it, judged by the
+         type alone: a lock, an object with a lock among its fields or bases (a guard, or a class
+         holding a mutex), or a pointer to one of those or to an object the type does not describe
+         (an untyped pointer, an incomplete class, or a polymorphic one with no fields or bases,
+         such as an interface; not an empty tag such as [std::defer_lock_t]). *)
+      let may_reach_lock =
+        let memo = ref Typ.Name.Map.empty in
+        let rec of_struct visited name =
+          match Typ.Name.Map.find_opt name !memo with
+          | Some reaches ->
+              reaches
+          | None ->
+              let reaches =
+                Option.is_some (ConcurrencyModels.lock_type_recursion name)
+                || (not (Typ.Name.Set.mem name visited))
+                   &&
+                   match Tenv.lookup tenv name with
+                   | None ->
+                       true
+                   | Some {dummy= true} ->
+                       true
+                   | Some {fields; supers} ->
+                       let visited = Typ.Name.Set.add name visited in
+                       List.exists supers ~f:(of_struct visited)
+                       || List.exists fields ~f:(fun ({typ} : Struct.field) -> of_typ visited typ)
+              in
+              (* a result reached by cutting a cycle is not a fact about the type alone *)
+              if Typ.Name.Set.is_empty visited then memo := Typ.Name.Map.add name reaches !memo ;
+              reaches
+        and of_typ visited (typ : Typ.t) =
+          match typ.desc with
+          | Tstruct name ->
+              of_struct visited name
+          | Tptr ({desc= Tvoid}, _) ->
+              true
+          | Tptr (({desc= Tstruct name} as pointee), _) -> (
+            match Tenv.lookup tenv name with
+            | Some {fields= []; supers= []; class_info= CppClassInfo {is_trivially_copyable= false}}
+              ->
+                true
+            | _ ->
+                of_typ visited pointee )
+          | Tptr (pointee, _) ->
+              of_typ visited pointee
+          | Tarray {elt} ->
+              of_typ visited elt
+          | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
+              false
+        in
+        of_typ Typ.Name.Set.empty
+      in
+      (* any call it cannot see into may take a global mutex the procedure itself locks *)
+      let locks_a_global =
+        let global (exp : HilExp.t) =
+          List.exists (HilExp.get_access_exprs exp) ~f:(fun access ->
+              HilExp.AccessExpression.get_base access
+              |> fst |> Var.get_pvar |> Option.exists ~f:Pvar.is_global )
+        in
+        List.exists decoded_calls
+          ~f:(fun (_, _, _, _, (call_effect : ConcurrencyModels.lock_effect)) ->
+            match call_effect with
+            | Lock locks | Unlock locks | LockedIfTrue locks | LockedIfZero locks ->
+                List.exists locks ~f:global
+            | GuardConstruct {locks} ->
+                List.exists locks ~f:global
+            | _ ->
+                false )
+      in
+      (* an acquisition this analysis cannot see: a call through a pointer, a virtual call, or a
+         call to a callee with no summary, which may take a lock it is given or a global one *)
+      let may_take_lock (sil_actuals : (Exp.t * Typ.t) list) =
+        locks_a_global || List.exists sil_actuals ~f:(fun (_, typ) -> may_reach_lock typ)
+      in
+      (* the try-locks, by the identifier holding their outcome, with the value meaning success *)
+      let try_locks =
+        List.fold decoded_calls ~init:Ident.Map.empty
+          ~f:(fun queries (ret, callee, _, _, (call_effect : ConcurrencyModels.lock_effect)) ->
+            let add target success_when = Ident.Map.add ret (target, success_when) queries in
+            match call_effect with
+            | GuardLockedIfTrue _ when is_ownership_query callee ->
+                queries
+            | GuardLockedIfTrue exp -> (
+              match guard exp with
+              | Some guard ->
+                  add (QueryGuard guard) true
+              | None ->
+                  add (QueryLocks (Keys.singleton Unknown)) true )
+            | LockedIfTrue locks ->
+                add (QueryLocks (Keys.of_list (List.map locks ~f:key_of))) true
+            | LockedIfZero locks ->
+                add (QueryLocks (Keys.of_list (List.map locks ~f:key_of))) false
+            | _ ->
+                queries )
+      in
+      let try_lock_ids =
+        Ident.Map.fold (fun id _ ids -> Ident.Set.add id ids) try_locks Ident.Set.empty
+      in
+      (* a try-lock outcome used for anything but a branch on it is not followed, nor is the address
+         of a guard kept anywhere but in an alias *)
+      let followed =
+        Procdesc.fold_instrs proc_desc ~init:true ~f:(fun followed _node (instr : Sil.instr) ->
+            followed
+            &&
+            match instr with
+            | Prune (condition, _, _, _) -> (
+                (not (mentions_ident try_lock_ids condition))
+                ||
+                match polarity condition with
+                | Some (id, _) ->
+                    Ident.Map.mem id try_locks
+                | None ->
+                    false )
+            | Store {e1= Lvar pvar; e2= Lvar _} when Pvar.Map.mem pvar aliases ->
+                true
+            | Store {e2} ->
+                (not (mentions_ident try_lock_ids e2))
+                && not
+                     (Sequence.exists (Exp.program_vars e2) ~f:(fun pvar ->
+                          Pvar.Set.mem pvar guards ) )
+            | Call (_, _, actuals, _, _) ->
+                not (List.exists actuals ~f:(fun (exp, _) -> mentions_ident try_lock_ids exp))
+            | Load {e} ->
+                not (mentions_ident try_lock_ids e)
+            | Metadata _ ->
+                true )
+      in
+      if not followed then None
+      else
+        let call_events ~virtual_call callee sil_actuals hil_actuals
+            (call_effect : ConcurrencyModels.lock_effect) =
+          (* the guards passed where the callee may change them: not to a const formal, nor as the
+             receiver of a const method *)
+          let mutable_guards () =
+            let read_only =
+              match Attributes.load callee with
+              | Some {const_formals; is_cpp_const_member_fun} ->
+                  fun index ->
+                    List.mem const_formals index ~equal:Int.equal
+                    || (is_cpp_const_member_fun && Int.equal index 0)
+              | None ->
+                  fun _ -> false
+            in
+            List.filter_mapi hil_actuals ~f:(fun index exp ->
+                if read_only index then None
+                else Option.map (guard exp) ~f:(fun guard -> (index, guard)) )
+          in
+          match call_effect with
+          | GuardConstruct {guard= exp; locks= lock_exps; acquire_now} -> (
+              let locks = Keys.of_list (List.map lock_exps ~f:key_of) in
+              let holds =
+                (not (Keys.is_empty locks))
+                && (acquire_now || not (List.exists sil_actuals ~f:is_defer_lock_tag))
+              in
+              let inexact =
+                if List.for_all lock_exps ~f:(fun lock -> Option.is_some (concrete_key lock)) then
+                  []
+                else [Uncertain]
+              in
+              match guard exp with
+              | Some guard ->
+                  Construct {guard; locks; holds} :: inexact
+              | None ->
+                  if holds then AddUnknown :: inexact else inexact )
+          | GuardTransfer {guard= dst; from} ->
+              [Transfer {dst= guard dst; src= guard from; over= false}]
+          | GuardLock exp -> (
+            match guard exp with Some guard -> [Acquire guard] | None -> [AddUnknown] )
+          | GuardUnlock exp | GuardDestroy exp ->
+              Option.to_list (guard exp) |> List.map ~f:(fun guard -> Release guard)
+          | Lock locks ->
+              List.map locks ~f:(fun lock ->
+                  match (guard lock, concrete_key lock) with
+                  | Some guard, _ ->
+                      Acquire guard
+                  | None, Some key ->
+                      RawAcquire key
+                  | None, None ->
+                      Uncertain )
+          | Unlock locks ->
+              let non_recursive =
+                Procname.get_class_type_name callee
+                |> Option.bind ~f:ConcurrencyModels.lock_type_recursion
+                |> Option.exists ~f:not
+              in
+              List.filter_map locks ~f:(fun lock ->
+                  match (guard lock, concrete_key lock) with
+                  | Some guard, _ ->
+                      Some (Release guard)
+                  | None, Some key when non_recursive ->
+                      Some (RawRelease key)
+                  | None, _ ->
+                      None )
+          | GuardLockedIfTrue _ | LockedIfTrue _ | LockedIfZero _ ->
+              (* a try-lock acquires at the branch on its outcome; an ownership query, never *)
+              []
+          | NoEffect -> (
+            match hil_actuals with
+            | receiver :: _ when Procname.is_destructor callee ->
+                Option.to_list (guard receiver) |> List.map ~f:(fun guard -> Release guard)
+            | [dst; src]
+              when is_assignment callee && (Option.is_some (guard dst) || Option.is_some (guard src))
+              ->
+                let src = match guard dst with Some _ -> local_object src | None -> guard src in
+                [Transfer {dst= guard dst; src; over= true}]
+            | _ when Procname.is_std_move callee || Procname.is_std_forward callee ->
+                []
+            | _ -> (
+                let summary : RacerDDomain.summary option = callee_summary callee in
+                let leaves_lock_held =
+                  Option.exists summary ~f:(fun ({locks} : RacerDDomain.summary) ->
+                      RacerDDomain.LockDomain.is_locked locks )
+                in
+                let passed = mutable_guards () in
+                let guards = List.map passed ~f:snd in
+                let unseen =
+                  if
+                    (Option.is_none summary || virtual_call)
+                    && ( (not (BuiltinDecl.is_declared callee))
+                       (* how the frontend calls through a function pointer *)
+                       || Procname.equal callee BuiltinDecl.__call_c_function_ptr )
+                    && (not (is_condition_variable_wait callee))
+                    && may_take_lock
+                         (* a constructor's receiver is the object it makes, holding nothing yet *)
+                         ( if Procname.is_constructor callee then
+                             List.tl sil_actuals |> Option.value ~default:[]
+                           else sil_actuals )
+                  then [Uncertain]
+                  else []
+                in
+                unseen
+                @
+                match (summary, guards) with
+                | Some {never_returns= true}, _ ->
+                    [Stop]
+                | _, [] ->
+                    if leaves_lock_held then [AddUnknown] else []
+                | _, guards
+                  when List.mem ["release"; "swap"] (Procname.get_method callee) ~equal:String.equal
+                  ->
+                    [Detach guards]
+                | _, _ when is_condition_variable_wait callee ->
+                    []
+                | _, _ when is_query_helper callee ~guard_positions:(List.map passed ~f:fst) ->
+                    []
+                | _, guards ->
+                    [Detach guards; AddUnknown] ) )
+        in
+        let events_of_instr ((instr : Sil.instr), call) =
+          match (instr, call) with
+          | Call (_, _, _, loc, flags), Some (_, callee, sil_actuals, hil_actuals, call_effect) ->
+              let actuals =
+                List.map hil_actuals ~f:(fun exp ->
+                    HilExp.get_access_exprs exp
+                    |> List.map ~f:(fun access -> fst (HilExp.AccessExpression.get_base access)) )
+              in
+              let observe = Observe {callee; actuals; loc} in
+              if Attributes.is_no_return callee then [observe; Stop]
+              else
+                observe
+                :: call_events ~virtual_call:flags.CallFlags.cf_virtual callee sil_actuals
+                     hil_actuals call_effect
+          | Call (_, _, actuals, _, _), None -> (
+              (* a call through a pointer may do anything to the guards and locks it is given *)
+              let unseen = if may_take_lock actuals then [Uncertain] else [] in
+              match
+                List.filter_map actuals ~f:(fun actual -> guard (resolved_hil bindings actual))
+              with
+              | [] ->
+                  unseen
+              | guards ->
+                  unseen @ [Detach guards; AddUnknown] )
+          | Prune (condition, _, _, _), _ -> (
+            match polarity condition with
+            | Some (id, positive) -> (
+              match Ident.Map.find_opt id try_locks with
+              | Some (query, success_when) ->
+                  [Branch {query; success= Bool.equal positive success_when}]
+              | None ->
+                  [] )
+            | None ->
+                [] )
+          | Metadata (ExitScope (vars, _)), _ ->
+              List.filter_map vars ~f:(fun var ->
+                  Option.bind (Var.get_pvar var) ~f:(fun pvar ->
+                      Option.some_if (Pvar.Set.mem pvar guards) (Release pvar) ) )
+          | _ ->
+              []
+        in
+        let events = Procdesc.NodeHash.create 16 in
+        List.iter decoded ~f:(fun (node, instrs) ->
+            Procdesc.NodeHash.replace events node (List.concat_map instrs ~f:events_of_instr) ) ;
+        let exec_node state node =
+          List.fold (Procdesc.NodeHash.find events node) ~init:(Some state) ~f:exec_event
+        in
+        (* the state on entry to each node reached, by a worklist over the normal edges *)
+        let pre = Procdesc.NodeHash.create 16 in
+        let worklist = Queue.create () in
+        let start = Procdesc.get_start_node proc_desc in
+        Procdesc.NodeHash.replace pre start initial ;
+        Queue.enqueue worklist start ;
+        while not (Queue.is_empty worklist) do
+          let node = Queue.dequeue_exn worklist in
+          exec_node (Procdesc.NodeHash.find pre node) node
+          |> Option.iter ~f:(fun post ->
+              List.iter (Procdesc.Node.get_succs node) ~f:(fun succ ->
+                  let old = Procdesc.NodeHash.find_opt pre succ in
+                  let joined = Option.value_map old ~default:post ~f:(join post) in
+                  if not (Option.exists old ~f:(equal_state joined)) then (
+                    Procdesc.NodeHash.replace pre succ joined ;
+                    Queue.enqueue worklist succ ) ) )
+        done ;
+        let calls = ref Procname.Map.empty in
+        Procdesc.NodeHash.iter
+          (fun node state ->
+            List.fold (Procdesc.NodeHash.find events node) ~init:(Some state) ~f:(fun state event ->
+                ( match (state, event) with
+                | Some {held; uncertain}, Observe {callee; actuals; loc} ->
+                    let call = {actuals; loc; held= uncertain || not (Held.is_empty held)} in
+                    calls :=
+                      Procname.Map.update callee
+                        (fun calls -> Some (call :: Option.value calls ~default:[]))
+                        !calls
+                | _ ->
+                    () ) ;
+                exec_event state event )
+            |> ignore )
+          pre ;
+        Some !calls
+end
+
 (** The protected C++ methods of the class that are called by other methods of the class, and only
     with a lock held. The accesses that a method inlines from a callee start with the call to the
     callee in their traces. *)
@@ -976,6 +1870,77 @@ let protected_methods_with_locked_callers ~analyze summaries =
     let touches_locks caller =
       match summary_of caller with Some summary -> summary.touches_locks | None -> true
     in
+    (* Which locks the caller holds at its calls, for a caller with guard objects. Read from its
+       CFG once, and only for a caller whose count says it is locked at a call to a candidate. *)
+    let is_query_helper =
+      let memo = ref Procname.Map.empty in
+      fun callee ~guard_positions ->
+        let known = Procname.Map.find_opt callee !memo |> Option.value ~default:[] in
+        match List.Assoc.find known guard_positions ~equal:(List.equal Int.equal) with
+        | Some helper ->
+            helper
+        | None ->
+            let helper =
+              GuardScopes.is_query_helper ~callee_summary:summary_of callee ~guard_positions
+            in
+            memo := Procname.Map.add callee ((guard_positions, helper) :: known) !memo ;
+            helper
+    in
+    let guard_scopes_of =
+      let memo = ref Procname.Map.empty in
+      fun caller ->
+        match Procname.Map.find_opt caller !memo with
+        | Some scopes ->
+            scopes
+        | None ->
+            Stats.incr_racerd_guard_scope_cfg_loads () ;
+            let scopes =
+              Procdesc.load caller
+              |> Option.bind
+                   ~f:
+                     (GuardScopes.calls ~tenv:(Exe_env.get_proc_tenv caller)
+                        ~callee_summary:summary_of ~is_query_helper )
+            in
+            memo := Procname.Map.add caller scopes !memo ;
+            scopes
+    in
+    (* A lock count is not to be believed at a call where no lock is held, in a caller with guards:
+       there the count is partly the guards', and it can outlive them. A caller with no guard
+       keeps its count, and so does a caller entered with a capability it requires. This only ever
+       withholds credit.
+
+       The calls asked about are those that can pass the access out: the ones whose actual at the
+       position the access came through, at the call the access names, is rooted where the access
+       is. Not only that one call, since a summary keeps its accesses modulo the call site and two
+       calls passing out the same access leave one snapshot naming one of them; and not every call,
+       since a call on another object, such as a fresh local, passes out nothing of this one. When
+       that position cannot be told -- the access is not rooted at one actual of its call -- the
+       count is kept. *)
+    let held_by_guards ~locks_held_on_entry ~callee caller ({elem; trace} : AccessSnapshot.t) =
+      locks_held_on_entry > 0
+      ||
+      match (guard_scopes_of caller, trace) with
+      | None, _ | _, [] ->
+          true
+      | Some calls_of, call_site :: _ -> (
+          let calls = Procname.Map.find_opt callee calls_of |> Option.value ~default:[] in
+          let base = Access.get_access_exp elem.access |> AccessExpression.get_base |> fst in
+          let rooted_at_base actual = List.mem actual base ~equal:Var.equal in
+          let positions =
+            List.concat_map calls ~f:(fun {GuardScopes.actuals; loc} ->
+                if Location.equal loc (CallSite.loc call_site) then
+                  List.filter_mapi actuals ~f:(fun index actual ->
+                      Option.some_if (rooted_at_base actual) index )
+                else [] )
+            |> List.dedup_and_sort ~compare:Int.compare
+          in
+          match positions with
+          | [position] ->
+              List.for_all calls ~f:(fun {GuardScopes.actuals; held} ->
+                  held || not (Option.exists (List.nth actuals position) ~f:rooted_at_base) )
+          | _ ->
+              true )
+    in
     (* The sites at which [caller] passes an access out of [callee]: one per snapshot it inlined
        through that call, kept with the caller it came from rather than collapsed to a boolean. A
        helper reached only from another protected helper is locked exactly when that one is, which
@@ -991,12 +1956,16 @@ let protected_methods_with_locked_callers ~analyze summaries =
           let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks caller in
           AccessDomain.fold
             (fun snapshot sites ->
-              let ({elem; trace} : AccessSnapshot.t) =
+              let ({elem; trace} as snapshot : AccessSnapshot.t) =
                 AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
               in
               match trace with
               | call_site :: _ when Procname.equal (CallSite.pname call_site) callee ->
-                  (caller, LockDomain.is_locked elem.lock) :: sites
+                  let is_locked =
+                    LockDomain.is_locked elem.lock
+                    && held_by_guards ~locks_held_on_entry ~callee caller snapshot
+                  in
+                  (caller, is_locked) :: sites
               | _ ->
                   sites )
             accesses []

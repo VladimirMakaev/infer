@@ -33,6 +33,8 @@ val incr_racerd_caller_table_scans : unit -> unit
 
 val add_racerd_caller_index_lookups : int -> unit
 
+val incr_racerd_guard_scope_cfg_loads : unit -> unit
+
 val add_to_proc_locker_lock_time : ExecutionDuration.t -> unit
 
 val add_to_proc_locker_unlock_time : ExecutionDuration.t -> unit

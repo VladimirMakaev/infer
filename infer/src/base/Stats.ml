@@ -236,6 +236,7 @@ type t =
   ; ondemand_callchain_limit_hit: IntCounter.t Atomic.t
   ; racerd_caller_table_scans: IntCounter.t Atomic.t
   ; racerd_caller_index_lookups: IntCounter.t Atomic.t
+  ; racerd_guard_scope_cfg_loads: IntCounter.t Atomic.t
   ; proc_locker_lock_time: TimeCounter.t Atomic.t
   ; proc_locker_unlock_time: TimeCounter.t Atomic.t
   ; restart_scheduler_useful_time: TimeCounter.t Atomic.t
@@ -316,7 +317,7 @@ let pp fmt stats =
     ~ondemand_double_analysis_prevented:(pp_int_field fmt)
     ~ondemand_recursion_cycle_restart_limit_hit:(pp_int_field fmt)
     ~ondemand_callchain_limit_hit:(pp_int_field fmt) ~racerd_caller_table_scans:(pp_int_field fmt)
-    ~racerd_caller_index_lookups:(pp_int_field fmt)
+    ~racerd_caller_index_lookups:(pp_int_field fmt) ~racerd_guard_scope_cfg_loads:(pp_int_field fmt)
     ~proc_locker_lock_time:(pp_time_counter_field fmt)
     ~proc_locker_unlock_time:(pp_time_counter_field fmt) ~process_times:(pp_time_counter_field fmt)
     ~pulse_aliasing_contradictions:(pp_int_field fmt)
@@ -349,6 +350,7 @@ let log_to_file
     ; ondemand_procs_failed
     ; racerd_caller_table_scans
     ; racerd_caller_index_lookups
+    ; racerd_guard_scope_cfg_loads
     ; pulse_aliasing_contradictions
     ; pulse_args_length_contradictions
     ; pulse_captured_vars_length_contradictions
@@ -375,6 +377,7 @@ let log_to_file
   F.fprintf fmt "ondemand_procs_failed: %d@\n" (Atomic.get ondemand_procs_failed) ;
   F.fprintf fmt "racerd_caller_table_scans: %d@\n" (Atomic.get racerd_caller_table_scans) ;
   F.fprintf fmt "racerd_caller_index_lookups: %d@\n" (Atomic.get racerd_caller_index_lookups) ;
+  F.fprintf fmt "racerd_guard_scope_cfg_loads: %d@\n" (Atomic.get racerd_guard_scope_cfg_loads) ;
   F.fprintf fmt "pulse_aliasing_contradictions: %d@\n" (Atomic.get pulse_aliasing_contradictions) ;
   F.fprintf fmt "pulse_args_length_contradictions: %d@\n"
     (Atomic.get pulse_args_length_contradictions) ;
@@ -487,6 +490,8 @@ let incr_ondemand_callchain_limit_hit () = incr Fields.ondemand_callchain_limit_
 let incr_racerd_caller_table_scans () = incr Fields.racerd_caller_table_scans
 
 let add_racerd_caller_index_lookups n = add Fields.racerd_caller_index_lookups n
+
+let incr_racerd_guard_scope_cfg_loads () = incr Fields.racerd_guard_scope_cfg_loads
 
 let add_to_proc_locker_lock_time execution_duration =
   add_exe_duration Fields.proc_locker_lock_time execution_duration
