@@ -294,7 +294,11 @@ module Unsafe : sig
   (** [remove_term_eq t v phi] removes [t] from the [term_eqs] map and updates the occurrences maps
       appropriately; [v] is the existing (representative for the) binding for [t] *)
 
+  val has_is_int_atom : t -> Term.t -> bool
+  (** whether [phi.atoms] has [is_int(t, ikind) = 1] for some [ikind] *)
+
   val add_atom : Atom.t -> t -> t
+  (** an [is_int(t, ikind) = 1] atom is dropped when [t] has one already, see [has_is_int_atom] *)
 
   val and_termcond_atoms : t -> Atom.t list -> t
 
@@ -814,12 +818,51 @@ end = struct
     {phi with intervals}
 
 
-  let add_atom atom phi =
-    let atoms_occurrences =
-      Atom.fold_variables atom ~init:phi.atoms_occurrences ~f:(fun occurrences v' ->
-          AtomMapOccurrences.add v' ~occurs_in:atom occurrences )
+  (** the [is_int(t, ikind) = 1] atom of [atoms] for the term [t], if any. Under [Atom.compare] the
+      atoms [Equal (IsInt (t, _), _)] are contiguous, so they are found around any probe in that
+      block, with no index (summaries drop the occurrence maps but keep the atoms). *)
+  let find_is_int_atom atoms t =
+    let in_block (atom : Atom.t) =
+      match atom with Equal (IsInt (t', _), _) -> Term.equal t' t | _ -> false
     in
-    {phi with atoms= Atom.Set.add atom phi.atoms; atoms_occurrences}
+    let is_int_one (atom : Atom.t) =
+      match atom with Equal (IsInt _, Const q) -> Q.is_one q | _ -> false
+    in
+    let probe = Atom.Equal (IsInt (t, Typ.IInt), Term.one) in
+    let rec find_before bound =
+      match Atom.Set.find_last_opt (fun atom -> Atom.compare atom bound < 0) atoms with
+      | Some atom when in_block atom ->
+          if is_int_one atom then Some atom else find_before atom
+      | _ ->
+          None
+    in
+    match
+      Atom.Set.to_seq_from probe atoms |> Stdlib.Seq.take_while in_block
+      |> Stdlib.Seq.find is_int_one
+    with
+    | Some atom ->
+        Some atom
+    | None ->
+        find_before probe
+
+
+  let has_is_int_atom phi t = Option.is_some (find_is_int_atom phi.atoms t)
+
+  let add_atom atom phi =
+    match (atom : Atom.t) with
+    | Equal (IsInt (t, _), Const q) when Q.is_one q && has_is_int_atom phi t ->
+        (* A term keeps the first [is_int] fact added for it, usually from the read or the call
+           that produced the value. Casts of symbolic values are the identity, so a later fact on
+           the same term with another [ikind] comes from a conversion: it is implied by the first
+           one (a widening) or it need not hold (a narrowing, or [unsigned u = s] when [s<0]), and
+           keeping both would prune feasible paths. It has been checked against [phi] already. *)
+        phi
+    | _ ->
+        let atoms_occurrences =
+          Atom.fold_variables atom ~init:phi.atoms_occurrences ~f:(fun occurrences v' ->
+              AtomMapOccurrences.add v' ~occurs_in:atom occurrences )
+        in
+        {phi with atoms= Atom.Set.add atom phi.atoms; atoms_occurrences}
 
 
   let add_termination_atom atom phi =
@@ -912,6 +955,28 @@ end = struct
     phi1
 
 
+  (** [is_int(t, k1) = 1] and [is_int(t, k2) = 1] both imply [is_int(t, k) = 1] for a kind [k] whose
+      range covers both: the wider one when the ranges nest, else the smallest signed kind that
+      covers them. Used at a join, where keeping either side's kind would be unsound. *)
+  let join_is_int_atom (atom : Atom.t) rhs_atoms =
+    match (atom, PulseContext.integer_widths ()) with
+    | Equal (IsInt (t, k1), Const q), Some widths when Q.is_one q -> (
+      match find_is_int_atom rhs_atoms t with
+      | Some (Equal (IsInt (_, k2), _)) ->
+          let covers k k' =
+            let lo, hi = IntegerWidths.range_of_ikind widths k in
+            let lo', hi' = IntegerWidths.range_of_ikind widths k' in
+            Z.leq lo lo' && Z.leq hi' hi
+          in
+          List.find [k1; k2; Typ.ISChar; Typ.IShort; Typ.IInt; Typ.ILong; Typ.ILongLong; Typ.I128]
+            ~f:(fun k -> covers k k1 && covers k k2 )
+          |> Option.map ~f:(fun k -> Atom.Equal (IsInt (t, k), Term.one))
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
   let scramble_var phi_rhs phi v =
     let remove_if_different mem_lhs test_equal find remove lhs rhs =
       if (not mem_lhs) || test_equal (find v lhs) (find v rhs) then (lhs, false)
@@ -959,7 +1024,17 @@ end = struct
           Atom.Set.fold
             (fun atom_v (atoms, atoms_occurrences) ->
               if Atom.Set.mem atom_v phi_rhs.atoms then (atoms, atoms_occurrences)
-              else remove_atom_ atom_v atoms atoms_occurrences )
+              else
+                let atoms, atoms_occurrences = remove_atom_ atom_v atoms atoms_occurrences in
+                match join_is_int_atom atom_v phi_rhs.atoms with
+                | Some atom' ->
+                    let atoms_occurrences =
+                      Atom.fold_variables atom' ~init:atoms_occurrences ~f:(fun occurrences v' ->
+                          AtomMapOccurrences.add v' ~occurs_in:atom' occurrences )
+                    in
+                    (Atom.Set.add atom' atoms, atoms_occurrences)
+                | None ->
+                    (atoms, atoms_occurrences) )
             atoms_v
             (phi.atoms, phi.atoms_occurrences)
     in
@@ -1053,12 +1128,12 @@ let is_neq_zero phi t =
   || Atom.Set.mem (LessThan (Term.zero, t)) phi.atoms
 
 
-let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
+let is_non_pointer ({var_eqs; linear_eqs; intervals} as phi) var =
   let repr = (VarUF.find var_eqs var :> Var.t) in
   Option.exists (Var.Map.find_opt repr linear_eqs) ~f:(fun v ->
       Option.is_some (LinArith.get_as_const v) )
   || Option.exists (Var.Map.find_opt repr intervals) ~f:CItv.is_non_pointer
-  || Atom.Set.mem (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms
+  || has_is_int_atom phi (Var repr)
 
 
 (** module that breaks invariants more often that the rest, with an interface that is safer to use

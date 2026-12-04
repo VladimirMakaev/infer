@@ -85,7 +85,9 @@ type t =
   | BitXor of t * t
   | StringConcat of t * t
   | IsInstanceOf of {var: Var.t; typ: Typ.t; nullable: bool}
-  | IsInt of t * (Typ.ikind[@ignore])
+  | IsInt of t * Typ.ikind
+      (** [ikind] is part of the identity of the term: [is_int(x, char)] and [is_int(x, long)] are
+          distinct; a formula keeps one [is_int] atom per term, see [PulseFormulaPhi.add_atom] *)
   | Opaque of t
 [@@deriving compare, equal, yojson_of]
 

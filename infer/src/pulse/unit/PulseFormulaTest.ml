@@ -441,6 +441,171 @@ let%test_module "normalization" =
   end )
 
 
+let%test_module "integer kinds of is_int" =
+  ( module struct
+    (* the test context uses the Java integer widths: [unsigned char] is [0..65535] *)
+
+    let%expect_test "terms differing only in their integer kind are distinct" =
+      let x_term = Term.Var x_var in
+      let is_int_uchar = Term.IsInt (x_term, IUChar) in
+      let is_int_long = Term.IsInt (x_term, ILong) in
+      F.printf "equal: %b, compare: %b, same kind equal: %b"
+        (Term.equal is_int_uchar is_int_long)
+        (Int.equal (Term.compare is_int_uchar is_int_long) 0)
+        (Term.equal is_int_uchar (Term.IsInt (x_term, IUChar))) ;
+      [%expect {| equal: false, compare: false, same kind equal: true |}]
+
+
+    (* a term keeps its first [is_int] fact, whatever comes second *)
+    let%expect_test _ =
+      test (is_int x_var IUChar && is_int x_var ILong) ;
+      [%expect {| conditions: (empty) phi: atoms: {is_int(x, unsigned char) = 1} |}]
+
+
+    let%expect_test _ =
+      test (is_int x_var ILong && is_int x_var IUChar) ;
+      [%expect {| conditions: (empty) phi: atoms: {is_int(x, long) = 1} |}]
+
+
+    (* same kind twice: one fact *)
+    let%expect_test _ =
+      test (is_int x_var IInt && is_int x_var IInt) ;
+      [%expect {| conditions: (empty) phi: atoms: {is_int(x, int) = 1} |}]
+
+
+    (* the kept fact is the one whose range prunes *)
+    let%expect_test _ =
+      test (is_int x_var IUChar && is_int x_var ILong && x > i 70000) ;
+      [%expect {| UNSAT: out of bound integer of type unsigned char: lower bound 70001 > 65535 |}]
+
+
+    let%expect_test _ =
+      test (is_int x_var ILong && is_int x_var IUChar && x > i 70000) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = a1+70001
+             && term_eqs: [a1+70001]=x
+             && intervals: x≥70001
+             && atoms: {is_int([a1+70001], long) = 1}
+        |}]
+
+
+    let%expect_test _ =
+      test (is_int x_var IInt && is_int x_var IInt && x > i 2147483647) ;
+      [%expect {| UNSAT: out of bound integer of type int: lower bound 2147483648 > 2147483647 |}]
+
+
+    (* a fact that is not kept is still checked when it is added *)
+    let%expect_test _ =
+      test (is_int x_var ILong && x > i 70000 && is_int x_var IUChar) ;
+      [%expect {| UNSAT: out of bound integer of type unsigned char: lower bound 70001 > 65535 |}]
+
+
+    (* two values with facts of different kinds made equal: the older value represents both and
+       keeps its fact *)
+    let%expect_test _ =
+      test (is_int x_var IUChar && is_int y_var ILong && x = y) ;
+      [%expect {| conditions: (empty) phi: var_eqs: x=y && atoms: {is_int(x, unsigned char) = 1} |}]
+
+
+    let%expect_test "any integer kind makes a value a non-pointer" =
+      let phi = is_int x_var IUChar ttrue in
+      F.printf "%a"
+        (SatUnsat.pp (fun fmt phi -> F.pp_print_bool fmt (is_known_non_pointer phi x_var)))
+        phi ;
+      [%expect {| true |}]
+
+
+    (* the formula of a summary keeps its atoms but not their occurrence maps *)
+    let%expect_test "a simplified formula keeps one is_int fact per term" =
+      let keep = AbstractValue.Set.singleton x_var in
+      let phi =
+        is_int x_var IUChar ttrue
+        >>= fun phi -> PulseFormula.simplify ~precondition_vocabulary:keep ~keep phi >>| fst3
+      in
+      F.printf "non-pointer: %a@\n"
+        (SatUnsat.pp (fun fmt phi -> F.pp_print_bool fmt (is_known_non_pointer phi x_var)))
+        phi ;
+      F.printf "%a" (SatUnsat.pp (pp_with_pp_var pp_var)) (phi >>= is_int x_var ILong) ;
+      [%expect
+        {|
+        non-pointer: true
+        conditions: (empty) phi: atoms: {is_int(x, unsigned char) = 1}
+        |}]
+
+
+    (* at a join, two kinds become one whose range covers both, in either order *)
+    let byte = is_int x_var IUChar && x <>. i 13
+
+    let int = is_int x_var IInt && x <>. i 14
+
+    let%expect_test _ =
+      test ((byte || int) && x > i 2147483647) ;
+      [%expect {| UNSAT: out of bound integer of type int: lower bound 2147483648 > 2147483647 |}]
+
+
+    let%expect_test _ =
+      test ((int || byte) && x > i 2147483647) ;
+      [%expect {| UNSAT: out of bound integer of type int: lower bound 2147483648 > 2147483647 |}]
+
+
+    (* the int arm allows [x > 65535] *)
+    let%expect_test _ =
+      test ((byte || int) && x > i 65535) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = a1+65536
+             && term_eqs: [a1+65536]=x
+             && intervals: x≥65536
+             && atoms: {is_int([a1+65536], int) = 1}
+        |}]
+
+
+    let%expect_test _ =
+      test ((int || byte) && x > i 65535) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = a1+65536
+             && term_eqs: [a1+65536]=x
+             && intervals: x≥65536
+             && atoms: {is_int([a1+65536], int) = 1}
+        |}]
+
+
+    let%expect_test _ =
+      test (((is_int x_var IInt && x <>. i 13) || int) && x > i 2147483647) ;
+      [%expect {| UNSAT: out of bound integer of type int: lower bound 2147483648 > 2147483647 |}]
+
+
+    (* signed and unsigned ranges do not nest: a wider signed kind covers both *)
+    let%expect_test _ =
+      test (((is_int x_var IUInt && x <>. i 13) || int) && x < i 0) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = -a1-1
+             && term_eqs: [-a1-1]=x
+             && intervals: x≤-1
+             && atoms: {is_int([-a1-1], long) = 1}
+        |}]
+
+
+    let%expect_test _ =
+      test (((is_int x_var IUInt && x <>. i 13) || int) && x > i 4294967295) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = a1+4294967296
+             && term_eqs: [a1+4294967296]=x
+             && intervals: x≥4294967296
+             && atoms: {is_int([a1+4294967296], long) = 1}
+        |}]
+  end )
+
+
 let%test_module "variable elimination" =
   ( module struct
     let%expect_test _ =
