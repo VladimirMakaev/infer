@@ -147,9 +147,9 @@ let%expect_test
     global pointers: .translation_unit = "dir/globals.c" .static_global void
     global scalar: .translation_unit = "dir/globals.c" void
     back __infer_globals_initializer_lookup: []
-    back read_both: [&#GB<dir/globals.c>$counts:A; &#GB<dir/globals.c>$lookup:int[4*_]]
+    back read_both: [&#GB<dir/globals.c>$counts:A; &#GB<dir/globals.c>$lookup:int[4*4]]
     back read_counts: [&#GB<dir/globals.c>$counts:A]
-    back read_lookup_twice: [&#GB<dir/globals.c>$lookup:int[4*_]]
+    back read_lookup_twice: [&#GB<dir/globals.c>$lookup:int[4*4]]
     back read_pointers: []
     back read_scalar: []
     |}]

@@ -7,7 +7,10 @@
 
 (* SIL array lengths survive the conversion of captured SIL to Textual and back: [typ[4]] has 4
    elements, [typ[]] an unknown number, and [typ[3][2]] is 2 arrays of [typ[3]]. A zero-length
-   array ([int data[0]]) and a flexible array member ([int data[]]) stay apart. *)
+   array ([int data[0]]) and a flexible array member ([int data[]]) stay apart. The arrays are
+   built as the C frontend builds them, with the size of their element as their stride: Textual
+   has no syntax for it, and a C array read back gets the size its element has on LP64 targets,
+   except for an array of structs, whose layout Textual does not carry. *)
 
 open! IStd
 module F = Format
@@ -20,25 +23,33 @@ let pname = Procname.from_string_c_fun "arrays"
 
 let int = StdTyp.int
 
-let arr ?length elt = Typ.mk_array ?length:(Option.map length ~f:IntLit.of_int) elt
+(* an array of [length] elements of [elt], whose size is [stride] bytes *)
+let arr ?length ~stride elt =
+  Typ.mk_array ?length:(Option.map length ~f:IntLit.of_int) ~stride:(IntLit.of_int stride) elt
+
+
+(* struct flex { int n; int zero[0]; int nested[2][3]; int flexible[]; }, 28 bytes *)
+let flex = Typ.CStruct (QualifiedCppName.of_list ["flex"])
 
 let locals =
-  [ ("sized", arr ~length:4 int)
-  ; ("unsized", arr int)
-  ; ("nested", arr ~length:2 (arr ~length:3 int))
-  ; ("zero", arr ~length:0 int)
-  ; ("chars", arr ~length:16 (Typ.mk (Tint IChar)))
-  ; ("pointers", arr ~length:2 (Typ.mk_ptr int)) ]
+  [ ("sized", arr ~length:4 ~stride:4 int)
+  ; ("unsized", arr ~stride:4 int)
+  ; ("nested", arr ~length:2 ~stride:12 (arr ~length:3 ~stride:4 int))
+  ; ("zero", arr ~length:0 ~stride:4 int)
+  ; ("chars", arr ~length:16 ~stride:1 (Typ.mk (Tint IChar)))
+  ; ("pointers", arr ~length:2 ~stride:8 (Typ.mk_ptr int))
+  ; ("shorts", arr ~length:3 ~stride:2 (Typ.mk (Tint IShort)))
+  ; ("longs", arr ~length:3 ~stride:8 (Typ.mk (Tint ILong)))
+  ; ("doubles", arr ~length:3 ~stride:8 (Typ.mk (Tfloat FDouble)))
+  ; ("long_doubles", arr ~length:3 ~stride:16 (Typ.mk (Tfloat FLongDouble)))
+  ; ("structs", arr ~length:2 ~stride:28 (Typ.mk_struct flex)) ]
 
-
-(* struct flex { int n; int zero[0]; int nested[2][3]; int flexible[]; } *)
-let flex = Typ.CStruct (QualifiedCppName.of_list ["flex"])
 
 let fields =
   [ ("n", int)
-  ; ("zero", arr ~length:0 int)
-  ; ("nested", arr ~length:2 (arr ~length:3 int))
-  ; ("flexible", arr int) ]
+  ; ("zero", arr ~length:0 ~stride:4 int)
+  ; ("nested", arr ~length:2 ~stride:12 (arr ~length:3 ~stride:4 int))
+  ; ("flexible", arr ~stride:4 int) ]
 
 
 let var_data name typ : ProcAttributes.var_data =
@@ -127,7 +138,7 @@ let%expect_test "Textual prints the length of each array" =
   [%expect
     {|
     type flex = {n: int; zero: int[0]; nested: int[3][2]; flexible: int[]}
-    local sized: int[4], unsized: int[], nested: int[3][2], zero: int[0], chars: int<char>[16], pointers: (*int)[2]
+    local sized: int[4], unsized: int[], nested: int[3][2], zero: int[0], chars: int<char>[16], pointers: (*int)[2], shorts: int<short>[3], longs: int<long>[3], doubles: float<double>[3], long_doubles: float<long double>[3], structs: flex[2]
     |}]
 
 
@@ -152,6 +163,11 @@ let%expect_test "sized, unsized, nested and zero-length locals read back with th
         zero: same
         chars: same
         pointers: same
+        shorts: same
+        longs: same
+        doubles: same
+        long_doubles: same
+        structs: flex[2*28] came back as flex[2*_]
         |}]
 
 
