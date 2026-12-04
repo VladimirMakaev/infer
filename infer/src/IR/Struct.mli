@@ -69,6 +69,12 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val trivial_destructor : Annot.t
+(** Clang capture proof that the destructor of a C++ class does nothing. It is recorded in the type
+    environment of each translation unit, so a caller consults the class it was compiled against. *)
+
+val has_trivial_destructor : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
