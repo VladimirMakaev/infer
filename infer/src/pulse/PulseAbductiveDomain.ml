@@ -2445,30 +2445,25 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
 
 let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
   let reaches_into addr addrs astate =
-    CanonValue.Set.mem addr addrs
-    || GraphVisit.fold_from_addresses (Seq.return addr) astate `Post ~init:()
-         ~already_visited:CanonValue.Set.empty
-         ~finish:(fun () -> (* didn't find any reachable address in [addrs] *) false)
-         ~f:(fun () addr' rev_accesses ->
-           (* We want to know if [addr] is still reachable from the value [addr'] by pointer
-                arithmetic, hence detect if [addr'] is an offset away from [addr]. In particular,
-                if we go through a [Dereference] then we have lost the connexion to the original
-                address value.
-
-              TODO: this should be part of [live_addresses] since all these addresses are actually
-                live. *)
-           let can_recover_root_from_accesses =
-             List.for_all rev_accesses ~f:(fun (access : Access.t) ->
-                 match access with FieldAccess _ | ArrayAccess _ -> true | _ -> false )
-           in
-           if can_recover_root_from_accesses then
-             if CanonValue.Set.mem addr' addrs then (
-               L.d_printfln ~color:Orange "Live address %a is reachable from %a" CanonValue.pp addr'
-                 CanonValue.pp addr ;
-               Stop true )
-             else Continue ()
-           else Stop false )
-       |> snd
+    (* An escaped embedded address retains its containing allocation. A pointer's contents do not.
+       Skip those branches, rather than aborting the whole search at the first dereference: another
+       field may be the escaped embedded address. Array indices label edges and are not subobjects. *)
+    let visited = ref CanonValue.Set.empty in
+    let rec visit addr =
+      if CanonValue.Set.mem addr addrs then true
+      else if CanonValue.Set.mem addr !visited then false
+      else (
+        visited := CanonValue.Set.add addr !visited ;
+        SafeMemory.fold_edges `Post addr astate ~init:false ~f:(fun found (access, (dest, _)) ->
+            found
+            ||
+            match (access : BaseMemory.Access.t) with
+            | FieldAccess _ | ArrayAccess _ ->
+                visit dest
+            | Dereference ->
+                false ) )
+    in
+    visit addr
   in
   let check_memory_leak addr attributes =
     L.d_printfln ~color:Orange "check_memory_leak on %a" CanonValue.pp addr ;
