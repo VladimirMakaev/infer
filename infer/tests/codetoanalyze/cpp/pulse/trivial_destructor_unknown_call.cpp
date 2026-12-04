@@ -7,14 +7,13 @@
 
 #include <map>
 
-// Known false positives. A destructor defaulted on its first declaration is trivial, so it has no
-// body, but it is not implicit, and its call is kept and treated as a call to an unknown function:
-// everything reachable from the destroyed object is havocked. An iterator that points back to its
-// owner and is returned by copy from the owner's lookups is destroyed after each lookup, so the
-// owner's fields are forgotten, the `it != end()` check no longer separates the end iterator from
-// a found one, and the guarded dereference is reported as an end-of-collection access. The FP_
-// rows disappear when a call to a bodiless trivial destructor does nothing; the _bad controls,
-// which dereference the end iterator, must stay reported.
+// A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
+// implicit, and its call is kept. Calling it does nothing: it must not havoc what is reachable
+// from the destroyed object. An iterator that points back to its owner and is returned by copy
+// from the owner's lookups is destroyed after each lookup; the owner's fields stay known, so the
+// `it != end()` check still separates the end iterator from a found one and the guarded
+// dereference is not reported. The _bad controls, which dereference the end iterator, stay
+// reported.
 
 namespace trivial_destructor_unknown_call {
 
@@ -70,13 +69,13 @@ void DocIter::set_end() {
 
 void fill_doc(Doc* doc);
 
-int FP_value_guarded_ok() {
+int value_guarded_ok() {
   Doc doc;
   fill_doc(&doc);
   return doc.value(1, 0);
 }
 
-int FP_find_or_end_short_circuit_ok() {
+int find_or_end_short_circuit_ok() {
   Doc doc;
   fill_doc(&doc);
   DocIter it = doc.find(2);
@@ -114,7 +113,7 @@ struct Resetter {
   ~Resetter();
 };
 
-void FP_defaulted_destructor_keeps_pointee_ok() {
+void defaulted_destructor_keeps_pointee_ok() {
   int x = 0;
   { Holder holder{&x}; }
   if (x != 0) {

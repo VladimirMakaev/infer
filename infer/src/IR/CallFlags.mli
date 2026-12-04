@@ -36,8 +36,7 @@ type t =
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
             the callee's [ret_annots] when checkers consult nullability. Also carries the facts
-            below that the clang frontend knows about the [delete] expression a call comes from. *)
-  }
+            below that the clang frontend knows about the expression a call comes from. *) }
 [@@deriving compare, equal, hash, normalize]
 
 val pp : F.formatter -> t -> unit
@@ -46,17 +45,17 @@ val default : t
 (** Default value where all fields are set to false / empty *)
 
 (** The following facts are kept in [cf_caller_ret_annots] so that the layout of call flags does not
-    change: captures without them read as calls without the fact. Except [standard_deallocation],
-    they are set on the [__delete] builtin call that the clang frontend emits for a [delete]
-    expression. *)
+    change: captures without them read as calls without the fact. *)
 
 val destroying_delete : Annot.t
-(** the deallocation function selected for the [delete] expression is a destroying
-    [operator delete]: it runs instead of the destructor and owns the destruction of the object *)
+(** on the [__delete] builtin call of a [delete] expression: the deallocation function selected for
+    the [delete] expression is a destroying [operator delete]: it runs instead of the destructor and
+    owns the destruction of the object *)
 
 val virtual_delete : Annot.t
-(** the object is deleted through a virtual destructor, so the deallocation function of its dynamic
-    type runs rather than the one selected in its static type *)
+(** on the [__delete] builtin call of a [delete] expression: the object is deleted through a virtual
+    destructor, so the deallocation function of its dynamic type runs rather than the one selected
+    in its static type *)
 
 val standard_deallocation : Annot.t
 (** set on a call to a replaceable global [operator delete] or [operator delete[]] (forms after the
@@ -75,3 +74,9 @@ val is_standard_deallocation : t -> bool
 
 val get_deallocation_layout : t -> int option * int option
 (** the [deallocation_layout] of the call: size, alignment *)
+
+val trivial_destructor : Annot.t
+(** on a call to a C++ destructor whose declaration clang considers trivial: the call does nothing
+*)
+
+val is_trivial_destructor_call : t -> bool

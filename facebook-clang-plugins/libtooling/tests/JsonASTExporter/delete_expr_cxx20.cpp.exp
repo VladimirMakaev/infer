@@ -394,6 +394,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -577,6 +578,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -1876,6 +1878,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -2106,6 +2109,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -2308,6 +2312,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -2537,6 +2542,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -3021,6 +3027,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -3338,6 +3345,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -3654,6 +3662,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -3906,6 +3915,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -4158,6 +4168,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
