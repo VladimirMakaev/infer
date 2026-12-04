@@ -168,7 +168,11 @@ type t = {desc: desc; quals: type_quals}
     in
     match template_hash typ with Some digest -> digest | None -> hash typ]
 
-and function_prototype = {params_type: t list; return_type: t}
+and function_prototype =
+  { params_type: t list
+  ; return_type: t
+  ; is_noexcept: bool  (** a non-throwing exception specification, part of a C++17 function type *)
+  }
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 and desc =
@@ -252,9 +256,11 @@ let rec pp_full pe f typ =
 
 
 and pp_function_prototype pe f prototype =
-  F.fprintf f "[%a] -> %a"
+  F.fprintf f "[%a]%s -> %a"
     (Pp.comma_seq (pp_full pe))
-    prototype.params_type (pp_full pe) prototype.return_type
+    prototype.params_type
+    (if prototype.is_noexcept then " noexcept" else "")
+    (pp_full pe) prototype.return_type
 
 
 and pp_desc pe f desc =

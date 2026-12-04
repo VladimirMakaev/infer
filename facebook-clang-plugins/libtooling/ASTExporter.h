@@ -5845,7 +5845,8 @@ int ASTExporter<ATDWriter>::FunctionProtoTypeTupleSize() {
 }
 //@atd #define function_proto_type_tuple function_type_tuple * params_type_info
 //@atd type params_type_info = {
-//@atd   ~params_type : qual_type list
+//@atd   ~params_type : qual_type list;
+//@atd   ~is_nothrow : bool;
 //@atd } <ocaml field_prefix="pti_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitFunctionProtoType(
@@ -5853,7 +5854,15 @@ void ASTExporter<ATDWriter>::VisitFunctionProtoType(
   VisitFunctionType(T);
 
   bool HasParamsType = T->getNumParams() > 0;
-  ObjectScope Scope(OF, 0 + HasParamsType);
+  // Since C++17 a non-throwing exception specification is part of the function
+  // type, so `R()` and `R() noexcept` are distinct template arguments. Before
+  // C++17 it is not part of the type and is not exported. An unresolved
+  // specification (an implicit member's, computed lazily) cannot be queried:
+  // canThrow() is unreachable on it.
+  ExceptionSpecificationType EST = T->getExceptionSpecType();
+  bool IsNothrow = Context.getLangOpts().CPlusPlus17 && EST != EST_Unparsed &&
+                   !isUnresolvedExceptionSpec(EST) && T->isNothrow();
+  ObjectScope Scope(OF, 0 + HasParamsType + IsNothrow);
 
   if (HasParamsType) {
     OF.emitTag("params_type");
@@ -5862,6 +5871,7 @@ void ASTExporter<ATDWriter>::VisitFunctionProtoType(
       dumpQualType(paramType);
     }
   }
+  OF.emitFlag("is_nothrow", IsNothrow);
 }
 
 template <class ATDWriter>

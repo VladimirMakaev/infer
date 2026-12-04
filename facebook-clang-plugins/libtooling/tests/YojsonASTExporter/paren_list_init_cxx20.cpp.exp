@@ -3210,6 +3210,7 @@
           }
         },
         {
+          "is_nothrow" : true
         }
       )>,
       <"PointerType" : (
@@ -3285,7 +3286,8 @@
             {
               "type_ptr" : 87
             }
-          ]
+          ],
+          "is_nothrow" : true
         }
       )>,
       <"FunctionProtoType" : (
@@ -3305,7 +3307,8 @@
             {
               "type_ptr" : 70
             }
-          ]
+          ],
+          "is_nothrow" : true
         }
       )>,
       <"FunctionProtoType" : (
@@ -3325,7 +3328,8 @@
             {
               "type_ptr" : 44
             }
-          ]
+          ],
+          "is_nothrow" : true
         }
       )>,
       <"FunctionProtoType" : (
@@ -3348,7 +3352,8 @@
             {
               "type_ptr" : 70
             }
-          ]
+          ],
+          "is_nothrow" : true
         }
       )>,
       <"ConstantArrayType" : (

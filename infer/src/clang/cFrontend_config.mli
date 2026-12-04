@@ -115,6 +115,10 @@ val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)
 
+val sil_expanded_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
+(** The same for the translations that keep function prototypes (template arguments, blocks), which
+    differ from the ordinary ones for every type containing a function type *)
+
 val procedures_attempted : int ref
 
 val procedures_failed : int ref

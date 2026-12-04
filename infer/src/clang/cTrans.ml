@@ -1957,7 +1957,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             CType.params_of_function_pointer_type fun_exp_info.Clang_ast_t.ei_qual_type
           in
           let params_type = List.map params ~f:(CType_decl.qual_type_to_sil_type context.tenv) in
-          Typ.mk (Tfun (Some {params_type; return_type= ret_type}))
+          Typ.mk (Tfun (Some {params_type; return_type= ret_type; is_noexcept= false}))
         in
         let res_trans_call =
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc

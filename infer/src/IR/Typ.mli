@@ -75,7 +75,11 @@ val is_volatile : type_quals -> bool
 (** types for sil (structured) expressions *)
 type t = {desc: desc; quals: type_quals}
 
-and function_prototype = {params_type: t list; return_type: t}
+and function_prototype =
+  { params_type: t list
+  ; return_type: t
+  ; is_noexcept: bool  (** a non-throwing exception specification, part of a C++17 function type *)
+  }
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 and desc =

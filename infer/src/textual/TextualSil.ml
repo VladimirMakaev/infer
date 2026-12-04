@@ -273,7 +273,7 @@ module TypBridge = struct
       | Fun (Some {params_type; return_type}) ->
           let params_type = List.map ~f:(to_sil lang) params_type in
           let return_type = to_sil lang return_type in
-          Tfun (Some {params_type; return_type})
+          Tfun (Some {params_type; return_type; is_noexcept= false})
       | Ptr (t, _) ->
           Tptr (to_sil lang t, Pk_pointer)
       | Struct name ->

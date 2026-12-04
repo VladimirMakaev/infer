@@ -1,0 +1,2086 @@
+<"TranslationUnitDecl" : (
+  {
+    "pointer" : 1,
+    "source_range" : (
+      {
+      },
+      {
+      }
+    )
+  },
+  [
+    <"TypedefDecl" : (
+      {
+        "pointer" : 2,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__int128_t",
+        "qual_name" : [
+          "__int128_t"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 3,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__uint128_t",
+        "qual_name" : [
+          "__uint128_t"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 4,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__NSConstantString",
+        "qual_name" : [
+          "__NSConstantString"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 5,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_ms_va_list",
+        "qual_name" : [
+          "__builtin_ms_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 6,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_va_list",
+        "qual_name" : [
+          "__builtin_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"ClassTemplateDecl" : (
+      {
+        "pointer" : 7,
+        "source_range" : (
+          {
+            "file" : "tests/noexcept_function_type_cxx20.cpp",
+            "line" : 7,
+            "column" : 1
+          },
+          {
+            "line" : 8,
+            "column" : 8
+          }
+        )
+      },
+      {
+        "name" : "Fn",
+        "qual_name" : [
+          "Fn"
+        ]
+      },
+      {
+        "specializations" : [
+          <"ClassTemplateSpecializationDecl" : (
+            {
+              "pointer" : 8,
+              "parent_pointer" : 1,
+              "source_range" : (
+                {
+                  "line" : 10,
+                  "column" : 1
+                },
+                {
+                  "line" : 13,
+                  "column" : 1
+                }
+              )
+            },
+            {
+              "name" : "Fn",
+              "qual_name" : [
+                "Fn<void (void)>"
+              ]
+            },
+            9,
+            [
+              <"CXXRecordDecl" : (
+                {
+                  "pointer" : 10,
+                  "parent_pointer" : 8,
+                  "source_range" : (
+                    {
+                      "line" : 11,
+                      "column" : 1
+                    },
+                    {
+                      "column" : 8
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void)>"
+                  ]
+                },
+                9,
+                [
+                ],
+                {
+                },
+                <"TTK_Struct">,
+                {
+                  "definition_ptr" : 0
+                },
+                {
+                }
+              )>,
+              <"FieldDecl" : (
+                {
+                  "pointer" : 11,
+                  "parent_pointer" : 8,
+                  "source_range" : (
+                    {
+                      "line" : 12,
+                      "column" : 3
+                    },
+                    {
+                      "column" : 7
+                    }
+                  ),
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "plain",
+                  "qual_name" : [
+                    "plain",
+                    "Fn<void (void)>"
+                  ]
+                },
+                {
+                  "type_ptr" : 12
+                },
+                {
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 13,
+                  "parent_pointer" : 8,
+                  "source_range" : (
+                    {
+                      "line" : 11,
+                      "column" : 8
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "is_used" : true,
+                  "is_this_declaration_referenced" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void)>"
+                  ]
+                },
+                {
+                  "type_ptr" : 14
+                },
+                {
+                  "mangled_name" : "14618624412481708279",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "decl_ptr_with_body" : 13,
+                  "body" : <"CompoundStmt" : (
+                    {
+                      "pointer" : 15,
+                      "source_range" : (
+                        {
+                        },
+                        {
+                        }
+                      )
+                    },
+                    [
+                    ]
+                  )>
+                },
+                {
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 16,
+                  "parent_pointer" : 8,
+                  "source_range" : (
+                    {
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void)>"
+                  ]
+                },
+                {
+                  "type_ptr" : 17
+                },
+                {
+                  "mangled_name" : "5707418510400481205",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "parameters" : [
+                    <"ParmVarDecl" : (
+                      {
+                        "pointer" : 18,
+                        "parent_pointer" : 16,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      {
+                        "name" : "",
+                        "qual_name" : [
+                          ""
+                        ]
+                      },
+                      {
+                        "type_ptr" : 19
+                      },
+                      {
+                        "parm_index_in_function" : 0
+                      }
+                    )>
+                  ]
+                },
+                {
+                  "is_copy_constructor" : true
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 20,
+                  "parent_pointer" : 8,
+                  "source_range" : (
+                    {
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void)>"
+                  ]
+                },
+                {
+                  "type_ptr" : 21
+                },
+                {
+                  "mangled_name" : "3599493958430668449",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "parameters" : [
+                    <"ParmVarDecl" : (
+                      {
+                        "pointer" : 22,
+                        "parent_pointer" : 20,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      {
+                        "name" : "",
+                        "qual_name" : [
+                          ""
+                        ]
+                      },
+                      {
+                        "type_ptr" : 23
+                      },
+                      {
+                        "parm_index_in_function" : 0
+                      }
+                    )>
+                  ]
+                },
+                {
+                  "is_move_constructor" : true
+                }
+              )>
+            ],
+            {
+            },
+            <"TTK_Struct">,
+            {
+              "definition_ptr" : 8,
+              "is_complete_definition" : true
+            },
+            {
+              "is_pod" : true,
+              "is_trivially_copyable" : true
+            },
+            "",
+            {
+              "line" : 20,
+              "column" : 12
+            },
+            {
+              "template_decl" : 7,
+              "specialization_args" : [
+                <"Type" : {
+                  "type_ptr" : 24
+                }>
+              ]
+            }
+          )>,
+          <"ClassTemplateSpecializationDecl" : (
+            {
+              "pointer" : 25,
+              "parent_pointer" : 1,
+              "source_range" : (
+                {
+                  "line" : 15,
+                  "column" : 1
+                },
+                {
+                  "line" : 18,
+                  "column" : 1
+                }
+              )
+            },
+            {
+              "name" : "Fn",
+              "qual_name" : [
+                "Fn<void (void) noexcept>"
+              ]
+            },
+            26,
+            [
+              <"CXXRecordDecl" : (
+                {
+                  "pointer" : 27,
+                  "parent_pointer" : 25,
+                  "source_range" : (
+                    {
+                      "line" : 16,
+                      "column" : 1
+                    },
+                    {
+                      "column" : 8
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void) noexcept>"
+                  ]
+                },
+                26,
+                [
+                ],
+                {
+                },
+                <"TTK_Struct">,
+                {
+                  "definition_ptr" : 0
+                },
+                {
+                }
+              )>,
+              <"FieldDecl" : (
+                {
+                  "pointer" : 28,
+                  "parent_pointer" : 25,
+                  "source_range" : (
+                    {
+                      "line" : 17,
+                      "column" : 3
+                    },
+                    {
+                      "column" : 7
+                    }
+                  ),
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "nothrow",
+                  "qual_name" : [
+                    "nothrow",
+                    "Fn<void (void) noexcept>"
+                  ]
+                },
+                {
+                  "type_ptr" : 12
+                },
+                {
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 29,
+                  "parent_pointer" : 25,
+                  "source_range" : (
+                    {
+                      "line" : 16,
+                      "column" : 8
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "is_used" : true,
+                  "is_this_declaration_referenced" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void) noexcept>"
+                  ]
+                },
+                {
+                  "type_ptr" : 14
+                },
+                {
+                  "mangled_name" : "14640092699497996564",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "decl_ptr_with_body" : 29,
+                  "body" : <"CompoundStmt" : (
+                    {
+                      "pointer" : 30,
+                      "source_range" : (
+                        {
+                        },
+                        {
+                        }
+                      )
+                    },
+                    [
+                    ]
+                  )>
+                },
+                {
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 31,
+                  "parent_pointer" : 25,
+                  "source_range" : (
+                    {
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void) noexcept>"
+                  ]
+                },
+                {
+                  "type_ptr" : 32
+                },
+                {
+                  "mangled_name" : "6184753343427624550",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "parameters" : [
+                    <"ParmVarDecl" : (
+                      {
+                        "pointer" : 33,
+                        "parent_pointer" : 31,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      {
+                        "name" : "",
+                        "qual_name" : [
+                          ""
+                        ]
+                      },
+                      {
+                        "type_ptr" : 34
+                      },
+                      {
+                        "parm_index_in_function" : 0
+                      }
+                    )>
+                  ]
+                },
+                {
+                  "is_copy_constructor" : true
+                }
+              )>,
+              <"CXXConstructorDecl" : (
+                {
+                  "pointer" : 35,
+                  "parent_pointer" : 25,
+                  "source_range" : (
+                    {
+                    },
+                    {
+                    }
+                  ),
+                  "is_implicit" : true,
+                  "access" : <"Public">
+                },
+                {
+                  "name" : "Fn",
+                  "qual_name" : [
+                    "Fn",
+                    "Fn<void (void) noexcept>"
+                  ]
+                },
+                {
+                  "type_ptr" : 36
+                },
+                {
+                  "mangled_name" : "3826855191315891600",
+                  "is_cpp" : true,
+                  "is_inline" : true,
+                  "is_constexpr" : true,
+                  "parameters" : [
+                    <"ParmVarDecl" : (
+                      {
+                        "pointer" : 37,
+                        "parent_pointer" : 35,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      {
+                        "name" : "",
+                        "qual_name" : [
+                          ""
+                        ]
+                      },
+                      {
+                        "type_ptr" : 38
+                      },
+                      {
+                        "parm_index_in_function" : 0
+                      }
+                    )>
+                  ]
+                },
+                {
+                  "is_move_constructor" : true
+                }
+              )>
+            ],
+            {
+            },
+            <"TTK_Struct">,
+            {
+              "definition_ptr" : 25,
+              "is_complete_definition" : true
+            },
+            {
+              "is_pod" : true,
+              "is_trivially_copyable" : true
+            },
+            "",
+            {
+              "line" : 21,
+              "column" : 21
+            },
+            {
+              "template_decl" : 7,
+              "specialization_args" : [
+                <"Type" : {
+                  "type_ptr" : 14
+                }>
+              ]
+            }
+          )>
+        ]
+      }
+    )>,
+    <"ClassTemplatePartialSpecializationDecl" : (
+      {
+        "pointer" : 39,
+        "parent_pointer" : 1,
+        "source_range" : (
+          {
+            "line" : 10,
+            "column" : 1
+          },
+          {
+            "line" : 13,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "Fn",
+        "qual_name" : [
+          "Fn<type-parameter-0-0 (void)>"
+        ]
+      },
+      40,
+      [
+        <"CXXRecordDecl" : (
+          {
+            "pointer" : 41,
+            "parent_pointer" : 39,
+            "source_range" : (
+              {
+                "line" : 11,
+                "column" : 1
+              },
+              {
+                "column" : 8
+              }
+            ),
+            "is_implicit" : true,
+            "access" : <"Public">
+          },
+          {
+            "name" : "Fn",
+            "qual_name" : [
+              "Fn",
+              "Fn<type-parameter-0-0 (void)>"
+            ]
+          },
+          40,
+          [
+          ],
+          {
+          },
+          <"TTK_Struct">,
+          {
+            "definition_ptr" : 0,
+            "is_dependent_type" : true
+          },
+          {
+          }
+        )>,
+        <"FieldDecl" : (
+          {
+            "pointer" : 42,
+            "parent_pointer" : 39,
+            "source_range" : (
+              {
+                "line" : 12,
+                "column" : 3
+              },
+              {
+                "column" : 7
+              }
+            ),
+            "access" : <"Public">
+          },
+          {
+            "name" : "plain",
+            "qual_name" : [
+              "plain",
+              "Fn<type-parameter-0-0 (void)>"
+            ]
+          },
+          {
+            "type_ptr" : 12
+          },
+          {
+          }
+        )>
+      ],
+      {
+      },
+      <"TTK_Struct">,
+      {
+        "definition_ptr" : 39,
+        "is_complete_definition" : true,
+        "is_dependent_type" : true
+      },
+      {
+        "is_pod" : true,
+        "is_trivially_copyable" : true
+      },
+      "",
+      {
+      },
+      {
+        "template_decl" : 7,
+        "specialization_args" : [
+          <"Type" : {
+            "type_ptr" : 43
+          }>
+        ]
+      }
+    )>,
+    <"ClassTemplatePartialSpecializationDecl" : (
+      {
+        "pointer" : 44,
+        "parent_pointer" : 1,
+        "source_range" : (
+          {
+            "line" : 15,
+            "column" : 1
+          },
+          {
+            "line" : 18,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "Fn",
+        "qual_name" : [
+          "Fn<type-parameter-0-0 (void) noexcept>"
+        ]
+      },
+      45,
+      [
+        <"CXXRecordDecl" : (
+          {
+            "pointer" : 46,
+            "parent_pointer" : 44,
+            "source_range" : (
+              {
+                "line" : 16,
+                "column" : 1
+              },
+              {
+                "column" : 8
+              }
+            ),
+            "is_implicit" : true,
+            "access" : <"Public">
+          },
+          {
+            "name" : "Fn",
+            "qual_name" : [
+              "Fn",
+              "Fn<type-parameter-0-0 (void) noexcept>"
+            ]
+          },
+          45,
+          [
+          ],
+          {
+          },
+          <"TTK_Struct">,
+          {
+            "definition_ptr" : 0,
+            "is_dependent_type" : true
+          },
+          {
+          }
+        )>,
+        <"FieldDecl" : (
+          {
+            "pointer" : 47,
+            "parent_pointer" : 44,
+            "source_range" : (
+              {
+                "line" : 17,
+                "column" : 3
+              },
+              {
+                "column" : 7
+              }
+            ),
+            "access" : <"Public">
+          },
+          {
+            "name" : "nothrow",
+            "qual_name" : [
+              "nothrow",
+              "Fn<type-parameter-0-0 (void) noexcept>"
+            ]
+          },
+          {
+            "type_ptr" : 12
+          },
+          {
+          }
+        )>
+      ],
+      {
+      },
+      <"TTK_Struct">,
+      {
+        "definition_ptr" : 44,
+        "is_complete_definition" : true,
+        "is_dependent_type" : true
+      },
+      {
+        "is_pod" : true,
+        "is_trivially_copyable" : true
+      },
+      "",
+      {
+      },
+      {
+        "template_decl" : 7,
+        "specialization_args" : [
+          <"Type" : {
+            "type_ptr" : 48
+          }>
+        ]
+      }
+    )>,
+    <"VarDecl" : (
+      {
+        "pointer" : 49,
+        "source_range" : (
+          {
+            "line" : 20,
+            "column" : 1
+          },
+          {
+            "column" : 12
+          }
+        )
+      },
+      {
+        "name" : "plain",
+        "qual_name" : [
+          "plain"
+        ]
+      },
+      {
+        "type_ptr" : 50
+      },
+      {
+        "is_global" : true,
+        "init_expr" : <"CXXConstructExpr" : (
+          {
+            "pointer" : 51,
+            "source_range" : (
+              {
+              },
+              {
+              }
+            )
+          },
+          [
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 50
+            }
+          },
+          {
+            "decl_ref" : {
+              "kind" : <"CXXConstructor">,
+              "decl_pointer" : 13,
+              "name" : {
+                "name" : "Fn",
+                "qual_name" : [
+                  "Fn",
+                  "Fn<void (void)>"
+                ]
+              },
+              "qual_type" : {
+                "type_ptr" : 14
+              }
+            }
+          }
+        )>
+      }
+    )>,
+    <"VarDecl" : (
+      {
+        "pointer" : 52,
+        "source_range" : (
+          {
+            "line" : 21,
+            "column" : 1
+          },
+          {
+            "column" : 21
+          }
+        )
+      },
+      {
+        "name" : "nothrow",
+        "qual_name" : [
+          "nothrow"
+        ]
+      },
+      {
+        "type_ptr" : 53
+      },
+      {
+        "is_global" : true,
+        "init_expr" : <"CXXConstructExpr" : (
+          {
+            "pointer" : 54,
+            "source_range" : (
+              {
+              },
+              {
+              }
+            )
+          },
+          [
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 53
+            }
+          },
+          {
+            "decl_ref" : {
+              "kind" : <"CXXConstructor">,
+              "decl_pointer" : 29,
+              "name" : {
+                "name" : "Fn",
+                "qual_name" : [
+                  "Fn",
+                  "Fn<void (void) noexcept>"
+                ]
+              },
+              "qual_type" : {
+                "type_ptr" : 14
+              }
+            }
+          }
+        )>
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 55,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "instancetype",
+        "qual_name" : [
+          "instancetype"
+        ]
+      },
+      56,
+      {
+      }
+    )>
+  ],
+  {
+  },
+  {
+    "input_path" : "tests/noexcept_function_type_cxx20.cpp",
+    "input_kind" : <"IK_CXX">,
+    "integer_type_widths" : {
+      "char_type" : 8,
+      "short_type" : 16,
+      "int_type" : 32,
+      "long_type" : 64,
+      "longlong_type" : 64
+    },
+    "types" : [
+      <"BuiltinType" : (
+        {
+          "pointer" : 57
+        },
+        <"Void">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 58
+        },
+        <"Bool">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 59
+        },
+        <"Char_S">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 60
+        },
+        <"SChar">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 61
+        },
+        <"Short">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 12
+        },
+        <"Int">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 62
+        },
+        <"Long">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 63
+        },
+        <"LongLong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 64
+        },
+        <"UChar">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 65
+        },
+        <"UShort">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 66
+        },
+        <"UInt">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 67
+        },
+        <"ULong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 68
+        },
+        <"ULongLong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 69
+        },
+        <"Float">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 70
+        },
+        <"Double">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 71
+        },
+        <"LongDouble">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 72
+        },
+        <"Float128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 73
+        },
+        <"Ibm128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 74
+        },
+        <"Float16">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 75
+        },
+        <"ShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 76
+        },
+        <"Accum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 77
+        },
+        <"LongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 78
+        },
+        <"UShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 79
+        },
+        <"UAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 80
+        },
+        <"ULongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 81
+        },
+        <"ShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 82
+        },
+        <"Fract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 83
+        },
+        <"LongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 84
+        },
+        <"UShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 85
+        },
+        <"UFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 86
+        },
+        <"ULongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 87
+        },
+        <"SatShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 88
+        },
+        <"SatAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 89
+        },
+        <"SatLongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 90
+        },
+        <"SatUShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 91
+        },
+        <"SatUAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 92
+        },
+        <"SatULongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 93
+        },
+        <"SatShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 94
+        },
+        <"SatFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 95
+        },
+        <"SatLongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 96
+        },
+        <"SatUShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 97
+        },
+        <"SatUFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 98
+        },
+        <"SatULongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 99
+        },
+        <"Int128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 100
+        },
+        <"UInt128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 101
+        },
+        <"WChar_S">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 102
+        },
+        <"Char8">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 103
+        },
+        <"Char16">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 104
+        },
+        <"Char32">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 105
+        },
+        <"Dependent">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 106
+        },
+        <"Overload">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 107
+        },
+        <"BoundMember">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 108
+        },
+        <"UnresolvedTemplate">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 109
+        },
+        <"PseudoObject">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 110
+        },
+        <"UnknownAny">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 111
+        },
+        <"ARCUnbridgedCast">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 112
+        },
+        <"BuiltinFn">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 113
+        },
+        <"ObjCId">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 114
+        },
+        <"ObjCClass">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 115
+        },
+        <"ObjCSel">
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 116
+        },
+        {
+          "type_ptr" : 57
+        }
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 117
+        },
+        <"NullPtr">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 118
+        },
+        <"Half">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 119
+        },
+        <"BFloat16">
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 120
+        },
+        {
+          "type_ptr" : 59
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 121
+        },
+        122
+      )>,
+      <"ConstantArrayType" : (
+        {
+          "pointer" : 123
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 121
+          },
+          "stride" : 24
+        },
+        1
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 124
+        },
+        125
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 126
+        },
+        {
+          "type_ptr" : 12,
+          "is_const" : true
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 127
+        },
+        {
+          "type_ptr" : 59,
+          "is_const" : true
+        }
+      )>,
+      <"TemplateTypeParmType" : (
+        {
+          "pointer" : 128
+        }
+      )>,
+      <"TemplateTypeParmType" : (
+        {
+          "pointer" : 129
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 130
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 131
+        }
+      )>,
+      <"InjectedClassNameType" : (
+        {
+          "pointer" : 132
+        }
+      )>,
+      <"TemplateTypeParmType" : (
+        {
+          "pointer" : 133
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 43
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 128
+          }
+        },
+        {
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 134
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 133
+          }
+        },
+        {
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 135
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 136
+        }
+      )>,
+      <"InjectedClassNameType" : (
+        {
+          "pointer" : 40
+        }
+      )>,
+      <"SubstTemplateTypeParmType" : (
+        {
+          "pointer" : 137,
+          "desugared_type" : 43
+        }
+      )>,
+      <"TemplateTypeParmType" : (
+        {
+          "pointer" : 138
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 48
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 128
+          }
+        },
+        {
+          "is_nothrow" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 139
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 138
+          }
+        },
+        {
+          "is_nothrow" : true
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 140
+        }
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 141
+        }
+      )>,
+      <"InjectedClassNameType" : (
+        {
+          "pointer" : 45
+        }
+      )>,
+      <"SubstTemplateTypeParmType" : (
+        {
+          "pointer" : 142,
+          "desugared_type" : 48
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 24
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 9
+        },
+        8
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 143,
+          "desugared_type" : 9
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 50,
+          "desugared_type" : 9
+        },
+        {
+        }
+      )>,
+      <"SubstTemplateTypeParmType" : (
+        {
+          "pointer" : 144,
+          "desugared_type" : 57
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 145
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 144
+          }
+        },
+        {
+        }
+      )>,
+      <"SubstTemplateTypeParmType" : (
+        {
+          "pointer" : 146,
+          "desugared_type" : 57
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 14
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "is_nothrow" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 147
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 146
+          }
+        },
+        {
+          "is_nothrow" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 148
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 149,
+          "desugared_type" : 9
+        },
+        {
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 150
+        },
+        {
+          "type_ptr" : 9,
+          "is_const" : true
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 19
+        },
+        {
+          "type_ptr" : 149,
+          "is_const" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 151
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 150
+            }
+          ]
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 17
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 19
+            }
+          ]
+        }
+      )>,
+      <"RValueReferenceType" : (
+        {
+          "pointer" : 152
+        },
+        {
+          "type_ptr" : 9
+        }
+      )>,
+      <"RValueReferenceType" : (
+        {
+          "pointer" : 23
+        },
+        {
+          "type_ptr" : 149
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 153
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 152
+            }
+          ]
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 21
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 23
+            }
+          ]
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 154
+        },
+        {
+          "type_ptr" : 9
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 155
+        },
+        {
+          "type_ptr" : 50
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 156
+        },
+        {
+          "type_ptr" : 9
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 26
+        },
+        25
+      )>,
+      <"TemplateSpecializationType" : (
+        {
+          "pointer" : 157,
+          "desugared_type" : 26
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 53,
+          "desugared_type" : 26
+        },
+        {
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 158
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 159,
+          "desugared_type" : 26
+        },
+        {
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 160
+        },
+        {
+          "type_ptr" : 26,
+          "is_const" : true
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 34
+        },
+        {
+          "type_ptr" : 159,
+          "is_const" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 161
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 160
+            }
+          ]
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 32
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 34
+            }
+          ]
+        }
+      )>,
+      <"RValueReferenceType" : (
+        {
+          "pointer" : 162
+        },
+        {
+          "type_ptr" : 26
+        }
+      )>,
+      <"RValueReferenceType" : (
+        {
+          "pointer" : 38
+        },
+        {
+          "type_ptr" : 159
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 163
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 162
+            }
+          ]
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 36
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 38
+            }
+          ]
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 164
+        },
+        {
+          "type_ptr" : 26
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 165
+        },
+        {
+          "type_ptr" : 53
+        }
+      )>,
+      <"LValueReferenceType" : (
+        {
+          "pointer" : 166
+        },
+        {
+          "type_ptr" : 26
+        }
+      )>,
+      <"ObjCObjectType" : (
+        {
+          "pointer" : 167
+        },
+        {
+          "base_type" : 113
+        }
+      )>,
+      <"ObjCObjectPointerType" : (
+        {
+          "pointer" : 168
+        },
+        {
+          "type_ptr" : 167
+        }
+      )>,
+      <"TypedefType" : (
+        {
+          "pointer" : 169,
+          "desugared_type" : 168
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 168
+          },
+          "decl_ptr" : 170
+        }
+      )>,
+      <"TypedefType" : (
+        {
+          "pointer" : 56,
+          "desugared_type" : 168
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 169
+          },
+          "decl_ptr" : 55
+        }
+      )>,
+      <"NoneType" : (
+        {
+          "pointer" : 0
+        }
+      )>
+    ]
+  }
+)>

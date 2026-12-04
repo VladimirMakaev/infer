@@ -23,9 +23,10 @@ let qualified_class qualifiers info =
   Typ.Name.Cpp.from_qual_name info ~is_union:false (QualifiedCppName.of_list qualifiers)
 
 
-(** A class template specialized on a function type, as [Fn<void(params)>]. *)
-let function_type_info params_type =
-  let prototype = {Typ.params_type; return_type= StdTyp.void} in
+(** A class template specialized on a function type, as [Fn<void(params)>], or as
+    [Fn<void(params) noexcept>] with [~is_noexcept:true]. *)
+let function_type_info ?(is_noexcept = false) params_type =
+  let prototype = {Typ.params_type; return_type= StdTyp.void; is_noexcept} in
   Typ.Template {mangled= None; args= [TType (Typ.mk (Tfun (Some prototype)))]}
 
 
@@ -103,7 +104,20 @@ let tests =
          assert_bool "signature-less function types are indistinguishable"
            (Typ.Name.equal opaque_a opaque_b) ;
          assert_bool "so a real signature must differ from them"
-           (not (Typ.Name.equal nullary opaque_a)) )
+           (not (Typ.Name.equal nullary opaque_a)) ;
+         (* Since C++17 [R()] and [R() noexcept] are distinct types too, so [Fn<void()>] and
+            [Fn<void() noexcept>] are distinct specializations. *)
+         let nothrow = class_name (function_type_info ~is_noexcept:true []) ~is_union:false in
+         assert_bool "the exception specification gives distinct names"
+           (not (Typ.Name.equal nullary nothrow)) ;
+         assert_equal "CacheProbe<(_fn_ [] -> void)>" (qual_string nullary) ;
+         assert_equal "CacheProbe<(_fn_ [] noexcept -> void)>" (qual_string nothrow) ;
+         let nothrow' = Typ.Name.hash_normalize nothrow in
+         assert_bool "normalization keeps the noexcept one apart"
+           (not (Typ.Name.equal nullary' nothrow')) ;
+         let nothrow_again = class_name (function_type_info ~is_noexcept:true []) ~is_union:false in
+         assert_bool "equal noexcept signatures still share one name"
+           (phys_equal nothrow' (Typ.Name.hash_normalize nothrow_again)) )
        ; ( "equal_but_differently_printed_arguments"
          >:: fun _ ->
          HashNormalizer.reset_all_normalizers () ;
