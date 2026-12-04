@@ -56,6 +56,12 @@ val destroying_delete : Annot.t
 (** on a [delete] expression whose deallocation function is a destroying [operator delete], which
     also owns the destruction of the object *)
 
+val trivial_destructor : Annot.t
+(** on a call to a C++ destructor whose declaration clang considers trivial: the call does nothing
+*)
+
 val has_class_deallocation : t -> bool
 
 val has_destroying_delete : t -> bool
+
+val is_trivial_destructor_call : t -> bool

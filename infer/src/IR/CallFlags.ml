@@ -44,8 +44,12 @@ let class_deallocation = {Annot.class_name= "__infer_class_deallocation"; parame
 
 let destroying_delete = {Annot.class_name= "__infer_destroying_delete"; parameters= []}
 
+let trivial_destructor = {Annot.class_name= "__infer_trivial_destructor"; parameters= []}
+
 let call_facts =
-  [("class_deallocation", class_deallocation); ("destroying_delete", destroying_delete)]
+  [ ("class_deallocation", class_deallocation)
+  ; ("destroying_delete", destroying_delete)
+  ; ("trivial_destructor", trivial_destructor) ]
 
 
 let has_annot annot {cf_caller_ret_annots} = List.exists cf_caller_ret_annots ~f:(Annot.equal annot)
@@ -53,6 +57,8 @@ let has_annot annot {cf_caller_ret_annots} = List.exists cf_caller_ret_annots ~f
 let has_class_deallocation = has_annot class_deallocation
 
 let has_destroying_delete = has_annot destroying_delete
+
+let is_trivial_destructor_call = has_annot trivial_destructor
 
 let pp f
     ({ cf_assign_last_arg
