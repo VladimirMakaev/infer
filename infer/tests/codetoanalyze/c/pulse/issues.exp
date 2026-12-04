@@ -720,6 +720,8 @@ codetoanalyze/c/pulse/uninit.c, uninit_no_fill_bad, 2, PULSE_UNINITIALIZED_VALUE
 codetoanalyze/c/pulse/uninit.c, uninit_no_fill_bad, 2, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `y` created,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/uninit.c, uninit_address_taken_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `x` created,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/uninit.c, uninit_address_taken_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `y` created,read to uninitialized value occurs here]
+codetoanalyze/c/pulse/uninit.c, FP_assign_from_declared_only_call_ok, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `x` created,read to uninitialized value occurs here]
+codetoanalyze/c/pulse/uninit.c, assign_from_call_leaving_field_unset_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `y` created,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/uninit_storage.c, uninit_c_array_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `values` declared here,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/uninit_storage.c, uninit_c_partial_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `values` declared here,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/uninit_storage.c, uninit_c_nonzero_first_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `values` declared here,read to uninitialized value occurs here]

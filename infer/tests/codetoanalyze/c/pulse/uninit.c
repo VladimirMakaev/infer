@@ -348,3 +348,23 @@ int FN_memset_void_wrapper_leak_bad() {
   fill_bytes(&h, sizeof(struct holder));
   return 0;
 }
+
+/* Known false positive, as FP_build_struct_after_var_init_ok above: `p = f()` after the
+   declaration is lowered as one store of the whole returned struct, its fields are not copied, and
+   reading one is reported as uninitialized. The same happens when f is only declared, as for a
+   helper defined in another translation unit; there the fields are unknown, not uninitialized.
+   The FP_ row disappears once the store copies the returned fields; the _bad control reads the
+   field that init_only_x_bad really leaves unset and must stay reported. */
+struct my_pair declared_only_pair(int n);
+
+int FP_assign_from_declared_only_call_ok() {
+  struct my_pair p;
+  p = declared_only_pair(42);
+  return p.x;
+}
+
+int assign_from_call_leaving_field_unset_bad() {
+  struct my_pair p;
+  p = init_only_x_bad(42);
+  return p.y;
+}
