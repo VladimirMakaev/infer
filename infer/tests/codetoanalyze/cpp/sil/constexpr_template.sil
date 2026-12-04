@@ -50,10 +50,12 @@ define .plain_name = "isZero" X.`isZero(16961005656654970803)`(this: *X) : int<b
       jmp node_6 @[12:26]
       
   #node_5: @[12:26]
-      ret 1 @[12:26]
+      store &return <- 1:int<bool> @[12:26]
+      jmp node_3 @[12:26]
       
   #node_6: @[12:26]
-      ret 0 @[12:26]
+      store &return <- 0:int<bool> @[12:26]
+      jmp node_3 @[12:26]
       
   #node_4: @[12:19]
       jmp  @[12:19]

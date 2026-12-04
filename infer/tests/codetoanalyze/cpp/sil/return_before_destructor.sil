@@ -89,9 +89,10 @@ define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p
       jmp node_3 @[43:10]
       
   #node_3: @[43:3]
+      store &return <- n1:int @[43:3]
       n2:Guard = load &g @[43:11]
       n3 = Guard.`~Guard(2123778645303880203)`(&g) @[43:11]
-      ret n1 @[43:11]
+      jmp  @[43:11]
       
   #node_4: @[40:3]
       jmp node_2 @[40:3]
@@ -126,9 +127,10 @@ define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}
       jmp node_2 @[35:10]
       
   #node_2: @[35:3]
+      store &return <- n0:int @[35:3]
       n1:Bump = load &b @[35:10]
       n2 = Bump.`~Bump(2927478056424275975)`(&b) @[35:10]
-      ret n0 @[35:10]
+      jmp  @[35:10]
       
 } @[33:1]
 
@@ -146,9 +148,10 @@ define .plain_name = "read_with_guard" `read_with_guard{6266961928683738430}`(p:
       jmp node_2 @[25:10]
       
   #node_2: @[25:3]
+      store &return <- n1:int @[25:3]
       n2:Guard = load &g @[25:11]
       n3 = Guard.`~Guard(2123778645303880203)`(&g) @[25:11]
-      ret n1 @[25:11]
+      jmp  @[25:11]
       
 } @[23:1]
 

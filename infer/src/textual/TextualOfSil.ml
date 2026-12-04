@@ -723,15 +723,27 @@ module NodeBridge = struct
     let sil_instrs = instrs node |> Array.to_list in
     let succs = Node.get_succs node in
     let to_exit = match succs with [succ] -> is_exit succ | _ -> false in
+    (* in C and Java, [return] can be written before the end of the procedure, so a store to it
+       becomes the [ret] only in a block that flows into the exit node *)
+    let keeps_return_store =
+      match TextualDecls.lang decls with Lang.C | Lang.Java -> true | _ -> false
+    in
     let ret, sil_instrs =
       match List.rev sil_instrs with
-      | (Sil.Store {e2} as last) :: rev_before when instr_is_return last ->
+      | (Sil.Store {e2} as last) :: rev_before
+        when instr_is_return last && (to_exit || not keeps_return_store) ->
           (Some e2, List.rev rev_before)
       | _ when to_exit -> (
         match split_at_last_return sil_instrs with
-        | Some (before, e2, after) ->
+        | Some (before, e2, after)
+          when (not keeps_return_store)
+               || List.for_all after ~f:(function Sil.Metadata _ -> true | _ -> false) ->
             (Some e2, before @ after)
-        | None ->
+        | Some _ | None ->
+            (* in C and Java, a store to [return] followed by other instructions than metadata (the
+               destructors C++ injects at a return) stays in place, and the block ends with the
+               empty [jmp] that falls into the exit node: as a [ret], the store would move after
+               them *)
             (None, sil_instrs) )
       | _ ->
           (None, sil_instrs)

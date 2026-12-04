@@ -1217,6 +1217,17 @@ let restore_ssa_transform pdesc assigned_at_least_twice =
 
 let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDesc.t) errors :
     ProcDesc.t * error list =
+  let globals_types =
+    (* in C and Java, [return] names the SIL return variable of the procedure, which is not
+       declared *)
+    match (TextualDecls.lang decls, pdesc.procdecl.result_type.typ) with
+    | _, Void ->
+        globals_types
+    | (Lang.C | Lang.Java), result_typ ->
+        VarName.Map.add (VarName.of_string "return") result_typ globals_types
+    | _ ->
+        globals_types
+  in
   let vars_with_params =
     match
       List.fold2 pdesc.params (ProcDesc.formals pdesc)

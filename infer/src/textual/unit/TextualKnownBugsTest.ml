@@ -801,6 +801,7 @@ let%expect_test "known bug T17m: the SIL return variable is not declared" =
   |> ignore ;
   export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"return") ;
   [%expect {|
+          store &return <- n0:*int @?
     --
     ACCEPTED
     |}]

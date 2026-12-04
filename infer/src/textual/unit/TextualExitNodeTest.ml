@@ -99,7 +99,8 @@ let%expect_test "a void procedure ends with ret null" =
     |}]
 
 
-let%expect_test "a return value stored before a later call becomes the ret expression" =
+let%expect_test
+    "a return value stored before a later call stays before it, the block falls into exit" =
   let cfg = Cfg.create () in
   let x = Pvar.mk (Mangled.from_string "x") (Procname.from_string_c_fun "h") in
   let ret = Pvar.get_ret_pvar (Procname.from_string_c_fun "h") in
@@ -117,8 +118,9 @@ let%expect_test "a return value stored before a later call becomes the ret expre
     define h() : int {
       local x: int
       #node_0: @?
+          store &return <- 1:int @?
           n0 = g(&x) @?
-          ret 1 @?
+          jmp  @?
     h: exit node reachable
     |}]
 
