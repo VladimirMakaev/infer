@@ -310,7 +310,7 @@ let%expect_test "known bug F8: a Java method does not come back with its own pro
     {|
     C.m(int):int (defined)
     -- after the round trip
-    C.m_I(C,int):int (defined)
+    C.m(int):int (defined)
     |}]
 
 

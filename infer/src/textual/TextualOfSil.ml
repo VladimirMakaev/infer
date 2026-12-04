@@ -180,51 +180,12 @@ module ConstBridge = struct
 end
 
 let mangle_java_procname jpname =
-  let method_name =
-    match Procname.Java.get_method jpname with "<init>" -> "__sil_java_constructor" | s -> s
-  in
-  let parameter_types = Procname.Java.get_parameters jpname in
-  let rec pp_java_typ f ({desc} : SilTyp.t) =
-    let string_of_int (i : SilTyp.ikind) =
-      match i with
-      | IInt ->
-          "I"
-      | IBool ->
-          "B"
-      | ISChar ->
-          "C"
-      | IUShort ->
-          "S"
-      | ILong ->
-          "L"
-      | IShort ->
-          "S"
-      | _ ->
-          unsupported "Java integer kind %s" (SilTyp.ikind_to_string i)
-    in
-    let string_of_float (float : SilTyp.fkind) =
-      match float with FFloat -> "F" | FDouble -> "D" | _ -> unsupported "Java float kind"
-    in
-    match desc with
-    | Tint ik ->
-        F.pp_print_string f (string_of_int ik)
-    | Tfloat fk ->
-        F.pp_print_string f (string_of_float fk)
-    | Tvoid ->
-        unsupported "Java void parameter type"
-    | Tptr (typ, _) ->
-        pp_java_typ f typ
-    | Tstruct (JavaClass java_class_name) ->
-        JavaClassName.pp_with_verbosity ~verbose:true f java_class_name
-    | Tarray {elt} ->
-        F.fprintf f "A__%a" pp_java_typ elt
-    | _ ->
-        unsupported "Java parameter type"
-  in
-  let rec pp_java_types fmt l =
-    match l with [] -> () | typ :: q -> F.fprintf fmt "_%a%a" pp_java_typ typ pp_java_types q
-  in
-  F.asprintf "%s%a" method_name pp_java_types parameter_types
+  let method_name = Procname.Java.get_method jpname in
+  match TextualJavaName.to_textual ~method_name (Procname.Java.get_parameters jpname) with
+  | Some name ->
+      name
+  | None ->
+      unsupported "Java parameter type in %a" Procname.pp (Procname.Java jpname)
 
 
 module ProcDeclBridge = struct

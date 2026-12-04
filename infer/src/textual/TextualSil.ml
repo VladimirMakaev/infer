@@ -463,7 +463,23 @@ module ProcDeclBridge = struct
           | None ->
               SilProcname.Java.Non_Static
         in
-        SilProcname.make_java ~class_name ~return_type ~method_name ~parameters:formals_types ~kind
+        (* the receiver of an instance method is its first formal, a pointer to its class: it is
+           not a parameter of the Java procname *)
+        let parameters =
+          match (kind, formals_types) with
+          | Non_Static, {desc= Tptr ({desc= Tstruct receiver}, _)} :: parameters
+            when SilTyp.Name.equal receiver class_name ->
+              parameters
+          | _ ->
+              formals_types
+        in
+        let method_name = TextualJavaName.of_textual method_name parameters in
+        (* as in the Java frontend, a constructor's procname has no return type *)
+        let return_type =
+          if String.equal method_name SilProcname.Java.constructor_method_name then None
+          else return_type
+        in
+        SilProcname.make_java ~class_name ~return_type ~method_name ~parameters ~kind
         |> SilStruct.mk_tenv_method
     | Hack ->
         let class_name = hack_class_name_to_sil t.qualified_name.enclosing_class in
