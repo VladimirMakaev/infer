@@ -61,6 +61,7 @@ BUILD_SYSTEMS_TESTS += \
   incremental_analysis_file_level_change \
   incremental_analysis_invalidate_only \
   incremental_analysis_remove_file \
+  incremental_analysis_repeated_recapture \
 
 ifeq ($(BUILD_CPU),x86_64)
 BUILD_SYSTEM_TESTS += assembly

@@ -1,0 +1,8 @@
+src/sibling_edit.c
+src/noop_recapture.c
+src/removed_definition.c
+src/moved_to.c
+src/header_to.c
+src/early_from.c
+src/early_to.c
+src/late_from.c
