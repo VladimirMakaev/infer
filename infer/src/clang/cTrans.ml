@@ -1356,7 +1356,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | [s1; s2], _, `Comma ->
         let ({control= {instrs}} as res_trans) =
           CTrans_utils.PriorityNode.force_sequential sil_loc node_name trans_state stmt_info
-            ~mk_first_opt:(fun trans_state _ -> Some (instruction trans_state s1))
+            ~mk_first_opt:(fun trans_state _ ->
+              (* The left operand's value is discarded: it must not initialize the destination of
+                 the whole expression, e.g. the reference returned by [return (b && f(), x);]. *)
+              Some (instruction {trans_state with var_exp_typ= None} s1) )
             ~mk_second:(fun trans_state _ -> instruction trans_state s2)
             ~mk_return:(fun ~fst:_ ~snd -> snd.return)
         in
@@ -5955,9 +5958,15 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             in
             destroy_all stmt_info (trans_result :: trans_results_acc) trans_state temporaries )
     in
-    L.debug Capture Verbose "Destroying [%a] in state %a@\n" CContext.CXXTemporarySet.pp temporaries
-      pp_trans_state trans_state ;
-    match destroy_all stmt_info [] trans_state (CContext.CXXTemporarySet.elements temporaries) with
+    L.debug Capture Verbose "Destroying [%a] in state %a@\n"
+      (Pp.seq ~sep:"," CContext.CXXTemporarySet.pp_element)
+      temporaries pp_trans_state trans_state ;
+    (* [temporaries] are in construction order and [destroy_all] wires the last one first, so they
+       are destroyed in the reverse order of their construction, except that conditionally
+       constructed temporaries are still destroyed before unconditional ones: the destructor of an
+       unconditional temporary stays a pending instruction, which ends up after the nodes of the
+       guarded destructors *)
+    match destroy_all stmt_info [] trans_state temporaries with
     | [] ->
         expr_trans_result
     | _ :: _ as destr_trans_results ->
@@ -5965,6 +5974,44 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         PriorityNode.compute_results_to_parent trans_state sil_loc (Destruction destr_kind)
           stmt_info ~return:expr_trans_result.return
           (expr_trans_result :: destr_trans_results)
+
+
+  (** The temporaries of a full expression in the order its translation constructs them: the
+      translator, not the syntax, decides the evaluation order (e.g. the right operand of an
+      assignment first). A temporary is constructed where the translated code, in control-flow
+      order, first uses it in an instruction other than metadata. A temporary with no such use, e.g.
+      of an empty class with a trivial default constructor, comes last and so is destroyed first. *)
+  and temporaries_in_construction_order succ_nodes {control= {root_nodes; instrs}} temporaries =
+    let stop = Procdesc.NodeSet.of_list succ_nodes in
+    let visited = Procdesc.NodeHashSet.create 16 in
+    let rec reverse_postorder acc node =
+      if Procdesc.NodeSet.mem node stop || Procdesc.NodeHashSet.mem visited node then acc
+      else (
+        Procdesc.NodeHashSet.add node visited ;
+        node :: List.fold (Procdesc.Node.get_succs node) ~init:acc ~f:reverse_postorder )
+    in
+    let first_use = ref Pvar.Map.empty in
+    let next_rank = ref 0 in
+    let record (instr : Sil.instr) =
+      match instr with
+      | Metadata _ ->
+          ()
+      | Load _ | Store _ | Prune _ | Call _ ->
+          List.iter (Sil.exps_of_instr instr) ~f:(fun exp ->
+              Sequence.iter (Exp.program_vars exp) ~f:(fun pvar ->
+                  if not (Pvar.Map.mem pvar !first_use) then (
+                    first_use := Pvar.Map.add pvar !next_rank !first_use ;
+                    incr next_rank ) ) )
+    in
+    (* instructions not yet placed in a node end up after the expression's nodes *)
+    List.iter (List.fold root_nodes ~init:[] ~f:reverse_postorder) ~f:(fun node ->
+        Instrs.iter (Procdesc.Node.get_instrs node) ~f:record ) ;
+    List.iter instrs ~f:record ;
+    let rank {CContext.pvar} =
+      Pvar.Map.find_opt pvar !first_use |> Option.value ~default:Int.max_value
+    in
+    CContext.CXXTemporarySet.elements temporaries
+    |> List.stable_sort ~compare:(fun t1 t2 -> Int.compare (rank t1) (rank t2))
 
 
   and exprWithCleanups_trans trans_state stmt_info stmt_list =
@@ -6055,7 +6102,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     let result =
       add_cxx_temporaries_dtor_calls Procdesc.Node.DestrTemporariesCleanup init_then_sub_expr_result
-        trans_state stmt_info temporaries_to_destroy
+        trans_state stmt_info
+        (temporaries_in_construction_order trans_state.succ_nodes sub_expr_result
+           temporaries_to_destroy )
     in
     if List.is_empty result.control.cxx_temporary_markers_set then result
     else
