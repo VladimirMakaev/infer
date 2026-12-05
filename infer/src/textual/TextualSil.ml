@@ -662,9 +662,19 @@ module ProcDeclBridge = struct
           | _ ->
               None
         in
+        (* a method declared from a call has the receiver type of the call's argument, which may be
+           a subclass of [class_name]: a first formal of another class is the receiver when
+           dropping it is what prints as [parameters_string] *)
+        let without_first =
+          match formals with Some _ :: parameters -> Some parameters | _ -> None
+        in
         (* the formals of a static method are its parameters *)
         let parameters =
-          match List.find (Option.to_list without_this @ [formals]) ~f:prints_as with
+          match
+            List.find
+              (Option.to_list without_this @ [formals] @ Option.to_list without_first)
+              ~f:prints_as
+          with
           | Some parameters ->
               parameters
           | None ->
