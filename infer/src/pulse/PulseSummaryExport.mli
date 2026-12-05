@@ -13,6 +13,43 @@ val export : SummaryExportCommon.ctx -> PulseSummary.t -> Jsonsummary_t.pulse_se
 
 (** only used for unit tests *)
 module Testing : sig
+  type bounds =
+    { max_work: int  (** work units per disjunct *)
+    ; max_values: int  (** values to number *)
+    ; max_block_vars: int  (** values of a component of the linear equalities' rows *)
+    ; max_block_rows: int  (** rows of such a component *)
+    ; max_hadamard: int  (** bits of a Hadamard bound of such a component's minors *)
+    ; max_component: int  (** values of a tied component *)
+    ; max_memo: int  (** bytes of the memos, as estimated *)
+    ; max_input_bits: int  (** bits of a number of the facts, numerator or denominator *) }
+
+  val default_bounds : bounds
+  (** the bounds of section 12.3 *)
+
+  val with_bounds : bounds -> (unit -> 'a) -> 'a
+  (** [with_bounds b f] runs [f] with the bounds [b] *)
+
+  val signature_block_work : PulseFormulaAtom.t list -> int
+  (** the work a signature is charged for the largest block of the linear equalities among the atoms
+      (section 12.3) *)
+
+  val input_too_wide : PulseFormulaAtom.t list -> bool
+  (** whether a number of the atoms is too wide to compute with (section 12.3) *)
+
+  val widest_reading : PulseFormulaAtom.t list -> int
+  (** the most bits of a numerator or denominator that reading the atoms' rows meets *)
+
+  val count_work : (unit -> 'a) -> 'a * int
+  (** [count_work f] runs [f] counting the work its reductions do: each rational operation weighed
+      by the product of its operands' sizes in 64-bit words *)
+
+  val signature_check : PulseFormulaAtom.t list -> (int * int) list
+  (** per block of the atoms' linear equalities: what a signature on it is charged, and the work its
+      two reductions count with every value kept *)
+
+  val initial_check : PulseFormulaAtom.t list -> int * int
+  (** what the reductions before the search are charged, and the work they count *)
+
   val with_raw_order_reversed : (unit -> 'a) -> 'a
   (** [f ()] with the raw orders reversed, as [--summary-export-reverse-raw-order] reverses them *)
 
