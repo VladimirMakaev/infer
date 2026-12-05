@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The ONE hand repair the generated Rocq file needs to be accepted by Rocq 9.0.
+"""The hand repairs the generated Rocq file needs to be accepted by Rocq 9.0 (1 and 2 below; 3, at the end, for the
+`view` accessor).
 
 rocq-of-ocaml emits `Fixpoint abduce_eq` because the OCaml is `let rec`, but the only
 recursive call is `abduce_eq a2 a1` - arguments SWAPPED - so there is no structurally
@@ -49,6 +50,38 @@ t = t  # obligation discharged automatically by Program's default tactic
 ANCHOR2 = 'Require Import Unop.\n'
 assert t.count(ANCHOR2) == 1
 t = t.replace(ANCHOR2, ANCHOR2 + 'From Stdlib Require Import Program.Wf.\nFrom Stdlib Require Import Lia.\n')
+
+# HAND REPAIR 3: the read-only `view` accessor (a report-time export accessor, no part of the
+# domain's soundness and named by no theorem). OCaml tells its constructors apart from
+# Unsafe.Between/Outside by type, and lets the type share the function's name; Rocq does
+# neither ("Between already exists": `Include Unsafe` already exports both constructors, and
+# `Inductive view` would clash with `Definition view`). So the TYPE and its CONSTRUCTORS are
+# renamed in the generated text; the function keeps its name and its body is unchanged.
+OLD_VIEW = """Inductive view : Set :=
+| Between : option IntLit.t -> option IntLit.t -> view
+| Outside : IntLit.t -> IntLit.t -> view.
+
+Definition view (t_value : t) : view :=
+"""
+NEW_VIEW = """(* HAND REPAIR 3: type and constructors renamed (Rocq has no type-directed constructor
+   disambiguation, and the type cannot share the function's name).  See repair.py. *)
+Inductive view_kind : Set :=
+| View_between : option IntLit.t -> option IntLit.t -> view_kind
+| View_outside : IntLit.t -> IntLit.t -> view_kind.
+
+Definition view (t_value : t) : view_kind :=
+"""
+OLD_ARMS = """  | Unsafe.Between lo hi => Between (int_opt lo) (int_opt hi)
+  | Unsafe.Outside lo hi => Outside lo hi
+  end.
+"""
+NEW_ARMS = """  | Unsafe.Between lo hi => View_between (int_opt lo) (int_opt hi)
+  | Unsafe.Outside lo hi => View_outside lo hi
+  end.
+"""
+assert t.count(OLD_VIEW) == 1, 'repair 3: the generated view type/head is not the reviewed text'
+assert t.count(OLD_ARMS) == 1, 'repair 3: the generated view arms are not the reviewed text'
+t = t.replace(OLD_VIEW, NEW_VIEW).replace(OLD_ARMS, NEW_ARMS)
 
 p.write_text(t)
 print('repaired:', p)
