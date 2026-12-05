@@ -18,6 +18,6 @@ Printf.sprintf
  (inline_tests
   (executable
    (link_flags -cclib -lTreeSitterFrontend_stubs %s %s))))|}
-  (if_platform_env "-linkall -cclib -lppx_inline_test_runner_lib_stubs")
+  (if_platform_env "-linkall -cclib -lppx_inline_test_runner_lib_stubs" ~else_:"-linkall")
   platform_linking_flags
 |> Jbuild_plugin.V1.send
