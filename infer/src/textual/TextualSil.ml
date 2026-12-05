@@ -1405,6 +1405,37 @@ module ProcDescBridge = struct
       Cfg.create_proc_desc cfgs attributes |> ignore
 
 
+  (* As the clang frontend does, record in [globals] the declared type of each global array or
+     struct the procedure names: BufferOverrun reads it to see a global array as an array. The
+     initializer of a global does not record that global: the frontend defines it there rather than
+     naming it. *)
+  let add_globals lang decls_env pdesc =
+    let pname = SilProcdesc.get_proc_name pdesc in
+    let is_own_initializer pvar =
+      Option.exists (SilPvar.get_initializer_pname pvar) ~f:(SilProcname.equal pname)
+    in
+    let declared =
+      TextualDecls.fold_globals decls_env ~init:SilPvar.Map.empty ~f:(fun acc _ global ->
+          let typ = TypBridge.to_sil lang global.Global.typ in
+          match typ.SilTyp.desc with
+          | Tarray _ | Tstruct _ ->
+              SilPvar.Map.add (GlobalBridge.to_sil global) typ acc
+          | _ ->
+              acc )
+    in
+    if not (SilPvar.Map.is_empty declared) then
+      SilProcdesc.fold_instrs pdesc ~init:SilPvar.Set.empty ~f:(fun seen _ instr ->
+          List.fold (Sil.exps_of_instr instr) ~init:seen ~f:(fun seen exp ->
+              Sequence.fold (SilExp.program_vars exp) ~init:seen ~f:(fun seen pvar ->
+                  match SilPvar.Map.find_opt pvar declared with
+                  | Some typ when not (SilPvar.Set.mem pvar seen || is_own_initializer pvar) ->
+                      SilProcdesc.add_global pdesc pvar typ ;
+                      SilPvar.Set.add pvar seen
+                  | _ ->
+                      seen ) ) )
+      |> ignore
+
+
   let to_sil lang decls_env cfgs pdesc =
     let ({procdecl; nodes; start; exit_loc} as pdesc : ProcDesc.t) =
       if Lang.is_c lang then ClangParameterNames.rename pdesc else pdesc
@@ -1493,7 +1524,8 @@ module ProcDescBridge = struct
        nodes were created in *)
     if Lang.is_c lang || Lang.equal lang Java then
       List.iter nodes ~f:(fun (node : Node.t) -> set_succs (Hashtbl.find node_map node.label.value))
-    else Hashtbl.iter (fun _ data -> set_succs data) node_map
+    else Hashtbl.iter (fun _ data -> set_succs data) node_map ;
+    if Lang.is_c lang then add_globals lang decls_env pdesc
 end
 
 module ModuleBridge = struct

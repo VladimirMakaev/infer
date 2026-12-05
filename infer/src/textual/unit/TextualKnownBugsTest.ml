@@ -521,7 +521,9 @@ let%expect_test "known bug F12: a variadic callee is declared with the arity of 
     |}]
 
 
-let%expect_test "known bug F12: a C global is declared with type void" =
+(* a global array or struct is declared with the type the clang frontend records in the [globals]
+   of the procedures that name it (TextualCGlobalsTest); the frontend records no type for a scalar *)
+let%expect_test "known bug F12: a C scalar global is declared with type void" =
   let cfg = new_cfg () in
   let f = c_fun "f" in
   let n0 = fresh () in

@@ -941,6 +941,35 @@ module ModuleBridge = struct
               (SilProcdesc.get_attributes pdesc).ProcAttributes.is_clang_variadic
               || not (IString.Set.mem (name_of procdecl) declared)
             then TextualDecls.declare_proc env (Decl procdecl) ) ) ;
+    (* A C global is declared [void], since a SIL variable has no type, except a global array or
+       struct: the clang frontend records its declared type in the [globals] of each procedure that
+       names it, and TextualSil rebuilds them from it. A global recorded with two types keeps
+       [void], and so does one whose type is printed in parentheses (an array of pointers): after
+       an attribute, the lexer reads [.attr (] as a call. *)
+    if Lang.is_c lang then (
+      let typs = VarName.Hashtbl.create 16 in
+      Cfg.fold_sorted cfg ~init:() ~f:(fun () pdesc ->
+          List.iter (SilProcdesc.get_globals pdesc) ~f:(fun (pvar, typ) ->
+              let name = VarNameBridge.of_pvar lang pvar in
+              match VarName.Hashtbl.find_opt typs name with
+              | None ->
+                  VarName.Hashtbl.replace typs name (Some typ)
+              | Some (Some typ') when not (SilTyp.equal typ typ') ->
+                  VarName.Hashtbl.replace typs name None
+              | Some _ ->
+                  () ) ) ;
+      VarName.Hashtbl.iter
+        (fun name typ ->
+          match (typ, TextualDecls.get_global env name) with
+          | Some typ, Some ({typ= Void} as global) -> (
+            match TypBridge.of_sil typ with
+            | typ when not (String.is_prefix (F.asprintf "%a" Typ.pp typ) ~prefix:"(") ->
+                TextualDecls.declare_global env {global with typ}
+            | _ | (exception Unsupported _) ->
+                () )
+          | _ ->
+              () )
+        typs ) ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
        Skip dummy structs and structs not defined in the current source file. *)
