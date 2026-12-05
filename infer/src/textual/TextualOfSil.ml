@@ -456,7 +456,16 @@ module StructBridge = struct
         None
 
 
-  let of_sil ?sil_name name (sil_struct : SilStruct.t) =
+  (* the SIL annotations without parameters of a C or C++ struct (a C++ class, a thread-safety
+     capability, a dense scalar layout), as [.annot] attributes; read back by TextualSil *)
+  let annotations lang (sil_struct : SilStruct.t) =
+    if Lang.is_c lang then
+      List.filter_map sil_struct.annots ~f:(fun ({class_name; parameters} : Annot.t) ->
+          Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
+    else []
+
+
+  let of_sil ~lang ?sil_name name (sil_struct : SilStruct.t) =
     let of_sil_field {SilStruct.name= fieldname; typ= sil_typ; annot} =
       let typ = TypBridge.of_sil sil_typ in
       FieldDeclBridge.of_sil
@@ -469,6 +478,7 @@ module StructBridge = struct
     let attributes =
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
       @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
+      @ annotations lang sil_struct
     in
     {name; supers; fields; attributes}
 end
@@ -529,7 +539,7 @@ module ExpBridge = struct
             let empty_struct : Struct.t = {name= tname; supers= []; fields= []; attributes= []} in
             TextualDecls.declare_struct decls empty_struct
         | Some struct_ ->
-            StructBridge.of_sil ~sil_name:sil_tname tname struct_
+            StructBridge.of_sil ~lang ~sil_name:sil_tname tname struct_
             |> TextualDecls.declare_struct decls )
 
 
@@ -1268,7 +1278,7 @@ module ModuleBridge = struct
             match TypeNameBridge.of_sil sil_tname with
             | tname ->
                 if Option.is_none (TextualDecls.get_struct env tname) then
-                  StructBridge.of_sil ~sil_name:sil_tname tname sil_struct
+                  StructBridge.of_sil ~lang ~sil_name:sil_tname tname sil_struct
                   |> TextualDecls.declare_struct env
             | exception Unsupported msg ->
                 L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"

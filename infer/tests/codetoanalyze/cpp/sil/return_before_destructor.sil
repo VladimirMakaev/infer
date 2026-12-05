@@ -18,9 +18,11 @@ declare .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_des
 
 declare .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(*Guard) : void
 
-type Bump = {p: *int}
+type Bump = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
+p: *int}
 
-type Guard = {p: *int}
+type Guard = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
+p: *int}
 
 define .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
   #node_3: @[15:13]

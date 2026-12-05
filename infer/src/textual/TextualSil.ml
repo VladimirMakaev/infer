@@ -839,6 +839,12 @@ module FieldDeclBridge = struct
       field.qualified_name.name.value
 end
 
+(** the SIL annotations written as [.annot] attributes of a result or formal type, or of a struct *)
+let annotations_of attributes : Annot.Item.t =
+  List.filter_map attributes ~f:Attr.find_annot
+  |> List.map ~f:(fun class_name -> {Annot.class_name; parameters= []})
+
+
 module StructBridge = struct
   open Struct
 
@@ -894,6 +900,7 @@ module StructBridge = struct
     let annots =
       List.filter_map attributes ~f:(fun attr ->
           if Attr.is_final attr then Some Annot.final else None )
+      @ annotations_of attributes
     in
     (* the Java frontend records no source file for a class (only clang does, for incremental
        analysis); a Java class read back from Textual must not get one either *)
@@ -1691,12 +1698,6 @@ module ClangParameterNames = struct
       in
       {pdesc with params= List.map params ~f:var; nodes}
 end
-
-(** the SIL annotations written as [.annot] attributes of a result or formal type *)
-let annotations_of attributes : Annot.Item.t =
-  List.filter_map attributes ~f:Attr.find_annot
-  |> List.map ~f:(fun class_name -> {Annot.class_name; parameters= []})
-
 
 module ProcDescBridge = struct
   open ProcDesc

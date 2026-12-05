@@ -8,7 +8,7 @@
 
 .source_file = "struct.c" @?
 
-type point = {x: int; y: int}
+type point = .annot = "__infer_dense_scalar_layout" {x: int; y: int}
 
 define set_y(p: *point, v: int) : void { @[15:1]
   #node_3: @[15:38]

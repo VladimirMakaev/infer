@@ -16,9 +16,10 @@ declare .plain_name = "isZero" X<3>.`isZero(16961005656654970803)`(.lvalue_refer
 
 declare .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(.lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
-type X<3> = {}
+type X<3> = .annot = "Cpp-Class" {}
 
-type `lambda_constexpr_template.cpp:22_HASH` = {}
+type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" {
+}
 
 define .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
   #node_3: @[22:15]
