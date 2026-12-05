@@ -2199,9 +2199,9 @@ module Module = struct
   let pp ?(show_location = false) fmt module_ =
     let quote =
       match lang_opt module_ with
-      | Some (C | Java | ObjectiveC) ->
+      | Some (C | Java | ObjectiveC | Rust) ->
           true
-      | Some (Hack | Python | Rust | Swift) | None ->
+      | Some (Hack | Python | Swift) | None ->
           false
     in
     let previous = !quote_names in

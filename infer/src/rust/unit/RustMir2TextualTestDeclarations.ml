@@ -49,8 +49,8 @@ fn main() {
       local var_0: void, eleven_1: int, var_2: int
       #node_0:
           store &var_0 <- null:void
-          n0:int = load &GLOBAL@dummy::X
-          n1:int = load &GLOBAL@dummy::Y
+          n0:int = load &`GLOBAL@dummy::X`
+          n1:int = load &`GLOBAL@dummy::Y`
           store &var_2 <- __sil_plusa_int(n0, n1):int
           n2:int = load &var_2
           store &eleven_1 <- n2:int
@@ -72,7 +72,7 @@ fn main() {
     define dummy::Y() : int {
       local var_0: int
       #node_0:
-          n0:int = load &GLOBAL@dummy::X
+          n0:int = load &`GLOBAL@dummy::X`
           n1 = dummy::succ(n0)
           store &var_0 <- n1:int
           jmp node_2
@@ -87,7 +87,7 @@ fn main() {
 
     }
 
-    global GLOBAL@dummy::X: int = [Some dummy::X()]
+    global `GLOBAL@dummy::X`: int = [Some dummy::X()]
 
-    global GLOBAL@dummy::Y: int = [Some dummy::Y()]
+    global `GLOBAL@dummy::Y`: int = [Some dummy::Y()]
     |}]

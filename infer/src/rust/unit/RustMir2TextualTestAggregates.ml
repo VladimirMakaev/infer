@@ -26,30 +26,30 @@ fn main() {
     .source_language = "Rust"
 
     define dummy::main() : void {
-      local var_0: void, x_1: __infer_rust_tuple_class<int,int>, one_2: int, two_3: int, var_4: int, var_5: int
+      local var_0: void, x_1: __infer_rust_tuple_class<`int`,`int`>, one_2: int, two_3: int, var_4: int, var_5: int
       #node_0:
           store &var_0 <- null:void
-          store &x_1.__infer_rust_tuple_class<int,int>.0 <- 1:int
-          store &x_1.__infer_rust_tuple_class<int,int>.1 <- 2:int
-          n0:int = load &x_1.__infer_rust_tuple_class<int,int>.0
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`0` <- 1:int
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`1` <- 2:int
+          n0:int = load &x_1.__infer_rust_tuple_class<`int`,`int`>.`0`
           store &one_2 <- n0:int
-          n1:int = load &x_1.__infer_rust_tuple_class<int,int>.1
+          n1:int = load &x_1.__infer_rust_tuple_class<`int`,`int`>.`1`
           store &two_3 <- n1:int
           n2:int = load &two_3
           store &var_4 <- n2:int
           n3:int = load &var_4
-          store &x_1.__infer_rust_tuple_class<int,int>.0 <- n3:int
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`0` <- n3:int
           n4:int = load &one_2
           store &var_5 <- n4:int
           n5:int = load &var_5
-          store &x_1.__infer_rust_tuple_class<int,int>.1 <- n5:int
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`1` <- n5:int
           store &var_0 <- null:void
           n6:void = load &var_0
           ret n6
 
     }
 
-    type __infer_rust_tuple_class<int,int> = {0: int; 1: int}
+    type __infer_rust_tuple_class<`int`,`int`> = {`0`: int; `1`: int}
     |}]
 
 
@@ -270,7 +270,7 @@ fn main() {
           store &var_3 <- &adder_1:.rust_mut = "const" .rust_pointer = "reference" *dummy::Adder
           n0 = __rust_retag(&var_3, &adder_1, 0)
           n1:.rust_mut = "const" .rust_pointer = "reference" *dummy::Adder = load &var_3
-          n2 = dummy::{dummy::Adder}::add(n1, 1, 2)
+          n2 = `dummy::{dummy::Adder}::add`(n1, 1, 2)
           store &three_2 <- n2:int
           jmp node_2
           .handlers node_1
@@ -285,7 +285,7 @@ fn main() {
 
     }
 
-    define dummy::{dummy::Adder}::add(self_1: .rust_mut = "const" .rust_pointer = "reference" *dummy::Adder, a_2: int, b_3: int) : int {
+    define `dummy::{dummy::Adder}::add`(self_1: .rust_mut = "const" .rust_pointer = "reference" *dummy::Adder, a_2: int, b_3: int) : int {
       local var_0: int, var_4: int, var_5: int, var_6: int
       #node_0:
           n0:int = load &a_2
@@ -322,27 +322,27 @@ struct Foo {
     {|
     .source_language = "Rust"
 
-    type dummy::Foo = {array: int[]; tuple: __infer_rust_tuple_class<int,int>}
+    type dummy::Foo = {array: int[]; tuple: __infer_rust_tuple_class<`int`,`int`>}
 
     define dummy::main() : void {
-      local var_0: void, x_1: dummy::Foo, var_2: int[], var_3: __infer_rust_tuple_class<int,int>
+      local var_0: void, x_1: dummy::Foo, var_2: int[], var_3: __infer_rust_tuple_class<`int`,`int`>
       #node_0:
           store &var_0 <- null:void
           store &var_2[0] <- 1:int
           store &var_2[1] <- 2:int
-          store &var_3.__infer_rust_tuple_class<int,int>.0 <- 3:int
-          store &var_3.__infer_rust_tuple_class<int,int>.1 <- 4:int
+          store &var_3.__infer_rust_tuple_class<`int`,`int`>.`0` <- 3:int
+          store &var_3.__infer_rust_tuple_class<`int`,`int`>.`1` <- 4:int
           n0:int[] = load &var_2
           store &x_1.dummy::Foo.array <- n0:int[]
-          n1:__infer_rust_tuple_class<int,int> = load &var_3
-          store &x_1.dummy::Foo.tuple <- n1:__infer_rust_tuple_class<int,int>
+          n1:__infer_rust_tuple_class<`int`,`int`> = load &var_3
+          store &x_1.dummy::Foo.tuple <- n1:__infer_rust_tuple_class<`int`,`int`>
           store &var_0 <- null:void
           n2:void = load &var_0
           ret n2
 
     }
 
-    type __infer_rust_tuple_class<int,int> = {0: int; 1: int}
+    type __infer_rust_tuple_class<`int`,`int`> = {`0`: int; `1`: int}
     |}]
 
 
@@ -363,41 +363,41 @@ fn main() {
     .source_language = "Rust"
 
     define dummy::main() : void {
-      local var_0: void, x_1: __infer_rust_tuple_class<int,int>, y_2: __infer_rust_tuple_class<int,int>, z_3: __infer_rust_tuple_class<int[],int[]>, var_4: int[], var_5: int[], aa_6: __infer_rust_tuple_class<__infer_rust_tuple_class<int,int,int>,__infer_rust_tuple_class<int,int,int>>, var_7: __infer_rust_tuple_class<int,int,int>, var_8: __infer_rust_tuple_class<int,int,int>
+      local var_0: void, x_1: __infer_rust_tuple_class<`int`,`int`>, y_2: __infer_rust_tuple_class<`int`,`int`>, z_3: __infer_rust_tuple_class<`int[]`,`int[]`>, var_4: int[], var_5: int[], aa_6: __infer_rust_tuple_class<`__infer_rust_tuple_class<int,int,int>`,`__infer_rust_tuple_class<int,int,int>`>, var_7: __infer_rust_tuple_class<`int`,`int`,`int`>, var_8: __infer_rust_tuple_class<`int`,`int`,`int`>
       #node_0:
           store &var_0 <- null:void
-          store &x_1.__infer_rust_tuple_class<int,int>.0 <- 1:int
-          store &x_1.__infer_rust_tuple_class<int,int>.1 <- 2:int
-          store &y_2.__infer_rust_tuple_class<int,int>.0 <- 2:int
-          store &y_2.__infer_rust_tuple_class<int,int>.1 <- 3:int
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`0` <- 1:int
+          store &x_1.__infer_rust_tuple_class<`int`,`int`>.`1` <- 2:int
+          store &y_2.__infer_rust_tuple_class<`int`,`int`>.`0` <- 2:int
+          store &y_2.__infer_rust_tuple_class<`int`,`int`>.`1` <- 3:int
           store &var_4[0] <- 3:int
           store &var_5[0] <- 4:int
           n0:int[] = load &var_4
-          store &z_3.__infer_rust_tuple_class<int[],int[]>.0 <- n0:int[]
+          store &z_3.__infer_rust_tuple_class<`int[]`,`int[]`>.`0` <- n0:int[]
           n1:int[] = load &var_5
-          store &z_3.__infer_rust_tuple_class<int[],int[]>.1 <- n1:int[]
-          store &var_7.__infer_rust_tuple_class<int,int,int>.0 <- 1:int
-          store &var_7.__infer_rust_tuple_class<int,int,int>.1 <- 2:int
-          store &var_7.__infer_rust_tuple_class<int,int,int>.2 <- 3:int
-          store &var_8.__infer_rust_tuple_class<int,int,int>.0 <- 4:int
-          store &var_8.__infer_rust_tuple_class<int,int,int>.1 <- 5:int
-          store &var_8.__infer_rust_tuple_class<int,int,int>.2 <- 6:int
-          n2:__infer_rust_tuple_class<int,int,int> = load &var_7
-          store &aa_6.__infer_rust_tuple_class<__infer_rust_tuple_class<int,int,int>,__infer_rust_tuple_class<int,int,int>>.0 <- n2:__infer_rust_tuple_class<int,int,int>
-          n3:__infer_rust_tuple_class<int,int,int> = load &var_8
-          store &aa_6.__infer_rust_tuple_class<__infer_rust_tuple_class<int,int,int>,__infer_rust_tuple_class<int,int,int>>.1 <- n3:__infer_rust_tuple_class<int,int,int>
+          store &z_3.__infer_rust_tuple_class<`int[]`,`int[]`>.`1` <- n1:int[]
+          store &var_7.__infer_rust_tuple_class<`int`,`int`,`int`>.`0` <- 1:int
+          store &var_7.__infer_rust_tuple_class<`int`,`int`,`int`>.`1` <- 2:int
+          store &var_7.__infer_rust_tuple_class<`int`,`int`,`int`>.`2` <- 3:int
+          store &var_8.__infer_rust_tuple_class<`int`,`int`,`int`>.`0` <- 4:int
+          store &var_8.__infer_rust_tuple_class<`int`,`int`,`int`>.`1` <- 5:int
+          store &var_8.__infer_rust_tuple_class<`int`,`int`,`int`>.`2` <- 6:int
+          n2:__infer_rust_tuple_class<`int`,`int`,`int`> = load &var_7
+          store &aa_6.__infer_rust_tuple_class<`__infer_rust_tuple_class<int,int,int>`,`__infer_rust_tuple_class<int,int,int>`>.`0` <- n2:__infer_rust_tuple_class<`int`,`int`,`int`>
+          n3:__infer_rust_tuple_class<`int`,`int`,`int`> = load &var_8
+          store &aa_6.__infer_rust_tuple_class<`__infer_rust_tuple_class<int,int,int>`,`__infer_rust_tuple_class<int,int,int>`>.`1` <- n3:__infer_rust_tuple_class<`int`,`int`,`int`>
           store &var_0 <- null:void
           n4:void = load &var_0
           ret n4
 
     }
 
-    type __infer_rust_tuple_class<__infer_rust_tuple_class<int,int,int>,__infer_rust_tuple_class<int,int,int>> = {
-    0: __infer_rust_tuple_class<int,int,int>; 1: __infer_rust_tuple_class<int,int,int>}
+    type __infer_rust_tuple_class<`__infer_rust_tuple_class<int,int,int>`,`__infer_rust_tuple_class<int,int,int>`> = {
+    `0`: __infer_rust_tuple_class<`int`,`int`,`int`>; `1`: __infer_rust_tuple_class<`int`,`int`,`int`>}
 
-    type __infer_rust_tuple_class<int,int> = {0: int; 1: int}
+    type __infer_rust_tuple_class<`int`,`int`> = {`0`: int; `1`: int}
 
-    type __infer_rust_tuple_class<int,int,int> = {0: int; 1: int; 2: int}
+    type __infer_rust_tuple_class<`int`,`int`,`int`> = {`0`: int; `1`: int; `2`: int}
 
-    type __infer_rust_tuple_class<int[],int[]> = {0: int[]; 1: int[]}
+    type __infer_rust_tuple_class<`int[]`,`int[]`> = {`0`: int[]; `1`: int[]}
     |}]

@@ -533,28 +533,28 @@ let%expect_test "enum" =
     {|
     .source_language = "Rust"
 
-    type dummy::Types = {@discriminant: int}
+    type dummy::Types = {`@discriminant`: int}
 
-    type dummy::Types@Named extends dummy::Types = {@discriminant: int; id: int}
+    type `dummy::Types@Named` extends dummy::Types = {`@discriminant`: int; id: int}
 
-    type dummy::Types@Tuple extends dummy::Types = {@discriminant: int; 0: int; 1: int}
+    type `dummy::Types@Tuple` extends dummy::Types = {`@discriminant`: int; `0`: int; `1`: int}
 
-    type dummy::Types@Unit extends dummy::Types = {@discriminant: int}
+    type `dummy::Types@Unit` extends dummy::Types = {`@discriminant`: int}
 
-    type dummy::Types@Value extends dummy::Types = {@discriminant: int; 0: int}
+    type `dummy::Types@Value` extends dummy::Types = {`@discriminant`: int; `0`: int}
 
     define dummy::main() : void {
       local var_0: void, tunit_1: dummy::Types, tvalue_2: dummy::Types, ttype_3: dummy::Types, tname_4: dummy::Types
       #node_0:
           store &var_0 <- null:void
-          store &tunit_1.dummy::Types@Unit.@discriminant <- 0:int
-          store &tvalue_2.dummy::Types@Value.@discriminant <- 1:int
-          store &tvalue_2.dummy::Types@Value.0 <- 10:int
-          store &ttype_3.dummy::Types@Tuple.@discriminant <- 2:int
-          store &ttype_3.dummy::Types@Tuple.0 <- 20:int
-          store &ttype_3.dummy::Types@Tuple.1 <- 30:int
-          store &tname_4.dummy::Types@Named.@discriminant <- 3:int
-          store &tname_4.dummy::Types@Named.id <- 40:int
+          store &tunit_1.`dummy::Types@Unit`.`@discriminant` <- 0:int
+          store &tvalue_2.`dummy::Types@Value`.`@discriminant` <- 1:int
+          store &tvalue_2.`dummy::Types@Value`.`0` <- 10:int
+          store &ttype_3.`dummy::Types@Tuple`.`@discriminant` <- 2:int
+          store &ttype_3.`dummy::Types@Tuple`.`0` <- 20:int
+          store &ttype_3.`dummy::Types@Tuple`.`1` <- 30:int
+          store &tname_4.`dummy::Types@Named`.`@discriminant` <- 3:int
+          store &tname_4.`dummy::Types@Named`.id <- 40:int
           store &var_0 <- null:void
           n0:void = load &var_0
           ret n0
@@ -600,20 +600,20 @@ let%expect_test "enum" =
     {|
     .source_language = "Rust"
 
-    type dummy::Types = {@discriminant: int}
+    type dummy::Types = {`@discriminant`: int}
 
-    type dummy::Types@Named extends dummy::Types = {@discriminant: int; id: int}
+    type `dummy::Types@Named` extends dummy::Types = {`@discriminant`: int; id: int}
 
-    type dummy::Types@Tuple extends dummy::Types = {@discriminant: int; 0: int; 1: int}
+    type `dummy::Types@Tuple` extends dummy::Types = {`@discriminant`: int; `0`: int; `1`: int}
 
-    type dummy::Types@Unit extends dummy::Types = {@discriminant: int}
+    type `dummy::Types@Unit` extends dummy::Types = {`@discriminant`: int}
 
-    type dummy::Types@Value extends dummy::Types = {@discriminant: int; 0: int}
+    type `dummy::Types@Value` extends dummy::Types = {`@discriminant`: int; `0`: int}
 
     define dummy::get_value(t_1: dummy::Types) : int {
       local var_0: int, var_2: int, v_3: int, a_4: int, b_5: int, var_6: int, var_7: int, var_8: int, id_9: int
       #node_0:
-          store &var_2 <- &t_1.dummy::Types.@discriminant:int
+          store &var_2 <- &t_1.dummy::Types.`@discriminant`:int
           jmp Switch_0__otherwise, Switch_0__0, Switch_0__1, Switch_0__2, Switch_0__3
 
       #Switch_0__0:
@@ -653,7 +653,7 @@ let%expect_test "enum" =
           ret n8
 
       #node_2:
-          n9:int = load &t_1.dummy::Types@Value.0
+          n9:int = load &t_1.`dummy::Types@Value`.`0`
           store &v_3 <- n9:int
           n10:int = load &v_3
           store &var_0 <- n10:int
@@ -661,9 +661,9 @@ let%expect_test "enum" =
           ret n11
 
       #node_3:
-          n12:int = load &t_1.dummy::Types@Tuple.0
+          n12:int = load &t_1.`dummy::Types@Tuple`.`0`
           store &a_4 <- n12:int
-          n13:int = load &t_1.dummy::Types@Tuple.1
+          n13:int = load &t_1.`dummy::Types@Tuple`.`1`
           store &b_5 <- n13:int
           n14:int = load &a_4
           store &var_6 <- n14:int
@@ -678,7 +678,7 @@ let%expect_test "enum" =
           ret n19
 
       #node_4:
-          n20:int = load &t_1.dummy::Types@Named.id
+          n20:int = load &t_1.`dummy::Types@Named`.id
           store &id_9 <- n20:int
           n21:int = load &id_9
           store &var_0 <- n21:int
@@ -694,14 +694,14 @@ let%expect_test "enum" =
       local var_0: void, tunit_1: dummy::Types, tvalue_2: dummy::Types, ttype_3: dummy::Types, tname_4: dummy::Types, var_5: int, var_6: dummy::Types, var_7: int, var_8: dummy::Types, var_9: int, var_10: dummy::Types, var_11: int, var_12: dummy::Types
       #node_0:
           store &var_0 <- null:void
-          store &tunit_1.dummy::Types@Unit.@discriminant <- 0:int
-          store &tvalue_2.dummy::Types@Value.@discriminant <- 1:int
-          store &tvalue_2.dummy::Types@Value.0 <- 10:int
-          store &ttype_3.dummy::Types@Tuple.@discriminant <- 2:int
-          store &ttype_3.dummy::Types@Tuple.0 <- 20:int
-          store &ttype_3.dummy::Types@Tuple.1 <- 30:int
-          store &tname_4.dummy::Types@Named.@discriminant <- 3:int
-          store &tname_4.dummy::Types@Named.id <- 40:int
+          store &tunit_1.`dummy::Types@Unit`.`@discriminant` <- 0:int
+          store &tvalue_2.`dummy::Types@Value`.`@discriminant` <- 1:int
+          store &tvalue_2.`dummy::Types@Value`.`0` <- 10:int
+          store &ttype_3.`dummy::Types@Tuple`.`@discriminant` <- 2:int
+          store &ttype_3.`dummy::Types@Tuple`.`0` <- 20:int
+          store &ttype_3.`dummy::Types@Tuple`.`1` <- 30:int
+          store &tname_4.`dummy::Types@Named`.`@discriminant` <- 3:int
+          store &tname_4.`dummy::Types@Named`.id <- 40:int
           n0:dummy::Types = load &tunit_1
           store &var_6 <- n0:dummy::Types
           n1:dummy::Types = load &var_6

@@ -15,7 +15,7 @@ define empty_struct::main() : void {
       store &var_3 <- &adder_1:.rust_mut = "const" .rust_pointer = "reference" *empty_struct::Adder
       n0 = __rust_retag(&var_3, &adder_1, 0)
       n1:.rust_mut = "const" .rust_pointer = "reference" *empty_struct::Adder = load &var_3
-      n2 = empty_struct::{empty_struct::Adder}::add(n1, 1, 2)
+      n2 = `empty_struct::{empty_struct::Adder}::add`(n1, 1, 2)
       store &three_2 <- n2:int
       jmp node_2
       .handlers node_1
@@ -30,7 +30,7 @@ define empty_struct::main() : void {
       
 }
 
-define empty_struct::{empty_struct::Adder}::add(self_1: .rust_mut = "const" .rust_pointer = "reference" *empty_struct::Adder, a_2: int, b_3: int) : int {
+define `empty_struct::{empty_struct::Adder}::add`(self_1: .rust_mut = "const" .rust_pointer = "reference" *empty_struct::Adder, a_2: int, b_3: int) : int {
   local var_0: int, var_4: int, var_5: int, var_6: int
   #node_0:
       n0:int = load &a_2

@@ -479,11 +479,12 @@ let%expect_test "box_use_after_free" =
 
     type alloc::alloc::Global = {}
 
-    type core::marker::PhantomData::<i32> = {}
+    type `core::marker::PhantomData::<i32>` = {}
 
-    type core::ptr::non_null::NonNull::<i32> = {pointer: .rust_mut = "const" .rust_pointer = "pointer" *int}
+    type `core::ptr::non_null::NonNull::<i32>` = {pointer: .rust_mut = "const" .rust_pointer = "pointer" *int}
 
-    type core::ptr::unique::Unique::<i32> = {pointer: *void; _marker: core::marker::PhantomData::<i32>}
+    type `core::ptr::unique::Unique::<i32>` = {pointer: *void;
+                                               _marker: `core::marker::PhantomData::<i32>`}
 
     define dummy::main() : void {
       local var_0: void, ptr_1: .rust_mut = "const" .rust_pointer = "pointer" *int, x_2: *int, var_3: .rust_mut = "const" .rust_pointer = "pointer" *int, var_4: .rust_mut = "const" .rust_pointer = "reference" *int, ub_5: int, var_6: .rust_mut = "const" .rust_pointer = "pointer" *int
@@ -526,9 +527,9 @@ let%expect_test "box_use_after_free" =
 
     }
 
-    declare alloc::alloc::Global::{TraitImpl@1}::drop_in_place(.rust_mut = "mut" .rust_pointer = "pointer" *alloc::alloc::Global) : void
+    declare `alloc::alloc::Global::{TraitImpl@1}::drop_in_place`(.rust_mut = "mut" .rust_pointer = "pointer" *alloc::alloc::Global) : void
 
-    declare alloc::boxed::Box::{TraitImpl@2}::drop_in_place::<i32, alloc::alloc::Global>(.rust_mut = "mut" .rust_pointer = "pointer" **int) : void
+    declare `alloc::boxed::Box::{TraitImpl@2}::drop_in_place::<i32, alloc::alloc::Global>`(.rust_mut = "mut" .rust_pointer = "pointer" **int) : void
     |}]
 
 

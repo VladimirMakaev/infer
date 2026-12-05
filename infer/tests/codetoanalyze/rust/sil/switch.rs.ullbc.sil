@@ -6,21 +6,23 @@
 
 .source_language = "Rust"
 
-type switch::Types = {@discriminant: int}
+type switch::Types = {`@discriminant`: int}
 
-type switch::Types@Named extends switch::Types = {@discriminant: int; id: int}
+type `switch::Types@Named` extends switch::Types = {`@discriminant`: int;
+                                                    id: int}
 
-type switch::Types@Tuple extends switch::Types = {@discriminant: int; 0: int;
-                                                  1: int}
+type `switch::Types@Tuple` extends switch::Types = {`@discriminant`: int;
+                                                    `0`: int; `1`: int}
 
-type switch::Types@Unit extends switch::Types = {@discriminant: int}
+type `switch::Types@Unit` extends switch::Types = {`@discriminant`: int}
 
-type switch::Types@Value extends switch::Types = {@discriminant: int; 0: int}
+type `switch::Types@Value` extends switch::Types = {`@discriminant`: int;
+                                                    `0`: int}
 
 define switch::get_value(t_1: switch::Types) : int {
   local var_0: int, var_2: int, v_3: int, a_4: int, b_5: int, var_6: int, var_7: int, var_8: int, id_9: int
   #node_0:
-      store &var_2 <- &t_1.switch::Types.@discriminant:int
+      store &var_2 <- &t_1.switch::Types.`@discriminant`:int
       jmp Switch_0__otherwise, Switch_0__0, Switch_0__1, Switch_0__2, Switch_0__3
       
   #Switch_0__0:
@@ -60,7 +62,7 @@ define switch::get_value(t_1: switch::Types) : int {
       ret n8
       
   #node_2:
-      n9:int = load &t_1.switch::Types@Value.0
+      n9:int = load &t_1.`switch::Types@Value`.`0`
       store &v_3 <- n9:int
       n10:int = load &v_3
       store &var_0 <- n10:int
@@ -68,9 +70,9 @@ define switch::get_value(t_1: switch::Types) : int {
       ret n11
       
   #node_3:
-      n12:int = load &t_1.switch::Types@Tuple.0
+      n12:int = load &t_1.`switch::Types@Tuple`.`0`
       store &a_4 <- n12:int
-      n13:int = load &t_1.switch::Types@Tuple.1
+      n13:int = load &t_1.`switch::Types@Tuple`.`1`
       store &b_5 <- n13:int
       n14:int = load &a_4
       store &var_6 <- n14:int
@@ -85,7 +87,7 @@ define switch::get_value(t_1: switch::Types) : int {
       ret n19
       
   #node_4:
-      n20:int = load &t_1.switch::Types@Named.id
+      n20:int = load &t_1.`switch::Types@Named`.id
       store &id_9 <- n20:int
       n21:int = load &id_9
       store &var_0 <- n21:int
@@ -101,14 +103,14 @@ define switch::main() : void {
   local var_0: void, tunit_1: switch::Types, tvalue_2: switch::Types, ttype_3: switch::Types, tname_4: switch::Types, var_5: int, var_6: switch::Types, var_7: int, var_8: switch::Types, var_9: int, var_10: switch::Types, var_11: int, var_12: switch::Types
   #node_0:
       store &var_0 <- null:void
-      store &tunit_1.switch::Types@Unit.@discriminant <- 0:int
-      store &tvalue_2.switch::Types@Value.@discriminant <- 1:int
-      store &tvalue_2.switch::Types@Value.0 <- 10:int
-      store &ttype_3.switch::Types@Tuple.@discriminant <- 2:int
-      store &ttype_3.switch::Types@Tuple.0 <- 20:int
-      store &ttype_3.switch::Types@Tuple.1 <- 30:int
-      store &tname_4.switch::Types@Named.@discriminant <- 3:int
-      store &tname_4.switch::Types@Named.id <- 40:int
+      store &tunit_1.`switch::Types@Unit`.`@discriminant` <- 0:int
+      store &tvalue_2.`switch::Types@Value`.`@discriminant` <- 1:int
+      store &tvalue_2.`switch::Types@Value`.`0` <- 10:int
+      store &ttype_3.`switch::Types@Tuple`.`@discriminant` <- 2:int
+      store &ttype_3.`switch::Types@Tuple`.`0` <- 20:int
+      store &ttype_3.`switch::Types@Tuple`.`1` <- 30:int
+      store &tname_4.`switch::Types@Named`.`@discriminant` <- 3:int
+      store &tname_4.`switch::Types@Named`.id <- 40:int
       n0:switch::Types = load &tunit_1
       store &var_6 <- n0:switch::Types
       n1:switch::Types = load &var_6
