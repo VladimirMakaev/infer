@@ -1206,6 +1206,50 @@ module ModuleBridge = struct
     {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown}
 
 
+  (* A Java class is declared where one of its fields is accessed, but the analyses also read the
+     supertypes of the classes a module only names (instanceof, the collection and resource models)
+     and their methods (dynamic dispatch). Declare every class the module names, and their
+     supertypes, without fields: the accesses declare those, and a Java struct lists the fields it
+     inherits, so a field that hides an inherited one would be declared twice. *)
+  let declare_java_classes env tenv cfg =
+    let visited = SilTyp.Name.Hash.create 64 in
+    let rec declare sil_tname =
+      if not (SilTyp.Name.Hash.mem visited sil_tname) then (
+        SilTyp.Name.Hash.add visited sil_tname () ;
+        match Tenv.lookup tenv sil_tname with
+        | Some sil_struct when not sil_struct.SilStruct.dummy ->
+            ( match TypeNameBridge.of_sil sil_tname with
+            | tname when Option.is_none (TextualDecls.get_struct env tname) ->
+                { (StructBridge.of_sil ~lang:Java ~sil_name:sil_tname tname sil_struct) with
+                  fields= [] }
+                |> TextualDecls.declare_struct env
+            | _ ->
+                ()
+            | exception Unsupported _ ->
+                () ) ;
+            List.iter sil_struct.SilStruct.supers ~f:declare
+        | _ ->
+            () )
+    in
+    let declare_class_of pname = Option.iter (SilProcname.get_class_type_name pname) ~f:declare in
+    Cfg.iter_sorted cfg ~f:(fun pdesc ->
+        declare_class_of (SilProcdesc.get_proc_name pdesc) ;
+        SilProcdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            match instr with
+            | Call (_, Const (Cfun callee), args, _, _) ->
+                declare_class_of callee ;
+                (* the class allocated, tested or cast to *)
+                List.iter args ~f:(function
+                  | SilExp.Sizeof {typ= {desc= Tstruct name}}, _ ->
+                      declare name
+                  | _ ->
+                      () )
+            | _ ->
+                () )
+          pdesc )
+
+
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
     let env = TextualDecls.init sourcefile lang in
     let origin =
@@ -1325,6 +1369,7 @@ module ModuleBridge = struct
           | _ ->
               () )
         typs ) ;
+    if Lang.equal lang Java then declare_java_classes env tenv cfg ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
        Skip dummy structs and structs not defined in the current source file. *)
