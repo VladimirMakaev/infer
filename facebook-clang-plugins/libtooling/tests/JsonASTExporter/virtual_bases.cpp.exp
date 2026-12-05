@@ -223,6 +223,7 @@
             ]]
           },
           {
+            "is_empty_user_provided_constructor" : true
           }
         ]],
         ["CXXDestructorDecl" , [
@@ -885,6 +886,7 @@
             ]]
           },
           {
+            "is_empty_user_provided_constructor" : true
           }
         ]],
         ["CXXDestructorDecl" , [
