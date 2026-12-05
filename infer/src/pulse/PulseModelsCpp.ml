@@ -4450,12 +4450,75 @@ module GenericMapCollection = struct
         ret same_source
 
 
+  (* The map is represented by its backing fields, so the members of its table -- chunks, values,
+     sizes -- are never written. Every F14 constructor, copy and move included, initialises those
+     members, so record that: a [?:] branch temporary is copied field by field by the frontend, and
+     that read is outside every model. Only scalars declared by folly are claimed, each by a fresh
+     initialised value. The hasher, key equality and allocator the table stores by value belong to
+     the user, whose constructors may leave a member unset, so they keep the marking they had, also
+     in the caller that owns the storage: a user record is never reached, and a folly record on the
+     way to a claimed scalar is reached as a read reaches it, so that a caller applies only the
+     scalars written below it and keeps its other members. *)
+  let initialize_table_members desc (this, hist) callee_procname {path; location; analysis_data}
+      astate =
+    let user_types =
+      match Procname.get_class_type_name callee_procname with
+      | Some (CppClass {template_spec_info= Template {args}}) ->
+          List.filter_map args ~f:(function
+            | Typ.TType {desc= Tstruct name} ->
+                Some name
+            | _ ->
+                None )
+      | _ ->
+          []
+    in
+    let is_owned name =
+      ( match QualifiedCppName.to_list (Typ.Name.qual_name name) with
+        | "folly" :: _ ->
+            true
+        | _ ->
+            false )
+      && not (List.mem user_types name ~equal:Typ.Name.equal)
+    in
+    let rec initialize_record visited ((addr, _) as addr_hist) name astate =
+      match Tenv.lookup analysis_data.InterproceduralAnalysis.tenv name with
+      | Some {Struct.fields} when not (Typ.Name.Set.mem name visited) ->
+          let visited = Typ.Name.Set.add name visited in
+          (* a caller applies the member edges of a record only when it is marked modified *)
+          let astate = AddressAttributes.initialize addr astate in
+          List.fold fields ~init:astate ~f:(fun astate {Struct.name= field; typ} ->
+              if Fieldname.is_internal field || not (is_owned (Fieldname.get_class_name field)) then
+                astate
+              else
+                match typ.Typ.desc with
+                | Tint _ | Tfloat _ | Tptr _ -> (
+                  match Memory.find_edge_opt addr (FieldAccess field) astate with
+                  | Some (value, _) ->
+                      AddressAttributes.initialize value astate
+                  | None ->
+                      let value = AbstractValue.mk_fresh () in
+                      set_buffer_edge addr_hist (FieldAccess field)
+                        (value, Hist.single_call path location desc)
+                        astate
+                      |> AddressAttributes.initialize value )
+                | Tstruct (CppClass {is_union= false} as member_name) when is_owned member_name ->
+                    let astate, member = Memory.eval_edge addr_hist (FieldAccess field) astate in
+                    initialize_record visited member member_name astate
+                | _ ->
+                    astate )
+      | _ ->
+          astate
+    in
+    Option.value_map (Procname.get_class_type_name callee_procname) ~default:astate ~f:(fun name ->
+        initialize_record Typ.Name.Set.empty (this, hist) name astate )
+
+
   let constructor map_t classname map args =
     let open PulseModelsDSL.Syntax in
     let desc = Format.asprintf "%a::%s" Invalidation.pp_map_type map_t classname in
     start_named_model desc
     @@ fun () ->
-    let* {callee_procname} = get_data in
+    let* ({callee_procname} as model_data) = get_data in
     let* () =
       match args with
       | source :: _ ->
@@ -4476,7 +4539,8 @@ module GenericMapCollection = struct
       | _ ->
           ret ()
     in
-    reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+    exec_command (initialize_table_members desc map.FuncArg.arg_payload callee_procname model_data)
+    @@> reset_backing_fields_dsl map @@> forget_key_membership_dsl map
 
 
   let invalidate_references_dsl map_t map_f ({FuncArg.arg_payload} as map) :
