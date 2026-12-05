@@ -401,11 +401,10 @@ let%expect_test "known bug F10: __sil_cfun is not a builtin for type verificatio
   let fptr = Typ.mk_ptr (Typ.mk (Tfun None)) in
   add_proc cfg h ~formals:[] ~ret_type:fptr [stmt [ret_store h (Exp.Const (Cfun g)) fptr]] |> ignore ;
   export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"__sil_cfun") ;
-  [%expect
-    {|
+  [%expect {|
           ret __sil_cfun("g") @?
     --
-    Textual: Type Error: procname __sil_cfun should be user-declared or a builtin in known_bugs.sil at line 15, column 10
+    ACCEPTED
     |}]
 
 
