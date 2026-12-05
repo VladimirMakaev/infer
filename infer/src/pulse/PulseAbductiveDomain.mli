@@ -396,6 +396,9 @@ end
 
 val should_havoc_if_unknown : unit -> [> `ShouldHavoc | `ShouldOnlyHavocResources]
 
+val havocs_if_unknown : unit -> bool
+(** whether [apply_unknown_effect] havocs the values it reaches, not only their resources *)
+
 val apply_unknown_effect :
      ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
   -> ValueHistory.t

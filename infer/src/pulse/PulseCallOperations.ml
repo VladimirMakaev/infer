@@ -401,14 +401,17 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                   then astate
                   else
                     AddressAttributes.add_all dest
-                      (Attributes.singleton (UnknownEffect (reason, hist)))
+                      (Attributes.singleton
+                         (UnknownEffect (reason, hist, AbductiveDomain.havocs_if_unknown ())) )
                       astate ) )
         in
         let astate =
           AbductiveDomain.apply_unknown_effect hist actual astate
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
-          |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
+          |> AddressAttributes.add_all actual
+               (Attributes.singleton
+                  (UnknownEffect (reason, hist, AbductiveDomain.havocs_if_unknown ())) )
         in
         if
           Option.exists callee_pname_opt ~f:(fun p ->
@@ -442,8 +445,9 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         astate
     | `ShouldOnlyHavocResources ->
         let astate =
+          (* fields are left alone, so the mark says the call happened but not that it havoc'd *)
           AddressAttributes.add_all actual
-            (Attributes.singleton (UnknownEffect (reason, hist)))
+            (Attributes.singleton (UnknownEffect (reason, hist, false)))
             astate
         in
         let some_resource_found, astate =

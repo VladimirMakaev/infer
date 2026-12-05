@@ -162,6 +162,9 @@ module type S = sig
 
   val has_unknown_effect : key -> t -> bool
 
+  val has_havocing_unknown_effect : key -> t -> bool
+  (** the address carries an [UnknownEffect] whose call havoc'd what it reaches *)
+
   val has_contents_overwritten : key -> t -> bool
 
   val has_cpp_lifetime_begun : key -> t -> bool

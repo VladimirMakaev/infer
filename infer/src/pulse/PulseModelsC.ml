@@ -169,15 +169,15 @@ let formal_types_of_function_ptr (function_ptr_typ : Typ.t) actuals =
 
 
 let apply_unknown_callee_effect_on_actuals ~desc hist actuals astate =
-  let unknown_effect = Attribute.UnknownEffect (Model desc, hist) in
   let astate =
     List.fold actuals ~init:astate ~f:(fun acc (actual, typ) ->
-        let acc =
-          if Config.pulse_havoc_arguments && Typ.is_pointer typ && not (Typ.is_ptr_to_const typ)
-          then AbductiveDomain.apply_unknown_effect hist actual acc
-          else acc
+        let havoc =
+          Config.pulse_havoc_arguments && Typ.is_pointer typ && not (Typ.is_ptr_to_const typ)
         in
-        AddressAttributes.add_one actual unknown_effect acc )
+        let acc = if havoc then AbductiveDomain.apply_unknown_effect hist actual acc else acc in
+        (* the mark says whether [actual]'s contents were havoc'd: a pointer to const is not *)
+        let havoced = havoc && AbductiveDomain.havocs_if_unknown () in
+        AddressAttributes.add_one actual (Attribute.UnknownEffect (Model desc, hist, havoced)) acc )
   in
   (* callbacks commonly take ownership of the descriptors they are given *)
   PulseOperations.forget_file_descriptors_passed_by_value actuals astate

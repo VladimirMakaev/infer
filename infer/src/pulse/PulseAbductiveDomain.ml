@@ -959,7 +959,7 @@ module Internal = struct
               in
               let unknown_effect =
                 BaseAddressAttributes.find_opt addr_src (astate.post :> base_domain).attrs
-                |> Option.bind ~f:Attributes.get_unknown_effect
+                |> Option.bind ~f:Attributes.get_unknown_effect_and_havoc
               in
               let open Attribute in
               conditionally_add
@@ -974,8 +974,8 @@ module Internal = struct
                  caller does reach still flows, but mark the value to keep its validity out of the
                  precondition. *)
               match unknown_effect with
-              | Some (call, hist) ->
-                  SafeAttributes.add_one addr_dst (UnknownEffect (call, hist)) astate
+              | Some (call, hist, havoced) ->
+                  SafeAttributes.add_one addr_dst (UnknownEffect (call, hist, havoced)) astate
               | None ->
                   astate
             in
@@ -2681,6 +2681,10 @@ let should_havoc_if_unknown () =
       `ShouldOnlyHavocResources
   | _ ->
       `ShouldHavoc
+
+
+let havocs_if_unknown () =
+  match should_havoc_if_unknown () with `ShouldHavoc -> true | `ShouldOnlyHavocResources -> false
 
 
 let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =

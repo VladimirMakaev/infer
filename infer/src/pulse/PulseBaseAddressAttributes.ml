@@ -409,6 +409,12 @@ let has_unknown_effect address attrs =
   |> Option.exists ~f:(fun attribute -> Option.is_some (Attributes.get_unknown_effect attribute))
 
 
+let has_havocing_unknown_effect address attrs =
+  Graph.find_opt address attrs
+  |> Option.bind ~f:Attributes.get_unknown_effect_and_havoc
+  |> Option.exists ~f:(fun (_, _, havoced) -> havoced)
+
+
 let has_contents_overwritten address attrs =
   Graph.find_opt address attrs
   |> Option.exists ~f:(fun attribute ->
@@ -611,6 +617,8 @@ module type S = sig
   val get_address_of_stack_variable : key -> t -> (Var.t * Location.t * ValueHistory.t) option
 
   val has_unknown_effect : key -> t -> bool
+
+  val has_havocing_unknown_effect : key -> t -> bool
 
   val has_contents_overwritten : key -> t -> bool
 

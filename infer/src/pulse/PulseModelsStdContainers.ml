@@ -757,7 +757,9 @@ let reclaim_destroyed_elements tenv container callee_procname path location ~des
     let hist = Hist.single_call path location desc in
     AbductiveDomain.apply_unknown_effect hist (fst array) astate
     |> AddressAttributes.add_all (fst array)
-         (Attributes.singleton (Attribute.UnknownEffect (CallEvent.Call callee_procname, hist)))
+         (Attributes.singleton
+            (Attribute.UnknownEffect
+               (CallEvent.Call callee_procname, hist, AbductiveDomain.havocs_if_unknown ()) ) )
 
 
 (** A node-based container owns its elements, so destroying it invalidates them. Without this a

@@ -261,7 +261,8 @@ let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
         let astate = PulseOperations.havoc_id ret_id hist astate in
         let astate = AbductiveDomain.add_need_dynamic_type_specialization block astate in
         let astate =
-          let unknown_effect = Attribute.UnknownEffect (Model desc, hist) in
+          (* nothing is havoc'd *)
+          let unknown_effect = Attribute.UnknownEffect (Model desc, hist, false) in
           List.fold actuals ~init:astate ~f:(fun acc FuncArg.{arg_payload= actual, _} ->
               AddressAttributes.add_one actual unknown_effect acc )
         in

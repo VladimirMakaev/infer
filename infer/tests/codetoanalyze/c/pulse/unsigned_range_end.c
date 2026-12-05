@@ -1,0 +1,77 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#include <stddef.h>
+
+// Limitation: an unsigned value known to be at most 0 is 0, so a later n != 0
+// cannot hold, but the range of an integer type is not tracked exactly enough
+// (conversions keep the value they convert) to rule that path out.
+
+unsigned get_unsigned(void);
+size_t get_size(void);
+unsigned char get_byte(void);
+int get_int(void);
+
+void FP_unsigned_at_most_zero_then_nonzero_ok(void) {
+  unsigned n = get_unsigned();
+  if (n <= 0) {
+    if (n != 0) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+void FP_size_not_positive_then_nonzero_ok(void) {
+  size_t n = get_size();
+  if (!(0 < n)) {
+    if (n != 0) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+// the upper end: an unsigned char that is at least 255 is 255
+void FP_byte_at_least_max_then_other_ok(void) {
+  unsigned char b = get_byte();
+  if (b >= 255) {
+    if (b != 255) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+// controls: 0 itself is reachable, and a signed value can be negative
+void unsigned_zero_bad(void) {
+  unsigned n = get_unsigned();
+  if (n <= 0) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void signed_at_most_zero_then_nonzero_bad(void) {
+  int n = get_int();
+  if (n <= 0) {
+    if (n != 0) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}
+
+void byte_below_max_bad(void) {
+  unsigned char b = get_byte();
+  if (b >= 254) {
+    if (b != 255) {
+      int* p = NULL;
+      *p = 42;
+    }
+  }
+}

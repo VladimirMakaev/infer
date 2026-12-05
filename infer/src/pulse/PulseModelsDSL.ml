@@ -646,7 +646,8 @@ module Syntax = struct
         if PulseArithmetic.is_known_zero astate addr then astate
         else
           AbductiveDomain.apply_unknown_effect hist addr astate
-          |> AddressAttributes.add_one addr (Attribute.UnknownEffect (desc, hist)) )
+          |> AddressAttributes.add_one addr
+               (Attribute.UnknownEffect (desc, hist, AbductiveDomain.havocs_if_unknown ())) )
 
 
   let string str : aval model_monad = read (Const (Cstr str))

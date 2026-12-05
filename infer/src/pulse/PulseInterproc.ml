@@ -995,6 +995,167 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
+(** A callee value first read through an address that its own unknown call havoc'd carries that
+    call's [UnknownEffect] mark with its havoc flag set: it is what the call left there, not the
+    caller's value, even though the callee's pre records it at that address. When the callee only
+    read it, map it to a fresh caller value before anything else of the callee is translated, so
+    that the callee's path condition, what it returns or stores and what it computes from the value
+    are about the new contents of the caller's cell. [apply_unknown_effects] havocs that cell and
+    the post then writes the fresh value there, since a cell carrying [UnknownEffect] is never
+    read-only. A mark without the flag (an unknown call that leaves fields alone, as in Java, or a
+    model that records the call without havocing, as for an unknown function pointer taking a
+    pointer to const or an unknown Objective-C block) rebinds nothing: the caller's cell keeps its
+    value and so does the callee's read of it. The old contents' taint and history are kept on the
+    new ones: the call may also have left the cell unchanged, which is also why the callee's taint
+    requirements on the value stay on the old contents, see [add_pre_attributes_to_old_contents].
+
+    Array elements are materialized only after the path condition, which their index needs, so they
+    keep being read from the caller's old contents as before. The new contents are named after the
+    cell they were read from, as a read in the caller would. Returns the rebound values with their
+    old and new contents. *)
+let rebind_values_read_after_unknown_calls call_state =
+  match AbductiveDomain.should_havoc_if_unknown () with
+  | `ShouldOnlyHavocResources ->
+      (call_state, [])
+  | `ShouldHavoc ->
+      let callee_post_attrs = call_state.callee_post.BaseDomain.attrs in
+      (* the callee only read the value: had it written through it, invalidated, freed or copied it,
+     those effects would be about the contents it saw, which the caller's havoc discards *)
+      let is_only_read v_callee =
+        UnsafeAttributes.find_opt v_callee callee_post_attrs
+        |> Option.exists ~f:(fun attrs ->
+            Attributes.exists attrs ~f:(function UnknownEffect _ -> true | _ -> false)
+            && Attributes.for_all attrs ~f:(function
+              | UnknownEffect _
+              | Initialized
+              | Tainted _
+              | TaintSanitized _
+              | PropagateTaintFrom _
+              | MustNotBeTainted _
+              | UsedAsBranchCond _ ->
+                  true
+              | _ ->
+                  false ) )
+      in
+      let copy_taint ~from ~to_ astate =
+        let sources, sanitizers = AddressAttributes.get_taint_sources_and_sanitizers from astate in
+        let astate =
+          if Attribute.TaintedSet.is_empty sources then astate
+          else AddressAttributes.add_tainted to_ sources astate
+        in
+        let astate =
+          if Attribute.TaintSanitizedSet.is_empty sanitizers then astate
+          else AddressAttributes.add_one to_ (TaintSanitized sanitizers) astate
+        in
+        match AddressAttributes.get_propagate_taint_from from astate with
+        | Some (reason, taints_in) ->
+            AddressAttributes.add_one to_ (PropagateTaintFrom (reason, taints_in)) astate
+        | None ->
+            astate
+      in
+      let call_state, rebound =
+        UnsafeMemory.fold
+          (fun addr_callee edges_callee_pre acc ->
+            if not (UnsafeAttributes.has_havocing_unknown_effect addr_callee callee_post_attrs) then
+              acc
+            else
+              UnsafeMemory.Edges.fold edges_callee_pre ~init:acc
+                ~f:(fun ((call_state, rebound) as acc) (access, (v_callee, _)) ->
+                  match (access : Access.t) with
+                  | ArrayAccess _ ->
+                      acc
+                  | FieldAccess _ | Dereference -> (
+                      if
+                        List.exists rebound ~f:(fun (_, _, v, _, _) ->
+                            AbstractValue.equal v v_callee )
+                        || not (is_only_read v_callee)
+                      then acc
+                      else
+                        match to_caller_value call_state v_callee with
+                        | None ->
+                            acc
+                        | Some (v_old, hist_old) ->
+                            let v_new = AbstractValue.mk_fresh_same_kind v_callee in
+                            L.d_printfln "%a was read after an unknown call: %a instead of %a"
+                              AbstractValue.pp v_callee AbstractValue.pp v_new AbstractValue.pp
+                              v_old ;
+                            let astate = copy_taint ~from:v_old ~to_:v_new call_state.astate in
+                            ( { call_state with
+                                astate
+                              ; subst=
+                                  add_to_caller_subst v_callee (v_new, hist_old) call_state.subst }
+                            , (addr_callee, access, v_callee, (v_old, hist_old), (v_new, hist_old))
+                              :: rebound ) ) ) )
+          call_state.callee_pre.BaseDomain.heap (call_state, [])
+      in
+      (* a cell below another rebound one is named once that one is *)
+      let rec name_new_contents pending astate =
+        let astate, still_pending =
+          List.fold pending ~init:(astate, [])
+            ~f:(fun (astate, still_pending) ((addr_callee, access, v_callee, _, _) as rebinding) ->
+              match
+                (to_caller_value call_state addr_callee, to_caller_value call_state v_callee)
+              with
+              | Some (src, _), Some (v_new, _) ->
+                  if
+                    Option.is_some
+                      (AbductiveDomain.Decompiler.find_access v_new access ~src
+                         astate.AbductiveDomain.decompiler )
+                  then
+                    ( AbductiveDomain.map_decompiler astate
+                        ~f:(AbductiveDomain.Decompiler.add_access_source v_new access ~src)
+                    , still_pending )
+                  else (astate, rebinding :: still_pending)
+              | _ ->
+                  (astate, still_pending) )
+        in
+        if List.length still_pending < List.length pending then
+          name_new_contents still_pending astate
+        else astate
+      in
+      let old_contents =
+        List.map rebound ~f:(fun (_, _, v_callee, old_contents, new_contents) ->
+            (v_callee, old_contents, new_contents) )
+      in
+      if List.is_empty rebound then (call_state, old_contents)
+      else ({call_state with astate= name_new_contents rebound call_state.astate}, old_contents)
+
+
+(** that a value the callee read after its own unknown call reaches no taint sink, the callee also
+    requires of the caller's old contents, which the call may have left in place: otherwise a caller
+    analyzed for its own callers would lose the requirement. Other requirements stay on the new
+    contents only, as when the code is in one procedure. *)
+let add_pre_attributes_to_old_contents path old_contents call_state =
+  if List.is_empty old_contents then call_state
+  else
+    let taint_requirements attrs =
+      Attributes.fold attrs ~init:Attributes.empty ~f:(fun requirements (attr : Attribute.t) ->
+          match attr with
+          | MustNotBeTainted _ ->
+              Attributes.add requirements attr
+          | _ ->
+              requirements )
+    in
+    let attrs =
+      UnsafeAttributes.filter
+        (fun v_callee _ ->
+          List.exists old_contents ~f:(fun (v, _, _) -> AbstractValue.equal v v_callee) )
+        call_state.callee_pre.BaseDomain.attrs
+      |> UnsafeAttributes.map taint_requirements
+    in
+    let subst_with subst ~select =
+      List.fold old_contents ~init:subst ~f:(fun subst ((v_callee, _, _) as contents) ->
+          add_to_caller_subst v_callee (select contents) subst )
+    in
+    let call_state =
+      add_attributes `Pre path attrs
+        { call_state with
+          subst= subst_with call_state.subst ~select:(fun (_, old_contents, _) -> old_contents) }
+    in
+    { call_state with
+      subst= subst_with call_state.subst ~select:(fun (_, _, new_contents) -> new_contents) }
+
+
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
   let r =
@@ -1002,12 +1163,18 @@ let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals c
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
     >>= materialize_pre_for_globals path
-    >>=
+    (* ...the values the callee read after its own unknown calls are not the caller's... *)
+    >>| rebind_values_read_after_unknown_calls
+    >>= fun (call_state, old_contents) ->
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
-    conjoin_callee_arith (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
+    conjoin_callee_arith
+      (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
+      call_state
     >>= materialize_pre_from_array_indices >>| forget_must_be_initialized_below_unknown_effects
-    >>| fun call_state -> add_attributes `Pre path call_state.callee_pre.attrs call_state
+    >>| fun call_state ->
+    add_attributes `Pre path call_state.callee_pre.attrs call_state
+    |> add_pre_attributes_to_old_contents path old_contents
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;
   r

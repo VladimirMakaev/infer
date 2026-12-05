@@ -413,9 +413,11 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       Some (TaintSanitized sanitizers)
   | Uninitialized t1, Uninitialized t2 ->
       if Attribute.UninitializedTyp.equal t1 t2 then Some attr1 else None
+  | UnknownEffect (call, hist, havoced1), UnknownEffect (_, _, havoced2) ->
+      (* arbitrary side, but havoc'd only if both sides were *)
+      Some (UnknownEffect (call, hist, havoced1 && havoced2))
   | FileDescriptorOwnershipTransferred _, FileDescriptorOwnershipTransferred _
-  | OwnershipTransferred _, OwnershipTransferred _
-  | UnknownEffect _, UnknownEffect _ ->
+  | OwnershipTransferred _, OwnershipTransferred _ ->
       (* arbitrary, doesn't matter much which side *) Some attr1
   | UnreachableAt loc1, UnreachableAt loc2 ->
       let loc = if Location.compare loc1 loc2 > 0 then loc1 else loc2 in

@@ -314,7 +314,7 @@ module Attribute = struct
     | Tainted of (TaintedSet.t[@yojson.opaque])
     | TaintSanitized of (TaintSanitizedSet.t[@yojson.opaque])
     | Uninitialized of UninitializedTyp.t
-    | UnknownEffect of CallEvent.t * ValueHistory.t
+    | UnknownEffect of CallEvent.t * ValueHistory.t * bool
     | UnreachableAt of Location.t
     | UsedAsBranchCond of Procname.t * Location.t * Trace.t
     | WrittenTo of Timestamp.t * Trace.t
@@ -588,8 +588,9 @@ module Attribute = struct
           ValueHistory.pp hist
     | OwnershipTransferred (call, hist) ->
         F.fprintf f "OwnershipTransferred(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
-    | UnknownEffect (call, hist) ->
-        F.fprintf f "UnknownEffect(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
+    | UnknownEffect (call, hist, havoced) ->
+        F.fprintf f "UnknownEffect(@[%a,@ %a%s)@]" CallEvent.pp call ValueHistory.pp hist
+          (if havoced then "" else ", not havoc'd")
     | UnreachableAt location ->
         F.fprintf f "UnreachableAt(%a)" Location.pp location
     | FailureOutcome origins ->
@@ -873,8 +874,8 @@ module Attribute = struct
         FileDescriptorOwnershipTransferred (call, add_call_to_history hist)
     | OwnershipTransferred (call, hist) ->
         OwnershipTransferred (call, add_call_to_history hist)
-    | UnknownEffect (call, hist) ->
-        UnknownEffect (call, add_call_to_history hist)
+    | UnknownEffect (call, hist, havoced) ->
+        UnknownEffect (call, add_call_to_history hist, havoced)
     | StdVectorErased trace ->
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
@@ -1395,9 +1396,13 @@ module Attributes = struct
 
   let remove_allocation = remove_by_rank Attribute.allocated_rank
 
-  let get_unknown_effect =
+  let get_unknown_effect_and_havoc =
     get_by_rank Attribute.unknown_effect_rank ~dest:(function[@warning "-partial-match"]
-        | UnknownEffect (call, hist) -> (call, hist) )
+        | UnknownEffect (call, hist, havoced) -> (call, hist, havoced) )
+
+
+  let get_unknown_effect attrs =
+    get_unknown_effect_and_havoc attrs |> Option.map ~f:(fun (call, hist, _) -> (call, hist))
 
 
   let get_ownership_transferred =
