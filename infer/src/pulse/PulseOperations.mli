@@ -49,6 +49,15 @@ end
 val pulse_model_type : Typ.name
 (** Struct type name of "__infer_pulse_model" *)
 
+val memo_index_access : AbstractValue.t -> Access.t
+(** [memo_index_access key] is an edge, keyed by [key], that a model writes and reads in the current
+    state only, without abduction, to remember a value it chose for an object. Such an edge is never
+    part of a precondition, so its value is fresh where it is chosen. When a callee's post sets a
+    memo edge that the caller has already set, applying the summary equates the two values instead
+    of overwriting the caller's: the value is chosen once per object. *)
+
+val is_memo_access : Access.t -> bool
+
 val invalidate_string_contents_proofs : AbductiveDomain.t -> AbductiveDomain.t
 
 module ModeledField : sig
