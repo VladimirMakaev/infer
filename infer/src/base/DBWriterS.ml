@@ -22,7 +22,9 @@ module type S = sig
 
   val delete_all_specs : unit -> unit
 
-  val delete_attributes : proc_uid:string -> unit
+  val delete_attributes : proc_uids:string list -> analysis:bool -> unit
+  (** delete the rows of [proc_uids] from the procedures table of the analysis database if
+      [analysis], of the capture database otherwise, in one transaction *)
 
   val delete_issue_logs : source_file:Sqlite3.Data.t -> unit
 
@@ -36,6 +38,7 @@ module type S = sig
 
   val replace_attributes :
        check_stored_definition:(Sqlite3.Data.t -> unit) option
+    -> overwrite:bool
     -> proc_uid:string
     -> proc_attributes:Sqlite3.Data.t
     -> cfg:Sqlite3.Data.t
@@ -43,7 +46,8 @@ module type S = sig
     -> analysis:bool
     -> unit
   (** [check_stored_definition] receives the attributes of the procedure already stored with a CFG
-      under [proc_uid], if any, before the row is replaced *)
+      under [proc_uid], if any, before the row is replaced. With [overwrite], the row replaces the
+      stored one whatever their order. *)
 
   val shrink_analysis_db : unit -> unit
   (** Delete all analysis summaries (by overwriting with [NULL]) and [VACUUM]ing. *)

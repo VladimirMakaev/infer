@@ -75,7 +75,7 @@ let add ?textual source_file cfg tenv integer_type_widths =
     | None ->
         (tenv, new_proc_names)
   in
-  if Config.mark_unchanged_procs then
+  if Config.mark_unchanged_procs then (
     (* Mark any newly-captured procedure as unchanged if it is structurally identical to the
        previously-captured version, in order to avoid invalidating summaries of unchanged
        procedures in changed files.
@@ -83,14 +83,25 @@ let add ?textual source_file cfg tenv integer_type_widths =
        NB that this only works if the capture DB has some previous version of the procedure
        and thus won't work with integrations that require merging (e.g. buck).
     *)
+    let changed = ref []
+    and changed_definitions = ref [] in
     List.iter (proc_names_of_source source_file) ~f:(fun pname ->
         IOption.iter2 (Procdesc.load pname) (Procname.Hash.find_opt cfg pname)
           ~f:(fun old_pdesc new_pdesc ->
+            (* stores an unchanged procedure in the analysis DB, which is read first *)
             Procdesc.mark_if_unchanged ~old_pdesc ~new_pdesc ;
-            (* If there are already stored attributes for this procedure, delete them from the DB
-               to ensure that the one we have in [cfg] is persisted deterministically. *)
-            if (Procdesc.get_attributes new_pdesc).changed then
-              DBWriter.delete_attributes ~proc_uid:(Procname.to_unique_id pname) ) ) ;
+            if (Procdesc.get_attributes new_pdesc).changed then (
+              let proc_uid = Procname.to_unique_id pname in
+              changed := proc_uid :: !changed ;
+              if Procdesc.is_defined new_pdesc then
+                changed_definitions := proc_uid :: !changed_definitions ) ) ) ;
+    (* If there are already stored attributes for this procedure, delete them from the DB to ensure
+       that the one we have in [cfg] is persisted deterministically. *)
+    DBWriter.delete_attributes ~proc_uids:!changed ~analysis:false ;
+    (* A copy in the analysis DB would hide the change of a procedure that this file still defines.
+       One that this file only declares now keeps its copy: its definition may have moved to a file
+       not captured again yet. *)
+    DBWriter.delete_attributes ~proc_uids:!changed_definitions ~analysis:true ) ;
   let tenv = Tenv.normalize tenv in
   (* None of these three columns can be left out of the row, so when one does not fit the file is
      recorded with that column emptied rather than not recorded at all: a file Infer knows about
