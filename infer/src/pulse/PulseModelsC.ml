@@ -1120,17 +1120,291 @@ include struct
     start_model @@ fun () -> check_valid stream @@> apply_unknown_effect (to_aval buf)
 
 
+  (** the number of bytes [size] says, when it is a constant: a literal or a [sizeof], read through
+      the conversions to integer types that hold it; a conversion that may change it gives [None] *)
+  let rec constant_bytes widths (size : Exp.t) =
+    match size with
+    | Const (Cint n) ->
+        Option.filter (IntLit.to_int n) ~f:(fun n -> n >= 0)
+    | Sizeof {nbytes= Some n; dynamic_length= None} ->
+        Some n
+    | Cast ({desc= Tint ikind}, size) ->
+        let open IOption.Let_syntax in
+        let* n = constant_bytes widths size in
+        let bits = IntegerWidths.width_of_ikind widths ikind in
+        let value_bits = if Typ.ikind_is_unsigned ikind then bits else bits - 1 in
+        Option.some_if (value_bits >= Int.num_bits - 1 || n < 1 lsl value_bits) n
+    | _ ->
+        None
+
+
+  (* Before any other model runs, everything reachable from its arguments is initialized. The
+     models of the byte-writing functions below do that themselves, and only when they cannot tell
+     which bytes they write (see [manages_argument_initialization]). *)
+  let initialize_arguments args =
+    exec_command (fun astate ->
+        PulseOperations.conservatively_initialize_args (List.map args ~f:fst) astate )
+
+
+  (** [index binop n] holds on every state of the path *)
+  let provably astate binop index n =
+    match
+      PulseArithmetic.prune_binop ~negated:true binop (AbstractValueOperand index)
+        (ConstOperand (Cint (IntLit.of_int n)))
+        astate
+    with
+    | Unsat _ ->
+        true
+    | Sat _ ->
+        false
+
+
+  type element_position = Outside | Inside | Straddling of int | Unknown
+
+  (** where the element at [index] of an array of [elt_size]-byte elements lies against the first
+      [bytes] bytes of the array, as far as the path condition tells: [Straddling offset] is the
+      element at [offset] that the bytes end in *)
+  let element_position astate index ~elt_size ~bytes =
+    if elt_size <= 0 then Unknown
+    else if provably astate Ge index ((bytes + elt_size - 1) / elt_size) then Outside
+    else if provably astate Ge index 0 && provably astate Le index ((bytes / elt_size) - 1) then
+      Inside
+    else if bytes % elt_size <> 0 && provably astate Eq index (bytes / elt_size) then
+      Straddling (bytes / elt_size * elt_size)
+    else Unknown
+
+
+  (** the elements of the array at [cell] already in the heap, with their indices *)
+  let array_elements astate cell =
+    AbductiveDomain.Memory.fold_edges cell astate ~init:[]
+      ~f:(fun elements ((access : Access.t), (element, _)) ->
+        match access with
+        | ArrayAccess (_, index) ->
+            (index, element) :: elements
+        | FieldAccess _ | Dereference ->
+            elements )
+
+
+  (** whether the path condition places every subobject already in the heap under the object of type
+      [typ] at [cell] either inside the first [bytes] bytes or after them *)
+  let rec prefix_is_decided cache astate cell (typ : Typ.t) bytes =
+    match typ.desc with
+    | Tstruct name -> (
+      match PulseCLayout.fields_of cache name with
+      | None ->
+          true
+      | Some (fields, _) ->
+          List.for_all fields ~f:(fun {PulseCLayout.field; offset; size} ->
+              offset >= bytes
+              || offset + size <= bytes
+              ||
+              match AbductiveDomain.Memory.find_edge_opt cell (FieldAccess field.name) astate with
+              | None ->
+                  true
+              | Some (field_cell, _) ->
+                  prefix_is_decided cache astate field_cell field.typ (bytes - offset) ) )
+    | Tarray {elt} -> (
+      match PulseCLayout.of_typ cache elt with
+      | None ->
+          true
+      | Some ({size= elt_size} : PulseCLayout.t) ->
+          List.for_all (array_elements astate cell) ~f:(fun (index, element) ->
+              match element_position astate index ~elt_size ~bytes with
+              | Outside | Inside ->
+                  true
+              | Straddling offset ->
+                  prefix_is_decided cache astate element elt (bytes - offset)
+              | Unknown ->
+                  false ) )
+    | _ ->
+        true
+
+
+  type record_prefix =
+    {cache: PulseCLayout.cache; name: Typ.Name.t; fields: PulseCLayout.field list; bytes: int}
+
+  (** When [size] is a constant number of bytes that ends before the end of the C record at [dest],
+      the layout of that record is known, and the path condition tells which of its array elements
+      the bytes cover: that layout and the number of bytes, which are written from the start of the
+      record. *)
+  let record_prefix dest (size : Exp.t) =
+    let* {analysis_data= {proc_desc; tenv}} = get_data in
+    let prefix =
+      let open IOption.Let_syntax in
+      let* widths = PulseContext.integer_widths () in
+      let* bytes = constant_bytes widths size in
+      let+ cache = PulseCLayout.create widths tenv in
+      (bytes, cache)
+    in
+    match prefix with
+    | None ->
+        ret None
+    | Some (bytes, cache) ->
+        exec_pure_operation (fun astate ->
+            let open IOption.Let_syntax in
+            let* name = PulseOperations.struct_name_at_address proc_desc (fst dest) astate in
+            let* fields, (layout : PulseCLayout.t) = PulseCLayout.fields_of cache name in
+            Option.some_if
+              ( bytes < layout.size
+              && prefix_is_decided cache astate (fst dest) (Typ.mk_struct name) bytes )
+              {cache; name; fields; bytes} )
+
+
+  (** Write the first [bytes] bytes of the object of type [typ] at [cell]: [covered] writes a whole
+      subobject that the bytes cover, [partial] a scalar or an element they cover in part or that
+      cannot be placed. The subobjects after the bytes, array elements included, keep their state:
+      an uninitialized one stays uninitialized. [record_prefix] has checked that every element is
+      placed. *)
+  let rec write_prefix cache ~covered ~partial cell (typ : Typ.t) bytes =
+    match typ.desc with
+    | Tstruct name -> (
+      match PulseCLayout.fields_of cache name with
+      | None ->
+          partial cell
+      | Some (fields, _) ->
+          list_iter fields ~f:(fun {PulseCLayout.field; offset; size} ->
+              if offset >= bytes then ret ()
+              else
+                let* field_cell = access NoAccess cell (FieldAccess field.name) in
+                if offset + size <= bytes then covered field_cell field.typ
+                else write_prefix cache ~covered ~partial field_cell field.typ (bytes - offset) ) )
+    | Tarray {elt} -> (
+      match PulseCLayout.of_typ cache elt with
+      | None ->
+          partial cell
+      | Some ({size= elt_size} : PulseCLayout.t) ->
+          let* elements =
+            exec_pure_operation (fun astate ->
+                List.map
+                  (array_elements astate (fst cell))
+                  ~f:(fun (index, element) ->
+                    (element_position astate index ~elt_size ~bytes, element) ) )
+          in
+          list_iter elements ~f:(fun (position, element) ->
+              let element = (element, ValueHistory.epoch) in
+              match position with
+              | Outside ->
+                  ret ()
+              | Inside ->
+                  covered element elt
+              | Straddling offset ->
+                  write_prefix cache ~covered ~partial element elt (bytes - offset)
+              | Unknown ->
+                  partial element ) )
+    | _ ->
+        partial cell
+
+
+  let integer_of_q q = Option.some_if (Z.equal (Q.den q) Z.one) (Q.num q)
+
+  (** the value of a scalar of type [typ] whose bytes are all the [unsigned char] conversion of
+      [fill], as [memset] writes them: zero (the null pointer) when that byte is zero, the repeated
+      byte for an integer, and an unknown value otherwise *)
+  let byte_filled_value cache ~fill (typ : Typ.t) =
+    let* fill_q = as_constant_q fill in
+    let fill_z = Option.bind fill_q ~f:integer_of_q in
+    let byte = Option.map fill_z ~f:(fun z -> Z.erem z (Z.of_int 256)) in
+    match (byte, typ.desc, PulseCLayout.of_typ cache typ) with
+    | Some byte, _, _ when Z.equal byte Z.zero ->
+        if Option.exists fill_z ~f:(Z.equal Z.zero) then ret fill else null
+    | Some byte, Tint ikind, Some ({size= nbytes} : PulseCLayout.t) ->
+        let repeated = Z.(div (pow (of_int 256) nbytes - one) (of_int 255) * byte) in
+        let bits = 8 * nbytes in
+        let value =
+          if Typ.ikind_is_unsigned ikind || Z.lt repeated (Z.shift_left Z.one (bits - 1)) then
+            repeated
+          else Z.sub repeated (Z.shift_left Z.one bits)
+        in
+        let* v = fresh () in
+        let* () =
+          PulseArithmetic.and_eq_const (fst v) (Cint (IntLit.of_big_int value))
+          |> exec_partial_command
+        in
+        ret v
+    | _, _, _ ->
+        fresh ()
+
+
+  (** every byte of the object of type [typ] at [cell] is the [unsigned char] conversion of [fill];
+      a struct with more cells than are written one by one gets unknown contents instead *)
+  let rec fill_bytes cache ~fill cell (typ : Typ.t) =
+    let* {analysis_data= {tenv}} = get_data in
+    match typ.desc with
+    | Tint _ | Tfloat _ | Tptr _ ->
+        let* value = byte_filled_value cache ~fill typ in
+        store ~ref:cell value
+    | Tstruct name -> (
+      match PulseCLayout.fields_of cache name with
+      | Some (fields, _) when has_few_cells tenv typ ->
+          list_iter fields ~f:(fun {PulseCLayout.field} ->
+              let* field_cell = access NoAccess cell (FieldAccess field.name) in
+              fill_bytes cache ~fill field_cell field.typ )
+      | Some _ | None ->
+          overwrite_contents cell )
+    | Tarray {elt} ->
+        let* elements = exec_pure_operation (fun astate -> array_elements astate (fst cell)) in
+        list_iter elements ~f:(fun (_, element) ->
+            fill_bytes cache ~fill (element, ValueHistory.epoch) elt )
+    | Tvoid | Tfun _ | TVar _ ->
+        overwrite_contents cell
+
+
+  (** whether a copy of [bytes] bytes of type [typ] at the start of the record [name] is a copy of
+      an object of that type nested there through first fields, which [overwrite_cells] writes cell
+      by cell and nothing else: [typ] is a scalar or a struct with few cells *)
+  let copies_first_subobject tenv cache name (typ : Typ.t) ~bytes =
+    let rec holds name =
+      match PulseCLayout.fields_of cache name with
+      | Some ({PulseCLayout.field; offset= 0; size} :: _, _) -> (
+          (Typ.equal_ignore_quals field.typ typ && Int.equal size bytes)
+          ||
+          match field.typ.desc with
+          | Tstruct field_name when size >= bytes ->
+              holds field_name
+          | _ ->
+              false )
+      | _ ->
+          false
+    in
+    ( match typ.desc with
+      | Tint _ | Tfloat _ | Tptr _ | Tstruct _ ->
+          has_few_cells tenv typ
+      | Tarray _ | Tvoid | Tfun _ | TVar _ ->
+          false )
+    && holds name
+
+
   (* The destination is written through a [void *]: it is storage, and an occupant destroyed in
      place leaves the storage behind, so overwriting it is what the destruction was for. The
      source stays an ordinary check: no idiom reads back the bytes of an object someone has just
      destroyed, and that shape is worth keeping. *)
-  let memcpy dest src size : model =
+  let memcpy dest src (size : _ FuncArg.t) : model =
     start_model
     @@ fun () ->
-    check_valid ~must_be_valid_reason:CppStorageOnly dest
-    @@> check_valid src
-    @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
-          (single_object_type size)
+    let* {analysis_data= {tenv}} = get_data in
+    let typ_opt = single_object_type size.exp in
+    let* prefix = record_prefix (to_aval dest) size.exp in
+    ( match prefix with
+      | None ->
+          (* the bytes written are not known: as for any model, every argument is initialized first *)
+          initialize_arguments [to_aval dest; to_aval src; to_aval size.arg_payload]
+          @@> check_valid ~must_be_valid_reason:CppStorageOnly dest
+          @@> check_valid src
+          @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest typ_opt
+      | Some {cache; name; bytes} -> (
+          check_valid ~must_be_valid_reason:CppStorageOnly dest
+          @@> check_valid src
+          @@>
+          match typ_opt with
+          | Some typ when copies_first_subobject tenv cache name typ ~bytes ->
+              overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest (Some typ)
+          | _ ->
+              (* the first bytes of a record: the subobjects they cover get unknown contents *)
+              let unknown cell = overwrite_contents ~must_be_valid_reason:CppStorageOnly cell in
+              exec_command (AbductiveDomain.mark_copied_unseen (fst (to_aval src)))
+              @@> write_prefix cache (to_aval dest) (Typ.mk_struct name) bytes
+                    ~covered:(fun cell _ -> unknown cell)
+                    ~partial:unknown ) )
     @@> data_dependency dest [src]
     @@> assign_ret (to_aval dest)
 
@@ -1139,7 +1413,7 @@ include struct
      [void *] the size is usually a parameter instead, and then the bytes written are still
      written: the destination gets unknown contents, as it does for [memcpy]. Leaving it alone
      would keep it uninitialized, which it no longer is. *)
-  let fill_object s size value : unit DSL.model_monad =
+  let fill_whole_object s size value : unit DSL.model_monad =
     check_valid ~must_be_valid_reason:CppStorageOnly s
     @@>
     match single_object_type size with
@@ -1154,11 +1428,51 @@ include struct
              ~f:(fun cell -> AbductiveDomain.Memory.add_edge path cell Dereference value location) )
 
 
-  let memset s value size : model =
-    start_model @@ fun () -> fill_object s size (to_aval value) @@> assign_ret (to_aval s)
+  (** Only when the size is a constant that ends inside a C record whose layout is known are the
+      bytes after it left as they were; otherwise every argument, in [args], is initialized first,
+      as for any model, and the object is written as a whole. *)
+  let fill_object s (size : _ FuncArg.t) ~args value : unit DSL.model_monad =
+    let* prefix = record_prefix (to_aval s) size.exp in
+    match prefix with
+    | None ->
+        initialize_arguments args @@> fill_whole_object s size.exp value
+    | Some {cache; name; bytes} ->
+        check_valid ~must_be_valid_reason:CppStorageOnly s
+        @@> write_prefix cache (to_aval s) (Typ.mk_struct name) bytes
+              ~covered:(fill_bytes cache ~fill:value) ~partial:(fun cell ->
+                overwrite_contents ~must_be_valid_reason:CppStorageOnly cell )
 
 
-  let bzero s size : model = start_model @@ fun () -> fill_object s size @= null
+  (** the models of these functions initialize their arguments themselves: only the bytes they are
+      known to write when that is known, and everything reachable from them otherwise *)
+  let manages_argument_initialization callee_procname =
+    match (callee_procname : Procname.t) with
+    | C _ -> (
+      match Procname.get_method callee_procname with
+      | "memcpy" | "memmove" | "memset" | "__builtin_memset" | "bzero" ->
+          true
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let memset s value (size : _ FuncArg.t) : model =
+    start_model
+    @@ fun () ->
+    fill_object s size ~args:[to_aval s; to_aval value; to_aval size.arg_payload] (to_aval value)
+    @@> assign_ret (to_aval s)
+
+
+  let bzero s (size : _ FuncArg.t) : model =
+    start_model
+    @@ fun () ->
+    let* zero = null in
+    fill_object s size ~args:[to_aval s; to_aval size.arg_payload] zero
+
+
+  (* not among [manages_argument_initialization]: its arguments were initialized before the model *)
+  let explicit_bzero s size : model = start_model @@ fun () -> fill_whole_object s size @= null
 
   let open_ = start_model ret_fd_or_minus_one
 
@@ -1755,8 +2069,8 @@ let matchers : matcher list =
     $--> Atomic.atomic_op_fetch `Pre `Nand
   ; -"__atomic_test_and_set" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_test_and_set
   ; -"__atomic_clear" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_clear
-  ; -"__builtin_memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memset
-  ; -"bzero" <>$ capt_arg_payload $+ capt_exp $--> bzero
+  ; -"__builtin_memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg $--> memset
+  ; -"bzero" <>$ capt_arg_payload $+ capt_arg $--> bzero
   ; -"clearerr" <>$ capt_arg_payload $--> valid_arg
   ; -"close" <>$ capt_arg_payload_of_prim_typ StdTyp.int $--> close
   ; -"closedir" <>$ capt_arg $--> closedir
@@ -1769,7 +2083,7 @@ let matchers : matcher list =
   ; -"epoll_create" <>$ any_arg $--> open_
   ; -"epoll_create1" <>$ any_arg $--> open_
   ; -"eventfd" <>$ any_arg $+ any_arg $--> open_
-  ; -"explicit_bzero" <>$ capt_arg_payload $+ capt_exp $--> bzero
+  ; -"explicit_bzero" <>$ capt_arg_payload $+ capt_exp $--> explicit_bzero
   ; -"fclose" <>$ capt_arg $--> fclose
   ; -"fcntl" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $++$--> fcntl
   ; (-"fdatasync" <>$ capt_arg_of_prim_typ StdTyp.int $--> fun fd -> use_fd fd [])
@@ -1851,11 +2165,11 @@ let matchers : matcher list =
   ; -"memchr" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> memchr
   ; -"memcmp" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg
     $--> compose2 valid_args2 (ignore_args2 non_det_ret)
-  ; -"memcpy" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memcpy
+  ; -"memcpy" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg $--> memcpy
   ; -"memfd_create" <>$ any_arg $+ any_arg $--> open_
-  ; -"memmove" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memcpy
+  ; -"memmove" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg $--> memcpy
   ; -"memrchr" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> memchr
-  ; -"memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memset
+  ; -"memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg $--> memset
   ; -"mkostemp" <>$ any_arg $+ any_arg $--> open_
   ; -"mkstemp" <>$ any_arg $--> open_
   ; -"open" <>$ any_arg $+ any_arg $+? any_arg $--> open_

@@ -321,15 +321,14 @@ int uninit_address_taken_bad() {
 }
 
 /* a fill the model cannot measure covers the whole object: the field past the bytes actually
-   written is treated as written too. The same approximation is already made when the size is a
-   [sizeof] smaller than the object, below. */
+   written is treated as written too. A [sizeof] smaller than the object, below, is measured. */
 int FN_memset_void_wrapper_partial_bad() {
   struct my_pair pair;
   fill_bytes(&pair, sizeof(int));
   return pair.y;
 }
 
-int FN_memset_partial_bad() {
+int memset_partial_bad() {
   struct my_pair pair;
   memset(&pair, '\0', sizeof(int));
   return pair.y;

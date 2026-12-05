@@ -122,6 +122,8 @@ let procedures_attempted = ref 0
 
 let procedures_failed = ref 0
 
+let natural_record_layout = ref false
+
 let reset_global_state () =
   enum_map := ClangPointers.Map.empty ;
   global_translation_unit_decls := [] ;

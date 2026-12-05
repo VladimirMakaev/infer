@@ -119,4 +119,9 @@ val procedures_attempted : int ref
 
 val procedures_failed : int ref
 
+val natural_record_layout : bool ref
+(** true when the layout of a record follows from its field types by natural alignment: set by the
+    capture of a -cc1 command for an x86-64 or AArch64 target other than Windows without a flag that
+    changes the layout of records with no attribute on them, such as [-fpack-struct] *)
+
 val reset_global_state : unit -> unit

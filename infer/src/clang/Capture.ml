@@ -184,7 +184,63 @@ let run_plugin_and_frontend source_path frontend clang_cmd =
   run_clang_read_result clang_plugin_cmd frontend
 
 
+(* The arguments of the -cc1 command with those of its @argfiles in their place, or [None] when an
+   argfile cannot be read. *)
+let expanded_args clang_cmd =
+  let rec expand visited args =
+    List.fold_result args ~init:[] ~f:(fun rev_args arg ->
+        match String.chop_prefix arg ~prefix:"@" with
+        | Some argfile when IString.Set.mem argfile visited ->
+            Ok rev_args
+        | Some argfile -> (
+          match In_channel.read_lines argfile with
+          | lines ->
+              List.concat_map lines ~f:(fun line ->
+                  String.split_on_chars line ~on:[' '; '\t']
+                  |> List.filter ~f:(Fn.non String.is_empty) )
+              |> expand (IString.Set.add argfile visited)
+              |> Result.map ~f:(fun expanded -> List.rev_append expanded rev_args)
+          | exception _ ->
+              Error () )
+        | None ->
+            Ok (arg :: rev_args) )
+    |> Result.map ~f:List.rev
+  in
+  expand IString.Set.empty (ClangCommand.get_orig_argv clang_cmd) |> Result.ok
+
+
+(* Whether the layout of a record follows from its field types by natural alignment: on the
+   x86-64 and AArch64 targets other than Windows, without a flag that changes the layout of records
+   with no attribute on them. *)
+let has_natural_record_layout clang_cmd =
+  let natural_target triple =
+    List.exists ["x86_64-"; "aarch64-"; "arm64-"] ~f:(fun prefix -> String.is_prefix triple ~prefix)
+    && not
+         (List.exists ["windows"; "win32"; "mingw"; "cygwin"; "msvc"] ~f:(fun substring ->
+              String.is_substring triple ~substring ) )
+  in
+  let is_layout_flag arg =
+    String.is_prefix arg ~prefix:"-"
+    && List.exists ["pack-struct"; "ms-bitfields"; "align-double"; "ms-layout"; "structure-size"]
+         ~f:(fun substring -> String.is_substring arg ~substring )
+  in
+  let rec triple = function
+    | "-triple" :: triple :: _ ->
+        Some triple
+    | _ :: args ->
+        triple args
+    | [] ->
+        None
+  in
+  match expanded_args clang_cmd with
+  | None ->
+      false
+  | Some args ->
+      Option.exists (triple args) ~f:natural_target && not (List.exists args ~f:is_layout_flag)
+
+
 let cc1_capture clang_cmd =
+  CFrontend_config.natural_record_layout := has_natural_record_layout clang_cmd ;
   let source_path =
     let root = Unix.getcwd () in
     let orig_argv = ClangCommand.get_orig_argv clang_cmd in

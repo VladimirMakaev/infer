@@ -77,6 +77,8 @@ DIRECT_TESTS += \
   c_pulse-no-nullability-annotations \
   c_pulse-over-only \
   c_pulse-over-under \
+  c_pulse-pack-struct \
+  c_pulse-target-s390x \
   c_purity \
   c_export-textual \
   c_sil \

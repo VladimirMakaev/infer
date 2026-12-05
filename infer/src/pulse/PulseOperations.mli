@@ -249,6 +249,10 @@ val write_field :
   -> t AccessResult.t
 (** write the edge [ref --.field--> obj] *)
 
+val struct_name_at_address : Procdesc.t -> AbstractValue.t -> AbductiveDomain.t -> Typ.Name.t option
+(** the struct type of the object at the address, when a local or formal of the procedure holds it
+    by value or points to it, and only one struct type is found *)
+
 val write_deref_field :
      PathContext.t
   -> Location.t

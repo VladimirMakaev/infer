@@ -254,8 +254,8 @@ struct frame {
   struct ops* ops;
 };
 
-// copying an array that is the first field overwrites the whole object
-int FN_memset_copy_first_array_field_null_field_bad(const char* tag) {
+// copying an array that is the first field writes that array only
+int memset_copy_first_array_field_null_field_bad(const char* tag) {
   struct frame f;
   memset(&f, 0, sizeof(struct frame));
   memcpy(&f, tag, sizeof(f.tag));
@@ -584,11 +584,9 @@ void wide_head_inside_the_copy_bad(void) {
   memcpy(&w.head, &z, sizeof(z));
 }
 
-// FN: the tail is leaked here, and it stays unreported for the same reason the case above
-// stays silent. The copy gives the whole destination unknown contents, including the bytes it
-// did not write, so after it nothing tells the two apart -- keeping the tail's memory to report
-// this would report the case above, where it is freed. Both are silent without the copy too.
-void FN_wide_tail_outside_the_copy_leaks_bad(void) {
+// the tail is leaked here: the copy writes head only, so the tail still owns its memory, which
+// the case above frees
+void wide_tail_outside_the_copy_leaks_bad(void) {
   struct wide_holder w;
   w.head.p = 0;
   w.tail = malloc(8);

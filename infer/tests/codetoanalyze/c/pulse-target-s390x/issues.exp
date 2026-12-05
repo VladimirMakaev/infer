@@ -1,0 +1,1 @@
+codetoanalyze/c/pulse-target-s390x/target_layout.c, uninitialized_read_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `valid` created,read to uninitialized value occurs here]

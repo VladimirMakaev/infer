@@ -1695,6 +1695,10 @@ module PulseTransferFunctions = struct
             let arg_values =
               List.map func_args ~f:(fun {FuncArg.arg_payload= value} -> ValueOrigin.value value)
             in
+            let arg_values =
+              if PulseModelsC.manages_argument_initialization callee_procname then []
+              else arg_values
+            in
             PulseOperations.conservatively_initialize_args arg_values astate
           in
           let astates, non_disj =

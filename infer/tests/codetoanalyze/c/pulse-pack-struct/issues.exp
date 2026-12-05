@@ -1,0 +1,1 @@
+codetoanalyze/c/pulse-pack-struct/packed_prefix.c, uninitialized_read_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `valid` created,read to uninitialized value occurs here]

@@ -69,6 +69,15 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val standard_layout : Annot.t
+(** Clang capture proof that the byte layout of a C record follows from the types of its fields by
+    natural alignment: an x86-64 or AArch64 target other than Windows, no flag that changes record
+    layouts, no bit-field, no layout attribute on the record, its fields or the typedefs their types
+    go through, and field types whose size the tenv describes. A record field carries its own proof.
+*)
+
+val has_standard_layout : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
