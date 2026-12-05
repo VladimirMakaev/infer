@@ -96,8 +96,7 @@ let decode_json_file (database : t) json_format =
                 "the value of the \"arguments\" field is an empty list in command %s"
                 (Yojson.Basic.to_string json)
           | cmd :: args ->
-              (* the arguments are written to a clang response file *)
-              command := Some (cmd, List.map ~f:Escape.escape_shell_for_response_file args) )
+              command := Some (cmd, List.map ~f:Escape.escape_shell args) )
       | "arguments", json ->
           exit_format_error "the value of the \"arguments\" field is not a list; found '%s' instead"
             (Yojson.Basic.to_string json)
