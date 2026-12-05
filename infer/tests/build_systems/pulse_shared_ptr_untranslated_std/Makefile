@@ -25,19 +25,22 @@ CLANG_OPTIONS = -x c++ -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ 
 #   push_back(T&&)      -> matches shared_ptr(shared_ptr&&)
 #   emplace_back(T&)    -> matches shared_ptr(const shared_ptr&)
 #
-# and a shared_ptr-to-shared_ptr copy or move through those cannot be tested here at all: it
-# behaves identically however the fallback is written. Only an insertion whose parameter type
-# matches no constructor reaches the fallback, which in practice means a source that is not
-# already a std::shared_ptr:
+# so the fallback never runs for a shared_ptr-to-shared_ptr copy or move through those, and how
+# it would treat one cannot be tested here. The normal path's own choice can:
+# moved_source_is_empty_ok pins that push_back(T&&) picks the move constructor, not the copy
+# one, so the moved-from source is left empty. Only an insertion whose parameter type matches no
+# constructor reaches the fallback, which in practice means a source that is not already a
+# std::shared_ptr:
 #
 #   emplace_back(std::unique_ptr<T, D>&&) -> matches nothing, so the fallback runs
 #
-# That is what the cases below exercise, and it is the property worth pinning: the fallback must
-# not hand std::shared_ptr's ownership semantics to a source that is not one, because such a
-# source has no reference count to read and carries a deleter that would be lost.
+# That is what the deleter cases below exercise, and it is the property worth pinning: the
+# fallback must not hand std::shared_ptr's ownership semantics to a source that is not one,
+# because such a source has no reference count to read and carries a deleter that would be lost.
 #
-# Covering the shared_ptr-to-shared_ptr paths needs a capture whose type environment has no
-# std::shared_ptr at all, i.e. a hand written stand-in header rather than this flag.
+# Exercising the fallback for a shared_ptr-to-shared_ptr insertion needs a capture whose type
+# environment has no std::shared_ptr at all, i.e. a hand written stand-in header rather than
+# this flag.
 INFER_OPTIONS = \
   --pulse-only --debug-exceptions --no-pulse-force-continue \
   --skip-translation-headers '.*/v1/' \

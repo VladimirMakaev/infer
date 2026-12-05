@@ -2,11 +2,14 @@
 #include <utility>
 #include <vector>
 
-// Insertions into a std::vector of std::shared_ptr whose element constructor the container
-// model cannot find, which is when it falls back to applying the smart pointer model itself.
-// See the Makefile for which insertion shapes reach that fallback and which do not: the cases
-// here are only the ones that do, and each was checked to behave differently on an Infer
-// without the fix it guards.
+// Insertions into a std::vector of std::shared_ptr.
+// - The deleter cases insert a source whose element constructor the container model cannot
+//   find, which is when it falls back to applying the smart pointer model itself. See the
+//   Makefile for which insertion shapes reach that fallback and which do not; each case was
+//   checked to behave differently on an Infer without the fix it guards.
+// - moved_source_is_empty_ok guards the opposite path: the model finds the element
+//   constructors, and push_back(T&&) has to pick the move constructor, not the copy one.
+// - The two _bad cases are controls that must stay reported whatever an insertion does.
 
 namespace shared_ptr_container {
 
@@ -68,11 +71,11 @@ int container_dropped_last_owner_bad(std::shared_ptr<Payload>& held) {
   return raw->value;
 }
 
-// A known false positive, and not one this fallback causes: it is reported identically with and
-// without every fix above. A moved-from source owns nothing, so its count cannot reach two and
-// the dereference below is unreachable. Left in place, and marked, so that a later reader does
-// not attribute it to the insertion path.
-int FP_moved_source_is_empty_ok(std::shared_ptr<Payload>& held) {
+// A moved-from source owns nothing, so its count cannot reach two and the
+// dereference below is unreachable. push_back(T&&) matches both the copy and
+// the move constructor of std::shared_ptr; the element has to be built by the
+// move constructor, which leaves the source empty.
+int moved_source_is_empty_ok(std::shared_ptr<Payload>& held) {
   if (!held || held.use_count() != 1) {
     return 0;
   }
