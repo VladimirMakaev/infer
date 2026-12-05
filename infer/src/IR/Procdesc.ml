@@ -1141,6 +1141,8 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
     && Typ.equal old_attrs.ret_type new_attrs.ret_type
     && formals_eq old_attrs.formals new_attrs.formals
     && [%equal: int list] old_attrs.unused_formals new_attrs.unused_formals
+    (* callers' dead-store reports depend on it, and it can change with no instruction changing *)
+    && Bool.equal old_attrs.is_cpp_empty_guard_ctor new_attrs.is_cpp_empty_guard_ctor
     && [%equal: (Pvar.t * Typ.t) list] old_attrs.globals new_attrs.globals
     && locals_eq old_attrs.locals new_attrs.locals
     && ( seed_exp_map () ;

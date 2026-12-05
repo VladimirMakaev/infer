@@ -764,6 +764,13 @@ let is_copy_or_move_constructor_call actuals =
       false
 
 
+(** Whether [pname] is an empty user-provided constructor whose object can be a guard kept for a
+    lifetime effect that preprocessing removed, see [ProcAttributes.is_cpp_empty_guard_ctor]. *)
+let is_empty_guard_constructor pname =
+  Attributes.load pname
+  |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_empty_guard_ctor)
+
+
 (** Names of the program variables that the bodies of the closures created in [proc_desc], or in
     closures nested in them, read without binding them. A C++ lambda reads a constant of the
     enclosing procedure without capturing it when the read is not an odr-use, so that read only
@@ -977,7 +984,8 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
              && (not (is_reference_only_empty_default_construction pvar pname actuals))
              && ( Procname.is_objc_method pname
                 || is_copy_or_move_constructor_call actuals
-                || constructor_writes_only_to_this ~depth:3 pname ) ->
+                || constructor_writes_only_to_this ~depth:3 pname
+                   && not (is_empty_guard_constructor pname) ) ->
           log_report pvar typ loc
       | _, _ ->
           () )

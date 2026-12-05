@@ -150,6 +150,124 @@ class LibcxxComparatorHandler : public clang::PPCallbacks {
   }
 };
 
+// The preprocessor conditionals of a translation unit: the ranges the
+// preprocessor skipped and, for each conditional block (#if ... #endif), the
+// locations of its directives. A location identifies one inclusion of a file,
+// so the skipped second inclusion of a header never covers the declarations of
+// its first inclusion. The branches of #elifdef and #elifndef are not
+// recorded: a block whose only skipped branch starts at one of them counts as
+// having none.
+class ConditionalRegions {
+  friend class ConditionalRegionRecorder;
+  std::vector<clang::SourceRange> Skipped;
+  // #if, #ifdef or #ifndef location -> locations of its #elif and #else
+  llvm::DenseMap<clang::SourceLocation,
+                 llvm::SmallVector<clang::SourceLocation, 2>>
+      Branches;
+  // (#if location, #endif location) of each block
+  std::vector<std::pair<clang::SourceLocation, clang::SourceLocation>> Blocks;
+  // (file, line) of each directive starting a skipped range, built lazily
+  llvm::DenseSet<std::pair<clang::FileID, unsigned>> SkippedStarts;
+  bool Indexed = false;
+
+  static std::pair<clang::FileID, unsigned> fileLine(
+      const clang::SourceManager &SM, clang::SourceLocation Loc) {
+    std::pair<clang::FileID, unsigned> Decomposed =
+        SM.getDecomposedLoc(SM.getFileLoc(Loc));
+    return {Decomposed.first,
+            SM.getLineNumber(Decomposed.first, Decomposed.second)};
+  }
+
+  // A skipped range starts at the line of the directive whose branch it skips.
+  bool startsSkippedRange(const clang::SourceManager &SM,
+                          clang::SourceLocation Directive) {
+    if (!Indexed) {
+      Indexed = true;
+      for (const auto &Range : Skipped) {
+        SkippedStarts.insert(fileLine(SM, Range.getBegin()));
+      }
+    }
+    return SkippedStarts.count(fileLine(SM, Directive)) != 0;
+  }
+
+ public:
+  // Whether Loc lies in a conditional block one of whose branches was skipped.
+  bool inBlockWithSkippedBranch(const clang::SourceManager &SM,
+                                clang::SourceLocation Loc) {
+    std::pair<clang::FileID, unsigned> At =
+        SM.getDecomposedLoc(SM.getFileLoc(Loc));
+    for (const auto &Block : Blocks) {
+      std::pair<clang::FileID, unsigned> If = SM.getDecomposedLoc(Block.first);
+      if (If.first != At.first || At.second < If.second ||
+          At.second > SM.getFileOffset(Block.second)) {
+        continue;
+      }
+      if (startsSkippedRange(SM, Block.first)) {
+        return true;
+      }
+      auto It = Branches.find(Block.first);
+      if (It != Branches.end()) {
+        for (clang::SourceLocation Branch : It->second) {
+          if (startsSkippedRange(SM, Branch)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  // Whether a skipped range starts strictly within Range.
+  bool containsSkippedRange(const clang::SourceManager &SM,
+                            clang::SourceRange Range) const {
+    std::pair<clang::FileID, unsigned> Begin =
+        SM.getDecomposedLoc(SM.getFileLoc(Range.getBegin()));
+    std::pair<clang::FileID, unsigned> End =
+        SM.getDecomposedLoc(SM.getFileLoc(Range.getEnd()));
+    if (Begin.first != End.first) {
+      return false;
+    }
+    for (const auto &Skip : Skipped) {
+      std::pair<clang::FileID, unsigned> Start =
+          SM.getDecomposedLoc(Skip.getBegin());
+      if (Start.first == Begin.first && Begin.second < Start.second &&
+          Start.second < End.second) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+class ConditionalRegionRecorder : public clang::PPCallbacks {
+  std::shared_ptr<ConditionalRegions> Regions;
+
+ public:
+  explicit ConditionalRegionRecorder(
+      std::shared_ptr<ConditionalRegions> Regions)
+      : Regions(std::move(Regions)) {}
+
+  void SourceRangeSkipped(clang::SourceRange Range,
+                          clang::SourceLocation) override {
+    Regions->Skipped.push_back(Range);
+  }
+
+  void Elif(clang::SourceLocation Loc,
+            clang::SourceRange,
+            ConditionValueKind,
+            clang::SourceLocation IfLoc) override {
+    Regions->Branches[IfLoc].push_back(Loc);
+  }
+
+  void Else(clang::SourceLocation Loc, clang::SourceLocation IfLoc) override {
+    Regions->Branches[IfLoc].push_back(Loc);
+  }
+
+  void Endif(clang::SourceLocation Loc, clang::SourceLocation IfLoc) override {
+    Regions->Blocks.emplace_back(IfLoc, Loc);
+  }
+};
+
 struct ASTExporterOptions : ASTPluginLib::PluginASTOptionsBase {
   bool withPointers = true;
   bool dumpComments = false;
@@ -300,6 +418,10 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
 
   const ASTExporterOptions &Options;
 
+  // The preprocessor conditionals of the translation unit, or null when they
+  // were not recorded.
+  ConditionalRegions *Regions;
+
   std::unique_ptr<MangleContext> Mangler;
 
   // Encoding of NULL pointers into suitable empty nodes
@@ -347,10 +469,12 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
  public:
   ASTExporter(raw_ostream &OS,
               ASTContext &Context,
-              const ASTExporterOptions &Opts)
+              const ASTExporterOptions &Opts,
+              ConditionalRegions *Regions = nullptr)
       : OF(OS, Opts.atdWriterOptions),
         Context(Context),
         Options(Opts),
+        Regions(Regions),
         Mangler(
             ItaniumMangleContext::create(Context, Context.getDiagnostics())),
         NullPtrStmt(new (Context) NullStmt(SourceLocation())),
@@ -397,6 +521,7 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   void dumpTypeOld(const Type *T);
   void dumpDeclRef(const Decl &Node);
   bool shouldSkipBodyOf(const FunctionDecl *D);
+  bool isEmptyGuardConstructor(const CXXConstructorDecl *Ctor);
   bool hasNodes(const DeclContext *DC);
   void dumpLookups(const DeclContext &DC);
   void dumpSelector(const Selector sel);
@@ -2528,6 +2653,97 @@ void ASTExporter<ATDWriter>::VisitBindingDecl(const BindingDecl *D) {
   }
 }
 
+// Whether the object built by the constructor can be a guard whose lifetime
+// work preprocessing removed, so that it is kept although it is never read.
+// This needs all of the following.
+// - The constructor is user-provided, neither a copy nor a move constructor,
+//   and its body and initializers are empty after preprocessing.
+// - Something compiled out at the constructor itself: one of its declarations
+//   lies in a conditional block one of whose branches was skipped, or the
+//   body of its definition contains a skipped range. A constructor that is
+//   empty in every build is not such a guard.
+// - Its shape is that of a guard: a parameter without default argument
+//   refers to an object it can hold, i.e. it is a pointer or reference to an
+//   object that is neither a function nor of an empty class (a tag); or the
+//   object it builds holds no data, which a polymorphic class does (its
+//   virtual table pointer). An empty constructor that takes nothing to hold
+//   and builds data, such as one leaving its members uninitialized, builds a
+//   value even when a debug build initializes them.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::isEmptyGuardConstructor(
+    const CXXConstructorDecl *Ctor) {
+  if (!Regions || !Ctor->isUserProvided() || Ctor->isCopyConstructor() ||
+      Ctor->isMoveConstructor() ||
+      Context.getDiagnostics().hasErrorOccurred()) {
+    return false;
+  }
+  const FunctionDecl *Definition = nullptr;
+  if (!Ctor->hasBody(Definition)) {
+    return false;
+  }
+  const auto *CtorDefinition = dyn_cast<CXXConstructorDecl>(Definition);
+  if (!CtorDefinition || shouldSkipBodyOf(CtorDefinition)) {
+    return false;
+  }
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(CtorDefinition->getBody());
+  if (!Body || !Body->body_empty()) {
+    return false;
+  }
+  // Initializing a scalar or copying a member writes object state, even when
+  // the initializer expression has no external side effects. Only a trivial
+  // default construction with no zero-initialization is a no-op.
+  for (const auto *Initializer : CtorDefinition->inits()) {
+    const auto *Init = Initializer->getInit();
+    const auto *Construction = dyn_cast_or_null<CXXConstructExpr>(
+        Init ? Init->IgnoreParenImpCasts() : nullptr);
+    if (!Construction || !Construction->getConstructor()->isTrivial() ||
+        Construction->getNumArgs() != 0 ||
+        Construction->requiresZeroInitialization()) {
+      return false;
+    }
+  }
+  auto HasDefaultArgument = [Ctor](unsigned Index) {
+    for (const auto *Redecl : Ctor->redecls()) {
+      if (Redecl->getParamDecl(Index)->hasDefaultArg()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto BindsAnotherObject = [&]() {
+    for (unsigned I = 0, N = Ctor->getNumParams(); I != N; ++I) {
+      QualType Type = Ctor->getParamDecl(I)->getType().getCanonicalType();
+      if ((!Type->isReferenceType() && !Type->isPointerType()) ||
+          HasDefaultArgument(I)) {
+        continue;
+      }
+      QualType Referent = Type->getPointeeType();
+      if (Referent->isFunctionType() || Referent->isDependentType() ||
+          Referent->isIncompleteType()) {
+        continue;
+      }
+      const auto *Record = Referent->getAsCXXRecordDecl();
+      if (Record && Record->getDefinition()->isEmpty()) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  };
+  const CXXRecordDecl *Class = Ctor->getParent();
+  if (!BindsAnotherObject() &&
+      !(Class->hasDefinition() && Class->getDefinition()->isEmpty())) {
+    return false;
+  }
+  const SourceManager &SM = Context.getSourceManager();
+  for (const auto *Redecl : Ctor->redecls()) {
+    if (Regions->inBlockWithSkippedBranch(SM, Redecl->getLocation())) {
+      return true;
+    }
+  }
+  return Regions->containsSkippedRange(SM, Body->getSourceRange());
+}
+
 template <class ATDWriter>
 int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
   return FunctionDeclTupleSize() + 1;
@@ -2540,6 +2756,7 @@ int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
 //@atd   ~is_copy_assignment : bool;
 //@atd   ~is_copy_constructor : bool;
 //@atd   ~is_move_constructor : bool;
+//@atd   ~is_empty_guard_constructor : bool;
 //@atd   ?constructor_is_nothrow : bool option;
 //@atd   ~cxx_ctor_initializers : cxx_ctor_initializer list;
 //@atd   ~overriden_methods : decl_ref list;
@@ -2553,6 +2770,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   const CXXConstructorDecl *C = dyn_cast<CXXConstructorDecl>(D);
   bool isCopyConstructor = C && C->isCopyConstructor();
   bool isMoveConstructor = C && C->isMoveConstructor();
+  bool IsEmptyGuardConstructor = C && isEmptyGuardConstructor(C);
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {
@@ -2582,8 +2800,8 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   ObjectScope Scope(OF,
                     IsVirtual + IsStatic + isConst + isCopyAssignment +
                         isCopyConstructor + isMoveConstructor +
-                        HasCtorInitializers + (OB != OE) +
-                        HasConstructorExceptionSpec);
+                        IsEmptyGuardConstructor + HasCtorInitializers +
+                        (OB != OE) + HasConstructorExceptionSpec);
 
   OF.emitFlag("is_virtual", IsVirtual);
   OF.emitFlag("is_static", IsStatic);
@@ -2591,6 +2809,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   OF.emitFlag("is_copy_assignment", isCopyAssignment);
   OF.emitFlag("is_copy_constructor", isCopyConstructor);
   OF.emitFlag("is_move_constructor", isMoveConstructor);
+  OF.emitFlag("is_empty_guard_constructor", IsEmptyGuardConstructor);
   if (HasConstructorExceptionSpec) {
     OF.emitTag("constructor_is_nothrow");
     OF.emitBoolean(ConstructorIsNothrow);
@@ -6323,6 +6542,8 @@ class ExporterASTConsumer : public ASTConsumer {
  private:
   std::shared_ptr<ASTExporterOptions> options;
   std::unique_ptr<raw_ostream> OS;
+  // Recorded during preprocessing, read when exporting constructors.
+  std::shared_ptr<ConditionalRegions> Regions;
 
  public:
   using ASTConsumerOptions = ASTLib::ASTExporterOptions;
@@ -6338,6 +6559,9 @@ class ExporterASTConsumer : public ASTConsumer {
       CI.getPreprocessor().addPPCallbacks(
           std::make_unique<LibcxxComparatorHandler>(CI.getPreprocessor(),
                                                    CI.getASTContext()));
+      Regions = std::make_shared<ConditionalRegions>();
+      CI.getPreprocessor().addPPCallbacks(
+          std::make_unique<ConditionalRegionRecorder>(Regions));
     }
     if (ForceYojson) {
       options->atdWriterOptions.useYojson = true;
@@ -6346,7 +6570,7 @@ class ExporterASTConsumer : public ASTConsumer {
 
   virtual void HandleTranslationUnit(ASTContext &Context) {
     TranslationUnitDecl *D = Context.getTranslationUnitDecl();
-    ASTExporter<ATDWriter> P(*OS, Context, *options);
+    ASTExporter<ATDWriter> P(*OS, Context, *options, Regions.get());
     P.dumpDecl(D);
   }
 };

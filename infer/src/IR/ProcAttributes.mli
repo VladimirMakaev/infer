@@ -68,6 +68,11 @@ type t =
             overriding. Recorded here because the relation is not recoverable later -- it depends on
             declarations the translation unit need not have translated. *)
   ; is_cpp_move_ctor: bool  (** true if the procedure is a move constructor *)
+  ; is_cpp_empty_guard_ctor: bool
+        (** a user-provided C++ constructor, neither copy nor move, whose preprocessed body and
+            initializers are empty because preprocessing removed code at the constructor, and that
+            binds an object through a parameter or builds an object holding no data: its object can
+            be a guard kept for lifetime work compiled out of this build *)
   ; is_static_ctor: bool  (** true if the procedure has the constructor attribute *)
   ; is_cpp_deleted: bool  (** true if the procedure is deleted *)
   ; is_cpp_implicit: bool

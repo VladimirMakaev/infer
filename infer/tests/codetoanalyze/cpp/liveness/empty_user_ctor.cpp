@@ -11,9 +11,11 @@
 
 namespace empty_user_ctor {
 
-// The FP_ cases below are known false positives: an empty user-provided constructor can be a
-// lifetime guard whose work preprocessing removed, as a lock compiled out in some builds, yet the
-// unused guard is reported as a dead store like any other unused value.
+// An empty user-provided constructor can be a guard whose lifetime work preprocessing removed, as a
+// lock compiled out in some builds. Its unused object is not reported when code was compiled out at
+// the constructor itself and the constructor binds another object through a pointer or reference
+// parameter, or the object holds no data. The FP_ cases are guards with nothing compiled out at
+// their constructor: they cannot be told apart from values.
 
 struct Owner {
   int value;
@@ -136,7 +138,7 @@ struct ConditionalGuard {
 #if EMPTY_CTOR_ACTIVE
 void conditional_guard_bad(Owner& owner) { ConditionalGuard value(owner); }
 #else
-void FP_conditional_guard_ok(Owner& owner) { ConditionalGuard guard(owner); }
+void conditional_guard_ok(Owner& owner) { ConditionalGuard guard(owner); }
 #endif
 
 struct Cleanup {
@@ -194,5 +196,185 @@ struct EmptyDefaultWithCleanup {
 };
 
 void empty_default_with_destructor_ok() { EmptyDefaultWithCleanup guard; }
+
+
+// Code was compiled out at these constructors: each lies in a conditional block with a skipped
+// branch.
+struct ConditionalClassGuard {
+#if EMPTY_CTOR_ACTIVE
+  Owner* owner;
+  explicit ConditionalClassGuard(Owner& guarded) : owner(&guarded) { guarded.value++; }
+#else
+  explicit ConditionalClassGuard(Owner&) {}
+#endif
+};
+
+void conditional_class_guard_ok(Owner& owner) { ConditionalClassGuard guard(owner); }
+
+struct ConditionalPointerGuard {
+  int depth;
+#if EMPTY_CTOR_ACTIVE
+  explicit ConditionalPointerGuard(Owner* owner) : depth(owner->value) {}
+#else
+  explicit ConditionalPointerGuard(Owner*) {}
+#endif
+};
+
+void conditional_pointer_guard_ok(Owner& owner) { ConditionalPointerGuard guard(&owner); }
+
+int counted_constructions;
+
+struct ConditionalStatelessGuard {
+#if EMPTY_CTOR_ACTIVE
+  ConditionalStatelessGuard() { counted_constructions++; }
+#else
+  ConditionalStatelessGuard() {}
+#endif
+};
+
+void conditional_stateless_guard_ok() { ConditionalStatelessGuard guard; }
+
+struct OutOfLineGuard {
+  explicit OutOfLineGuard(Owner&);
+};
+
+#if EMPTY_CTOR_ACTIVE
+OutOfLineGuard::OutOfLineGuard(Owner& owner) { owner.value++; }
+#else
+OutOfLineGuard::OutOfLineGuard(Owner&) {}
+#endif
+
+void conditional_out_of_line_guard_ok(Owner& owner) { OutOfLineGuard guard(owner); }
+
+// Code was compiled out at these constructors too, but they take nothing to hold and their objects
+// hold data: they build values.
+struct NoInit {};
+
+struct TaggedValue {
+  int data;
+#if EMPTY_CTOR_ACTIVE
+  explicit TaggedValue(const NoInit&) : data(0) {}
+#else
+  explicit TaggedValue(const NoInit&) {}
+#endif
+};
+
+void reference_tag_bad() { TaggedValue value(NoInit{}); }
+
+struct PointerValue {
+  int data;
+#if EMPTY_CTOR_ACTIVE
+  explicit PointerValue(const double* source = nullptr) : data(source ? 1 : 0) {}
+#else
+  explicit PointerValue(const double* = nullptr) {}
+#endif
+};
+
+void default_null_pointer_bad() { PointerValue value; }
+
+void callback() {}
+
+struct CallbackValue {
+  int data;
+#if EMPTY_CTOR_ACTIVE
+  explicit CallbackValue(void (*f)()) : data(0) { f(); }
+#else
+  explicit CallbackValue(void (*)()) {}
+#endif
+};
+
+void function_pointer_bad() { CallbackValue value(callback); }
+
+// A polymorphic object holds its virtual table pointer.
+struct PolymorphicValue {
+#if EMPTY_CTOR_ACTIVE
+  PolymorphicValue() { counted_constructions++; }
+#else
+  PolymorphicValue() {}
+#endif
+  virtual int get() const { return 5; }
+};
+
+void polymorphic_value_bad() { PolymorphicValue value; }
+
+struct Sized {
+  int size;
+#if EMPTY_CTOR_ACTIVE
+  explicit Sized(int size) : size(size) {}
+#else
+  explicit Sized(int) {}
+#endif
+};
+
+void scalar_argument_value_bad() { Sized value(3); }
+
+struct Tagged {
+  float x;
+#if EMPTY_CTOR_ACTIVE
+  explicit Tagged(NoInit) : x(0) {}
+#else
+  explicit Tagged(NoInit) {}
+#endif
+};
+
+void tag_argument_value_bad() { Tagged value(NoInit{}); }
+
+struct StateBase {
+  int value;
+};
+
+struct InheritedState : StateBase {
+#if EMPTY_CTOR_ACTIVE
+  InheritedState() { value = 0; }
+#else
+  InheritedState() {}
+#endif
+};
+
+void inherited_state_default_bad() { InheritedState value; }
+
+struct DefinedLaterValue {
+  float x;
+  DefinedLaterValue();
+};
+
+#if EMPTY_CTOR_ACTIVE
+DefinedLaterValue::DefinedLaterValue() : x(0) {}
+#else
+DefinedLaterValue::DefinedLaterValue() {}
+#endif
+
+void out_of_line_default_value_bad() { DefinedLaterValue value; }
+
+struct ConditionalValue {
+  float x;
+  ConditionalValue() {
+#if EMPTY_CTOR_ACTIVE
+    x = 0;
+#endif
+  }
+};
+
+void conditional_value_bad() { ConditionalValue value; }
+
+// A guard taking no argument that holds data cannot be told apart from such a value when
+// preprocessing removed its work and it has no destructor.
+struct CountedGuard {
+  int depth;
+  CountedGuard() {
+#if EMPTY_CTOR_ACTIVE
+    counted_constructions++;
+#endif
+  }
+};
+
+void FP_stateful_default_guard_ok() { CountedGuard guard; }
+
+// The include guard of a header is skipped when the header is included again, which is not code
+// compiled out at the constructor of its first inclusion.
+#include "empty_user_ctor_twice.h"
+#include "empty_user_ctor_twice.h"
+
+void FP_twice_included_guard_ok(Owner& owner) { TwiceIncludedGuard guard(owner); }
 
 } // namespace empty_user_ctor

@@ -1,0 +1,2 @@
+src/callers.cpp, forward_action_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `ForwardAction*`)]
+src/quiet_users.cpp, forward_quiet_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `ForwardQuiet*`)]
