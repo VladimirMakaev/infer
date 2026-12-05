@@ -28,12 +28,15 @@ UNITS_both    = leaves.cpp renderer_base.cpp context.cpp
 infer-out/report.json:
 #	this test defines issues.exp.test directly from the four runs below
 
+# Keeps the entries of the database on stdin whose file is one of the arguments. It is a variable
+# because a comma outside parentheses would end the command argument of silent_on_success.
+SELECT_UNITS = python3 -c "import json, sys; units = set(sys.argv[1:]); \
+  json.dump([e for e in json.load(sys.stdin) if e['file'] in units], sys.stdout, indent=1)"
+
 define combo_rule
 cdb-$(1).json: compile_commands.json.in
 	$$(QUIET)$$(call silent_on_success,Building compilation database $(1),\
-	  sed -e 's#%src%#$$(CURDIR)/$$(SRC_REL)#g' $$< \
-	  | python3 -c "import json,sys; units=set('$$(UNITS_$(1))'.split()); json.dump([e for e in json.load(sys.stdin) if e['file'] in units], sys.stdout, indent=1)" \
-	  > $$@)
+	  sed -e 's#%src%#$$(CURDIR)/$$(SRC_REL)#g' $$< | $$(SELECT_UNITS) $$(UNITS_$(1)) > $$@)
 
 infer-out-$(1)/report.json: cdb-$(1).json $$(SOURCES) Makefile $$(CLANG_DEPS)
 	$$(QUIET)$$(call silent_on_success,Copy report with $(1) base unit(s) captured,\
