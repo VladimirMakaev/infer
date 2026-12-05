@@ -1299,6 +1299,29 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
         | None ->
             map )
   in
+  (* a C/C++ local named after its declaration ([x{crc}]) that the procedure reads without declaring
+     it: a C++ lambda's body reads a constexpr local of its enclosing function without capturing it,
+     and clang makes it a variable of [operator()] that is none of its locals. Its type is the type
+     of its loads and stores. *)
+  let vars_with_locals =
+    if Lang.is_c (TextualDecls.lang decls) then
+      let is_clang_local name =
+        match String.lsplit2 (VarName.to_string name) ~on:'{' with
+        | Some (plain, rest) ->
+            (not (String.is_empty plain)) && String.is_suffix rest ~suffix:"}"
+        | None ->
+            false
+      in
+      List.fold pdesc.nodes ~init:vars_with_locals ~f:(fun map (node : Node.t) ->
+          List.fold node.instrs ~init:map ~f:(fun map (instr : Instr.t) ->
+              match instr with
+              | (Load {exp= Lvar name; typ= Some typ} | Store {exp1= Lvar name; typ= Some typ; _})
+                when is_clang_local name && not (VarName.Map.mem name map) ->
+                  VarName.Map.add name typ map
+              | _ ->
+                  map ) )
+    else vars_with_locals
+  in
   let typecheck_nodes () =
     let init : state =
       { decls

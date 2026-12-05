@@ -1823,7 +1823,7 @@ module ClangParameterNames = struct
       (Mangled.mangled plain inner)
 
 
-  let rename ({procdecl; params; locals; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+  let rename ~is_global ({procdecl; params; locals; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
     (* the variables a C++ lambda's [operator()] captures are named as locals are *)
     let closure_attributes =
       let rec of_exp acc (e : Exp.t) =
@@ -1849,6 +1849,22 @@ module ClangParameterNames = struct
               | _ ->
                   acc ) )
     in
+    (* and the clang locals the body names without declaring them (see the type verification) *)
+    let undeclared =
+      let declared =
+        List.map params ~f:VarName.to_string
+        @ List.map locals ~f:(fun (v, _) -> VarName.to_string v)
+      in
+      List.fold nodes ~init:[] ~f:(fun acc (node : Node.t) ->
+          List.fold node.instrs ~init:acc ~f:(fun acc (instr : Instr.t) ->
+              match instr with
+              | (Load {exp= Lvar name} | Store {exp1= Lvar name})
+                when (not (List.mem declared (VarName.to_string name) ~equal:String.equal))
+                     && not (is_global name) ->
+                  name :: acc
+              | _ ->
+                  acc ) )
+    in
     let captured =
       List.filter_map (procdecl.attributes @ closure_attributes) ~f:(fun attr ->
           Attr.get_captured attr
@@ -1857,7 +1873,7 @@ module ClangParameterNames = struct
     in
     let local_renaming =
       List.fold
-        (List.map locals ~f:fst @ captured)
+        (List.map locals ~f:fst @ captured @ undeclared)
         ~init:VarName.Map.empty
         ~f:(fun renaming local ->
           match mangled_local (VarName.to_string local) with
@@ -2226,7 +2242,11 @@ module ProcDescBridge = struct
 
   let to_sil lang decls_env cfgs pdesc =
     let ({procdecl; nodes; start; exit_loc} as pdesc : ProcDesc.t) =
-      if Lang.is_c lang then ClangParameterNames.rename pdesc else pdesc
+      if Lang.is_c lang then
+        ClangParameterNames.rename
+          ~is_global:(fun name -> Option.is_some (TextualDecls.get_global decls_env name))
+          pdesc
+      else pdesc
     in
     let sourcefile = TextualDecls.source_file decls_env in
     let ident_types = ident_types lang decls_env pdesc in

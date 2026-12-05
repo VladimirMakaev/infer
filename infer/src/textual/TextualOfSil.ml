@@ -1313,6 +1313,25 @@ module ProcDescBridge = struct
     |> List.filter ~f:(fun {CapturedVar.pvar} -> not (List.mem formals pvar ~equal:SilPvar.equal))
 
 
+  (* the variables of other procedures that [pdesc] names without declaring them: a C++ lambda's
+     body reads a constexpr local of its enclosing function without capturing it, and clang names it
+     as a variable of the lambda's [operator()] that is none of its locals *)
+  let undeclared_clang_locals lang pdesc =
+    if Lang.is_c lang then
+      let formals = List.map (SilProcdesc.get_pvar_formals pdesc) ~f:(fun (pvar, _) -> pvar) in
+      SilProcdesc.fold_instrs pdesc ~init:[] ~f:(fun acc _ instr ->
+          List.fold (Sil.exps_of_instr instr) ~init:acc ~f:(fun acc e ->
+              Sequence.fold (SilExp.program_vars e) ~init:acc ~f:(fun acc pvar ->
+                  let name = SilPvar.get_name pvar in
+                  if
+                    SilPvar.is_global pvar
+                    || List.mem formals pvar ~equal:SilPvar.equal
+                    || String.equal (Mangled.to_string name) (Mangled.to_string_full name)
+                  then acc
+                  else name :: acc ) ) )
+    else []
+
+
   let of_sil decls tenv pdesc =
     let lang = TextualDecls.lang decls in
     VarNameBridge.with_formals
@@ -1321,6 +1340,7 @@ module ProcDescBridge = struct
         ( List.map
             (cpp_captured lang (SilProcdesc.get_captured pdesc) @ closure_captured lang pdesc)
             ~f:(fun {CapturedVar.pvar} -> SilPvar.get_name pvar)
+        @ undeclared_clang_locals lang pdesc
         @ List.filter_map (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name} ->
             Option.some_if
               (not (String.equal (Mangled.to_string name) (Mangled.to_string_full name)))

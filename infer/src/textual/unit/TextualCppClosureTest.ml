@@ -207,3 +207,55 @@ let%expect_test "a C++ lambda reads back as the same SIL closure" =
     same closure
     lambda_lambda.cpp:3_1a2b3c4d::operator() captures a{a{0}}:int&:by ref b{b{6a2b13ee7a2a3bfe0b4ac0ec3f8aef33}}:int:by value
     |}]
+
+
+(* A C++ lambda can read a constexpr local of its enclosing function without capturing it: clang
+   names it after its declaration, as a variable of the lambda's [operator()] that is neither one of
+   its locals nor captured. It reads back as the same variable, and is not made a local. *)
+let%expect_test "a lambda reads an uncaptured constexpr local of its enclosing function" =
+  let cfg = Cfg.create () in
+  let operator =
+    Procname.ObjC_Cpp
+      (Procname.ObjC_Cpp.make lambda_class "operator()" (CPPMethod (Some "8003459854744252099"))
+         NoTemplate [] )
+  in
+  let x = Pvar.mk (Mangled.mangled "x" "aee0e4431f155feac9fe6577b6399bc5") operator in
+  define cfg operator
+    ~formals:[(Mangled.this, Typ.mk_ptr (Typ.mk_struct lambda_class))]
+    ~locals:[]
+    [Sil.Load {id= Ident.create_fresh Ident.knormal; e= Exp.Lvar x; typ= StdTyp.int; loc}] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"lambda.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  let textual_file = Textual.SourceFile.create "lambda.sil" in
+  ( match
+      let open IResult.Let_syntax in
+      let* module_ = TextualParser.parse_string textual_file text in
+      let* module_ =
+        TextualParser.TextualFile.verify textual_file module_ |> Result.map_error ~f:snd
+      in
+      TextualParser.TextualFile.textual_to_sil textual_file module_ |> Result.map_error ~f:snd
+    with
+  | Error errs ->
+      List.iter errs ~f:(fun err ->
+          F.printf "%s@\n" (String.strip (TextualParser.error_to_string textual_file err)) )
+  | Ok ({cfg= back}, _) ->
+      Cfg.iter_sorted back ~f:(fun pdesc ->
+          F.printf "locals: %d, captured: %d@\n"
+            (List.length (Procdesc.get_locals pdesc))
+            (List.length (Procdesc.get_captured pdesc)) ;
+          Procdesc.iter_instrs
+            (fun _ (instr : Sil.instr) ->
+              match instr with
+              | Load {e= Lvar pvar} ->
+                  F.printf "reads %s: %s@\n"
+                    (Mangled.to_string_full (Pvar.get_name pvar))
+                    (if Pvar.equal pvar x then "the same variable" else "ANOTHER variable")
+              | _ ->
+                  () )
+            pdesc ) ) ;
+  [%expect
+    {|
+    locals: 0, captured: 0
+    reads x{x{aee0e4431f155feac9fe6577b6399bc5}}: the same variable
+    |}]
