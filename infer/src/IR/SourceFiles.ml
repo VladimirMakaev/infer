@@ -75,7 +75,7 @@ let add ?textual source_file cfg tenv integer_type_widths =
     | None ->
         (tenv, new_proc_names)
   in
-  if Config.mark_unchanged_procs then
+  if Config.mark_unchanged_procs then (
     (* Mark any newly-captured procedure as unchanged if it is structurally identical to the
        previously-captured version, in order to avoid invalidating summaries of unchanged
        procedures in changed files.
@@ -83,14 +83,34 @@ let add ?textual source_file cfg tenv integer_type_widths =
        NB that this only works if the capture DB has some previous version of the procedure
        and thus won't work with integrations that require merging (e.g. buck).
     *)
+    let changed = ref [] in
     List.iter (proc_names_of_source source_file) ~f:(fun pname ->
         IOption.iter2 (Procdesc.load pname) (Procname.Hash.find_opt cfg pname)
           ~f:(fun old_pdesc new_pdesc ->
-            Procdesc.mark_if_unchanged ~old_pdesc ~new_pdesc ;
-            (* If there are already stored attributes for this procedure, delete them from the DB
-               to ensure that the one we have in [cfg] is persisted deterministically. *)
-            if (Procdesc.get_attributes new_pdesc).changed then
-              DBWriter.delete_attributes ~proc_uid:(Procname.to_unique_id pname) ) ) ;
+            let proc_uid = Procname.to_unique_id pname in
+            if Procdesc.is_defined new_pdesc then (
+              (* stores an unchanged procedure in the analysis DB, which is read first *)
+              Procdesc.mark_if_unchanged ~old_pdesc ~new_pdesc ;
+              if (Procdesc.get_attributes new_pdesc).changed then changed := proc_uid :: !changed )
+            else
+              (* This file only declares the procedure now. Delete its stored definition only if it
+                 is this file's: it may have moved to another file, whose capture can store it at
+                 any time, so the writer checks the stored copy. *)
+              let if_stored =
+                Some
+                  (fun stored ->
+                    let ({translation_unit; loc} : ProcAttributes.t) =
+                      ProcAttributes.SQLite.deserialize stored
+                    in
+                    SourceFile.equal translation_unit source_file
+                    || SourceFile.equal loc.file (Procdesc.get_loc new_pdesc).file )
+              in
+              List.iter [true; false] ~f:(fun analysis ->
+                  DBWriter.delete_attributes ~if_stored ~proc_uids:[proc_uid] ~analysis ) ) ) ;
+    (* A copy of a changed procedure in the analysis DB would hide the change. Delete the stored
+       attributes so that the ones we have in [cfg] are persisted deterministically. *)
+    List.iter [true; false] ~f:(fun analysis ->
+        DBWriter.delete_attributes ~if_stored:None ~proc_uids:!changed ~analysis ) ) ;
   let tenv = Tenv.normalize tenv in
   (* None of these three columns can be left out of the row, so when one does not fit the file is
      recorded with that column emptied rather than not recorded at all: a file Infer knows about

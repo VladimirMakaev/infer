@@ -23,7 +23,9 @@ let canonicalize () = perform Checkpoint
 
 let delete_all_specs () = perform DeleteAllSpecs
 
-let delete_attributes ~proc_uid = perform (DeleteAttributes {proc_uid})
+let delete_attributes ~if_stored ~proc_uids ~analysis =
+  if not (List.is_empty proc_uids) then perform (DeleteAttributes {if_stored; proc_uids; analysis})
+
 
 let delete_issue_logs ~source_file = perform (DeleteIssueLogs {source_file})
 
@@ -35,9 +37,11 @@ let merge_captures ~root ~infer_deps_file = perform (MergeCaptures {root; infer_
 
 let merge_summaries ~infer_outs = perform (MergeSummaries {infer_outs})
 
-let replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis =
+let replace_attributes ~check_stored_definition ~overwrite ~proc_uid ~proc_attributes ~cfg ~callees
+    ~analysis =
   perform
-    (ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition})
+    (ReplaceAttributes
+       {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition; overwrite} )
 
 
 let shrink_analysis_db () = perform ShrinkAnalysisDB

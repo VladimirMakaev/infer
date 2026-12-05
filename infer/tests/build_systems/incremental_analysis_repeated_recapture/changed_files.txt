@@ -1,0 +1,4 @@
+src/sibling_edit.c
+src/noop_recapture.c
+src/removed_definition.c
+src/moved_to.c

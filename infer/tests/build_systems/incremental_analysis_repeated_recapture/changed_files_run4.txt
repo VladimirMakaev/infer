@@ -1,0 +1,2 @@
+src/caller_of_removed.c
+src/moved_from.c

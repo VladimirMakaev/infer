@@ -19,7 +19,8 @@ type t =
       ; textual: Sqlite3.Data.t }
   | Checkpoint
   | DeleteAllSpecs
-  | DeleteAttributes of {proc_uid: string}
+  | DeleteAttributes of
+      {if_stored: (Sqlite3.Data.t -> bool) option; proc_uids: string list; analysis: bool}
   | DeleteIssueLogs of {source_file: Sqlite3.Data.t}
   | DeleteSpecs of {proc_uids: string list}
   | MarkAllSourceFilesStale
@@ -31,7 +32,8 @@ type t =
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
       ; analysis: bool
-      ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
+      ; check_stored_definition: (Sqlite3.Data.t -> unit) option
+      ; overwrite: bool }
   | ShrinkAnalysisDB
   | Start
   | StoreCallerIndex of {rows: (string * Sqlite3.Data.t) list}

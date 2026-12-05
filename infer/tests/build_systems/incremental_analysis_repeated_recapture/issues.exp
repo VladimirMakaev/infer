@@ -1,0 +1,4 @@
+src/moved_from.c, deref_of_moved_definition_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `moved_null_source`,is assigned to the null pointer,returned,return from call to `moved_null_source`,assigned,invalid access occurs here]
+src/noop_recapture.c, null_deref_after_noop_recapture_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+src/not_recaptured.c, null_deref_in_file_not_recaptured_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+src/sibling_edit.c, null_deref_after_sibling_edit_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
