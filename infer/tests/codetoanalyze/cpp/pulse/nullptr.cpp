@@ -501,8 +501,9 @@ int compare_member_pointer_with_nullptr_ref_bad() {
 
 // A null case can be excluded through a flag that was assigned a STRING LITERAL. A literal
 // names an object with static storage duration, so the branch that set the flag cannot also
-// satisfy [why == nullptr]; that branch used to survive and the dereference was reported.
-int string_literal_guard_ok() {
+// satisfy [why == nullptr]. Pulse does not know that a literal is non-null, so that branch
+// survives and the dereference is reported.
+int FP_string_literal_guard_ok() {
   NullCompared* p = choice() ? get_null_compared() : nullptr;
   const char* why = nullptr;
   if (p == nullptr) {
