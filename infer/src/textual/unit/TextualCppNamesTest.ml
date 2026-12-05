@@ -127,3 +127,28 @@ let%expect_test "a function template instance keeps its qualified name" =
           printf "%a: not a C function@\n" Procname.pp_unique_id pname ) ;
   [%expect
     {| folly::split<char[10],_std::string,_std::string>{8765130322842030647}: same procname, components [folly; split<char[10],_std::string,_std::string>] |}]
+
+
+(* A class nested in a specialization has a [::] inside its name's template arguments: the class
+   [Locked] of [ns::Mutexed<ns::Payload>] has the components [ns], [Mutexed<ns::Payload>] and
+   [Locked], and its methods are named after them. *)
+let%expect_test "a class nested in a specialization keeps its qualified name" =
+  let cfg = Cfg.create () in
+  let locked : Typ.Name.t =
+    CppClass
+      { name= QualifiedCppName.of_list ["ns"; "Mutexed<ns::Payload>"; "Locked"]
+      ; template_spec_info= NoTemplate
+      ; is_union= false }
+  in
+  let unlock = add cfg locked "unlock" "_ZN2ns7MutexedINS_7PayloadEE6Locked6unlockEv" () in
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"names.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  List.iter (read_back text) ~f:(fun pname ->
+      printf "%a: %s, class components [%s]@\n" Procname.pp_unique_id pname
+        (if Procname.equal pname unlock then "same procname" else "ANOTHER procname")
+        ( Procname.get_class_type_name pname
+        |> Option.value_map ~default:"none" ~f:(fun cls ->
+            Typ.Name.qual_name cls |> QualifiedCppName.to_list |> String.concat ~sep:"; " ) ) ) ;
+  [%expect
+    {| class ns::Mutexed<ns::Payload>::Locked::unlock(_ZN2ns7MutexedINS_7PayloadEE6Locked6unlockEv): same procname, class components [ns; Mutexed<ns::Payload>; Locked] |}]

@@ -61,6 +61,31 @@ module LocationBridge = struct
         BaseLocation.none file
 end
 
+(* the qualified name of a C++ function or class: [::] separates its components, except inside the
+   template arguments that a name may carry, as in [folly::split<char[10],_std::string,_std::string>]
+   or in the class [Mutexed<ns::Payload>::Locked] nested in a specialization *)
+let qualified_cpp_name_of_plain_name plain_name =
+  let components = ref [] and start = ref 0 and depth = ref 0 in
+  let n = String.length plain_name in
+  let i = ref 0 in
+  while !i < n do
+    ( match plain_name.[!i] with
+    | '<' | '(' | '[' ->
+        incr depth
+    | '>' | ')' | ']' ->
+        decr depth
+    | ':' when Int.equal !depth 0 && !i + 1 < n && Char.equal plain_name.[!i + 1] ':' ->
+        components := String.sub plain_name ~pos:!start ~len:(!i - !start) :: !components ;
+        start := !i + 2 ;
+        incr i
+    | _ ->
+        () ) ;
+    incr i
+  done ;
+  components := String.sub plain_name ~pos:!start ~len:(n - !start) :: !components ;
+  QualifiedCppName.of_list (List.rev !components)
+
+
 module TypeNameBridge = struct
   open TypeName
 
@@ -219,7 +244,7 @@ module TypeNameBridge = struct
     | Python, _ ->
         PythonClass (to_python_class_name value args)
     | C, [] ->
-        let name = SilTyp.Name.C.from_string value in
+        let name = SilTyp.Name.C.from_qual_name (qualified_cpp_name_of_plain_name value) in
         if !cpp_module then cpp_class_name name else name
     | C, _ -> (
       (* a C++ class template specialization *)
@@ -227,7 +252,7 @@ module TypeNameBridge = struct
       | Some template_args ->
           let mangled = TypeName.Map.find_opt typ !specialization_mangled in
           CppClass
-            { name= QualifiedCppName.of_qual_string value
+            { name= qualified_cpp_name_of_plain_name value
             ; template_spec_info=
                 Template {mangled; args= List.map template_args ~f:(template_arg_to_sil lang)}
             ; is_union= false }
@@ -631,31 +656,6 @@ module ProcDeclBridge = struct
 
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
-  (* the qualified name of a C++ function: [::] separates its components, except inside the
-     template arguments that the name of a function template instance carries, as in
-     [folly::split<char[10],_std::string,_std::string>] *)
-  let qualified_cpp_name_of_plain_name plain_name =
-    let components = ref [] and start = ref 0 and depth = ref 0 in
-    let n = String.length plain_name in
-    let i = ref 0 in
-    while !i < n do
-      ( match plain_name.[!i] with
-      | '<' | '(' | '[' ->
-          incr depth
-      | '>' | ')' | ']' ->
-          decr depth
-      | ':' when Int.equal !depth 0 && !i + 1 < n && Char.equal plain_name.[!i + 1] ':' ->
-          components := String.sub plain_name ~pos:!start ~len:(!i - !start) :: !components ;
-          start := !i + 2 ;
-          incr i
-      | _ ->
-          () ) ;
-      incr i
-    done ;
-    components := String.sub plain_name ~pos:!start ~len:(n - !start) :: !components ;
-    QualifiedCppName.of_list (List.rev !components)
-
-
   let c_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
       SilProcname.t option =
     let open IOption.Let_syntax in
