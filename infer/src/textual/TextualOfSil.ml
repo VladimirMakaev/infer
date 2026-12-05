@@ -595,6 +595,9 @@ module ExpBridge = struct
         let procdecl = ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         call_non_virtual ProcDecl.cfun_name [Const (Str procdecl.qualified_name.name.value)]
+    | Const (Cint i) when Lang.equal lang Java && IntLit.isnull i ->
+        (* Java [null] is a zero that SIL marks as a pointer *)
+        Const Null
     | Const c ->
         Const (ConstBridge.of_sil c)
     | Cast (typ, e) ->
@@ -734,6 +737,24 @@ module InstrBridge = struct
           ; exp=
               Exp.call_non_virtual ProcDecl.allocate_array_name
                 [Typ typ; ExpBridge.of_sil decls tenv exp]
+          ; loc= LocationBridge.of_sil loc }
+    | Call
+        ( (id, _)
+        , Const (Cfun pname)
+        , [ (target, _)
+          ; (SilExp.Sizeof {typ; nbytes= None; dynamic_length= None; subtype; nullable}, _) ]
+        , loc
+        , _ )
+      when Lang.equal (TextualDecls.lang decls) Java
+           && SilProcname.equal pname BuiltinDecl.__instanceof
+           && Subtype.equal subtype Subtype.subtypes_instof ->
+        (* [__sil_instanceof(e, <T>[, 1])], the third argument when the test accepts [null] *)
+        let nullable = if nullable then [Exp.Const (Int Z.one)] else [] in
+        Let
+          { id= Some (IdentBridge.of_sil id)
+          ; exp=
+              Exp.call_non_virtual ProcDecl.instanceof_name
+                (ExpBridge.of_sil decls tenv target :: Typ (TypBridge.of_sil typ) :: nullable)
           ; loc= LocationBridge.of_sil loc }
     | Call ((id, ret_typ), Const (Cfun pname), args, loc, call_flags) ->
         let args_typ = List.map ~f:snd args in

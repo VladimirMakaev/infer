@@ -479,10 +479,13 @@ end
 module ConstBridge = struct
   open Const
 
-  let to_sil (const : t) : SilConst.t =
+  let to_sil lang (const : t) : SilConst.t =
     match const with
     | Int z ->
         Cint (IntLit.of_big_int z)
+    | Null when Lang.equal lang Java ->
+        (* as in the Java frontend, [null] is a zero marked as a pointer: [Exp.is_null_literal] *)
+        Cint IntLit.null
     | Null ->
         Cint IntLit.zero
     | Str s ->
@@ -952,7 +955,7 @@ module ExpBridge = struct
       | Index (exp1, exp2) ->
           Lindex (aux exp1, aux exp2)
       | Const const ->
-          Const (ConstBridge.to_sil const)
+          Const (ConstBridge.to_sil lang const)
       | If _ ->
           L.die InternalError
             "If expression must have been removed by TextualTransform before generating SIL \

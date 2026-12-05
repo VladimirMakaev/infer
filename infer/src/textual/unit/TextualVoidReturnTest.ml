@@ -79,7 +79,7 @@ define T.g() : *T {
   [%expect {|
     void T.f():
     T T.g():
-      *&return:=0 [line 11, column 6]
+      *&return:=null [line 11, column 6]
     |}]
 
 

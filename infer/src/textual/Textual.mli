@@ -591,6 +591,8 @@ module ProcDecl : sig
 
   val is_generics_constructor_builtin : QualifiedProcName.t -> bool
 
+  val instanceof_name : QualifiedProcName.t
+
   val is_instanceof_builtin : QualifiedProcName.t -> bool
 
   val allocate_object_name : QualifiedProcName.t

@@ -102,6 +102,9 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       true
   | Int, Ptr _ ->
       true
+  | Int, Null when Textual.Lang.equal lang Java ->
+      (* Java [null] is a pointer zero, compared with [__sil_eq] and [__sil_ne] like a pointer *)
+      true
   | Ptr _, Int when Textual.Lang.is_c lang || Textual.Lang.is_swift lang ->
       true
   | Ptr (t1, _), Ptr (Array (t2, _), _)

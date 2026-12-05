@@ -768,18 +768,17 @@ let%expect_test "known bug T17j: the Java __cast builtin is declared as returnin
     |}]
 
 
-let%expect_test "known bug T17k: Java null is printed as 0" =
+let%expect_test "T17k: Java null is printed as null and verifies" =
   let cfg = new_cfg () in
   let f = java_method "f" ~ret_type:java_object in
   add_proc cfg f ~formals:[] ~ret_type:java_object [stmt [ret_store f Exp.null java_object]]
   |> ignore ;
   export_and_verify ~lang:Java cfg ~keep:(fun l ->
       String.is_prefix l ~prefix:"ret" || String.is_prefix l ~prefix:"store" ) ;
-  [%expect
-    {|
-          ret 0 @?
+  [%expect {|
+          ret null @?
     --
-    Textual: Type Error: expression 0 has type int, while a subtype of *java::lang::Object was expected in known_bugs.sil at line 13, column 6
+    ACCEPTED
     |}]
 
 
