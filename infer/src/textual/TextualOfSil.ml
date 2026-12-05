@@ -1357,6 +1357,51 @@ module ModuleBridge = struct
     {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown}
 
 
+  (* the C/C++ structs a procedure names only by type (a local [std::vector<int> v] whose fields
+     are never accessed): the native type environment has them, and the analyses look them up,
+     recording the file each is declared in. A union is left out: Textual reads it back as a
+     struct, which the analyses look up where they do not look up a union. *)
+  let declare_c_structs_named_by_type env tenv cfg =
+    let rec names_of (typ : SilTyp.t) =
+      match typ.desc with
+      | Tstruct name ->
+          [name]
+      | Tptr (t, _) | Tarray {elt= t} ->
+          names_of t
+      | _ ->
+          []
+    in
+    let declare sil_tname =
+      match Tenv.lookup tenv sil_tname with
+      | Some sil_struct
+        when (not sil_struct.SilStruct.dummy) && not (SilTyp.Name.is_union sil_tname) -> (
+        match TypeNameBridge.of_sil sil_tname with
+        | tname when Option.is_none (TextualDecls.get_struct env tname) ->
+            let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in
+            (* a C++ struct lists the fields of its bases, which Textual does not qualify by
+               class: two bases with a field of the same name would make it declare that field
+               twice, which the verifier rejects with the whole file *)
+            if
+              not
+                (List.contains_dup struct_.Struct.fields
+                   ~compare:(fun (f1 : FieldDecl.t) (f2 : FieldDecl.t) ->
+                     FieldName.compare f1.qualified_name.name f2.qualified_name.name ) )
+            then TextualDecls.declare_struct env struct_
+        | _ ->
+            ()
+        | exception Unsupported msg ->
+            L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n" SilTyp.Name.pp
+              sil_tname msg )
+      | _ ->
+          ()
+    in
+    let declare_typ typ = List.iter (names_of typ) ~f:declare in
+    Cfg.iter_sorted cfg ~f:(fun pdesc ->
+        declare_typ (SilProcdesc.get_ret_type pdesc) ;
+        List.iter (SilProcdesc.get_formals pdesc) ~f:(fun (_, typ, _) -> declare_typ typ) ;
+        List.iter (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.typ} -> declare_typ typ) )
+
+
   (* A Java class is declared where one of its fields is accessed, but the analyses also read the
      supertypes of the classes a module only names (instanceof, the collection and resource models)
      and their methods (dynamic dispatch). Declare every class the module names, and their
@@ -1571,6 +1616,7 @@ module ModuleBridge = struct
               () )
         typs ) ;
     if Lang.equal lang Java then declare_java_classes env tenv cfg ;
+    if Lang.is_c lang then declare_c_structs_named_by_type env tenv cfg ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
        Skip dummy structs and structs not defined in the current source file. *)
