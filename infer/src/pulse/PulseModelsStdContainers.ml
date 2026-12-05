@@ -34,6 +34,20 @@ let node_field = Fieldname.make PulseOperations.pulse_model_type "__infer_node"
 
 let token_field = Fieldname.make PulseOperations.pulse_model_type "__infer_iterators_token"
 
+(* A snapshot taken when an iterator naming one of its elements is obtained from a container: the
+   element it names then, and the size the container had. That element exists only if the size was
+   positive, which is assumed on the branch where the iterator, still naming that same element,
+   compares unequal to [end()] (see [Iterator.operator_compare]). Stepping or assigning the iterator,
+   in the procedure or in a callee, replaces the element it names, which leaves the snapshot
+   describing a position the iterator no longer has, so it is not used. *)
+let snapshot_node_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot_node"
+
+
+let snapshot_size_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot_size"
+
+
 let desc class_name name = Printf.sprintf "std::%s::%s()" class_name name
 
 let has_token (container : Invalidation.std_container) =
@@ -139,11 +153,26 @@ let make_iterator ~has_token path location event container iter elem astate =
   else Ok astate
 
 
+(** the value stored in [field] of [obj], without materializing one when there is none *)
+let find_field obj field astate =
+  Memory.find_edge_opt (fst obj) (FieldAccess field) astate
+  |> Option.bind ~f:(fun cell -> Memory.find_edge_opt (fst cell) Dereference astate)
+
+
 let copy_iterator ~has_token path location event ~src ~dst astate =
   let fields = Collection.field :: node_field :: (if has_token then [token_field] else []) in
-  PulseResult.list_fold fields ~init:astate ~f:(fun astate field ->
-      let* astate, value = load_field path location src field astate in
-      store_field path location event dst field value astate )
+  let* astate =
+    PulseResult.list_fold fields ~init:astate ~f:(fun astate field ->
+        let* astate, value = load_field path location src field astate in
+        store_field path location event dst field value astate )
+  in
+  (* without a snapshot to copy, an older one of [dst] stays but no longer matches its element *)
+  match (find_field src snapshot_node_field astate, find_field src snapshot_size_field astate) with
+  | Some node, Some size ->
+      let* astate = store_field path location event dst snapshot_node_field node astate in
+      store_field path location event dst snapshot_size_field size astate
+  | _ ->
+      Ok astate
 
 
 (** check that [iter] is valid, and that it is not the end iterator unless [allow_end], then return
@@ -250,11 +279,44 @@ module Iterator = struct
     astate
 
 
+  (** An iterator obtained from an empty container is its past-the-end iterator, which insertions
+      and [clear()] leave in place. So while an iterator still names the element of its snapshot,
+      finding it unequal to the past-the-end value of the same backing array means that the
+      container was not empty when the iterator was obtained, i.e. the size in the snapshot is
+      positive. Applied in a caller whose container is known to be empty, for instance just cleared,
+      a summary path that went through such a branch, typically into the body of a loop over the
+      container, is then infeasible rather than producing an element the container cannot hold. *)
   let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let<*> astate, (elem_lhs, _) = load_field path location iter_lhs node_field astate in
     let<*> astate, (elem_rhs, _) = load_field path location iter_rhs node_field astate in
-    Collection.Iterator.compare_values comparison ~desc elem_lhs elem_rhs model_data astate
+    (* [iter] still names the element of its snapshot and [other] is the past-the-end iterator of
+       the same backing array *)
+    let snapshot_size_against_end iter elem other other_elem =
+      let field_value obj field = Option.map (find_field obj field astate) ~f:fst in
+      let has_value obj field v =
+        Option.exists (field_value obj field) ~f:(AbstractValue.equal v)
+      in
+      if
+        AddressAttributes.is_end_of_collection other_elem astate
+        && has_value iter snapshot_node_field elem
+        && Option.exists (field_value iter Collection.field) ~f:(has_value other Collection.field)
+      then find_field iter snapshot_size_field astate
+      else None
+    in
+    let on_not_equal =
+      match
+        Option.first_some
+          (snapshot_size_against_end iter_lhs elem_lhs iter_rhs elem_rhs)
+          (snapshot_size_against_end iter_rhs elem_rhs iter_lhs elem_lhs)
+      with
+      | Some (size, _) ->
+          PulseArithmetic.and_positive size
+      | None ->
+          fun astate -> Sat (Ok astate)
+    in
+    Collection.Iterator.compare_values ~on_not_equal comparison ~desc elem_lhs elem_rhs model_data
+      astate
 end
 
 (* The containers whose elements have positions. Only for these does naming a cell mean anything:
@@ -303,16 +365,19 @@ let index_of_end which path location this astate =
     to be empty and over the cell named by [which] otherwise. [begin()] names the cell at [0], the
     same one [front()] names, so a reference taken through it and the pop that removes the front
     meet on one address; an iterator with no positional meaning, such as the one [find()] returns,
-    keeps naming a fresh cell. *)
+    keeps naming a fresh cell. An iterator over an element also takes a snapshot of that element and
+    of the size of the container, see [snapshot_node_field]. *)
 let bind_iterator ~which ~has_token path location event container iter astate =
-  let=* astate, (size, _) = Collection.to_internal_size_deref path Read location container astate in
-  let** astate, elem =
-    if PulseArithmetic.is_known_zero astate size then eval_end path location container astate
-    else
-      let** astate, index = index_of_end which path location container astate in
-      Sat (Collection.element path location container index astate)
-  in
-  Sat (make_iterator ~has_token path location event container iter elem astate)
+  let=* astate, size = Collection.to_internal_size_deref path Read location container astate in
+  if PulseArithmetic.is_known_zero astate (fst size) then
+    let** astate, end_value = eval_end path location container astate in
+    Sat (make_iterator ~has_token path location event container iter end_value astate)
+  else
+    let** astate, index = index_of_end which path location container astate in
+    let=* astate, elem = Collection.element path location container index astate in
+    let=* astate = make_iterator ~has_token path location event container iter elem astate in
+    let=* astate = store_field path location event iter snapshot_node_field elem astate in
+    Sat (store_field path location event iter snapshot_size_field size astate)
 
 
 let begin_or_find ~which this iter container ~desc : model_no_non_disj =

@@ -189,4 +189,55 @@ void FN_scalar_data_null_bad() {
   (*targets.data())->use();
 }
 
+// --- writes: an iterator and an index name the same cell ---
+
+void iterator_write_nonnull_then_index_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets[0]->use();
+}
+
+void iterator_write_nonnull_then_at_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  auto it = targets.begin();
+  *it = &target;
+  targets.at(0)->use();
+}
+
+void iterator_write_nonnull_then_front_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets.front()->use();
+}
+
+void iterator_write_null_then_index_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  *targets.begin() = nullptr;
+  targets[0]->use();
+}
+
+void index_write_null_then_iterate_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  targets[0] = nullptr;
+  (*targets.begin())->use();
+}
+
+void index_overwrite_nonnull_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  targets[0] = &target;
+  targets[0]->use();
+}
+
 } // namespace vector_iterator_index_read
