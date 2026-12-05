@@ -93,12 +93,21 @@ type ctx =
         (** the type of a global, from a [Load] or [Store] of it (section 6.5) *)
   ; register_record: Typ.Name.t -> string  (** the record id, and the record joins [types] *) }
 
+val type_context_depth : int
+(** the containers around the deepest place a type sits in the file (section 3) *)
+
+val max_type_json_depth : int
+(** the most levels a type's text may nest: section 3's 512 less [type_context_depth] *)
+
 val type_expr : ctx -> Typ.t -> J.type_expr option
-(** [None] for a type the format cannot write (a type variable); a function type with such a
-    parameter has no [params]. Raises [Unexportable "int128"] as [int_kind] does. *)
+(** [None] for a type the format cannot write (section 5.3): a type variable, a 128-bit integer, an
+    array whose length lies outside [0, 2^53-1] (section 3), a type whose text would nest more than
+    [max_type_json_depth] levels, and a pointer, array or reference to one; a function type with an
+    unwritable parameter or return type has no [params] or no [return], and a too deep one makes the
+    function type absent. Never raises. *)
 
 val signature : ctx -> ProcAttributes.t -> J.signature option
-(** [None] when a formal's or the return type cannot be written; raises as [type_expr] does *)
+(** [None] when a formal's or the return type cannot be written *)
 
 val root_of_pvar : ctx -> Pvar.t -> J.root option
 
