@@ -1237,32 +1237,43 @@ module ModuleBridge = struct
                 let attrs = SilProcdesc.get_attributes pdesc in
                 if has_annotations attrs then
                   TextualDecls.declare_proc env (Decl (with_annotations lang attrs call_site_decl)) ) ) ;
-    (* A C global is declared [void], since a SIL variable has no type, except a global array or
-       struct: the clang frontend records its declared type in the [globals] of each procedure that
-       names it, and TextualSil rebuilds them from it. A global recorded with two types keeps
-       [void], and so does one whose type is printed in parentheses (an array of pointers): after
-       an attribute, the lexer reads [.attr (] as a call. *)
+    (* A SIL variable has no type: a C global is declared with the type its procedures give it. The
+       clang frontend records the declared type of a global array or struct in the [globals] of each
+       procedure that names it (TextualSil rebuilds them from it), and a global is declared, loaded
+       and stored with its own type. A global given two types, or none, is declared [void]. *)
     if Lang.is_c lang then (
       let typs = VarName.Hashtbl.create 16 in
+      let record pvar typ =
+        if SilPvar.is_global pvar then
+          let name = VarNameBridge.of_pvar lang pvar in
+          let typ =
+            match TypBridge.of_sil typ with typ -> Some typ | exception Unsupported _ -> None
+          in
+          match (VarName.Hashtbl.find_opt typs name, typ) with
+          | None, _ ->
+              VarName.Hashtbl.replace typs name typ
+          | Some (Some typ'), Some typ when Typ.equal typ typ' ->
+              ()
+          | Some _, _ ->
+              VarName.Hashtbl.replace typs name None
+      in
       Cfg.fold_sorted cfg ~init:() ~f:(fun () pdesc ->
-          List.iter (SilProcdesc.get_globals pdesc) ~f:(fun (pvar, typ) ->
-              let name = VarNameBridge.of_pvar lang pvar in
-              match VarName.Hashtbl.find_opt typs name with
-              | None ->
-                  VarName.Hashtbl.replace typs name (Some typ)
-              | Some (Some typ') when not (SilTyp.equal typ typ') ->
-                  VarName.Hashtbl.replace typs name None
-              | Some _ ->
-                  () ) ) ;
+          List.iter (SilProcdesc.get_globals pdesc) ~f:(fun (pvar, typ) -> record pvar typ) ;
+          SilProcdesc.iter_instrs
+            (fun _ (instr : Sil.instr) ->
+              match instr with
+              | Load {e= Lvar pvar; typ}
+              | Store {e1= Lvar pvar; typ}
+              | Metadata (VariableLifetimeBegins {pvar; typ}) ->
+                  record pvar typ
+              | _ ->
+                  () )
+            pdesc ) ;
       VarName.Hashtbl.iter
         (fun name typ ->
           match (typ, TextualDecls.get_global env name) with
-          | Some typ, Some ({typ= Void} as global) -> (
-            match TypBridge.of_sil typ with
-            | typ when not (String.is_prefix (F.asprintf "%a" Typ.pp typ) ~prefix:"(") ->
-                TextualDecls.declare_global env {global with typ}
-            | _ | (exception Unsupported _) ->
-                () )
+          | Some typ, Some ({typ= Void} as global) ->
+              TextualDecls.declare_global env {global with typ}
           | _ ->
               () )
         typs ) ;

@@ -9,7 +9,8 @@
    struct a procedure names. BufferOverrun reads it to see a global array as an array, whose
    elements are weak cells with symbolic values: without it, [if (g[1] > 6) a[g[1]] = 0] bounds the
    second read of [g[1]] by the first, as for a scalar. Read back from Textual, each procedure gets
-   the same [globals], and the global is declared with its type instead of [void]. *)
+   the same [globals], and the global is declared with its type instead of [void]. A scalar global,
+   which [globals] does not record, is declared with the type it is loaded and stored with. *)
 
 open! IStd
 module F = Format
@@ -21,7 +22,7 @@ let a_name = Typ.CStruct (QualifiedCppName.of_list ["A"])
 let int_array n = Typ.mk_array ~length:(IntLit.of_int n) ~stride:(IntLit.of_int 4) StdTyp.int
 
 (* [lookup] is a global array, [counts] a global struct, [scalar] a global int: the frontend records
-   no type for a scalar *)
+   no type for a scalar in [globals] *)
 let lookup =
   Pvar.mk_global ~translation_unit:source ~is_static_global:true (Mangled.from_string "lookup")
 
@@ -29,6 +30,8 @@ let lookup =
 let counts = Pvar.mk_global ~translation_unit:source (Mangled.from_string "counts")
 
 let scalar = Pvar.mk_global ~translation_unit:source (Mangled.from_string "scalar")
+
+let two_types = Pvar.mk_global ~translation_unit:source (Mangled.from_string "two_types")
 
 (* an array of pointers, whose type Textual prints in parentheses *)
 let pointers =
@@ -83,9 +86,15 @@ let sil_program () =
           ({exp= Lvar counts; is_implicit= false}, Fieldname.make a_name "n", Typ.mk_struct a_name)
       , StdTyp.int ) ] ;
   add_proc cfg "read_scalar" ~globals:[] [(Exp.Lvar scalar, StdTyp.int)] ;
+  (* [two_types] is loaded as an int and as a char: it stays [void] *)
+  add_proc cfg "read_two_types_int" ~globals:[] [(Exp.Lvar two_types, StdTyp.int)] ;
+  add_proc cfg "read_two_types_char" ~globals:[] [(Exp.Lvar two_types, Typ.mk (Tint IChar))] ;
   add_proc cfg "read_pointers"
-    ~globals:[(pointers, Typ.mk_array ~length:(IntLit.of_int 2) (Typ.mk_ptr StdTyp.int))]
-    [(Exp.Lvar pointers, Typ.mk_ptr StdTyp.int)] ;
+    ~globals:
+      [ ( pointers
+        , Typ.mk_array ~length:(IntLit.of_int 2) ~stride:(IntLit.of_int 8) (Typ.mk_ptr StdTyp.int)
+        ) ]
+    [(Exp.Lindex (Lvar pointers, Exp.one), Typ.mk_ptr StdTyp.int)] ;
   (* the initializer of [lookup] defines it: the frontend records nothing *)
   add_proc cfg "init"
     ~pname:(Option.value_exn (Pvar.get_initializer_pname lookup))
@@ -140,16 +149,82 @@ let%expect_test
     native read_both: [&#GB<dir/globals.c>$counts:A; &#GB<dir/globals.c>$lookup:int[4*4]]
     native read_counts: [&#GB<dir/globals.c>$counts:A]
     native read_lookup_twice: [&#GB<dir/globals.c>$lookup:int[4*4]]
-    native read_pointers: [&#GB<dir/globals.c>$pointers:int*[2*_]]
+    native read_pointers: [&#GB<dir/globals.c>$pointers:int*[2*8]]
     native read_scalar: []
+    native read_two_types_char: []
+    native read_two_types_int: []
     global counts: .translation_unit = "dir/globals.c" A
     global lookup: .translation_unit = "dir/globals.c" .static_global int[4]
-    global pointers: .translation_unit = "dir/globals.c" .static_global void
-    global scalar: .translation_unit = "dir/globals.c" void
+    global pointers: .translation_unit = "dir/globals.c" .static_global (*int)[2]
+    global scalar: .translation_unit = "dir/globals.c" int
+    global two_types: .translation_unit = "dir/globals.c" void
     back __infer_globals_initializer_lookup: []
     back read_both: [&#GB<dir/globals.c>$counts:A; &#GB<dir/globals.c>$lookup:int[4*4]]
     back read_counts: [&#GB<dir/globals.c>$counts:A]
     back read_lookup_twice: [&#GB<dir/globals.c>$lookup:int[4*4]]
-    back read_pointers: []
+    back read_pointers: [&#GB<dir/globals.c>$pointers:int*[2*8]]
     back read_scalar: []
+    back read_two_types_char: []
+    back read_two_types_int: []
     |}]
+
+
+let%expect_test "the address of a global array of rows is a pointer to its first row" =
+  (* [global_2d_arr], declared [void] before, is now [int[3][5]]: passed where an [int[3]*] is
+     expected, it decays as in C *)
+  let text =
+    {|
+.source_language = "C"
+
+global grid: .static_global .constant_array int[3][5]
+
+declare first(*int[3]) : int
+
+declare cell(*int) : int
+
+define use_grid() : int {
+  #entry:
+      n0 = first(&grid)
+      n1 = cell(&grid[1])
+      ret n1
+}
+|}
+  in
+  ( match capture text with
+  | Error errs ->
+      List.iter errs ~f:(fun err ->
+          F.printf "rejected: %a@\n"
+            (TextualParser.pp_error (Textual.SourceFile.create "globals.sil"))
+            err )
+  | Ok cfg ->
+      Cfg.fold_sorted cfg ~init:() ~f:(fun () pdesc ->
+          F.printf "captured %a@\n" Procname.pp (Procdesc.get_proc_name pdesc) ) ) ;
+  [%expect {| captured use_grid |}]
+
+
+let%expect_test "an array of rows does not decay to a pointer to another element type" =
+  let text =
+    {|
+.source_language = "C"
+
+global grid: int[3][5]
+
+declare first_float(*float[3]) : int
+
+define use_grid() : int {
+  #entry:
+      n0 = first_float(&grid)
+      ret n0
+}
+|}
+  in
+  ( match capture text with
+  | Error errs ->
+      List.iter errs ~f:(fun err ->
+          F.printf "rejected: %a@\n"
+            (TextualParser.pp_error (Textual.SourceFile.create "globals.sil"))
+            err )
+  | Ok _ ->
+      F.printf "captured@\n" ) ;
+  [%expect
+    {| rejected: Textual: Type Error: expression &grid has type *int[3][5], while a subtype of *float[3] was expected in globals.sil at line 10, column 24 |}]

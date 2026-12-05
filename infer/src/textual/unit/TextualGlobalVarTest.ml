@@ -104,9 +104,9 @@ let%expect_test "a C global keeps its translation unit and flags through Textual
   |> List.iter ~f:print_endline ;
   [%expect
     {|
-    global e: void
-    global g: .translation_unit = "dir/orig.c" .not_pod .static_global .constant_array .const .volatile void
-    global l_static: .translation_unit = "dir/orig.c" .constexpr .ice .static_local .weak .thread_local void
+    global e: int
+    global g: .translation_unit = "dir/orig.c" .not_pod .static_global .constant_array .const .volatile int
+    global l_static: .translation_unit = "dir/orig.c" .constexpr .ice .static_local .weak .thread_local int
     |}] ;
   match capture text with
   | Error errs ->

@@ -105,10 +105,11 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   | Ptr _, Int when Textual.Lang.is_c lang || Textual.Lang.is_swift lang ->
       true
   | Ptr (t1, _), Ptr (Array (t2, _), _)
-    when Textual.Lang.is_c lang && match t1 with Array _ -> false | _ -> true ->
+    when Textual.Lang.is_c lang && compat lang ~assigned:t1 ~given:t2 ->
       (* array-to-pointer decay: in C, the address of an array [&a] with [a: T[]] is passed where
-         a [T*] is expected, as in [g(a)] *)
-      compat lang ~assigned:t1 ~given:t2
+         a [T*] is expected, as in [g(a)], and so is that of an array of rows [a: T[3][5]] where a
+         [T[3]*] is expected; any other pair of pointers is compared below *)
+      true
   | Ptr (t1, _), Ptr (t2, _) ->
       if is_any_type_llvm lang t1 || is_any_type_llvm lang t2 then true
       else compat lang ~assigned:t1 ~given:t2

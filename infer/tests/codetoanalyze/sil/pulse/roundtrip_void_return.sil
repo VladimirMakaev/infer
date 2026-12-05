@@ -14,7 +14,7 @@ declare roundtrip_set_to_null(**int) : void
 
 declare roundtrip_set_to_one(*int) : void
 
-global roundtrip_saved: .translation_unit = "void_return.c" .static_global void
+global roundtrip_saved: .translation_unit = "void_return.c" .static_global *int
 
 define roundtrip_value_after_set_to_one_ok(p: *int) : int { @[35:1]
   #node_5: @[36:3]

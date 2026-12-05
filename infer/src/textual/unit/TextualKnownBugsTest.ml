@@ -524,25 +524,6 @@ let%expect_test "known bug F12: a variadic callee is declared with the arity of 
     |}]
 
 
-(* a global array or struct is declared with the type the clang frontend records in the [globals]
-   of the procedures that name it (TextualCGlobalsTest); the frontend records no type for a scalar *)
-let%expect_test "known bug F12: a C scalar global is declared with type void" =
-  let cfg = new_cfg () in
-  let f = c_fun "f" in
-  let n0 = fresh () in
-  add_proc cfg f ~formals:[] ~ret_type:StdTyp.int
-    [ stmt
-        [ load n0 (Exp.Lvar (Pvar.mk_global (Mangled.from_string "g"))) StdTyp.int
-        ; ret_store f (Exp.Var n0) StdTyp.int ] ]
-  |> ignore ;
-  export_and_verify ~lang:C cfg ~keep:(String.is_prefix ~prefix:"global") ;
-  [%expect {|
-    global g: void
-    --
-    ACCEPTED
-    |}]
-
-
 (* ---- F14: the SSA transform's output does not verify again *)
 
 let%expect_test "known bug F14: out_of_ssa introduces __SSA variables that are never declared" =
