@@ -222,9 +222,12 @@ val add_global : t -> Pvar.t -> Typ.t -> unit
 (** record that the procedure references the global variable, with its declared type; the caller
     records each pair once *)
 
-val create_node : t -> Location.t -> Node.nodekind -> Sil.instr list -> Node.t
+val create_node : ?id:int -> t -> Location.t -> Node.nodekind -> Sil.instr list -> Node.t
 (** Create a new cfg node with the given location, kind, list of instructions, and add it to the
-    procdesc. *)
+    procdesc. Its id is the next one after the highest id given so far, or [id] when given: a
+    positive id that no node of the procdesc has, which a frontend uses to give a node the id it has
+    in another capture of the same procedure. Nodes created later without [id] are numbered after
+    it. *)
 
 val remove_node : t -> Node.t -> unit
 (** Remove a node from a cfg *)

@@ -507,7 +507,7 @@ module IdSet = Node.IdSet
 type t =
   { mutable attributes: ProcAttributes.t  (** attributes of the procedure *)
   ; mutable nodes: Node.t list  (** list of nodes of this procedure *)
-  ; mutable nodes_num: int  (** number of nodes *)
+  ; mutable nodes_num: int  (** highest node id given so far *)
   ; mutable start_node: Node.t  (** start node of this procedure *)
   ; mutable exit_node: Node.t  (** exit node of this procedure *)
   ; mutable loop_heads: NodeSet.t option  (** loop head nodes of this procedure *)
@@ -693,10 +693,20 @@ let set_succs (node : Node.t) ~normal:succs_opt ~exn:exn_opt =
   Option.iter exn_opt ~f:(fun exn -> node.exn <- exn)
 
 
-(** Create a new cfg node *)
-let create_node_from_not_reversed pdesc loc kind instrs =
-  pdesc.nodes_num <- pdesc.nodes_num + 1 ;
-  let node_id = pdesc.nodes_num in
+(** Create a new cfg node, numbered after the nodes created so far or with the given [id] *)
+let create_node_from_not_reversed ?id pdesc loc kind instrs =
+  let node_id =
+    match id with
+    | None ->
+        pdesc.nodes_num <- pdesc.nodes_num + 1 ;
+        pdesc.nodes_num
+    | Some id ->
+        if id <= 0 || List.exists pdesc.nodes ~f:(fun (node : Node.t) -> Int.equal node.id id) then
+          L.die InternalError "Procdesc.create_node: node id %d of %a is not positive or is taken"
+            id Procname.pp pdesc.attributes.proc_name ;
+        pdesc.nodes_num <- max pdesc.nodes_num id ;
+        id
+  in
   let node =
     { Node.id= node_id
     ; dist_exit= None
@@ -715,8 +725,8 @@ let create_node_from_not_reversed pdesc loc kind instrs =
   node
 
 
-let create_node pdesc loc kind instrs =
-  create_node_from_not_reversed pdesc loc kind (Instrs.of_list instrs)
+let create_node ?id pdesc loc kind instrs =
+  create_node_from_not_reversed ?id pdesc loc kind (Instrs.of_list instrs)
 
 
 let remove_node pdesc ({Node.preds; succs} as node) =
