@@ -659,14 +659,6 @@ module SharedPtr = struct
     (* no destructor can find the count at 0 or 1 now; this is said with disequalities because a
        lower bound on the count read would make it a restricted value of the precondition, which
        reads as an assumption on the caller *)
-    let<**> astate =
-      PulseArithmetic.and_not_equal (AbstractValueOperand incremented_count)
-        (ConstOperand (Cint IntLit.zero)) astate
-    in
-    let<**> astate =
-      PulseArithmetic.and_not_equal (AbstractValueOperand incremented_count)
-        (ConstOperand (Cint IntLit.one)) astate
-    in
     let hist = Hist.add_call path location desc int_hist in
     let<*> astate =
       PulseOperations.write_deref path location ~ref:(pointer, int_hist)
