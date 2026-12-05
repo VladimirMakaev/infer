@@ -137,9 +137,8 @@ let%expect_test "procedures the capture only declares are printed as declaration
 
 
 (* [int snprintf(char *s, size_t n, const char *fmt, ...);] called with 3 arguments in [a_three] and
-   4 in [b_four]: Textual cannot declare a C variadic procedure, so the callee keeps its own fixed
-   formals. The 3-argument call verifies, as before; a declaration made from the 4-argument call
-   would reject it. *)
+   4 in [b_four]: the callee keeps its own fixed formals, declared [.variadic], so both calls
+   verify; a declaration made from the 4-argument call would reject the other. *)
 let%expect_test "a variadic callee is declared with its own formals" =
   next_ident := 0 ;
   let cfg = Cfg.create () in
@@ -177,11 +176,10 @@ let%expect_test "a variadic callee is declared with its own formals" =
         print_procnames cfg ) ) ;
   [%expect
     {|
-    declare snprintf(*int<char>, int<unsigned long>, *int<char>) : int
+    declare .variadic snprintf(*int<char>, int<unsigned long>, *int<char>) : int
           n1 = snprintf(0, 0, 0, 1) @?
           n0 = snprintf(0, 0, 0) @?
     -- read back, each procedure with an error captured as a declaration
-    declared because of an error: b_four
     a_three (defined)
-    b_four (declared)
+    b_four (defined)
     |}]

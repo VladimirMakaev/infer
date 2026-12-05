@@ -204,6 +204,8 @@ module Attr : sig
 
   val mk_static : t
 
+  val mk_variadic : t
+
   val mk_weak : t
 
   val mk_final : t
@@ -549,6 +551,10 @@ module ProcDecl : sig
   val is_curry_invoke : t -> bool
 
   val is_variadic : t -> bool
+
+  val is_c_variadic : t -> bool
+  (** [.variadic] on a C procedure: at least its formals, and the extra arguments as they are given
+      (the [.variadic] of a Hack formal receives the extra arguments instead) *)
 
   val is_builtin : QualifiedProcName.t -> Lang.t -> bool
 

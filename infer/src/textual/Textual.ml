@@ -656,6 +656,8 @@ module Attr = struct
 
   let mk_static = mk "static"
 
+  let mk_variadic = mk "variadic"
+
   let mk_final = mk "final"
 
   let mk_trait = {name= "kind"; values= ["trait"]; loc= Location.Unknown}
@@ -1337,6 +1339,10 @@ module ProcDecl = struct
     Option.value_map formals_types ~default:false
       ~f:(List.exists ~f:(Typ.is_annotated ~f:Attr.is_variadic))
 
+
+  (* a C variadic procedure, [declare .variadic f(...)]: at least its formals, and the extra
+     arguments as they are given *)
+  let is_c_variadic {attributes} = List.exists attributes ~f:Attr.is_variadic
 
   let unop_builtins = List.unzip unop_table |> snd
 

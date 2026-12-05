@@ -868,6 +868,12 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                   let n = List.length formals_types - 1 in
                   List.take formals_types n
                   @ List.init (List.length args - n) ~f:(fun _ -> variadic_typ)
+              | CVariadic ->
+                  (* C varargs: an extra argument has the type it is given *)
+                  let n = List.length formals_types in
+                  let pos = TextualDecls.c_vararg_position decls procsig n in
+                  let extras = List.sub args ~pos ~len:(List.length args - n) |> List.map ~f:snd in
+                  List.take formals_types pos @ extras @ List.drop formals_types pos
             in
             mapM2 loc args formals_types ~f:(fun (exp, _typ) assigned ->
                 let+ exp =

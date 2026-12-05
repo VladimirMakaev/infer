@@ -1053,7 +1053,33 @@ module InstrBridge = struct
         bad_arguments ()
 
 
-  let to_sil lang decls_env procname i : Sil.instr =
+  (* the type of an extra argument of a C variadic call, which no formal gives: the type of the
+     ident's load or call, or of the constant *)
+  let c_vararg_type lang (ident_types, var_types) (exp : Exp.t) : SilTyp.t =
+    let textual_typ : Typ.t option =
+      match exp with
+      | Var id ->
+          Ident.Map.find_opt id ident_types
+      | Lvar var ->
+          VarName.Map.find_opt var var_types |> Option.map ~f:Typ.mk_ptr
+      | Const (Int _) ->
+          Some Typ.Int
+      | Const (Float _) ->
+          Some Typ.Float
+      | Const (Str _) ->
+          Some (Typ.mk_ptr Typ.Int)
+      | Const Null ->
+          Some Typ.Null
+      | Call {proc; args= [Typ typ; _]} when ProcDecl.is_cast_builtin proc ->
+          Some typ
+      | _ ->
+          None
+    in
+    Option.value_map textual_typ ~default:TypBridge.c_mixed ~f:(TypBridge.to_sil lang)
+
+
+  let to_sil ?(ident_types = (Ident.Map.empty, VarName.Map.empty)) lang decls_env procname i :
+      Sil.instr =
     let sourcefile = TextualDecls.source_file decls_env in
     match i with
     | Let {exp= Call {proc; args}; loc} when Option.is_some (ProcDecl.sil_metadata_kind proc lang)
@@ -1261,6 +1287,7 @@ module InstrBridge = struct
           TypBridge.to_sil lang ~attrs:callee_procdecl.result_type.attributes
             callee_procdecl.result_type.typ
         in
+        let textual_args = args in
         let args = List.map ~f:(ExpBridge.to_sil lang sourcefile decls_env procname) args in
         let args =
           match formals_types with
@@ -1310,6 +1337,14 @@ module InstrBridge = struct
                     let variadic_type = TypBridge.to_sil lang variadic_type in
                     List.take formals_types n
                     @ List.init (List.length args - n) ~f:(fun _ -> variadic_type)
+                | CVariadic ->
+                    let n = List.length formals_types in
+                    let pos = TextualDecls.c_vararg_position decls_env procsig n in
+                    let extras =
+                      List.sub textual_args ~pos ~len:(List.length textual_args - n)
+                      |> List.map ~f:(c_vararg_type lang ident_types)
+                    in
+                    List.take formals_types pos @ extras @ List.drop formals_types pos
               in
               match List.zip args formals_types with
               | Ok l ->
@@ -1373,7 +1408,7 @@ end
 module NodeBridge = struct
   open Node
 
-  let to_sil lang decls_env procname pdesc node =
+  let to_sil ~ident_types lang decls_env procname pdesc node =
     let sourcefile = TextualDecls.source_file decls_env in
     let load_thrown_exception =
       match node.ssa_parameters with
@@ -1402,7 +1437,8 @@ module NodeBridge = struct
           raise (TextualTransformError [{loc= node.label_loc; msg}])
     in
     let instrs =
-      load_thrown_exception @ List.map ~f:(InstrBridge.to_sil lang decls_env procname) node.instrs
+      load_thrown_exception
+      @ List.map ~f:(InstrBridge.to_sil ~ident_types lang decls_env procname) node.instrs
     in
     let last_loc = LocationBridge.to_sil sourcefile node.last_loc in
     let last =
@@ -1617,6 +1653,7 @@ module ProcDescBridge = struct
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param
+    ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
     ; formals
     ; locals
     ; ret_type= sil_ret_type
@@ -1703,11 +1740,52 @@ module ProcDescBridge = struct
       |> ignore
 
 
+  (* the types of the idents loaded, or returned by a call, in [nodes], and of the locals and formals
+     of the procedure *)
+  let ident_types lang decls_env ({procdecl; nodes; params; locals} : ProcDesc.t) =
+    let var_types =
+      List.fold locals ~init:VarName.Map.empty ~f:(fun acc (var, ({typ} : Typ.annotated)) ->
+          VarName.Map.add var typ acc )
+    in
+    let var_types =
+      match procdecl.formals_types with
+      | Some formals_types -> (
+        match List.zip params formals_types with
+        | Ok l ->
+            List.fold l ~init:var_types ~f:(fun acc (var, ({typ} : Typ.annotated)) ->
+                VarName.Map.add var typ acc )
+        | Unequal_lengths ->
+            var_types )
+      | None ->
+          var_types
+    in
+    let idents =
+      List.fold nodes ~init:Ident.Map.empty ~f:(fun acc (node : Node.t) ->
+          List.fold node.instrs ~init:acc ~f:(fun acc (instr : Instr.t) ->
+              match instr with
+              | Load {id; typ= Some typ} ->
+                  Ident.Map.add id typ acc
+              | Let {id= Some id; exp= Call {proc; args}} -> (
+                  let nb_args = List.length args in
+                  match
+                    TextualDecls.get_procdecl decls_env (Exp.call_sig proc nb_args lang) nb_args
+                  with
+                  | Some (_, _, {result_type= {typ}}) ->
+                      Ident.Map.add id typ acc
+                  | None ->
+                      acc )
+              | _ ->
+                  acc ) )
+    in
+    (idents, var_types)
+
+
   let to_sil lang decls_env cfgs pdesc =
     let ({procdecl; nodes; start; exit_loc} as pdesc : ProcDesc.t) =
       if Lang.is_c lang then ClangParameterNames.rename pdesc else pdesc
     in
     let sourcefile = TextualDecls.source_file decls_env in
+    let ident_types = ident_types lang decls_env pdesc in
     let pattributes = attributes lang decls_env ~is_defined:true pdesc in
     let definition_loc = pattributes.ProcAttributes.loc in
     let pdesc = Cfg.create_proc_desc cfgs pattributes in
@@ -1749,7 +1827,7 @@ module ProcDescBridge = struct
     let nodes = if empty_void_body then [] else nodes in
     let node_map : (string, Node.t * P.Node.t) Hashtbl.t = Hashtbl.create 32 in
     List.iter nodes ~f:(fun node ->
-        let data = (node, NodeBridge.to_sil lang decls_env procdecl pdesc node) in
+        let data = (node, NodeBridge.to_sil ~ident_types lang decls_env procdecl pdesc node) in
         let key = node.Node.label.value in
         Hashtbl.replace node_map key data |> ignore ) ;
     ( match Hashtbl.find_opt node_map start.value with

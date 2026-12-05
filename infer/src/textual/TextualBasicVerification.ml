@@ -132,7 +132,12 @@ let verify_decl ~env errors (decl : Module.decl) =
           let args = nb_args + if TextualDecls.is_trait_method env procsig then 1 else 0 in
           if not (Int.equal args formals) then WrongArgNumber {proc; args; formals; loc} :: errors
           else errors
-      | Some (NotVariadic, _, {formals_types= None}) ->
+      | Some (CVariadic, _, {formals_types= Some formals_types}) ->
+          (* C varargs: at least the formals *)
+          let formals = List.length formals_types in
+          if nb_args < formals then WrongArgNumber {proc; args= nb_args; formals; loc} :: errors
+          else errors
+      | Some ((NotVariadic | CVariadic), _, {formals_types= None}) ->
           errors
   in
   let rec verify_exp loc generics errors (exp : Exp.t) =

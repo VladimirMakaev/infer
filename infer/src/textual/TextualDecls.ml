@@ -194,7 +194,7 @@ let get_variadic_procdesc decls qualified_procname =
   QualifiedProcName.Hashtbl.find_opt decls.variadic_procs qualified_procname
 
 
-type variadic_status = NotVariadic | Variadic of Typ.t
+type variadic_status = NotVariadic | Variadic of Typ.t | CVariadic
 
 type generics_status = Reified | NotReified
 
@@ -235,7 +235,9 @@ let get_procdecl decls procsig nb_args =
         let generics_status =
           ProcEntry.desc entry |> Option.value_map ~default:Reified ~f:generics_status
         in
-        (NotVariadic, generics_status, ProcEntry.decl entry) )
+        let procdecl = ProcEntry.decl entry in
+        let variadic_status = if ProcDecl.is_c_variadic procdecl then CVariadic else NotVariadic in
+        (variadic_status, generics_status, procdecl) )
   in
   match get_variadic_procdesc decls procname with
   | Some procdesc ->
@@ -253,6 +255,16 @@ let get_procdecl decls procsig nb_args =
 
 let get_procdesc decls procsig =
   get_procentry decls procsig |> Option.value_map ~default:None ~f:ProcEntry.desc
+
+
+let c_vararg_position decls procsig nb_formals =
+  match get_procdesc decls procsig with
+  | Some {params}
+    when Option.exists (List.last params) ~f:(fun param ->
+             Mangled.is_return_param (VarName.to_mangled param) ) ->
+      nb_formals - 1
+  | _ ->
+      nb_formals
 
 
 let fold_globals decls ~init ~f =

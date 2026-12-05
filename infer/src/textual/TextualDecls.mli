@@ -36,6 +36,7 @@ val get_global : t -> Textual.VarName.t -> Textual.Global.t option
 type variadic_status =
   | NotVariadic
   | Variadic of Textual.Typ.t (* type of the variadic parameter *)
+  | CVariadic (* C varargs: at least the formals, extra arguments as they are given *)
 
 type generics_status = Reified | NotReified
 
@@ -43,6 +44,11 @@ val get_procdecl :
   t -> Textual.ProcSig.t -> int -> (variadic_status * generics_status * Textual.ProcDecl.t) option
 
 val get_procdesc : t -> Textual.ProcSig.t -> Textual.ProcDesc.t option
+
+val c_vararg_position : t -> Textual.ProcSig.t -> int -> int
+(** where the extra arguments of a call to a C variadic procedure with [nb_formals] formals go:
+    after the formals, or before the return parameter that the clang frontend adds last, as in a
+    call of the native capture *)
 
 val get_proc_entries_by_enclosing_class :
   t -> ProcEntry.t list Textual.TypeName.Map.t * Textual.TypeName.Set.t

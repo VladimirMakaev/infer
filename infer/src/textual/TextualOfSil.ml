@@ -292,6 +292,17 @@ module ProcDeclBridge = struct
     else {procdecl with attributes= procdecl.attributes @ [Attr.mk_noreturn]}
 end
 
+(* the declaration of a procedure, from its procdesc: a C variadic procedure is [.variadic] *)
+let procdecl_of_procdesc pdesc =
+  let procdecl =
+    ProcDeclBridge.of_sil (SilProcdesc.get_proc_name pdesc) (SilProcdesc.get_ret_type pdesc)
+      (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
+  in
+  if (SilProcdesc.get_attributes pdesc).ProcAttributes.is_clang_variadic then
+    {procdecl with ProcDecl.attributes= Attr.mk_variadic :: procdecl.ProcDecl.attributes}
+  else procdecl
+
+
 module FieldDeclBridge = struct
   open FieldDecl
 
@@ -854,10 +865,7 @@ module ProcDescBridge = struct
     let lang = TextualDecls.lang decls in
     let module P = SilProcdesc in
     let ret_typ = SilProcdesc.get_ret_type pdesc in
-    let args_typ = SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd in
-    let procdecl =
-      P.get_proc_name pdesc |> fun pname -> ProcDeclBridge.of_sil pname ret_typ args_typ
-    in
+    let procdecl = procdecl_of_procdesc pdesc in
     let procdecl =
       if (P.get_attributes pdesc).ProcAttributes.is_no_return then
         ProcDeclBridge.with_noreturn procdecl
@@ -983,10 +991,7 @@ module ModuleBridge = struct
     in
     let declaration_of pdesc =
       let pname = SilProcdesc.get_proc_name pdesc in
-      match
-        ProcDeclBridge.of_sil pname (SilProcdesc.get_ret_type pdesc)
-          (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
-      with
+      match procdecl_of_procdesc pdesc with
       | procdecl ->
           Some procdecl
       | exception Unsupported msg ->
@@ -1023,13 +1028,11 @@ module ModuleBridge = struct
       TextualDecls.fold_procdecls env ~init:IString.Set.empty ~f:(fun names procdecl ->
           IString.Set.add (name_of procdecl) names )
     in
-    (* a variadic callee keeps its own fixed formals, as before: Textual cannot declare a C
-       variadic procedure, and the arity of one call site would reject the others *)
+    (* a variadic procedure's own declaration accepts every call, and replaces the declaration of
+       its first call site *)
     List.iter (List.rev !undefined) ~f:(fun pdesc ->
         Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
-            if
-              (SilProcdesc.get_attributes pdesc).ProcAttributes.is_clang_variadic
-              || not (IString.Set.mem (name_of procdecl) declared)
+            if ProcDecl.is_c_variadic procdecl || not (IString.Set.mem (name_of procdecl) declared)
             then TextualDecls.declare_proc env (Decl procdecl) ) ) ;
     (* A C global is declared [void], since a SIL variable has no type, except a global array or
        struct: the clang frontend records its declared type in the [globals] of each procedure that
