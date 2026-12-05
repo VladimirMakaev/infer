@@ -232,16 +232,64 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (** The disjunct limit applies separately to the executable disjuncts and to the stopped ones,
+      which ended their path, e.g. by exiting or in an issue: each kind is capped at the limit, and
+      neither counts against the other or evicts it. Stopped disjuncts are only carried to the exit
+      for the summary. If they shared the budget, enough of them would leave no room for the paths
+      that go on, and the rest of the procedure would go unexplored. *)
+  module Budget = struct
+    type t = {executable: int; stopped: int}
+
+    let uniform n = {executable= n; stopped= n}
+
+    let zero = uniform 0
+
+    let is_zero {executable; stopped} = Int.equal executable 0 && Int.equal stopped 0
+
+    let add disj ({executable; stopped} as n) =
+      if T.DisjDomain.is_executable disj then {n with executable= executable + 1}
+      else {n with stopped= stopped + 1}
+
+
+    let remove disj ({executable; stopped} as n) =
+      if T.DisjDomain.is_executable disj then {n with executable= executable - 1}
+      else {n with stopped= stopped - 1}
+
+
+    let count l = List.fold l ~init:zero ~f:(fun n disj -> add disj n)
+
+    (** the part of [n] of the same kind as [disj] *)
+    let only_kind_of disj {executable; stopped} =
+      if T.DisjDomain.is_executable disj then {zero with executable} else {zero with stopped}
+
+
+    let is_full ~limit disj n =
+      if T.DisjDomain.is_executable disj then n.executable >= limit.executable
+      else n.stopped >= limit.stopped
+
+
+    let is_spent ~limit n = n.executable >= limit.executable && n.stopped >= limit.stopped
+
+    let excess ~limit n =
+      { executable= Int.max 0 (n.executable - limit.executable)
+      ; stopped= Int.max 0 (n.stopped - limit.stopped) }
+
+
+    let min n limit =
+      {executable= Int.min n.executable limit.executable; stopped= Int.min n.stopped limit.stopped}
+  end
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
 
     (** [append_no_duplicates_up_to leq ~limit from ~into ~into_length] is a triple where
 
-        - the first element is [List.take ((rev from') @ into) limit] where [from'] is [from] minus
-          any element that is greater than an element in [into] according to [leq]
+        - the first element is [(rev from') @ into] where [from'] is [from] minus any element that
+          is greater than an element in [into] according to [leq], keeping no more than [limit]
+          disjuncts of each kind (see {!Budget})
 
-        - the second element is the length of the first element
+        - the second element is the number of disjuncts of each kind in the first element
 
         - the third element is the list of dropped elements in [from]
 
@@ -251,41 +299,59 @@ struct
           for inclusion in [into] so it could be that some of them would have been left out
           regardless of the limit. *)
     let append_no_duplicates_up_to leq ~limit from ~into ~into_length =
-      let rec aux acc n_acc from =
+      let rec aux acc n_acc dropped from =
         match from with
-        | hd :: tl when n_acc < limit ->
-            (* check with respect to the original [into] and not [acc] as we assume lists of
-               disjuncts are already deduplicated *)
-            if has_geq_disj ~leq ~than:hd into then
+        | hd :: tl when not (Budget.is_spent ~limit n_acc) ->
+            if Budget.is_full ~limit hd n_acc then
+              (* no room left for this kind of disjunct, but maybe for the other kind *)
+              aux acc n_acc (hd :: dropped) tl
+            else if has_geq_disj ~leq ~than:hd into then
+              (* check with respect to the original [into] and not [acc] as we assume lists of
+                 disjuncts are already deduplicated *)
               (* [hd] implies one of the states in [into]; skip it
                  ([(a=>b) => (a\/b <=> b)]) *)
-              aux acc n_acc tl
-            else aux (hd :: acc) (n_acc + 1) tl
+              aux acc n_acc dropped tl
+            else aux (hd :: acc) (Budget.add hd n_acc) dropped tl
         | _ ->
-            (* [from] is empty or [n_acc ≥ limit], either way we are done *)
-            (acc, n_acc, from, List.length from)
+            (* [from] is empty or both budgets are spent, either way we are done *)
+            let dropped = List.rev_append dropped from in
+            (acc, n_acc, dropped, List.length dropped)
       in
-      aux into into_length from
+      aux into into_length [] from
 
 
-    let length_and_cap_to_limit n l =
-      let length = List.length l in
-      let n_dropped = max 0 (length - n) in
-      let dropped, kept = List.split_n l n_dropped in
-      (kept, dropped, min length n)
+    (** drop the first disjuncts of each kind that do not fit within [limit] *)
+    let length_and_cap_to_limit limit l =
+      let length = Budget.count l in
+      let to_drop = Budget.excess ~limit length in
+      if Budget.is_zero to_drop then (l, [], length)
+      else
+        let rev_kept, rev_dropped, _ =
+          List.fold l ~init:([], [], to_drop) ~f:(fun (kept, dropped, to_drop) disj ->
+              if Budget.is_zero (Budget.only_kind_of disj to_drop) then
+                (disj :: kept, dropped, to_drop)
+              else (kept, disj :: dropped, Budget.remove disj to_drop) )
+        in
+        (List.rev rev_kept, List.rev rev_dropped, Budget.min length limit)
 
 
     (** Ignore states in [lhs] that are over-approximated in [rhs] according to [leq] and
-        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. *)
+        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts of each
+        kind. *)
     let join_up_to_with_leq ~limit leq ~into:lhs rhs =
       let lhs, dropped_from_lhs, lhs_length = length_and_cap_to_limit limit lhs in
-      if phys_equal lhs rhs || lhs_length >= limit then (lhs, lhs_length, dropped_from_lhs)
+      if phys_equal lhs rhs then (lhs, lhs_length, dropped_from_lhs)
       else
-        (* this filters only in one direction for now, could be worth doing both ways *)
-        let kept, kept_length, dropped, _ =
-          append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
-        in
-        (kept, kept_length, dropped_from_lhs @ dropped)
+        (* the disjuncts of [rhs] of a kind that [lhs] already fills are ignored, as all of [rhs]
+           used to be when [lhs] was full *)
+        let rhs = List.filter rhs ~f:(fun disj -> not (Budget.is_full ~limit disj lhs_length)) in
+        if List.is_empty rhs then (lhs, lhs_length, dropped_from_lhs)
+        else
+          (* this filters only in one direction for now, could be worth doing both ways *)
+          let kept, kept_length, dropped, _ =
+            append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
+          in
+          (kept, kept_length, dropped_from_lhs @ dropped)
 
 
     let join_up_to ~limit ~into:lhs rhs =
@@ -338,7 +404,8 @@ struct
       else
         let into = fst prev in
         let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+          join_up_to_with_leq ~limit:(Budget.uniform disjunct_limit) T.DisjDomain.leq ~into
+            (fst next)
         in
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
         let res =
@@ -370,12 +437,15 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
+    let limit = Budget.uniform disjunct_limit in
+    let remember_dropped disjuncts nd =
+      DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+      T.remember_dropped_disjuncts disjuncts nd
+    in
     let rec join_hd res nd res_n to_join =
-      if res_n >= disjunct_limit then
+      if Budget.is_spent ~limit res_n then
         let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
+          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts -> remember_dropped disjuncts nd)
         in
         (res, nd)
       else
@@ -384,16 +454,20 @@ struct
             (res, nd)
         | Some ([], to_join) ->
             join_hd res nd res_n to_join
+        | Some (hd :: tl, to_join) when Budget.is_full ~limit hd res_n ->
+            (* no room left for this kind of disjunct, but maybe for the other kind *)
+            join_hd res (remember_dropped [hd] nd) res_n (Fqueue.enqueue to_join tl)
         | Some (hd :: tl, to_join) ->
             let res, res_n =
-              if has_geq_disj ~leq ~than:hd res then (res, res_n) else (hd :: res, res_n + 1)
+              if has_geq_disj ~leq ~than:hd res then (res, res_n)
+              else (hd :: res, Budget.add hd res_n)
             in
             join_hd res nd res_n (Fqueue.enqueue to_join tl)
     in
     let to_join =
       List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
     in
-    join_hd disjs_into nd_into (List.length disjs_into) to_join
+    join_hd disjs_into nd_into (Budget.count disjs_into) to_join
 
 
   let join_all astates ~into =
@@ -447,18 +521,34 @@ struct
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let stopped_limit =
+      Option.value (AnalysisState.get_remaining_stopped_disjuncts ()) ~default:disjunct_limit
+    in
+    let budget_limit = {Budget.executable= global_limit; stopped= stopped_limit} in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    (* A disjunct that stopped before this instruction keeps its slot: it is passed on unchanged,
+       and the disjuncts that stop at this instruction only compete for the slots it leaves. So the
+       slots of the stopped disjuncts still to come in the fold are reserved for them. *)
+    let reserved =
+      Int.min stopped_limit
+        (List.count pre_disjuncts ~f:(fun disj -> not (T.DisjDomain.is_executable disj)))
+    in
+    let (disjuncts, non_disj_astates), dropped, _, _, _ =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), [], Budget.zero, 0, reserved)
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra, reserved)
             pre_disjunct
           ->
-          if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
+          let is_stopped = not (T.DisjDomain.is_executable pre_disjunct) in
+          let reserved = if is_stopped then Int.max 0 (reserved - 1) else reserved in
+          if
+            Budget.is_full ~limit:budget_limit pre_disjunct n_disjuncts
+            && not (use_balanced_disjunct_strategy ())
+          then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0, reserved) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -476,11 +566,24 @@ struct
                     let n = List.length disjuncts' in
                     L.d_printfln "@[Got %d disjunct%s back@]" n (if Int.equal n 1 then "" else "s")
                 ) ;
+                (* the balanced strategy shares out the executable budget only *)
                 let limit =
-                  if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
+                  if use_balanced_disjunct_strategy () then
+                    {budget_limit with executable= n_disjuncts.Budget.executable + limit}
+                  else budget_limit
+                in
+                let limit = {limit with stopped= limit.stopped - reserved} in
+                (* the results of a kind that has no room left are dropped, not ignored *)
+                let disjuncts', no_room =
+                  List.partition_tf disjuncts' ~f:(fun disj ->
+                      not (Budget.is_full ~limit disj n_disjuncts) )
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , new_dropped @ no_room @ dropped
+                , n
+                , limit.executable - n.executable
+                , reserved ) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
@@ -509,13 +612,14 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
-    AnalysisState.set_remaining_disjuncts limit ;
+    let current_length = Budget.count (fst current_post) in
+    AnalysisState.set_remaining_disjuncts (disjunct_limit - current_length.executable) ;
+    AnalysisState.set_remaining_stopped_disjuncts (disjunct_limit - current_length.stopped) ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
     let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+      Domain.join_up_to ~limit:(Budget.uniform disjunct_limit) ~into:(fst current_post) disjuncts
     in
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in

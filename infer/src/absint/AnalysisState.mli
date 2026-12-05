@@ -30,6 +30,13 @@ val set_node_opt : Procdesc.Node.t option -> unit
 val set_remaining_disjuncts : int -> unit
 (** Set number of remaining disjuncts in the transfer function for Pulse *)
 
+val get_remaining_stopped_disjuncts : unit -> int option
+(** Get number of remaining stopped disjuncts in the transfer function for Pulse, which have their
+    own budget *)
+
+val set_remaining_stopped_disjuncts : int -> unit
+(** Set number of remaining stopped disjuncts in the transfer function for Pulse *)
+
 val set_session : int -> unit
 (** Set last session seen in symbolic execution *)
 

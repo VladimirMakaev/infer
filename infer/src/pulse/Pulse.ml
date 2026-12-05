@@ -1713,7 +1713,13 @@ module PulseTransferFunctions = struct
               Location.pp_file_pos call_loc Procname.pp_verbose callee_procname
               (List.length astates - 1) ;
           if has_continue_program astates then CallGlobalForStats.node_is_not_stuck () ;
-          (List.take astates disjunct_limit, non_disj, `KnownCall)
+          let astates =
+            if path.PathContext.is_non_disj then
+              (* the over-approximate execution keeps exactly as many results as it asks for *)
+              List.take astates disjunct_limit
+            else PulseCallOperations.take_within_disjunct_budgets disjunct_limit astates
+          in
+          (astates, non_disj, `KnownCall)
       | InvalidSpecializedCall specialized_type ->
           let trace = Trace.Immediate {location= call_loc; history= ValueHistory.epoch} in
           let result =

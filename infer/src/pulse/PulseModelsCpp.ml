@@ -5099,7 +5099,13 @@ let nullable_action (analysis_data : PulseSummary.t InterproceduralAnalysis.t) c
     match analysis_data.InterproceduralAnalysis.analyze_dependency callee_procname with
     | Ok summary ->
         let disjuncts = summary.PulseSummary.main.PulseSummary.pre_post_list in
-        if List.length disjuncts >= Config.pulse_max_disjuncts then
+        (* stopped disjuncts have a budget of their own: only the executable ones reaching the cap
+           say that paths that return may have been dropped *)
+        if
+          List.count disjuncts ~f:(fun (disjunct : ExecutionDomain.summary) ->
+              ExecutionDomain.is_executable (disjunct :> ExecutionDomain.t) )
+          >= Config.pulse_max_disjuncts
+        then
           (* The analysis under-approximates once it reaches the disjunct cap, so this summary may
              have dropped paths -- possibly the one that returns null. "No disjunct returns null"
              then means "none of the ones that survived". Apply the summary anyway, so everything

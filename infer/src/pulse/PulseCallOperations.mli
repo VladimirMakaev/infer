@@ -19,6 +19,11 @@ val fnptr_model_log_message : Procname.t -> string
 val log_fnptr_model : Location.t -> Procname.t -> unit
 (** Uses the existing full/sampled unknown-call log settings; formatting is lazy when disabled. *)
 
+val take_within_disjunct_budgets :
+  int -> ExecutionDomain.t AccessResult.t list -> ExecutionDomain.t AccessResult.t list
+(** at most the given number of executable results, and as many stopped ones as their own budget
+    allows, in their order *)
+
 val call :
      ?disjunct_limit:int
   -> PulseSummary.t InterproceduralAnalysis.t

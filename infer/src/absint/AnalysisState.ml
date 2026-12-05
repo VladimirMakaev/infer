@@ -16,6 +16,8 @@ type t =
   ; mutable last_session: int  (** Last session seen *)
   ; mutable remaining_disjuncts: int option
         (** Number of remaining disjuncts in the transfer function for Pulse *)
+  ; mutable remaining_stopped_disjuncts: int option
+        (** Number of remaining stopped disjuncts in the transfer function for Pulse *)
   ; mutable active_loops: Procdesc.IdSet.t
         (** Set of loop headers for which symbolic execution has already been initiated *) }
 
@@ -24,6 +26,7 @@ let initial () =
   ; last_node= None
   ; last_session= 0
   ; remaining_disjuncts= None
+  ; remaining_stopped_disjuncts= None
   ; active_loops= Procdesc.IdSet.empty }
 
 
@@ -62,3 +65,9 @@ let get_remaining_disjuncts () = (DLS.get gs).remaining_disjuncts
 
 let set_remaining_disjuncts remaining_disjuncts =
   (DLS.get gs).remaining_disjuncts <- Some remaining_disjuncts
+
+
+let get_remaining_stopped_disjuncts () = (DLS.get gs).remaining_stopped_disjuncts
+
+let set_remaining_stopped_disjuncts remaining_stopped_disjuncts =
+  (DLS.get gs).remaining_stopped_disjuncts <- Some remaining_stopped_disjuncts

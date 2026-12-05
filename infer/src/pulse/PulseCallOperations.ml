@@ -1005,6 +1005,32 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
+let is_executable_result : ExecutionDomain.t AccessResult.t -> bool = function
+  | Ok exec_state | Recoverable (exec_state, _) ->
+      ExecutionDomain.is_executable exec_state
+  | FatalError _ ->
+      false
+
+
+(** Stopped disjuncts have a budget of their own, separate from the one of executable disjuncts (see
+    [AbstractInterpreter]): what remains of it at this node, or [disjunct_limit] outside a node. *)
+let stopped_disjunct_limit disjunct_limit =
+  Option.value (AnalysisState.get_remaining_stopped_disjuncts ()) ~default:disjunct_limit
+
+
+let take_within_disjunct_budgets disjunct_limit results =
+  let stopped_limit = stopped_disjunct_limit disjunct_limit in
+  let rev_kept, _, _ =
+    List.fold results ~init:([], 0, 0) ~f:(fun ((kept, n_executable, n_stopped) as acc) result ->
+        if is_executable_result result then
+          if n_executable < disjunct_limit then (result :: kept, n_executable + 1, n_stopped)
+          else acc
+        else if n_stopped < stopped_limit then (result :: kept, n_executable, n_stopped + 1)
+        else acc )
+  in
+  List.rev rev_kept
+
+
 let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
@@ -1048,12 +1074,26 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  (* executable and stopped posts have separate budgets *)
+  let is_budget_full posts (callee_exec_state : ExecutionDomain.summary) =
+    let callee_is_executable =
+      ExecutionDomain.is_executable (callee_exec_state :> ExecutionDomain.t)
+    in
+    let limit =
+      if callee_is_executable then disjunct_limit
+      else Option.map disjunct_limit ~f:stopped_disjunct_limit
+    in
+    Option.exists limit ~f:(fun limit ->
+        List.count posts ~f:(fun post ->
+            Bool.equal (is_executable_result post) callee_is_executable )
+        >= limit )
+  in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
         if
           (not path.PathContext.is_non_disj)
-          && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
+          && ( is_budget_full posts callee_exec_state
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
