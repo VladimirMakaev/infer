@@ -497,8 +497,18 @@ end
 module GlobalBridge = struct
   open Global
 
-  let to_sil {name; attributes} =
-    let mangled = VarName.to_mangled name in
+  (* a Java static field is a field of the global named after its class, [a.b.C]: the Textual name
+     of that global, like every Textual name, holds [a::b::C] *)
+  let to_sil ~lang {name; attributes} =
+    let mangled =
+      match (lang : Lang.t) with
+      | Java ->
+          Mangled.to_string (VarName.to_mangled name)
+          |> String.substr_replace_all ~pattern:"::" ~with_:"."
+          |> Mangled.from_string
+      | _ ->
+          VarName.to_mangled name
+    in
     let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
     let translation_unit =
       List.find_map attributes ~f:Attr.find_translation_unit
@@ -520,7 +530,7 @@ let c_global_initializer_procname decls_env name =
   let open IOption.Let_syntax in
   let* global_name = String.chop_prefix name ~prefix:Config.clang_initializer_prefix in
   let* global = TextualDecls.get_global decls_env (VarName.of_string global_name) in
-  SilPvar.get_initializer_pname (GlobalBridge.to_sil global)
+  SilPvar.get_initializer_pname (GlobalBridge.to_sil ~lang:C global)
 
 
 module ProcDeclBridge = struct
@@ -980,7 +990,7 @@ module ExpBridge = struct
           let pvar : SilPvar.t =
             match TextualDecls.get_global decls_env name with
             | Some global ->
-                GlobalBridge.to_sil global
+                GlobalBridge.to_sil ~lang global
             | None ->
                 let mangled = VarName.to_mangled name in
                 let pname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procname in
@@ -1938,7 +1948,7 @@ module ProcDescBridge = struct
           let typ = TypBridge.to_sil lang global.Global.typ in
           match typ.SilTyp.desc with
           | Tarray _ | Tstruct _ ->
-              SilPvar.Map.add (GlobalBridge.to_sil global) typ acc
+              SilPvar.Map.add (GlobalBridge.to_sil ~lang global) typ acc
           | _ ->
               acc )
     in

@@ -62,16 +62,18 @@ let to_textual ~method_name parameters =
 
 
 let of_textual name parameters =
+  (* a Textual name holds [::] where Java has [.]: in the class names of the suffix, and in the
+     method name itself when it embeds a class name, as the frontend's synthetic lambda methods
+     [access_a.b.C$Lambda$_1_0] do. A Java method name has no [:]. *)
+  let dotted = String.substr_replace_all name ~pattern:"::" ~with_:"." in
   let method_name =
     match suffix_of_parameters parameters with
-    | None | Some "" ->
-        name
-    | Some suffix ->
-        (* class names in the suffix are printed with [::] where Java has [.]; a Java method name
-           has neither *)
-        let dotted = String.substr_replace_all name ~pattern:"::" ~with_:"." in
-        if String.is_suffix dotted ~suffix && String.length dotted > String.length suffix then
-          String.drop_suffix dotted (String.length suffix)
-        else name
+    | Some suffix
+      when (not (String.is_empty suffix))
+           && String.is_suffix dotted ~suffix
+           && String.length dotted > String.length suffix ->
+        String.drop_suffix dotted (String.length suffix)
+    | _ ->
+        dotted
   in
   if String.equal method_name constructor_name then "<init>" else method_name
