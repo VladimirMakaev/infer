@@ -1592,17 +1592,16 @@ module InstrBridge = struct
         in
         let textual_args = args in
         let args = List.map ~f:(ExpBridge.to_sil lang sourcefile decls_env procname) args in
-        (* a SIL builtin is polymorphic in what its pointer arguments point to ([__delete]), and its
-           declaration is that of one of its calls, or has unknown formals: like the native capture,
-           give such an argument its own pointer type. A [void*] formal declared from a call is the
-           C conversion of that call ([__placement_new]'s storage), and the native call has it too. *)
-        let own_pointer_types ~unknown_formals typed_args =
+        (* a SIL builtin is polymorphic in what its pointer arguments point to, and its declaration
+           is that of one of its calls: like the native capture, give such an argument its own
+           pointer type. A [void*] formal declared from a call is the C conversion of that call
+           ([__placement_new]'s storage), and the native call has it too. *)
+        let own_pointer_types typed_args =
           if Lang.is_c lang && BuiltinDecl.is_declared pname then
             List.map2_exn typed_args textual_args ~f:(fun (arg, formal_typ) textual_arg ->
                 match arg_type lang ident_types textual_arg with
                 | Some ({desc= Tptr _} as typ)
-                  when SilTyp.is_pointer formal_typ
-                       && (unknown_formals || not (SilTyp.is_pointer_to_void formal_typ)) ->
+                  when SilTyp.is_pointer formal_typ && not (SilTyp.is_pointer_to_void formal_typ) ->
                     (arg, typ)
                 | _ ->
                     (arg, formal_typ) )
@@ -1610,6 +1609,16 @@ module InstrBridge = struct
         in
         let args =
           match formals_types with
+          | None when Lang.is_c lang ->
+              (* a C callee with unknown formals: each argument has its own type, as in the native
+                 call, from its ident's load or call, its [&var] or its constant; [void*] when it
+                 has none, and for [null] *)
+              List.map2_exn args textual_args ~f:(fun arg (textual_arg : Exp.t) ->
+                  match textual_arg with
+                  | Const Null ->
+                      (arg, TypBridge.c_mixed)
+                  | _ ->
+                      (arg, c_vararg_type lang ident_types textual_arg) )
           | None ->
               let default_typ =
                 match lang with
@@ -1621,10 +1630,6 @@ module InstrBridge = struct
                     (* Declarations with unknown formals are expected in Python. Assume that unknown
                        formal types are *PyObject. *)
                     TypBridge.python_mixed
-                | Lang.C ->
-                    (* Declarations with unknown formals are expected in C. Assume that unknown
-                       formal types are *void. *)
-                    TypBridge.c_mixed
                 | Lang.Swift ->
                     (* Declarations with unknown formals are expected in Swift. Assume that unknown
                        formal types are *void. *)
@@ -1639,7 +1644,6 @@ module InstrBridge = struct
                       (Lang.to_string other)
               in
               List.map args ~f:(fun arg -> (arg, default_typ))
-              |> own_pointer_types ~unknown_formals:true
           | Some formals_types -> (
               let formals_types =
                 List.map formals_types ~f:(fun ({typ} : Typ.annotated) -> TypBridge.to_sil lang typ)
@@ -1668,7 +1672,7 @@ module InstrBridge = struct
               in
               match List.zip args formals_types with
               | Ok l ->
-                  own_pointer_types ~unknown_formals:false l
+                  own_pointer_types l
               | _ ->
                   L.die UserError "the call %a has been given a wrong number of arguments"
                     (pp ~show_location:false) i )

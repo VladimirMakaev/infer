@@ -516,11 +516,11 @@ let%expect_test "known bug F12: a variadic callee is declared with the arity of 
   export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"printf") ;
   [%expect
     {|
-    declare printf(*int<char>, int) : int
+    declare printf(...) : int
           n1 = printf("%d") @?
           n0 = printf("%d", 1) @?
     --
-    SIL: Consistency Error: function printf called with 1 arguments while declared with 2 parameters in known_bugs.sil at line 15, column 6
+    ACCEPTED
     |}]
 
 

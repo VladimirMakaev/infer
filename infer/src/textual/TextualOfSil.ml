@@ -1401,6 +1401,34 @@ module ModuleBridge = struct
           pdesc )
 
 
+  (* the C functions without a definition in [cfg] whose calls pass different numbers of
+     arguments, such as the SIL builtins [__infer_skip] or [__builtin_cxx_co_return]. Not
+     [__placement_new]: the placement new models find the storage by its [void*] type, which only
+     the formal of a declaration from a call gives back. *)
+  let callees_of_several_arities cfg =
+    let arities = SilProcname.Hash.create 16 in
+    Cfg.iter_sorted cfg ~f:(fun pdesc ->
+        SilProcdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            match instr with
+            | Call (_, Const (Cfun (C _ as callee)), args, _, _)
+              when not (SilProcname.equal callee BuiltinDecl.__placement_new) ->
+                let arity = List.length args in
+                let seen = SilProcname.Hash.find_opt arities callee |> Option.value ~default:[] in
+                if not (List.mem seen arity ~equal:Int.equal) then
+                  SilProcname.Hash.replace arities callee (arity :: seen)
+            | _ ->
+                () )
+          pdesc ) ;
+    SilProcname.Hash.fold
+      (fun callee seen callees ->
+        let is_defined =
+          SilProcname.Hash.find_opt cfg callee |> Option.exists ~f:SilProcdesc.is_defined
+        in
+        if List.length seen > 1 && not is_defined then callee :: callees else callees )
+      arities []
+
+
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
     let env = TextualDecls.init sourcefile lang in
     let origin =
@@ -1462,6 +1490,28 @@ module ModuleBridge = struct
     let name_of (procdecl : ProcDecl.t) =
       Format.asprintf "%a" QualifiedProcName.pp procdecl.qualified_name
     in
+    (* a call site declares its callee with the types of its arguments: a callee called with
+       several numbers of arguments is declared with unknown formals instead, which accept every
+       call, as are C++ [new] and [delete] *)
+    ( if Lang.is_c lang then
+        let several =
+          callees_of_several_arities cfg
+          |> List.filter_map ~f:(fun callee ->
+              match ProcDeclBridge.of_sil callee (SilTyp.mk SilTyp.Tvoid) [] with
+              | procdecl ->
+                  Some (name_of procdecl)
+              | exception Unsupported _ ->
+                  None )
+          |> IString.Set.of_list
+        in
+        TextualDecls.fold_procdecls env ~init:[] ~f:(fun decls (procdecl : ProcDecl.t) ->
+            if
+              IString.Set.mem (name_of procdecl) several
+              && Option.is_some procdecl.formals_types
+              && not (ProcDecl.is_c_variadic procdecl)
+            then {procdecl with formals_types= None} :: decls
+            else decls )
+        |> List.iter ~f:(fun procdecl -> TextualDecls.declare_proc env (Decl procdecl)) ) ;
     let call_site_decls =
       TextualDecls.fold_procdecls env ~init:IString.Map.empty ~f:(fun decls procdecl ->
           IString.Map.add (name_of procdecl) procdecl decls )
