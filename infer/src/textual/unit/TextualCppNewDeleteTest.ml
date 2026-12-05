@@ -142,9 +142,9 @@ let%expect_test "deletes of different types verify and read back as the same cal
     n5 = __delete(n0) @?
     n6 = __delete(n1) @?
     n7 = __delete_array(n2) @?
-    read back: n$5=_fun___delete(n$0:void*) [line -1]
-    read back: n$6=_fun___delete(n$1:void*) [line -1]
-    read back: n$7=_fun___delete_array(n$2:void*) [line -1]
+    read back: n$5=_fun___delete(n$0:int*) [line -1]
+    read back: n$6=_fun___delete(n$1:S*) [line -1]
+    read back: n$7=_fun___delete_array(n$2:char*) [line -1]
     same calls as captured (types aside): true
     |}]
 
