@@ -264,6 +264,25 @@ type t =
       (** an iterator operation requires this incoming value not to be past the end; copying or
           comparing an end iterator imposes no such requirement. Appended to preserve existing ranks
           and serialized attribute tags. *)
+  | UnionStorageMember of AbstractValue.t
+      (** [v -> UnionStorageMember u]: [v] addresses a part of the storage of the union object at
+          [u], whose storage is modelled as a whole (see [BuiltinDecl.__infer_union_zero_storage]).
+          Set as the parts are reached from [u]. Appended to preserve existing ranks. *)
+  | UnionProjected
+      (** the value of the cell at this address was read out of union storage known to be all zero
+          bytes, the program did not store it there: a write to any part of the storage forgets it.
+          On the cell, not on the zero, which other zeros share. Appended to preserve existing
+          ranks. *)
+  | UnionStorageReplaced
+      (** the storage of the union object at this address, or of the union it is part of, was
+          replaced as a whole in this procedure: what the precondition says of the old storage says
+          nothing of the new one, and a caller applying the summary replaces the storage of its own
+          object. Appended to preserve existing ranks. *)
+  | WrittenAtOffset
+      (** memory this address points into was written through an address computed from it by pointer
+          arithmetic, eg a byte at an offset: that address is gone from the summary, so a caller
+          learns of the write from this mark (see [UnionStorage]). Appended to preserve existing
+          ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -385,6 +404,14 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_union_storage_member : t -> AbstractValue.t option
+
+  val is_union_projected : t -> bool
+
+  val is_union_storage_replaced : t -> bool
+
+  val is_written_at_offset : t -> bool
 
   val get_last_lookup : t -> AbstractValue.t option
 

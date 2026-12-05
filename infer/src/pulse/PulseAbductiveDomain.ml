@@ -876,6 +876,82 @@ module Internal = struct
       BaseAddressAttributes.is_hack_constinit_called addr (astate.post :> base_domain).attrs
   end
 
+  (** the parts of the storage of a union modelled as a whole, see [UnionStorage] below *)
+  module UnionMarks = struct
+    let token_field =
+      Fieldname.make
+        (Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"]))
+        "__infer_union_storage"
+
+
+    let is_token_access (access : BaseMemory.Access.t) =
+      match access with FieldAccess field -> Fieldname.equal field token_field | _ -> false
+
+
+    (** the union object whose modelled storage [addr] is part of, or is: the parts are marked with
+        their union, and the union itself only with [UnionStorageReplaced], which every replacement
+        of its storage, the first one included, sets. An address computed by pointer arithmetic from
+        such an address, eg a byte pointer at an offset into a member, is in the same storage,
+        however many steps it took. *)
+    let root_of_canon addr astate =
+      let rec aux visited addr =
+        match BaseAddressAttributes.find_opt addr (astate.post :> base_domain).attrs with
+        | None ->
+            None
+        | Some attrs -> (
+          match Attributes.get_union_storage_member attrs with
+          | Some root ->
+              Some (CanonValue.canon' astate root)
+          | None when Attributes.is_union_storage_replaced attrs ->
+              Some addr
+          | None -> (
+            match Attributes.get_derived_from attrs with
+            | Some base ->
+                let base = CanonValue.canon' astate base in
+                if CanonValue.Set.mem base visited then None
+                else aux (CanonValue.Set.add base visited) base
+            | None ->
+                None ) )
+      in
+      aux (CanonValue.Set.singleton addr) addr
+
+
+    (** the address [addr] was computed from by pointer arithmetic, through any number of steps,
+        when it was *)
+    let derivation_root_canon addr astate =
+      let rec aux visited addr =
+        match
+          BaseAddressAttributes.get_derived_from addr (astate.post :> base_domain).attrs
+          |> Option.map ~f:(CanonValue.canon' astate)
+        with
+        | Some base when not (CanonValue.Set.mem base visited) ->
+            aux (CanonValue.Set.add base visited) base
+        | Some _ | None ->
+            addr
+      in
+      let root = aux (CanonValue.Set.singleton addr) addr in
+      Option.some_if (not (CanonValue.equal root addr)) root
+
+
+    (** [src --access--> dest] was just created: [dest] is part of the storage [src] is part of *)
+    let mark_new_part src (access : BaseMemory.Access.t) dest astate =
+      match access with
+      | Dereference ->
+          astate
+      | (FieldAccess _ | ArrayAccess _) when is_token_access access ->
+          astate
+      | FieldAccess _ | ArrayAccess _ -> (
+        match root_of_canon src astate with
+        | None ->
+            astate
+        | Some root ->
+            let astate = SafeAttributes.add_one dest (UnionStorageMember (downcast root)) astate in
+            if
+              BaseAddressAttributes.is_union_storage_replaced src (astate.post :> base_domain).attrs
+            then SafeAttributes.add_one dest UnionStorageReplaced astate
+            else astate )
+  end
+
   module SafeMemory = struct
     module Access = BaseMemory.Access
 
@@ -926,8 +1002,13 @@ module Internal = struct
                    procedure does not require the OLD one to have been there, let alone valid.
                    Abducing them would make every caller that destroyed the previous occupant --
                    which is the whole point of placement new -- fail the precondition. *)
+                && (not
+                      (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
+                         (astate.post :> base_domain).attrs ) )
+                (* likewise for union storage replaced as a whole, eg by a copy: see
+                   [UnionStorage] *)
                 && not
-                     (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
+                     (BaseAddressAttributes.is_union_storage_replaced addr_src
                         (astate.post :> base_domain).attrs )
               then
                 let cell_id = ValueHistory.CellId.next () in
@@ -992,6 +1073,7 @@ module Internal = struct
                     SafeAttributes.add_one addr_dst AddressOfAllocatedBlock astate
                   else astate
             in
+            let astate = UnionMarks.mark_new_part addr_src access addr_dst astate in
             let astate =
               match (access : Access.t) with
               | Dereference ->
@@ -1806,6 +1888,180 @@ end
 
 open Internal
 
+(** see [UnionStorage] *)
+module UnionStorageCore = struct
+  include UnionMarks
+
+  let find_token_cell root astate =
+    SafeMemory.find_edge_opt `Post root (FieldAccess token_field) astate |> Option.map ~f:fst
+
+
+  let root_of addr astate =
+    root_of_canon (CanonValue.canon' astate addr) astate |> Option.map ~f:downcast
+
+
+  let token_is_zero_canon root astate =
+    find_token_cell root astate
+    |> Option.bind ~f:(fun cell -> SafeMemory.find_edge_opt `Post cell Dereference astate)
+    |> Option.exists ~f:(fun (token, _) ->
+        Formula.is_known_zero astate.path_condition (downcast token) )
+
+
+  let max_depth = 8
+
+  (** the addresses of the parts of the storage of [root] in the heap, [root] included *)
+  let parts root astate =
+    let rec visit ((visited, parts) as acc) depth addr =
+      if CanonValue.Set.mem addr visited || depth > max_depth then acc
+      else
+        SafeMemory.fold_edges `Post addr astate
+          ~init:(CanonValue.Set.add addr visited, addr :: parts)
+          ~f:(fun acc (access, (dest, _)) ->
+            match (access : BaseMemory.Access.t) with
+            | (FieldAccess _ | ArrayAccess _) when not (is_token_access access) ->
+                visit acc (depth + 1) dest
+            | FieldAccess _ | ArrayAccess _ | Dereference ->
+                acc )
+    in
+    visit (CanonValue.Set.empty, []) 0 root |> snd
+
+
+  let remove_post_edge addr (access : BaseMemory.Access.t) astate =
+    SafeMemory.map_post_heap astate ~f:(fun heap ->
+        match BaseMemory.find_opt addr heap with
+        | Some edges ->
+            BaseMemory.add addr
+              (BaseMemory.Edges.filter edges ~f:(fun (access', _) ->
+                   not (BaseMemory.Access.equal access access') ) )
+              heap
+        | None ->
+            heap )
+
+
+  let set_token root (token, hist) astate =
+    let astate, cell =
+      match find_token_cell root astate with
+      | Some cell ->
+          (astate, cell)
+      | None ->
+          let cell = CanonValue.mk_fresh () in
+          ( SafeMemory.map_post_heap astate
+              ~f:(BaseMemory.add_edge root (FieldAccess token_field) (downcast cell, hist))
+          , cell )
+    in
+    SafeMemory.map_post_heap astate ~f:(BaseMemory.add_edge cell Dereference (downcast token, hist))
+
+
+  (** the program wrote the cell at [addr]: its value is no longer one read out of zero storage *)
+  let remove_projected_mark addr astate =
+    match SafeAttributes.find_opt `Post addr astate with
+    | Some attrs when Attributes.is_union_projected attrs ->
+        let attrs = Attributes.filter attrs ~f:(function UnionProjected -> false | _ -> true) in
+        SafeAttributes.map_post_attrs astate ~f:(fun memory ->
+            BaseAddressAttributes.add addr Attributes.empty memory
+            |> BaseAddressAttributes.add addr attrs )
+    | Some _ | None ->
+        astate
+
+
+  (** the cells holding values read out of the storage of [root]: each one is marked as a part of it
+      when the value is read, wherever it is in the heap *)
+  let projected_cells root astate =
+    BaseAddressAttributes.fold
+      (fun addr attrs cells ->
+        if Attributes.is_union_projected attrs then
+          match Attributes.get_union_storage_member attrs with
+          | Some part_of when CanonValue.equal (CanonValue.canon' astate part_of) root ->
+              addr :: cells
+          | Some _ ->
+              cells
+          | None ->
+              if CanonValue.equal addr root then addr :: cells else cells
+        else cells )
+      (astate.post :> base_domain).attrs []
+
+
+  let has_projections root astate =
+    BaseAddressAttributes.is_union_projected root (astate.post :> base_domain).attrs
+
+
+  (** forget the values read out of the storage of [root]; the union itself is marked whenever one
+      is read, so the scan of the heap happens only when there is something to forget *)
+  let forget_projected_canon root astate =
+    if has_projections root astate then
+      List.fold (projected_cells root astate) ~init:astate ~f:(fun astate cell ->
+          remove_post_edge cell Dereference astate |> remove_projected_mark cell )
+    else astate
+
+
+  (** E1. Values are projected only from storage whose token is known to be zero, and the first
+      write forgets them all, so nothing is left to do once the token is unknown. *)
+  let written_canon root hist astate =
+    if token_is_zero_canon root astate then
+      forget_projected_canon root astate |> set_token root (CanonValue.mk_fresh (), hist)
+    else astate
+
+
+  let is_root attrs =
+    Attributes.is_union_storage_replaced attrs
+    && Option.is_none (Attributes.get_union_storage_member attrs)
+
+
+  (** the unions whose storage a write at an unknown offset from [base] may reach: the union [base]
+      is in, if any, or else every union inside the object at [base] (or at the address [base] was
+      computed from by pointer arithmetic), through field and array accesses *)
+  let unions_in_region base astate =
+    match root_of_canon base astate with
+    | Some root ->
+        [root]
+    | None ->
+        let base = Option.value (derivation_root_canon base astate) ~default:base in
+        let rec visit ((visited, roots) as acc) addr =
+          if CanonValue.Set.mem addr visited then acc
+          else
+            let roots =
+              match BaseAddressAttributes.find_opt addr (astate.post :> base_domain).attrs with
+              | Some attrs when is_root attrs ->
+                  addr :: roots
+              | Some _ | None ->
+                  roots
+            in
+            SafeMemory.fold_edges `Post addr astate
+              ~init:(CanonValue.Set.add addr visited, roots)
+              ~f:(fun acc (access, (dest, _)) ->
+                match (access : BaseMemory.Access.t) with
+                | (FieldAccess _ | ArrayAccess _) when not (is_token_access access) ->
+                    visit acc dest
+                | FieldAccess _ | ArrayAccess _ | Dereference ->
+                    acc )
+        in
+        visit (CanonValue.Set.empty, []) base |> snd
+
+
+  (** a write at an unknown offset from [base], eg an element written through [base] seen as an
+      array, or bytes set from it by a library call: E1 on every union it may reach. When [base] is
+      not in union storage here, the address it was computed from is also marked [WrittenAtOffset]
+      when [~mark] is set, because a caller may know it to be, and an address computed by pointer
+      arithmetic does not survive in the summary. *)
+  let written_region_canon ~mark base hist astate =
+    match root_of_canon base astate with
+    | Some root ->
+        written_canon root hist astate
+    | None ->
+        let astate =
+          List.fold (unions_in_region base astate) ~init:astate ~f:(fun astate root ->
+              written_canon root hist astate )
+        in
+        if mark then
+          let root = Option.value (derivation_root_canon base astate) ~default:base in
+          SafeAttributes.add_one root WrittenAtOffset astate
+        else astate
+
+
+  let written addr hist astate =
+    written_region_canon ~mark:true (CanonValue.canon' astate addr) hist astate
+end
+
 let get_pre {pre} = (pre :> BaseDomain.t)
 
 let get_post {post} = (post :> BaseDomain.t)
@@ -1966,6 +2222,7 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
                           (astate.post :> base_domain).heap
                       in
                       ( {astate with post= PostDomain.update ~heap astate.post}
+                        |> UnionMarks.mark_new_part (fst addr_hist) field_access field_addr
                       , (field_addr, history) )
                 in
                 fold_pointer_targets tenv timestamp
@@ -2700,12 +2957,18 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
         BaseMemory.add addr edges heap
   in
   let post = (astate.post :> BaseDomain.t) in
+  let union_roots = ref CanonValue.Set.empty in
   let heap, attrs =
     GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:(post.heap, post.attrs)
       ~already_visited:CanonValue.Set.empty
       ~f:(fun (heap, attrs) addr _edges ->
         match should_havoc_if_unknown () with
         | `ShouldHavoc ->
+            (* judged on the state before any havoc: the token of a union reached here may be havoc'd
+               before its union is *)
+            Option.iter (UnionMarks.root_of_canon addr astate) ~f:(fun root ->
+                if UnionStorageCore.token_is_zero_canon root astate then
+                  union_roots := CanonValue.Set.add root !union_roots ) ;
             let attrs =
               BaseAddressAttributes.remove_allocation_attr addr attrs
               |> BaseAddressAttributes.initialize addr
@@ -2730,7 +2993,31 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~finish:Fn.id
     |> snd
   in
-  {astate with post= PostDomain.update ~attrs ~heap astate.post}
+  (* an address computed by pointer arithmetic reaches the object it was computed from, at an
+     offset the walk above does not know *)
+  let derived_from_x =
+    match UnionMarks.derivation_root_canon x astate with
+    | Some base ->
+        UnionStorageCore.unions_in_region base astate
+        |> List.filter ~f:(fun root -> UnionStorageCore.token_is_zero_canon root astate)
+    | None ->
+        []
+  in
+  let union_roots = List.fold derived_from_x ~init:!union_roots ~f:(Fn.flip CanonValue.Set.add) in
+  let astate = {astate with post= PostDomain.update ~attrs ~heap astate.post} in
+  let astate =
+    match UnionMarks.derivation_root_canon x astate with
+    | Some base ->
+        SafeAttributes.add_one base WrittenAtOffset astate
+    | None ->
+        astate
+  in
+  (* the projected values are forgotten whether or not the havoc already made the token unknown *)
+  CanonValue.Set.fold
+    (fun root astate ->
+      UnionStorageCore.forget_projected_canon root astate
+      |> UnionStorageCore.set_token root (CanonValue.mk_fresh (), hist) )
+    union_roots astate
 
 
 (** An unknown callee that receives the ownership of what [x] reaches releases this procedure from
@@ -2774,6 +3061,12 @@ let typ_under tenv typ (access : BaseMemory.Access.t) =
 
 
 let overwrite_contents ?(havoc_filter = fun _ -> true) ?keep_allocations_within hist x astate =
+  let astate =
+    let x = CanonValue.canon' astate x in
+    (* an address computed by pointer arithmetic, with its contents, is gone from the summary *)
+    let mark = Option.is_some (UnionMarks.derivation_root_canon x astate) in
+    UnionStorageCore.written_region_canon ~mark x hist astate
+  in
   (* [written] is the part of [old_values] the copy provably covered: a cell the copied type
      accounts for. Everything else loses its allocation as it always did. *)
   let rec visit ((visited, old_values, written, copied_away, astate) as acc) (addr, typ_opt) =
@@ -3300,10 +3593,23 @@ module Memory = struct
   include SafeMemory
 
   let add_edge path orig_addr_hist access dest_addr_hist location astate =
-    SafeMemory.add_edge path
-      (CanonValue.canon_fst' astate orig_addr_hist)
-      (CanonValue.canon_access astate access)
-      dest_addr_hist location astate
+    let orig_addr_hist = CanonValue.canon_fst' astate orig_addr_hist in
+    let access = CanonValue.canon_access astate access in
+    (* a write into the storage of a union, as opposed to its token: see [UnionStorage] *)
+    let astate =
+      if UnionMarks.is_token_access access then astate
+      else
+        match UnionMarks.root_of_canon (fst orig_addr_hist) astate with
+        | Some root ->
+            UnionStorageCore.written_canon root (snd dest_addr_hist) astate
+            |> UnionStorageCore.remove_projected_mark (fst orig_addr_hist)
+        | None ->
+            if Option.is_some (UnionMarks.derivation_root_canon (fst orig_addr_hist) astate) then
+              UnionStorageCore.written_region_canon ~mark:true (fst orig_addr_hist)
+                (snd dest_addr_hist) astate
+            else astate
+    in
+    SafeMemory.add_edge path orig_addr_hist access dest_addr_hist location astate
 
 
   let eval_edge addr_hist access astate =
@@ -3674,6 +3980,139 @@ module AddressAttributes = struct
 
   let is_hack_constinit_called v astate =
     SafeAttributes.is_hack_constinit_called (CanonValue.canon' astate v) astate
+end
+
+(** The storage of a union whose members are distinct fields in SIL, modelled as a whole. The union
+    object at [u] holds a token, [u.__infer_union_storage = s]: [s = 0] means that every byte of the
+    storage is zero and nothing has written to it since. The members are never written eagerly: a
+    scalar cell of the storage that does not exist yet reads 0 when the token is 0, by projection,
+    and a part of the storage knows its union through [UnionStorageMember u], set as it is reached
+    from [u].
+
+    - A write to a part of the storage (E1) makes the token unknown and forgets the projected
+      values; what the program stored stays, as for any other object.
+    - A replacement of the whole storage (E2: zero initialization, copy, assignment) gives the token
+      the source's token, forgets every scalar cell of the destination, restarts the lifetimes of
+      its members and marks it [UnionStorageReplaced] so that the cells read again are not abduced
+      into the precondition and so that a caller applying the summary replaces the storage of its
+      own object. *)
+module UnionStorage = struct
+  include UnionStorageCore
+
+  let mark_part ~root part astate =
+    if CanonValue.equal part root then SafeAttributes.add_one root UnionStorageReplaced astate
+    else
+      SafeAttributes.add_one part (UnionStorageMember (downcast root)) astate
+      |> SafeAttributes.add_one part UnionStorageReplaced
+
+
+  (** E2 at construction, with a zero token: the cells already zero stay, as the one the initializer
+      of the zero has just stored, with its history; any other is forgotten *)
+  let zero_initialized addr (token, hist) astate =
+    let root = CanonValue.canon' astate addr in
+    let astate =
+      List.fold (parts root astate) ~init:astate ~f:(fun astate part ->
+          let astate =
+            match SafeMemory.find_edge_opt `Post part Dereference astate with
+            | Some (value, _) when Formula.is_known_zero astate.path_condition (downcast value) ->
+                astate
+            | Some _ ->
+                remove_post_edge part Dereference astate |> remove_projected_mark part
+            | None ->
+                astate
+          in
+          mark_part ~root part astate )
+    in
+    set_token root (CanonValue.canon' astate token, hist) astate
+
+
+  (** The members of [root] are new objects: its parts are replaced by fresh ones, so a new access
+      reaches a new part, while the objects the old parts were stay destroyed or alive for whoever
+      still points to them; no lifetime is restarted. What the old parts held is forgotten: an alias
+      to a live member reads the new storage again, through the token. *)
+  let detach_parts root astate =
+    let astate = forget_projected_canon root astate in
+    let astate =
+      List.fold (parts root astate) ~init:astate ~f:(fun astate part ->
+          if CanonValue.equal part root then astate
+          else
+            remove_post_edge part Dereference astate
+            |> remove_projected_mark part |> mark_part ~root part )
+    in
+    let edges =
+      BaseMemory.find_opt root (astate.post :> base_domain).heap
+      |> Option.value ~default:BaseMemory.Edges.empty
+    in
+    let fresh = ref [] in
+    let edges =
+      SafeBaseMemory.Edges.mapi astate edges ~f:(fun access (value, hist) ->
+          match (access : BaseMemory.Access.t) with
+          | (FieldAccess _ | ArrayAccess _) when not (is_token_access access) ->
+              let part = CanonValue.mk_fresh () in
+              fresh := part :: !fresh ;
+              (downcast part, hist)
+          | FieldAccess _ | ArrayAccess _ | Dereference ->
+              (downcast value, hist) )
+      |> BaseMemory.Edges.filter ~f:(fun (access, _) ->
+          match (access : BaseMemory.Access.t) with Dereference -> false | _ -> true )
+    in
+    let astate = SafeMemory.map_post_heap astate ~f:(BaseMemory.add root edges) in
+    List.fold !fresh ~init:(mark_part ~root root astate) ~f:(fun astate part ->
+        mark_part ~root part astate )
+
+
+  (** E2 by a copy or an assignment from storage with the given token *)
+  let copied addr (token, hist) astate =
+    let root = CanonValue.canon' astate addr in
+    detach_parts root astate |> set_token root (CanonValue.canon' astate token, hist)
+
+
+  let replaced_by_call addr _hist astate = detach_parts (CanonValue.canon' astate addr) astate
+
+  let written_region addr hist astate =
+    let addr = CanonValue.canon' astate addr in
+    let mark = Option.is_some (derivation_root_canon addr astate) in
+    written_region_canon ~mark addr hist astate
+
+
+  let read_token addr astate =
+    let addr = CanonValue.canon' astate addr in
+    find_token_cell addr astate
+    |> Option.bind ~f:(fun cell -> SafeMemory.find_edge_opt `Post cell Dereference astate)
+    |> Option.map ~f:downcast_fst
+
+
+  let mark_new_part src access dest astate =
+    mark_new_part (CanonValue.canon' astate src)
+      (CanonValue.canon_access astate access)
+      (CanonValue.canon' astate dest) astate
+
+
+  let zero_storage_read src (access : PulseAccess.t) astate =
+    match access with
+    | Dereference -> (
+        let src = CanonValue.canon' astate src in
+        match root_of_canon src astate with
+        | Some root
+          when (not (BaseMemory.has_edge src Dereference (astate.pre :> base_domain).heap))
+               && token_is_zero_canon root astate ->
+            Some (downcast root)
+        | Some _ | None ->
+            None )
+    | FieldAccess _ | ArrayAccess _ ->
+        None
+
+
+  let projected ~root cell astate =
+    let cell = CanonValue.canon' astate cell in
+    let root = CanonValue.canon' astate root in
+    (* the union is marked too: a write forgets projected values only when it is *)
+    let astate =
+      SafeAttributes.add_one cell UnionProjected astate
+      |> SafeAttributes.add_one root UnionProjected
+    in
+    if CanonValue.equal cell root then astate
+    else SafeAttributes.add_one cell (UnionStorageMember (downcast root)) astate
 end
 
 (* Follow [DerivedFrom] to the address the program started from: the first one that was not itself

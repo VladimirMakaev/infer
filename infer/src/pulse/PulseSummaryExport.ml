@@ -1262,6 +1262,9 @@ let caller_effect_omitted (a : Attribute.t) =
   | StdVectorErased _ ->
       (* the caller invalidates every element of this array it knows of *)
       Some "std_vector_erased"
+  | UnionStorageReplaced ->
+      (* the caller gives the union fresh members and forgets the values of the old ones *)
+      Some "union_storage_replaced"
   | AddressOfCppTemporary _
   | AddressOfStackVariable _
   | Allocated _
@@ -1311,11 +1314,15 @@ let caller_effect_omitted (a : Attribute.t) =
   | FailureOutcome _
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
-  | MustNotBeEndOfCollection _ ->
+  | MustNotBeEndOfCollection _
+  | UnionStorageMember _
+  | UnionProjected
+  | WrittenAtOffset ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization, iterators), unknown effects (signalled
-         by the skipped calls, section 8.5), or [CppLifetimeBegun], which only lifts an
-         invalidation in the caller and makes nothing exported untrue *)
+         by the skipped calls, section 8.5), [CppLifetimeBegun], which only lifts an invalidation
+         in the caller and makes nothing exported untrue, or the union storage marks, which only
+         let the caller read or forget zero-storage facts the export never states *)
       None
 
 

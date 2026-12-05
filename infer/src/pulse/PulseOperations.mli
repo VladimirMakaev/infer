@@ -164,6 +164,14 @@ val eval_deref_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
 
+val eval_edge :
+     AbstractValue.t * ValueHistory.t
+  -> Access.t
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t * (AbstractValue.t * ValueHistory.t)
+(** [AbductiveDomain.Memory.eval_edge], and a scalar cell created inside union storage known to be
+    zero reads 0 (see [AbductiveDomain.UnionStorage]) *)
+
 val eval_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason

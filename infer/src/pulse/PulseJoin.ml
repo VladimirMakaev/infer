@@ -220,6 +220,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CppLifetimeBegun
   (* one branch renewed the storage and the other did not, so the caller must not be told to
      clear an invalidation that still stands on the other path *)
+  | UnionStorageReplaced
+  (* likewise for the storage of a union *)
   | CSharpResourceReleased
   | DictContainConstKeys
   | GlobalInitializerCalled
@@ -244,6 +246,11 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CopiedInto _
   | CopiedReturn _
   | DerivedFrom _
+  | UnionStorageMember _
+  | WrittenAtOffset
+  (* a cell projected on one path is forgotten by the next write to its storage, as any value the
+     program stored there on the other path would be anyway *)
+  | UnionProjected
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
@@ -291,6 +298,9 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | AbsentFromContainer, AbsentFromContainer
   | AlwaysReachable, AlwaysReachable
   | CppLifetimeBegun, CppLifetimeBegun
+  | UnionProjected, UnionProjected
+  | UnionStorageReplaced, UnionStorageReplaced
+  | WrittenAtOffset, WrittenAtOffset
   | CSharpResourceReleased, CSharpResourceReleased
   | DictContainConstKeys, DictContainConstKeys
   | EndOfCollection, EndOfCollection
@@ -347,6 +357,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | DerivedFrom base1, DerivedFrom base2 ->
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | UnionStorageMember root1, UnionStorageMember root2 ->
+      mk_from_joined_values root1 root2 ~f:(fun root -> UnionStorageMember root)
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}

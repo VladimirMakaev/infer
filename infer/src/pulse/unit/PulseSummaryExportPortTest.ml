@@ -91,7 +91,7 @@ let%test_module "must_be_valid reasons" =
 
 let%test_module "attributes with an effect on callers past the exported cells" =
   ( module struct
-    let%expect_test "contents_overwritten and std_vector_erased are counted, the rest is not" =
+    let%expect_test "overwritten, erased and replaced storage is counted, the rest is not" =
       let loc = Location.none (SourceFile.create "f.c") in
       let hist = PulseValueHistory.epoch in
       let trace = PulseTrace.Immediate {location= loc; history= hist} in
@@ -99,13 +99,15 @@ let%test_module "attributes with an effect on callers past the exported cells" =
       List.iter
         ( [ ("ContentsOverwritten", Attribute.ContentsOverwritten hist)
           ; ("StdVectorErased", StdVectorErased trace)
+          ; ("UnionStorageReplaced", UnionStorageReplaced)
           ; ("CppLifetimeBegun", CppLifetimeBegun)
           ; ("OwnershipTransferred", OwnershipTransferred (call, hist))
           ; ("FileDescriptorOwnershipTransferred", FileDescriptorOwnershipTransferred (call, hist))
           ; ("MustBeNonNull", MustBeNonNull (PulseTimestamp.t0, trace, call, 1))
           ; ("UnknownEffect", UnknownEffect (call, hist))
           ; ("WrittenTo", WrittenTo (PulseTimestamp.t0, trace))
-          ; ("MustNotBeEndOfCollection", MustNotBeEndOfCollection (PulseTimestamp.t0, trace)) ]
+          ; ("MustNotBeEndOfCollection", MustNotBeEndOfCollection (PulseTimestamp.t0, trace))
+          ; ("WrittenAtOffset", WrittenAtOffset) ]
           : (string * Attribute.t) list )
         ~f:(fun (what, a) ->
           F.printf "%s: %s@\n" what
@@ -114,6 +116,7 @@ let%test_module "attributes with an effect on callers past the exported cells" =
         {|
         ContentsOverwritten: omitted.contents_overwritten
         StdVectorErased: omitted.std_vector_erased
+        UnionStorageReplaced: omitted.union_storage_replaced
         CppLifetimeBegun: -
         OwnershipTransferred: -
         FileDescriptorOwnershipTransferred: -
@@ -121,5 +124,6 @@ let%test_module "attributes with an effect on callers past the exported cells" =
         UnknownEffect: -
         WrittenTo: -
         MustNotBeEndOfCollection: -
+        WrittenAtOffset: -
         |}]
   end )

@@ -2571,6 +2571,15 @@ module PulseTransferFunctions = struct
                     (PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ path
                        ~volatile_access loc ~ref:lhs_value_origin ~obj:(rhs_addr, hist) astate )
             in
+            let astate =
+              match lhs_value_origin with
+              | ValueOrigin.InMemory {src= base, _; access= ArrayAccess _; dest= _} ->
+                  (* an element written through [base] seen as an array may overlap any union
+                     storage in the object [base] points into *)
+                  AbductiveDomain.UnionStorage.written_region base hist astate
+              | ValueOrigin.InMemory _ | ValueOrigin.OnStack _ | ValueOrigin.Unknown _ ->
+                  astate
+            in
             let* astate =
               PulseRetainCycleChecker.check_retain_cycles_store tenv loc (rhs_addr, hist) astate
             in

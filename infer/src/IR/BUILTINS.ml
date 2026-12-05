@@ -60,6 +60,13 @@ module type S = sig
       [__infer_skip] this is a *pure* read: a cast to [void] cannot store, free or otherwise take
       ownership of its operand, so analyses must not treat the operand as having escaped. *)
 
+  val __infer_union_copy_storage : t
+  (** [__infer_union_copy_storage(dst, src)]: the storage of the union at [dst] is replaced by a
+      copy of the storage of the union at [src], as by the union's implicit copy or move *)
+
+  val __infer_union_zero_storage : t
+  (** [__infer_union_zero_storage(u)]: every byte of the storage of the union at [u] is zero *)
+
   val __instanceof : t
   (** [__instanceof(val,typ)] implements java's [val instanceof typ] *)
 

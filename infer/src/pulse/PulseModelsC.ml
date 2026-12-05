@@ -1120,6 +1120,13 @@ include struct
     start_model @@ fun () -> check_valid stream @@> apply_unknown_effect (to_aval buf)
 
 
+  (* the bytes written at [dest] may overlap the storage of any union there, see
+     [AbductiveDomain.UnionStorage] *)
+  let union_storage_written dest : unit DSL.model_monad =
+    let addr, hist = to_aval dest in
+    exec_command (AbductiveDomain.UnionStorage.written_region addr hist)
+
+
   (* The destination is written through a [void *]: it is storage, and an occupant destroyed in
      place leaves the storage behind, so overwriting it is what the destruction was for. The
      source stays an ordinary check: no idiom reads back the bytes of an object someone has just
@@ -1128,7 +1135,7 @@ include struct
     start_model
     @@ fun () ->
     check_valid ~must_be_valid_reason:CppStorageOnly dest
-    @@> check_valid src
+    @@> union_storage_written dest @@> check_valid src
     @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
           (single_object_type size)
     @@> data_dependency dest [src]
@@ -1141,6 +1148,7 @@ include struct
      would keep it uninitialized, which it no longer is. *)
   let fill_object s size value : unit DSL.model_monad =
     check_valid ~must_be_valid_reason:CppStorageOnly s
+    @@> union_storage_written s
     @@>
     match single_object_type size with
     | None ->

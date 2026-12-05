@@ -575,6 +575,55 @@ val incorporate_new_eqs :
 val incorporate_new_eqs_on_val : Formula.new_eqs -> AbstractValue.t -> AbstractValue.t
 (** Similar to [incorporate_new_eqs], but apply to an abstract value. *)
 
+(** The storage of a union whose members are distinct fields in SIL, modelled as a whole. The union
+    object holds a token in the ghost field [token_field]: a token known to be 0 means that every
+    byte of the storage is zero and that nothing has written to it since, and then a scalar cell of
+    the storage that does not exist yet reads 0 (projection). *)
+module UnionStorage : sig
+  val token_field : Fieldname.t
+
+  val root_of : AbstractValue.t -> t -> AbstractValue.t option
+  (** the union object whose modelled storage the address is part of, or is *)
+
+  val written : AbstractValue.t -> ValueHistory.t -> t -> t
+  (** a part of the storage of the union object at the given address, or of the one the address is
+      part of, was written: the token becomes unknown and the projected values are forgotten *)
+
+  val zero_initialized : AbstractValue.t -> AbstractValue.t * ValueHistory.t -> t -> t
+  (** the union object at the given address is being constructed with all-zero storage (the given
+      token is zero): the cells already zero stay, any other is forgotten *)
+
+  val copied : AbstractValue.t -> AbstractValue.t * ValueHistory.t -> t -> t
+  (** the storage of the union object at the given address was replaced by a copy of storage with
+      the given token: its members are new objects, reached through fresh parts, while the objects
+      the old parts were stay as they are, eg destroyed; no lifetime is restarted *)
+
+  val replaced_by_call : AbstractValue.t -> ValueHistory.t -> t -> t
+  (** a callee replaced the storage of the union object at the given address as a whole: its parts
+      are replaced by fresh ones as by [copied]; the callee's post gives the new token *)
+
+  val written_region : AbstractValue.t -> ValueHistory.t -> t -> t
+  (** a write at an unknown offset from the given address, eg an element written through it seen as
+      an array or bytes set from it by a library call: every union whose storage it may reach, the
+      one the address is in or else any inside the object it points to, forgets its zero storage *)
+
+  val read_token : AbstractValue.t -> t -> (AbstractValue.t * ValueHistory.t) option
+  (** the token of the union object at the given address, if it has one *)
+
+  val mark_new_part : AbstractValue.t -> Access.t -> AbstractValue.t -> t -> t
+  (** [mark_new_part src access dest astate]: the edge [src --access--> dest] was just created
+      without [Memory.eval_edge] (which does this itself): [dest] is part of the storage [src] is
+      part of *)
+
+  val zero_storage_read : AbstractValue.t -> Access.t -> t -> AbstractValue.t option
+  (** [zero_storage_read src access astate]: the union whose storage known to be zero holds the cell
+      [src], when the edge [src --access--> v] that was just created reads it and was not abduced
+      from the precondition, so that [v] is 0 *)
+
+  val projected : root:AbstractValue.t -> AbstractValue.t -> t -> t
+  (** marks the cell as holding a value read out of the zero storage of [root] *)
+end
+
 module Summary : sig
   (** private type to make sure {!of_post} is always called when creating summaries and that it is
       not called twice *)
