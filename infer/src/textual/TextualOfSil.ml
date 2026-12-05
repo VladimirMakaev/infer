@@ -165,7 +165,10 @@ module TypBridge = struct
         [Attr.ptr_nullable]
 
 
-  let rec of_sil ({desc} : SilTyp.t) =
+  (* [prototypes]: write a function type with its prototype, as a template argument needs to name
+     its specialization; elsewhere a function type is written [(fun _ -> _)] *)
+  let rec of_sil ?(prototypes = false) ({desc} : SilTyp.t) =
+    let of_sil = of_sil ~prototypes in
     match desc with
     | Tint ik -> (
       match ik with
@@ -205,6 +208,8 @@ module TypBridge = struct
         FloatKind LongDouble
     | Tvoid ->
         Void
+    | Tfun (Some {params_type; return_type}) when prototypes ->
+        Fun (Some {params_type= List.map params_type ~f:of_sil; return_type= of_sil return_type})
     | Tfun _ ->
         Fun None
     | Tptr (t, kind) ->
@@ -229,15 +234,12 @@ module TypBridge = struct
     @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
 end
 
+(* a template argument is the type of a specialization's name: its qualifiers and a function
+   type's prototype are part of it *)
 let () =
   TypeNameBridge.template_arg_typ_of_sil :=
     fun typ ->
-      let attributes =
-        if SilTyp.is_const typ.SilTyp.quals then
-          [{Attr.name= "constant"; values= []; loc= Location.Unknown}]
-        else []
-      in
-      {Typ.typ= TypBridge.of_sil typ; attributes}
+      {Typ.typ= TypBridge.of_sil ~prototypes:true typ; attributes= TypBridge.quals_attributes typ}
 
 
 module IdentBridge = struct

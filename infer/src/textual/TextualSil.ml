@@ -453,9 +453,29 @@ module TypBridge = struct
     SilTyp.mk_ptr void
 end
 
+(* a template argument is the type of a specialization's name, whose pointers keep their kind: the
+   writer prints [&] and [&&] as the attributes of a pointer *)
 let () =
+  let ptr_kind (attributes : Attr.t list) : SilTyp.ptr_kind =
+    let has (attr : Attr.t) =
+      List.exists attributes ~f:(fun {Attr.name} -> String.equal name (Attr.name attr))
+    in
+    if has Attr.ptr_lvalue_reference then Pk_lvalue_reference
+    else if has Attr.ptr_rvalue_reference then Pk_rvalue_reference
+    else Pk_pointer
+  in
+  let rec with_ptr_kinds lang ?(attrs = []) (typ : Typ.t) : SilTyp.t =
+    match typ with
+    | Ptr (pointee, ptr_attributes) ->
+        let sil = TypBridge.to_sil lang ~attrs typ in
+        (* the kind of the outer pointer is written before the type, as an attribute of the
+           argument *)
+        {sil with desc= Tptr (with_ptr_kinds lang pointee, ptr_kind (ptr_attributes @ attrs))}
+    | _ ->
+        TypBridge.to_sil lang ~attrs typ
+  in
   TypeNameBridge.template_arg_typ_to_sil :=
-    fun lang ({typ; attributes} : Typ.annotated) -> TypBridge.to_sil lang ~attrs:attributes typ
+    fun lang ({typ; attributes} : Typ.annotated) -> with_ptr_kinds lang ~attrs:attributes typ
 
 
 module IdentBridge = struct
@@ -614,9 +634,13 @@ module ProcDeclBridge = struct
   let c_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
       SilProcname.t option =
     let open IOption.Let_syntax in
+    (* a Textual procedure name has [::] for each [.] (Textual.Name.of_string), as the name of a
+       lambda class does, which is made of its file name: compare the unique name with the plain
+       name and the parameters it prints written so *)
+    let in_name s = String.substr_replace_all s ~pattern:"." ~with_:"::" in
     match t.qualified_name.enclosing_class with
     | TopLevel ->
-        let* rest = String.chop_prefix unique_name ~prefix:(plain_name ^ "{") in
+        let* rest = String.chop_prefix unique_name ~prefix:(in_name plain_name ^ "{") in
         let+ mangled = String.chop_suffix rest ~suffix:"}" in
         SilProcname.C
           (SilProcname.C.c
@@ -624,7 +648,7 @@ module ProcDeclBridge = struct
              ~mangled
              (template_info lang t.attributes ~procname_mangled:(Some mangled)) )
     | Enclosing class_name ->
-        let* rest = String.chop_prefix unique_name ~prefix:plain_name in
+        let* rest = String.chop_prefix unique_name ~prefix:(in_name plain_name) in
         let* open_char =
           if String.is_suffix rest ~suffix:"}" then Some '{'
           else if String.is_suffix rest ~suffix:")" then Some '('
@@ -679,7 +703,7 @@ module ProcDeclBridge = struct
         let prints_as parameters =
           let names = List.filter_map parameters ~f:(Option.map ~f:SilTyp.Name.to_string) in
           String.equal parameters_string
-            (if List.is_empty names then "" else "(" ^ String.concat ~sep:"," names ^ ")")
+            (in_name (if List.is_empty names then "" else "(" ^ String.concat ~sep:"," names ^ ")"))
         in
         let without_this =
           match (receiver_class, formals) with

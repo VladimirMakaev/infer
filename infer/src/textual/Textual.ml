@@ -1110,7 +1110,7 @@ module TemplateArg = struct
     | Opaque
     | Structural of Typ.annotated * string
 
-  let pp fmt = function
+  let pp_unquoted fmt = function
     | Type typ ->
         Typ.pp_annotated fmt typ
     | Int i ->
@@ -1123,6 +1123,14 @@ module TemplateArg = struct
         F.pp_print_string fmt "?"
     | Structural (typ, value) ->
         F.fprintf fmt "%a: %S" Typ.pp_annotated typ value
+
+
+  (* a template argument is read back as Textual wherever it is printed, in a type name or in a
+     [.template_args] string, so the names in it are written as in a module, quoted when needed *)
+  let pp fmt arg =
+    let previous = !quote_names in
+    quote_names := true ;
+    Exn.protect ~f:(fun () -> pp_unquoted fmt arg) ~finally:(fun () -> quote_names := previous)
 
 
   let pp_list fmt args = F.fprintf fmt "<%a>" (Pp.comma_seq pp) args
