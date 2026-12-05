@@ -115,7 +115,11 @@ let move_block_contents ~old_block ~new_block : unit DSL.model_monad =
 
    The success case moves the contents of [pointer] to a new block that is different from
    [pointer]. realloc may also grow the block in place and return [pointer] itself, but Pulse would
-   then merge the result with the freed [pointer] and consider both freed. *)
+   then merge the result with the freed [pointer] and consider both freed.
+
+   [null_case] says when realloc may return NULL. [`UnlessPointerIsNull] is for
+   --pulse-unsafe-malloc: realloc(NULL, size) is malloc(size), which is assumed to succeed, but
+   realloc of a non-NULL [pointer] may still return NULL, for instance for a zero [size]. *)
 let realloc_common ~null_case ~desc allocator pointer size : model =
   let open DSL.Syntax in
   start_named_model desc
@@ -141,7 +145,18 @@ let realloc_common ~null_case ~desc allocator pointer size : model =
     in
     move_block_contents ~old_block ~new_block @@> assign_ret new_block
   in
-  if null_case then disj [success; return_null_dsl] else success
+  match null_case with
+  | `Always ->
+      disj [success; return_null_dsl]
+  | `UnlessPointerIsNull ->
+      let pointer_is_not_null =
+        PulseArithmetic.and_not_equal (AbstractValueOperand old_block)
+          (ConstOperand (Cint IntLit.zero))
+        |> exec_partial_command
+      in
+      disj [success; pointer_is_not_null @@> return_null_dsl]
+  | `Never ->
+      success
 
 
 let realloc = realloc_common ~desc:"realloc" CRealloc
@@ -1637,7 +1652,7 @@ module Glib = struct
       [ prune_eq_zero (to_aval @@ FuncArg.arg_payload size) @@> assign_ret @= null
       ; prune_ne_zero (to_aval @@ FuncArg.arg_payload size)
         @@> lift_to_monad
-        @@ realloc_common ~null_case:false ~desc:"g_realloc" CMalloc pointer (FuncArg.exp size) ]
+        @@ realloc_common ~null_case:`Never ~desc:"g_realloc" CMalloc pointer (FuncArg.exp size) ]
 end
 
 module Xlib = struct
@@ -1687,9 +1702,10 @@ let matchers : matcher list =
     <>$ capt_arg_payload $+ capt_arg_payload $--> va_copy
   ; +BuiltinDecl.(match_builtin __builtin_va_arg) <>$ capt_arg_payload $--> va_arg
   ; +match_regexp_opt Config.pulse_model_free_pattern &::.*++> free_from_list
-  ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:true
+  ; -"realloc" <>$ capt_arg $+ capt_exp
+    $--> realloc ~null_case:(if Config.pulse_unsafe_malloc then `UnlessPointerIsNull else `Always)
   ; +match_regexp_opt Config.pulse_model_realloc_pattern
-    <>$ capt_arg $+ capt_exp $+...$--> custom_realloc ~null_case:true
+    <>$ capt_arg $+ capt_exp $+...$--> custom_realloc ~null_case:`Always
   ; +BuiltinDecl.(match_builtin __call_c_function_ptr) $ capt_arg $++$--> call_c_function_ptr
   ; ( -"accept" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg
     $--> fun sockfd addr addrlen -> accept sockfd [addr; addrlen] )

@@ -3108,7 +3108,8 @@ and pulse_unsafe_malloc =
   CLOpt.mk_bool ~long:"pulse-unsafe-malloc"
     ~in_help:InferCommand.[(Analyze, manual_clang)]
     "Assume that malloc(3) and non-throwing C++ new-expressions such as new (std::nothrow) T never \
-     return null."
+     return null, nor realloc(NULL, size), which is malloc(size). realloc(3) of a non-null pointer \
+     may still return null."
 
 
 and pulse_widen_threshold =

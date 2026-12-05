@@ -2012,8 +2012,10 @@ OPTIONS
 
        --pulse-unsafe-malloc
            Activates: Assume that malloc(3) and non-throwing C++
-           new-expressions such as new (std::nothrow) T never return null.
-           (Conversely: --no-pulse-unsafe-malloc)
+           new-expressions such as new (std::nothrow) T never return null,
+           nor realloc(NULL, size), which is malloc(size). realloc(3) of a
+           non-null pointer may still return null. (Conversely:
+           --no-pulse-unsafe-malloc)
            See also infer-analyze(1).
 
        --pulse-widen-threshold int

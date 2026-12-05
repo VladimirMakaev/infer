@@ -652,3 +652,73 @@ void realloc_failure_noreturn_ok() {
   }
   free(q);
 }
+
+// codetoanalyze/cpp/pulse-unsafe-malloc/realloc.cpp has the same functions with
+// --pulse-unsafe-malloc, which assumes that realloc(NULL, size) succeeds
+
+int realloc_of_null_unchecked_bad() {
+  int* p = (int*)realloc(NULL, sizeof(int));
+  *p = 42;
+  int r = *p;
+  free(p);
+  return r;
+}
+
+void realloc_of_null_unknown_size_checked_bad(size_t n) {
+  char* p = (char*)realloc(NULL, n);
+  if (p == NULL) {
+    int* z = NULL;
+    *z = 42;
+  }
+  free(p);
+}
+
+void realloc_of_null_zero_size_bad() {
+  char* p = (char*)realloc(NULL, 0);
+  if (p == NULL) {
+    int* n = NULL;
+    *n = 42;
+  }
+  free(p);
+}
+
+int* realloc_to(int* p, size_t n) { return (int*)realloc(p, n); }
+
+void realloc_to_of_null_unchecked_bad() {
+  int* q = realloc_to(NULL, sizeof(int));
+  *q = 42;
+  free(q);
+}
+
+// a character stack that grows with realloc
+struct char_stack {
+  char* base;
+  size_t size;
+  size_t capacity;
+};
+
+void char_stack_push(struct char_stack* s, char c) {
+  if (s->size == s->capacity) {
+    size_t capacity = s->capacity == 0 ? 16 : 2 * s->capacity;
+    s->base = (char*)realloc(s->base, capacity);
+    s->capacity = capacity;
+  }
+  s->base[s->size] = c;
+  s->size++;
+}
+
+// pushes a terminator, pops it again and returns the base
+const char* char_stack_c_str(struct char_stack* s) {
+  char_stack_push(s, '\0');
+  s->size--;
+  return s->base;
+}
+
+// the first push is realloc(NULL, 16)
+char char_stack_c_str_read_bad() {
+  struct char_stack s = {NULL, 0, 0};
+  char_stack_push(&s, 'a');
+  char r = char_stack_c_str(&s)[0];
+  free(s.base);
+  return r;
+}

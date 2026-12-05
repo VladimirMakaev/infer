@@ -66,12 +66,14 @@ int null_pointer_interproc() {
 
 ### Null dereference after an allocation in C and C++
 
-Infer considers that `malloc` and C++ non-throwing new-expressions such as
-`new (std::nothrow) T` may return null. If the result is checked with a
+Infer considers that `malloc`, `realloc` and C++ non-throwing new-expressions
+such as `new (std::nothrow) T` may return null. If the result is checked with a
 function that never returns but is not declared `noreturn`, for instance an
 assertion helper, Infer may still report a dereference after the check: pass
 `--pulse-model-abort <function>` to model the helper as aborting. Pass
-`--pulse-unsafe-malloc` to assume that these allocations never return null.
+`--pulse-unsafe-malloc` to assume that these allocations never return null,
+except `realloc` of a non-null pointer: only `realloc(NULL, size)`, which is
+`malloc(size)`, is assumed to succeed.
 
 ### Null dereference in Objective-C
 
