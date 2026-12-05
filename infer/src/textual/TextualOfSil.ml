@@ -589,12 +589,21 @@ module ExpBridge = struct
     @ flag (SilPvar.is_thread_local pvar) Attr.Thread_local
 
 
-  let declare_struct_from_tenv lang decls tenv tname =
+  (* [sil_tname] is the SIL name of [tname] when the caller has it: rebuilding it from the Textual
+     name splits at every [::], including inside template arguments, and misses the struct. A union
+     is still looked up by the rebuilt name, as a struct. *)
+  let declare_struct_from_tenv ?sil_tname lang decls tenv tname =
     match TextualDecls.get_struct decls tname with
     | Some _ ->
         ()
     | None -> (
-        let sil_tname = typename_to_sil lang tname in
+        let sil_tname =
+          match sil_tname with
+          | Some sil_tname when Stdlib.not (SilTyp.Name.is_union sil_tname) ->
+              sil_tname
+          | _ ->
+              typename_to_sil lang tname
+        in
         match Tenv.lookup tenv sil_tname with
         | None ->
             L.debug Capture Verbose
@@ -663,7 +672,8 @@ module ExpBridge = struct
         let typ = TypBridge.of_sil typ in
         let fielddecl = FieldDeclBridge.of_sil f typ false in
         let () =
-          declare_struct_from_tenv lang decls tenv fielddecl.qualified_name.enclosing_class
+          declare_struct_from_tenv ~sil_tname:(SilFieldname.get_class_name f) lang decls tenv
+            fielddecl.qualified_name.enclosing_class
         in
         Field {exp= of_sil decls tenv e; field= fielddecl.qualified_name}
     | Lindex (e1, e2) ->
