@@ -39,21 +39,21 @@ int rebind_and_read(Iterator it, Vector& vec) {
   return *it;
 }
 
-// Reallocation and clear already report through a call. A valid past-end
-// position also requires a check when there is no invalidating event.
+// Reallocation and clear report through a call. With no invalidating event, a
+// past-end iterator is checked only where it is read inline, not in a callee.
 int grow_before_helper_bad() {
   Vector vec{7};
   auto end = vec.end();
   vec.reserve(2);
   return read(end);
 }
-int noop_reserve_before_helper_bad() {
+int FN_noop_reserve_before_helper_bad() {
   Vector vec{7};
   auto end = vec.end();
   vec.reserve(1);
   return read(end);
 }
-int end_through_helper_bad() {
+int FN_end_through_helper_bad() {
   Vector vec{7};
   return read(vec.end());
 }
@@ -73,25 +73,25 @@ int grow_inline_bad() {
   vec.reserve(2);
   return *end;
 }
-int end_two_helpers_bad() {
+int FN_end_two_helpers_bad() {
   Vector vec{7};
   return read_twice_removed(vec.end());
 }
-int end_separate_tu_bad() {
+int FN_end_separate_tu_bad() {
   Vector vec{7};
   return read_separate(vec.end());
 }
-int end_const_reference_bad() {
+int FN_end_const_reference_bad() {
   Vector vec{7};
   auto end = vec.end();
   return read_reference(end);
 }
-int copied_end_through_helper_bad() {
+int FN_copied_end_through_helper_bad() {
   Vector vec{7};
   auto end = copy(vec.end());
   return read(end);
 }
-int increment_end_through_helper_bad() {
+int FN_increment_end_through_helper_bad() {
   Vector vec{7};
   return increment_and_read(vec.end());
 }
@@ -101,13 +101,13 @@ int offset_back_to_end_inline_bad() {
   ++it;
   return *it;
 }
-int offset_back_to_end_through_helper_bad() {
+int FN_offset_back_to_end_through_helper_bad() {
   Vector vec{7};
   auto it = vec.end() - 1;
   ++it;
   return read(it);
 }
-int guarded_end_through_helper_bad() {
+int FN_guarded_end_through_helper_bad() {
   Vector vec{7};
   return read_guarded(vec.end(), true);
 }

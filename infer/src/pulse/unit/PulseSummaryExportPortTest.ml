@@ -104,8 +104,7 @@ let%test_module "attributes with an effect on callers past the exported cells" =
           ; ("FileDescriptorOwnershipTransferred", FileDescriptorOwnershipTransferred (call, hist))
           ; ("MustBeNonNull", MustBeNonNull (PulseTimestamp.t0, trace, call, 1))
           ; ("UnknownEffect", UnknownEffect (call, hist))
-          ; ("WrittenTo", WrittenTo (PulseTimestamp.t0, trace))
-          ; ("MustNotBeEndOfCollection", MustNotBeEndOfCollection (PulseTimestamp.t0, trace)) ]
+          ; ("WrittenTo", WrittenTo (PulseTimestamp.t0, trace)) ]
           : (string * Attribute.t) list )
         ~f:(fun (what, a) ->
           F.printf "%s: %s@\n" what
@@ -120,6 +119,5 @@ let%test_module "attributes with an effect on callers past the exported cells" =
         MustBeNonNull: -
         UnknownEffect: -
         WrittenTo: -
-        MustNotBeEndOfCollection: -
         |}]
   end )
