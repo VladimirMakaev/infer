@@ -125,7 +125,7 @@ global 0: *int
 
 global $sSiSHsWP: *__infer_swift_type<ptr_elt>
 
-global $sSiN: *__infer_swift_type<ptr_elt> = [Some 1002]
+global $sSiN: *__infer_swift_type<ptr_elt>
 
 global $sSQMp: *__infer_swift_type<ptr_elt>
 

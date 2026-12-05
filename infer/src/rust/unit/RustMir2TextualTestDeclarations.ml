@@ -87,7 +87,7 @@ fn main() {
 
     }
 
-    global `GLOBAL@dummy::X`: int = [Some dummy::X()]
+    global `GLOBAL@dummy::X`: int
 
-    global `GLOBAL@dummy::Y`: int = [Some dummy::Y()]
+    global `GLOBAL@dummy::Y`: int
     |}]

@@ -221,7 +221,7 @@ global $ss16IndexingIteratorVySay5Hello1S33_6F95A330116302188B682B8438F3ADBFLLVG
 
 global $ss16IndexingIteratorVMn: *__infer_swift_type<ptr_elt>
 
-global $sSiN: *__infer_swift_type<ptr_elt> = [Some 1002]
+global $sSiN: *__infer_swift_type<ptr_elt>
 
 global $sSayxGSlsMc: *__infer_swift_type<ptr_elt>
 

@@ -62,7 +62,7 @@ define global_place::Y() : int {
       
 }
 
-global `GLOBAL@global_place::X`: int = [Some global_place::X()]
+global `GLOBAL@global_place::X`: int
 
-global `GLOBAL@global_place::Y`: int = [Some global_place::Y()]
+global `GLOBAL@global_place::Y`: int
 
