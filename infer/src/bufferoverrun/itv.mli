@@ -183,6 +183,13 @@ val is_top : t -> bool
 
 val get_symbols : t -> SymbolSet.t
 
+val min_of_at_least : old:t -> Z.t -> t option
+(** [min_of_at_least ~old c] is the value [c] stored into a variable of value [old] all of whose
+    values are at least [c], written [min(old, c)]: from [c] to [min(u, c)] for the upper bound [u]
+    of [old]. It keeps the symbols of [old], so that a join with a path that left the variable
+    unchanged keeps them too: after [if (x >= C) x = C - 1], [x] is [min(x, C - 1)], not the hull
+    from [min(x, C - 1)] to [C - 1]. [None] when [c <= old] is not proven or no symbol is kept. *)
+
 val eq : t -> t -> bool
 
 val le : lhs:t -> rhs:t -> bool

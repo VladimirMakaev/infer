@@ -2534,6 +2534,20 @@ module MemReach = struct
 
   let get_latest_prune : _ t0 -> LatestPrune.t = fun {latest_prune} -> latest_prune
 
+  let store_value_after_guard ~typ integer_type_widths loc (v : Val.t) m =
+    match (m.latest_prune, Itv.get_const v.itv, typ.Typ.desc) with
+    | LatestPrune.Latest p, Some c, Tint ikind when Val.is_plain_integer_value v -> (
+        let min, max = IntegerWidths.range_of_ikind integer_type_widths ikind in
+        match PrunePairs.find_opt loc p with
+        | Some {PrunedVal.v= old} when Z.leq min c && Z.leq c max && Val.is_plain_integer_value old
+          -> (
+          match Itv.min_of_at_least ~old:old.itv c with Some itv -> {v with itv} | None -> v )
+        | _ ->
+            v )
+    | _ ->
+        v
+
+
   let set_latest_prune : LatestPrune.t -> t -> t = fun latest_prune x -> {x with latest_prune}
 
   (** Get set of locations containing the input locations locs and all the locations reachable from
@@ -2928,6 +2942,10 @@ module Mem = struct
 
   let get_latest_prune : _ t0 -> LatestPrune.t =
    fun m -> f_lift_default ~default:LatestPrune.Top MemReach.get_latest_prune m
+
+
+  let store_value_after_guard ~typ integer_type_widths loc v m =
+    f_lift_default ~default:v (MemReach.store_value_after_guard ~typ integer_type_widths loc v) m
 
 
   let set_latest_prune : LatestPrune.t -> t -> t =

@@ -563,6 +563,13 @@ module TransferFunctions = struct
               Sem.eval ~typ integer_type_widths exp2 mem
               |> Dom.Val.add_assign_trace_elem location locs
             in
+            let v =
+              match PowLoc.is_singleton_or_more locs with
+              | IContainer.Singleton loc ->
+                  Dom.Mem.store_value_after_guard ~typ integer_type_widths loc v mem
+              | _ ->
+                  v
+            in
             let mem = Dom.Mem.update_mem locs v mem in
             let mem = java_store_linked_list_next locs v mem in
             let mem =

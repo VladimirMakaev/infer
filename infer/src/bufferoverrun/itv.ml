@@ -839,6 +839,18 @@ let get_symbols : t -> SymbolSet.t = function
 
 let normalize : t -> t = bind1 ItvPure.normalize
 
+let min_of_at_least ~old c =
+  match old with
+  | Bottom ->
+      None
+  | NonBottom (l, u) ->
+      let c = Bound.of_big_int c in
+      if Bound.le c l then
+        let u' = Bound.overapprox_min u c in
+        if Bound.le u' c && not (Bound.eq u' c) then Some (NonBottom (c, u')) else None
+      else None
+
+
 let cast_is_identity ?source integer_type_widths ikind =
   bind1bool (ItvPure.cast_is_identity ?source integer_type_widths ikind)
 

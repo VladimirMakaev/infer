@@ -662,6 +662,13 @@ module Mem : sig
   val update_latest_prune : updated_locs:AbsLoc.PowLoc.t -> Exp.t -> Exp.t -> t -> t
   (** Update latest prunes when [store(x,1)] or [store(x,0)] is called after [assume] statement *)
 
+  val store_value_after_guard : typ:Typ.t -> IntegerWidths.t -> AbsLoc.Loc.t -> Val.t -> t -> Val.t
+  (** The value to store for [x := c] into the location [x]. When [x] was pruned by the latest guard
+      and is unchanged since, the guard proves [x >= c] and [c] fits the type of [x], [c] is stored
+      as [min(x, c)] (see [Itv.min_of_at_least]), so that the join with the path the guard left [x]
+      unchanged on keeps the symbols of [x]. Otherwise, e.g. for [if (coin) x = c], the value [c]
+      itself. *)
+
   val forget_unreachable_locs : formals:(Pvar.t * Typ.t) list -> t -> t
   (** Forget unreachable locations from [formals] *)
 

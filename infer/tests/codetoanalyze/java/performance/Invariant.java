@@ -23,7 +23,7 @@ class Invariant {
 
   // x shouldn't be invariant since it can have two different values
   // depending on whether the inner conditional is executed or not.
-  // Currently, we are getting T.
+  // Currently, we are getting a quadratic bound, as for local_not_invariant_FP.
   void formal_not_invariant_FP(int size, int x) {
     int i = 0;
     while (i < size + x) {
