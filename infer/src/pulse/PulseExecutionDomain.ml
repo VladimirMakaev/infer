@@ -260,6 +260,38 @@ let is_fatal_exit (exec_state : t) : bool =
   match exec_state with Stopped (ExitProgram {exit= {kind= Fatal}}) -> true | _ -> false
 
 
+(* the locals, not temporaries, that hold a null returned by a call, directly or in one field *)
+let witnesses (exec_state : t) : Var.Set.t =
+  match exec_state with
+  | ContinueProgram astate ->
+      let rec returned_by_call (hist : ValueHistory.t) =
+        match hist with
+        | Sequence (Call _, _) | UnknownCall _ ->
+            true
+        | Sequence (_, hist) | FromCellIds (_, hist) ->
+            returned_by_call hist
+        | Epoch | BinaryOp _ | Multiplex _ ->
+            false
+      in
+      let null_from_call (_, (value, hist)) =
+        Formula.is_known_zero astate.AbductiveDomain.path_condition value && returned_by_call hist
+      in
+      AbductiveDomain.Stack.fold
+        (fun var vo witnesses ->
+          match var with
+          | Var.ProgramVar pvar
+            when (not (Pvar.is_frontend_tmp pvar))
+                 && (not (Pvar.is_global pvar))
+                 && AbductiveDomain.Memory.exists_edge (ValueOrigin.value vo) astate
+                      ~f:null_from_call ->
+              Var.Set.add var witnesses
+          | _ ->
+              witnesses )
+        astate Var.Set.empty
+  | _ ->
+      Var.Set.empty
+
+
 let exceptional_to_normal : t -> t = function
   | ExceptionRaised astate ->
       ContinueProgram astate

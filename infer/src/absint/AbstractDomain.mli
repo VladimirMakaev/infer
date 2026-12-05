@@ -50,6 +50,11 @@ module type Disjunct = sig
       preserve the non-disjunctive state when a node produces no disjuncts must treat it the same
       way. *)
 
+  val witnesses : t -> Var.Set.t
+  (** the variables whose value in this state may later be reported as an error, e.g. a local
+      holding a null pointer returned by a call. When an instruction reaches the disjunct limit, a
+      skipped state with witnesses that no kept state holds gets one of its results kept. *)
+
   val exceptional_to_normal : t -> t
   (** convert all exceptional states into normal states (used when reaching a handler) *)
 

@@ -442,12 +442,73 @@ struct
 
   let use_balanced_disjunct_strategy () = Config.pulse_balanced_disjuncts_strategy
 
+  (** [skipped] are the pre disjuncts, in execution order, that the greedy strategy did not execute
+      because the post had reached [limit]. Which of them get skipped depends only on the order of
+      the disjuncts, so a path holding a value that a later instruction would report, e.g. the null
+      returned by the 3rd of 4 calls, can be lost to paths that hold nothing of the kind. To avoid
+      this, each skipped disjunct whose witnesses no disjunct of the post holds is executed, and its
+      first result holding them replaces the first result of the post that continues normally and
+      holds no witness. The number of disjuncts stays the same, the replaced result is dropped like
+      any other, and errors, exceptions and exits are never replaced. *)
+  let keep_skipped_witnesses ~limit ~skipped analysis_data node instr pre_non_disj
+      (post, non_disj_astates, dropped) =
+    let skipped =
+      List.filter_map skipped ~f:(fun pre ->
+          let witnesses = T.DisjDomain.witnesses pre in
+          Option.some_if (not (Var.Set.is_empty witnesses)) (pre, witnesses) )
+    in
+    if List.is_empty skipped then (post, non_disj_astates, dropped)
+    else
+      let is_replaceable (disjunct, witnesses) =
+        T.DisjDomain.is_executable disjunct
+        && (not (T.DisjDomain.is_exceptional disjunct))
+        && Var.Set.is_empty witnesses
+      in
+      let post, non_disj_astates, dropped =
+        List.foldi skipped
+          ~init:
+            ( List.map post ~f:(fun disjunct -> (disjunct, T.DisjDomain.witnesses disjunct))
+            , non_disj_astates
+            , dropped )
+          ~f:(fun i ((post, non_disj_astates, dropped) as acc) (pre, witnesses) ->
+            if List.exists post ~f:(fun (_, held) -> Var.Set.subset witnesses held) then acc
+            else
+              match List.find post ~f:is_replaceable with
+              | None ->
+                  acc
+              | Some (replaced, _) -> (
+                  L.d_printfln
+                    "Executing skipped disjunct with witnesses %a (#%d of the skipped ones)"
+                    Var.Set.pp witnesses i ;
+                  Timer.check_timeout () ;
+                  let results, non_disj =
+                    T.exec_instr ~limit (pre, pre_non_disj) analysis_data node instr
+                  in
+                  let witnessing =
+                    List.find_map results ~f:(fun result ->
+                        let held = T.DisjDomain.witnesses result in
+                        Option.some_if (Var.Set.subset witnesses held) (result, held) )
+                  in
+                  match witnessing with
+                  | None ->
+                      acc
+                  | Some kept ->
+                      let post =
+                        List.map post ~f:(fun ((disjunct, _) as elt) ->
+                            if phys_equal disjunct replaced then kept else elt )
+                      in
+                      (post, non_disj :: non_disj_astates, replaced :: dropped) ) )
+      in
+      (List.map post ~f:fst, non_disj_astates, dropped)
+
+
   let exec_instr (pre_disjuncts, pre_non_disj) analysis_data node _ instr =
     (* [remaining_disjuncts] is the number of remaining disjuncts taking into account disjuncts
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
     let nb_pre = List.length pre_disjuncts in
+    let skipped = ref [] in
     let (disjuncts, non_disj_astates), dropped, _, _ =
       List.foldi (List.rev pre_disjuncts)
         ~init:(([], []), [], 0, 0)
@@ -458,6 +519,7 @@ struct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
+            skipped := pre_disjunct :: !skipped ;
             (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
           else
             let limit =
@@ -481,6 +543,11 @@ struct
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
                 ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+    in
+    let disjuncts, non_disj_astates, dropped =
+      keep_skipped_witnesses ~limit:global_limit ~skipped:(List.rev !skipped) analysis_data node
+        instr pre_non_disj
+        (disjuncts, non_disj_astates, dropped)
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =

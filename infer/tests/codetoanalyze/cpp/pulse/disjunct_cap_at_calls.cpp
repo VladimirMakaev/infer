@@ -90,7 +90,9 @@ int one_item_bad() {
 
 // Each call expands every path of the caller into the whole summary of the factory, which fills
 // the disjunct budget. The paths of the caller that come after the first one must still be kept,
-// or the null third item is dropped before it is dereferenced.
+// or the null third item is dropped before it is dereferenced. That path is kept now, but it is
+// reported only as latent: the factory compares the address of a global with null, so every path
+// through a non-null item has the precondition that this address is not null.
 int FN_third_of_four_items_bad() {
   Item* first = make_item();
   Item* second = make_item();
