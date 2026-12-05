@@ -2938,14 +2938,3 @@ module Mem = struct
   let propagate_cpp_iter_begin_or_end_alias ~new_pvar ~existing_pvar m =
     map m ~f:(MemReach.propagate_cpp_iter_begin_or_end_alias ~new_pvar ~existing_pvar)
 end
-
-(** a latest pruning with these pruned values and the comparisons that pruned them, for the summary
-    export's tests *)
-let export_testing_latest_prune pruned =
-  let proc = Procname.from_string_c_fun "export_testing" in
-  LatestPrune.Latest
-    (List.foldi pruned ~init:PrunePairs.empty ~f:(fun i acc (v, bop, lhs, rhs) ->
-         PrunePairs.add
-           (Loc.of_pvar (Pvar.mk (Mangled.from_string ("pruned" ^ Int.to_string i)) proc))
-           (PrunedVal.make v (PruningExp.Binop {bop; lhs; rhs}))
-           acc ) )

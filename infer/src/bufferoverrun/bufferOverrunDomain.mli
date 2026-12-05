@@ -673,7 +673,3 @@ module Mem : sig
   val propagate_cpp_iter_begin_or_end_alias : new_pvar:Pvar.t -> existing_pvar:Pvar.t -> t -> t
   (** Propagate the being/end alias information from existing to new *)
 end
-
-val export_testing_latest_prune : (Val.t * Binop.t * Val.t * Val.t) list -> LatestPrune.t
-(** a latest pruning with these pruned values and the comparisons that pruned them (pruned value,
-    operator, operands), for the summary export's tests *)

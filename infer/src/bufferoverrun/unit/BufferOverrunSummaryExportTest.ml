@@ -18,6 +18,11 @@ let proc = Procname.from_string_c_fun "f"
 
 let pvar name = Pvar.mk (Mangled.from_string name) proc
 
+(* the integer widths of an LP64 C target *)
+let c_widths : IntegerWidths.t =
+  {char_width= 8; short_width= 16; int_width= 32; long_width= 64; longlong_width= 64}
+
+
 (** [f(int x, int* p, int n)] *)
 let ctx : C.ctx =
   { tenv= None
@@ -266,7 +271,23 @@ let%test_module "obligations through the export, with Inferbo's own state" =
     let%expect_test
         "guards from Inferbo's pruning: a comparison of pure intervals is written, one with a \
          pointer is an unknown guard" =
-      let pruned comparison = Dom.export_testing_latest_prune [comparison] in
+      (* a latest pruning, built as Inferbo builds one: prune pairs set on a memory *)
+      let pruned (v, bop, lhs, rhs) =
+        let oenv =
+          BufferOverrunOndemandEnv.mk
+            (Procdesc.from_proc_attributes
+               (ProcAttributes.default (SourceFile.invalid __FILE__) proc) )
+            (Tenv.create ()) c_widths
+        in
+        let pairs =
+          Dom.PrunePairs.add
+            (AbsLoc.Loc.of_pvar (pvar "pruned"))
+            (Dom.PrunedVal.make v (Dom.PruningExp.make bop ~lhs ~rhs))
+            Dom.PrunePairs.empty
+        in
+        Dom.Mem.init (fun _ -> None) oenv
+        |> Dom.Mem.set_prune_pairs pairs |> Dom.Mem.get_latest_prune
+      in
       (* a value that is 0 or the address of p: a pointer and an interval at once, which Inferbo does
          not compare as intervals ([Val.lift_cmp_itv]); its interval alone would give [0 < 0] *)
       let mixed =
@@ -288,9 +309,8 @@ let%test_module "obligations through the export, with Inferbo's own state" =
     let%expect_test "an overflow with distinct operands of a non-commutative operator" =
       let n_pure = pure (Itv.of_normal_path ~unsigned:false (path_of "n")) in
       PO.ConditionSet.empty
-      |> PO.ConditionSet.add_binary_operation IntegerWidths.java (loc 4) proc (MinusA (Some IInt))
-           ~lhs:x_pure ~rhs:n_pure ~lhs_traces:traces ~rhs_traces:traces
-           ~latest_prune:Dom.LatestPrune.top
+      |> PO.ConditionSet.add_binary_operation c_widths (loc 4) proc (MinusA (Some IInt)) ~lhs:x_pure
+           ~rhs:n_pure ~lhs_traces:traces ~rhs_traces:traces ~latest_prune:Dom.LatestPrune.top
       |> export ctx |> F.printf "%s@\n" ;
       [%expect
         {| {"obligations":[{"condition":{"integer_overflow":{"kind":"int","lhs":[{"value":{"root":{"formal":0},"steps":[{"deref":true}]}}],"op":"sub","rhs":[{"value":{"root":{"formal":2},"steps":[{"deref":true}]}}]}},"location":{"col":2,"file":"f.c","line":4}}]} |}]
