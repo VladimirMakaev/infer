@@ -702,8 +702,11 @@ module Basic = struct
       let<**> astate =
         Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
       in
-      List.fold deallocations ~init:([], non_disj) ~f:(fun (results, non_disj) deallocation ->
+      List.foldi deallocations ~init:([], non_disj) ~f:(fun i (results, non_disj) deallocation ->
           let astates, non_disj = release deallocation astate non_disj in
+          if Int.equal i 1 then (
+            Stats.incr_pulse_unknown_calls_arity_mismatch () ;
+            List.iter astates ~f:(fun _ -> Stats.incr_pulse_unknown_calls_on_hack_resource ()) ) ;
           (results @ astates, non_disj) )
     in
     let astate_zero =
