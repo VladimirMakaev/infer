@@ -181,7 +181,47 @@ let unescape_string s =
   loop 0
 
 
+(* Where the lexer is in a run of attributes [.name] or [.name = "v", ...]. [name (] is read as one
+   token, the name of a procedure and its opening parenthesis, but an attribute without values can
+   be followed by a type that is printed with a parenthesis, an array of pointers or a function
+   type: in an attribute name, [name (] is read as the name, then the parenthesis. *)
+type attribute_context =
+  | Outside
+  | Name  (** the next token is the name of an attribute *)
+  | After_name
+  | Values
+
+type context =
+  { mutable lexbuf: Sedlexing.lexbuf option  (** the buffer this context belongs to *)
+  ; mutable attribute: attribute_context
+  ; mutable previous: TextualMenhir.token option }
+
+let next_attribute_context ctx (token : TextualMenhir.token) =
+  let open TextualMenhir in
+  match (ctx.attribute, token) with
+  | Name, _ ->
+      After_name
+  | After_name, EQ ->
+      Values
+  | (After_name | Values), DOT ->
+      Name
+  | Values, (STRING _ | COMMA) ->
+      Values
+  | _, DOT -> (
+    (* an attribute starts where a type or a declaration may be annotated *)
+    match ctx.previous with
+    | Some (COLON | LPAREN | PROC_AND_LPAREN _ | COMMA | LABRACKET) ->
+        Name
+    | _ ->
+        Outside )
+  | _ ->
+      Outside
+
+
+let is_attribute_name ctx = match ctx.attribute with Name -> true | _ -> false
+
 let build_mainlex keywords =
+  let ctx = {lexbuf= None; attribute= Outside; previous= None} in
   let rec mainlex (lexbuf : Sedlexing.lexbuf) =
     let open TextualMenhir in
     match%sedlex lexbuf with
@@ -273,6 +313,10 @@ let build_mainlex keywords =
         FUNTYPE
     | ("?" | any_ident), blanks, ".", blanks, any_ident, blanks, "(" -> (
       match split_proc_token (Lexbuf.lexeme lexbuf) with
+      | _ when is_attribute_name ctx ->
+          (* two attributes without values, [.a .b (]: read the first name alone *)
+          Sedlexing.rollback lexbuf ;
+          attribute_name lexbuf
       | (Some _ as prefix), id ->
           PROC_AND_LPAREN (prefix, id)
       | None, _ ->
@@ -280,6 +324,10 @@ let build_mainlex keywords =
     | ident, blanks, "(" -> (
         let lexeme = Lexbuf.lexeme lexbuf in
         match String.split_on_chars lexeme ~on:['('] with
+        | [_; _] when is_attribute_name ctx ->
+            (* read the name alone, and the parenthesis as the start of the next token *)
+            Sedlexing.rollback lexbuf ;
+            attribute_name lexbuf
         | [id; _] when String.equal (String.strip id) "if" ->
             IF_AND_LPAREN
         | [id; _] ->
@@ -306,6 +354,14 @@ let build_mainlex keywords =
         lex_error lexbuf
     | _ ->
         assert false
+  and attribute_name (lexbuf : Sedlexing.lexbuf) =
+    let open TextualMenhir in
+    match%sedlex lexbuf with
+    | ident ->
+        let lexeme = Lexbuf.lexeme lexbuf in
+        Option.value ~default:(IDENT lexeme) (Map.find keywords lexeme)
+    | _ ->
+        lex_error lexbuf
   and comment (lexbuf : Sedlexing.lexbuf) =
     match%sedlex lexbuf with
     | "*/" ->
@@ -317,7 +373,18 @@ let build_mainlex keywords =
     | _ ->
         assert false
   in
-  mainlex
+  fun lexbuf ->
+    ( match ctx.lexbuf with
+    | Some buf when phys_equal buf lexbuf ->
+        ()
+    | _ ->
+        ctx.lexbuf <- Some lexbuf ;
+        ctx.attribute <- Outside ;
+        ctx.previous <- None ) ;
+    let token = mainlex lexbuf in
+    ctx.attribute <- next_attribute_context ctx token ;
+    ctx.previous <- Some token ;
+    token
 
 
 let textual_mainlex = build_mainlex @@ keywords_of_list textual_keywords
