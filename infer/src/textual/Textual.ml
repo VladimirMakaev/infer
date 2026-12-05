@@ -1436,12 +1436,15 @@ module Struct = struct
     let pp_supers =
       Pp.seq ~print_env:Pp.text_break ~sep:"," (fun fmt -> F.fprintf fmt "%a" TypeName.pp)
     in
-    List.iter attributes ~f:(fun attr -> F.fprintf fmt "%a " Attr.pp attr) ;
+    (* the attributes come after [=], where the grammar reads them *)
+    let pp_attributes fmt =
+      List.iter attributes ~f:(fun attr -> F.fprintf fmt "%a " Attr.pp attr)
+    in
     if List.is_empty supers then
-      F.fprintf fmt "%a = {@[<hov>%a@]}" TypeName.pp name pp_fields fields
+      F.fprintf fmt "%a = %t{@[<hov>%a@]}" TypeName.pp name pp_attributes pp_fields fields
     else
-      F.fprintf fmt "%a extends @[<hov>%a@] = {@[<hov>%a@]}" TypeName.pp name pp_supers supers
-        pp_fields fields
+      F.fprintf fmt "%a extends @[<hov>%a@] = %t{@[<hov>%a@]}" TypeName.pp name pp_supers supers
+        pp_attributes pp_fields fields
 end
 
 module rec Exp : sig

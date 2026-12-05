@@ -348,11 +348,10 @@ define A.get(this: *A) : int {
       ret n1
 }
 |} ;
-  [%expect
-    {|
-    type .final A = {f: int}
+  [%expect {|
+    type A = .final {f: int}
     -- parsing the printed module
-    known_bugs.sil, line 3, column 5: SIL syntax error: unexpected token .
+    ACCEPTED
     |}]
 
 

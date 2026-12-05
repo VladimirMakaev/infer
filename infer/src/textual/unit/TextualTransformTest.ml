@@ -843,7 +843,7 @@ let%expect_test "closures" =
     {|
     .source_language = "hack" @[2:8]
 
-    type .final PyClosure<dummy:0> = {x: int; y: int}
+    type PyClosure<dummy:0> = .final {x: int; y: int}
 
     define .closure_wrapper PyClosure<dummy:0>.call(__this: *PyClosure<dummy:0>, p1: int, p2: float, p3: string) : int {
       #entry: @[12:12]
