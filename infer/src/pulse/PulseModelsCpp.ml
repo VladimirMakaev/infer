@@ -5596,6 +5596,19 @@ module Clamp = struct
          |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_defined) )
 
 
+  (* MEASUREMENT-ONLY BUILD (never for adoption): CLAMPVAR switches, CLAMPSTATFILE per-call log *)
+  let variant = lazy (Option.value (Sys.getenv "CLAMPVAR") ~default:"")
+
+  let has flag = String.is_substring (Lazy.force variant) ~substring:flag
+
+  let stat_file = lazy (Sys.getenv "CLAMPSTATFILE")
+
+  let log_stat line =
+    Option.iter (Lazy.force stat_file) ~f:(fun file ->
+        Out_channel.with_file ~append:true file ~f:(fun oc ->
+            Out_channel.output_string oc (line ^ "\n") ) )
+
+
   let integral v_ref lo_ref hi_ref : model =
     let open PulseModelsDSL.Syntax in
     start_model
@@ -5607,10 +5620,12 @@ module Clamp = struct
     let* r = fresh () in
     let operand (x, _) = PulseArithmetic.AbstractValueOperand x in
     let* () =
-      PulseArithmetic.and_equal (operand r)
-        (FunctionApplicationOperand
-           {f= Formula.Procname callee_procname; actuals= [fst v; fst lo; fst hi]} )
-      |> exec_partial_command
+      if has "noterm" then ret ()
+      else
+        PulseArithmetic.and_equal (operand r)
+          (FunctionApplicationOperand
+             {f= Formula.Procname callee_procname; actuals= [fst v; fst lo; fst hi]} )
+        |> exec_partial_command
     in
     (* a satisfiability query on the path condition alone, which is left unchanged *)
     let may_op binop x y =
@@ -5644,6 +5659,8 @@ module Clamp = struct
                 in
                 ret (Some (converted, hist))
           | Some _ ->
+              ret None
+          | None when has "norange" ->
               ret None
           | None ->
               let bound z = PulseArithmetic.ConstOperand (Cint (IntLit.of_big_int z)) in
@@ -5696,11 +5713,21 @@ module Clamp = struct
             let* may_exceed_hi = may Gt v_t hi_t in
             if may_exceed_hi then at_most_value @@> between_bounds () else and_eq_known v_t
     in
+    let* {location} = get_data in
+    let known x = if Option.is_some x then "k" else "u" in
+    log_stat
+      (Format.asprintf "CLAMPSTAT %a operands=%s%s%s order=%s" Location.pp_file_pos location
+         (known v_t) (known lo_t) (known hi_t)
+         ( if not may_be_ordered then "reversed"
+           else if may_be_reversed then "undecided"
+           else "ordered" ) ) ;
     let* cell = fresh () in
     let* () = store ~ref:cell r @@> assign_ret cell in
-    data_dependency_to_ret
-      (List.map [v_ref; lo_ref; hi_ref; v; lo; hi] ~f:(fun (value, hist) ->
-           ValueOrigin.Unknown (value, hist) ) )
+    if has "notaint" then ret ()
+    else
+      data_dependency_to_ret
+        (List.map [v_ref; lo_ref; hi_ref; v; lo; hi] ~f:(fun (value, hist) ->
+             ValueOrigin.Unknown (value, hist) ) )
 end
 
 let simple_matchers =
