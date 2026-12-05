@@ -368,7 +368,7 @@ Calls through function pointers are unknown code too, and upstream records nothi
 
 ### 9.1 Section
 
-`bufferoverrun = {obligations[], omitted}`, absent when both are empty.
+`bufferoverrun = {obligations[], omitted}`, absent when both are empty. `omitted` counts the obligations left out, by reason: `symbol` (a bound with no core path, section 9.3), `void_ptr` (an access through a `void *`, which Inferbo reports only at low confidence), `unreachable` (a pruned value is empty, so no call reaches the obligation; Inferbo drops such an obligation when it instantiates a summary, so a summary holds none today), and the type reasons of section 8.2 (`int128`).
 
 ### 9.2 Obligations
 
@@ -394,11 +394,11 @@ Intervals are lists of bounds: `[b]` when exact, `[lb, ub]` otherwise.
 | `{"min": [a, b]}`, `{"max": [a, b]}` | |
 | `{"mul": [a, b]}` | `a·b` (Inferbo's `MultB (k, a, b)` is `k + a·b`: exported as a `lin` over a `mul`) |
 
-Symbol paths are core paths (section 6.1): Inferbo's `SymbolPath` is mapped step by step (section 12.6). A symbol whose path Inferbo summarizes over several array elements, comes from a call site, or goes through a model location has no core path: the obligation is counted in `omitted.symbol`.
+Symbol paths are core paths (section 6.1): Inferbo's `SymbolPath` is mapped step by step (section 12.6). A symbol whose path Inferbo summarizes over several array elements, comes from a call site, or goes through a model location has no core path: the obligation is counted in `omitted.symbol`. So does a symbol for one end of the values of several elements (Inferbo gives `*p` a lower and an upper end symbol when `p` may point to an array; the format has no bound for "any element"), and a field step the static types do not resolve (section 6.1). An interval is exact (`[b]`) when Inferbo's two bounds are equal, decided before they are written.
 
 ### 9.4 Guards
 
-`guard` is a conjunction of `[op, lhs, rhs]` comparisons (`comparison`; `op` a `bo_cmp`: `eq`, `ge`, `gt`, `le`, `lt`, `ne`) of intervals: the branch conditions Inferbo recorded on the way to the location. A comparison of intervals holds when it holds for some value of each. `unknown_guard` is true when Inferbo also pruned on a branch without recording the comparison (a test of a value against 0, for example): the obligation is conditional on something the export cannot state, and a consumer MUST NOT treat it as unconditional.
+`guard` is a conjunction of `[op, lhs, rhs]` comparisons (`comparison`; `op` a `bo_cmp`: `eq`, `ge`, `gt`, `le`, `lt`, `ne`) of intervals: the branch conditions Inferbo recorded on the way to the location. A comparison of intervals holds when it holds for some value of each. Only comparisons between two pure intervals are written, the only ones Inferbo checks as intervals (`Val.lift_cmp_itv`). `unknown_guard` is true when Inferbo also pruned on a branch without recording such a comparison (a test of a value against 0, a comparison involving a pointer, for example) or recorded one the export cannot write: the obligation is conditional on something the export cannot state, and a consumer MUST NOT treat it as unconditional.
 
 ### 9.5 Relation to Pulse
 

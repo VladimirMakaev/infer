@@ -424,6 +424,9 @@ end
 module LatestPrune : sig
   include AbstractDomain.S
 
+  val top : t
+  (** nothing pruned *)
+
   val is_top : t -> bool
 
   val subst :
@@ -440,6 +443,13 @@ module Reachability : sig
   val pp : Format.formatter -> t -> unit
 
   val make : LatestPrune.t -> t
+
+  val elements : t -> (Binop.t * Itv.t * Itv.t) option list
+  (** the comparison that pruned each value, when Infer recorded one between two pure intervals: the
+      only comparisons Inferbo checks as intervals *)
+
+  val export_is_unreachable : t -> bool
+  (** a pruned value is bottom: no call reaches the obligation, as [subst] finds *)
 
   val add_latest_prune : LatestPrune.t -> t -> t
   (** Add latest pruned information to this domain *)
@@ -675,3 +685,7 @@ module Mem : sig
   val propagate_cpp_iter_begin_or_end_alias : new_pvar:Pvar.t -> existing_pvar:Pvar.t -> t -> t
   (** Propagate the being/end alias information from existing to new *)
 end
+
+val export_testing_latest_prune : (Val.t * Binop.t * Val.t * Val.t) list -> LatestPrune.t
+(** a latest pruning with these pruned values and the comparisons that pruned them (pruned value,
+    operator, operands), for the summary export's tests *)

@@ -110,6 +110,9 @@ module Symbol : sig
 
   val path : t -> SymbolPath.t
 
+  val export_is_bound_end : t -> bool
+  (** the symbol stands for one end (lower or upper) of the values of several elements *)
+
   val check_bound_end : t -> BoundEnd.t -> unit
 
   type make_t = unsigned:bool -> ?non_int:bool -> SymbolPath.t -> t

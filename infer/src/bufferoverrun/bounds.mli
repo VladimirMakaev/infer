@@ -17,6 +17,18 @@ module Bound : sig
 
   type eval_sym = t Symb.Symbol.eval
 
+  (** a read-only view of a bound, for tools outside the analysis *)
+  type view =
+    | VMInf
+    | VPInf
+    | VLinear of Z.t * (Symb.Symbol.t * Z.t) list  (** [c + sum of k * s] *)
+    | VMinMax of Z.t * [`Plus | `Minus] * [`Min | `Max] * Z.t * Symb.Symbol.t
+        (** [c +/- min|max(d, s)] *)
+    | VMinMaxB of [`Min | `Max] * t * t
+    | VMultB of Z.t * t * t  (** [c + b1 * b2] *)
+
+  val view : t -> view
+
   val compare : t -> t -> int
 
   val equal : t -> t -> bool

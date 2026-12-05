@@ -2130,6 +2130,29 @@ module Reachability = struct
 
   let make latest_prune = of_latest_prune latest_prune
 
+  let elements x =
+    let pure_itv (v : Val.t) =
+      if PowLoc.is_bot v.powloc && ArrayBlk.is_bot v.arrayblk then
+        match v.itv with Bottom -> None | NonBottom _ -> Some v.itv
+      else None
+    in
+    M.elements x
+    |> List.map ~f:(fun {PrunedVal.pruning_exp} ->
+        match pruning_exp with
+        | PruningExp.Binop {bop; lhs; rhs} -> (
+          (* Inferbo compares two values as intervals only when both are pure intervals
+             ([Val.lift_cmp_itv]) *)
+          match (pure_itv lhs, pure_itv rhs) with
+          | Some l, Some r ->
+              Some (bop, l, r)
+          | _ ->
+              None )
+        | PruningExp.Unknown ->
+            None )
+
+
+  let export_is_unreachable x = M.exists PrunedVal.is_bot x
+
   let add_latest_prune latest_prune x = M.union x (of_latest_prune latest_prune)
 
   let subst x eval_sym_trace location =
@@ -2964,3 +2987,14 @@ module Mem = struct
   let propagate_cpp_iter_begin_or_end_alias ~new_pvar ~existing_pvar m =
     map m ~f:(MemReach.propagate_cpp_iter_begin_or_end_alias ~new_pvar ~existing_pvar)
 end
+
+(** a latest pruning with these pruned values and the comparisons that pruned them, for the summary
+    export's tests *)
+let export_testing_latest_prune pruned =
+  let proc = Procname.from_string_c_fun "export_testing" in
+  LatestPrune.Latest
+    (List.foldi pruned ~init:PrunePairs.empty ~f:(fun i acc (v, bop, lhs, rhs) ->
+         PrunePairs.add
+           (Loc.of_pvar (Pvar.mk (Mangled.from_string ("pruned" ^ Int.to_string i)) proc))
+           (PrunedVal.make v (PruningExp.Binop {bop; lhs; rhs}))
+           acc ) )
