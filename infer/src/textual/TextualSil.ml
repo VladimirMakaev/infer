@@ -631,6 +631,31 @@ module ProcDeclBridge = struct
 
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
+  (* the qualified name of a C++ function: [::] separates its components, except inside the
+     template arguments that the name of a function template instance carries, as in
+     [folly::split<char[10],_std::string,_std::string>] *)
+  let qualified_cpp_name_of_plain_name plain_name =
+    let components = ref [] and start = ref 0 and depth = ref 0 in
+    let n = String.length plain_name in
+    let i = ref 0 in
+    while !i < n do
+      ( match plain_name.[!i] with
+      | '<' | '(' | '[' ->
+          incr depth
+      | '>' | ')' | ']' ->
+          decr depth
+      | ':' when Int.equal !depth 0 && !i + 1 < n && Char.equal plain_name.[!i + 1] ':' ->
+          components := String.sub plain_name ~pos:!start ~len:(!i - !start) :: !components ;
+          start := !i + 2 ;
+          incr i
+      | _ ->
+          () ) ;
+      incr i
+    done ;
+    components := String.sub plain_name ~pos:!start ~len:(n - !start) :: !components ;
+    QualifiedCppName.of_list (List.rev !components)
+
+
   let c_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
       SilProcname.t option =
     let open IOption.Let_syntax in
@@ -644,7 +669,7 @@ module ProcDeclBridge = struct
         let+ mangled = String.chop_suffix rest ~suffix:"}" in
         SilProcname.C
           (SilProcname.C.c
-             (QualifiedCppName.of_qual_string plain_name)
+             (qualified_cpp_name_of_plain_name plain_name)
              ~mangled
              (template_info lang t.attributes ~procname_mangled:(Some mangled)) )
     | Enclosing class_name ->

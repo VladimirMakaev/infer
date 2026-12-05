@@ -92,3 +92,38 @@ let%expect_test
     class lambda_folly_function.cpp:111_d4122032::operator()(5747824619435856085): same procname
     class folly::Function<(_fn_ [] -> int)>::Function<(lambda_at_folly_function.cpp:111:24)>(17915962030405916440): same procname
     |}]
+
+
+(* The name of a function template instance carries its template arguments, which may have [::] in
+   them: [folly::split<char[10],_std::string,_std::string>] is the function [split<...>] of the
+   namespace [folly], which the models of [folly::split] match. *)
+let%expect_test "a function template instance keeps its qualified name" =
+  let cfg = Cfg.create () in
+  let split =
+    Procname.C
+      (Procname.C.c
+         (QualifiedCppName.of_list ["folly"; "split<char[10],_std::string,_std::string>"])
+         ~mangled:"8765130322842030647" NoTemplate )
+  in
+  let attrs =
+    {(ProcAttributes.default sourcefile split) with is_defined= true; ret_type= StdTyp.void}
+  in
+  let pdesc = Cfg.create_proc_desc cfg attrs in
+  let start = Procdesc.create_node pdesc Location.dummy Start_node [] in
+  let exit = Procdesc.create_node pdesc Location.dummy Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[exit] ~exn:[] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"names.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  List.iter (read_back text) ~f:(fun pname ->
+      match pname with
+      | Procname.C {c_name} ->
+          printf "%a: %s, components [%s]@\n" Procname.pp_unique_id pname
+            (if Procname.equal pname split then "same procname" else "ANOTHER procname")
+            (String.concat ~sep:"; " (QualifiedCppName.to_list c_name))
+      | _ ->
+          printf "%a: not a C function@\n" Procname.pp_unique_id pname ) ;
+  [%expect
+    {| folly::split<char[10],_std::string,_std::string>{8765130322842030647}: same procname, components [folly; split<char[10],_std::string,_std::string>] |}]
