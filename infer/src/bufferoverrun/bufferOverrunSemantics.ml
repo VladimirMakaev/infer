@@ -186,6 +186,8 @@ let is_decayed_row_of_global_array ?typ exp mem =
       false
 
 
+let is_cast = function Exp.Cast _ -> true | _ -> false
+
 let rec eval : ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> Mem.t -> Val.t =
  fun ?typ integer_type_widths exp mem ->
   if (not (Language.curr_language_is Java)) && must_alias_cmp exp mem then Val.Itv.zero
@@ -299,6 +301,17 @@ and eval_unop : IntegerWidths.t -> Unop.t -> Exp.t -> Mem.t -> Val.t =
 
 and eval_binop : ?typ:Typ.t -> IntegerWidths.t -> Binop.t -> Exp.t -> Exp.t -> Mem.t -> Val.t =
  fun ?typ integer_type_widths binop e1 e2 mem ->
+  match binop with
+  | Binop.(PlusA (Some ikind) | MinusA (Some ikind))
+    when Typ.ikind_is_unsigned ikind && (is_cast e1 || is_cast e2) ->
+      fst (eval_unsigned_arith integer_type_widths ~ikind binop e1 e2 mem)
+  | _ ->
+      eval_binop_operands ?typ integer_type_widths binop e1 e2 mem
+
+
+and eval_binop_operands :
+    ?typ:Typ.t -> IntegerWidths.t -> Binop.t -> Exp.t -> Exp.t -> Mem.t -> Val.t =
+ fun ?typ integer_type_widths binop e1 e2 mem ->
   let v1 =
     match binop with
     | Binop.(PlusPI | MinusPI) ->
@@ -348,6 +361,105 @@ and eval_binop : ?typ:Typ.t -> IntegerWidths.t -> Binop.t -> Exp.t -> Exp.t -> M
       Val.land_sem v1 v2
   | LOr ->
       Val.lor_sem v1 v2
+
+
+(** whether [e] is [(U)e'] for a signed [e'] no wider than [U]: a cast that only widens or changes
+    the sign, and may change a negative value. Checked from the captured types, before evaluating
+    anything. *)
+and is_signed_to_unsigned_cast integer_type_widths ~ikind e mem =
+  match e with
+  | Exp.Cast (t, e') -> (
+    match (Typ.get_ikind_opt t, Mem.integer_source_of_exp e' mem) with
+    | Some cast_ikind, BufferOverrunOndemandEnv.Integer (Some source) ->
+        Typ.equal_ikind cast_ikind ikind
+        && (not (Typ.ikind_is_unsigned source))
+        && IntegerWidths.width_of_ikind integer_type_widths source
+           <= IntegerWidths.width_of_ikind integer_type_widths ikind
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(** An operand of an unsigned addition or subtraction in [U]: its value, the expression that gives
+    its source value, and that source value if any. An operand [(U)e] that
+    [is_signed_to_unsigned_cast] has the value of [e] as source value when that value is in the
+    range of its type, so that it is congruent to the converted value modulo [2^w], and its lower
+    bound is a negative constant, so that the conversion changes it. *)
+and eval_unsigned_arith_operand integer_type_widths ~ikind e mem =
+  match e with
+  | Exp.Cast (t, e') when is_signed_to_unsigned_cast integer_type_widths ~ikind e mem -> (
+    match Mem.integer_source_of_exp e' mem with
+    | BufferOverrunOndemandEnv.Integer (Some source) ->
+        (* as [eval] of the cast, without evaluating [e'] twice *)
+        let v = eval ~typ:t integer_type_widths e' mem |> set_array_stride integer_type_widths t in
+        let converted =
+          if Val.is_bot v then v else Val.cast_integer ~source integer_type_widths ikind v
+        in
+        let source_value =
+          Option.some_if
+            ( Val.integer_cast_is_identity integer_type_widths source v
+            && has_negative_constant_lower_bound v )
+            v
+        in
+        (converted, e', source_value)
+    | _ ->
+        (eval integer_type_widths e mem, e, None) )
+  | _ ->
+      (eval integer_type_widths e mem, e, None)
+
+
+and has_negative_constant_lower_bound v =
+  match Itv.get_bound (Val.get_itv v) Symb.BoundEnd.LowerBound with
+  | NonBottom lb ->
+      Option.exists (Bounds.Bound.get_const lb) ~f:(fun lb -> Z.lt lb Z.zero)
+  | Bottom ->
+      false
+
+
+(** An unsigned addition or subtraction in [U] with an operand converted to [U] by a widening or a
+    change of sign: the arithmetic is unbounded, so with the converted value the sum can leave the
+    range of [U] although the C result is in it (with [t] in [[-3, -1]], [(size_t)t + 3] would be
+    [[2^64, 2^64 + 2]]). The sum computed with the source value of the operand instead is congruent
+    to the C result modulo [2^w] when the other operand is too, so when it is in the range of [U] it
+    is the C result: [[0, 2]] here. It is used when it has constant bounds in the range of [U] and
+    every other operand is in the range of [U]; otherwise the converted values are used, as for
+    other operations. Also returns the operands that give the sum, with the casts whose source
+    values were used removed, when those were used. *)
+and eval_unsigned_arith integer_type_widths ~ikind binop e1 e2 mem =
+  if
+    not
+      ( is_signed_to_unsigned_cast integer_type_widths ~ikind e1 mem
+      || is_signed_to_unsigned_cast integer_type_widths ~ikind e2 mem )
+  then (eval_binop_operands integer_type_widths binop e1 e2 mem, None)
+  else
+    let v1, e1', source1 = eval_unsigned_arith_operand integer_type_widths ~ikind e1 mem in
+    let v2, e2', source2 = eval_unsigned_arith_operand integer_type_widths ~ikind e2 mem in
+    let apply v1 v2 =
+      match (binop : Binop.t) with MinusA _ -> Val.minus_a v1 v2 | _ -> Val.plus_a v1 v2
+    in
+    let in_range v = Val.integer_cast_is_identity integer_type_widths ikind v in
+    let source_result =
+      match (source1, source2) with
+      | None, None ->
+          None
+      | _ ->
+          let other_in_range source v = Option.is_some source || in_range v in
+          if other_in_range source1 v1 && other_in_range source2 v2 then
+            let result =
+              apply (Option.value source1 ~default:v1) (Option.value source2 ~default:v2)
+            in
+            Option.some_if (Itv.has_numeric_bounds (Val.get_itv result) && in_range result) result
+          else None
+    in
+    match source_result with
+    | Some result ->
+        ( result
+        , Some
+            ( (if Option.is_some source1 then e1' else e1)
+            , if Option.is_some source2 then e2' else e2 ) )
+    | None ->
+        (apply v1 v2, None)
 
 
 (** [eval_locs exp mem] is like [eval exp mem |> Val.get_all_locs] but takes some shortcuts to avoid
@@ -941,25 +1053,38 @@ module Prune = struct
         |> prune_size_alias location integer_type_widths comp x e'
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
-        , Exp.BinOp (Binop.PlusA t, e1, e2)
-        , e3 ) ->
+        , Exp.BinOp (((Binop.PlusA ikind_opt | Binop.MinusA ikind_opt) as bop), e1, e2)
+        , e3 ) -> (
         (* NOTE: The transposition may introduce a new integer overflow or hide an existing one.
            Be careful when you take into account integer overflows in the abstract semantics [eval]
-           in the future. *)
-        astate
-        |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.MinusA t, e3, e2)))
-        |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e2, Exp.BinOp (Binop.MinusA t, e3, e1)))
-    | Exp.BinOp
-        ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
-        , Exp.BinOp (Binop.MinusA t, e1, e2)
-        , e3 ) ->
-        astate
-        |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp, e1, Exp.BinOp (Binop.PlusA t, e3, e2)))
-        |> prune_binop_left location integer_type_widths
-             (Exp.BinOp (comp_rev comp, e2, Exp.BinOp (Binop.MinusA t, e1, e3)))
+           in the future. It holds on unbounded integers only, so the transposed operations have no
+           integer kind, and when [eval] computes the operation with the source value of a cast
+           operand (see [eval_unsigned_arith]), so does the transposition. *)
+        let e1, e2 =
+          match ikind_opt with
+          | Some ikind
+            when Typ.ikind_is_unsigned ikind
+                 && (is_cast e1 || is_cast e2)
+                 && ( is_signed_to_unsigned_cast integer_type_widths ~ikind e1 astate.mem
+                    || is_signed_to_unsigned_cast integer_type_widths ~ikind e2 astate.mem ) ->
+              snd (eval_unsigned_arith integer_type_widths ~ikind bop e1 e2 astate.mem)
+              |> Option.value ~default:(e1, e2)
+          | _ ->
+              (e1, e2)
+        in
+        match bop with
+        | Binop.MinusA _ ->
+            astate
+            |> prune_binop_left location integer_type_widths
+                 (Exp.BinOp (comp, e1, Exp.BinOp (Binop.PlusA None, e3, e2)))
+            |> prune_binop_left location integer_type_widths
+                 (Exp.BinOp (comp_rev comp, e2, Exp.BinOp (Binop.MinusA None, e1, e3)))
+        | _ ->
+            astate
+            |> prune_binop_left location integer_type_widths
+                 (Exp.BinOp (comp, e1, Exp.BinOp (Binop.MinusA None, e3, e2)))
+            |> prune_binop_left location integer_type_widths
+                 (Exp.BinOp (comp, e2, Exp.BinOp (Binop.MinusA None, e3, e1))) )
     | _ ->
         astate
 
