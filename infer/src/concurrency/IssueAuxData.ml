@@ -12,3 +12,6 @@ type t = Location.t list
 let encode decoded = Base64.encode_exn (Marshal.to_string decoded [])
 
 let decode encoded = Marshal.from_string (Base64.decode_exn encoded) 0
+
+let canonicalize encoded =
+  Base64.encode_exn (Marshal.to_string (decode encoded : t) [Marshal.No_sharing])
