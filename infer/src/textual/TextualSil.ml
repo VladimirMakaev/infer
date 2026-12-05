@@ -1624,21 +1624,22 @@ module ProcDescBridge = struct
 
 
   let build_locals lang {locals} =
-    let make_var_data name typ : ProcAttributes.var_data =
-      { name
-      ; typ
-      ; modify_in_block= false
-      ; is_constexpr= false
-      ; is_declared_unused= false
-      ; is_empty_pod_reference_only= false
-      ; is_structured_binding= false
-      ; has_cleanup_attribute= false
-      ; tmp_id= None }
-    in
-    List.map locals ~f:(fun (var, annotated_typ) ->
+    List.map locals ~f:(fun (var, ({attributes} as annotated_typ : Typ.annotated)) ->
+        let has flag = List.exists attributes ~f:(Attr.is_local_flag flag) in
         let name = VarName.to_mangled var in
-        let typ = TypBridge.to_sil lang ~attrs:annotated_typ.Typ.attributes annotated_typ.Typ.typ in
-        make_var_data name typ )
+        let typ = TypBridge.to_sil lang ~attrs:attributes annotated_typ.typ in
+        ( { name
+          ; typ
+          ; modify_in_block= has Attr.Modify_in_block
+          ; is_constexpr= has Attr.Local_constexpr
+          ; is_declared_unused= has Attr.Declared_unused
+          ; is_empty_pod_reference_only= has Attr.Empty_pod_reference_only
+          ; is_structured_binding= has Attr.Structured_binding
+          ; has_cleanup_attribute= has Attr.Cleanup
+          ; tmp_id=
+              List.find_map attributes ~f:Attr.find_tmp
+              |> Option.map ~f:(SilIdent.create SilIdent.knormal) }
+          : ProcAttributes.var_data ) )
 
 
   let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals

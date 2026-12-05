@@ -264,6 +264,24 @@ module Attr : sig
 
   val is_global_flag : global_flag -> t -> bool
 
+  (** the facts of a SIL local variable that differ from the defaults, on its declaration *)
+  type local_flag =
+    | Modify_in_block
+    | Local_constexpr
+    | Declared_unused
+    | Empty_pod_reference_only
+    | Structured_binding
+    | Cleanup
+
+  val mk_local_flag : local_flag -> t
+
+  val is_local_flag : local_flag -> t -> bool
+
+  val mk_tmp : int -> t
+  (** [.tmp = "<stamp>"]: the local is the temporary of the SIL ident with this stamp *)
+
+  val find_tmp : t -> int option
+
   val is_interface : t -> bool
 
   val is_trait : t -> bool

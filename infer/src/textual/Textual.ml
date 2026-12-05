@@ -766,6 +766,44 @@ module Attr = struct
     String.equal name (global_flag_name flag) && List.is_empty values
 
 
+  (* the facts of a SIL local variable ([ProcAttributes.var_data]) that differ from the defaults,
+     on its declaration: [local token: .empty_pod_reference_only Empty] *)
+  type local_flag =
+    | Modify_in_block
+    | Local_constexpr
+    | Declared_unused
+    | Empty_pod_reference_only
+    | Structured_binding
+    | Cleanup
+
+  let local_flag_name = function
+    | Modify_in_block ->
+        "modify_in_block"
+    | Local_constexpr ->
+        "constexpr"
+    | Declared_unused ->
+        "declared_unused"
+    | Empty_pod_reference_only ->
+        "empty_pod_reference_only"
+    | Structured_binding ->
+        "structured_binding"
+    | Cleanup ->
+        "cleanup"
+
+
+  let mk_local_flag flag = mk (local_flag_name flag)
+
+  let is_local_flag flag {name; values} =
+    String.equal name (local_flag_name flag) && List.is_empty values
+
+
+  (* [.tmp = "<stamp>"]: the local is the temporary of the SIL ident with this stamp *)
+  let mk_tmp stamp = {name= "tmp"; values= [Int.to_string stamp]; loc= Location.Unknown}
+
+  let find_tmp {name; values} =
+    match values with [stamp] when String.equal name "tmp" -> Int.of_string_opt stamp | _ -> None
+
+
   let mk_python_args values = {name= "args"; values; loc= Location.Unknown}
 
   let find_python_args {name; values} = if String.equal name "args" then Some values else None

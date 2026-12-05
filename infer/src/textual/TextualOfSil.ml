@@ -835,6 +835,19 @@ let has_annotations (attrs : ProcAttributes.t) =
       List.exists item ~f:(fun ({parameters} : Annot.t) -> List.is_empty parameters) )
 
 
+(* the facts of a SIL local that differ from the defaults, as attributes of its Textual declaration
+   (read back by TextualSil) *)
+let local_flags (var_data : ProcAttributes.var_data) =
+  let flag cond f = if cond then [Attr.mk_local_flag f] else [] in
+  flag var_data.modify_in_block Attr.Modify_in_block
+  @ flag var_data.is_constexpr Attr.Local_constexpr
+  @ flag var_data.is_declared_unused Attr.Declared_unused
+  @ flag var_data.is_empty_pod_reference_only Attr.Empty_pod_reference_only
+  @ flag var_data.is_structured_binding Attr.Structured_binding
+  @ flag var_data.has_cleanup_attribute Attr.Cleanup
+  @ Option.to_list (Option.map var_data.tmp_id ~f:(fun id -> Attr.mk_tmp (SilIdent.get_stamp id)))
+
+
 module ProcDescBridge = struct
   open ProcDesc
 
@@ -974,7 +987,7 @@ module ProcDescBridge = struct
     let locals_type = compute_locals_type nodes in
     let locals =
       P.get_locals pdesc
-      |> List.map ~f:(fun ({name; typ} : ProcAttributes.var_data) ->
+      |> List.map ~f:(fun ({name; typ} as var_data : ProcAttributes.var_data) ->
           let var = Mangled.to_string name |> VarName.of_string in
           let typ =
             if SilTyp.is_void typ then
@@ -988,7 +1001,7 @@ module ProcDescBridge = struct
                          Typ.Void )
             else TypBridge.of_sil typ
           in
-          (var, Typ.mk_without_attributes typ) )
+          (var, {Typ.typ; attributes= local_flags var_data}) )
     in
     let exit_loc = P.get_loc pdesc |> LocationBridge.of_sil in
     let fresh_ident = None in
