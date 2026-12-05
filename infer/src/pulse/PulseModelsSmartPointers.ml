@@ -330,8 +330,8 @@ module SharedPtr = struct
 
   let write_pending path location (control, hist) pending astate =
     let astate, value = PulseArithmetic.absval_of_int astate (IntLit.of_int pending) in
-    PulseOperations.write_field path location ~ref:(control, hist) pending_field ~obj:(value, hist)
-      astate
+    PulseOperations.write_field path location ~ref:(control, hist) pending_field
+      ~obj:(value, ValueHistory.epoch) astate
 
 
   (* the count of the block when its first pending copy was made: whether the block owns an object
@@ -653,7 +653,7 @@ module SharedPtr = struct
     let<*> astate =
       if Int.equal pending 0 then
         PulseOperations.write_field path location ~ref:(pointer, int_hist) pending_base_field
-          ~obj:(count, int_hist) astate
+          ~obj:(count, ValueHistory.epoch) astate
       else Ok astate
     in
     let<**> astate, incremented_count =
