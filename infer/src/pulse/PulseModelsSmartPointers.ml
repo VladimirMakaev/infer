@@ -650,12 +650,6 @@ module SharedPtr = struct
         ~obj:(pointer, int_hist) astate
     in
     let pending = pending_copies pointer astate in
-    let<*> astate =
-      if Int.equal pending 0 then
-        PulseOperations.write_field path location ~ref:(pointer, int_hist) pending_base_field
-          ~obj:(count, ValueHistory.epoch) astate
-      else Ok astate
-    in
     let<**> astate, incremented_count =
       PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
         (AbstractValueOperand count)
