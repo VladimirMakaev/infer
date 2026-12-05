@@ -12,17 +12,17 @@ declare .plain_name = "live_across_call" `live_across_call{12614357674355354442}
 
 define .plain_name = "call_then_use" `call_then_use{915243717356568824}`() : int {
   local x: int
-  #node_0: @[11:3]
+  #node_5: @[11:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[11:3]
       n1 = `live_across_call{12614357674355354442}`() @[11:11]
       store &x <- n1:int @[11:3]
-      jmp node_1 @[11:3]
+      jmp node_3 @[11:3]
       
-  #node_1: @[12:3]
+  #node_3: @[12:3]
       n0:int = load &x @[12:10]
-      jmp node_2 @[12:10]
+      jmp node_4 @[12:10]
       
-  #node_2: @[12:3]
+  #node_4: @[12:3]
       ret __sil_plusa_int(n0, 1) @[12:3]
       
 } @[10:1]

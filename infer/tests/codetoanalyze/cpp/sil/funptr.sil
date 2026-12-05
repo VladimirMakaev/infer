@@ -16,64 +16,64 @@ declare .plain_name = "set_null" `set_null{10766207529517429851}`() : void
 
 define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964}`() : int {
   local f: *(fun _ -> _), p: *int, x: int
-  #node_0: @[22:3]
+  #node_8: @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[22:3]
       store &x <- 1:int @[22:3]
-      jmp node_1 @[22:3]
-      
-  #node_2: @[26:3]
-      n0:*int = load &p @[26:11]
-      n1:int = load n0 @[26:10]
-      jmp node_3 @[26:10]
+      jmp node_7 @[22:3]
       
   #node_3: @[26:3]
+      n0:*int = load &p @[26:11]
+      n1:int = load n0 @[26:10]
+      jmp node_4 @[26:10]
+      
+  #node_4: @[26:3]
       ret n1 @[26:3]
       
-  #node_4: @[25:3]
+  #node_5: @[25:3]
       n2:*(fun _ -> _) = load &f @[25:5]
       n3 = __call_c_function_ptr(n2, &p) @[25:3]
-      jmp node_2 @[25:3]
+      jmp node_3 @[25:3]
       
-  #node_5: @[24:3]
+  #node_6: @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&f, <*(fun _ -> _)>) @[24:3]
       store &f <- __sil_cfun("set_null{10766207529517429851}"):*(fun _ -> _) @[24:3]
-      jmp node_4 @[24:3]
+      jmp node_5 @[24:3]
       
-  #node_1: @[23:3]
+  #node_7: @[23:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[23:3]
       store &p <- &x:*int @[23:3]
-      jmp node_5 @[23:3]
+      jmp node_6 @[23:3]
       
 } @[21:1]
 
 define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`() : int {
   local p: *int, x: int
-  #node_0: @[15:3]
+  #node_7: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[15:3]
       store &x <- 1:int @[15:3]
-      jmp node_1 @[15:3]
-      
-  #node_2: @[18:3]
-      n0:*int = load &p @[18:11]
-      n1:int = load n0 @[18:10]
-      jmp node_3 @[18:10]
+      jmp node_6 @[15:3]
       
   #node_3: @[18:3]
+      n0:*int = load &p @[18:11]
+      n1:int = load n0 @[18:10]
+      jmp node_4 @[18:10]
+      
+  #node_4: @[18:3]
       ret n1 @[18:3]
       
-  #node_4: @[17:3]
+  #node_5: @[17:3]
       n2 = `apply{1119722697702499859}`(__sil_cfun("set_null{10766207529517429851}"), &p) @[17:3]
-      jmp node_2 @[17:3]
+      jmp node_3 @[17:3]
       
-  #node_1: @[16:3]
+  #node_6: @[16:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[16:3]
       store &p <- &x:*int @[16:3]
-      jmp node_4 @[16:3]
+      jmp node_5 @[16:3]
       
 } @[14:1]
 
 define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void {
-  #node_0: @[8:26]
+  #node_3: @[8:26]
       n0:**int = load &p @[8:27]
       store n0 <- 0:*int @[8:26]
       ret null @[8:26]
@@ -81,13 +81,13 @@ define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : voi
 } @[8:1]
 
 define .plain_name = "do_nothing" `do_nothing{16531969749570742189}`(p: **int) : void {
-  #node_0: @[10:1]
+  #node_1: @[10:1]
       ret null @[10:1]
       
 } @[10:1]
 
 define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: **int) : void {
-  #node_0: @[12:41]
+  #node_3: @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
       n2 = __call_c_function_ptr(n0, n1) @[12:41]

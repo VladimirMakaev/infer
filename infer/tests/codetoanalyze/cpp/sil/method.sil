@@ -15,46 +15,46 @@ declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.lvalue_reference 
 type Point = {x: int; y: int}
 
 define .plain_name = "Point" Point.`Point{5640362180579640987}`(this: *Point) : void {
-  #node_0: @[8:8]
+  #node_1: @[8:8]
       ret null @[8:8]
       
 } @[8:8]
 
 define .plain_name = "sum" Point.`sum(14090162625473487274)`(this: *Point) : int {
-  #node_0: @[11:15]
+  #node_3: @[11:15]
       n0:*Point = load &this @[11:22]
       n1:int = load n0.Point.x @[11:22]
       n2:*Point = load &this @[11:26]
       n3:int = load n2.Point.y @[11:26]
-      jmp node_1 @[11:26]
+      jmp node_4 @[11:26]
       
-  #node_1: @[11:15]
+  #node_4: @[11:15]
       ret __sil_plusa_int(n1, n3) @[11:15]
       
 } @[11:3]
 
 define .plain_name = "use_method" `use_method{14631690022531332422}`() : int {
   local p: Point
-  #node_0: @[15:3]
+  #node_7: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <Point>) @[15:3]
       n2 = Point.`Point{5640362180579640987}`(&p) @[15:9]
-      jmp node_1 @[15:9]
-      
-  #node_2: @[18:3]
-      n0:Point = load &p @[18:10]
-      n1 = Point.`sum(14090162625473487274)`(&p) @[18:10]
-      jmp node_3 @[18:10]
+      jmp node_6 @[15:9]
       
   #node_3: @[18:3]
+      n0:Point = load &p @[18:10]
+      n1 = Point.`sum(14090162625473487274)`(&p) @[18:10]
+      jmp node_4 @[18:10]
+      
+  #node_4: @[18:3]
       ret n1 @[18:3]
       
-  #node_4: @[17:3]
+  #node_5: @[17:3]
       store &p.Point.y <- 2:int @[17:3]
-      jmp node_2 @[17:3]
+      jmp node_3 @[17:3]
       
-  #node_1: @[16:3]
+  #node_6: @[16:3]
       store &p.Point.x <- 1:int @[16:3]
-      jmp node_4 @[16:3]
+      jmp node_5 @[16:3]
       
 } @[14:1]
 

@@ -21,7 +21,7 @@ type tagged = {as_int: int; as_double: float<double>; as_char: int<char>}
 type with_pointer = {ptr: *int; c: int<char>}
 
 define use_struct(d: data) : int {
-  #node_0: @[40:33]
+  #node_3: @[40:33]
       ret 0 @[40:33]
       
 } @[40:1]

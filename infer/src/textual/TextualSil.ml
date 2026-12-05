@@ -1408,7 +1408,7 @@ end
 module NodeBridge = struct
   open Node
 
-  let to_sil ~ident_types lang decls_env procname pdesc node =
+  let to_sil ?id ~ident_types lang decls_env procname pdesc node =
     let sourcefile = TextualDecls.source_file decls_env in
     let load_thrown_exception =
       match node.ssa_parameters with
@@ -1477,7 +1477,7 @@ module NodeBridge = struct
       | None ->
           SilProcdesc.Node.Stmt_node MethodBody
     in
-    SilProcdesc.create_node pdesc loc nkind instrs
+    SilProcdesc.create_node ?id pdesc loc nkind instrs
 end
 
 (* The clang frontend names each source parameter of a procedure with its position among them
@@ -1792,20 +1792,7 @@ module ProcDescBridge = struct
     (* Create standalone start, end, and exn_sink nodes. Note that SIL start node does not correspond to the start node in
        Textual. The latter is more like a _first node_. *)
     let module P = SilProcdesc in
-    let start_node = P.create_node pdesc definition_loc P.Node.Start_node [] in
-    P.set_start_node pdesc start_node ;
     let exit_loc = LocationBridge.to_sil sourcefile exit_loc in
-    let exit_node = P.create_node pdesc exit_loc P.Node.Exit_node [] in
-    P.set_exit_node pdesc exit_node ;
-    (* the clang frontend gives C, C++ and Objective-C procedures no exceptions sink: their blocks
-       have no exceptional successor unless the Textual names handlers *)
-    let exn_sink_node =
-      if Lang.is_c lang then None
-      else
-        let exn_sink_node = P.create_node pdesc exit_loc P.Node.exn_sink_kind [] in
-        P.node_set_succs pdesc exn_sink_node ~normal:[exit_node] ~exn:[exit_node] ;
-        Some exn_sink_node
-    in
     (* the clang frontend makes an empty void procedure a start node that flows into the exit node;
        its Textual needs one block, which is not created. That block is the SIL start node printed
        as a block: it has the procedure's location, also printed after its closing brace (an empty
@@ -1825,9 +1812,85 @@ module ProcDescBridge = struct
           false
     in
     let nodes = if empty_void_body then [] else nodes in
+    (* In C and Java, a block labelled [node_<n>] is the SIL node [n]: when every label has that form,
+       the nodes get these ids back. Other labels give nodes in block order. *)
+    let id_of_label =
+      if Lang.is_c lang || Lang.equal lang Java then
+        let ids =
+          List.map nodes ~f:(fun (node : Node.t) ->
+              let open IOption.Let_syntax in
+              let* digits = String.chop_prefix node.label.value ~prefix:"node_" in
+              let* id =
+                if String.for_all digits ~f:Char.is_digit then Int.of_string_opt digits else None
+              in
+              Option.some_if (id > 0) (node.label.value, id) )
+        in
+        if
+          List.for_all ids ~f:Option.is_some
+          && not
+               (List.contains_dup (List.filter_opt ids) ~compare:(fun (_, a) (_, b) ->
+                    Int.compare a b ) )
+        then Some (List.filter_opt ids)
+        else None
+      else None
+    in
+    (* the frontends create the start, exit and exceptions sink nodes first: they are the nodes 1, 2
+       and 3. A block with one of these ids, the start node printed as a block because it branches,
+       leaves its special node the smallest id no other node has *)
+    let special_ids =
+      Option.map id_of_label ~f:(fun ids ->
+          let taken = List.map ids ~f:snd in
+          let wanted = if Lang.is_c lang then [1; 2] else [1; 2; 3] in
+          let firsts =
+            List.map wanted ~f:(fun id ->
+                Option.some_if (not (List.mem taken id ~equal:Int.equal)) id )
+          in
+          let rec fill used = function
+            | [] ->
+                []
+            | Some id :: rest ->
+                id :: fill used rest
+            | None :: rest ->
+                let rec next id = if List.mem used id ~equal:Int.equal then next (id + 1) else id in
+                let id = next 1 in
+                id :: fill (id :: used) rest
+          in
+          fill (taken @ List.filter_opt firsts) firsts )
+    in
+    let special_id nth = Option.map special_ids ~f:(fun ids -> List.nth_exn ids nth) in
+    let start_node = P.create_node ?id:(special_id 0) pdesc definition_loc P.Node.Start_node [] in
+    P.set_start_node pdesc start_node ;
+    let exit_node = P.create_node ?id:(special_id 1) pdesc exit_loc P.Node.Exit_node [] in
+    P.set_exit_node pdesc exit_node ;
+    (* the clang frontend gives C, C++ and Objective-C procedures no exceptions sink: their blocks
+       have no exceptional successor unless the Textual names handlers *)
+    let exn_sink_node =
+      if Lang.is_c lang then None
+      else
+        let exn_sink_node =
+          P.create_node ?id:(special_id 2) pdesc exit_loc P.Node.exn_sink_kind []
+        in
+        P.node_set_succs pdesc exn_sink_node ~normal:[exit_node] ~exn:[exit_node] ;
+        Some exn_sink_node
+    in
     let node_map : (string, Node.t * P.Node.t) Hashtbl.t = Hashtbl.create 32 in
-    List.iter nodes ~f:(fun node ->
-        let data = (node, NodeBridge.to_sil ~ident_types lang decls_env procdecl pdesc node) in
+    let id_of (node : Node.t) =
+      Option.bind id_of_label ~f:(fun ids ->
+          List.Assoc.find ids ~equal:String.equal node.label.value )
+    in
+    (* in the order of their ids, as they were created *)
+    let in_creation_order =
+      match id_of_label with
+      | None ->
+          nodes
+      | Some _ ->
+          List.stable_sort nodes ~compare:(fun a b ->
+              Option.compare Int.compare (id_of a) (id_of b) )
+    in
+    List.iter in_creation_order ~f:(fun node ->
+        let data =
+          (node, NodeBridge.to_sil ?id:(id_of node) ~ident_types lang decls_env procdecl pdesc node)
+        in
         let key = node.Node.label.value in
         Hashtbl.replace node_map key data |> ignore ) ;
     ( match Hashtbl.find_opt node_map start.value with

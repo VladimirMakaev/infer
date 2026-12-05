@@ -9,30 +9,30 @@
 .source_file = "return_var.c" @?
 
 define select(x: int) : int {
-  #node_0: @[13:28]
+  #node_4: @[13:28]
       n0:int = load &x @[13:28]
-      jmp node_1, node_2 @[13:28]
+      jmp node_5, node_6 @[13:28]
       
   #node_3: @[13:28]
-      jmp node_4 @[13:28]
-      
-  #node_1: @[13:28]
-      prune .bexp __sil_gt(n0, 0) @[13:28]
-      jmp node_5 @[13:28]
-      
-  #node_2: @[13:28]
-      prune .false .bexp __sil_lnot(__sil_gt(n0, 0)) @[13:28]
-      jmp node_6 @[13:28]
+      jmp node_9 @[13:28]
       
   #node_5: @[13:28]
+      prune .bexp __sil_gt(n0, 0) @[13:28]
+      jmp node_7 @[13:28]
+      
+  #node_6: @[13:28]
+      prune .false .bexp __sil_lnot(__sil_gt(n0, 0)) @[13:28]
+      jmp node_8 @[13:28]
+      
+  #node_7: @[13:28]
       store &return <- 1:int @[13:28]
       jmp node_3 @[13:28]
       
-  #node_6: @[13:28]
+  #node_8: @[13:28]
       store &return <- 2:int @[13:28]
       jmp node_3 @[13:28]
       
-  #node_4: @[13:21]
+  #node_9: @[13:21]
       jmp  @[13:21]
       
 } @[13:1]

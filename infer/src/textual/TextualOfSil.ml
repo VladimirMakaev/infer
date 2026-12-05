@@ -787,20 +787,10 @@ end
 module ProcDescBridge = struct
   open ProcDesc
 
-  let make_label_of_node () =
-    let open SilProcdesc in
-    let tbl = NodeHash.create 32 in
-    let count = ref 0 in
-    fun node ->
-      match NodeHash.find_opt tbl node with
-      | Some lbl ->
-          lbl
-      | None ->
-          let value = "node_" ^ string_of_int !count in
-          let res : NodeName.t = {value; loc= Location.Unknown} in
-          NodeHash.add tbl node res ;
-          incr count ;
-          res
+  (* a block is labelled with the id of its SIL node: reading the Textual of a C or Java procedure
+     back gives each node its id again *)
+  let label_of_node node : NodeName.t =
+    {value= "node_" ^ Int.to_string (SilProcdesc.Node.get_id node :> int); loc= Location.Unknown}
 
 
   let compute_locals_type (nodes : Node.t list) =
@@ -907,9 +897,8 @@ module ProcDescBridge = struct
       is_exit_or_sink n || ((not (P.Node.equal first_node sil_start)) && P.Node.equal n sil_start)
     in
     let node_of_sil =
-      make_label_of_node ()
-      |> NodeBridge.of_sil decls tenv ~instrs ~is_exit ~is_omitted
-           ~ret_is_void:(SilTyp.is_void ret_typ)
+      NodeBridge.of_sil decls tenv ~instrs ~is_exit ~is_omitted
+        ~ret_is_void:(SilTyp.is_void ret_typ) label_of_node
     in
     let start_node = node_of_sil first_node in
     let nodes =

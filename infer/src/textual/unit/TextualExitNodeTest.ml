@@ -92,7 +92,7 @@ let%expect_test "a void procedure ends with ret null" =
   [%expect
     {|
     define f() : void {
-      #node_0: @?
+      #node_2: @?
           n0 = g() @?
           ret null @?
     f: exit node reachable
@@ -117,7 +117,7 @@ let%expect_test
     {|
     define h() : int {
       local x: int
-      #node_0: @?
+      #node_2: @?
           store &return <- 1:int @?
           n0 = g(&x) @?
           jmp  @?
@@ -136,7 +136,7 @@ let%expect_test "a non-void procedure that falls off its end still reaches the e
   [%expect
     {|
     define k() : int {
-      #node_0: @?
+      #node_2: @?
           n0 = g() @?
           jmp  @?
     k: exit node reachable

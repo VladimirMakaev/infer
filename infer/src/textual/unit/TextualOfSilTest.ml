@@ -73,7 +73,7 @@ let%expect_test "a procedure with an unsupported construct is printed as a decla
     .source_file = "DUMMY from src/textual/unit/TextualOfSilTest.ml" @?
     declare .static C.literal() : void
     define .source_file = "DUMMY from src/base/Location.ml" .static C.plain() : void {
-      #node_0: @?
+      #node_2: @?
           ret null @?
     } @?
     |}]

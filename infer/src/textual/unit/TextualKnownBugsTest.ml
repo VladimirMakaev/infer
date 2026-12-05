@@ -445,11 +445,11 @@ let%expect_test "F11: prune polarity and node kinds survive the round trip" =
     node 3 prune(true, if) Prune(true, if)
     node 4 prune(false, if) Prune(false, if)
     -- after the round trip
-    node 1 start
+    node 1 stmt
     node 2 exit
-    node 3 stmt
-    node 4 prune(true, if) Prune(true, if)
-    node 5 prune(false, if) Prune(false, if)
+    node 3 prune(true, if) Prune(true, if)
+    node 4 prune(false, if) Prune(false, if)
+    node 5 start
     |}]
 
 

@@ -169,7 +169,7 @@ let%expect_test "a result stored before the join keeps the native CFG" =
       4 exit [] -> []
       5 prune [load; prune; return := 2] -> [2]
       unreachable nodes: 0
-    jmp node_1, node_2 @?
+    jmp node_5, node_6 @?
     jmp  @?
     jmp node_3 @?
     store &return <- 1:int @?
