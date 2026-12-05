@@ -691,20 +691,51 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         Domain.mark_touches_locks astate
 
 
-  (* Whether a guard owns a lock is not tracked (e.g. a [std::unique_lock] constructed with
-     [std::defer_lock] or already unlocked owns none), so a guard constructed by this procedure, in a
-     local variable, is assumed to release only a lock acquired by this procedure. A guard reached
-     from a formal, a global or a captured variable, such as a member destroyed by the destructor of
-     its owner, may release a lock held on entry. *)
+  (* Which lock a guard owns is not tracked, only whether a local guard is known to own none (see
+     [EmptyGuards]), so any other guard constructed by this procedure, in a local variable, is
+     assumed to release only a lock acquired by this procedure. A guard reached from a formal, a
+     global or a captured variable, such as a member destroyed by the destructor of its owner, may
+     release a lock held on entry. *)
+  let is_local_base proc_desc formals ((var, _) as base) =
+    not
+      ( FormalMap.is_formal base formals || Var.is_global var
+      || Option.exists (Var.get_pvar var) ~f:(Procdesc.is_captured_pvar proc_desc) )
+
+
   let is_local_guard proc_desc formals guard =
     match HilExp.get_access_exprs guard with
     | [access_exp] ->
-        let ((var, _) as base) = AccessExpression.get_base access_exp in
-        not
-          ( FormalMap.is_formal base formals || Var.is_global var
-          || Option.exists (Var.get_pvar var) ~f:(Procdesc.is_captured_pvar proc_desc) )
+        is_local_base proc_desc formals (AccessExpression.get_base access_exp)
     | _ ->
         true
+
+
+  (* The variable of a local guard denoted directly, as [&guard] or as what [std::move(&guard)]
+     returns. Only those can be known to own no lock (see [EmptyGuards]). *)
+  let local_guard_var proc_desc formals guard =
+    match HilExp.get_access_exprs guard with
+    | [(Base ((var, _) as base) | AddressOf (Base ((var, _) as base)))]
+      when is_local_base proc_desc formals base ->
+        Some var
+    | _ ->
+        None
+
+
+  let is_empty_guard proc_desc formals (astate : Domain.t) guard =
+    local_guard_var proc_desc formals guard
+    |> Option.exists ~f:(fun var -> Domain.EmptyGuards.mem var astate.empty_guards)
+
+
+  let set_empty_guard ~empty proc_desc formals guard (astate : Domain.t) =
+    match local_guard_var proc_desc formals guard with
+    | Some var ->
+        let empty_guards =
+          if empty then Domain.EmptyGuards.add var astate.empty_guards
+          else Domain.EmptyGuards.remove var astate.empty_guards
+        in
+        {astate with empty_guards}
+    | None ->
+        astate
 
 
   let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
@@ -720,18 +751,26 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
         Fn.apply_n_times ~n:(Int.max 1 (List.length locks)) Domain.acquire_lock astate
-    | GuardLock _ ->
-        Domain.acquire_lock astate
-    | GuardTransfer _ ->
+    | GuardLock guard ->
+        Domain.acquire_lock astate |> set_empty_guard ~empty:false proc_desc formals guard
+    | GuardTransfer {guard; from} when is_empty_guard proc_desc formals astate from ->
+        (* a guard moved from one that owns no lock owns none either, and neither destructor
+           releases one *)
+        set_empty_guard ~empty:true proc_desc formals guard astate
+    | GuardTransfer {guard} ->
         (* a move used to reach the case below with the source guard as its one lock;
            keep counting it the same way, so that the two destructors stay balanced *)
-        Domain.acquire_lock astate
-    | GuardConstruct {locks; acquire_now= true} ->
+        Domain.acquire_lock astate |> set_empty_guard ~empty:false proc_desc formals guard
+    | GuardConstruct {guard; locks; acquire_now= true} ->
         Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
+        |> set_empty_guard ~empty:false proc_desc formals guard
     | Unlock _ ->
         Domain.release_lock ~only_acquired:false astate
     | GuardUnlock guard ->
         Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
+        |> set_empty_guard ~empty:true proc_desc formals guard
+    | GuardDestroy guard when is_empty_guard proc_desc formals astate guard ->
+        set_empty_guard ~empty:false proc_desc formals guard astate
     | GuardDestroy guard ->
         (* a guard that is not a local variable is assumed to own a lock when destroyed, unless this
            procedure has already released a lock held on entry, e.g. by unlocking the guard *)
@@ -744,17 +783,91 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           astate
     | LockedIfTrue _ ->
         Domain.lock_if_true ~guard:false ret_access_exp astate
-    | GuardLockedIfTrue _ ->
+    | GuardLockedIfTrue guard ->
         Domain.lock_if_true ~guard:true ret_access_exp astate
+        |> set_empty_guard ~empty:false proc_desc formals guard
     | LockedIfZero _ ->
         Domain.lock_if_zero ret_access_exp astate
-    | GuardConstruct {acquire_now= false} ->
-        astate
+    | GuardConstruct {guard; acquire_now= false} ->
+        let empty = ConcurrencyModels.is_empty_guard_construct callee_pname actuals in
+        set_empty_guard ~empty proc_desc formals guard astate
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
         process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
           actuals loc astate
+
+
+  (* What a call does to the local guards known to own no lock, apart from the lock effects on a
+     guard, which [process_lock_effect_or_summary] handles. A guard constructed without a mutex owns
+     none, which is not a lock effect: [TouchesLocks] must not change. What [std::move] returns for
+     such a guard denotes it, so that a guard moved from it is known to own none either. Any other
+     call receiving such a guard may leave it owning a lock, e.g. a move assignment, [swap] or
+     [release], so the guard is forgotten -- unless the callee receives it by value, i.e. receives
+     this very object, whose destructor is called here, and leaves no more locks held than before
+     the call: a callee can only make it own a lock by acquiring one that stays held. *)
+  let process_call_on_empty_guards proc_desc formals (ret_var, _) callee_pname actuals ~locks_before
+      (astate : Domain.t) =
+    let open Domain in
+    let local_var = local_guard_var proc_desc formals in
+    let is_empty var = EmptyGuards.mem var astate.empty_guards in
+    let add var = {astate with empty_guards= EmptyGuards.add var astate.empty_guards} in
+    match (callee_pname, actuals) with
+    | Some pname, [guard] when ConcurrencyModels.is_empty_guard_construct pname actuals ->
+        Option.value_map (local_var guard) ~default:astate ~f:add
+    | _ when EmptyGuards.is_empty astate.empty_guards ->
+        astate
+    | Some pname, [arg] when Procname.is_std_move pname ->
+        if Option.exists (local_var arg) ~f:is_empty then add ret_var else astate
+    | _ ->
+        let handled =
+          match
+            Option.value_map callee_pname ~default:ConcurrencyModels.NoEffect ~f:(fun pname ->
+                ConcurrencyModels.get_lock_effect pname actuals )
+          with
+          | GuardConstruct {guard}
+          | GuardLock guard
+          | GuardLockedIfTrue guard
+          | GuardUnlock guard
+          | GuardDestroy guard ->
+              [guard]
+          | GuardTransfer {guard; from} ->
+              [guard; from]
+          | _ ->
+              []
+        in
+        let handled = List.filter_map handled ~f:local_var in
+        let callee_attrs = Option.bind callee_pname ~f:Attributes.load in
+        (* a class passed by value reaches the callee as a reference to the object constructed for
+           it, so tell it from a reference parameter by the source's own reference parameters *)
+        let is_passed_by_value index =
+          Option.exists callee_attrs ~f:(fun {ProcAttributes.formals; reference_formals} ->
+              (not (List.mem reference_formals index ~equal:Int.equal))
+              &&
+              match List.nth formals index with
+              | Some
+                  ( _
+                  , { Typ.desc=
+                        ( Tstruct _
+                        | Tptr ({desc= Tstruct _}, (Pk_lvalue_reference | Pk_rvalue_reference)) ) }
+                  , _ ) ->
+                  true
+              | _ ->
+                  false )
+        in
+        let keeps_empty index =
+          is_passed_by_value index
+          && not (LockDomain.holds_more ~before:locks_before ~after:astate.locks)
+        in
+        List.foldi actuals ~init:astate ~f:(fun index (astate : t) actual ->
+            match local_var actual with
+            | Some var
+              when EmptyGuards.mem var astate.empty_guards
+                   && (not (List.mem handled var ~equal:Var.equal))
+                   && not (keeps_empty index) ->
+                {astate with empty_guards= EmptyGuards.remove var astate.empty_guards}
+            | _ ->
+                astate )
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -792,6 +905,19 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
   let do_assignment lhs_access_exp rhs_exp loc {interproc= {tenv}; formals} (astate : Domain.t) =
     let open Domain in
+    let astate =
+      (* a guard assigned to, or whose address is taken, may own a lock from then on *)
+      let assigned_or_read =
+        List.map (lhs_access_exp :: HilExp.get_access_exprs rhs_exp) ~f:(fun access_exp ->
+            fst (AccessExpression.get_base access_exp) )
+      in
+      let empty_guards =
+        EmptyGuards.filter
+          (fun var -> not (List.mem assigned_or_read var ~equal:Var.equal))
+          astate.empty_guards
+      in
+      if phys_equal empty_guards astate.empty_guards then astate else {astate with empty_guards}
+    in
     let astate = add_access tenv formals loc ~is_write:false astate rhs_exp in
     let rhs_access_exprs = HilExp.get_access_exprs rhs_exp in
     let is_functional =
@@ -881,10 +1007,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
 
 
-  let exec_instr astate
+  let exec_instr (astate : Domain.t)
       ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
+        let locks_before = astate.locks in
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
         (* The container branches model the call instead of analysing it, so neither reaches
            [process_call_summary]; they recover the callee's lock effect from its summary instead,
@@ -893,24 +1020,28 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            and run no user code -- the constructor is a separate call that is analysed normally.
            (In Java it also matches [clone] and [newInstance], which can run user code, but the
            chain credit this feeds is C++-only.) *)
-        if RacerDModels.acquires_ownership callee_pname tenv then
-          do_call_acquiring_ownership (AccessExpression.base ret_base) astate
-        else if RacerDModels.is_container_write tenv callee_pname then
-          Domain.add_container_access tenv formals ~is_write:true ret_base callee_pname actuals loc
-            astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else if RacerDModels.is_container_read tenv callee_pname then
-          Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
-            astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
-    | Call (_, Indirect _, _, _, _) ->
+        ( if RacerDModels.acquires_ownership callee_pname tenv then
+            do_call_acquiring_ownership (AccessExpression.base ret_base) astate
+          else if RacerDModels.is_container_write tenv callee_pname then
+            Domain.add_container_access tenv formals ~is_write:true ret_base callee_pname actuals
+              loc astate
+            |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          else if RacerDModels.is_container_read tenv callee_pname then
+            Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals
+              loc astate
+            |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate )
+        |> process_call_on_empty_guards proc_desc formals ret_base (Some callee_pname) actuals
+             ~locks_before
+    | Call (ret_base, Indirect _, actuals, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
         else
           (* a call through a value this analysis cannot name: nothing is known about it, least of
              all whether it touches a lock *)
           Domain.mark_touches_locks astate
+          |> process_call_on_empty_guards proc_desc formals ret_base None actuals
+               ~locks_before:astate.locks
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
