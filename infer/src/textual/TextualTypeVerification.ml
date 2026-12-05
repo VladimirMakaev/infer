@@ -102,8 +102,8 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       true
   | Int, Ptr _ ->
       true
-  | Int, Null when Textual.Lang.equal lang Java ->
-      (* Java [null] is a pointer zero, compared with [__sil_eq] and [__sil_ne] like a pointer *)
+  | Int, Null when Textual.Lang.equal lang Java || Textual.Lang.is_c lang ->
+      (* [null] is a pointer zero, compared with [__sil_eq] and [__sil_ne] like a pointer *)
       true
   | Ptr _, Int when Textual.Lang.is_c lang || Textual.Lang.is_swift lang ->
       true
@@ -117,6 +117,9 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       if is_any_type_llvm lang t1 || is_any_type_llvm lang t2 then true
       else compat lang ~assigned:t1 ~given:t2
   | Ptr _, Null ->
+      true
+  | Null, Null when Textual.Lang.is_c lang ->
+      (* a C null pointer constant passed as an extra argument of a variadic call, typed as given *)
       true
   | Struct name, Array _ when Textual.Lang.equal lang Java && is_java_array_supertype name ->
       true
@@ -785,9 +788,10 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       let* loc = get_location in
       let* exp =
         match exp with
-        | Const (Int _) when Textual.Lang.is_c lang ->
+        | Const (Int _ | Null) when Textual.Lang.is_c lang ->
             (* a constant address, as clang captures [((struct S* )0)->f] and the offsetof idiom
-               [&((struct S* )0)->f]: the field's struct is the pointee *)
+               [&((struct S* )0)->f], [0] or the null pointer constant: the field's struct is the
+               pointee *)
             ret exp
         | _ ->
             typecheck_exp exp ~check:(is_ptr_struct lang) ~expected:PtrStruct ~loc

@@ -141,6 +141,9 @@ let%test_module "ToyLang tutorial frontend" =
               n3:int = load &a
               ret n3
 
+          #b3:
+              ret null
+
         }
 
         define main() : int {

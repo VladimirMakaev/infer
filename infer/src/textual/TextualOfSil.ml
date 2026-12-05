@@ -591,8 +591,8 @@ module ExpBridge = struct
         let procdecl = ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         call_non_virtual ProcDecl.cfun_name [Const (Str procdecl.qualified_name.name.value)]
-    | Const (Cint i) when Lang.equal lang Java && IntLit.isnull i ->
-        (* Java [null] is a zero that SIL marks as a pointer *)
+    | Const (Cint i) when (Lang.equal lang Java || Lang.is_c lang) && IntLit.isnull i ->
+        (* Java [null] and a C null pointer constant are zeros that SIL marks as pointers *)
         Const Null
     | Const c ->
         Const (ConstBridge.of_sil c)

@@ -177,8 +177,8 @@ let%expect_test "a variadic callee is declared with its own formals" =
   [%expect
     {|
     declare .variadic snprintf(*int<char>, int<unsigned long>, *int<char>) : int
-          n1 = snprintf(0, 0, 0, 1) @?
-          n0 = snprintf(0, 0, 0) @?
+          n1 = snprintf(null, 0, null, 1) @?
+          n0 = snprintf(null, 0, null) @?
     -- read back, each procedure with an error captured as a declaration
     a_three (defined)
     b_four (defined)

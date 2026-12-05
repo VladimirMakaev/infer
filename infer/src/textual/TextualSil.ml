@@ -483,8 +483,9 @@ module ConstBridge = struct
     match const with
     | Int z ->
         Cint (IntLit.of_big_int z)
-    | Null when Lang.equal lang Java ->
-        (* as in the Java frontend, [null] is a zero marked as a pointer: [Exp.is_null_literal] *)
+    | Null when Lang.equal lang Java || Lang.is_c lang ->
+        (* as in the Java and clang frontends, [null] is a zero marked as a pointer:
+           [Exp.is_null_literal] *)
         Cint IntLit.null
     | Null ->
         Cint IntLit.zero

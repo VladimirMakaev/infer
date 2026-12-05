@@ -75,7 +75,7 @@ define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`
 define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void { @[8:1]
   #node_3: @[8:26]
       n0:**int = load &p @[8:27]
-      store n0 <- 0:*int @[8:26]
+      store n0 <- null:*int @[8:26]
       ret null @[8:26]
       
 } @[8:40]

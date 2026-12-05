@@ -43,7 +43,7 @@ define roundtrip_set_to_one(p: *int) : void { @[23:1]
 define roundtrip_set_to_null(pp: **int) : void { @[21:1]
   #node_3: @[21:40]
       n0:**int = load &pp @[21:41]
-      store n0 <- 0:*int @[21:40]
+      store n0 <- null:*int @[21:40]
       ret null @[21:40]
       
 } @[21:49]
@@ -63,18 +63,18 @@ define roundtrip_null_unless_zero(c: *int, pp: **int) : void { @[41:1]
       
   #node_3: @[45:3]
       n0:**int = load &pp @[45:4]
-      store n0 <- 0:*int @[45:3]
+      store n0 <- null:*int @[45:3]
       ret null @[45:3]
       
   #node_4: @[42:3]
       jmp node_3 @[42:3]
       
   #node_6: @[42:7]
-      prune __sil_eq(n1, 0) @[42:7]
+      prune __sil_eq(n1, null) @[42:7]
       jmp node_8 @[42:7]
       
   #node_7: @[42:7]
-      prune .false __sil_lnot(__sil_eq(n1, 0)) @[42:7]
+      prune .false __sil_lnot(__sil_eq(n1, null)) @[42:7]
       jmp node_4 @[42:7]
       
   #node_8: @[43:5]
@@ -84,7 +84,7 @@ define roundtrip_null_unless_zero(c: *int, pp: **int) : void { @[41:1]
 
 define roundtrip_direct_null_deref_bad(p: *int) : int { @[59:1]
   #node_5: @[60:3]
-      store &p <- 0:*int @[60:3]
+      store &p <- null:*int @[60:3]
       jmp node_3 @[60:3]
       
   #node_3: @[61:3]
@@ -150,7 +150,7 @@ define roundtrip_deref_after_fallthrough_bad(c: *int, p: *int) : int { @[48:1]
 
 define roundtrip_deref_after_early_return_ok(p: *int) : int { @[54:1]
   #node_5: @[55:3]
-      n2 = roundtrip_null_unless_zero(0, &p) @[55:3]
+      n2 = roundtrip_null_unless_zero(null, &p) @[55:3]
       jmp node_3 @[55:3]
       
   #node_3: @[56:3]

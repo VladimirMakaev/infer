@@ -27,7 +27,7 @@ define roundtrip_deref_after_returning_call_bad() : void { @[43:1]
   local p: *int
   #node_5: @[44:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[44:3]
-      store &p <- 0:*int @[44:3]
+      store &p <- null:*int @[44:3]
       jmp node_4 @[44:3]
       
   #node_3: @[46:3]
@@ -45,7 +45,7 @@ define roundtrip_deref_after_defined_noreturn_ok() : void { @[31:1]
   local p: *int
   #node_5: @[32:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[32:3]
-      store &p <- 0:*int @[32:3]
+      store &p <- null:*int @[32:3]
       jmp node_4 @[32:3]
       
   #node_3: @[34:3]
@@ -63,7 +63,7 @@ define roundtrip_deref_after_declared_noreturn_ok() : void { @[25:1]
   local p: *int
   #node_5: @[26:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[26:3]
-      store &p <- 0:*int @[26:3]
+      store &p <- null:*int @[26:3]
       jmp node_4 @[26:3]
       
   #node_3: @[28:3]
@@ -81,7 +81,7 @@ define roundtrip_deref_after_call_to_noreturn_ok() : void { @[37:1]
   local p: *int
   #node_5: @[38:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[38:3]
-      store &p <- 0:*int @[38:3]
+      store &p <- null:*int @[38:3]
       jmp node_4 @[38:3]
       
   #node_3: @[40:3]
