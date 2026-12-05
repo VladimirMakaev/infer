@@ -620,6 +620,22 @@ let is_lossy_integral_cast integer_type_widths typ cast_typ =
       false
 
 
+(** [exp] converted to [cast_typ], [_Bool] (or C++ [bool]): whether it is non-zero. A constant gives
+    0 or 1, and so does [exp] itself when it is a comparison or a logical operation. Any other
+    operand is converted with [Exp.Cast], which the analyses evaluate as the identity unless they
+    know the operand's value: it keeps the operand's taint and its relations to other values. *)
+let integral_to_boolean integer_type_widths (exp : Exp.t) cast_typ =
+  match (exp, int_constant_value ~wrap:(Some integer_type_widths) exp) with
+  | _, Some value ->
+      Exp.bool (not (Z.equal value Z.zero))
+  | Sizeof {nbytes= Some nbytes; dynamic_length= None}, None ->
+      Exp.bool (nbytes <> 0)
+  | (BinOp ((Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr), _, _) | UnOp (LNot, _, _)), None ->
+      exp
+  | _, None ->
+      Exp.Cast (cast_typ, exp)
+
+
 let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
     ((exp, typ) as exp_typ) cast_typ sil_loc =
   match cast_kind with
@@ -633,7 +649,9 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
   | `IntegralCast
     when Typ.is_unsigned_int cast_typ || is_lossy_integral_cast integer_type_widths typ cast_typ ->
       ([], (Exp.Cast (cast_typ, exp), cast_typ))
-  | `BitCast | `IntegralCast | `IntegralToBoolean ->
+  | `IntegralToBoolean ->
+      ([], (integral_to_boolean integer_type_widths exp cast_typ, cast_typ))
+  | `BitCast | `IntegralCast ->
       (* This is treated as a nop by returning the same expressions exps*)
       ([], (exp, cast_typ))
   (* [LValueToRValueBitCast] is [__builtin_bit_cast] applied to an lvalue: it reads the object

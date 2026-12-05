@@ -19,8 +19,7 @@ void sizeof_bool_Bad() {
   a[z] = 0;
 }
 
-// FP due to incomplete frontend translation of casting
-void range_bool_Good_FP() {
+void range_bool_Good() {
   int a[2];
   bool x = true + true; // x is 1 (true)
   a[x] = 0;
@@ -32,7 +31,7 @@ void range_bool_Bad() {
   a[x] = 0;
 }
 
-void bool_overflow_Good_FP() {
+void bool_overflow_Good() {
   int a[10];
   if (((bool)-1) - 1) {
     a[10] = 0;
@@ -50,13 +49,58 @@ void bool_overflow_Bad() {
   }
 }
 
-void bool_overflow2_Good_FP() {
+void bool_overflow2_Good() {
   int a[10];
   if (((bool)-2) - 1) {
     a[10] = 0;
   } else {
     a[5] = 0;
   }
+}
+
+int bool_of_flag_index_Good(unsigned char x) {
+  int a[2] = {};
+  int n = x & 1;
+  bool b = n; // b is n
+  if (n == 0) {
+    return a[b + 1];
+  }
+  return 0;
+}
+
+int bool_of_flag_index_Bad(unsigned char x) {
+  int a[2] = {};
+  int n = x & 1;
+  bool b = n;
+  if (n == 0) {
+    return a[b + 2];
+  }
+  return 0;
+}
+
+void bool_of_conditional_index_Good(int x) {
+  int a[2];
+  bool b = x ? 16 : 2; // b is 1 (true)
+  a[b] = 0;
+}
+
+void bool_of_conditional_index_Bad(int x) {
+  int a[1];
+  bool b = x ? 16 : 2; // b is 1 (true)
+  a[b] = 0;
+}
+
+// an explicit conversion reads the element as an int and converts it
+int bool_of_explicit_subscript_index_Good() {
+  int src[1] = {16};
+  int a[2] = {};
+  return a[static_cast<bool>(src[0])] + a[(bool)src[0]];
+}
+
+int bool_of_explicit_subscript_index_Bad() {
+  int src[1] = {16};
+  int a[1] = {};
+  return a[static_cast<bool>(src[0])];
 }
 
 class RG {

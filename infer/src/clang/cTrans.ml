@@ -3037,6 +3037,32 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         cond_trans ~if_kind ~negate_cond trans_state s
     | `UnaryOperator (_, [s], _, {uoi_kind= `LNot}) ->
         cond_trans ~if_kind ~negate_cond:(not negate_cond) trans_state s
+    | `ImplicitCastExpr (_, [s], _, {cei_cast_kind= `IntegralToBoolean; _}, _)
+    | `CStyleCastExpr (_, [s], _, {cei_cast_kind= `IntegralToBoolean; _}, _) ->
+        (* a condition only asks whether its value is non-zero, which the conversion to bool does
+           not change: the integer is tested as it is *)
+        cond_trans ~if_kind ~negate_cond trans_state s
+    | `CStyleCastExpr
+        ( _
+        , [(`ImplicitCastExpr (_, _, _, {cei_cast_kind= `IntegralToBoolean; _}, _) as s)]
+        , _
+        , {cei_cast_kind= `NoOp; _}
+        , _ )
+    | `CXXFunctionalCastExpr
+        ( _
+        , [(`ImplicitCastExpr (_, _, _, {cei_cast_kind= `IntegralToBoolean; _}, _) as s)]
+        , _
+        , {cei_cast_kind= `NoOp; _}
+        , _ )
+    | `CXXStaticCastExpr
+        ( _
+        , [(`ImplicitCastExpr (_, _, _, {cei_cast_kind= `IntegralToBoolean; _}, _) as s)]
+        , _
+        , {cei_cast_kind= `NoOp; _}
+        , _
+        , _ ) ->
+        (* in C++, an explicit conversion to bool is a no-op around the implicit one *)
+        cond_trans ~if_kind ~negate_cond trans_state s
     | `ExprWithCleanups (_, [s], _, _)
     (* Skip destructors of temporaries inside conditionals otherwise
        we would destroy them before dereferencing them in the prune
@@ -4555,8 +4581,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           , inner_cast_expr_info
           , part_of_explicit_cast )
         when part_of_explicit_cast
-             (* integral casts convert the loaded value with [Exp.Cast] instead *)
-             && not (cast_expr_info.Clang_ast_t.cei_cast_kind = `IntegralCast) ->
+             (* integral casts and conversions to bool convert the loaded value instead *)
+             && not
+                  ( cast_expr_info.Clang_ast_t.cei_cast_kind = `IntegralCast
+                  || cast_expr_info.Clang_ast_t.cei_cast_kind = `IntegralToBoolean ) ->
           `ImplicitCastExpr
             ( inner_stmt_info
             , inner_stmt_list
@@ -4580,6 +4608,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             (* reset var_exp_typ because we need to dereference the result, so we cannot have the
                sub-expression initializing [var_exp_typ] for us *)
             {trans_state with var_exp_typ= None} )
+      | `IntegralToBoolean ->
+          (* the destination holds the converted value: a sub-expression such as [x ? 16 : 2] must
+             not initialize it with its own *)
+          {trans_state with var_exp_typ= None}
       | _ ->
           trans_state
     in

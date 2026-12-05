@@ -523,23 +523,47 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
+(** the conversion of an integer constant to [typ], when [typ] is an integer type whose conversions
+    are modelled; a conversion to [bool] tells whether the constant is non-zero *)
+let integral_conversion (typ : Typ.t) =
+  match typ.desc with
+  | Tint IBool when Language.curr_language_is Clang ->
+      Some (fun z -> if Z.equal z Z.zero then Z.zero else Z.one)
+  | _ ->
+      integral_cast_range typ
+      |> Option.map ~f:(fun (lower, upper) z ->
+          if Z.(leq lower z && leq z upper) then z
+          else Z.(erem (z - lower) (upper - lower + one) + lower) )
+
+
+(** casts of values not known to be constants are the identity. A known constant that the cast
+    changes gives a fresh value equal to the result, which keeps the taint of the operand unless it
+    is zero, as taint propagates elsewhere: not the value shared by every occurrence of that
+    constant, which must not get it. *)
 let eval_integral_cast typ value_origin astate =
-  match integral_cast_range typ with
+  match integral_conversion typ with
   | None ->
-      (astate, value_origin)
-  | Some (lower, upper) -> (
+      Sat (Ok (astate, value_origin))
+  | Some convert -> (
       let v, hist = ValueOrigin.addr_hist value_origin in
       match PulseArithmetic.as_constant_q astate v with
       | Some q when Z.equal (Q.den q) Z.one ->
           let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
+          let z' = convert z in
+          if Z.equal z z' then Sat (Ok (astate, value_origin))
           else
-            let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
-            let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
+            let v' = AbstractValue.mk_fresh () in
+            let++ astate = PulseArithmetic.and_eq_int v' (IntLit.of_big_int z') astate in
+            let astate =
+              if Z.equal z' Z.zero then astate
+              else
+                AddressAttributes.add_one v'
+                  (PropagateTaintFrom (InternalModel, [{v; history= hist}]))
+                  astate
+            in
             (astate, ValueOrigin.Unknown (v', hist))
       | _ ->
-          (astate, value_origin) )
+          Sat (Ok (astate, value_origin)) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -672,7 +696,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
   | Cast (typ, exp') ->
-      let++ astate, value_origin =
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
       eval_integral_cast typ value_origin astate
