@@ -249,6 +249,17 @@ module Attr : sig
 
   val is_noreturn : t -> bool
 
+  val mk_synchronized : t
+  (** [.synchronized] on a Java synchronized method *)
+
+  val is_synchronized : t -> bool
+
+  val mk_access : string -> t
+  (** [.access = "private"] (or ["protected"], ["public"]) on a procedure whose access is not the
+      default *)
+
+  val find_access : t -> string option
+
   val mk_translation_unit : string -> t
   (** [.translation_unit = "<file>"] on a global's declaration: the SIL [Global_var] is defined in
       that translation unit *)

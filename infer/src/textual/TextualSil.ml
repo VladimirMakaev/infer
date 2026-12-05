@@ -1755,6 +1755,18 @@ module ProcDescBridge = struct
     let swift_captures_self_weakly = List.exists procdecl.attributes ~f:Attr.is_weak_self_capture in
     let is_hack_wrapper = List.exists procdecl.attributes ~f:Attr.is_hack_wrapper in
     let is_no_return = List.exists procdecl.attributes ~f:Attr.is_noreturn in
+    let is_java_synchronized_method = List.exists procdecl.attributes ~f:Attr.is_synchronized in
+    let access : ProcAttributes.access =
+      match List.find_map procdecl.attributes ~f:Attr.find_access with
+      | Some "public" ->
+          Public
+      | Some "private" ->
+          Private
+      | Some "protected" ->
+          Protected
+      | _ ->
+          Default
+    in
     let python_args =
       List.find_map procdecl.attributes ~f:Attr.find_python_args |> Option.value ~default:[]
     in
@@ -1786,6 +1798,8 @@ module ProcDescBridge = struct
     ; swift_captures_self_weakly
     ; is_hack_wrapper
     ; is_no_return
+    ; is_java_synchronized_method
+    ; access
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param

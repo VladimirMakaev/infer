@@ -747,6 +747,21 @@ module Attr = struct
 
   let is_noreturn {name; values} = String.equal name "noreturn" && List.is_empty values
 
+  (* [.synchronized] on a Java synchronized method *)
+  let mk_synchronized = mk "synchronized"
+
+  let is_synchronized {name; values} = String.equal name "synchronized" && List.is_empty values
+
+  (* [.access = "private"] (or "protected", "public") on a procedure: its access, when it is not
+     the default *)
+  let access = "access"
+
+  let mk_access value = {name= access; values= [value]; loc= Location.Unknown}
+
+  let find_access {name; values} =
+    match values with [value] when String.equal name access -> Some value | _ -> None
+
+
   (* the SIL [Global_var] record of a global variable, on its declaration: [.translation_unit =
      "<file>"] when the variable is defined in that translation unit, and one attribute per flag
      whose value is not the default of [Pvar.mk_global] *)
