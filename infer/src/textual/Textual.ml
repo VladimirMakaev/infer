@@ -973,9 +973,15 @@ module Attr = struct
     else None
 
 
+  (* each value is its own string, as [annot_value] reads them: [.args = "a", "b"] *)
   let pp fmt {name; values} =
     if List.is_empty values then F.fprintf fmt ".%s" name
-    else F.fprintf fmt ".%s = \"%a\"" name (Pp.comma_seq F.pp_print_string) values
+    else
+      F.fprintf fmt ".%s = %a" name
+        (F.pp_print_list
+           ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ")
+           (fun fmt value -> F.fprintf fmt "\"%s\"" value) )
+        values
 
 
   let pp_with_loc fmt t = F.fprintf fmt "%a%a" pp t (Location.pp_optional true) t.loc

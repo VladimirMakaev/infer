@@ -392,7 +392,7 @@ define .args = "a", "b" f() : void {
     {|
     .args has 2 values: a | b
     -- parsing the printed module
-    .args has 1 values: a,b
+    .args has 2 values: a | b
     |}]
 
 

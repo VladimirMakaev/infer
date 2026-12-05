@@ -221,7 +221,7 @@ class B(C, D, E):
 
     } @22
 
-    define .args = "y,l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
+    define .args = "y", "l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
       #b0: @10
           n2 = globals @10
           n1 = locals @10
@@ -422,7 +422,7 @@ class B(C, D, E):
 
     } @22
 
-    define .args = "y,l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
+    define .args = "y", "l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
       #b0: @10
           n2 = [&globals:*PyGlobals<dummy>] @10
           n1 = [&locals:*PyLocals] @10
@@ -560,7 +560,7 @@ class B(C, D, E):
 
     type .final PyClosure<dummy.f> = {globals: *PyGlobals<dummy>}
 
-    define .closure_wrapper .args = "y,l" PyClosure<dummy.f>.call(__this: *PyClosure<dummy.f>, locals: *PyLocals) : *PyObject {
+    define .closure_wrapper .args = "y", "l" PyClosure<dummy.f>.call(__this: *PyClosure<dummy.f>, locals: *PyLocals) : *PyObject {
       #entry: @8
           n0:*PyClosure<dummy.f> = load &__this @8
           n1:*PyGlobals<dummy> = load n0.?.globals @8
@@ -752,7 +752,7 @@ class B(C, D, E):
 
     } @22
 
-    define .args = "y,l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
+    define .args = "y", "l" dummy.f(globals: *PyGlobals<dummy>, locals: *PyLocals) : *PyObject {
       #b0: @10
           n16:*PyGlobals<dummy> = load &globals @10
           n17:*PyLocals = load &locals @10
