@@ -808,6 +808,33 @@ module NodeBridge = struct
     {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc}
 end
 
+(* the SIL annotations without parameters of a C procedure's result and formals, clang's
+   nullability ([Nonnull], [Nullable], [NullUnspecified], [NonnullParameter]), as [.annot]
+   attributes of their Textual types; read back by TextualSil *)
+let with_annotations lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
+  let annots (item : Annot.Item.t) =
+    List.filter_map item ~f:(fun ({class_name; parameters} : Annot.t) ->
+        Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
+  in
+  let add (typ : Typ.annotated) item = {typ with attributes= typ.attributes @ annots item} in
+  if not (Lang.is_c lang) then procdecl
+  else
+    let formals_types =
+      Option.map procdecl.formals_types ~f:(fun formals_types ->
+          match List.map2 formals_types attrs.formals ~f:(fun typ (_, _, item) -> add typ item) with
+          | Ok formals_types ->
+              formals_types
+          | Unequal_lengths ->
+              formals_types )
+    in
+    {procdecl with result_type= add procdecl.result_type attrs.ret_annots; formals_types}
+
+
+let has_annotations (attrs : ProcAttributes.t) =
+  List.exists (attrs.ret_annots :: List.map attrs.formals ~f:trd3) ~f:(fun item ->
+      List.exists item ~f:(fun ({parameters} : Annot.t) -> List.is_empty parameters) )
+
+
 module ProcDescBridge = struct
   open ProcDesc
 
@@ -881,6 +908,7 @@ module ProcDescBridge = struct
     let ret_typ = SilProcdesc.get_ret_type pdesc in
     let procdecl = procdecl_of_procdesc pdesc in
     let procdecl =
+      let procdecl = with_annotations lang (P.get_attributes pdesc) procdecl in
       if (P.get_attributes pdesc).ProcAttributes.is_no_return then
         ProcDeclBridge.with_noreturn procdecl
       else procdecl
@@ -1012,7 +1040,7 @@ module ModuleBridge = struct
       let pname = SilProcdesc.get_proc_name pdesc in
       match procdecl_of_procdesc pdesc with
       | procdecl ->
-          Some procdecl
+          Some (with_annotations lang (SilProcdesc.get_attributes pdesc) procdecl)
       | exception Unsupported msg ->
           L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp pname
             msg ;
@@ -1043,16 +1071,24 @@ module ModuleBridge = struct
     let name_of (procdecl : ProcDecl.t) =
       Format.asprintf "%a" QualifiedProcName.pp procdecl.qualified_name
     in
-    let declared =
-      TextualDecls.fold_procdecls env ~init:IString.Set.empty ~f:(fun names procdecl ->
-          IString.Set.add (name_of procdecl) names )
+    let call_site_decls =
+      TextualDecls.fold_procdecls env ~init:IString.Map.empty ~f:(fun decls procdecl ->
+          IString.Map.add (name_of procdecl) procdecl decls )
     in
     (* a variadic procedure's own declaration accepts every call, and replaces the declaration of
        its first call site *)
     List.iter (List.rev !undefined) ~f:(fun pdesc ->
         Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
-            if ProcDecl.is_c_variadic procdecl || not (IString.Set.mem (name_of procdecl) declared)
-            then TextualDecls.declare_proc env (Decl procdecl) ) ) ;
+            match IString.Map.find_opt (name_of procdecl) call_site_decls with
+            | None ->
+                TextualDecls.declare_proc env (Decl procdecl)
+            | Some _ when ProcDecl.is_c_variadic procdecl ->
+                TextualDecls.declare_proc env (Decl procdecl)
+            | Some call_site_decl ->
+                (* the call site's declaration is kept, with the annotations of the procedure *)
+                let attrs = SilProcdesc.get_attributes pdesc in
+                if has_annotations attrs then
+                  TextualDecls.declare_proc env (Decl (with_annotations lang attrs call_site_decl)) ) ) ;
     (* A C global is declared [void], since a SIL variable has no type, except a global array or
        struct: the clang frontend records its declared type in the [globals] of each procedure that
        names it, and TextualSil rebuilds them from it. A global recorded with two types keeps

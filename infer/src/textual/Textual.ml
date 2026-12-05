@@ -664,6 +664,13 @@ module Attr = struct
 
   let mk_weak = mk "weak"
 
+  (* [.annot = "Nonnull"]: a SIL annotation without parameters on a result or formal type *)
+  let mk_annot class_name = {name= "annot"; values= [class_name]; loc= Location.Unknown}
+
+  let find_annot {name; values} =
+    match values with [class_name] when String.equal name "annot" -> Some class_name | _ -> None
+
+
   let is_async {name; values} = String.equal name "async" && List.is_empty values
 
   let is_hack_wrapper {name; values} = String.equal name "wrapper" && List.is_empty values

@@ -1596,6 +1596,12 @@ module ClangParameterNames = struct
       {pdesc with params= List.map params ~f:var; nodes}
 end
 
+(** the SIL annotations written as [.annot] attributes of a result or formal type *)
+let annotations_of attributes : Annot.Item.t =
+  List.filter_map attributes ~f:Attr.find_annot
+  |> List.map ~f:(fun class_name -> {Annot.class_name; parameters= []})
+
+
 module ProcDescBridge = struct
   open ProcDesc
 
@@ -1604,7 +1610,8 @@ module ProcDescBridge = struct
       let name = VarName.to_mangled vname in
       let typ = TypBridge.to_sil lang typ in
       let annots =
-        if List.exists ~f:Attr.is_notnull attributes then [Annot.notnull] else Annot.Item.empty
+        (if List.exists ~f:Attr.is_notnull attributes then [Annot.notnull] else Annot.Item.empty)
+        @ annotations_of attributes
       in
       (name, typ, annots)
     in
@@ -1685,6 +1692,7 @@ module ProcDescBridge = struct
     ; formals
     ; locals
     ; ret_type= sil_ret_type
+    ; ret_annots= annotations_of procdecl.result_type.attributes
     ; loc= definition_loc }
 
 
@@ -1806,6 +1814,31 @@ module ProcDescBridge = struct
                   acc ) )
     in
     (idents, var_types)
+
+
+  (* clang stores the attributes of a declared C function, and Pulse reads the nullability
+     annotations of a declared callee from them: a declaration with [.annot] attributes is read back
+     as an undefined procedure carrying them *)
+  let annotated_declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
+    let formals_types = Option.value procdecl.formals_types ~default:[] in
+    if
+      Lang.is_c lang
+      && List.exists (procdecl.result_type :: formals_types)
+           ~f:(fun ({attributes} : Typ.annotated) ->
+             List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
+    then
+      let params =
+        List.mapi formals_types ~f:(fun i _ -> VarName.of_string (F.sprintf "__arg%d" i))
+      in
+      let start = NodeName.of_string "entry" in
+      external_to_sil lang decls_env cfgs
+        { procdecl
+        ; nodes= []
+        ; fresh_ident= None
+        ; start
+        ; params
+        ; locals= []
+        ; exit_loc= procdecl.qualified_name.name.loc }
 
 
   let to_sil lang decls_env cfgs pdesc =
@@ -2017,8 +2050,8 @@ module ModuleBridge = struct
               in
               let source_file = TextualDecls.source_file decls_env |> SourceFile.file in
               StructBridge.to_sil lang decls_env tenv proc_entries source_file strct
-          | Procdecl _ ->
-              ()
+          | Procdecl procdecl ->
+              ProcDescBridge.annotated_declaration_to_sil lang decls_env cfgs procdecl
           | Proc pdesc ->
               if not (ProcDesc.is_ready_for_to_sil_conversion pdesc) then
                 (* we only run SSA verification if the to_sil conversion needs

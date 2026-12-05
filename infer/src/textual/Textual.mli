@@ -208,6 +208,11 @@ module Attr : sig
 
   val mk_weak : t
 
+  val mk_annot : string -> t
+  (** [.annot = "<class>"]: a SIL annotation without parameters, on a result or formal type *)
+
+  val find_annot : t -> string option
+
   val mk_final : t
 
   val is_async : t -> bool
