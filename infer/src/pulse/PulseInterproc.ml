@@ -170,7 +170,11 @@ module Unsafe : sig
     ; aliases: HeapPath.Set.t HeapPath.Map.t
           (** if an alias was detected between a [addr_callee] and [addr_callee'] with heap path
               accesses [path] nad [path'], then [aliases[addr_callee]] contains [addr_callee'],
-              where [rev_subst[addr_caller] = (addr_callee, path)]. *) }
+              where [rev_subst[addr_caller] = (addr_callee, path)]. *)
+    ; union_storage_replaced: AbstractValue.Set.t
+          (** the caller's union objects whose storage the callee replaced as a whole (see
+              [AbductiveDomain.UnionStorage]): the callee's token for them already accounts for what
+              the callee wrote into them afterwards *) }
 
   val to_caller_value_ :
        AbductiveDomain.t
@@ -241,7 +245,8 @@ end = struct
     ; call_location: Location.t
     ; callee_proc_name: Procname.t
     ; callee_summary: AbductiveDomain.Summary.t
-    ; aliases: HeapPath.Set.t HeapPath.Map.t }
+    ; aliases: HeapPath.Set.t HeapPath.Map.t
+    ; union_storage_replaced: AbstractValue.Set.t }
 
   let to_caller_value call_state x = to_caller_value_ call_state.astate call_state.subst x
 
@@ -303,7 +308,8 @@ let pp_call_state fmt
      ; call_location= _
      ; callee_proc_name= _
      ; callee_summary= _
-     ; aliases }
+     ; aliases
+     ; union_storage_replaced= _ }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_value_and_path fmt (value, path) =
     F.fprintf fmt "[value %a from %a]" AbstractValue.pp value LazyHeapPath.pp path
@@ -750,7 +756,7 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                     (* only array accessess depend on abstract values and need translation *)
                     let access_caller = access_callee in
                     let astate, addr_hist_dest_caller =
-                      Memory.eval_edge addr_hist_caller access_caller call_state.astate
+                      PulseOperations.eval_edge addr_hist_caller access_caller call_state.astate
                     in
                     let call_state = {call_state with astate} in
                     let path = LazyHeapPath.push access_callee path in
@@ -765,7 +771,7 @@ let materialize_pre_from_array_index {addr_pre_dest; pre_hist; access_callee; ad
     translate_access_to_caller call_state.astate call_state.subst access_callee
   in
   let astate, addr_hist_dest_caller =
-    Memory.eval_edge addr_hist_caller access_caller call_state.astate
+    PulseOperations.eval_edge addr_hist_caller access_caller call_state.astate
   in
   let call_state = {call_state with astate; subst} in
   (* HACK: we should probably visit the value in the (array) access too, but since it's a value
@@ -1054,6 +1060,26 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
         (subst, post_edges) )
 
 
+(** the callee wrote a scalar cell at [addr_caller], part of the storage of a union of the caller
+    (see [AbductiveDomain.UnionStorage]): unless the callee replaced that storage, whose token then
+    already says so, nothing is known any more of the rest of the storage *)
+let record_union_storage_write ~edges_pre_opt ~edges_callee_post root hist_caller call_state =
+  let written =
+    match UnsafeMemory.Edges.find_opt Dereference edges_callee_post with
+    | None ->
+        false
+    | Some (value_post, _) -> (
+      match Option.bind edges_pre_opt ~f:(UnsafeMemory.Edges.find_opt Dereference) with
+      | Some (value_pre, _) ->
+          not (AbstractValue.equal value_pre value_post)
+      | None ->
+          true )
+  in
+  if written && not (AbstractValue.Set.mem root call_state.union_storage_replaced) then
+    AbductiveDomain.UnionStorage.written root hist_caller call_state.astate
+  else call_state.astate
+
+
 let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
     (addr_caller, hist_caller) call_state =
   let subst, translated_post_edges =
@@ -1090,9 +1116,24 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
   let edges_post_caller =
     BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre
   in
-  { call_state with
-    subst
-  ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
+  let astate =
+    match AbductiveDomain.UnionStorage.root_of addr_caller call_state.astate with
+    | None ->
+        AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate
+    | Some root ->
+        let astate =
+          record_union_storage_write ~edges_pre_opt ~edges_callee_post root hist_caller call_state
+          |> AbductiveDomain.set_post_edges addr_caller edges_post_caller
+        in
+        UnsafeMemory.Edges.fold translated_post_edges ~init:astate
+          ~f:(fun astate (access, (addr_dest, _)) ->
+            match (access : Access.t) with
+            | FieldAccess _ | ArrayAccess _ ->
+                AbductiveDomain.UnionStorage.mark_new_part addr_caller access addr_dest astate
+            | Dereference ->
+                astate )
+  in
+  {call_state with subst; astate}
 
 
 let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
@@ -1306,9 +1347,33 @@ let apply_unknown_effects call_state =
          not (is_modified_by_call addr_caller Dereference) ) )
     |> Option.value ~default:astate
   in
+  (* the callee replaced the storage of a union as a whole (see [AbductiveDomain.UnionStorage]):
+     its post can only add edges, so the caller forgets the old storage of its own object here,
+     before the cells and the token of the callee's post are recorded *)
+  let union_storage_replaced = ref call_state.union_storage_replaced in
+  let replace_union_storage addr_callee attrs astate =
+    if
+      Attributes.is_union_storage_replaced attrs
+      && Option.is_none (Attributes.get_union_storage_member attrs)
+    then
+      match to_caller_value call_state (CanonValue.downcast addr_callee) with
+      | Some (addr_caller, hist_caller) ->
+          let astate =
+            AbductiveDomain.UnionStorage.replaced_by_call addr_caller hist_caller astate
+          in
+          union_storage_replaced :=
+            AbstractValue.Set.add
+              (AbductiveDomain.CanonValue.canon' astate addr_caller :> AbstractValue.t)
+              !union_storage_replaced ;
+          astate
+      | None ->
+          astate
+    else astate
+  in
   let astate =
     BaseAddressAttributes.fold
       (fun addr_callee attrs astate ->
+        let astate = replace_union_storage addr_callee attrs astate in
         (let* _, havoc_hist = Attributes.get_unknown_effect attrs in
          let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
          (* NOTE: could be optimized to remember the addresses already visited in case many
@@ -1329,7 +1394,7 @@ let apply_unknown_effects call_state =
         |> overwrite_contents addr_callee attrs )
       (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs call_state.astate
   in
-  {call_state with astate}
+  {call_state with astate; union_storage_replaced= !union_storage_replaced}
 
 
 let read_return_value {PathContext.timestamp} call_state =
@@ -1757,7 +1822,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; call_location
       ; callee_proc_name
       ; callee_summary
-      ; aliases= HeapPath.Map.empty }
+      ; aliases= HeapPath.Map.empty
+      ; union_storage_replaced= AbstractValue.Set.empty }
     in
     (* read the precondition *)
     match

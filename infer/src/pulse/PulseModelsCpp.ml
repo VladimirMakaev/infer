@@ -132,6 +132,26 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
   Basic.ok_continue astate
 
 
+(** see [AbductiveDomain.UnionStorage] and the two builtins *)
+module UnionStorage = struct
+  let zero_storage (union, _) : model_no_non_disj =
+   fun {path; location} astate ->
+    let token = AbstractValue.mk_fresh () in
+    let hist = Hist.single_call path location "__infer_union_zero_storage" in
+    let<**> astate = PulseArithmetic.and_eq_int token IntLit.zero astate in
+    Basic.ok_continue (AbductiveDomain.UnionStorage.replaced union (token, hist) astate)
+
+
+  (* the copy reads the token of the source, never one of its members: they need not be alive *)
+  let copy_storage (dst, _) src : model_no_non_disj =
+   fun {path; location} astate ->
+    let<*> astate, token =
+      PulseOperations.eval_deref_access path Read location src
+        (FieldAccess AbductiveDomain.UnionStorage.token_field) astate
+    in
+    Basic.ok_continue (AbductiveDomain.UnionStorage.replaced dst token astate)
+end
+
 module AtomicInteger = struct
   let internal_int =
     Fieldname.make
@@ -5631,6 +5651,10 @@ let simple_matchers =
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_structured_binding)
       <>$ capt_exp $+ capt_arg $--> infer_structured_binding |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __infer_union_zero_storage)
+      <>$ capt_arg_payload $--> UnionStorage.zero_storage |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __infer_union_copy_storage)
+      <>$ capt_arg_payload $+ capt_arg_payload $--> UnionStorage.copy_storage |> with_non_disj
     ; +BuiltinDecl.(match_builtin __new) <>$ capt_exp $--> new_
     ; +BuiltinDecl.(match_builtin __new_array) <>$ capt_exp $--> new_array |> with_non_disj
     ; +BuiltinDecl.(match_builtin __placement_new) &++> placement_new

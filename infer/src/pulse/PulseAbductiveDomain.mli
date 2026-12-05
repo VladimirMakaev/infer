@@ -575,6 +575,43 @@ val incorporate_new_eqs :
 val incorporate_new_eqs_on_val : Formula.new_eqs -> AbstractValue.t -> AbstractValue.t
 (** Similar to [incorporate_new_eqs], but apply to an abstract value. *)
 
+(** The storage of a union whose members are distinct fields in SIL, modelled as a whole. The union
+    object holds a token in the ghost field [token_field]: a token known to be 0 means that every
+    byte of the storage is zero and that nothing has written to it since, and then a scalar cell of
+    the storage that does not exist yet reads 0 (projection). *)
+module UnionStorage : sig
+  val token_field : Fieldname.t
+
+  val root_of : AbstractValue.t -> t -> AbstractValue.t option
+  (** the union object whose modelled storage the address is part of, or is *)
+
+  val written : AbstractValue.t -> ValueHistory.t -> t -> t
+  (** a part of the storage of the union object at the given address, or of the one the address is
+      part of, was written: the token becomes unknown and the projected values are forgotten *)
+
+  val replaced : AbstractValue.t -> AbstractValue.t * ValueHistory.t -> t -> t
+  (** the storage of the union object at the given address was replaced as a whole by storage with
+      the given token: the scalar cells are forgotten (except, for a zero token, the ones already
+      known to be zero) and the lifetimes of the members restart *)
+
+  val replaced_by_call : AbstractValue.t -> ValueHistory.t -> t -> t
+  (** a callee replaced the storage of the union object at the given address as a whole: forget the
+      old storage, as [replaced] does; the callee's post gives the new token *)
+
+  val read_token : AbstractValue.t -> t -> (AbstractValue.t * ValueHistory.t) option
+  (** the token of the union object at the given address, if it has one *)
+
+  val mark_new_part : AbstractValue.t -> Access.t -> AbstractValue.t -> t -> t
+  (** [mark_new_part src access dest astate]: the edge [src --access--> dest] was just created
+      without [Memory.eval_edge] (which does this itself): [dest] is part of the storage [src] is
+      part of *)
+
+  val reads_zero : AbstractValue.t -> Access.t -> t -> bool
+  (** [reads_zero src access astate]: the edge [src --access--> v] that was just created reads a
+      scalar cell of union storage known to be zero, and was not abduced from the precondition, so
+      [v] is 0 *)
+end
+
 module Summary : sig
   (** private type to make sure {!of_post} is always called when creating summaries and that it is
       not called twice *)

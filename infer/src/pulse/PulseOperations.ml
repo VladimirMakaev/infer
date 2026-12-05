@@ -331,12 +331,30 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+(** [Memory.eval_edge], and when the edge is created inside union storage known to be zero, the
+    value read is 0 (see [AbductiveDomain.UnionStorage]) *)
+let eval_edge addr_hist (access : Access.t) astate =
+  match access with
+  | Dereference when Option.is_some (AbductiveDomain.UnionStorage.root_of (fst addr_hist) astate) ->
+      let is_new = Option.is_none (Memory.find_edge_opt (fst addr_hist) access astate) in
+      let astate, dest = Memory.eval_edge addr_hist access astate in
+      if is_new && AbductiveDomain.UnionStorage.reads_zero (fst addr_hist) access astate then
+        match PulseArithmetic.and_eq_int (fst dest) IntLit.zero astate with
+        | Sat (Ok astate) ->
+            (AddressAttributes.add_one (fst dest) UnionProjected astate, dest)
+        | Sat (Recoverable _ | FatalError _) | Unsat _ ->
+            (astate, dest)
+      else (astate, dest)
+  | Dereference | FieldAccess _ | ArrayAccess _ ->
+      Memory.eval_edge addr_hist access astate
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
-  let astate, dest = Memory.eval_edge addr_hist access astate in
+  let astate, dest = eval_edge addr_hist access astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access; dest})
 
 
@@ -938,7 +956,7 @@ let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access locat
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
-  let astate, dest_addr_hist = Memory.eval_edge addr_hist Dereference astate in
+  let astate, dest_addr_hist = eval_edge addr_hist Dereference astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access= Dereference; dest= dest_addr_hist})
 
 

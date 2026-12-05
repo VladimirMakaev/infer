@@ -357,6 +357,19 @@ module Attribute = struct
     | MustNotBeEndOfCollection of Timestamp.t * Trace.t
       (* An iterator use requires a non-end value. Appended to preserve existing ranks and
          serialized attribute tags. *)
+    | UnionStorageMember of AbstractValue.t
+      (* [v -> UnionStorageMember u]: [v] addresses a part of the storage of the union object at
+         [u], whose storage is modelled as a whole (see [BuiltinDecl.__infer_union_zero_storage]).
+         Set as the parts are reached from [u]. Appended to preserve existing ranks. *)
+    | UnionProjected
+      (* the value was read out of union storage known to be all zero bytes, the program did not
+         store it there: a write to any part of the storage forgets it. Appended to preserve
+         existing ranks. *)
+    | UnionStorageReplaced
+      (* the storage of the union object at this address, or of the union it is part of, was
+         replaced as a whole in this procedure: what the precondition says of the old storage says
+         nothing of the new one, and a caller applying the summary replaces the storage of its own
+         object. Appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -386,6 +399,12 @@ module Attribute = struct
   let copy_origin_rank = Variants.sourceoriginofcopy.rank
 
   let cpp_lifetime_begun_rank = Variants.cpplifetimebegun.rank
+
+  let union_storage_member_rank = Variants.unionstoragemember.rank
+
+  let union_projected_rank = Variants.unionprojected.rank
+
+  let union_storage_replaced_rank = Variants.unionstoragereplaced.rank
 
   let dict_contain_const_keys_rank = Variants.dictcontainconstkeys.rank
 
@@ -482,6 +501,12 @@ module Attribute = struct
         F.pp_print_string f "AlwaysReachable"
     | CppLifetimeBegun ->
         F.pp_print_string f "CppLifetimeBegun"
+    | UnionStorageMember root ->
+        F.fprintf f "UnionStorageMember(%a)" AbstractValue.pp root
+    | UnionProjected ->
+        F.pp_print_string f "UnionProjected"
+    | UnionStorageReplaced ->
+        F.pp_print_string f "UnionStorageReplaced"
     | Closure pname ->
         Procname.pp f pname
     | ConfigUsage config ->
@@ -622,6 +647,9 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnionStorageMember _
+    | UnionProjected
+    | UnionStorageReplaced
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -684,6 +712,9 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnionStorageMember _
+    | UnionProjected
+    | UnionStorageReplaced
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -740,6 +771,9 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnionStorageMember _
+    | UnionProjected
+    | UnionStorageReplaced
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -814,6 +848,8 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | UnionStorageMember root ->
+        UnionStorageMember (subst root)
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -886,6 +922,8 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | UnionProjected
+      | UnionStorageReplaced
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -991,7 +1029,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | UnionStorageMember source ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -1011,6 +1052,8 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | UnionProjected
+      | UnionStorageReplaced
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1340,6 +1383,15 @@ module Attributes = struct
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
         | DerivedFrom base -> base )
 
+
+  let get_union_storage_member =
+    get_by_rank Attribute.union_storage_member_rank ~dest:(function[@warning "-partial-match"]
+        | UnionStorageMember root -> root )
+
+
+  let is_union_projected = mem_by_rank Attribute.union_projected_rank
+
+  let is_union_storage_replaced = mem_by_rank Attribute.union_storage_replaced_rank
 
   let get_last_lookup =
     get_by_rank Attribute.last_lookup_rank ~dest:(function[@warning "-partial-match"]

@@ -419,6 +419,18 @@ let has_cpp_lifetime_begun address attrs =
   Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_cpp_lifetime_begun
 
 
+let get_union_storage_member address attrs =
+  get_attribute Attributes.get_union_storage_member address attrs
+
+
+let is_union_projected address attrs =
+  Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_union_projected
+
+
+let is_union_storage_replaced address attrs =
+  Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_union_storage_replaced
+
+
 let is_global_initializer_called address attrs =
   Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_global_initializer_called
 
@@ -615,6 +627,12 @@ module type S = sig
   val has_contents_overwritten : key -> t -> bool
 
   val has_cpp_lifetime_begun : key -> t -> bool
+
+  val get_union_storage_member : key -> t -> AbstractValue.t option
+
+  val is_union_projected : key -> t -> bool
+
+  val is_union_storage_replaced : key -> t -> bool
 
   val is_global_initializer_called : key -> t -> bool
 
