@@ -468,6 +468,7 @@ struct
             L.with_indent ~escape_result:false "Executing instruction from disjunct #%d" i
               ~f:(fun () ->
                 (* check timeout once per disjunct to execute instead of once for all disjuncts *)
+                Timer.count_step Timer.DisjunctInstr ;
                 Timer.check_timeout () ;
                 let disjuncts', non_disj' =
                   T.exec_instr ~limit (pre_disjunct, pre_non_disj) analysis_data node instr
@@ -642,6 +643,7 @@ module AbstractInterpreterCommon (TransferFunctions : NodeTransferFunctions) = s
           "exec_instr %t" pp_instr ~f:(fun () ->
             try
               let post = TransferFunctions.exec_instr pre proc_data node idx instr in
+              Timer.count_step Timer.Instr ;
               Timer.check_timeout () ;
               (* don't forget to reset this so we output messages for future errors too *)
               DLS.set logged_error false ;
