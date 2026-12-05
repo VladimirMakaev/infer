@@ -1057,6 +1057,10 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
+          if
+            ExecutionDomain.is_executable
+              ((callee_exec_state : ExecutionDomain.summary) :> ExecutionDomain.t)
+          then AnalysisState.note_dropped_executable_disjuncts () ;
           (posts, contradiction) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee

@@ -874,9 +874,9 @@ public class NullPointerExceptions {
     return derefAfterComparisonToNullBad(new A());
   }
 
-  // Same shape as the C++ FP_string_literal_guard_ok: the null case is excluded through a flag
-  // assigned a string literal, which is never null, but Pulse does not know that.
-  int FP_stringLiteralGuardOk(boolean b) {
+  // Same shape as the C++ string_literal_guard_ok: the null case is excluded through a flag
+  // assigned a string literal, which is never null.
+  int stringLiteralGuardOk(boolean b) {
     A a = b ? new A() : null;
     String why = null;
     if (a == null) {

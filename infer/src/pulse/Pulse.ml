@@ -595,14 +595,41 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
-let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
+(** The program variables whose address is stored, or captured by reference, somewhere in the
+    procedure. A write or a read through such an alias does not name the variable, so the code alone
+    cannot show that the variable is not modified or used later. *)
+let address_taken_pvars proc_desc =
+  let add_exp acc exp =
+    Exp.program_vars exp |> Sequence.fold ~init:acc ~f:(fun acc pvar -> Pvar.Set.add pvar acc)
+  in
+  Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun acc _node (instr : Sil.instr) ->
+      match instr with
+      | Store {e2} ->
+          add_exp acc e2
+      | Call (_, _, args, _, _) ->
+          List.fold args ~init:acc ~f:(fun acc ((actual : Exp.t), _) ->
+              match actual with
+              | Closure {captured_vars} ->
+                  List.fold captured_vars ~init:acc ~f:(fun acc (exp, {CapturedVar.capture_mode}) ->
+                      if CapturedVar.equal_capture_mode capture_mode ByReference then
+                        add_exp acc exp
+                      else acc )
+              | _ ->
+                  acc )
+      | _ ->
+          acc )
+
+
+let report_unnecessary_copies ?(intermediates_only = false) ?(cut = false) ~is_node_unexplored
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
+  let address_taken = lazy (address_taken_pvars proc_desc) in
+  let is_address_taken pvar = Pvar.Set.mem pvar (Lazy.force address_taken) in
   if is_not_implicit_or_copy_ctor_assignment pname then
-    PulseNonDisjunctiveDomain.get_copied
+    PulseNonDisjunctiveDomain.get_copied ~defer_unreached_scope:cut
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
@@ -622,7 +649,10 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                later statement for an unexplored region to be hiding *)
             true
         | IntoVar {copied_var} ->
-            not (scope_has_unexplored_node ~is_node_unexplored ~copied_var node)
+            (* past a disjunct-limit cut, the code is all that shows the copy is not modified, and
+               it cannot show writes through an alias *)
+            ((not cut) || not (Option.exists (Var.get_pvar copied_var) ~f:is_address_taken))
+            && not (scope_has_unexplored_node ~is_node_unexplored ~copied_var node)
         | IntoField _ ->
             (* A copy into a field names no variable, so there is nothing to look for in the
                unexplored code and no scope end to stop at: the guard would degenerate into
@@ -631,14 +661,21 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                evidence that it is. *)
             true )
     |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
-        (not intermediates_only)
+        (not (intermediates_only || cut))
         ||
         match ((copied_into : Attribute.CopiedInto.t), source_opt) with
+        | (IntoIntermediate _ | IntoField _), Some (DecompilerExpr.PVar pvar, _) when cut ->
+            (* past a disjunct-limit cut, moving is only sound if the code after the copy never
+               names the source, directly or through an alias *)
+            (not (is_address_taken pvar)) && not (source_used_after_node node pvar)
+        | (IntoIntermediate _ | IntoField _ | IntoVar _), _ when cut ->
+            true
         | IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _) ->
             (* the intermediate itself cannot be modified later -- it dies with the full
                   expression -- but the advice to move is only sound if the source is not read
-                  again, and here the analysis never got as far as finding out *)
-            not (source_used_after_node node pvar)
+                  again, and here the analysis never got as far as finding out; the code cannot
+                  show that for a source that is also reached through an alias *)
+            (not (is_address_taken pvar)) && not (source_used_after_node node pvar)
         | IntoIntermediate _, _ ->
             (* no program variable to check: the source is a temporary or a return value,
                   which nothing later can name *)
@@ -1713,7 +1750,9 @@ module PulseTransferFunctions = struct
               Location.pp_file_pos call_loc Procname.pp_verbose callee_procname
               (List.length astates - 1) ;
           if has_continue_program astates then CallGlobalForStats.node_is_not_stuck () ;
-          (List.take astates disjunct_limit, non_disj, `KnownCall)
+          let kept, dropped = List.split_n astates disjunct_limit in
+          if has_continue_program dropped then AnalysisState.note_dropped_executable_disjuncts () ;
+          (kept, non_disj, `KnownCall)
       | InvalidSpecializedCall specialized_type ->
           let trace = Trace.Immediate {location= call_loc; history= ValueHistory.epoch} in
           let result =
@@ -2916,8 +2955,10 @@ module PulseTransferFunctions = struct
       if Config.pulse_non_disj_bottom_after_exit then
         NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
       else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
-    else NonDisjDomain.top
+    else NonDisjDomain.top_keeping_cut non_disj
 
+
+  let non_disj_of_cut ~at_cut non_disj = NonDisjDomain.record_cut ~at_cut non_disj
 
   let pp_session_name _node fmt = F.fprintf fmt "Pulse%t" pp_space_specialization
 
@@ -3361,6 +3402,13 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            the same results directory -- silently deletes the report. *)
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
           analysis_data non_disj_astate ;
+        (* When the disjunct limit left no path that could continue, nothing after the cut was
+           explored and the state above is empty. The copies made before the cut are decided from the
+           state recorded there and from the code after it. *)
+        if has_0_continue_program then
+          NonDisjDomain.cut_view non_disj_astate
+          |> Option.iter ~f:(fun cut_astate ->
+              report_unnecessary_copies ~cut:true ~is_node_unexplored analysis_data cut_astate ) ;
         if not has_0_continue_program then
           report_unnecessary_parameter_copies analysis_data non_disj_astate ;
         if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then

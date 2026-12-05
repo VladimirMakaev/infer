@@ -88,6 +88,11 @@ module type DisjReady = sig
   (** the non-disjunctive state after a node where none of the given disjuncts is executable, given
       the one computed for that node; usually [NonDisjDomain.top] *)
 
+  val non_disj_of_cut : at_cut:NonDisjDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+  (** the non-disjunctive state after a node where the disjunct limit dropped the last disjuncts
+      that could continue, given [at_cut], the one computed for that node, and the one the node
+      would otherwise get; usually the latter *)
+
   val pp_session_name : CFG.Node.t -> Format.formatter -> unit
 
   val pp_disjunct : Pp.print_kind -> Format.formatter -> DisjDomain.t -> unit

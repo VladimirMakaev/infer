@@ -137,7 +137,10 @@ val mark_parameter_as_modified :
   is_modified:(BaseMemory.t -> Timestamp.t -> bool) -> var:Var.t -> t -> t
 
 val get_copied :
-     ref_formals:(Pvar.t * Typ.t) list
+     ?defer_unreached_scope:bool
+       (** do not silence a copy only because the analysis did not reach the end of its scope with
+           disjuncts dropped: the caller decides that from the code *)
+  -> ref_formals:(Pvar.t * Typ.t) list
   -> ptr_formals:(Pvar.t * Typ.t) list
   -> ref_captures:Pvar.t list
   -> t
@@ -199,6 +202,17 @@ val top_keeping_dropped_disjuncts : t -> t
 (** [top], but recording dropped disjuncts only if the argument does: having only exited disjuncts
     after a call to a function that does not return is not a reason to treat that call as unknown
     with [--pulse-force-continue] *)
+
+val top_keeping_cut : t -> t
+(** [top], but keeping the state recorded at disjunct-limit cuts, see [record_cut] *)
+
+val record_cut : at_cut:t -> t -> t
+(** record [at_cut], the state at a node where the disjunct limit dropped the last disjuncts that
+    could continue, so that the copy checker can still decide the copies made before it *)
+
+val cut_view : t -> t option
+(** the state recorded at disjunct-limit cuts, if any, as a state of its own with disjuncts dropped
+*)
 
 val add_specialized_direct_callee : Procname.t -> Specialization.Pulse.t -> Location.t -> t -> t
 

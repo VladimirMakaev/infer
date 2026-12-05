@@ -554,7 +554,8 @@ module IntraDomElt = struct
      still uses it, nor how many times it is itself called, so moving out of it is not safe. *)
   let is_captured_by_ref_var ~ref_captures pvar = List.mem ref_captures pvar ~equal:Pvar.equal
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts
+  let get_copied ?(defer_unreached_scope = false) ~ref_formals ~ptr_formals ~ref_captures
+      ~has_dropped_disjuncts
       ( { copy_map
         ; captured
         ; reached_end
@@ -606,7 +607,8 @@ module IntraDomElt = struct
                variables and so cannot tell that a field of the source was moved out of. *)
             acc
         | (IntoVar _ | IntoIntermediate _), Copied _
-          when has_dropped_disjuncts && not (ReachedEnd.mem copy_var reached_end) ->
+          when has_dropped_disjuncts && (not defer_unreached_scope)
+               && not (ReachedEnd.mem copy_var reached_end) ->
             (* The copy is checked at the end of the scope of its variable, and this procedure
                abandoned some of its states, so a path that made the copy and would have modified
                it may be among the ones never explored: say nothing.
@@ -1051,9 +1053,11 @@ module IntraDom = struct
 
   let checked_via_destructor var = map (IntraDomElt.checked_via_destructor var)
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts =
+  let get_copied ?defer_unreached_scope ~ref_formals ~ptr_formals ~ref_captures
+      ~has_dropped_disjuncts =
     get ~default:[]
-      (IntraDomElt.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts)
+      (IntraDomElt.get_copied ?defer_unreached_scope ~ref_formals ~ptr_formals ~ref_captures
+         ~has_dropped_disjuncts )
 
 
   let get_const_refable_parameters = get ~default:[] IntraDomElt.get_const_refable_parameters
@@ -1214,11 +1218,16 @@ module OverApproxDomain = struct
     AbstractDomain.BottomLiftedUtils.pp pp fmt astate_path
 end
 
+(** [cut_intra] is the intra-procedural state at the nodes where the disjunct limit dropped the last
+    disjuncts that could continue, so nothing after them was explored. It is only carried to the end
+    of the procedure for the copy checker, which can still decide from the code what was not
+    explored; nothing else reads it, and it is not part of the summary. *)
 type t =
   { intra: IntraDom.t
   ; inter: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
-  ; astate: OverApproxDomain.t }
+  ; astate: OverApproxDomain.t
+  ; cut_intra: IntraDom.t }
 [@@deriving abstract_domain]
 
 let pp_with_kind pp_kind fmt
@@ -1232,21 +1241,25 @@ let pp_with_kind pp_kind fmt
 let pp fmt non_disj = pp_with_kind TEXT fmt non_disj
 
 let bottom =
-  {intra= IntraDom.bottom; inter= InterDom.bottom; has_dropped_disjuncts= false; astate= Bottom}
+  { intra= IntraDom.bottom
+  ; inter= InterDom.bottom
+  ; has_dropped_disjuncts= false
+  ; astate= Bottom
+  ; cut_intra= IntraDom.bottom }
 
 
-let is_bottom
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
+let is_bottom {intra; inter; has_dropped_disjuncts; astate; cut_intra} =
   IntraDom.is_bottom intra && InterDom.is_bottom inter
   && AbstractDomain.BooleanOr.is_bottom has_dropped_disjuncts
-  && OverApproxDomain.is_bottom astate
+  && OverApproxDomain.is_bottom astate && IntraDom.is_bottom cut_intra
 
 
 let top =
   { intra= IntraDom.top
   ; inter= InterDom.top
   ; has_dropped_disjuncts= true
-  ; astate= OverApproxDomain.top }
+  ; astate= OverApproxDomain.top
+  ; cut_intra= IntraDom.bottom }
 
 
 let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"])
@@ -1256,13 +1269,24 @@ let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-rec
 
 
 let bottom_keeping_dropped_disjuncts
-    ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"]) =
-  {bottom with has_dropped_disjuncts}
+    ({has_dropped_disjuncts; cut_intra} [@warning "missing-record-field-pattern"]) =
+  {bottom with has_dropped_disjuncts; cut_intra}
 
 
-let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"])
-    =
-  {top with has_dropped_disjuncts}
+let top_keeping_dropped_disjuncts
+    ({has_dropped_disjuncts; cut_intra} [@warning "missing-record-field-pattern"]) =
+  {top with has_dropped_disjuncts; cut_intra}
+
+
+let top_keeping_cut ({cut_intra} [@warning "missing-record-field-pattern"]) = {top with cut_intra}
+
+let record_cut ~at_cut ({cut_intra} as non_disj) =
+  {non_disj with cut_intra= IntraDom.join cut_intra (IntraDom.join at_cut.cut_intra at_cut.intra)}
+
+
+let cut_view {cut_intra} =
+  if IntraDom.is_bottom cut_intra then None
+  else Some {bottom with intra= cut_intra; has_dropped_disjuncts= true}
 
 
 (* faster? *)
@@ -1291,8 +1315,10 @@ let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
 
-let get_copied ~ref_formals ~ptr_formals ~ref_captures {intra; has_dropped_disjuncts} =
-  IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts intra
+let get_copied ?defer_unreached_scope ~ref_formals ~ptr_formals ~ref_captures
+    {intra; has_dropped_disjuncts} =
+  IntraDom.get_copied ?defer_unreached_scope ~ref_formals ~ptr_formals ~ref_captures
+    ~has_dropped_disjuncts intra
 
 
 let get_const_refable_parameters {intra} = IntraDom.get_const_refable_parameters intra

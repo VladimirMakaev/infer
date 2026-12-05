@@ -30,6 +30,12 @@ val set_node_opt : Procdesc.Node.t option -> unit
 val set_remaining_disjuncts : int -> unit
 (** Set number of remaining disjuncts in the transfer function for Pulse *)
 
+val note_dropped_executable_disjuncts : unit -> unit
+(** The disjunct limit dropped a disjunct that could continue at the current node. *)
+
+val take_dropped_executable_disjuncts : unit -> bool
+(** Whether [note_dropped_executable_disjuncts] was called since the last call, which resets it. *)
+
 val set_session : int -> unit
 (** Set last session seen in symbolic execution *)
 

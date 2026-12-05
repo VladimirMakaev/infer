@@ -16,6 +16,8 @@ type t =
   ; mutable last_session: int  (** Last session seen *)
   ; mutable remaining_disjuncts: int option
         (** Number of remaining disjuncts in the transfer function for Pulse *)
+  ; mutable dropped_executable_disjuncts: bool
+        (** Whether the disjunct limit dropped a disjunct that could continue at the current node *)
   ; mutable active_loops: Procdesc.IdSet.t
         (** Set of loop headers for which symbolic execution has already been initiated *) }
 
@@ -24,6 +26,7 @@ let initial () =
   ; last_node= None
   ; last_session= 0
   ; remaining_disjuncts= None
+  ; dropped_executable_disjuncts= false
   ; active_loops= Procdesc.IdSet.empty }
 
 
@@ -62,3 +65,12 @@ let get_remaining_disjuncts () = (DLS.get gs).remaining_disjuncts
 
 let set_remaining_disjuncts remaining_disjuncts =
   (DLS.get gs).remaining_disjuncts <- Some remaining_disjuncts
+
+
+let note_dropped_executable_disjuncts () = (DLS.get gs).dropped_executable_disjuncts <- true
+
+let take_dropped_executable_disjuncts () =
+  let gs = DLS.get gs in
+  let dropped = gs.dropped_executable_disjuncts in
+  gs.dropped_executable_disjuncts <- false ;
+  dropped

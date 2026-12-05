@@ -227,8 +227,14 @@ struct
     List.exists disjs ~f:(fun disj' -> leq ~lhs:disj ~rhs:disj')
 
 
+  let note_if_executable_dropped dropped =
+    if List.exists dropped ~f:T.DisjDomain.is_executable then
+      AnalysisState.note_dropped_executable_disjuncts ()
+
+
   let add_dropped_disjuncts dropped non_disj =
     DisjunctiveMetadata.add_dropped_disjuncts (List.length dropped) ;
+    note_if_executable_dropped dropped ;
     T.remember_dropped_disjuncts dropped non_disj
 
 
@@ -375,6 +381,7 @@ struct
         let nd =
           Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
               DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+              note_if_executable_dropped disjuncts ;
               T.remember_dropped_disjuncts disjuncts nd )
         in
         (res, nd)
@@ -519,6 +526,12 @@ struct
     in
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in
+    (* the disjunct limit dropped the last disjuncts here that could continue: nothing after this
+       node is explored *)
+    let is_cut =
+      AnalysisState.take_dropped_executable_disjuncts ()
+      && not (List.exists disjuncts ~f:T.DisjDomain.is_executable)
+    in
     let non_disjunct =
       if
         Config.pulse_prevent_non_disj_top
@@ -540,6 +553,9 @@ struct
            e.g. the unnecessary copy checker since it may miss some modifications of copied values.
            To mitigate the issue, return top when all disjuncts are non-executable. *)
         T.non_disj_of_non_executable disjuncts non_disj_astates
+    in
+    let non_disjunct =
+      if is_cut then T.non_disj_of_cut ~at_cut:non_disj_astates non_disjunct else non_disjunct
     in
     (disjuncts, non_disjunct)
 
