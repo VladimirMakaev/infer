@@ -155,6 +155,11 @@ module Memory : sig
     -> t
     -> t
 
+  val add_memo_edge :
+    AbstractValue.t * ValueHistory.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> t -> t
+  (** [add_edge] for a memo edge ([PulseOperations.memo_index_access]): the program does not write
+      it, so the source is not marked [WrittenTo] *)
+
   val eval_edge :
     AbstractValue.t * ValueHistory.t -> PulseAccess.t -> t -> t * (AbstractValue.t * ValueHistory.t)
   (** [eval_edge (addr,hist) access astate] follows the edge [addr --access--> .] in memory and

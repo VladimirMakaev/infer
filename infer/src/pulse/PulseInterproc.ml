@@ -1054,11 +1054,18 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
         (subst, post_edges) )
 
 
+(* the value of a memo edge that the caller has already set, see [PulseOperations.memo_index_access] *)
+let caller_memo_value addr_caller access astate =
+  if PulseOperations.is_memo_access access then
+    AbductiveDomain.Memory.find_edge_opt addr_caller access astate
+  else None
+
+
 let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
     (addr_caller, hist_caller) call_state =
-  let subst, translated_post_edges =
-    UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty) edges_callee_post
-      ~f:(fun (subst, translated_edges) (access_callee, (addr_callee, hist_post)) ->
+  let subst, translated_post_edges, memo_eqs =
+    UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty, []) edges_callee_post
+      ~f:(fun (subst, translated_edges, memo_eqs) (access_callee, (addr_callee, hist_post)) ->
         let subst, (addr_curr, hist_curr) =
           subst_find_or_new call_state.astate subst addr_callee ~default_hist_caller:hist_caller
         in
@@ -1069,19 +1076,24 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
           |> Option.value ~default:hist_curr
         in
         let subst, access = translate_access_to_caller call_state.astate subst access_callee in
-        let translated_edges =
-          UnsafeMemory.Edges.add access
-            ( addr_curr
-            , ValueHistory.sequence
-                (Call
-                   { f= Call call_state.callee_proc_name
-                   ; location= call_state.call_location
-                   ; in_call= hist_post
-                   ; timestamp } )
-                hist_caller )
-            translated_edges
-        in
-        (subst, translated_edges) )
+        match caller_memo_value addr_caller access call_state.astate with
+        | Some (addr_memo, _) ->
+            (* keep the caller's edge and equate the callee's value with it below *)
+            (subst, translated_edges, (addr_curr, addr_memo) :: memo_eqs)
+        | None ->
+            let translated_edges =
+              UnsafeMemory.Edges.add access
+                ( addr_curr
+                , ValueHistory.sequence
+                    (Call
+                       { f= Call call_state.callee_proc_name
+                       ; location= call_state.call_location
+                       ; in_call= hist_post
+                       ; timestamp } )
+                    hist_caller )
+                translated_edges
+            in
+            (subst, translated_edges, memo_eqs) )
   in
   let call_state = {call_state with subst} in
   let subst, post_edges_minus_pre =
@@ -1090,9 +1102,21 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
   let edges_post_caller =
     BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre
   in
-  { call_state with
-    subst
-  ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
+  let call_state =
+    { call_state with
+      subst
+    ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
+  in
+  PulseResult.list_fold memo_eqs ~init:call_state ~f:(fun call_state (addr_curr, addr_memo) ->
+      if AbstractValue.equal addr_curr addr_memo then Ok call_state
+      else
+        let path_condition, new_eqs =
+          Formula.and_equal_vars addr_memo addr_curr
+            call_state.astate.AbductiveDomain.path_condition
+          |> raise_if_unsat
+        in
+        let+ call_state = incorporate_new_eqs new_eqs call_state |> raise_if_unsat in
+        {call_state with astate= AbductiveDomain.set_path_condition path_condition call_state.astate} )
 
 
 let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
@@ -1111,10 +1135,10 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
         let edges_pre_opt =
           UnsafeMemory.find_opt addr_callee call_state.callee_pre.BaseDomain.heap
         in
-        let call_state_after_post =
+        let* call_state_after_post =
           if is_cell_read_only ~edges_pre_opt ~cell_post:cell_callee_post then (
             L.d_printfln "cell at %a is read-only, not modifying@\n" AbstractValue.pp addr_callee ;
-            call_state )
+            Ok call_state )
           else record_post_cell path ~edges_pre_opt addr_hist_caller ~edges_callee_post call_state
         in
         UnsafeMemory.Edges.fold ~init:(Ok call_state_after_post) edges_callee_post
