@@ -73,11 +73,14 @@ let get this ~desc : model_no_non_disj =
   PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
 
 
-let at this index ~desc : model_no_non_disj =
+let index_array ~allocated this index ~desc : model_no_non_disj =
  fun {path; location; ret} astate ->
   let event = Hist.call_event path location desc in
   let<*> astate, internal_array =
     PulseOperations.eval_deref_access path Read location this value_access astate
+  in
+  let<**> astate =
+    if allocated then PulseArithmetic.prune_positive (fst internal_array) astate else Sat (Ok astate)
   in
   let<+> astate, (addr, hist) =
     PulseOperations.eval_access path Read location internal_array
@@ -85,6 +88,27 @@ let at this index ~desc : model_no_non_disj =
       astate
   in
   PulseOperations.write_id (fst ret) (addr, Hist.add_event event hist) astate
+
+
+let at this index ~desc : model_no_non_disj = index_array ~allocated:false this index ~desc
+
+(** libc++'s [__hash_table::__detach], whose only indexing is of the table's bucket array *)
+let is_hash_table_detach =
+  let detach = QualifiedCppName.Match.of_fuzzy_qual_names ["std::__hash_table::__detach"] in
+  fun proc_name ->
+    String.equal (Procname.get_method proc_name) "__detach"
+    && QualifiedCppName.Match.match_qualifiers detach (Procname.get_qualifiers proc_name)
+
+
+(** [unique_ptr<T[]>::operator[]]. libc++'s [__hash_table::__detach] indexes the bucket array only
+    in its loop up to [bucket_count()], which is not zero only while the array is allocated, so
+    there the array is not null. Without this, a bucket count the analysis does not know lets the
+    loop read through the null array of an empty table. Other accesses, such as the bucket accessors
+    that take an index from the program, keep the null check. *)
+let index this index ~desc : model_no_non_disj =
+ fun ({analysis_data= {proc_desc}} as model_data) astate ->
+  let allocated = is_hash_table_detach (Procdesc.get_proc_name proc_desc) in
+  index_array ~allocated this index ~desc model_data astate
 
 
 let swap this other ~desc : model_no_non_disj =
@@ -1593,7 +1617,7 @@ let matchers : matcher list =
     $--> UniquePtr.get_deleter ~desc:"std::unique_ptr::get_deleter()"
     |> with_non_disj
   ; -"std" &:: "unique_ptr" &:: "operator[]" $ capt_arg_payload $+ capt_arg_payload
-    $--> at ~desc:"std::unique_ptr::operator[]()"
+    $--> index ~desc:"std::unique_ptr::operator[]()"
     |> with_non_disj
   ; -"std" &:: "unique_ptr" &:: "get" $ capt_arg_payload
     $--> get ~desc:"std::unique_ptr::get()"
