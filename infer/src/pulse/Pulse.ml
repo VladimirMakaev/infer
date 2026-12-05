@@ -3317,6 +3317,11 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
     | Some (posts, non_disj_astate) ->
         let node_loc = Procdesc.Node.get_loc node in
         let node_id = Procdesc.Node.get_id node in
+        (* witness paths are kept beside the disjunct limit only for the reports they reach inside
+           this procedure *)
+        let posts =
+          List.filter posts ~f:(fun (_, path) -> not (PathContext.is_witness_path path))
+        in
         let posts, non_disj_astate =
           (* Do final cleanup at the end of procdesc
              Forget path contexts on the way, we don't propagate them across functions *)

@@ -50,6 +50,20 @@ module type Disjunct = sig
       preserve the non-disjunctive state when a node produces no disjuncts must treat it the same
       way. *)
 
+  val witnesses : t -> Var.Set.t
+  (** the variables whose value in this state may later be reported as an error, e.g. a local
+      holding a null pointer returned by a call. When an instruction reaches the disjunct limit, a
+      skipped state with witnesses that no kept state holds has one of its results kept as a witness
+      path, see [is_witness_path]. *)
+
+  val is_witness_path : t -> bool
+  (** test if the abstract state is a witness path: a path kept beside the disjunct limit only for
+      the witnesses it holds. Witness paths are not counted against the limit and never reach the
+      summary. *)
+
+  val mark_witness_path : t -> t
+  (** mark the abstract state as a witness path *)
+
   val exceptional_to_normal : t -> t
   (** convert all exceptional states into normal states (used when reaching a handler) *)
 

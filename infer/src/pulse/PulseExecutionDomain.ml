@@ -7,6 +7,7 @@
 
 open! IStd
 module F = Format
+module IRAttributes = Attributes
 open PulseBasicInterface
 module AbductiveDomain = PulseAbductiveDomain
 module DecompilerExpr = PulseDecompilerExpr
@@ -259,6 +260,53 @@ let is_executable (exec_state : t) : bool =
 let is_fatal_exit (exec_state : t) : bool =
   match exec_state with Stopped (ExitProgram {exit= {kind= Fatal}}) -> true | _ -> false
 
+
+(* the locals, not temporaries, whose value is a null returned by a call to a function that returns
+   a pointer or a reference *)
+let witnesses (exec_state : t) : Var.Set.t =
+  match exec_state with
+  | ContinueProgram astate ->
+      let rec producing_call (hist : ValueHistory.t) =
+        match hist with
+        | Sequence (Call {f}, _) | UnknownCall {f} ->
+            Some f
+        | Sequence (_, hist) | FromCellIds (_, hist) ->
+            producing_call hist
+        | Epoch | BinaryOp _ | Multiplex _ ->
+            None
+      in
+      let returns_pointer (f : CallEvent.t) =
+        match f with
+        | Call proc_name | ModelName proc_name | SkippedKnownCall (proc_name, _) ->
+            IRAttributes.load proc_name
+            |> Option.exists ~f:(fun {ProcAttributes.ret_type} -> Typ.is_pointer ret_type)
+        | Model _ | SkippedUnknownCall _ ->
+            false
+      in
+      AbductiveDomain.Stack.fold
+        (fun var vo witnesses ->
+          match var with
+          | Var.ProgramVar pvar when (not (Pvar.is_frontend_tmp pvar)) && not (Pvar.is_global pvar)
+            -> (
+            match
+              AbductiveDomain.Memory.find_edge_opt (ValueOrigin.value vo) Dereference astate
+            with
+            | Some (value, hist)
+              when Formula.is_known_zero astate.AbductiveDomain.path_condition value
+                   && Option.exists (producing_call hist) ~f:returns_pointer ->
+                Var.Set.add var witnesses
+            | _ ->
+                witnesses )
+          | _ ->
+              witnesses )
+        astate Var.Set.empty
+  | _ ->
+      Var.Set.empty
+
+
+let is_witness_path _ = false
+
+let mark_witness_path exec_state = exec_state
 
 let exceptional_to_normal : t -> t = function
   | ExceptionRaised astate ->

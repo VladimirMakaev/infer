@@ -12,7 +12,10 @@ type t = private
   { timestamp: Timestamp.t  (** step number in an intra-procedural analysis *)
   ; is_non_disj: bool
         (** whether we are currently executing the abstract state inside the non-disjunctive
-            (=over-approximate) part of the state *) }
+            (=over-approximate) part of the state *)
+  ; is_witness_path: bool
+        (** whether the path is kept beside the disjunct limit for a witness it holds, see
+            [AbstractDomain.Disjunct.is_witness_path] *) }
 [@@deriving compare, equal]
 
 include AbstractDomain.Disjunct with type t := t

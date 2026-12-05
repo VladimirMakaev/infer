@@ -32,6 +32,12 @@ module DisjDomain = struct
 
   let is_fatal_exit _ = false
 
+  let witnesses _ = Var.Set.empty
+
+  let is_witness_path _ = false
+
+  let mark_witness_path l = l
+
   let exceptional_to_normal _ = assert false (* no exceptional state anyway *)
 
   let is_active_loop _ = None

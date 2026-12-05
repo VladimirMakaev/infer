@@ -41,6 +41,12 @@ module type Disjunct = sig
       preserve the non-disjunctive state when a node produces no disjuncts must treat it the same
       way. *)
 
+  val witnesses : t -> Var.Set.t
+
+  val is_witness_path : t -> bool
+
+  val mark_witness_path : t -> t
+
   val exceptional_to_normal : t -> t
 
   val is_active_loop : t -> Procdesc.Node.id option
@@ -320,6 +326,12 @@ module PairDisjunct (Domain1 : Disjunct) (Domain2 : Disjunct) = struct
   let is_executable (x1, x2) = Domain1.is_executable x1 && Domain2.is_executable x2
 
   let is_fatal_exit (x1, x2) = Domain1.is_fatal_exit x1 || Domain2.is_fatal_exit x2
+
+  let witnesses (x1, x2) = Var.Set.union (Domain1.witnesses x1) (Domain2.witnesses x2)
+
+  let is_witness_path (x1, x2) = Domain1.is_witness_path x1 || Domain2.is_witness_path x2
+
+  let mark_witness_path (x1, x2) = (Domain1.mark_witness_path x1, Domain2.mark_witness_path x2)
 
   let exceptional_to_normal (x1, x2) =
     (Domain1.exceptional_to_normal x1, Domain2.exceptional_to_normal x2)

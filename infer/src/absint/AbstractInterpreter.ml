@@ -232,6 +232,34 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (* Witness paths (see [keep_witness_paths]) are kept beside the disjunct limit: every step below
+     works on the other disjuncts exactly as if there were no witness paths, and carries these
+     along. *)
+  let max_witness_paths = 4
+
+  let split_witness_paths disjuncts =
+    if List.exists disjuncts ~f:T.DisjDomain.is_witness_path then
+      List.partition_tf disjuncts ~f:T.DisjDomain.is_witness_path
+    else ([], disjuncts)
+
+
+  let drop_witness_paths disjuncts =
+    if List.exists disjuncts ~f:T.DisjDomain.is_witness_path then
+      List.filter disjuncts ~f:(fun disjunct -> not (T.DisjDomain.is_witness_path disjunct))
+    else disjuncts
+
+
+  (** [into] followed by the witness paths of [paths] not already in it, up to [max_witness_paths]
+  *)
+  let add_witness_paths ~into paths =
+    List.fold paths ~init:into ~f:(fun acc path ->
+        if
+          List.length acc >= max_witness_paths
+          || List.exists acc ~f:(fun path' -> T.DisjDomain.equal_fast path path')
+        then acc
+        else acc @ [path] )
+
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -311,7 +339,7 @@ struct
 
     let leq ~lhs ~rhs =
       phys_equal lhs rhs
-      || is_trivial_subset (fst lhs) ~of_:(fst rhs)
+      || is_trivial_subset (drop_witness_paths (fst lhs)) ~of_:(drop_witness_paths (fst rhs))
          && T.NonDisjDomain.leq ~lhs:(snd lhs) ~rhs:(snd rhs)
 
 
@@ -336,14 +364,17 @@ struct
         DisjunctiveMetadata.incr_interrupted_loops () ;
         prev )
       else
-        let into = fst prev in
+        let into = drop_witness_paths (fst prev) in
+        let witness_paths, next_disj = split_witness_paths (fst next) in
         let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into next_disj
         in
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
         let res =
           if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
-          else (post_disj, add_dropped_disjuncts dropped next_non_disj)
+          else
+            ( add_witness_paths ~into:[] witness_paths @ post_disj
+            , add_dropped_disjuncts dropped next_non_disj )
         in
         if Config.pulse_eternal then
           AnalysisState.get_node ()
@@ -404,9 +435,17 @@ struct
         Some astate
     | _ :: _, _ ->
         let into = Option.value into ~default:([], T.NonDisjDomain.bottom) in
-        let d, nd = join_all_disj_astates astates ~into in
+        let witness_paths =
+          List.fold astates
+            ~init:(add_witness_paths ~into:[] (fst (split_witness_paths (fst into))))
+            ~f:(fun paths (disjuncts, _) ->
+              add_witness_paths ~into:paths (fst (split_witness_paths disjuncts)) )
+        in
+        let without_witness_paths (disjuncts, nd) = (drop_witness_paths disjuncts, nd) in
+        let astates = List.map astates ~f:without_witness_paths in
+        let d, nd = join_all_disj_astates astates ~into:(without_witness_paths into) in
         let nd = List.fold astates ~init:nd ~f:(fun acc (_, nd) -> T.NonDisjDomain.join acc nd) in
-        Some (d, nd)
+        Some (witness_paths @ d, nd)
 
 
   (* "nothing here can carry the non-disjunctive state forward". Having no disjunct at all is the
@@ -419,6 +458,8 @@ struct
   let no_disjunct_carries_on l = List.for_all l ~f:T.DisjDomain.is_fatal_exit
 
   let filter_disjuncts ~f ((l, nd) : Domain.t) =
+    let witness_paths, l = split_witness_paths l in
+    let witness_paths = List.filter witness_paths ~f in
     let filtered = List.filter l ~f in
     if
       List.is_empty filtered
@@ -427,8 +468,8 @@ struct
             condition with something like [not (T.NonDisjDomain.is_executable nd)] that tests if we
             can carry on executing using the non-disjunctive state *)
       not (no_disjunct_carries_on l)
-    then ([], T.NonDisjDomain.bottom)
-    else (filtered, nd)
+    then (witness_paths, T.NonDisjDomain.bottom)
+    else (witness_paths @ filtered, nd)
 
 
   let filter_normal x = filter_disjuncts x ~f:T.DisjDomain.is_normal
@@ -442,12 +483,76 @@ struct
 
   let use_balanced_disjunct_strategy () = Config.pulse_balanced_disjuncts_strategy
 
+  let is_continuing disjunct =
+    T.DisjDomain.is_executable disjunct && not (T.DisjDomain.is_exceptional disjunct)
+
+
+  (** Which pre disjuncts the greedy strategy skips once the post reaches the limit depends only on
+      their order, so a path holding a value that a later instruction would report, e.g. the null
+      returned by the 3rd of 4 calls, can be lost to paths that hold nothing of the kind. Such a
+      path is kept as a witness path: one of its results that still holds its witnesses goes on
+      beside [post], without taking the place of any disjunct of [post]. Witness paths are executed
+      after the other disjuncts, are not counted against the limit, do not change the
+      non-disjunctive state, are dropped once they hold no witness, and are never part of the
+      summary; at most [max_witness_paths] exist at a time. [witness_paths] are the ones in the pre,
+      [skipped] the pre disjuncts skipped in execution order. *)
+  let keep_witness_paths ~witness_paths ~skipped ~post analysis_data node instr pre_non_disj =
+    let exec_one disjunct =
+      Timer.check_timeout () ;
+      fst (T.exec_instr ~limit:disjunct_limit (disjunct, pre_non_disj) analysis_data node instr)
+    in
+    (* the first continuing result that holds all of [witnesses] *)
+    let witness_result results witnesses =
+      List.find results ~f:(fun result ->
+          is_continuing result && Var.Set.subset witnesses (T.DisjDomain.witnesses result) )
+    in
+    let kept =
+      List.filter_map witness_paths ~f:(fun path ->
+          let witnesses = T.DisjDomain.witnesses path in
+          if Var.Set.is_empty witnesses then None
+          else
+            List.find (exec_one path) ~f:(fun result ->
+                is_continuing result
+                && not (Var.Set.is_empty (Var.Set.inter witnesses (T.DisjDomain.witnesses result))) )
+            |> Option.map ~f:T.DisjDomain.mark_witness_path )
+      |> add_witness_paths ~into:[]
+    in
+    if List.length kept >= max_witness_paths || List.is_empty skipped then kept
+    else
+      (* each skipped disjunct executed here costs a full execution of the instruction, so at most
+         [max_witness_paths] are executed per instruction, whether they yield a witness path or not *)
+      let held = lazy (List.map (post @ kept) ~f:T.DisjDomain.witnesses) in
+      List.fold_until skipped ~init:(kept, [], 0) ~finish:fst3
+        ~f:(fun ((kept, new_held, executed) as acc) pre ->
+          if List.length kept >= max_witness_paths || executed >= max_witness_paths then
+            Stop (fst3 acc)
+          else
+            let witnesses = T.DisjDomain.witnesses pre in
+            if
+              Var.Set.is_empty witnesses
+              || List.exists (new_held @ Lazy.force held) ~f:(Var.Set.subset witnesses)
+            then Continue acc
+            else (
+              L.d_printfln "Keeping a witness path for the skipped disjunct holding %a" Var.Set.pp
+                witnesses ;
+              match witness_result (exec_one pre) witnesses with
+              | None ->
+                  Continue (kept, new_held, executed + 1)
+              | Some result ->
+                  Continue
+                    ( kept @ [T.DisjDomain.mark_witness_path result]
+                    , T.DisjDomain.witnesses result :: new_held
+                    , executed + 1 ) ) )
+
+
   let exec_instr (pre_disjuncts, pre_non_disj) analysis_data node _ instr =
     (* [remaining_disjuncts] is the number of remaining disjuncts taking into account disjuncts
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let witness_paths, pre_disjuncts = split_witness_paths pre_disjuncts in
     let nb_pre = List.length pre_disjuncts in
+    let skipped = ref [] in
     let (disjuncts, non_disj_astates), dropped, _, _ =
       List.foldi (List.rev pre_disjuncts)
         ~init:(([], []), [], 0, 0)
@@ -458,6 +563,7 @@ struct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
+            skipped := pre_disjunct :: !skipped ;
             (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
           else
             let limit =
@@ -488,32 +594,48 @@ struct
       else List.fold ~init:post_non_disj ~f:T.NonDisjDomain.join non_disj_astates
     in
     let non_disj = add_dropped_disjuncts dropped non_disj in
-    (disjuncts, non_disj)
+    let witness_paths =
+      if List.is_empty witness_paths && List.is_empty !skipped then []
+      else
+        keep_witness_paths ~witness_paths ~skipped:(List.rev !skipped) ~post:disjuncts analysis_data
+          node instr pre_non_disj
+    in
+    (witness_paths @ disjuncts, non_disj)
 
 
   let exec_node_instrs old_state_opt ~exec_instr (pre, pre_non_disj) instrs =
+    let pre_witness_paths, pre = split_witness_paths pre in
     let new_pre, old_pre =
       Option.value_map old_state_opt ~default:(pre, []) ~f:(fun {State.pre= old_pre, _; _} ->
           List.partition_tf pre ~f:(fun disj ->
               not (List.mem ~equal:T.DisjDomain.equal_fast old_pre disj) ) )
+    in
+    let new_pre_witness_paths =
+      Option.value_map old_state_opt ~default:pre_witness_paths
+        ~f:(fun {State.pre= old_pre, _; _} ->
+          List.filter pre_witness_paths ~f:(fun path ->
+              not (List.mem ~equal:T.DisjDomain.equal_fast old_pre path) ) )
     in
     ( if Config.pulse_eternal then
         let active_loops =
           List.filter_map pre ~f:T.DisjDomain.is_active_loop |> Procdesc.IdSet.of_list
         in
         AnalysisState.set_active_loops active_loops ) ;
-    let current_post =
+    let post_witness_paths, current_post =
       match old_state_opt with
       | None ->
-          ([], T.NonDisjDomain.bottom)
+          ([], ([], T.NonDisjDomain.bottom))
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
-          (post_disjuncts, post_non_disjunct)
+          let witness_paths, post_disjuncts = split_witness_paths post_disjuncts in
+          (witness_paths, (post_disjuncts, post_non_disjunct))
     in
     let limit = disjunct_limit - List.length (fst current_post) in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
-      Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
+      Instrs.foldi instrs ~init:(new_pre_witness_paths @ new_pre, pre_non_disj) ~f:exec_instr
     in
+    let witness_paths, disjuncts = split_witness_paths disjuncts in
+    let witness_paths = add_witness_paths ~into:post_witness_paths witness_paths in
     let disjuncts, _, dropped =
       Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
     in
@@ -541,7 +663,7 @@ struct
            To mitigate the issue, return top when all disjuncts are non-executable. *)
         T.non_disj_of_non_executable disjuncts non_disj_astates
     in
-    (disjuncts, non_disjunct)
+    (witness_paths @ disjuncts, non_disjunct)
 
 
   let pp_session_name node f = T.pp_session_name node f
