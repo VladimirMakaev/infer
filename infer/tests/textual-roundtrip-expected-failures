@@ -19,20 +19,16 @@
 # T17  type errors in the exported Java and C files
 # O6   --store-textual crashes the native Java capture (exceptions, class constants)
 
-c/annotreach F3: issues and summaries name the .sil file
 c/bufferoverrun F1 F12 T17 F3: 42/43 files rejected (F1 36, F12 4, T17 2); issues and summaries name the .sil file
 c/capture-max-blob-size F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
 c/performance F1 F12 F3: 12/12 files rejected (F1 11, F12 1); issues and summaries name the .sil file
 c/pulse F1 F4 F5 F12 T17 F3: 88/94 files rejected (F1 77, F4 1, F12 9, T17 1); issues and summaries name the .sil file
-c/pulse-max-blob-size F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
 c/pulse-no-nullability-annotations F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
-c/pulse-over-only F1 F4 F3: 3/4 files rejected (F1 2, F4 1); issues and summaries name the .sil file
 c/pulse-over-under F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
 c/purity F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
 c/starvation F1 F5 F12 T17 F3: 7/16 files rejected (F1 5, F12 1, T17 1); issues and summaries name the .sil file
 c/starvation-dedup F5 F3: issues and summaries name the .sil file
 c/starvation-per-file F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
-c/topl/lock-unlock F1 F5 F3: 1/2 files rejected (F1 1); issues and summaries name the .sil file
 cpp/annotreach F4 F3: 1/1 files rejected (F4 1); issues and summaries name the .sil file
 cpp/bufferoverrun F1 F4 F5 F12 T17 F3: 24/26 files rejected (F1 6, F4 13, F5 3, F12 1, T17 1); issues and summaries name the .sil file
 cpp/impurity F1 F4 F5 T17 F3: 7/9 files rejected (F1 3, F4 3, T17 1); issues and summaries name the .sil file
@@ -62,8 +58,6 @@ cpp/starvation F17 F4: the textual capture aborts (Internal Error: Creating two 
 cpp/starvation-20 F4 F3: 3/3 files rejected (F4 3); issues and summaries name the .sil file
 cpp/starvation-dedup F4 F5 F3: 8/9 files rejected (F4 8); issues and summaries name the .sil file
 java/annotreach/basic O6: --store-textual kills the native capture (Exp Exn translation not supported)
-java/annotreach/loops F8 F3: issues and summaries name the .sil file
-java/annotreach/negation F8 F3: issues and summaries name the .sil file
 java/annotreach/nosuperclass F8 F3: issues and summaries name the .sil file
 java/bufferoverrun O6: --store-textual kills the native capture (Cclass constant is not supported yet)
 java/config-gating T17 F3: 2/2 files rejected (T17 2); issues and summaries name the .sil file
@@ -86,14 +80,9 @@ java/scopeleakage O6: --store-textual kills the native capture (Exp Exn translat
 java/starvation O6: --store-textual kills the native capture (Exp Exn translation not supported)
 java/starvation-dedup O6: --store-textual kills the native capture (Exp Exn translation not supported)
 java/starvation-whole-program O6: --store-textual kills the native capture (Exp Exn translation not supported)
-java/topl/compareArgs T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
 java/topl/hasnext F8 T17 F3: 3/4 files rejected (T17 3); issues and summaries name the .sil file
 java/topl/immutableArray F4 F8 F3: 2/3 files rejected (F4 2); issues and summaries name the .sil file
-java/topl/latent T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
-java/topl/latentNonnull F8 F3: issues and summaries name the .sil file
-java/topl/servlet F8 F3: issues and summaries name the .sil file
 java/topl/slowIter T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
 java/topl/strLiteral F8 F3: issues and summaries name the .sil file
-java/topl/taint T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
 java/topl/typeFilter F8 F3: issues and summaries name the .sil file
 java/topl/validRange T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file
