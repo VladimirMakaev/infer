@@ -73,6 +73,31 @@ end
 module TypeNameBridge = struct
   open TypeName
 
+  (* the Textual type of a template argument, set once TypBridge is defined *)
+  let template_arg_typ_of_sil : (SilTyp.t -> Typ.annotated) ref =
+    ref (fun _ -> L.die InternalError "TypeNameBridge.template_arg_typ_of_sil is not set")
+
+
+  let template_arg_of_sil (arg : SilTyp.template_arg) : TemplateArg.t =
+    match arg with
+    | TType typ ->
+        Type (!template_arg_typ_of_sil typ)
+    | TInt i ->
+        Int (Z.of_int64 i)
+    | TNull ->
+        Null
+    | TNullPtr ->
+        NullPtr
+    | TOpaque ->
+        Opaque
+    | TStructuralValue {typ; value} ->
+        Structural (!template_arg_typ_of_sil typ, value)
+
+
+  (* the SIL name of each C++ class template specialization printed, for the export's own lookups
+     of a Textual name in the tenv *)
+  let specializations : SilTyp.Name.t TypeName.Hashtbl.t = TypeName.Hashtbl.create 16
+
   let of_sil (tname : SilTyp.Name.t) =
     match tname with
     | JavaClass name ->
@@ -81,10 +106,28 @@ module TypeNameBridge = struct
        when needed *)
     | CStruct name | CUnion name ->
         of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
+    | CppClass {name; template_spec_info= Template {args= _ :: _ as args}} ->
+        (* a class template specialization: [X<int, 3>] *)
+        let tname' =
+          { (of_string_no_dot_escape (QualifiedCppName.to_qual_string name)) with
+            args= List.map args ~f:(fun arg -> template_arg_of_sil arg |> TemplateArg.to_type_name)
+          }
+        in
+        TypeName.Hashtbl.replace specializations tname' tname ;
+        tname'
     | CppClass {name} ->
         of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
     | _ ->
         unsupported "type name %a" SilTyp.Name.pp tname
+
+
+  (* the [.mangled] of the declaration of a C++ class template specialization *)
+  let mangled_attribute (tname : SilTyp.Name.t) =
+    match tname with
+    | CppClass {template_spec_info= Template {mangled= Some mangled; args= _ :: _}} ->
+        [Attr.mk_mangled mangled]
+    | _ ->
+        []
 
 
   let of_global_pvar (lang : Lang.t) pvar =
@@ -178,6 +221,17 @@ module TypBridge = struct
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
 end
 
+let () =
+  TypeNameBridge.template_arg_typ_of_sil :=
+    fun typ ->
+      let attributes =
+        if SilTyp.is_const typ.SilTyp.quals then
+          [{Attr.name= "constant"; values= []; loc= Location.Unknown}]
+        else []
+      in
+      {Typ.typ= TypBridge.of_sil typ; attributes}
+
+
 module IdentBridge = struct
   let of_sil (id : SilIdent.t) =
     let stamp = SilIdent.get_stamp id in
@@ -240,10 +294,37 @@ module ProcDeclBridge = struct
         None
 
 
+  (* [.template_args = "<arg, ...>"], and [.template_mangled] when the template's mangled name is
+     not the procedure's own ([""] for none) *)
+  let template_args_attributes (pname : SilProcname.t) =
+    let template_info, procname_mangled =
+      match pname with
+      | C {c_template_args; c_mangled} ->
+          (c_template_args, c_mangled)
+      | ObjC_Cpp
+          {template_args; kind= CPPMethod mangled | CPPConstructor mangled | CPPDestructor mangled}
+        ->
+          (template_args, mangled)
+      | _ ->
+          (SilTyp.NoTemplate, None)
+    in
+    match template_info with
+    | Template {mangled; args= _ :: _ as args} ->
+        let text =
+          F.asprintf "%a" TemplateArg.pp_list (List.map args ~f:TypeNameBridge.template_arg_of_sil)
+        in
+        Attr.mk_template_args text
+        ::
+        ( if Option.equal String.equal mangled procname_mangled then []
+          else [Attr.mk_template_mangled (Option.value mangled ~default:"")] )
+    | _ ->
+        []
+
+
   let name_and_attributes pname ~default =
     match c_unique_name pname with
     | Some (name, plain_name) ->
-        (ProcName.of_string name, [Attr.mk_plain_name plain_name])
+        (ProcName.of_string name, Attr.mk_plain_name plain_name :: template_args_attributes pname)
     | None ->
         (ProcName.of_string default, [])
 
@@ -349,7 +430,7 @@ module StructBridge = struct
         None
 
 
-  let of_sil name (sil_struct : SilStruct.t) =
+  let of_sil ?sil_name name (sil_struct : SilStruct.t) =
     let of_sil_field {SilStruct.name= fieldname; typ; annot} =
       let typ = TypBridge.of_sil typ in
       FieldDeclBridge.of_sil fieldname typ (Annot.Item.is_final annot)
@@ -357,7 +438,10 @@ module StructBridge = struct
     let supers = sil_struct.supers |> List.map ~f:TypeNameBridge.of_sil in
     let fields = SilStruct.(sil_struct.fields @ sil_struct.statics) in
     let fields = List.map ~f:of_sil_field fields in
-    let attributes = of_hack_class_info sil_struct.class_info |> Option.to_list in
+    let attributes =
+      (of_hack_class_info sil_struct.class_info |> Option.to_list)
+      @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
+    in
     {name; supers; fields; attributes}
 end
 
@@ -372,8 +456,12 @@ module ExpBridge = struct
     | Java ->
         JavaClass
           (String.substr_replace_all value ~pattern:"::" ~with_:"." |> JavaClassName.from_string)
-    | C ->
-        SilTyp.Name.C.from_string value
+    | C -> (
+      match TypeName.Hashtbl.find_opt TypeNameBridge.specializations tname with
+      | Some sil_tname ->
+          sil_tname
+      | None ->
+          SilTyp.Name.C.from_string value )
     | _ ->
         L.die InternalError "typename_to_sil not supported for %s" (Lang.to_string lang)
 
@@ -413,7 +501,8 @@ module ExpBridge = struct
             let empty_struct : Struct.t = {name= tname; supers= []; fields= []; attributes= []} in
             TextualDecls.declare_struct decls empty_struct
         | Some struct_ ->
-            StructBridge.of_sil tname struct_ |> TextualDecls.declare_struct decls )
+            StructBridge.of_sil ~sil_name:sil_tname tname struct_
+            |> TextualDecls.declare_struct decls )
 
 
   let rec of_sil decls tenv (e : SilExp.t) =
@@ -1143,7 +1232,8 @@ module ModuleBridge = struct
             match TypeNameBridge.of_sil sil_tname with
             | tname ->
                 if Option.is_none (TextualDecls.get_struct env tname) then
-                  StructBridge.of_sil tname sil_struct |> TextualDecls.declare_struct env
+                  StructBridge.of_sil ~sil_name:sil_tname tname sil_struct
+                  |> TextualDecls.declare_struct env
             | exception Unsupported msg ->
                 L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"
                   SilTyp.Name.pp sil_tname msg ) ;

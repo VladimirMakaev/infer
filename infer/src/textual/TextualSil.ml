@@ -143,6 +143,56 @@ module TypeNameBridge = struct
       SwiftClassName.of_string (F.asprintf "%a" TypeName.pp arg)
 
 
+  (* the C++ template arguments in the text [<arg, ...>], or of the one argument [arg] *)
+  let parse_template_args text : TemplateArg.t list option =
+    let filebuf = TextualLexer.Lexbuf.from_gen (Gen.of_string text) in
+    let lexer = TextualLexer.Lexbuf.with_tokenizer TextualLexer.textual_mainlex filebuf in
+    match
+      MenhirLib.Convert.Simplified.traditional2revised TextualMenhir.template_args_eof lexer
+    with
+    | args ->
+        Some args
+    | exception (TextualMenhir.Error | TextualLexer.LexingError _ | SpecialSyntaxError _) ->
+        None
+
+
+  (* an argument of a C type name: a type name, or the text of another template argument
+     (TemplateArg.to_type_name) *)
+  let template_arg_of_type_name (arg : TypeName.t) : TemplateArg.t option =
+    match TypeName.template_arg_text arg with
+    | Some text -> (
+      match parse_template_args text with Some [arg] -> Some arg | _ -> None )
+    | None when String.equal arg.name.value "nullptr" && List.is_empty arg.args ->
+        Some NullPtr
+    | None ->
+        Some (Type {typ= Struct arg; attributes= []})
+
+
+  (* the SIL type of a template argument, set once TypBridge is defined *)
+  let template_arg_typ_to_sil : (Lang.t -> Typ.annotated -> SilTyp.t) ref =
+    ref (fun _ _ -> L.die InternalError "TypeNameBridge.template_arg_typ_to_sil is not set")
+
+
+  let template_arg_to_sil lang (arg : TemplateArg.t) : SilTyp.template_arg =
+    match arg with
+    | Type typ ->
+        TType (!template_arg_typ_to_sil lang typ)
+    | Int i ->
+        TInt (Z.to_int64 i)
+    | Null ->
+        TNull
+    | NullPtr ->
+        TNullPtr
+    | Opaque ->
+        TOpaque
+    | Structural (typ, value) ->
+        TStructuralValue {typ= !template_arg_typ_to_sil lang typ; value}
+
+
+  (* the mangled names of the C++ class template specializations the module declares
+     ([.mangled] on their declaration), set by [module_to_sil] *)
+  let specialization_mangled : string TypeName.Map.t ref = ref TypeName.Map.empty
+
   (* Textual does not tell a C struct from a C++ class. Clang names every record of a C++
      translation unit a C++ class (unions aside), so a module read as one names its structs so too:
      see [is_cpp_module]. *)
@@ -171,8 +221,19 @@ module TypeNameBridge = struct
     | C, [] ->
         let name = SilTyp.Name.C.from_string value in
         if !cpp_module then cpp_class_name name else name
-    | C, _ ->
-        L.die InternalError "to_sil conversion failed on C type name with non-empty args"
+    | C, _ -> (
+      (* a C++ class template specialization *)
+      match List.map args ~f:template_arg_of_type_name |> Option.all with
+      | Some template_args ->
+          let mangled = TypeName.Map.find_opt typ !specialization_mangled in
+          CppClass
+            { name= QualifiedCppName.of_qual_string value
+            ; template_spec_info=
+                Template {mangled; args= List.map template_args ~f:(template_arg_to_sil lang)}
+            ; is_union= false }
+      | None ->
+          L.die InternalError "to_sil conversion failed on the template arguments of %a" TypeName.pp
+            typ )
     | Rust, _ ->
         SilTyp.Name.C.from_string value
     | Swift, _ ->
@@ -390,6 +451,11 @@ module TypBridge = struct
     SilTyp.mk_ptr void
 end
 
+let () =
+  TypeNameBridge.template_arg_typ_to_sil :=
+    fun lang ({typ; attributes} : Typ.annotated) -> TypBridge.to_sil lang ~attrs:attributes typ
+
+
 module IdentBridge = struct
   let to_sil id =
     try (SilIdent.create SilIdent.knormal) (Ident.to_int id)
@@ -504,6 +570,29 @@ module ProcDeclBridge = struct
         SilProcname.ObjC_Cpp.ObjCClassMethod
 
 
+  (* [.template_args = "<arg, ...>"], with [.template_mangled] when the template's mangled name is
+     not the procedure's own ([""] for none) *)
+  let template_info lang attributes ~procname_mangled : SilTyp.template_spec_info =
+    match List.find_map attributes ~f:Attr.get_template_args with
+    | Some text -> (
+      match TypeNameBridge.parse_template_args text with
+      | Some args ->
+          let mangled =
+            match List.find_map attributes ~f:Attr.get_template_mangled with
+            | Some "" ->
+                None
+            | Some mangled ->
+                Some mangled
+            | None ->
+                procname_mangled
+          in
+          Template {mangled; args= List.map args ~f:(TypeNameBridge.template_arg_to_sil lang)}
+      | None ->
+          NoTemplate )
+    | None ->
+        NoTemplate
+
+
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
   let c_procname_of_unique_name lang t ~plain_name unique_name : SilProcname.t option =
@@ -513,7 +602,10 @@ module ProcDeclBridge = struct
         let* rest = String.chop_prefix unique_name ~prefix:(plain_name ^ "{") in
         let+ mangled = String.chop_suffix rest ~suffix:"}" in
         SilProcname.C
-          (SilProcname.C.c (QualifiedCppName.of_qual_string plain_name) ~mangled NoTemplate)
+          (SilProcname.C.c
+             (QualifiedCppName.of_qual_string plain_name)
+             ~mangled
+             (template_info lang t.attributes ~procname_mangled:(Some mangled)) )
     | Enclosing class_name ->
         let* rest = String.chop_prefix unique_name ~prefix:plain_name in
         let* open_char =
@@ -575,7 +667,9 @@ module ProcDeclBridge = struct
         in
         Some
           (SilProcname.ObjC_Cpp
-             (SilProcname.ObjC_Cpp.make class_name plain_name kind NoTemplate parameters) )
+             (SilProcname.ObjC_Cpp.make class_name plain_name kind
+                (template_info lang t.attributes ~procname_mangled:mangled)
+                parameters ) )
 
 
   let to_sil_tenv ?decls_env lang sourcefile t : SilStruct.tenv_method =
@@ -2111,12 +2205,29 @@ let is_cpp_module (lang : Lang.t) (module_ : Module.t) =
         false )
 
 
+(* the [.mangled] of each C++ class template specialization the module declares *)
+let specialization_mangled (module_ : Module.t) =
+  List.fold module_.decls ~init:TypeName.Map.empty ~f:(fun acc (decl : Module.decl) ->
+      match decl with
+      | Struct {name; attributes} -> (
+        match List.find_map attributes ~f:Attr.get_mangled with
+        | Some mangled ->
+            TypeName.Map.add name mangled acc
+        | None ->
+            acc )
+      | Global _ | Procdecl _ | Proc _ ->
+          acc )
+
+
 let module_to_sil ?locate_proc_errors ?(external_procs = []) lang (module_ : Module.t) decls_env =
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
+  TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
   let result =
     Exn.protect
       ~f:(fun () -> ModuleBridge.to_sil ?locate_proc_errors ~external_procs lang module_ decls_env)
-      ~finally:(fun () -> TypeNameBridge.cpp_module := false)
+      ~finally:(fun () ->
+        TypeNameBridge.cpp_module := false ;
+        TypeNameBridge.specialization_mangled := TypeName.Map.empty )
   in
   match result with
   | (cfgs, tenv), [] ->

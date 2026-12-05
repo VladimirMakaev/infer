@@ -377,6 +377,10 @@ module TypeName : sig
 
   val of_string_no_dot_escape : string -> t
 
+  val of_template_arg_text : string -> t
+
+  val template_arg_text : t -> string option
+
   val sil_string : t
 
   val pp : F.formatter -> t -> unit
@@ -425,6 +429,17 @@ end = struct
     {BaseTypeName.value= str; loc= Location.Unknown} |> from_basename
 
 
+  (* a prefix that no type name has: the rest is the text of a C++ template argument *)
+  let template_arg_prefix = "\001"
+
+  let of_template_arg_text text =
+    {BaseTypeName.value= template_arg_prefix ^ text; loc= Location.Unknown} |> from_basename
+
+
+  let template_arg_text {name= {value}; args} =
+    if List.is_empty args then String.chop_prefix value ~prefix:template_arg_prefix else None
+
+
   let mk_swift_tuple_type_name args = {name= BaseTypeName.swift_tuple_class_name; args}
 
   let mk_swift_type_name ?plain_name mangled_name =
@@ -441,9 +456,13 @@ end = struct
 
   let sil_string = of_string "String"
 
-  let rec pp fmt {name; args} =
-    if List.is_empty args then BaseTypeName.pp fmt name
-    else F.fprintf fmt "%a<%a>" BaseTypeName.pp name (Pp.comma_seq pp) args
+  let rec pp fmt ({name; args} as t) =
+    match template_arg_text t with
+    | Some text ->
+        F.pp_print_string fmt text
+    | None ->
+        if List.is_empty args then BaseTypeName.pp fmt name
+        else F.fprintf fmt "%a<%a>" BaseTypeName.pp name (Pp.comma_seq pp) args
 
 
   module Hashtbl = Hashtbl.Make (T)
@@ -854,6 +873,31 @@ module Attr = struct
 
   let mk_plain_name name = {name= "plain_name"; values= [name]; loc= Location.Unknown}
 
+  let mk_mangled mangled = {name= "mangled"; values= [mangled]; loc= Location.Unknown}
+
+  let get_mangled attr =
+    if String.equal attr.name "mangled" then match attr.values with [m] -> Some m | _ -> None
+    else None
+
+
+  let mk_template_args text = {name= "template_args"; values= [text]; loc= Location.Unknown}
+
+  let mk_template_mangled mangled =
+    {name= "template_mangled"; values= [mangled]; loc= Location.Unknown}
+
+
+  let get_template_mangled attr =
+    if String.equal attr.name "template_mangled" then
+      match attr.values with [m] -> Some m | _ -> None
+    else None
+
+
+  let get_template_args attr =
+    if String.equal attr.name "template_args" then
+      match attr.values with [text] -> Some text | _ -> None
+    else None
+
+
   let mk_method_offset offset =
     {name= "method_offset"; values= [Int.to_string offset]; loc= Location.Unknown}
 
@@ -1026,6 +1070,41 @@ module Typ = struct
   let any_type_llvm = Struct TypeName.{name= BaseTypeName.swift_any_type_name; args= []}
 
   let any_type_swift = Struct (TypeName.mk_swift_type_name BaseTypeName.swift_any_type_name.value)
+end
+
+module TemplateArg = struct
+  type t =
+    | Type of Typ.annotated
+    | Int of Z.t
+    | Null
+    | NullPtr
+    | Opaque
+    | Structural of Typ.annotated * string
+
+  let pp fmt = function
+    | Type typ ->
+        Typ.pp_annotated fmt typ
+    | Int i ->
+        Z.pp_print fmt i
+    | Null ->
+        F.pp_print_string fmt "null"
+    | NullPtr ->
+        F.pp_print_string fmt "nullptr"
+    | Opaque ->
+        F.pp_print_string fmt "?"
+    | Structural (typ, value) ->
+        F.fprintf fmt "%a: %S" Typ.pp_annotated typ value
+
+
+  let pp_list fmt args = F.fprintf fmt "<%a>" (Pp.comma_seq pp) args
+
+  let to_type_name = function
+    | Type {typ= Struct name; attributes= []} ->
+        name
+    | NullPtr ->
+        TypeName.of_string_no_dot_escape "nullptr"
+    | arg ->
+        TypeName.of_template_arg_text (F.asprintf "%a" pp arg)
 end
 
 module Ident : sig

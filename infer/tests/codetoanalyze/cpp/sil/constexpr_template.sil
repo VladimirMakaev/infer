@@ -10,13 +10,13 @@
 
 declare .plain_name = "foo" `foo{972177164323193218}`(int) : int
 
-declare .plain_name = "X" X.`X{3913387444002231410}`(*X) : void
+declare .plain_name = "X" X<3>.`X{3913387444002231410}`(*X<3>) : void
 
-declare .plain_name = "isZero" X.`isZero(16961005656654970803)`(.lvalue_reference *X) : int<bool>
+declare .plain_name = "isZero" X<3>.`isZero(16961005656654970803)`(.lvalue_reference *X<3>) : int<bool>
 
 declare .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(.lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
-type X = {}
+type X<3> = {}
 
 type `lambda_constexpr_template.cpp:22_HASH` = {}
 
@@ -28,13 +28,13 @@ define .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`opera
       
 } @[22:11]
 
-define .plain_name = "X" X.`X{3913387444002231410}`(this: *X) : void {
+define .plain_name = "X" X<3>.`X{3913387444002231410}`(this: *X<3>) : void {
   #node_1: @[11:8]
       ret null @[11:8]
       
 } @[11:8]
 
-define .plain_name = "isZero" X.`isZero(16961005656654970803)`(this: *X) : int<bool> {
+define .plain_name = "isZero" X<3>.`isZero(16961005656654970803)`(this: *X<3>) : int<bool> {
   #node_1: @[12:3]
       jmp node_4, node_5 @[12:3]
       
@@ -63,15 +63,15 @@ define .plain_name = "isZero" X.`isZero(16961005656654970803)`(this: *X) : int<b
 } @[12:3]
 
 define .plain_name = "use_template" `use_template{9163833922682070205}`() : int {
-  local x: X
+  local x: X<3>
   #node_5: @[16:3]
-      _ = __sil_metadata_variable_lifetime_begins(&x, <X>) @[16:3]
-      n2 = X.`X{3913387444002231410}`(&x) @[16:8]
+      _ = __sil_metadata_variable_lifetime_begins(&x, <X<3>>) @[16:3]
+      n2 = X<3>.`X{3913387444002231410}`(&x) @[16:8]
       jmp node_3 @[16:8]
       
   #node_3: @[17:3]
-      n0:X = load &x @[17:10]
-      n1 = X.`isZero(16961005656654970803)`(&x) @[17:10]
+      n0:X<3> = load &x @[17:10]
+      n1 = X<3>.`isZero(16961005656654970803)`(&x) @[17:10]
       jmp node_4 @[17:10]
       
   #node_4: @[17:3]

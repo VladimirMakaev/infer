@@ -116,6 +116,13 @@ module TypeName : sig
 
   val of_string_no_dot_escape : string -> t
 
+  val of_template_arg_text : string -> t
+  (** a C++ template argument that is not a type name ([int], [3], [?], ...), kept as its Textual
+      text and printed as it is: see [TemplateArg] *)
+
+  val template_arg_text : t -> string option
+  (** the text of a type name built by [of_template_arg_text] *)
+
   val mk_swift_tuple_type_name : t list -> t
 
   val mk_rust_tuple_type_name : t list -> t
@@ -334,6 +341,21 @@ module Attr : sig
 
   val mk_plain_name : string -> t
 
+  val mk_mangled : string -> t
+  (** the mangled name of a C++ class template specialization, on its declaration *)
+
+  val get_mangled : t -> string option
+
+  val mk_template_args : string -> t
+  (** the C++ template arguments of a procedure, as [<arg, ...>] (see [TemplateArg]) *)
+
+  val get_template_args : t -> string option
+
+  val mk_template_mangled : string -> t
+  (** the mangled name of a procedure's template, when it is not the procedure's own *)
+
+  val get_template_mangled : t -> string option
+
   val mk_method_offset : int -> t
 
   val get_plain_name : t -> string option
@@ -423,6 +445,26 @@ module Typ : sig
   val any_type_swift : t
 
   val is_pointer : t -> bool
+end
+
+(** A C++ template argument, written as an argument of a C type name ([X<int, 3>]) or in the
+    [.template_args] of a procedure ([.template_args = "<int, 3>"]) *)
+module TemplateArg : sig
+  type t =
+    | Type of Typ.annotated
+    | Int of Z.t
+    | Null  (** [null] *)
+    | NullPtr  (** [nullptr] *)
+    | Opaque  (** [?] *)
+    | Structural of Typ.annotated * string  (** [typ: "value"] *)
+
+  val pp : F.formatter -> t -> unit
+
+  val pp_list : F.formatter -> t list -> unit
+  (** [<arg, ...>] *)
+
+  val to_type_name : t -> TypeName.t
+  (** a type argument that is a type name is that type name; any other argument is its text *)
 end
 
 module Ident : sig

@@ -159,11 +159,11 @@ define f(x: int) : int {
 
 let%expect_test "a file rejected after a procedure is declared reports every error" =
   (* [bad] becomes a declaration; then the translation to SIL rejects the file with an error outside
-     any procedure (a C type name with arguments) *)
+     any procedure (a Java type name with arguments; a C type name may have template arguments) *)
   let out =
     translate_to_string
       {|
-.source_language = "C"
+.source_language = "java"
 
 type S<T> = {f: int}
 
@@ -179,7 +179,7 @@ define bad() : void {
   [%expect
     {|
     rejected: SIL: Consistency Error: function missing which can be called with 0 arguments is not declared in p.sil at line 8, column 11
-    rejected: Textual: Transformation Error: to_sil conversion failed on C type name with non-empty args in p.sil at <unknown location>
+    rejected: Textual: Transformation Error: to_sil conversion failed on Java type name with non-empty args in p.sil at <unknown location>
     |}]
 
 
