@@ -2680,6 +2680,14 @@ module Mem = struct
 
   let is_reachable = function Reachable _ -> true | _ -> false
 
+  (** measurement only: the number of abstract locations the memory maps *)
+  let size : _ t0 -> int = function
+    | Reachable m ->
+        MemPure.cardinal m.MemReach.mem_pure
+    | Unreachable | ExcRaised ->
+        0
+
+
   let exc_raised : t = ExcRaised
 
   let leq ~lhs ~rhs =

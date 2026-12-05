@@ -496,6 +496,9 @@ module Mem : sig
 
   val unset_oenv : t -> no_oenv_t
 
+  val size : _ t0 -> int
+  (** measurement only: the number of abstract locations the memory maps *)
+
   include AbstractDomain.S with type t := t
 
   val pp : Format.formatter -> _ t0 -> unit

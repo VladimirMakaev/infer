@@ -77,6 +77,7 @@ module TransferFunctions = struct
     in
     let copy_reachable_locs_from locs mem =
       let copy loc acc =
+        Timer.count_step Timer.BoCalleeLocs ;
         Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc ~f:(fun v ->
             let locs = PowLoc.subst_loc loc eval_locpath in
             let locs =
@@ -467,7 +468,7 @@ module TransferFunctions = struct
     Dom.Mem.add_unknown ret ~location mem |> forget_c_strlen_of_args ~location args
 
 
-  let exec_instr :
+  let exec_instr_aux :
          Dom.Mem.t
       -> analysis_data
       -> CFG.Node.t
@@ -625,6 +626,20 @@ module TransferFunctions = struct
           | UnevaluatedMention _
           | VariableLifetimeBegins _ ) ->
           mem
+
+
+  (** measurement only: also counts the abstract locations of the memory after the transfer *)
+  let exec_instr :
+         Dom.Mem.t
+      -> analysis_data
+      -> CFG.Node.t
+      -> ProcCfg.InstrNode.instr_index
+      -> Sil.instr
+      -> Dom.Mem.t =
+   fun mem analysis_data node idx instr ->
+    let post = exec_instr_aux mem analysis_data node idx instr in
+    Timer.count_steps Timer.BoMemLocs (Dom.Mem.size post) ;
+    post
 
 
   let pp_session_name node fmt = F.fprintf fmt "bufferoverrun %a" CFG.Node.pp_id (CFG.Node.id node)

@@ -67,6 +67,66 @@ let register_file_callback checker language (callback : file_callback_t) =
   file_callbacks_rev := {checker; language; callback} :: !file_callbacks_rev
 
 
+(** Measurement only: when the [M1_STEPS_DIR] environment variable names a directory, one line per
+    checker run with the steps a deterministic per-procedure budget would charge (see
+    {!Timer.steps}). Nothing is enforced and nothing else changes. One file per process. *)
+let steps_channel : (int * Out_channel.t) option ref = ref None
+
+(** read once at module initialisation, see [Timer.sample_resources] *)
+let steps_dir = Sys.getenv "M1_STEPS_DIR"
+
+(** set when writing failed once: the error is printed once and recording stops in this process, so
+    a partial harvest is visible instead of silently thinned *)
+let steps_failed = ref false
+
+let steps_out () =
+  match steps_dir with
+  | None ->
+      None
+  | Some _ when !steps_failed ->
+      None
+  | Some dir -> (
+      let pid = Pid.to_int (IUnix.getpid ()) in
+      match !steps_channel with
+      | Some (p, oc) when Int.equal p pid ->
+          Some oc
+      | _ ->
+          let file =
+            Printf.sprintf "%s/steps-%s-%d.tsv" dir (Utils.string_crc_hex32 Config.results_dir) pid
+          in
+          let oc = Out_channel.create ~append:true file in
+          Out_channel.output_string oc
+            (Printf.sprintf "#results_dir\t%s\targv\t%s\n" Config.results_dir
+               (String.concat ~sep:" " (Array.to_list (Sys.get_argv ()))) ) ;
+          steps_channel := Some (pid, oc) ;
+          Some oc )
+
+
+let one_field s = String.map s ~f:(function '\t' | '\n' -> ' ' | c -> c)
+
+let record_steps analysis_req checker proc_name source_file pp_specialization (steps : Timer.steps)
+    =
+  try
+    Option.iter (steps_out ()) ~f:(fun oc ->
+        Out_channel.output_string oc
+          (F.asprintf "%s\t%s\t%d\t%d\t%d\t%.6f\t%.6f\t%.0f\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n"
+             (Checker.get_id checker) steps.outcome steps.disjunct_instr steps.instr
+             steps.callee_pre_post steps.wall_s steps.cpu_s steps.minor_words
+             (one_field (SourceFile.to_string source_file))
+             (Utils.string_crc_hex32 (Procname.to_unique_id proc_name))
+             (one_field (Procname.to_string proc_name))
+             (one_field (F.asprintf "%t" pp_specialization))
+             (one_field (AnalysisRequest.show analysis_req))
+             steps.bo_mem_locs steps.bo_callee_locs ) ;
+        Out_channel.flush oc )
+  with (Sys_error _ | Unix.Unix_error _) as exn ->
+    steps_failed := true ;
+    prerr_endline
+      (F.asprintf "M1_STEPS_DIR: recording stopped in process %d: %a"
+         (Pid.to_int (IUnix.getpid ()))
+         Exn.pp exn )
+
+
 let iterate_procedure_callbacks analysis_req ?specialization ({Summary.proc_name} as summary)
     proc_desc =
   let procedure_language = Procname.get_language proc_name in
@@ -102,6 +162,9 @@ let iterate_procedure_callbacks analysis_req ?specialization ({Summary.proc_name
                 () ) ) ;
         let summary =
           Timer.time (Checker checker)
+            ~on_steps:
+              (record_steps analysis_req checker proc_name
+                 (Procdesc.get_attributes proc_desc).translation_unit pp_specialization )
             ~f:(fun () -> callback ?specialization {summary; proc_desc})
             ~on_timeout:(fun span ->
               L.debug Analysis Quiet "TIMEOUT in %s after %fs of CPU time analyzing %a:%a%t@\n"
