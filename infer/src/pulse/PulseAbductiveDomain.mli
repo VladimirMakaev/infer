@@ -540,13 +540,16 @@ val fold_pointer_targets :
      | `Malloc of AbstractValue.t * ValueHistory.t ]
   -> Typ.t
   -> Location.t
+  -> ?filter_name:(Typ.name -> bool)
+  -> ?filter_field:(Fieldname.t -> bool)
   -> f:(AbstractValue.t * ValueHistory.t -> t -> t)
   -> t
   -> t
 (** Call the provided [f] on each address in memory corresponding to a field in the struct (or
     primitive value) starting at the provided address. Also deals with nested struct values. Each
     address is reused if already present, or created in the heap (or stack if the address comes from
-    a [`LocalDecl]) before calling [f]. *)
+    a [`LocalDecl]) before calling [f]. A record whose name fails [filter_name] is not entered, and
+    a field that fails [filter_field] is skipped with everything it contains. *)
 
 val initialize_array_after_store :
      ?initialize_backing:bool

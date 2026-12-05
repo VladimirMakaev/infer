@@ -1921,7 +1921,8 @@ end)
 
 let rec fold_pointer_targets tenv timestamp src typ location ?(visited = PointerTargetSet.empty)
     ?(visited_types = Typ.Name.Set.empty) ?(fields_prefix = RevList.empty) ~f
-    ?(filter_name = fun _ -> true) ?(filter_struct = fun _ -> true) astate =
+    ?(filter_name = fun _ -> true) ?(filter_struct = fun _ -> true) ?(filter_field = fun _ -> true)
+    astate =
   match typ.Typ.desc with
   | Tint _ | Tfloat _ | Tptr _ ->
       let astate, addr_hist = get_pointer_target timestamp src location astate in
@@ -1945,8 +1946,11 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
           let visited = PointerTargetSet.add target visited in
           let visited_types = Typ.Name.Set.add name visited_types in
           List.fold fields ~init:astate ~f:(fun astate {Struct.name= field; typ= field_typ} ->
-              if Fieldname.is_internal field || Fieldname.is_capture_field_in_closure field then
-                astate
+              if
+                Fieldname.is_internal field
+                || Fieldname.is_capture_field_in_closure field
+                || not (filter_field field)
+              then astate
               else
                 let field_access = Access.FieldAccess field in
                 let fields = RevList.cons field fields_prefix in
@@ -1971,7 +1975,7 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
                 fold_pointer_targets tenv timestamp
                   (`Malloc (field_addr, history))
                   field_typ location ~visited ~visited_types ~fields_prefix:fields astate ~f
-                  ~filter_name ~filter_struct ) )
+                  ~filter_name ~filter_struct ~filter_field ) )
   | Tarray _ | Tvoid | Tfun _ | TVar _ ->
       (* We ignore tricky types to mark uninitialized addresses. *)
       astate
@@ -2098,10 +2102,10 @@ let initialize_array_after_store ?(initialize_backing = true) ~tenv ~element_typ
                 astate ) )
 
 
-let fold_pointer_targets tenv path src typ location ~f astate =
+let fold_pointer_targets tenv path src typ location ?filter_name ?filter_field ~f astate =
   fold_pointer_targets tenv path.PathContext.timestamp
     (canon_pointer_source' astate src)
-    typ location
+    typ location ?filter_name ?filter_field
     ~f:(fun addr_hist astate -> f (downcast_fst addr_hist) astate)
     astate
 

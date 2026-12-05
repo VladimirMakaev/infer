@@ -903,13 +903,14 @@ end
    the suite exercises it; folly::Function's [Data data_] is the one such member here, a
    single-scalar-field wrapper [set_uninitialized] stops at. Passing the two filters was measured
    to change nothing (PASS 3/3), so tighten this if the gap ever acquires a reader. *)
-let initialize_declared_fields (this, hist) callee_procname {path; location; analysis_data} astate =
+let initialize_declared_fields ?filter_name ?filter_field (this, hist) callee_procname
+    {path; location; analysis_data} astate =
   match Procname.get_class_type_name callee_procname with
   | Some class_name ->
       let typ = Typ.mk (Tstruct class_name) in
       AbductiveDomain.fold_pointer_targets analysis_data.InterproceduralAnalysis.tenv path
         (`Malloc (this, hist))
-        typ location
+        typ location ?filter_name ?filter_field
         ~f:(fun (addr, _) astate -> AbductiveDomain.AddressAttributes.initialize addr astate)
         astate
   | None ->
@@ -4450,12 +4451,43 @@ module GenericMapCollection = struct
         ret same_source
 
 
+  (* The map is represented by its backing fields, so the members of its table -- chunks, values,
+     sizes -- are never written. Every F14 constructor, copy and move included, initialises those
+     members, so record that, as [Function.assign] does: a [?:] branch temporary is copied field by
+     field by the frontend, and that read is outside every model. Only storage declared by folly is
+     claimed. The hasher, key equality and allocator the map stores by value belong to the user,
+     whose constructors may leave a member unset, so they keep the marking they had. *)
+  let initialize_table_members map callee_procname model_data astate =
+    let user_types =
+      match Procname.get_class_type_name callee_procname with
+      | Some (CppClass {template_spec_info= Template {args}}) ->
+          List.filter_map args ~f:(function
+            | Typ.TType {desc= Tstruct name} ->
+                Some name
+            | _ ->
+                None )
+      | _ ->
+          []
+    in
+    let is_owned name =
+      ( match QualifiedCppName.to_list (Typ.Name.qual_name name) with
+        | "folly" :: _ ->
+            true
+        | _ ->
+            false )
+      && not (List.mem user_types name ~equal:Typ.Name.equal)
+    in
+    initialize_declared_fields ~filter_name:is_owned
+      ~filter_field:(fun field -> is_owned (Fieldname.get_class_name field))
+      map callee_procname model_data astate
+
+
   let constructor map_t classname map args =
     let open PulseModelsDSL.Syntax in
     let desc = Format.asprintf "%a::%s" Invalidation.pp_map_type map_t classname in
     start_named_model desc
     @@ fun () ->
-    let* {callee_procname} = get_data in
+    let* ({callee_procname} as model_data) = get_data in
     let* () =
       match args with
       | source :: _ ->
@@ -4476,7 +4508,8 @@ module GenericMapCollection = struct
       | _ ->
           ret ()
     in
-    reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+    exec_command (initialize_table_members map.FuncArg.arg_payload callee_procname model_data)
+    @@> reset_backing_fields_dsl map @@> forget_key_membership_dsl map
 
 
   let invalidate_references_dsl map_t map_f ({FuncArg.arg_payload} as map) :
