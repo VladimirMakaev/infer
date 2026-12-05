@@ -595,10 +595,45 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
+(* DIAGNOSTIC ONLY (w-import-copy-source-obs, never committed) *)
+let diag_match ?pname () =
+  match (Sys.getenv "INFER_DIAG_COPY", Sys.getenv "INFER_DIAG_OUT") with
+  | Some sub, Some out ->
+      let pn =
+        match pname with
+        | Some pn ->
+            Procname.to_string pn
+        | None ->
+            AnalysisState.get_node ()
+            |> Option.value_map ~default:"?" ~f:(fun n ->
+                Procname.to_string (Procdesc.Node.get_proc_name n) )
+      in
+      if String.is_substring pn ~substring:sub then Some (pn, out) else None
+  | _ ->
+      None
+
+
+let diag_print out s =
+  Out_channel.with_file ~append:true out ~f:(fun oc -> Out_channel.output_string oc s)
+
+
+let diag_node () =
+  AnalysisState.get_node ()
+  |> Option.value_map ~default:"?" ~f:(fun n -> F.asprintf "%a" Procdesc.Node.pp n)
+
+
 let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
+  ( match diag_match ~pname () with
+  | Some (pn, out) ->
+      diag_print out
+        (F.asprintf "REPORT %s intermediates_only=%b has_dropped=%b@\n%a@\n" pn intermediates_only
+           (PulseNonDisjunctiveDomain.has_dropped_disjuncts non_disj_astate)
+           PulseNonDisjunctiveDomain.pp non_disj_astate )
+  | None ->
+      () ) ;
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
   if is_not_implicit_or_copy_ctor_assignment pname then
@@ -2902,9 +2937,30 @@ module PulseTransferFunctions = struct
           analysis_data cfg_node instr )
 
 
-  let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
+  let remember_dropped_disjuncts dropped non_disj =
+    ( match diag_match () with
+    | Some (pn, out) when not (List.is_empty dropped) ->
+        let n_exec = List.count dropped ~f:(fun (e, _) -> ExecutionDomain.is_executable e) in
+        diag_print out
+          (F.sprintf "DROP %s node=%s executable=%d stopped=%d\n" pn (diag_node ()) n_exec
+             (List.length dropped - n_exec) )
+    | _ ->
+        () ) ;
+    NonDisjDomain.remember_dropped_disjuncts dropped non_disj
 
   let non_disj_of_non_executable disjuncts non_disj =
+    ( match diag_match () with
+    | Some (pn, out) ->
+        let all_exit =
+          List.for_all disjuncts ~f:(function
+            | ExecutionDomain.Stopped (ExitProgram _), _ -> true
+            | _ -> false )
+        in
+        diag_print out
+          (F.sprintf "NONEXEC %s node=%s n=%d all_exit=%b\n" pn (diag_node ())
+             (List.length disjuncts) all_exit )
+    | None ->
+        () ) ;
     if
       List.for_all disjuncts ~f:(function
         | ExecutionDomain.Stopped (ExitProgram _), _ ->
