@@ -400,7 +400,8 @@ std::string* touched_other_string = nullptr;
 void touch_other_string() {
   if (touched_other_string) (*touched_other_string)[0] = 'X';
 }
-void foreign_allocator_changes_string_bad() {
+// FP_copy: the copy into expected is needed, but the allocator's write to a is not seen
+void FP_copy_foreign_allocator_changes_string_bad() {
   std::string a("a string long enough to require an allocation rather than small string storage");
   std::string expected(a);
   touched_other_string = &a;

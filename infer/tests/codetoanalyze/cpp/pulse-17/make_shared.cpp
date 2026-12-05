@@ -238,7 +238,8 @@ std::unique_ptr<int> get_unique_ptr_from_shared(std::shared_ptr<int> s_ptr) {
   return std::unique_ptr<int>(s_ptr.get());
 }
 
-int doubly_managed_ptr_bad() {
+// FP_copy: std::move(s_ptr) would free the pointee before u_ptr is dereferenced
+int FP_copy_doubly_managed_ptr_bad() {
   std::shared_ptr<int> s_ptr = std::make_shared<int>(42);
   std::unique_ptr<int> u_ptr = get_unique_ptr_from_shared(s_ptr);
   // u_ptr and s_ptr manage the same pointer, which is deleted twice
