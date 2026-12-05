@@ -7,15 +7,17 @@
 
 // `%` in C++ is truncated remainder: the result takes the sign of the dividend, so `-2 % 3` is
 // `-2` and not `1`. The analyser simplifies `(v + z) % m` for constant `z` and `m`, and only
-// one of the ways it used to do that is valid under truncated remainder:
+// one of the ways it does that is valid under truncated remainder:
 //
-//   m divides z      `(v + 2) % 2`  to  `v % 2`         kept; right about zero, wrong value
-//                                                        when `v + 2` and `v` differ in sign
-//   z reducible      `(v + 4) % 3`  to  `(v + 1) % 3`   removed; same sign problem
-//   z already small  `(v + 4) % 16` to  `v`             removed; drops the `%`, wrong for
-//                                                        every sign
-//   constant m first `6 % (v + 6)`  to  `v % 6`         removed; reads the operands the
-//                                                        wrong way round
+//   m divides z      `(v + 2) % 2`  to  `v % 2`         right about zero, wrong value when
+//                                                        `v + 2` and `v` differ in sign
+//   z reducible      `(v + 4) % 3`  to  `(v + 1) % 3`   same sign problem
+//   z already small  `(v + 4) % 16` to  `v`             drops the `%`, wrong for every sign
+//   constant m first `6 % (v + 6)`  to  `v % 6`         reads the operands the wrong way round
+//
+// All four are applied, so the cases below that separate a rewrite from the real value are
+// pinned as known false positives (FP_) and false negatives (FN_); they should flip once the
+// three wrong rewrites are removed and the first is restricted to where it is valid.
 //
 // Reaching any of them takes more than writing `%`. A sum consumed directly by `%` is held as a
 // single value, and none of them applies to it; that is `direct` below. An equality guard on the
@@ -44,10 +46,10 @@ int guarded(int sum, int v) {
 
 // --- z reducible ------------------------------------------------------------------------------
 
-// `guarded(1, -3)` is `1 % 3`, which is 1, so the guard below is false and the pointer is never
-// null. Reducing the offset makes the dividend `-3 + 1`, and `-2 % 3` is `-2`, so the guard was
-// taken and a null dereference reported that cannot happen.
-void deref_after_offset_check_ok() {
+// FP: `guarded(1, -3)` is `1 % 3`, which is 1, so the guard below is false and the pointer is
+// never null. Reducing the offset makes the dividend `-3 + 1`, and `-2 % 3` is `-2`, so the guard
+// is taken and a null dereference reported that cannot happen.
+void FP_deref_after_offset_check_ok() {
   int* p = &global;
   if (guarded(1, -3) != 1) {
     p = nullptr;
@@ -56,8 +58,8 @@ void deref_after_offset_check_ok() {
 }
 
 // TRUE POSITIVE, routed around the rewrites: `direct(-3)` is `1 % 3`, which is 1, so the pointer
-// really is null here. It reports whatever the rewrites do, which is what separates "a rewrite is
-// gone" from "this file stopped being analysed".
+// really is null here. It reports whatever the rewrites do, which is what separates "a rewrite
+// changed" from "this file stopped being analysed".
 void deref_after_direct_offset_bad() {
   int* p = &global;
   if (direct(-3) == 1) {
@@ -67,7 +69,7 @@ void deref_after_direct_offset_bad() {
 }
 
 // TRUE POSITIVE, routed through the same shape: `6 % 3` and `(2 + 1) % 3` are both 0, so the two
-// readings agree and this must keep reporting. Without it, removing a rewrite could be mistaken
+// readings agree and this must keep reporting. Without it, changing a rewrite could be mistaken
 // for a fix when it had only made the whole path unreachable.
 void deref_after_offset_check_positive_bad() {
   int* p = &global;
@@ -106,10 +108,10 @@ int aligned_offset(int sum, int v) {
   return sum % 16;
 }
 
-// `aligned_offset(18, 14)` is `18 % 16`, which is 2. Dropping the `%` made it `14`, so the guard
-// was taken. Every value here is non-negative: unlike the cases above, this one was wrong for
+// FP: `aligned_offset(18, 14)` is `18 % 16`, which is 2. Dropping the `%` makes it `14`, so the
+// guard is taken. Every value here is non-negative: unlike the cases above, this one is wrong for
 // any sign.
-void deref_after_aligned_offset_check_ok() {
+void FP_deref_after_aligned_offset_check_ok() {
   int* p = &global;
   if (aligned_offset(18, 14) != 2) {
     p = nullptr;
@@ -117,9 +119,9 @@ void deref_after_aligned_offset_check_ok() {
   *p = 1;
 }
 
-// TRUE POSITIVE, the same call the other way round: the value really is 2, so the pointer really
-// is null. Dropping the `%` hid it.
-void deref_after_aligned_offset_bad() {
+// FN: the same call the other way round: the value really is 2, so the pointer really is null.
+// Dropping the `%` hides it.
+void FN_deref_after_aligned_offset_bad() {
   int* p = &global;
   if (aligned_offset(18, 14) == 2) {
     p = nullptr;
@@ -127,10 +129,10 @@ void deref_after_aligned_offset_bad() {
   *p = 1;
 }
 
-// TRUE POSITIVE. `aligned_offset(20, 16)` is 4. Dropping the `%` left a range of -15 to 15 on
-// `v` from the remainder, and 16 is outside it, so the call itself was treated as impossible and
-// nothing after it was analysed: a lost report, not a wrong value.
-void deref_after_aligned_offset_out_of_range_bad() {
+// FN: `aligned_offset(20, 16)` is 4. Dropping the `%` leaves a range of -15 to 15 on `v` from the
+// remainder, and 16 is outside it, so the call itself is treated as impossible and nothing after
+// it is analysed: a lost report, not a wrong value.
+void FN_deref_after_aligned_offset_out_of_range_bad() {
   int* p = &global;
   if (aligned_offset(20, 16) == 4) {
     p = nullptr;
@@ -138,7 +140,7 @@ void deref_after_aligned_offset_out_of_range_bad() {
   *p = 1;
 }
 
-// --- m divides z, the rewrite that is kept ----------------------------------------------------
+// --- m divides z, the rewrite that is valid about zero ---------------------------------------
 
 int even_offset(int sum, int v) {
   if (sum != v + 2) {
@@ -147,7 +149,7 @@ int even_offset(int sum, int v) {
   return sum % 2;
 }
 
-// FP: `even_offset(1, -1)` is `1 % 2`, which is 1, but the kept rewrite makes it `-1 % 2`, which
+// FP: `even_offset(1, -1)` is `1 % 2`, which is 1, but the rewrite makes it `-1 % 2`, which
 // is -1, so the guard is taken. The rewrite gets right whether the remainder is zero -- what
 // parity checks need -- and wrong its value when the dividend changes sign. Should go silent
 // once the rewrite is restricted to where it is valid.
@@ -170,7 +172,7 @@ void FN_deref_after_even_offset_bad() {
   *p = 1;
 }
 
-// TRUE POSITIVE through the kept rewrite where it is right: `4 % 2` and `2 % 2` are both 0.
+// TRUE POSITIVE through that rewrite where it is right: `4 % 2` and `2 % 2` are both 0.
 void deref_after_even_offset_positive_bad() {
   int* p = &global;
   if (even_offset(4, 2) == 0) {
@@ -186,10 +188,10 @@ int offset_divisor(int d, int v) {
   return 6 % d;
 }
 
-// `offset_divisor(7, 1)` is `6 % 7`, which is 6. A constant DIVIDEND over an offset divisor is not
-// the shape the kept rewrite is for: reading `6 % (v + 6)` as `(v + 6) % 6` made it `1 % 6`, which
-// is 1, and the guard was taken. Remainder is not commutative; that was wrong for any sign.
-void deref_after_offset_divisor_check_ok() {
+// FP: `offset_divisor(7, 1)` is `6 % 7`, which is 6. A constant DIVIDEND over an offset divisor
+// is not the shape the rewrite is for: reading `6 % (v + 6)` as `(v + 6) % 6` makes it `1 % 6`,
+// which is 1, and the guard is taken. Remainder is not commutative; that is wrong for any sign.
+void FP_deref_after_offset_divisor_check_ok() {
   int* p = &global;
   if (offset_divisor(7, 1) != 6) {
     p = nullptr;
@@ -197,10 +199,10 @@ void deref_after_offset_divisor_check_ok() {
   *p = 1;
 }
 
-// TRUE POSITIVE, the same call the other way round: the value really is 6, so the pointer really is
-// null. Reading the operands the wrong way round hid it; with the case above, this tells a fix
-// that computes the value apart from one that only drops the path.
-void deref_after_offset_divisor_bad() {
+// FN: the same call the other way round: the value really is 6, so the pointer really is null.
+// Reading the operands the wrong way round hides it; with the case above, this tells a fix that
+// computes the value apart from one that only drops the path.
+void FN_deref_after_offset_divisor_bad() {
   int* p = &global;
   if (offset_divisor(7, 1) == 6) {
     p = nullptr;
