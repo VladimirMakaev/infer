@@ -1395,6 +1395,7 @@ codetoanalyze/cpp/pulse/uninit.cpp, read_in_callee_after_unknown_call_then_assig
 codetoanalyze/cpp/pulse/uninit.cpp, uninit_same_line_same_name_bad, 1, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `x` declared here,read to uninitialized value occurs here]
 codetoanalyze/cpp/pulse/uninit.cpp, uninit_diff_line_same_name_bad, 4, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `y` declared here,read to uninitialized value occurs here]
 codetoanalyze/cpp/pulse/uninit_atomic_struct_conversion.cpp, uninit_atomic_struct_conversion::field_really_uninitialized_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `pid` created,read to uninitialized value occurs here]
+codetoanalyze/cpp/pulse/uninit_recency_limit.cpp, recency_limit_eviction::callee_edges_below_limit_keep_y_bad, 3, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [struct field address `y` created,read to uninitialized value occurs here]
 codetoanalyze/cpp/pulse/uninit_tracking.cpp, uninit_tracking::scalar_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `value` declared here,read to uninitialized value occurs here]
 codetoanalyze/cpp/pulse/uninit_tracking.cpp, uninit_tracking::array_no_write_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `values` declared here,read to uninitialized value occurs here]
 codetoanalyze/cpp/pulse/uninit_tracking.cpp, uninit_tracking::array_partial_bad, 0, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `values` declared here,read to uninitialized value occurs here]
