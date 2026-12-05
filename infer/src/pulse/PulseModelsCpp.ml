@@ -1086,70 +1086,56 @@ module ConditionVariable = struct
     && String.equal (Fieldname.get_field_name field) (Mangled.to_string Mangled.this)
 
 
-  (** The closure's capture cells and the [this] binding belong to the predicate. Keep those
-      addresses stable, but overwrite the mutable cells reachable from the captured values while the
-      lock is released. Old cell contents may be released by another thread. *)
-  let havoc_predicate_state {analysis_data= {tenv}; path; location} predicate_procname hist pred
-      astate =
-    let closure =
-      Memory.find_edge_opt pred Dereference astate
-      |> Option.map ~f:fst
-      |> Option.filter ~f:(fun closure ->
-          Memory.exists_edge closure astate ~f:(function FieldAccess _, _ -> true | _ -> false) )
-      |> Option.value ~default:pred
+  (** While [wait] has released the lock, other threads can change anything that the predicate can
+      reach. Each field of the predicate's closure (or of the function object) is a cell that holds
+      a captured value: we havoc what the captured values point to but keep the cells, which belong
+      to the predicate. A captured object stays allocated, as the predicate still reads it, unless a
+      captured object points to it, directly or not: that object may own it, and the havoc drops the
+      reference. [this] is captured by reference, as the address of the [this] variable, which
+      cannot be re-bound: we start from the object it points to and keep the variable. *)
+  let havoc_predicate_state ~desc hist pred astate =
+    let closure = Memory.find_edge_opt pred Dereference astate |> Option.map ~f:fst in
+    let kept, roots =
+      List.fold (pred :: Option.to_list closure) ~init:(AbstractValue.Set.empty, [])
+        ~f:(fun acc obj ->
+          Memory.fold_edges obj astate ~init:acc
+            ~f:(fun ((kept, roots) as acc) (access, (cell, _)) ->
+              match (access, Memory.find_edge_opt cell Dereference astate) with
+              | FieldAccess field, Some (this_var, _) when is_this_captured_by_ref field ->
+                  let roots =
+                    Memory.find_edge_opt this_var Dereference astate
+                    |> Option.fold ~init:roots ~f:(fun roots (this, _) -> this :: roots)
+                  in
+                  (AbstractValue.Set.add cell kept |> AbstractValue.Set.add this_var, roots)
+              | FieldAccess _, Some (captured, _) ->
+                  (AbstractValue.Set.add cell kept, captured :: roots)
+              | _ ->
+                  acc ) )
     in
-    let this_fields =
-      predicate_procname |> Option.bind ~f:Procdesc.load
-      |> Option.bind ~f:(fun proc_desc ->
-          List.find_map (Procdesc.get_captured proc_desc) ~f:(fun {CapturedVar.pvar; typ} ->
-              Option.some_if (Pvar.is_this pvar) typ ) )
-      |> Option.bind ~f:(fun typ ->
-          match typ.Typ.desc with Tptr (typ, _) -> Typ.name typ | _ -> None )
-      |> Option.bind ~f:(Tenv.lookup tenv)
-      |> Option.value_map ~default:[] ~f:(fun {Struct.fields} -> fields)
+    let havoc_filter addr _ _ = not (AbstractValue.Set.mem addr kept) in
+    let unknown_effect = Attribute.UnknownEffect (Model desc, hist) in
+    let owned =
+      let successors =
+        List.concat_map roots ~f:(fun root ->
+            Memory.fold_edges root astate ~init:[] ~f:(fun succs (_, (succ, _)) -> succ :: succs) )
+      in
+      AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq successors) astate `Post
     in
-    let materialize_this this state =
-      (* A callee may not have read these cells yet. Materialize them so its summary also
-         overwrites values known only to the caller, without an [UnknownEffect] attribute. *)
-      List.fold this_fields ~init:state ~f:(fun state {Struct.name; typ} ->
-          match typ.Typ.desc with
-          | Tint _ | Tfloat _ | Tptr _ ->
-              let state, (cell, _) = Memory.eval_edge (this, hist) (FieldAccess name) state in
-              fst (Memory.eval_edge (cell, hist) Dereference state)
-          | _ ->
-              state )
+    let allocations =
+      List.filter_map roots ~f:(fun root ->
+          if AbstractValue.Set.mem root owned then None
+          else
+            AddressAttributes.get_allocation_attr root astate
+            |> Option.map ~f:(fun (allocator, trace) ->
+                (root, Attribute.Allocated (allocator, trace)) ) )
     in
-    let kept, roots, astate =
-      Memory.fold_edges closure astate
-        ~init:(AbstractValue.Set.singleton closure, [], astate)
-        ~f:(fun ((kept, roots, state) as acc) (access, (cell, _)) ->
-          match (access, Memory.find_edge_opt cell Dereference astate) with
-          | FieldAccess field, Some (this_var, _) when is_this_captured_by_ref field ->
-              let roots, state =
-                Memory.find_edge_opt this_var Dereference astate
-                |> Option.fold ~init:(roots, state) ~f:(fun (roots, state) (this, _) ->
-                    (this :: roots, materialize_this this state) )
-              in
-              (AbstractValue.Set.add cell kept |> AbstractValue.Set.add this_var, roots, state)
-          | FieldAccess _, Some (captured, _) ->
-              (AbstractValue.Set.add cell kept, captured :: roots, state)
-          | _ ->
-              acc )
+    let astate =
+      List.fold roots ~init:astate ~f:(fun astate root ->
+          AbductiveDomain.apply_unknown_effect ~havoc_filter hist root astate
+          |> AddressAttributes.add_one root unknown_effect )
     in
-    let havoc_filter addr access _ =
-      PulseAccess.equal access Dereference && not (AbstractValue.Set.mem addr kept)
-    in
-    (* [apply_unknown_effect root] would also forget the allocation of [root], which the closure
-       still holds: apply it below [root] instead, and give the contents of [root] a fresh value *)
-    List.fold roots ~init:astate ~f:(fun astate root ->
-        Memory.fold_edges root astate ~init:astate ~f:(fun astate (access, (child, _)) ->
-            let astate = AbductiveDomain.apply_unknown_effect ~havoc_filter hist child astate in
-            if PulseAccess.equal access Dereference then
-              Memory.add_edge path (root, hist) Dereference
-                (AbstractValue.mk_fresh (), hist)
-                location astate
-              |> AddressAttributes.initialize root
-            else astate ) )
+    List.fold allocations ~init:astate ~f:(fun astate (root, allocated) ->
+        AddressAttributes.add_one root allocated astate )
 
 
   (** [operator()] of the predicate: closures (and [std::function]s holding one) are resolved from
@@ -1229,14 +1215,7 @@ module ConditionVariable = struct
     let continue = List.map ~f:Basic.map_continue in
     let outcomes holds fails = continue holds @ if returns_pred_value then continue fails else [] in
     let wake_up astate non_disj =
-      let astate =
-        let tenv = model_data.analysis_data.tenv in
-        let predicate_procname =
-          resolve_call_operator tenv (fst pred.FuncArg.arg_payload) pred.FuncArg.typ astate
-        in
-        havoc_predicate_state model_data predicate_procname hist (fst pred.FuncArg.arg_payload)
-          astate
-      in
+      let astate = havoc_predicate_state ~desc hist (fst pred.FuncArg.arg_payload) astate in
       let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
       match call_predicate pred model_data astate non_disj with
       | None ->
