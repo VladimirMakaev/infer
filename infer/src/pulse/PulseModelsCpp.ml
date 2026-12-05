@@ -4450,12 +4450,16 @@ module GenericMapCollection = struct
         ret same_source
 
 
+  (* The map is represented by its backing fields, so its own members -- the table's chunks, values
+     and sizes -- are never written. Record that the constructor initialised them, as
+     [Function.assign] does: a [?:] branch temporary is copied field by field by the frontend, and
+     that read is outside every model. *)
   let constructor map_t classname map args =
     let open PulseModelsDSL.Syntax in
     let desc = Format.asprintf "%a::%s" Invalidation.pp_map_type map_t classname in
     start_named_model desc
     @@ fun () ->
-    let* {callee_procname} = get_data in
+    let* ({callee_procname} as model_data) = get_data in
     let* () =
       match args with
       | source :: _ ->
@@ -4476,7 +4480,8 @@ module GenericMapCollection = struct
       | _ ->
           ret ()
     in
-    reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+    exec_command (initialize_declared_fields map.FuncArg.arg_payload callee_procname model_data)
+    @@> reset_backing_fields_dsl map @@> forget_key_membership_dsl map
 
 
   let invalidate_references_dsl map_t map_f ({FuncArg.arg_payload} as map) :
