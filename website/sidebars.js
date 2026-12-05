@@ -15,6 +15,7 @@ module.exports = {
       "analyzing-apps-or-projects",
       "steps-for-ci",
       "suppressions",
+      "summary-export",
       {"Infer Manuals": [
           "man-infer",
           "man-infer-analyze",
