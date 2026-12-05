@@ -15,13 +15,13 @@ type grid = {name: int<char>[16]; cells: int[3][2]}
 type zero_length = {n: int; data: int[0]}
 
 define sized() : int { @[23:1]
-  local a: int[4]
+  local `a{f82f30466fb3d0397c8662c503cd5007}`: int[4]
   #node_5: @[25:3]
-      store &a[3] <- 0:int @[25:3]
+      store &`a{f82f30466fb3d0397c8662c503cd5007}`[3] <- 0:int @[25:3]
       jmp node_3 @[25:3]
       
   #node_3: @[26:3]
-      n0:int = load &a[3] @[26:10]
+      n0:int = load &`a{f82f30466fb3d0397c8662c503cd5007}`[3] @[26:10]
       jmp node_4 @[26:10]
       
   #node_4: @[26:3]

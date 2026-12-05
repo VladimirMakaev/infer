@@ -39,29 +39,29 @@ define .plain_name = "operator()" .access = "public" `lambda_lambda.cpp:14_HASH`
 } @[14:40]
 
 define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void { @[8:1]
-  local y: int, f: `lambda_lambda.cpp:9_HASH`
+  local `y{86105b97dba85d4c159ac6f3d900c978}`: int, `f{5b686c19c1e61c1c6332ce541cf19f7b}`: `lambda_lambda.cpp:9_HASH`
   #node_4: @[9:3]
-      _ = __sil_metadata_variable_lifetime_begins(&f, <`lambda_lambda.cpp:9_HASH`>) @[9:3]
-      store &f <- "lambda_lambda.cpp:9_HASH::operator()()":`lambda_lambda.cpp:9_HASH` @[9:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`f{5b686c19c1e61c1c6332ce541cf19f7b}`, <`lambda_lambda.cpp:9_HASH`>) @[9:3]
+      store &`f{5b686c19c1e61c1c6332ce541cf19f7b}` <- "lambda_lambda.cpp:9_HASH::operator()()":`lambda_lambda.cpp:9_HASH` @[9:3]
       jmp node_3 @[9:3]
       
   #node_3: @[10:3]
-      _ = __sil_metadata_variable_lifetime_begins(&y, <int>) @[10:3]
-      n1 = `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(&f, 42) @[10:11]
-      store &y <- n1:int @[10:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`y{86105b97dba85d4c159ac6f3d900c978}`, <int>) @[10:3]
+      n1 = `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(&`f{5b686c19c1e61c1c6332ce541cf19f7b}`, 42) @[10:11]
+      store &`y{86105b97dba85d4c159ac6f3d900c978}` <- n1:int @[10:3]
       ret null @[10:3]
       
 } @[11:1]
 
 define .plain_name = "use_capturing_lambda" `use_capturing_lambda{2630296927306055858}`(a: int) : int { @[13:1]
-  local f: `lambda_lambda.cpp:14_HASH`
+  local `f{bb8314a20fe22b07d5fc24840997ff7b}`: `lambda_lambda.cpp:14_HASH`
   #node_5: @[14:3]
-      _ = __sil_metadata_variable_lifetime_begins(&f, <`lambda_lambda.cpp:14_HASH`>) @[14:3]
-      store &f <- "lambda_lambda.cpp:14_HASH::operator()()":`lambda_lambda.cpp:14_HASH` @[14:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`f{bb8314a20fe22b07d5fc24840997ff7b}`, <`lambda_lambda.cpp:14_HASH`>) @[14:3]
+      store &`f{bb8314a20fe22b07d5fc24840997ff7b}` <- "lambda_lambda.cpp:14_HASH::operator()()":`lambda_lambda.cpp:14_HASH` @[14:3]
       jmp node_3 @[14:3]
       
   #node_3: @[15:3]
-      n1 = `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(&f, 10) @[15:10]
+      n1 = `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(&`f{bb8314a20fe22b07d5fc24840997ff7b}`, 10) @[15:10]
       jmp node_4 @[15:10]
       
   #node_4: @[15:3]

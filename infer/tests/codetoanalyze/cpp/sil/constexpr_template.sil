@@ -64,15 +64,15 @@ define .plain_name = "isZero" .access = "public" X<3>.`isZero(169610056566549708
 } @[12:34]
 
 define .plain_name = "use_template" `use_template{9163833922682070205}`() : int { @[15:1]
-  local x: X<3>
+  local `x{e46ae707f492a4cfd677899d0f2a0a1e}`: X<3>
   #node_5: @[16:3]
-      _ = __sil_metadata_variable_lifetime_begins(&x, <X<3>>) @[16:3]
-      n2 = X<3>.`X{3913387444002231410}`(&x) @[16:8]
+      _ = __sil_metadata_variable_lifetime_begins(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`, <X<3>>) @[16:3]
+      n2 = X<3>.`X{3913387444002231410}`(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`) @[16:8]
       jmp node_3 @[16:8]
       
   #node_3: @[17:3]
-      n0:X<3> = load &x @[17:10]
-      n1 = X<3>.`isZero(16961005656654970803)`(&x) @[17:10]
+      n0:X<3> = load &`x{e46ae707f492a4cfd677899d0f2a0a1e}` @[17:10]
+      n1 = X<3>.`isZero(16961005656654970803)`(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`) @[17:10]
       jmp node_4 @[17:10]
       
   #node_4: @[17:3]
@@ -81,10 +81,10 @@ define .plain_name = "use_template" `use_template{9163833922682070205}`() : int 
 } @[18:1]
 
 define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990752618}`() : void { @[20:1]
-  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, x: .constexpr .constant int
+  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, `x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`: .constexpr .constant int
   #node_5: @[21:3]
-      _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[21:3]
-      store &x <- 10:int @[21:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`, <int>) @[21:3]
+      store &`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}` <- 10:int @[21:3]
       jmp node_3 @[21:3]
       
   #node_3: @[22:3]
@@ -93,7 +93,7 @@ define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990
       jmp node_4 @[22:3]
       
   #node_4: @[22:3]
-      n2:int = load &x @[22:25]
+      n2:int = load &`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}` @[22:25]
       n3 = `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, n2) @[22:3]
       ret null @[22:3]
       

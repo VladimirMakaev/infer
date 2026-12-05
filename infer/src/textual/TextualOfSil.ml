@@ -42,7 +42,12 @@ module VarNameBridge = struct
      name, the parameter index, and so does their Textual name, [ts{1}]. *)
   let repeated_formals : Mangled.t list ref = ref []
 
-  let with_formals formals ~f =
+  (* The locals of the procedure being converted: clang names a local after the position of its
+     declaration, [p{crc}], which tells apart two locals of the same name, and so does their Textual
+     name. *)
+  let locals : Mangled.t list ref = ref []
+
+  let with_formals formals ~locals:procedure_locals ~f =
     let names = List.map formals ~f:SilPvar.get_name in
     let repeated =
       List.filteri names ~f:(fun i name ->
@@ -50,24 +55,36 @@ module VarNameBridge = struct
               j < i && String.equal (Mangled.to_string name) (Mangled.to_string other) ) )
     in
     repeated_formals := repeated ;
-    Exn.protect ~f ~finally:(fun () -> repeated_formals := [])
+    locals := procedure_locals ;
+    Exn.protect ~f ~finally:(fun () ->
+        repeated_formals := [] ;
+        locals := [] )
 
 
-  let of_pvar (lang : Lang.t) (pvar : SilPvar.t) =
+  (* the mangled part of the name, [ts{1}] for [Mangled.mangled "ts" "1"] *)
+  let mangled_part name =
+    let plain = Mangled.to_string name in
+    Mangled.to_string_full name
+    |> String.chop_prefix ~prefix:(plain ^ "{")
+    |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
+    |> Option.value ~default:plain
+
+
+  let of_name (lang : Lang.t) name =
     match lang with
-    | C when List.mem !repeated_formals (SilPvar.get_name pvar) ~equal:Mangled.equal ->
-        (* the mangled part of the name, [ts{1}], as clang makes it for the parameter of index 1 *)
-        let name = SilPvar.get_name pvar in
-        let plain = Mangled.to_string name in
-        Mangled.to_string_full name
-        |> String.chop_prefix ~prefix:(plain ^ "{")
-        |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
-        |> Option.value ~default:plain |> of_string
+    | C
+      when List.mem !repeated_formals name ~equal:Mangled.equal
+           || List.mem !locals name ~equal:Mangled.equal ->
+        (* as clang makes it for the parameter of index 1, or for a local *)
+        mangled_part name |> of_string
     | Java | C ->
-        SilPvar.get_name pvar |> Mangled.to_string |> of_string
+        Mangled.to_string name |> of_string
     | Hack | Python | Rust | Swift | ObjectiveC ->
         L.die UserError "of_pvar conversion is not supported in %s mode"
           (Textual.Lang.to_string lang)
+
+
+  let of_pvar (lang : Lang.t) (pvar : SilPvar.t) = of_name lang (SilPvar.get_name pvar)
 end
 
 module TypeNameBridge = struct
@@ -1168,7 +1185,7 @@ module ProcDescBridge = struct
     let locals =
       P.get_locals pdesc
       |> List.map ~f:(fun ({name; typ} as var_data : ProcAttributes.var_data) ->
-          let var = Mangled.to_string name |> VarName.of_string in
+          let var = VarNameBridge.of_name lang name in
           let typ =
             if SilTyp.is_void typ then
               VarName.Map.find_opt var locals_type
@@ -1192,6 +1209,11 @@ module ProcDescBridge = struct
   let of_sil decls tenv pdesc =
     VarNameBridge.with_formals
       (List.map (SilProcdesc.get_pvar_formals pdesc) ~f:fst)
+      ~locals:
+        (List.filter_map (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name} ->
+             Option.some_if
+               (not (String.equal (Mangled.to_string name) (Mangled.to_string_full name)))
+               name ) )
       ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc)
 end
 

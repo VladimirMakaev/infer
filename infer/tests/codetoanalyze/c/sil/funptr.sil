@@ -23,21 +23,21 @@ define set_to_zero(p: *int) : void { @[10:1]
 } @[10:36]
 
 define call_funptr() : int { @[12:1]
-  local x: int
+  local `x{04ad9a08c3d197da75e27f3c3f079f93}`: int
   #node_6: @[13:3]
-      _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[13:3]
-      store &x <- 1:int @[13:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`x{04ad9a08c3d197da75e27f3c3f079f93}`, <int>) @[13:3]
+      store &`x{04ad9a08c3d197da75e27f3c3f079f93}` <- 1:int @[13:3]
       jmp node_5 @[13:3]
       
   #node_3: @[15:3]
-      n0:int = load &x @[15:10]
+      n0:int = load &`x{04ad9a08c3d197da75e27f3c3f079f93}` @[15:10]
       jmp node_4 @[15:10]
       
   #node_4: @[15:3]
       ret n0 @[15:3]
       
   #node_5: @[14:3]
-      n1 = apply(__sil_cfun("set_to_zero"), &x) @[14:3]
+      n1 = apply(__sil_cfun("set_to_zero"), &`x{04ad9a08c3d197da75e27f3c3f079f93}`) @[14:3]
       jmp node_3 @[14:3]
       
 } @[16:1]

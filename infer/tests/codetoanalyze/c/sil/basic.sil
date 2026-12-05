@@ -9,24 +9,24 @@
 .source_file = "basic.c" @?
 
 define local_vars(a: int) : int { @[10:1]
-  local c: int, b: int
+  local `c{3336a6c05e0ab7890f0cff90e5945d03}`: int, `b{055f8457c3f195e6b9c03ca170dad44b}`: int
   #node_6: @[11:3]
-      _ = __sil_metadata_variable_lifetime_begins(&b, <int>) @[11:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`b{055f8457c3f195e6b9c03ca170dad44b}`, <int>) @[11:3]
       n2:int = load &a @[11:11]
-      store &b <- __sil_plusa_int(n2, 1):int @[11:3]
+      store &`b{055f8457c3f195e6b9c03ca170dad44b}` <- __sil_plusa_int(n2, 1):int @[11:3]
       jmp node_5 @[11:3]
       
   #node_3: @[13:3]
-      n0:int = load &c @[13:10]
+      n0:int = load &`c{3336a6c05e0ab7890f0cff90e5945d03}` @[13:10]
       jmp node_4 @[13:10]
       
   #node_4: @[13:3]
       ret n0 @[13:3]
       
   #node_5: @[12:3]
-      _ = __sil_metadata_variable_lifetime_begins(&c, <int>) @[12:3]
-      n1:int = load &b @[12:11]
-      store &c <- __sil_mult_int(n1, 2):int @[12:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`c{3336a6c05e0ab7890f0cff90e5945d03}`, <int>) @[12:3]
+      n1:int = load &`b{055f8457c3f195e6b9c03ca170dad44b}` @[12:11]
+      store &`c{3336a6c05e0ab7890f0cff90e5945d03}` <- __sil_mult_int(n1, 2):int @[12:3]
       jmp node_3 @[12:3]
       
 } @[14:1]

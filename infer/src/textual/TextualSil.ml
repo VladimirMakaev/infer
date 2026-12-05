@@ -1724,15 +1724,39 @@ end
 (* The clang frontend names each source parameter of a procedure with its position among them
    ([Mangled.mangled "x" "0"]): Pulse orders and identifies program variables by their full name.
    The Textual of a C procedure prints the plain names, so its source parameters (all the formals
-   but [this], [self] and the return parameter clang adds) get their position back. *)
+   but [this], [self] and the return parameter clang adds) get their position back.
+
+   A local variable is named after its declaration's position ([Mangled.mangled "p" crc]), which
+   tells apart two locals of the same name. The Textual of a C procedure prints such a local with
+   that part, [p{crc}]: a C or C++ name has no braces. *)
 module ClangParameterNames = struct
   let not_source_parameter name =
     List.mem ["this"; "self"; "__return_param"] name ~equal:String.equal
 
 
-  let rename ({params; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+  (* [p{crc}] -> [Mangled.mangled "p" "crc"] *)
+  let mangled_local name =
+    let open IOption.Let_syntax in
+    let* plain, rest = String.lsplit2 name ~on:'{' in
+    let* inner = String.chop_suffix rest ~suffix:"}" in
+    Option.some_if
+      ((not (String.is_empty plain)) && not (String.is_empty inner))
+      (Mangled.mangled plain inner)
+
+
+  let rename ({params; locals; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+    let local_renaming =
+      List.fold locals ~init:VarName.Map.empty ~f:(fun renaming (local, _) ->
+          match mangled_local (VarName.to_string local) with
+          | Some mangled ->
+              VarName.Map.add local
+                (VarName.of_mangled ~loc:(VarName.location local) mangled)
+                renaming
+          | None ->
+              renaming )
+    in
     let _, renaming =
-      List.fold params ~init:(0, VarName.Map.empty) ~f:(fun (index, renaming) param ->
+      List.fold params ~init:(0, local_renaming) ~f:(fun (index, renaming) param ->
           let name = VarName.to_string param in
           if not_source_parameter name then (index, renaming)
           else
@@ -1813,7 +1837,10 @@ module ClangParameterNames = struct
         List.map nodes ~f:(fun (node : Node.t) ->
             {node with instrs= List.map node.instrs ~f:instr; last= terminator node.last} )
       in
-      {pdesc with params= List.map params ~f:var; nodes}
+      { pdesc with
+        params= List.map params ~f:var
+      ; locals= List.map locals ~f:(fun (local, typ) -> (var local, typ))
+      ; nodes }
 end
 
 module ProcDescBridge = struct
