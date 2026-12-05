@@ -1908,8 +1908,13 @@ module Instr = struct
 
   let loc = function Load {loc} | Store {loc} | Prune {loc} | Let {loc} -> loc
 
+  (* the type of [null] is not a Textual type, and the annotation is optional: it is inferred again
+     when the instruction is read back *)
+  let is_printable_typ (typ : Typ.t) = match typ with Null -> false | _ -> true
+
   let pp ?(show_location = false) fmt = function
-    | Load {id; exp; typ= Some typ; loc} when not Config.textual_hide_instr_types ->
+    | Load {id; exp; typ= Some typ; loc}
+      when (not Config.textual_hide_instr_types) && is_printable_typ typ ->
         F.fprintf fmt "%a:%a = load %a%a" Ident.pp id Typ.pp typ Exp.pp exp
           (Location.pp_optional show_location)
           loc
@@ -1917,7 +1922,8 @@ module Instr = struct
         F.fprintf fmt "%a = load %a%a" Ident.pp id Exp.pp exp
           (Location.pp_optional show_location)
           loc
-    | Store {exp1; typ= Some typ; exp2; loc} when not Config.textual_hide_instr_types ->
+    | Store {exp1; typ= Some typ; exp2; loc}
+      when (not Config.textual_hide_instr_types) && is_printable_typ typ ->
         F.fprintf fmt "store %a <- %a:%a%a" Exp.pp exp1 Exp.pp exp2 Typ.pp typ
           (Location.pp_optional show_location)
           loc
