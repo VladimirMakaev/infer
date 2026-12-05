@@ -3206,6 +3206,87 @@ let cannot_be_equal_to_local_address astate v1 v2 =
   && (is_address_of_local astate v1 || is_address_of_local astate v2)
 
 
+(** whether an object of type [typ] surely occupies some storage: a scalar, a pointer, an array of
+    known positive length of such objects, or a struct with such a field. A flexible or zero-length
+    array or an empty struct may occupy none, and then it can start where the next object does. *)
+let rec occupies_storage tenv ~visited (typ : Typ.t) =
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ ->
+      true
+  | Tarray {elt; length= Some length} ->
+      (not (IntLit.iszero length || IntLit.isnegative length)) && occupies_storage tenv ~visited elt
+  | Tstruct name when not (Typ.Name.Set.mem name visited) ->
+      let visited = Typ.Name.Set.add name visited in
+      Tenv.lookup tenv name
+      |> Option.exists ~f:(fun {Struct.fields} ->
+          List.exists fields ~f:(fun ({typ} : Struct.field) -> occupies_storage tenv ~visited typ) )
+  | _ ->
+      false
+
+
+(** whether [x --field-> a] means that [a] is the address of a subobject [x.field] that occupies
+    storage. Only the fields that the class declares, which are the ones that programs access, are
+    such subobjects. The fields that models add are declared nowhere, and some of them hold a value
+    instead, such as the length of a [std::string_view]: two of those can be equal. *)
+let is_storage_field tenv field =
+  Tenv.lookup tenv (Fieldname.get_class_name field)
+  |> Option.exists ~f:(fun {Struct.fields} ->
+      List.exists fields ~f:(fun ({name; typ} : Struct.field) ->
+          Fieldname.equal name field && occupies_storage tenv ~visited:Typ.Name.Set.empty typ ) )
+
+
+let in_storage_of_distinct_locals astate v1 v2 =
+  let v1 = CanonValue.canon' astate v1 in
+  let v2 = CanonValue.canon' astate v2 in
+  (not (CanonValue.equal v1 v2))
+  &&
+  match PulseContext.tenv () with
+  | None ->
+      false
+  | Some tenv ->
+      (* the subobjects of a local variable: the variable, its fields that occupy storage, their
+         such fields, and so on. Dereferences and array elements are not followed: they lead out of
+         the variable, or to cells whose index the caller may not know. A variable leaves the stack
+         when its scope ends, so the ones on it are alive. *)
+      let leads_somewhere dest =
+        (* a field that is neither value and has no field of its own holds neither: do not look its
+           declaration up *)
+        CanonValue.equal dest v1 || CanonValue.equal dest v2
+        || SafeMemory.exists_edge `Post dest astate ~f:(fun (access, _) ->
+            match (access : BaseMemory.Access.t) with FieldAccess _ -> true | _ -> false )
+      in
+      let rec visit ((visited, holds1, holds2) as acc) addr =
+        if CanonValue.Set.mem addr visited then acc
+        else
+          let acc =
+            ( CanonValue.Set.add addr visited
+            , holds1 || CanonValue.equal addr v1
+            , holds2 || CanonValue.equal addr v2 )
+          in
+          SafeMemory.fold_edges `Post addr astate ~init:acc ~f:(fun acc (access, (dest, _)) ->
+              match (access : BaseMemory.Access.t) with
+              | FieldAccess field when leads_somewhere dest && is_storage_field tenv field ->
+                  visit acc dest
+              | _ ->
+                  acc )
+      in
+      let owners1, owners2 =
+        SafeStack.fold `Post
+          (fun var vo ((owners1, owners2) as owners) ->
+            if Var.is_pvar var && is_local var astate then
+              let addr = ValueOrigin.value vo in
+              let _, holds1, holds2 = visit (CanonValue.Set.empty, false, false) addr in
+              ( (if holds1 then CanonValue.Set.add addr owners1 else owners1)
+              , if holds2 then CanonValue.Set.add addr owners2 else owners2 )
+            else owners )
+          astate
+          (CanonValue.Set.empty, CanonValue.Set.empty)
+      in
+      (not (CanonValue.Set.is_empty owners1))
+      && (not (CanonValue.Set.is_empty owners2))
+      && CanonValue.Set.disjoint owners1 owners2
+
+
 let is_allocated_this_pointer proc_attrs astate address =
   let open IOption.Let_syntax in
   let address = CanonValue.canon' astate address in

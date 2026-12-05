@@ -467,6 +467,16 @@ let and_aliasing_arith ~addr_callee ~addr_caller0 call_state =
             AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
         in
         raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
+    | Some (addr_caller', _)
+      when AbductiveDomain.in_storage_of_distinct_locals call_state.astate addr_caller' addr_caller0
+      ->
+        (* e.g. a self-assignment case of the callee asks a field of a local and the same field of
+           a temporary to be one cell *)
+        let reason () =
+          F.asprintf "%a and %a cannot alias: they lie in two different local variables"
+            AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
+        in
+        raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
     | Some (addr_caller', _) when not (AbstractValue.equal addr_caller' addr_caller0) ->
         let path_condition, new_eqs =
           Formula.and_equal_vars addr_caller0 addr_caller'

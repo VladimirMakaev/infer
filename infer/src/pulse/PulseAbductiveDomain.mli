@@ -445,6 +445,11 @@ val is_derived_from_another_address : t -> AbstractValue.t -> bool
 
 val cannot_be_equal_to_local_address : t -> AbstractValue.t -> AbstractValue.t -> bool
 
+val in_storage_of_distinct_locals : t -> AbstractValue.t -> AbstractValue.t -> bool
+(** the two values are the addresses of subobjects of two different live local variables: of the
+    variables themselves, of fields that their types declare and that occupy storage, and so on. The
+    variables are distinct objects, so the two addresses cannot be equal. *)
+
 val is_address_of_local : t -> AbstractValue.t -> bool
 (** the two values are distinct and one of them is the address of a local variable of the current
     function, so they cannot be equal: the values of the precondition are older than the local, and
