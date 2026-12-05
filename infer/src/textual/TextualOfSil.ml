@@ -456,11 +456,12 @@ module StructBridge = struct
         None
 
 
-  (* the SIL annotations without parameters of a C or C++ struct (a C++ class, a thread-safety
-     capability, a dense scalar layout), as [.annot] attributes; read back by TextualSil *)
-  let annotations lang (sil_struct : SilStruct.t) =
-    if Lang.is_c lang then
-      List.filter_map sil_struct.annots ~f:(fun ({class_name; parameters} : Annot.t) ->
+  (* the SIL annotations without parameters of a C/C++ struct (a C++ class, a thread-safety
+     capability, a dense scalar layout) or a Java class ([ThreadSafe], [UiThread], ...), as [.annot]
+     attributes; read back by TextualSil *)
+  let annotations lang (item : Annot.Item.t) =
+    if Lang.is_c lang || Lang.equal lang Java then
+      List.filter_map item ~f:(fun ({class_name; parameters} : Annot.t) ->
           Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
     else []
 
@@ -468,8 +469,12 @@ module StructBridge = struct
   let of_sil ~lang ?sil_name name (sil_struct : SilStruct.t) =
     let of_sil_field {SilStruct.name= fieldname; typ= sil_typ; annot} =
       let typ = TypBridge.of_sil sil_typ in
+      (* [final] is written [.final] *)
+      let annots =
+        annotations lang (List.filter annot ~f:(fun a -> not (Annot.equal Annot.final a)))
+      in
       FieldDeclBridge.of_sil
-        ~quals:(TypBridge.quals_attributes sil_typ)
+        ~quals:(TypBridge.quals_attributes sil_typ @ annots)
         fieldname typ (Annot.Item.is_final annot)
     in
     let supers = sil_struct.supers |> List.map ~f:TypeNameBridge.of_sil in
@@ -478,7 +483,7 @@ module StructBridge = struct
     let attributes =
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
       @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
-      @ annotations lang sil_struct
+      @ annotations lang sil_struct.annots
     in
     {name; supers; fields; attributes}
 end
@@ -936,15 +941,16 @@ module NodeBridge = struct
 end
 
 (* the SIL annotations without parameters of a C procedure's result and formals, clang's
-   nullability ([Nonnull], [Nullable], [NullUnspecified], [NonnullParameter]), as [.annot]
-   attributes of their Textual types; read back by TextualSil *)
+   nullability ([Nonnull], [Nullable], [NullUnspecified], [NonnullParameter]), or of a Java method
+   (on its result) and its formals, as [.annot] attributes of their Textual types; read back by
+   TextualSil *)
 let with_annotations lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let annots (item : Annot.Item.t) =
     List.filter_map item ~f:(fun ({class_name; parameters} : Annot.t) ->
         Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
   in
   let add (typ : Typ.annotated) item = {typ with attributes= typ.attributes @ annots item} in
-  if not (Lang.is_c lang) then procdecl
+  if not (Lang.is_c lang || Lang.equal lang Java) then procdecl
   else
     let formals_types =
       Option.map procdecl.formals_types ~f:(fun formals_types ->

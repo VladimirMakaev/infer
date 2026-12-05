@@ -891,7 +891,10 @@ module StructBridge = struct
       List.map fields ~f:(fun ({FieldDecl.typ; attributes} as fdecl) ->
           let annot =
             List.filter_map attributes ~f:(fun attr ->
-                if Attr.is_abstract attr then Some Annot.abstract else None )
+                if Attr.is_abstract attr then Some Annot.abstract
+                else if Attr.is_final attr then Some Annot.final
+                else None )
+            @ annotations_of attributes
           in
           SilStruct.mk_field ~annot
             (FieldDeclBridge.to_sil lang fdecl)
@@ -1924,13 +1927,14 @@ module ProcDescBridge = struct
     (idents, var_types)
 
 
-  (* clang stores the attributes of a declared C function, and Pulse reads the nullability
-     annotations of a declared callee from them: a declaration with [.annot] attributes is read back
-     as an undefined procedure carrying them *)
+  (* clang stores the attributes of a declared C function, and the Java frontend those of a callee
+     it finds on the classpath; the analyses read the annotations of a declared callee from them
+     (Pulse its nullability, RacerD and starvation its threading annotations): a declaration with
+     [.annot] attributes is read back as an undefined procedure carrying them *)
   let annotated_declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
     let formals_types = Option.value procdecl.formals_types ~default:[] in
     if
-      Lang.is_c lang
+      (Lang.is_c lang || Lang.equal lang Java)
       && List.exists (procdecl.result_type :: formals_types)
            ~f:(fun ({attributes} : Typ.annotated) ->
              List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
