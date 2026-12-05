@@ -107,13 +107,13 @@ Without `--select all` that command asks which procedure to print when several m
 
 A reader MUST look at the raw JSON before any typed decoding, in this order:
 
-0. The file is exactly one JSON value inside the subset of section 3, an object; `format` is a string, `version` an object with an integer `major`, `sections` an object whose entries are objects with an integer `major` and `minor`, `procedures` an array of objects whose `summaries` is an object, `translation_units` and `types` arrays, `unexported` optional (an object when present; absent means `{}`). Otherwise the file is malformed. Every reference reader runs this one check, before it skips or decodes anything (`validate.envelope_shape`, used by `validate.py` and `derive_harness.py`, and the same checks in `read_export.ml`), so no reader can mistake a malformed declaration for an unknown major.
+0. The file is exactly one JSON value inside the subset of section 3, an object; `format` is a string, `version` an object with an integer `major`, `sections` an object whose entries are objects with an integer `major` and `minor`, `procedures` an array of objects whose `summaries` is an object, `translation_units` and `types` arrays, `unexported` optional (an object when present; absent means `{}`). Otherwise the file is malformed. Every reader runs this one check before it skips or decodes anything, so no reader can mistake a malformed declaration for an unknown major.
 1. `format` is `"infer-summary-export"`, else reject the file.
 2. `version.major` is a major the reader knows, else reject the file.
 3. Every key of every procedure's `summaries` has an entry in `sections`; a payload without a declaration is malformed (it would otherwise be decoded as the current major without saying so). A declared section with no payload anywhere is allowed. For each entry of `sections` whose name the reader does not know or whose major it does not know: remove that key from every procedure's `summaries` and do not decode it.
 4. Decode the rest with the typed reader.
 
-A typed decoder never sees a section of an unknown major, so a section's layout may change completely across majors. A *known* section skipped in step 3 (a major this reader does not know) is not simply absent: the reader knows it may hold content that bears on other sections, so it records a loss for every harness and treats the section as possibly holding a site on any line (H8, section 11.5). An unknown section name is ignored. All three reference clients do this before anything else, and also enforce the one-key rule for unions (section 4.3) on the raw JSON: `read_export.ml` (the atdgen-generated reader, guided by a shape table generated from the ATD), `validate.py`, and `derive_harness.py`, which generates no harness that depends on a section it cannot decode.
+A typed decoder never sees a section of an unknown major, so a section's layout may change completely across majors. A *known* section skipped in step 3 (a major this reader does not know) is not simply absent: the reader knows it may hold content that bears on other sections, so it records a loss for every harness and treats the section as possibly holding a site on any line (H8, section 11.5). An unknown section name is ignored. A reader does this before anything else, and also enforces the one-key rule for unions (section 4.3) on the raw JSON. *Informative:* so a harness generator generates no harness that depends on a section it skipped.
 
 ### 4.3 What readers MUST do with what they do not know
 
@@ -131,12 +131,12 @@ Producers MAY write values this version does not list only where readers accept 
 
 *Note (informative).* Infer builds whose Pulse has more constructors write these values of this kind: the invalidations `handed_over_to_stream`, `out_of_bounds` and `destructed_in_place`, and the `omitted` reasons `opaque` (section 8.2), `must_be_non_null`, `contents_overwritten` and `std_vector_erased`.
 
-An unknown thing that affects what a disjunct covers (a disjunct kind, an atom, an attribute, an access, a term) makes that disjunct *incomplete for that reader*: it MUST NOT be used for a negative verdict (section 10). An unknown thing never stops a reader, and the reference generator handles it in three steps, all on the raw JSON before anything is emitted. Its exit status says which outcome it is: 0 a harness, 1 *malformed* producer output (one JSON object `{"malformed": "<reason>"}` on stderr: the file is not exactly one JSON value inside the subset of section 3, a dispatch field has the wrong shape (section 4.2, step 0), a `summaries` key has no `sections` declaration (step 3), the dispatch fails, the lenient schema check fails, or a section 13 check that a reader depends on fails: a referenced value or record that does not exist, value ids not listed in ascending order `1..n` (section 6.1), an integer string that is not `-?(0|[1-9][0-9]*)`, a `post_unknown` access that is not a pre access; canonical order is otherwise not required of a reader's input), 3 *unsupported* (one JSON object `{"no_harness": "<reason>"}` on stderr, nothing on stdout).
-1. *Required inputs*: the language, the procedure kind, the signature (formals and return, recursively) and every record the signature names. Unknown content there is unsupported. So are a core major the reader does not know, a disjunct of unknown kind, an obligation whose condition has unknown content, a specialization with unknown content, unknown content with no fallback, and any type the generator would write into C with a type or integer kind it does not know (stubs, indirect-call stubs, skipped callees included: `ctype` checks every kind against the schema's).
-2. *Reader losses*: the union cases and enum values it does not know in the selected disjunct or obligation, in the procedure's other obligations (they size allocations, B1, and decide shared lines, H8), in the sibling disjuncts H8 reads (section 11.5), and in what stubs are typed from (the procedure's indirect calls, the skipped calls of every disjunct of the translation unit). They are found with a raw walk against the schema (`validate.py`'s lenient checker) and recorded as `reader_incomplete` with their paths; the runner blocks negative verdicts for that harness.
+An unknown thing that affects what a disjunct covers (a disjunct kind, an atom, an attribute, an access, a term) makes that disjunct *incomplete for that reader*: it MUST NOT be used for a negative verdict (section 10). An unknown thing never stops a reader. A generator can handle it in three steps, all on the raw JSON before anything is emitted, and end with one of three outcomes: a harness; *malformed* producer output (the file is not exactly one JSON value inside the subset of section 3, a dispatch field has the wrong shape (section 4.2, step 0), a `summaries` key has no `sections` declaration (step 3), the dispatch fails, the lenient schema check fails, or a section 13 check that a reader depends on fails: a referenced value or record that does not exist, value ids not listed in ascending order `1..n` (section 6.1), an integer string that is not `-?(0|[1-9][0-9]*)`, a `post_unknown` access that is not a pre access; canonical order is otherwise not required of a reader's input); or *unsupported* (no harness, with its reason).
+1. *Required inputs*: the language, the procedure kind, the signature (formals and return, recursively) and every record the signature names. Unknown content there is unsupported. So are a core major the reader does not know, a disjunct of unknown kind, an obligation whose condition has unknown content, a specialization with unknown content, unknown content with no fallback, and any type the generator would write into C with a type or integer kind it does not know (stubs, indirect-call stubs, skipped callees included: every kind is checked against the schema's).
+2. *Reader losses*: the union cases and enum values it does not know in the selected disjunct or obligation, in the procedure's other obligations (they size allocations, B1, and decide shared lines, H8), in the sibling disjuncts H8 reads (section 11.5), and in what stubs are typed from (the procedure's indirect calls, the skipped calls of every disjunct of the translation unit). They are found with a raw walk against the schema (a lenient schema check) and recorded as `reader_incomplete` with their paths; the runner blocks negative verdicts for that harness.
 3. *Fallbacks*, applied to a copy (section 4.4): an unknown atom, or an atom or integer-kind fact with an unknown term, is left out before anything inspects atoms; an unknown type or kind makes a value's type unknown; an unknown root or access makes a value internal or drops the edge; an unknown attribute or invalidation is ignored; an unknown `nullness` is `unconstrained`; a value whose `post_unknown` has unknown content has nothing known after the call; an unknown comparison in a guard is dropped and counted as guard loss.
 
-`mutation_selftest.py` closes the class from the generator's own reads. It runs the generator on a traced copy of the export that records every field it reads (outside the reader contract's whole-file check, which reads everything to validate it), and mutates every open enum value and union object among those reads, wherever it sits: the selected disjunct or obligation, sibling disjuncts, other obligations, the signature, the type table, other procedures. A consumed field must never be mutated with an unchanged harness and `reader_incomplete = 0`: the result is the refusal, or a recorded reader loss with no unknown value in the C. A second pass replaces up to two occurrences of every open enum and union of the schema in every harness, and also accepts the same harness byte for byte there (an occurrence that is not an input of that harness). Five boundary kinds complete it: every consumed column removed, one at a time and all on the expected line at once (a valid export: the harness may change but never become less conservative: `line_shared`, `unsupported`, `reader_incomplete`, `narrowed`, `dropped` and guard loss may only grow); the major of every known section bumped (the needed section: refusal; another: a reader loss, no less conservative); malformed envelopes for every export (truncated or non-UTF-8 text, trailing garbage, duplicate keys, wrong shapes of `format`, `version`, `sections`, `procedures`, `summaries`: always `{"malformed"}` with exit 1); tokens outside the JSON subset of section 3 (`NaN`, `Infinity`, `-Infinity`, a float, an exponent, `null`, integers past ±(2^53−1) or at OCaml's `min_int`, a lone surrogate, a noncharacter, deep nesting) at an ignored field, a consumed field and the envelope (always exit 1); and every declared section's `sections` entry removed with its payloads kept (exit 1 when a payload remains).
+A generator can close this class from its own reads: run it on a traced copy of the export that records every field it reads to generate the harness (not the reads of a whole-file validation, which reads everything), mutate every open enum value and union object among those reads, and require, for each mutation, a refusal or a recorded reader loss with no unknown value in the generated code, never an unchanged harness.
 
 ### 4.4 Fallbacks
 
@@ -154,7 +154,7 @@ An unknown thing that affects what a disjunct covers (a disjunct kind, an atom, 
 
 ### 4.5 The schema
 
-`infer/src/atd/jsonsummary.atd` is the format in ATD, like `infer/src/atd/jsonbug.atd`. It compiles with atdgen 4.2.0, the version in Infer's opam lock (atdgen generates the OCaml types and the JSON reader and writer; the reference tools read every example with the generated reader after the dispatch of section 4.2 and check that the generated writer reproduces each file byte for byte). Record fields are declared in the bytewise order of their JSON names, so the generated writer's compact output is RFC 8785 once U+007F is written raw (Yojson escapes it; `SummaryExportCommon.jcs` undoes that). The exporter builds its output from the generated types, so the compiler checks it against the schema. What the schema cannot say (ids `1..n`, canonical order, references) is section 13; `validate.py` checks it, read-only.
+`infer/src/atd/jsonsummary.atd` is the format in ATD, like `infer/src/atd/jsonbug.atd`. It compiles with atdgen 4.2.0, the version in Infer's opam lock (atdgen generates the OCaml types and the JSON reader and writer; the exporter builds the generated types and writes them with the generated writer). Record fields are declared in the bytewise order of their JSON names, so the generated writer's compact output is RFC 8785 once U+007F is written raw (Yojson escapes it; `SummaryExportCommon.jcs` undoes that). The exporter builds its output from the generated types, so the compiler checks it against the schema. What the schema cannot say (ids `1..n`, canonical order, references) is section 13.
 
 ---
 
@@ -254,7 +254,7 @@ Two cells whose edges lead to the same value id hold the same value: in the pre,
 
 ### 6.4 C expressions of paths (informative)
 
-Walk the steps from the root's address: the first `deref` turns an address into the value stored there (`&x` → `x`); a further `deref` is `*e`; `field f` after an address is `e.f`, after a value is `e->f`; `index t` is `e[t]`. A path ending at an address renders `&e`. A `deref` edge whose target has a record type names the object itself: the target value is the object's address, and the object's fields hang from it as `field` edges (`[formal 0, deref]` of a method is `*this`, and `[formal 0, deref, field data_, deref]` is `this->data_`). `derive_harness.py` (`render`) implements this.
+Walk the steps from the root's address: the first `deref` turns an address into the value stored there (`&x` → `x`); a further `deref` is `*e`; `field f` after an address is `e.f`, after a value is `e->f`; `index t` is `e[t]`. A path ending at an address renders `&e`. A `deref` edge whose target has a record type names the object itself: the target value is the object's address, and the object's fields hang from it as `field` edges (`[formal 0, deref]` of a method is `*this`, and `[formal 0, deref, field data_, deref]` is `this->data_`).
 
 ### 6.5 Types of values
 
@@ -431,7 +431,7 @@ Inferbo and Pulse summaries are independent analyses of the same procedure: an o
 
 ## 11. Reference harness derivation (informative)
 
-A generator turns a disjunct, a finding or an Inferbo obligation into a C or C++ harness for KLEE, ESBMC or native replay. Every rule reads only this format and looks at one value, edge, atom or obligation at a time. `derive_harness.py` implements it (informative); rule ids appear in the code and in the harnesses.
+A generator turns a disjunct, a finding or an Inferbo obligation into a C or C++ harness for KLEE, ESBMC or native replay. Every rule reads only this format and looks at one value, edge, atom or obligation at a time. Rule ids appear in the harnesses of section 18.
 
 ### 11.1 Harness modes and shape
 
@@ -542,9 +542,11 @@ A backend run produces events, each an outcome class at a site `(file, line, col
 | **violation** / **no_violation_found** | contract harness |
 | **inconclusive** | anything else, with the reason: an event of another class or at another site, no proof of exhaustion, an incomplete disjunct, content unknown to the reader, unknown code, narrowing, an untranslated guard, an unrealized shape (also when the expected event did occur: the harness may have caused it) |
 
-Every negative verdict names the shape it was obtained on (`shape` in `hp-meta`: how each pointer cell was built). Negative verdicts are relative to the harness's domain: allocation sizes up to `MAX`, pointers either NULL or separate objects as the mode says, the tier's bound. Native replay runs only KLEE's inputs: it confirms or qualifies, never refutes. `runner_selftest.py` checks every rule of this section on synthetic events, `parser_selftest.py` checks the log parsers on recorded ESBMC runs and synthetic KLEE output directories and valgrind reports, and `mutation_selftest.py` drops, duplicates, substitutes and reorders every record that carries completion evidence in every recorded ESBMC log and KLEE output directory (a drop, a duplicate or a substitution, a result record or a failed pair replaced by a copy of another, must leave the run unexhausted; a reordering within a group must change nothing); `run_backends.py --golden` compares each harness's verdict classes with the committed goldens (`VERDICTS.golden.jsonl`) and fails on any difference.
+Every negative verdict names the shape it was obtained on (`shape` in `hp-meta`: how each pointer cell was built). Negative verdicts are relative to the harness's domain: allocation sizes up to `MAX`, pointers either NULL or separate objects as the mode says, the tier's bound. Native replay runs only KLEE's inputs: it confirms or qualifies, never refutes.
 
 ### 11.8 Backends used for the examples
+
+The harnesses (`<example>/h-*.c` and `.cpp`), their prelude and the backends' logs are published separately. The table quotes each backend's recorded verdict, with site paths as that backend printed them.
 
 - **KLEE 3.0** (container `klee/klee:3.0`, LLVM 13), `--max-time=60s --max-solver-time=10s --silent-klee-assume`, division and shift checks off (KLEE's division check truncates 128-bit divisors to 64 bits and reports the harness's own arithmetic). The column of an event comes from the instruction's debug location in KLEE's `assembly.ll`. Completion: the path statistics in KLEE's `info` file (section 11.7). A path that reaches `hp_end` completes normally, so each test case KLEE writes is replayed natively, which observes `end`, `exit` and `exception` and resolves `bounds_or_freed`.
 - **ESBMC 8.8.0** (release binary), `--unwind 128 --multi-property --show-stacktrace` (unwinding assertions on); C harnesses only. Integer-overflow witnesses add `--overflow-check --unsigned-overflow-check`. ESBMC reports each violated property with its call stack, and the decided status of every property (`N of M properties failed`); it ends a path that calls `exit` or `abort` without an event.
@@ -662,9 +664,9 @@ The exporter sorts the procedures by translation unit, then by id, and processes
 
 ## 13. Invariants
 
-The rules below are normative. The paragraphs that describe the reference tools checking them (published separately) are informative.
+The rules below are normative. The paragraphs that describe how a validator and the tests check them are informative.
 
-`validate.py` checks, read-only (it never writes a file):
+A validator can check, read-only:
 
 - the dispatch of section 4.2 (format, majors; sections of an unknown major are skipped in lenient mode, rejected in strict mode);
 - every object against the schema read from the ATD file; exactly one key per union in every mode (an unknown case alone passes in lenient mode); tags `true`; tuple arity; no unknown fields, enum values or sections (strict); no `null`, no defaulted field written with its default;
@@ -674,9 +676,9 @@ The rules below are normative. The paragraphs that describe the reference tools 
 - every `record` id is in `types`; every `translation_unit` is listed;
 - canonical order (section 12.2) of every sorted list, disjuncts included; exact intervals written `[b]`;
 - strict mode: the file is exactly its JCS serialization plus a newline;
-- with `--publication`, no absolute path in a `file` or `translation_unit` field nor in free text (section 14.2); a directory given with `--publication` is scanned byte by byte, every file included, for local absolute paths, and core dumps (`vgcore*`, `core*`: `core`, `core.<pid>`, `core.dump`) and compiled Python (`__pycache__`, `*.pyc`) are refused by name.
+- for publication, no absolute path in a `file` or `translation_unit` field nor in free text (section 14.2).
 
-`validator_selftest.py` mutates an example in memory and checks each rule in each mode; `jcs.py` checks the RFC 8785 vectors that apply to this subset; `check_atd.sh` reads every file with the atdgen-generated reader and checks that its writer reproduces the file; `reader_selftest.py` checks that reader's dispatch and one-key rule; `generator_selftest.py`, `runner_selftest.py`, `parser_selftest.py`, `prelude_selftest.py` and `mutation_selftest.py` check the rules of sections 4.3 and 11, each case failing without its rule; `summary_export_lines.py selftest` checks the permutation comparison (a changed line, a vanished or moved `analysis_order` disjunct).
+In the tree, the golden tests check the JSON subset, the canonical form and the permutation of every export they make (`infer/tests/summary_export_lines.py`), and its `selftest` checks each of those checks.
 
 ---
 
@@ -688,38 +690,42 @@ The guarantee: for the same solved summaries and options, `summary-export.json` 
 
 ### 14.2 Paths and publication
 
-`file` fields are `SourceFile.to_string`: relative to the project root (`--project-root`, default the directory infer runs in) for files under it, absolute otherwise (system headers, files outside the project). To publish an export, run infer from the project root; absolute paths that remain point outside it. `infer_version` is the version string only. `validate.py --publication` rejects a `file` or `translation_unit` field that starts with `/` (or a drive letter) and an absolute path inside free text (messages, trace descriptions, names); the examples pass it. Native runs of the reference tools (replay, self-tests) happen in temporary directories with core dumps disabled, so no core file can land in the tree.
+`file` fields are `SourceFile.to_string`: relative to the project root (`--project-root`, default the directory infer runs in) for files under it, absolute otherwise (system headers, files outside the project). To publish an export, run infer from the project root; absolute paths that remain point outside it. `infer_version` is the version string only. A publication check can reject a `file` or `translation_unit` field that starts with `/` (or a drive letter) and an absolute path inside free text (messages, trace descriptions, names).
 
 ---
 
 ## 15. Cost (informative)
 
-leveldb (39 translation units, the library targets of its CMake build), analysed with the upstream build (`--no-default-checkers --pulse --bufferoverrun`), then exported at report time (`cost_leveldb.sh`, `cost_export.sh`).
+leveldb 1.23 (google/leveldb `99b3c03b3284`), configured with CMake (Ninja, clang, `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLEVELDB_BUILD_TESTS=OFF -DLEVELDB_BUILD_BENCHMARKS=OFF -DLEVELDB_INSTALL=OFF`): 39 translation units, the `leveldb` library and `leveldbutil`. It was analysed once with `infer --compilation-database build/compile_commands.json --project-root . --jobs 7 --no-default-checkers --pulse --bufferoverrun -o infer-out` (the analysis does not depend on this format, which is written afterwards). Then each command below ran alone on that results directory, three times, under `/usr/bin/time -v`. These are the numbers of this tree's analysis and exporter; the version of this section in the upstream pull request measures the upstream base, so the two differ by design:
 
-| | Export (`--dump-json-summaries`) | Raw dump (`--procedures-summary-json`, for comparison) |
+- the export, as section 2 runs it: `infer debug --procedures --dump-json-summaries -o infer-out`;
+- the raw dump, for comparison: `infer debug --procedures --procedures-summary-json --select all -o infer-out > all_summaries.json`.
+
+| | Export (`--dump-json-summaries`) | Raw dump (`--procedures-summary-json --select all`, for comparison) |
 |---|---|---|
-| wall time | 8.1 s (median of 3: 8.1, 7.9, 8.3) | 8.4 s |
-| CPU time | 7.9 s | 8.4 s |
-| peak RSS | 218 MiB | 2992 MiB |
-| output | 59.9 MB | 419.1 MB |
+| wall time | 11.3 s (median of 3: 11.3, 11.3, 11.4) | 10.2 s (median of 3: 9.9, 10.2, 10.5) |
+| CPU time | 11.2 s | 10.1 s |
+| peak RSS | 252 MiB | 3125 MiB |
+| output | 31.9 MB | 442.0 MB |
 
-Content: 1059 procedures, 5072 disjuncts (4904 top-level, 168 in specializations), 3490 obligations, 12 indirect calls, 282 records (all C++, with global ids: section 5.3 scopes only C record ids to their translation unit); unexported: `inner_destructor` 92. 231 procedures have `may_have_dropped_disjuncts` (informative, section 8.1). 2 disjuncts have `analysis_order` (section 12.3); no value is dropped. 0 accesses are in `post_unknown` (section 6.2: at the default recency limit no object of leveldb had a binding forgotten). Omitted (section 8.2): `rational` 525, `string` 1040, `type_constraint` 440; 427 obligations whose symbols have no core path (of 3917).
+Content: 919 procedures, 3706 disjuncts (3594 top-level, 112 in specializations), 1149 obligations, 10 indirect calls, 293 records (all C++, with global ids: section 5.3 scopes only C record ids to their translation unit); unexported: `unresolved_field` 140, `inner_destructor` 92. 153 procedures have `may_have_dropped_disjuncts` (informative, section 8.1). No disjunct has `analysis_order` (section 12.3); no value is dropped. 0 accesses are in `post_unknown` (section 6.2). Omitted (section 8.2): `rational` 481, `string` 260, `type_constraint` 152, `contents_overwritten` 130; 1447 obligations whose symbols have no core path and 2 through `void *` (of 2598).
 
 Determinism (section 14.1): repeated exports of one analysis are byte-identical, and so is the export with every raw value-id ordering reversed (`--summary-export-reverse-raw-order`; no disjunct in analysis order). Observed, not guaranteed: a second fresh analysis with `--jobs 3` gave a byte-identical export (measured with an earlier prototype of this exporter).
 
 Bounds of the numbering (section 12.3): they were set on a corpus of 12 exports (leveldb and 11 build targets of a large C++ code base: 23,139 procedures, 61,812 disjuncts numbered). Its largest canonical disjunct is charged 3,257,567,889,994 work units (3.8 s), which sets the work bound; its largest component of equality rows has 79 values and 78 rows, its largest tied component 40 values; 37 of its disjuncts fall back through the 720-leaf cap. With the bounds, these exports and those of 3 more targets (35,063 procedures) are byte-identical to the exports without them, forward and with the raw order reversed, except 5 disjuncts that the 720-leaf cap already marks (numbered otherwise, still marked); no canonical disjunct is marked. The work bound covers the reductions, which dominate the largest disjuncts of the corpus; a search that does few or no reductions spends far fewer units per second, and what bounds it is the 720-leaf cap on each tied component. A unit counts a rational operation by the words of its operands: the unit tests check the charge against the work the reductions count, on dense blocks up to 64 rows by 128 values and with coefficients up to 180 bits; normalising each result (its gcd) costs a constant factor more than that count, so the units bound work, not time. On the machine measured, the slowest disjunct of the corpus takes about 5 s. A 178 MB results directory whose export did not finish in 2 h 13 min and 16 GB without the bounds exports in 37 min with a 2.5 GB peak, its slowest disjunct taking 49 s; its time goes to symmetric families that reach the 720-leaf cap. The bounded memos take three targets with 60 MB results directories from 135-141 s and 4.5-5.8 GB peak RSS to 28-29 s and 1.0-1.3 GB, and an 85 MB one from 491 s and 6.1 GB to 42-44 s and 1.4-1.5 GB.
 
-6481 internal values are `rational` (section 12.4), each counted once by the first shape that applies (`rational_breakdown.py`):
+3221 internal values are `rational` (section 12.4), each counted once, in the first row of the table that applies (the rows are in that order of precedence):
 
 | Why the value is not proved an integer | Values | Share |
 |---|---|---|
-| argument of an uninterpreted call | 3589 | 55.4% |
-| slack of Pulse's simplex (v >= 0, linear equations only) | 1512 | 23.3% |
-| linear equation with another rational value only | 1124 | 17.3% |
-| linear equation whose solution has a non-integer coefficient | 216 | 3.3% |
-| non-linear term (product, float operation) | 40 | 0.6% |
+| argument of an uninterpreted call | 76 | 2.4% |
+| result of an uninterpreted call of unknown or non-integer return type | 1 | 0.0% |
+| slack of Pulse's simplex (v >= 0, linear equations only) | 327 | 10.2% |
+| linear equation with another rational value only | 2029 | 63.0% |
+| linear equation whose solution has a non-integer coefficient | 784 | 24.3% |
+| non-linear term (product, float operation) | 4 | 0.1% |
 
-An argument of an uninterpreted call is a value Pulse knows only as an operand of `f(...)`: Pulse evaluates C casts as the identity, so even a value passed to an `int` parameter may be a non-integer in Pulse's model, and the export does not claim more than Pulse knows. A slack value is a variable of Pulse's simplex tableau, related to the program's values only by linear equations that do not make it integral. The rest are related by linear equations to another rational value, or need a non-integer coefficient to be solved for.
+Most are related by linear equations to another rational value only, or need a non-integer coefficient to be solved for: Pulse's linear arithmetic does not make them integral, and the export does not claim more than Pulse knows. A slack value is a variable of Pulse's simplex tableau, related to the program's values only by linear equations that do not make it integral. An argument of an uninterpreted call is a value Pulse knows only as an operand of `f(...)`: Pulse evaluates C casts as the identity, so even a value passed to an `int` parameter may be a non-integer in Pulse's model. A result of an uninterpreted call is rational when the callee's return type is unknown or not an integer type.
 
 ---
 
@@ -786,7 +792,7 @@ Upstream `main` 5293851e. Paths relative to `infer/src/`.
 
 ## 18. Examples (informative)
 
-Every example file was produced by this exporter (`run_toys.sh`: `--no-default-checkers --pulse --bufferoverrun --jobs 1`, latent issue types enabled; `recency` adds `--pulse-recency-limit 2`), then `derive_harness.py` (`gen_all.sh`) and `run_backends.py --golden`. Nothing was edited by hand. Each directory holds the source, the export (`<name>.json`), Infer's own raw outputs for tracing values (`raw-<name>.summary.txt`, `raw-<name>.summary.json`, `raw-<name>.report.json`, with the clang install path redacted), and the harnesses. The same sources, with their exports as golden files, are the in-tree tests `infer/tests/codetoanalyze/{c,cpp}/summary-export` and `c/summary-export-recency` (run with `--pulse-recency-limit 2`; `make direct_c_summary-export_test` and so on). Their golden files have one line per procedure, disjunct and obligation (`infer/tests/summary_export_lines.py`), like `issues.exp`, so a change in one disjunct changes one line, and the `rational` flags of `integral.c` are a producer-side golden for the integrality rules of section 12.4; the tests also run the raw-order permutation check.
+Every export below was produced by this exporter (`--no-default-checkers --pulse --bufferoverrun --jobs 1`, latent issue types enabled; `recency` adds `--pulse-recency-limit 2`); the harnesses and their verdicts, by a reference implementation of section 11 run under KLEE, ESBMC and native replay, which is not part of Infer and is published separately with its harnesses and logs. Nothing was edited by hand. The sources, with their exports as golden files, are the in-tree tests `infer/tests/codetoanalyze/{c,cpp}/summary-export` and `c/summary-export-recency` (run with `--pulse-recency-limit 2`; `make direct_c_summary-export_test` and so on). Their golden files have one line per procedure, disjunct and obligation (`infer/tests/summary_export_lines.py`), like `issues.exp`, so a change in one disjunct changes one line, and the `rational` flags of `integral.c` are a producer-side golden for the integrality rules of section 12.4; the tests also run the raw-order permutation check.
 
 | Example | Procedures | What it shows |
 |---|---|---|
@@ -884,7 +890,7 @@ Every example file was produced by this exporter (`run_toys.sh`: `--no-default-c
 ```c
 /* finding harness (shape): trunc8, disjunct 0 (error) */
 /* hp-meta {"base_type":"NULLPTR_DEREFERENCE","complete":true,"dropped":0,"expect":"null","kind":"error","line_shared":false,"mode":"finding","narrowed":0,"reader_incomplete":0,"shape":"scalars only","site":{"col":24,"file":"trunc8.c","line":7},"skipped_calls":0,"stubbed":0,"tier":"shape","unknown_values":false,"unsupported":0} */
-/* generated by derive_harness.py (section 11) from the Infer summary export */
+/* generated by a reference implementation of section 11 from the Infer summary export */
 #include "harness_prelude.h"
 #include "trunc8.c"
 
@@ -910,7 +916,7 @@ No backend reaches line 7 on any input: `y` is at most 255 natively, so the dere
 ```c
 /* witness harness (bounded): f3, disjunct 0 (ok) */
 /* hp-meta {"bound":"2^62","complete":true,"dropped":0,"expect":"end","kind":"ok","line_shared":false,"mode":"witness","narrowed":0,"reader_incomplete":0,"shape":"s: 1 element(s)","skipped_calls":0,"stubbed":0,"tier":"bounded","unknown_values":false,"unsupported":0} */
-/* generated by derive_harness.py (section 11) from the Infer summary export */
+/* generated by a reference implementation of section 11 from the Infer summary export */
 #include "harness_prelude.h"
 #include "recency.c"
 
@@ -990,7 +996,7 @@ The B2 witness of obligation 0 assumes only the guard and lets `data`'s length r
 ```c
 /* witness harness (bounded): swap, disjunct 0 (ok) */
 /* hp-meta {"bound":"2^62","complete":true,"dropped":0,"expect":"end","kind":"ok","line_shared":false,"mode":"witness","narrowed":0,"reader_incomplete":0,"shape":"a: 1 element(s); b: 1 element(s)","skipped_calls":0,"stubbed":0,"tier":"bounded","unknown_values":false,"unsupported":0} */
-/* generated by derive_harness.py (section 11) from the Infer summary export */
+/* generated by a reference implementation of section 11 from the Infer summary export */
 #include "harness_prelude.h"
 #include "extra.c"
 
@@ -1042,7 +1048,7 @@ Each needs an Infer change (a new persisted field or analysis behaviour) and is 
 
 ## Appendix C: a complete disjunct (informative)
 
-`use_after`, disjunct 1 (`uaf/uaf.json`): the latent use after free.
+`use_after`, disjunct 1 (from `uaf.c` in `infer/tests/codetoanalyze/c/summary-export`, one line of that directory's golden `summary-export.exp`): the latent use after free.
 
 ```json
 {
