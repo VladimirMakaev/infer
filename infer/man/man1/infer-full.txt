@@ -794,9 +794,13 @@ OPTIONS
            See also infer-debug(1).
 
        --dump-json-summaries
-           Activates: Directly output the json export of each analyzed
-           procedures in <output-dir>/all_summaries.json (Conversely:
-           --no-dump-json-summaries)
+           Activates: Write the documented summary export
+           (website/docs/summary-export.md) of the analyzed C and C++
+           procedures to <output-dir>/summary-export.json; combine with
+           --procedures-filter to select procedures. The raw summaries this
+           option used to write to <output-dir>/all_summaries.json are
+           printed by infer debug --procedures --procedures-summary-json
+           --select all. (Conversely: --no-dump-json-summaries)
            See also infer-debug(1).
 
        --dynamic-dispatch-json-file-path path
