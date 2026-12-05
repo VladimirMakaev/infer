@@ -336,7 +336,7 @@ let is_pod pvar = match pvar.pv_kind with Global_var {is_pod} -> is_pod | _ -> t
 
 let get_initializer_pname {pv_name; pv_kind} =
   match pv_kind with
-  | Global_var {translation_unit; template_args; is_static_global} ->
+  | Global_var {translation_unit; template_args; is_static_global; is_constexpr} ->
       let open IOption.Let_syntax in
       let qual_name =
         let plain_qual_name =
@@ -348,10 +348,19 @@ let get_initializer_pname {pv_name; pv_kind} =
           let template_suffix = F.asprintf "%a" (Typ.pp_template_spec_info Pp.text) template_args in
           QualifiedCppName.append_template_args_to_last plain_qual_name ~args:template_suffix
       in
+      let tu_crc file = SourceFile.to_string file |> Utils.string_crc_hex32 in
       let+ mangled =
         if is_static_global then
           let+ file = translation_unit in
-          SourceFile.to_string file |> Utils.string_crc_hex32 |> Option.return
+          Some (tu_crc file)
+        else if is_constexpr then
+          (* A [constexpr] variable outside a class is defined in each translation unit that uses
+             it, a header [constexpr] or [inline constexpr] say, and each unit has its own
+             [translation_unit]-qualified variable, written by its own initializer. So that
+             initializer is per translation unit too: with one name, a capture of several units
+             keeps one, and every other unit reads its constant as unknown. Nothing declares a
+             [constexpr] without defining it, so no reader names the plain initializer. *)
+          Some (Option.map translation_unit ~f:tu_crc)
         else Some None
       in
       Procname.C (Procname.C.c qual_name ?mangled template_args)
