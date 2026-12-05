@@ -502,6 +502,29 @@ module StructBridge = struct
     else []
 
 
+  (* the file clang declared a C/C++ struct in, which the analyses record for each summary that looks
+     the struct up (incremental analysis); a struct declared in the file of the module does not say
+     it (see [without_module_source_file]) *)
+  let source_file_attribute lang (sil_struct : SilStruct.t) =
+    match (lang : Lang.t) with
+    | C ->
+        Option.to_list sil_struct.source_file
+        |> List.map ~f:(fun file ->
+            {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown} )
+    | _ ->
+        []
+
+
+  let without_module_source_file ~module_source_file ({attributes} as struct_ : Struct.t) =
+    let is_module_source_file ({name; values} : Attr.t) =
+      String.equal name "source_file"
+      && Option.exists module_source_file ~f:(fun file ->
+          List.equal String.equal values [SilSourceFile.to_string file] )
+    in
+    { struct_ with
+      attributes= List.filter attributes ~f:(fun attr -> not (is_module_source_file attr)) }
+
+
   let of_sil ~lang ?sil_name name (sil_struct : SilStruct.t) =
     let of_sil_field {SilStruct.name= fieldname; typ= sil_typ; annot} =
       let typ = TypBridge.of_sil sil_typ in
@@ -520,6 +543,7 @@ module StructBridge = struct
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
       @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
       @ annotations lang sil_struct.annots
+      @ source_file_attribute lang sil_struct
     in
     {name; supers; fields; attributes}
 end
@@ -1413,7 +1437,8 @@ module ModuleBridge = struct
           match (a, b) with Global a, Global b -> VarName.compare a.name b.name | _ -> 0 )
     in
     let structs =
-      TextualDecls.fold_structs env ~init:[] ~f:(fun acc _ struct_ -> Struct struct_ :: acc)
+      TextualDecls.fold_structs env ~init:[] ~f:(fun acc _ struct_ ->
+          Struct (StructBridge.without_module_source_file ~module_source_file:origin struct_) :: acc )
       |> List.sort ~compare:(fun a b ->
           match (a, b) with Struct a, Struct b -> TypeName.compare a.name b.name | _ -> 0 )
     in

@@ -1020,8 +1020,21 @@ module StructBridge = struct
       @ annotations_of attributes
     in
     (* the Java frontend records no source file for a class (only clang does, for incremental
-       analysis); a Java class read back from Textual must not get one either *)
-    let source_file = match lang with Lang.Java -> None | _ -> Some source_file in
+       analysis); a Java class read back from Textual must not get one either. A C/C++ struct
+       declared in another file than the module's (a header) names that file. *)
+    let source_file =
+      match lang with
+      | Lang.Java ->
+          None
+      | _ ->
+          List.find_map attributes ~f:(fun ({name; values} : Attr.t) ->
+              match values with
+              | [path] when String.equal name "source_file" ->
+                  Some (SilSourceFile.create ~check_abs_path:false path)
+              | _ ->
+                  None )
+          |> Option.value ~default:source_file |> Option.some
+    in
     (* FIXME: generate static fields *)
     Tenv.mk_struct tenv ~fields ~annots ~supers ~methods ?class_info ?source_file name |> ignore
 end
