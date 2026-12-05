@@ -14,7 +14,7 @@ declare .plain_name = "apply" `apply{1119722697702499859}`(*(fun _ -> _), **int)
 
 declare .plain_name = "set_null" `set_null{10766207529517429851}`() : void
 
-define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964}`() : int {
+define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964}`() : int { @[21:1]
   local f: *(fun _ -> _), p: *int, x: int
   #node_8: @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[22:3]
@@ -44,9 +44,9 @@ define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964
       store &p <- &x:*int @[23:3]
       jmp node_6 @[23:3]
       
-} @[21:1]
+} @[27:1]
 
-define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`() : int {
+define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`() : int { @[14:1]
   local p: *int, x: int
   #node_7: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[15:3]
@@ -70,28 +70,28 @@ define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`
       store &p <- &x:*int @[16:3]
       jmp node_5 @[16:3]
       
-} @[14:1]
+} @[19:1]
 
-define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void {
+define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void { @[8:1]
   #node_3: @[8:26]
       n0:**int = load &p @[8:27]
       store n0 <- 0:*int @[8:26]
       ret null @[8:26]
       
-} @[8:1]
+} @[8:40]
 
-define .plain_name = "do_nothing" `do_nothing{16531969749570742189}`(p: **int) : void {
+define .plain_name = "do_nothing" `do_nothing{16531969749570742189}`(p: **int) : void { @[10:1]
   #node_1: @[10:1]
       ret null @[10:1]
       
-} @[10:1]
+} @[10:27]
 
-define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: **int) : void {
+define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: **int) : void { @[12:1]
   #node_3: @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
       n2 = __call_c_function_ptr(n0, n1) @[12:41]
       ret null @[12:41]
       
-} @[12:1]
+} @[12:50]
 

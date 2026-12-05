@@ -1,7 +1,7 @@
 .source_file = "codetoanalyze/java/textual-locations/Locations.java" @?
-define Locations.derefOk_Locations(...) {
-} @19
-define Locations.derefNullBad(...) {
-} @14
-define Locations.__sil_java_constructor(...) {
+define Locations.derefOk_Locations(...) { @19
+} @20
+define Locations.derefNullBad(...) { @14
+} @16
+define Locations.__sil_java_constructor(...) { @10
 } @10

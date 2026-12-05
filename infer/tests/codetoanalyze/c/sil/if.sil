@@ -8,7 +8,7 @@
 
 .source_file = "if.c" @?
 
-define max(x: int, y: int) : int {
+define max(x: int, y: int) : int { @[8:1]
   #node_5: @[9:7]
       n0:int = load &x @[9:7]
       n1:int = load &y @[9:11]
@@ -42,9 +42,9 @@ define max(x: int, y: int) : int {
   #node_11: @[12:5]
       ret n3 @[12:5]
       
-} @[8:1]
+} @[14:1]
 
-define abs(x: int) : int {
+define abs(x: int) : int { @[16:1]
   #node_6: @[17:7]
       n1:int = load &x @[17:7]
       jmp node_7, node_8 @[17:7]
@@ -72,5 +72,5 @@ define abs(x: int) : int {
       prune .false __sil_lnot(__sil_lt(n1, 0)) @[17:7]
       jmp node_5 @[17:7]
       
-} @[16:1]
+} @[21:1]
 

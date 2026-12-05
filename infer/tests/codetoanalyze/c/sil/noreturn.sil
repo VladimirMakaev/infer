@@ -16,14 +16,14 @@ declare .noreturn roundtrip_fatal(int) : void
 
 declare roundtrip_log(int) : void
 
-define .noreturn roundtrip_die() : void {
+define .noreturn roundtrip_die() : void { @[19:1]
   #node_3: @[19:54]
       n0 = roundtrip_fatal(1) @[19:54]
       ret null @[19:54]
       
-} @[19:1]
+} @[19:74]
 
-define roundtrip_deref_after_returning_call_bad() : void {
+define roundtrip_deref_after_returning_call_bad() : void { @[43:1]
   local p: *int
   #node_5: @[44:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[44:3]
@@ -39,9 +39,9 @@ define roundtrip_deref_after_returning_call_bad() : void {
       n1 = roundtrip_log(0) @[45:3]
       jmp node_3 @[45:3]
       
-} @[43:1]
+} @[47:1]
 
-define roundtrip_deref_after_defined_noreturn_ok() : void {
+define roundtrip_deref_after_defined_noreturn_ok() : void { @[31:1]
   local p: *int
   #node_5: @[32:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[32:3]
@@ -57,9 +57,9 @@ define roundtrip_deref_after_defined_noreturn_ok() : void {
       n1 = roundtrip_die() @[33:3]
       jmp node_3 @[33:3]
       
-} @[31:1]
+} @[35:1]
 
-define roundtrip_deref_after_declared_noreturn_ok() : void {
+define roundtrip_deref_after_declared_noreturn_ok() : void { @[25:1]
   local p: *int
   #node_5: @[26:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[26:3]
@@ -75,9 +75,9 @@ define roundtrip_deref_after_declared_noreturn_ok() : void {
       n1 = roundtrip_fatal(0) @[27:3]
       jmp node_3 @[27:3]
       
-} @[25:1]
+} @[29:1]
 
-define roundtrip_deref_after_call_to_noreturn_ok() : void {
+define roundtrip_deref_after_call_to_noreturn_ok() : void { @[37:1]
   local p: *int
   #node_5: @[38:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <*int>) @[38:3]
@@ -93,12 +93,12 @@ define roundtrip_deref_after_call_to_noreturn_ok() : void {
       n1 = roundtrip_calls_fatal() @[39:3]
       jmp node_3 @[39:3]
       
-} @[37:1]
+} @[41:1]
 
-define roundtrip_calls_fatal() : void {
+define roundtrip_calls_fatal() : void { @[23:1]
   #node_3: @[23:36]
       n0 = roundtrip_fatal(2) @[23:36]
       ret null @[23:36]
       
-} @[23:1]
+} @[23:56]
 

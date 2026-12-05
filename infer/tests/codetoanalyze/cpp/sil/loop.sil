@@ -8,7 +8,7 @@
 
 .source_file = "loop.cpp" @?
 
-define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int {
+define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int { @[8:1]
   local i: int, s: int
   #node_12: @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&s, <int>) @[9:3]
@@ -54,5 +54,5 @@ define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int {
       store &s <- __sil_plusa_int(n4, n5):int @[11:5]
       jmp node_7 @[11:5]
       
-} @[8:1]
+} @[14:1]
 

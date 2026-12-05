@@ -21,7 +21,7 @@ issues.exp.test: $(SOURCES) $(INFER_BIN) $(MAKEFILE_LIST)
 	$(INFER_BIN) debug --export-textual export-out --results-dir infer-out-native && \
 	$(INFER_BIN) capture --no-progress-bar -o infer-out-roundtrip \
 	  --capture-textual export-out/Kinds.sil && \
-	{ grep -E '^define' export-out/Kinds.sil | sed -E 's/\.source_file = "[^"]*" //; s/ \{$$//' \
+	{ grep -E '^define' export-out/Kinds.sil | sed -E 's/\.source_file = "[^"]*" //; s/ \{( @.*)?$$//' \
 	    | LC_ALL=C sort ; \
 	  grep -E '__sil_cast' export-out/Kinds.sil | sed -E 's/^ *//; s/ @[0-9]+$$//' \
 	    | LC_ALL=C sort ; } > $@

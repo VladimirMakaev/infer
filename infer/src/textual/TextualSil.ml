@@ -1794,9 +1794,19 @@ module ProcDescBridge = struct
   let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =
     let sourcefile = TextualDecls.source_file decls_env in
     let definition_loc =
-      (* an annotated procedure carries its own location after its closing brace *)
-      if SourceFile.has_annotations sourcefile then LocationBridge.to_sil sourcefile exit_loc
-      else LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc
+      let name_loc = procdecl.qualified_name.name.loc in
+      let header_annotated =
+        match name_loc with
+        | Known {line} ->
+            Option.is_some (SourceFile.annotation sourcefile line)
+        | Unknown ->
+            false
+      in
+      (* an annotated procedure carries its location on its [define] line; a file printed before
+         that carried it after the closing brace, with the exit's *)
+      if SourceFile.has_annotations sourcefile && not header_annotated then
+        LocationBridge.to_sil sourcefile exit_loc
+      else LocationBridge.to_sil sourcefile name_loc
     in
     let formals = build_formals lang pdesc in
     (* the clang frontend returns a struct through a last formal of this name *)

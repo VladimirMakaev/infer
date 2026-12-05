@@ -1015,6 +1015,13 @@ module ProcDescBridge = struct
         ProcDeclBridge.with_noreturn procdecl
       else procdecl
     in
+    (* the procedure's location is printed on its [define] line, the exit node's after its closing
+       brace *)
+    let procdecl =
+      let ({name} as qualified_name : QualifiedProcName.t) = procdecl.qualified_name in
+      let name = {name with loc= P.get_loc pdesc |> LocationBridge.of_sil} in
+      {procdecl with qualified_name= {qualified_name with name}}
+    in
     let renamed = SilProcdesc.NodeHash.create 32 in
     (* in the order the nodes are printed, so that the first assignment printed keeps its ident *)
     SingleAssignment.rename (List.rev (P.get_nodes pdesc))
@@ -1092,7 +1099,7 @@ module ProcDescBridge = struct
           in
           (var, {Typ.typ; attributes= local_flags var_data}) )
     in
-    let exit_loc = P.get_loc pdesc |> LocationBridge.of_sil in
+    let exit_loc = P.Node.get_loc (P.get_exit_node pdesc) |> LocationBridge.of_sil in
     let fresh_ident = None in
     {procdecl; nodes; fresh_ident; start; params; locals; exit_loc}
 

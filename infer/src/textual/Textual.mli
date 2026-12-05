@@ -30,6 +30,8 @@ module Location : sig
 
   val known : line:int -> col:int -> t
 
+  val is_known : t -> bool
+
   val decr_line : t -> t
 
   val pp : F.formatter -> t -> unit

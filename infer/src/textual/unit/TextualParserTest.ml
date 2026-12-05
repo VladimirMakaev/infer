@@ -43,17 +43,18 @@ let%expect_test _ =
   show module_ ;
   [%expect
     {|
-        .source_language = "hack" @[2:7]
+    .source_language = "hack" @[2:7]
 
-        .source_file = "original.hack" @[3:7]
+    .source_file = "original.hack" @[3:7]
 
-        .source_language = "java" @[5:7]
+    .source_language = "java" @[5:7]
 
-        define nothing() : void {
-          #node0: @[8:9]
-              ret null @[9:11]
+    define nothing() : void { @[7:14]
+      #node0: @[8:9]
+          ret null @[9:11]
 
-        } @[10:8] |}]
+    } @[10:8]
+    |}]
 
 
 let text =
@@ -75,16 +76,17 @@ let%expect_test _ =
   show m ;
   [%expect
     {|
-        .source_language = "hack" @[2:7]
+    .source_language = "hack" @[2:7]
 
-        declare HackMixed.foo(*HackMixed, int) : int
+    declare HackMixed.foo(*HackMixed, int) : int
 
-        define foo(x: *HackMixed) : int {
-          #b0: @[7:7]
-              n0:*HackMixed = load &x @[8:9]
-              ret n0.HackMixed.foo(42) @[9:9]
+    define foo(x: *HackMixed) : int { @[6:14]
+      #b0: @[7:7]
+          n0:*HackMixed = load &x @[8:9]
+          ret n0.HackMixed.foo(42) @[9:9]
 
-        } @[10:8] |}]
+    } @[10:8]
+    |}]
 
 
 let text =
@@ -190,11 +192,12 @@ let%expect_test "keywords as idents" =
     {|
     .source_language = "hack" @[2:7]
 
-    define f(declare: int) : int {
+    define f(declare: int) : int { @[3:14]
       #type: @[4:7]
           jmp type @[5:7]
 
-    } @[7:8] |}]
+    } @[7:8]
+    |}]
 
 
 let%expect_test "overloaded functions" =
@@ -221,19 +224,19 @@ let%expect_test "overloaded functions" =
     {|
     .source_language = "hack" @[2:5]
 
-    define f(a: int) : void {
+    define f(a: int) : void { @[4:12]
       #b0: @[4:30]
           ret null @[4:35]
 
     } @[4:45]
 
-    define f(a: int, b: bool) : void {
+    define f(a: int, b: bool) : void { @[5:12]
       #b0: @[5:39]
           ret null @[5:44]
 
     } @[5:53]
 
-    define g(a: int, b: bool) : void {
+    define g(a: int, b: bool) : void { @[7:12]
       #b0: @[8:5]
           n0:int = load &a @[9:7]
           n1:bool = load &b @[10:7]
@@ -241,7 +244,8 @@ let%expect_test "overloaded functions" =
           n3 = f(n0, n1) @[12:7]
           ret null @[13:7]
 
-    } @[14:6] |}]
+    } @[14:6]
+    |}]
 
 
 let%expect_test "conditional expression" =
@@ -268,7 +272,7 @@ let%expect_test "conditional expression" =
 
     declare f(int) : void
 
-    define g(a: int, b: bool) : void {
+    define g(a: int, b: bool) : void { @[6:12]
       #b0: @[7:5]
           n0 = (if (b) && (b) then a else 0) @[8:7]
           n1 = (if b then n1 else 0) @[9:7]
@@ -301,7 +305,7 @@ let%expect_test "string constants with embedded quotes are escaped in output" =
 
     declare BIO_printf(*void, *void, *void) : int
 
-    define test(x: *void, y: *void) : int {
+    define test(x: *void, y: *void) : int { @[6:12]
       #b0: @[7:7]
           n0 = BIO_printf(x, "invalid engine \"%s\"\n", y) @[8:9]
           ret n0 @[9:9]
@@ -332,7 +336,7 @@ let%expect_test "string with unrecognised backslash sequences (e.g. Hack namespa
 
     declare f(*void) : void
 
-    define test() : void {
+    define test() : void { @[6:12]
       #b0: @[7:7]
           n0 = f("\\HH\\Lib\\C") @[8:9]
           ret null @[9:9]

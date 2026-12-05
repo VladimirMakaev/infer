@@ -14,7 +14,7 @@ type grid = {name: int<char>[16]; cells: int[3][2]}
 
 type zero_length = {n: int; data: int[0]}
 
-define sized() : int {
+define sized() : int { @[23:1]
   local a: int[4]
   #node_5: @[25:3]
       store &a[3] <- 0:int @[25:3]
@@ -27,9 +27,9 @@ define sized() : int {
   #node_4: @[26:3]
       ret n0 @[26:3]
       
-} @[23:1]
+} @[27:1]
 
-define nested(g: *grid) : int {
+define nested(g: *grid) : int { @[29:1]
   #node_3: @[29:30]
       n0:*grid = load &g @[29:37]
       n1:int = load n0.grid.cells[1][2] @[29:37]
@@ -40,9 +40,9 @@ define nested(g: *grid) : int {
   #node_4: @[29:30]
       ret __sil_plusa_int(n1, n3) @[29:30]
       
-} @[29:1]
+} @[29:67]
 
-define members(f: *flexible, z: *zero_length) : int {
+define members(f: *flexible, z: *zero_length) : int { @[31:1]
   #node_3: @[32:3]
       n0:*flexible = load &f @[32:10]
       n1:int = load n0.flexible.data[1] @[32:10]
@@ -53,5 +53,5 @@ define members(f: *flexible, z: *zero_length) : int {
   #node_4: @[32:3]
       ret __sil_plusa_int(n1, n3) @[32:3]
       
-} @[31:1]
+} @[33:1]
 

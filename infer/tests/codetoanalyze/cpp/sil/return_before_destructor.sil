@@ -22,40 +22,40 @@ type Bump = {p: *int}
 
 type Guard = {p: *int}
 
-define .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void {
+define .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
   #node_3: @[15:13]
       n0:*Guard = load &this @[15:13]
       n1:Guard = load n0 @[15:13]
       n2 = Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(n0) @[15:13]
       ret null @[15:13]
       
-} @[15:3]
+} @[15:13]
 
-define .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(this: *Guard) : void {
+define .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
   #node_1: @[15:3]
       ret null @[15:3]
       
-} @[15:3]
+} @[15:13]
 
-define .plain_name = "~Bump" Bump.`~Bump(2927478056424275975)`(this: *Bump) : void {
+define .plain_name = "~Bump" Bump.`~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
   #node_3: @[20:21]
       n0:*Bump = load &this @[20:21]
       n1:Bump = load n0 @[20:21]
       n2 = Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(n0) @[20:21]
       ret null @[20:21]
       
-} @[20:3]
+} @[20:21]
 
-define .plain_name = "__infer_inner_destructor_~Bump" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(this: *Bump) : void {
+define .plain_name = "__infer_inner_destructor_~Bump" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
   #node_3: @[20:13]
       n2:*Bump = load &this @[20:14]
       n3:*int = load n2.Bump.p @[20:14]
       store n3 <- 7:int @[20:13]
       ret null @[20:13]
       
-} @[20:3]
+} @[20:21]
 
-define .plain_name = "touch_with_guard" `touch_with_guard{1644299996118656378}`(p: *int) : void {
+define .plain_name = "touch_with_guard" `touch_with_guard{1644299996118656378}`(p: *int) : void { @[28:1]
   local g: Guard
   #node_5: @[29:3]
       _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[29:3]
@@ -73,9 +73,9 @@ define .plain_name = "touch_with_guard" `touch_with_guard{1644299996118656378}`(
       store n3 <- 0:int @[30:3]
       jmp node_3 @[30:3]
       
-} @[28:1]
+} @[31:1]
 
-define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p: *int) : int {
+define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p: *int) : int { @[38:1]
   local g: Guard
   #node_10: @[39:3]
       _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[39:3]
@@ -113,9 +113,9 @@ define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p
       prune .false __sil_lnot(__sil_eq(n5, 0)) @[40:7]
       jmp node_5 @[40:7]
       
-} @[38:1]
+} @[44:1]
 
-define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}`(x: int) : int {
+define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}`(x: int) : int { @[33:1]
   local b: Bump
   #node_5: @[34:3]
       _ = __sil_metadata_variable_lifetime_begins(&b, <Bump>) @[34:3]
@@ -132,9 +132,9 @@ define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}
       n2 = Bump.`~Bump(2927478056424275975)`(&b) @[35:10]
       jmp  @[35:10]
       
-} @[33:1]
+} @[36:1]
 
-define .plain_name = "read_with_guard" `read_with_guard{6266961928683738430}`(p: *int) : int {
+define .plain_name = "read_with_guard" `read_with_guard{6266961928683738430}`(p: *int) : int { @[23:1]
   local g: Guard
   #node_5: @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&g, <Guard>) @[24:3]
@@ -153,5 +153,5 @@ define .plain_name = "read_with_guard" `read_with_guard{6266961928683738430}`(p:
       n3 = Guard.`~Guard(2123778645303880203)`(&g) @[25:11]
       jmp  @[25:11]
       
-} @[23:1]
+} @[26:1]
 

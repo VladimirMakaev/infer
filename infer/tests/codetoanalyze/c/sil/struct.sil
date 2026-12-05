@@ -10,16 +10,16 @@
 
 type point = {x: int; y: int}
 
-define set_y(p: *point, v: int) : void {
+define set_y(p: *point, v: int) : void { @[15:1]
   #node_3: @[15:38]
       n1:int = load &v @[15:45]
       n0:*point = load &p @[15:38]
       store n0.point.y <- n1:int @[15:38]
       ret null @[15:38]
       
-} @[15:1]
+} @[15:48]
 
-define get_x(p: *point) : int {
+define get_x(p: *point) : int { @[13:1]
   #node_3: @[13:30]
       n0:*point = load &p @[13:37]
       n1:int = load n0.point.x @[13:37]
@@ -28,5 +28,5 @@ define get_x(p: *point) : int {
   #node_4: @[13:30]
       ret n1 @[13:30]
       
-} @[13:1]
+} @[13:43]
 

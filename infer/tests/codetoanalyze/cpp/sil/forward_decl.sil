@@ -10,7 +10,7 @@
 
 declare .plain_name = "live_across_call" `live_across_call{12614357674355354442}`() : int
 
-define .plain_name = "call_then_use" `call_then_use{915243717356568824}`() : int {
+define .plain_name = "call_then_use" `call_then_use{915243717356568824}`() : int { @[10:1]
   local x: int
   #node_5: @[11:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[11:3]
@@ -25,5 +25,5 @@ define .plain_name = "call_then_use" `call_then_use{915243717356568824}`() : int
   #node_4: @[12:3]
       ret __sil_plusa_int(n0, 1) @[12:3]
       
-} @[10:1]
+} @[13:1]
 

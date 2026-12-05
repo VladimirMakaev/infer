@@ -8,7 +8,7 @@
 
 .source_file = "loop.c" @?
 
-define sum(n: int) : int {
+define sum(n: int) : int { @[8:1]
   local i: int, s: int
   #node_12: @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&s, <int>) @[9:3]
@@ -54,5 +54,5 @@ define sum(n: int) : int {
       store &i <- 0:int @[10:3]
       jmp node_5 @[10:3]
       
-} @[8:1]
+} @[16:1]
 

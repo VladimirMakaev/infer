@@ -105,7 +105,7 @@ let%test_module "remove_effects_in_subexprs transformation" =
 
         declare m(int, int) : int
 
-        define f(x: int, y: int) : int {
+        define f(x: int, y: int) : int { @[13:15]
           #entry: @[14:10]
               n0:int = load &x @[15:14]
               n1:int = load &y @[16:14]
@@ -139,7 +139,7 @@ let%test_module "remove_effects_in_subexprs transformation" =
 
         } @[27:9]
 
-        define empty() : void {
+        define empty() : void { @[29:15]
           #entry: @[30:10]
               ret null @[31:14]
 
@@ -147,7 +147,7 @@ let%test_module "remove_effects_in_subexprs transformation" =
 
         type cell = {value: int; next: *cell}
 
-        define next(l: *cell) : *cell {
+        define next(l: *cell) : *cell { @[36:15]
           #entry: @[37:10]
               n0:*cell = load &l @[38:13]
               n1:*cell = load n0.cell.next @[38:13]
@@ -237,7 +237,7 @@ let%test_module "remove_if_terminator transformation" =
         {|
         .source_language = "python" @[2:8]
 
-        define f(b1: int, b2: int, b3: int, b4: int, b5: int) : int {
+        define f(b1: int, b2: int, b3: int, b4: int, b5: int) : int { @[3:15]
           #entry: @[4:10]
               n1:int = load &b1 @[5:14]
               n2:int = load &b2 @[6:14]
@@ -329,7 +329,7 @@ let%test_module "remove_if_terminator transformation" =
 
         } @[22:9]
 
-        define g(b1: int, b2: int, b3: int) : int {
+        define g(b1: int, b2: int, b3: int) : int { @[24:15]
           #entry: @[25:10]
               n1:int = load &b1 @[26:14]
               n2:int = load &b2 @[27:14]
@@ -363,7 +363,7 @@ let%test_module "remove_if_terminator transformation" =
 
         } @[34:9]
 
-        define h(b1: int, b2: int, b3: int) : int {
+        define h(b1: int, b2: int, b3: int) : int { @[36:15]
           #entry: @[37:10]
               n1:int = load &b1 @[38:14]
               n2:int = load &b2 @[39:14]
@@ -409,7 +409,7 @@ let%test_module "remove_if_terminator transformation" =
 
         } @[44:9]
 
-        define if_lparen_test(b1: int, b2: int) : int {
+        define if_lparen_test(b1: int, b2: int) : int { @[46:15]
           #entry: @[47:10]
               n1:int = load &b1 @[48:14]
               n2:int = load &b2 @[49:14]
@@ -519,7 +519,7 @@ let%test_module "remove_if_terminator transformation" =
 
         } @[61:9]
 
-        define if_lnot_test(b: int) : int {
+        define if_lnot_test(b: int) : int { @[63:15]
           #entry: @[64:10]
               n1:int = load &b @[65:14]
               jmp if1, if0 @[66:14]
@@ -545,7 +545,7 @@ let%test_module "remove_if_terminator transformation" =
         {|
         .source_language = "python" @[2:7]
 
-        define f(x: int, y: int, z: int, t: int) : int {
+        define f(x: int, y: int, z: int, t: int) : int { @[3:15]
           #b0: @[4:10]
               n0:int = load &x @[5:14]
               jmp b1, if0 @[6:14]
@@ -583,7 +583,8 @@ let%test_module "remove_if_terminator transformation" =
           #b4(n9: int): @[20:10]
               ret n9 @[21:14]
 
-        } @[23:9] |}]
+        } @[23:9]
+        |}]
   end )
 
 
@@ -662,7 +663,7 @@ let%test_module "let_propagation transformation" =
         {|
         .source_language = "python" @[2:8]
 
-        define f(x: int, y: int) : int {
+        define f(x: int, y: int) : int { @[3:15]
           #entry: @[4:10]
               n0:int = load &x @[5:14]
               n1:int = load &y @[6:14]
@@ -671,7 +672,8 @@ let%test_module "let_propagation transformation" =
           #lab(n5: int): @[10:10]
               ret __sil_plusa(__sil_neg(n1), __sil_mult_int(n0, n1)) @[14:14]
 
-        } @[15:9] |}]
+        } @[15:9]
+        |}]
   end )
 
 
@@ -705,7 +707,7 @@ let%test_module "out-of-ssa transformation" =
         {|
         .source_language = "python" @[2:10]
 
-        define f(x: int, y: int) : int {
+        define f(x: int, y: int) : int { @[3:17]
           #entry: @[4:12]
               n0:int = load &x @[5:16]
               n1:int = load &y @[6:16]
@@ -734,7 +736,8 @@ let%test_module "out-of-ssa transformation" =
               store &__SSA5 <- n7:int @?
               jmp lab2 @[16:16]
 
-        } @[18:9] |}]
+        } @[18:9]
+        |}]
 
 
     let%expect_test _ =
@@ -747,7 +750,7 @@ let%test_module "out-of-ssa transformation" =
         {|
         .source_language = "python" @[2:7]
 
-        define f(x: int, y: int, z: int, t: int) : int {
+        define f(x: int, y: int, z: int, t: int) : int { @[3:15]
           #b0: @[4:10]
               n0:int = load &x @[5:14]
               jmp b1, if0 @[6:14]
@@ -789,7 +792,8 @@ let%test_module "out-of-ssa transformation" =
               n9:int = load &__SSA9 @?
               ret n9 @[21:14]
 
-        } @[23:9] |}]
+        } @[23:9]
+        |}]
   end )
 
 
@@ -820,13 +824,13 @@ let%expect_test "closures" =
     {|
     .source_language = "hack" @[2:8]
 
-    define C.add(x: int, y: int, z: int, u: float, v: string) : int {
+    define C.add(x: int, y: int, z: int, u: float, v: string) : int { @[4:15]
       #entry: @[5:10]
           ret __sil_plusa([&x:int], __sil_plusa([&y:int], [&z:int])) @[6:12]
 
     } @[7:9]
 
-    define D.foo(x: int) : void {
+    define D.foo(x: int) : void { @[9:15]
       local y: *HackMixed
       #entry: @[11:10]
           n0 = fun (p1, p2, p3) -> C.add([&x:int], 1, p1, p2, p3) @[12:12]
@@ -845,7 +849,7 @@ let%expect_test "closures" =
 
     type PyClosure<dummy:0> = .final {x: int; y: int}
 
-    define .closure_wrapper PyClosure<dummy:0>.call(__this: *PyClosure<dummy:0>, p1: int, p2: float, p3: string) : int {
+    define .closure_wrapper PyClosure<dummy:0>.call(__this: *PyClosure<dummy:0>, p1: int, p2: float, p3: string) : int { @[12:12]
       #entry: @[12:12]
           n0:*PyClosure<dummy:0> = load &__this @[12:12]
           n1:int = load n0.?.x @[12:12]
@@ -859,7 +863,7 @@ let%expect_test "closures" =
 
     } @[12:12]
 
-    define C.add(x: int, y: int, z: int, u: float, v: string) : int {
+    define C.add(x: int, y: int, z: int, u: float, v: string) : int { @[4:15]
       #entry: @[5:10]
           n0:int = load &x @[6:12]
           n1:int = load &y @[6:12]
@@ -868,7 +872,7 @@ let%expect_test "closures" =
 
     } @[7:9]
 
-    define D.foo(x: int) : void {
+    define D.foo(x: int) : void { @[9:15]
       local y: *HackMixed
       #entry: @[11:10]
           n3:int = load &x @[12:12]
@@ -912,7 +916,7 @@ let%expect_test "toplevel if expression" =
     {|
     .source_language = "hack" @[2:8]
 
-    define main($a: int, $b: int) : int {
+    define main($a: int, $b: int) : int { @[4:15]
       #b0: @[5:12]
           jmp if_exp1, if_exp2 @[6:16]
 
@@ -975,7 +979,7 @@ let%expect_test "if expression in subexpr" =
 
     declare g(int) : int
 
-    define main($a: int, $b: int) : void {
+    define main($a: int, $b: int) : void { @[8:15]
       #b0: @[9:12]
           n2:int = load &$b @[10:16]
           n3 = g(n2) @[10:16]
@@ -1015,7 +1019,7 @@ let%expect_test "if expression in subexpr" =
 
     } @[13:9]
 
-    define if_terminal($a: int, $b: int) : int {
+    define if_terminal($a: int, $b: int) : int { @[16:15]
       #b0: @[17:12]
           n0:int = load &$b @[18:16]
           n1 = g(n0) @[18:16]
@@ -1075,7 +1079,7 @@ declare Closure$Closures::ClosuresAndDict2_with_self::init.get_unsafe(...): *Hac
     {|
     .source_language = "hack" @[2:0]
 
-    define Closure$Closures::ClosuresAndDict2_with_self::init.__invoke($this: .notnull *Closure$Closures::ClosuresAndDict2_with_self::init) : *HackMixed {
+    define Closure$Closures::ClosuresAndDict2_with_self::init.__invoke($this: .notnull *Closure$Closures::ClosuresAndDict2_with_self::init) : *HackMixed { @[4:7]
       local $captured: *void, $o: *void
       #b0: @[6:0]
           n0:*HackMixed = load &$this @[7:2]
@@ -1133,7 +1137,7 @@ declare Closure$Closures::ClosuresAndDict2_with_self_async::init.get_unsafe(...)
     {|
     .source_language = "hack" @[2:0]
 
-    define .async Closure$Closures::ClosuresAndDict2_with_self_async::init.__invoke($this: .notnull *Closure$Closures::ClosuresAndDict2_with_self_async::init) : *HackMixed {
+    define .async Closure$Closures::ClosuresAndDict2_with_self_async::init.__invoke($this: .notnull *Closure$Closures::ClosuresAndDict2_with_self_async::init) : *HackMixed { @[4:14]
       local $captured: *void, $o: *void
       #b0: @[6:0]
           n0:*HackMixed = load &$this @[7:2]

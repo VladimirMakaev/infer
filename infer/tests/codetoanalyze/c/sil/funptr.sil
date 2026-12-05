@@ -14,15 +14,15 @@ declare apply(*(fun _ -> _), *int) : void
 
 declare set_to_zero() : void
 
-define set_to_zero(p: *int) : void {
+define set_to_zero(p: *int) : void { @[10:1]
   #node_3: @[10:28]
       n0:*int = load &p @[10:29]
       store n0 <- 0:int @[10:28]
       ret null @[10:28]
       
-} @[10:1]
+} @[10:36]
 
-define call_funptr() : int {
+define call_funptr() : int { @[12:1]
   local x: int
   #node_6: @[13:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[13:3]
@@ -40,14 +40,14 @@ define call_funptr() : int {
       n1 = apply(__sil_cfun("set_to_zero"), &x) @[14:3]
       jmp node_3 @[14:3]
       
-} @[12:1]
+} @[16:1]
 
-define apply(f: *(fun _ -> _), p: *int) : void {
+define apply(f: *(fun _ -> _), p: *int) : void { @[8:1]
   #node_3: @[8:39]
       n0:*(fun _ -> _) = load &f @[8:41]
       n1:*int = load &p @[8:44]
       n2 = __call_c_function_ptr(n0, n1) @[8:39]
       ret null @[8:39]
       
-} @[8:1]
+} @[8:48]
 

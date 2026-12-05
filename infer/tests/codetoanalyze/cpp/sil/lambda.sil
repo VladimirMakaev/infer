@@ -16,7 +16,7 @@ type `lambda_lambda.cpp:14_HASH` = {__anon_field_0: .lvalue_reference *int}
 
 type `lambda_lambda.cpp:9_HASH` = {}
 
-define .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(this: *`lambda_lambda.cpp:9_HASH`, x: int) : int {
+define .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(this: *`lambda_lambda.cpp:9_HASH`, x: int) : int { @[9:20]
   #node_3: @[9:24]
       n0:int = load &x @[9:31]
       jmp node_4 @[9:31]
@@ -24,9 +24,9 @@ define .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637
   #node_4: @[9:24]
       ret __sil_plusa_int(n0, 1) @[9:24]
       
-} @[9:20]
+} @[9:38]
 
-define .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(this: *`lambda_lambda.cpp:14_HASH`, x: int) : int {
+define .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(this: *`lambda_lambda.cpp:14_HASH`, x: int) : int { @[14:22]
   #node_3: @[14:26]
       n0:int = load &x @[14:33]
       n1:.lvalue_reference *int = load &a @[14:37]
@@ -36,9 +36,9 @@ define .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(210362
   #node_4: @[14:26]
       ret __sil_plusa_int(n0, n2) @[14:26]
       
-} @[14:22]
+} @[14:40]
 
-define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void {
+define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void { @[8:1]
   local y: int, f: `lambda_lambda.cpp:9_HASH`
   #node_4: @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&f, <`lambda_lambda.cpp:9_HASH`>) @[9:3]
@@ -51,9 +51,9 @@ define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void {
       store &y <- n1:int @[10:3]
       ret null @[10:3]
       
-} @[8:1]
+} @[11:1]
 
-define .plain_name = "use_capturing_lambda" `use_capturing_lambda{2630296927306055858}`(a: int) : int {
+define .plain_name = "use_capturing_lambda" `use_capturing_lambda{2630296927306055858}`(a: int) : int { @[13:1]
   local f: `lambda_lambda.cpp:14_HASH`
   #node_5: @[14:3]
       _ = __sil_metadata_variable_lifetime_begins(&f, <`lambda_lambda.cpp:14_HASH`>) @[14:3]
@@ -67,5 +67,5 @@ define .plain_name = "use_capturing_lambda" `use_capturing_lambda{26302969273060
   #node_4: @[15:3]
       ret n1 @[15:3]
       
-} @[13:1]
+} @[16:1]
 

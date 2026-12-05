@@ -8,7 +8,7 @@
 
 .source_file = "basic.c" @?
 
-define local_vars(a: int) : int {
+define local_vars(a: int) : int { @[10:1]
   local c: int, b: int
   #node_6: @[11:3]
       _ = __sil_metadata_variable_lifetime_begins(&b, <int>) @[11:3]
@@ -29,9 +29,9 @@ define local_vars(a: int) : int {
       store &c <- __sil_mult_int(n1, 2):int @[12:3]
       jmp node_3 @[12:3]
       
-} @[10:1]
+} @[14:1]
 
-define add(x: int, y: int) : int {
+define add(x: int, y: int) : int { @[8:1]
   #node_3: @[8:25]
       n0:int = load &x @[8:32]
       n1:int = load &y @[8:36]
@@ -40,5 +40,5 @@ define add(x: int, y: int) : int {
   #node_4: @[8:25]
       ret __sil_plusa_int(n0, n1) @[8:25]
       
-} @[8:1]
+} @[8:39]
 

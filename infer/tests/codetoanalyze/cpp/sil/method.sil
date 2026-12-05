@@ -14,13 +14,13 @@ declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.lvalue_reference 
 
 type Point = {x: int; y: int}
 
-define .plain_name = "Point" Point.`Point{5640362180579640987}`(this: *Point) : void {
+define .plain_name = "Point" Point.`Point{5640362180579640987}`(this: *Point) : void { @[8:8]
   #node_1: @[8:8]
       ret null @[8:8]
       
 } @[8:8]
 
-define .plain_name = "sum" Point.`sum(14090162625473487274)`(this: *Point) : int {
+define .plain_name = "sum" Point.`sum(14090162625473487274)`(this: *Point) : int { @[11:3]
   #node_3: @[11:15]
       n0:*Point = load &this @[11:22]
       n1:int = load n0.Point.x @[11:22]
@@ -31,9 +31,9 @@ define .plain_name = "sum" Point.`sum(14090162625473487274)`(this: *Point) : int
   #node_4: @[11:15]
       ret __sil_plusa_int(n1, n3) @[11:15]
       
-} @[11:3]
+} @[11:29]
 
-define .plain_name = "use_method" `use_method{14631690022531332422}`() : int {
+define .plain_name = "use_method" `use_method{14631690022531332422}`() : int { @[14:1]
   local p: Point
   #node_7: @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&p, <Point>) @[15:3]
@@ -56,5 +56,5 @@ define .plain_name = "use_method" `use_method{14631690022531332422}`() : int {
       store &p.Point.x <- 1:int @[16:3]
       jmp node_5 @[16:3]
       
-} @[14:1]
+} @[19:1]
 

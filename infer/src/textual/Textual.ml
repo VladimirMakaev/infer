@@ -71,6 +71,8 @@ module Location = struct
         F.fprintf fmt "<unknown location>"
 
 
+  let is_known = function Known _ -> true | Unknown -> false
+
   let pp_optional show_location fmt loc =
     if show_location then
       match loc with
@@ -2011,7 +2013,12 @@ module ProcDesc = struct
 
 
   let pp ?(show_location = false) fmt t =
-    F.fprintf fmt "@[<v 2>define %a {" pp_signature t ;
+    (* a known location of the procedure is printed on its [define] line; the location after the
+       closing brace is its exit's *)
+    let header_loc = t.procdecl.qualified_name.name.loc in
+    F.fprintf fmt "@[<v 2>define %a {%a" pp_signature t
+      (Location.pp_optional (show_location && Location.is_known header_loc))
+      header_loc ;
     let pp_local fmt (var, annotated_typ) =
       F.fprintf fmt "%a: %a" VarName.pp var Typ.pp_annotated annotated_typ
     in
