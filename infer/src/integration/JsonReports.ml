@@ -416,7 +416,7 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         ; bug_type_hum
         ; traceview_id= None
         ; censored_reason= censored_reason ~issue_id:bug_type source_file
-        ; access= err_data.access
+        ; access= Option.map err_data.access ~f:IssueAuxData.canonicalize
         ; extras= err_data.extras
         ; suppressed }
       in
