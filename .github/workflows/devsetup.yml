@@ -75,3 +75,12 @@ jobs:
       - run: make -j -C infer/src byte
       - run: make -j direct_sil_pulse_test
       - run: make -j direct_java_pulse_test
+
+      # Without the Java analyzers, infer is built against stubs of the Java frontend instead, which
+      # must keep its signatures. Build that variant too, configured as above but without Java.
+      - name: Build without the Java analyzers
+        if: runner.os == 'Linux'
+        run: |
+          ./configure --disable-c-analyzers --disable-erlang-analyzers --disable-hack-analyzers \
+            --disable-java-analyzers --disable-python-analyzers --disable-swift-analyzers
+          make -j -C infer/src byte
