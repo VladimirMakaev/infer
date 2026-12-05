@@ -11,6 +11,20 @@ module ItvPure = Itv.ItvPure
 
 module Condition : sig
   type t
+
+  (** a read-only view of a condition, for tools outside the analysis *)
+  type view =
+    | VAllocSize of {length: ItvPure.t; can_be_zero: bool}
+    | VArrayAccess of
+        { offset: ItvPure.t
+        ; idx: ItvPure.t
+        ; size: ItvPure.t
+        ; last_included: bool
+        ; void_ptr: bool  (** the access goes through a [void *]: reported at low confidence *) }
+    | VBinaryOperation of
+        {binop: [`Plus | `Minus | `Mult]; typ: Typ.ikind; lhs: ItvPure.t; rhs: ItvPure.t}
+
+  val view : t -> view
 end
 
 module ConditionTrace : sig
@@ -81,6 +95,14 @@ module ConditionSet : sig
     report:(Condition.t -> ConditionTrace.t -> IssueType.t -> unit) -> checked_t -> unit
 
   val for_summary : checked_t -> summary_t
+
+  val fold_summary :
+       summary_t
+    -> init:'a
+    -> f:('a -> Condition.t -> Location.t -> BufferOverrunDomain.Reachability.t -> 'a)
+    -> 'a
+  (** the obligations of a procedure summary, with the location of each and the guards under which
+      it is reachable *)
 end
 
 val description : markup:bool -> Condition.t -> ConditionTrace.t -> string
