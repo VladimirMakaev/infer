@@ -1,0 +1,17 @@
+[
+   {
+      "arguments" : ["clang", "-c", "back\\a.c"],
+      "directory" : "%pwd%/cdb",
+      "file" : "back\\a.c"
+   },
+   {
+      "arguments" : ["clang", "-c", "double\"a.c"],
+      "directory" : "%pwd%/cdb",
+      "file" : "double\"a.c"
+   },
+   {
+      "arguments" : ["clang", "-c", "single'back\\a.c"],
+      "directory" : "%pwd%/cdb",
+      "file" : "single'back\\a.c"
+   }
+]

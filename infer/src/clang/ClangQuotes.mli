@@ -18,4 +18,11 @@ type style =
 
 val quote : style -> string -> string
 
-val mk_arg_file : string -> style -> string list -> string
+(** an argument of a command *)
+type arg =
+  { arg: string
+  ; from_argfile: bool
+        (** whether the argument is a line, quotes removed, of an argument file of the command that
+            infer has copied into the command *) }
+
+val mk_arg_file : string -> style -> arg list -> string

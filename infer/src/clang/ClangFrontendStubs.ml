@@ -15,6 +15,8 @@ let die () =
 module ClangQuotes = struct
   type style = EscapedDoubleQuotes | SingleQuotes | EscapedNoQuotes
 
+  type arg = {arg: string; from_argfile: bool}
+
   let mk_arg_file _ _ _ = die ()
 end
 

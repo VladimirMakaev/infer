@@ -35,5 +35,12 @@ val escape_line_space : string -> string
 val escape_shell : string -> string
 (** escape the string so it can be passed to the shell without remorse *)
 
+val escape_in_single_quotes_for_response_file : string -> string
+(** like [escape_in_single_quotes], for one argument of a clang response file (@file), which reads a
+    backslash between single quotes as an escape character, unlike a shell *)
+
+val escape_shell_for_response_file : string -> string
+(** like [escape_shell], for one argument of a clang response file (@file) *)
+
 val escape_filename : string -> string
 (** escape the characters that cannot be used in filenames *)

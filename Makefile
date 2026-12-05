@@ -21,6 +21,7 @@ BUILD_SYSTEMS_TESTS += \
   clang_compile_errors \
   clang_multiple_files \
   clang_skip_analysis_in_path \
+  clang_special_char_filenames \
   clang_translation \
   clang_unknown_ext \
   clang_unsupported_regex \

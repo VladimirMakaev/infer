@@ -10,7 +10,7 @@ module L = Logging
 
 type t =
   { exec: string
-  ; argv: string list
+  ; argv: ClangQuotes.arg list
   ; orig_argv: string list
   ; quoting_style: ClangQuotes.style
   ; is_driver: bool }
@@ -87,9 +87,14 @@ let argv_cons a b = a :: b
 
 let argv_do_if cond action x = if cond then action x else x
 
+(** arguments that do not come from an argument file *)
+let to_args = List.map ~f:(fun arg -> {ClangQuotes.arg; from_argfile= false})
+
+let of_args = List.map ~f:(fun {ClangQuotes.arg} -> arg)
+
 let file_arg_cmd_sanitizer cmd =
   let file = ClangQuotes.mk_arg_file "clang_command_" cmd.quoting_style cmd.argv in
-  {cmd with argv= [Format.sprintf "@%s" file]}
+  {cmd with argv= to_args [Format.sprintf "@%s" file]}
 
 
 let libcxx_include_to_override_regex =
@@ -116,12 +121,12 @@ let fcp_clang_resource_include_dir =
         None )
 
 
-(** Filter arguments from [args], looking into argfiles too. [replace_options_arg prev arg] returns
-    [arg'], where [arg'] is the new version of [arg] given the preceding arguments (in reverse
-    order) [prev]. *)
+(** Filter arguments from [args], looking into argfiles too: the lines of an argfile that needs a
+    change replace it, marked [from_argfile]. [replace_options_arg prev arg] returns [arg'], where
+    [arg'] is the new version of [arg] given the preceding arguments (in reverse order) [prev]. *)
 let filter_and_replace_unsupported_args ?(replace_options_arg = fun _ s -> s) ?(post_args = [])
     ?(pre_args = []) args =
-  let drop_xclang = function "-Xclang" :: tl -> tl | args -> args in
+  let drop_xclang = function {ClangQuotes.arg= "-Xclang"} :: tl -> tl | args -> args in
   (* A block listed entry ending in [=] matches every argument starting with it, for flags whose
      values cannot be enumerated. *)
   let is_block_listed flag =
@@ -138,7 +143,7 @@ let filter_and_replace_unsupported_args ?(replace_options_arg = fun _ s -> s) ?(
     (* Expand before consuming a pending argument: the file's first argument is the value,
        and its remaining arguments must survive. Track only active files so later occurrences
        of the same response file are filtered too. *)
-    | at_argfile :: tl
+    | ({ClangQuotes.arg= at_argfile} as argfile_arg) :: tl
       when String.is_prefix at_argfile ~prefix:"@" && not (IString.Set.mem at_argfile in_argfiles)
       -> (
         let in_argfiles' = IString.Set.add at_argfile in_argfiles in
@@ -152,32 +157,38 @@ let filter_and_replace_unsupported_args ?(replace_options_arg = fun _ s -> s) ?(
               if String.is_empty s then None
               else
                 Some
-                  (Utils.strip_balanced_once ~drop:(function '"' | '\'' -> true | _ -> false) s)
+                  { ClangQuotes.arg=
+                      Utils.strip_balanced_once ~drop:(function '"' | '\'' -> true | _ -> false) s
+                  ; from_argfile= true }
             in
             let pending_arg_after_file, rev_res_with_file_args, changed_file =
               List.filter_map ~f:strip lines |> aux in_argfiles' (pending_arg, res_rev, false)
             in
             let ends_with_xclang =
-              match rev_res_with_file_args with "-Xclang" :: _ -> true | _ -> false
+              match rev_res_with_file_args with
+              | {ClangQuotes.arg= "-Xclang"} :: _ ->
+                  true
+              | _ ->
+                  false
             in
             (* Expose a trailing wrapper so a blocked argument after the file can remove it. *)
             if changed_file || ends_with_xclang then
               aux in_argfiles (pending_arg_after_file, rev_res_with_file_args, true) tl
             else
               (* keep the same argfile if we haven't needed to change anything in it *)
-              aux in_argfiles (pending_arg_after_file, at_argfile :: res_rev, changed) tl
+              aux in_argfiles (pending_arg_after_file, argfile_arg :: res_rev, changed) tl
         | exception e ->
             L.external_warning "Error reading argument file '%s': %s@\n" at_argfile
               (Exn.to_string e) ;
-            aux in_argfiles (None, at_argfile :: res_rev, changed) tl )
-    | arg :: tl when Option.is_some pending_arg ->
+            aux in_argfiles (None, argfile_arg :: res_rev, changed) tl )
+    | {ClangQuotes.arg} :: tl when Option.is_some pending_arg ->
         (* in the unlikely event that a block listed flag with arg sits as the last option in some
          arg file, we need to remove its argument now *)
         let pending_arg =
           match (pending_arg, arg) with Some `Forwarded, "-Xclang" -> Some `Direct | _ -> None
         in
         aux in_argfiles (pending_arg, res_rev, true) tl
-    | flag :: tl
+    | {ClangQuotes.arg= flag} :: tl
       when is_block_listed flag
            || String.lsplit2 ~on:'=' flag
               |> function
@@ -186,13 +197,18 @@ let filter_and_replace_unsupported_args ?(replace_options_arg = fun _ s -> s) ?(
               | None ->
                   false ->
         aux in_argfiles (None, drop_xclang res_rev, true) tl
-    | flag :: tl when List.mem ~equal:String.equal Config.clang_block_listed_flags_with_arg flag ->
+    | {ClangQuotes.arg= flag} :: tl
+      when List.mem ~equal:String.equal Config.clang_block_listed_flags_with_arg flag ->
         (* remove the flag and its arg separately in case we are at the end of an argfile *)
-        let pending_arg = match res_rev with "-Xclang" :: _ -> `Forwarded | _ -> `Direct in
+        let pending_arg =
+          match res_rev with {ClangQuotes.arg= "-Xclang"} :: _ -> `Forwarded | _ -> `Direct
+        in
         aux in_argfiles (Some pending_arg, drop_xclang res_rev, true) tl
-    | arg :: tl ->
+    | ({ClangQuotes.arg} as orig_arg) :: tl ->
         let arg' = replace_options_arg res_rev arg in
-        aux in_argfiles (None, arg' :: res_rev, changed || not (phys_equal arg arg')) tl
+        if phys_equal arg arg' then aux in_argfiles (None, orig_arg :: res_rev, changed) tl
+        else
+          aux in_argfiles (None, {ClangQuotes.arg= arg'; from_argfile= false} :: res_rev, true) tl
   in
   match aux IString.Set.empty (None, [], false) args with
   | _, res_rev, _ ->
@@ -215,21 +231,21 @@ let clang_cc1_cmd_sanitizer cmd =
     match (options, arg) with
     | [], _ ->
         arg
-    | "-arch" :: _, "armv7k" ->
+    | {ClangQuotes.arg= "-arch"} :: _, "armv7k" ->
         (* replace armv7k arch with armv7 *) "armv7"
     | _, arg when String.is_suffix arg ~suffix:"dep.tmp" ->
         (* compilation-database Buck integration produces path to `dep.tmp` file that doesn't exist. Create it *)
         IUnix.mkdir_p (Filename.dirname arg) ;
         arg
-    | "-dependency-file" :: _, _
+    | {ClangQuotes.arg= "-dependency-file"} :: _, _
       when Option.exists Config.buck_mode ~f:BuckMode.is_clang_compilation_db ->
         (* In compilation database mode, dependency files are not assumed to exist *)
         "/dev/null"
-    | "-idirafter" :: _, arg ->
+    | {ClangQuotes.arg= "-idirafter"} :: _, arg ->
         replace_args arg Config.clang_idirafter_to_override_regex
-    | "-isystem" :: _, arg ->
+    | {ClangQuotes.arg= "-isystem"} :: _, arg ->
         replace_args arg Config.clang_isystem_to_override_regex
-    | "-I" :: _, arg -> (
+    | {ClangQuotes.arg= "-I"} :: _, arg -> (
       match libcxx_include_to_override_regex with
       | Some libcxx_include_to_override_regex
         when Str.string_match libcxx_include_to_override_regex arg 0 ->
@@ -260,8 +276,10 @@ let clang_cc1_cmd_sanitizer cmd =
     argv_cons "-Wno-everything"
   in
   let clang_arguments =
-    filter_and_replace_unsupported_args ~replace_options_arg ~post_args:(List.rev post_args_rev)
-      ~pre_args:(List.rev pre_args_rev) cmd.argv
+    filter_and_replace_unsupported_args ~replace_options_arg
+      ~post_args:(to_args (List.rev post_args_rev))
+      ~pre_args:(to_args (List.rev pre_args_rev))
+      cmd.argv
   in
   (* When the bundled clang is used as the driver for -### expansion, it discovers its own libc++
      headers but may omit the SDK's C++ headers (e.g., cxxabi.h). We cannot simply add the SDK's
@@ -274,19 +292,20 @@ let clang_cc1_cmd_sanitizer cmd =
      Note: -isysroot is typically nested inside @argfiles so we must search them recursively. *)
   let clang_arguments =
     if cmd.is_driver then
-      let lang = value_of_argv_option_deep clang_arguments "-x" in
+      let args = of_args clang_arguments in
+      let lang = value_of_argv_option_deep args "-x" in
       let is_cxx_compilation =
         match lang with
         | Some l ->
             String.is_prefix l ~prefix:"c++" || String.is_suffix l ~suffix:"++"
         | None ->
             (* No explicit -x flag; check if source file extension implies C++/ObjC++ *)
-            List.exists clang_arguments ~f:(fun arg ->
+            List.exists args ~f:(fun arg ->
                 List.exists [".mm"; ".cpp"; ".cc"; ".cxx"; ".c++"; ".C"] ~f:(fun suffix ->
                     String.is_suffix arg ~suffix ) )
       in
       if is_cxx_compilation then
-        match value_of_argv_option_deep clang_arguments "-isysroot" with
+        match value_of_argv_option_deep args "-isysroot" with
         | Some sysroot ->
             let sdk_cxx_include = sysroot ^/ "usr" ^/ "include" ^/ "c++" ^/ "v1" in
             let cxxabi_h = sdk_cxx_include ^/ "cxxabi.h" in
@@ -304,7 +323,7 @@ let clang_cc1_cmd_sanitizer cmd =
               in
               symlink "cxxabi.h" "cxxabi.h" ;
               symlink "__cxxabi_config.h" "__cxxabi_config.h" ;
-              clang_arguments @ ["-Xclang"; "-internal-isystem"; "-Xclang"; tmp_dir] )
+              clang_arguments @ to_args ["-Xclang"; "-internal-isystem"; "-Xclang"; tmp_dir] )
             else clang_arguments
         | None ->
             clang_arguments
@@ -316,17 +335,17 @@ let clang_cc1_cmd_sanitizer cmd =
 
 let mk ~is_driver quoting_style ~prog ~args =
   (* Some arguments break the compiler so they need to be removed even before the normalization step *)
-  let sanitized_args = filter_and_replace_unsupported_args args in
+  let sanitized_args = filter_and_replace_unsupported_args (to_args args) in
   let sanitized_args =
-    if is_driver then sanitized_args @ Config.clang_extra_flags else sanitized_args
+    if is_driver then sanitized_args @ to_args Config.clang_extra_flags else sanitized_args
   in
-  {exec= prog; orig_argv= sanitized_args; argv= sanitized_args; quoting_style; is_driver}
+  {exec= prog; orig_argv= of_args sanitized_args; argv= sanitized_args; quoting_style; is_driver}
 
 
 let to_unescaped_args cmd =
   let mk_exec_argv normalizer =
     let {exec; argv} = normalizer cmd in
-    exec :: argv
+    exec :: of_args argv
   in
   if can_attach_ast_exporter cmd then mk_exec_argv clang_cc1_cmd_sanitizer
   else if String.is_prefix ~prefix:"clang" (Filename.basename cmd.exec) then
@@ -422,11 +441,15 @@ let with_plugin_args args =
     List.rev optimize_macros |> argv_cons "-O0" |> argv_cons "-fno-builtin"
     |> argv_do_if Config.fcp_syntax_only (argv_cons "-fsyntax-only")
   in
-  {args with argv= List.rev_append args_before_rev (args.argv @ List.rev args_after_rev)}
+  { args with
+    argv= List.rev_append (to_args args_before_rev) (args.argv @ to_args (List.rev args_after_rev))
+  }
 
 
-let prepend_arg arg clang_args = {clang_args with argv= arg :: clang_args.argv}
+let prepend_arg arg clang_args =
+  {clang_args with argv= {ClangQuotes.arg; from_argfile= false} :: clang_args.argv}
 
-let append_args args clang_args = {clang_args with argv= clang_args.argv @ args}
+
+let append_args args clang_args = {clang_args with argv= clang_args.argv @ to_args args}
 
 let get_orig_argv {exec; orig_argv} = exec :: orig_argv

@@ -15,7 +15,9 @@ open! IStd
 module ClangQuotes : sig
   type style = EscapedDoubleQuotes | SingleQuotes | EscapedNoQuotes
 
-  val mk_arg_file : string -> style -> string list -> string
+  type arg = {arg: string; from_argfile: bool}
+
+  val mk_arg_file : string -> style -> arg list -> string
 end
 
 module ClangTests : sig

@@ -15,7 +15,8 @@ let create_cmd (source_file, (compilation_data : CompilationDatabase.compilation
   in
   let arg_file =
     ClangQuotes.mk_arg_file "cdb_clang_args" ClangQuotes.EscapedNoQuotes
-      compilation_data.escaped_arguments
+      (List.map compilation_data.escaped_arguments ~f:(fun arg ->
+           {ClangQuotes.arg; from_argfile= false} ) )
   in
   ( source_file
   , { CompilationDatabase.directory= compilation_data.directory
