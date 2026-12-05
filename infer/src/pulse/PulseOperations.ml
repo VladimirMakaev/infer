@@ -229,6 +229,16 @@ end
 
 let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
 
+let memo_index_access index : Access.t = ArrayAccess (Typ.mk_struct pulse_model_type, index)
+
+let is_memo_access (access : Access.t) =
+  match access with
+  | ArrayAccess ({desc= Tstruct name}, _) ->
+      Typ.Name.equal name pulse_model_type
+  | _ ->
+      false
+
+
 module ModeledField = struct
   let string_length = Fieldname.make pulse_model_type "__infer_model_string_length"
 

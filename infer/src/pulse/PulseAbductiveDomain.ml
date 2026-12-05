@@ -3296,6 +3296,12 @@ module Memory = struct
       dest_addr_hist location astate
 
 
+  let add_memo_edge orig_addr_hist access dest_addr_hist astate =
+    let addr, _ = CanonValue.canon_fst' astate orig_addr_hist in
+    SafeMemory.map_post_heap astate
+      ~f:(BaseMemory.add_edge addr (CanonValue.canon_access astate access) dest_addr_hist)
+
+
   let eval_edge addr_hist access astate =
     SafeMemory.eval_edge
       (CanonValue.canon_fst' astate addr_hist)
