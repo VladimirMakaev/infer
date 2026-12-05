@@ -1061,6 +1061,77 @@ let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   || Atom.Set.mem (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms
 
 
+(** [Some d] when [atom] is [is_int(l)] and [l] is bounded by exactly an end [c] of the integer
+    kind's range, so that [d = l - c] can only be 0: {!Term.simplify_shallow} refutes [l] beyond the
+    range but keeps it at the end, where a later [l ≠ c] would otherwise go unnoticed *)
+let int_range_end_offset (atom : Atom.t) =
+  match atom with
+  | Equal (IsInt (Linear l, ikind), Const one)
+  | Equal (Const one, IsInt (Linear l, ikind))
+  (* conversions to [bool] are dropped by the frontend, so a [bool] value need not be 0 or 1 *)
+    when Q.equal one Q.one && not (Typ.equal_ikind ikind IBool) -> (
+      let open IOption.Let_syntax in
+      let* integer_widths = PulseContext.integer_widths () in
+      let lower, upper = IntegerWidths.range_of_ikind integer_widths ikind in
+      let c = LinArith.get_constant_part l in
+      match LinArith.classify_minimized_maximized l with
+      | `Maximized when Q.equal c (Q.of_bigint lower) ->
+          Some (LinArith.subtract l (LinArith.of_q c))
+      | `Minimized when Q.equal c (Q.of_bigint upper) ->
+          Some (LinArith.subtract l (LinArith.of_q c))
+      | _ ->
+          None )
+  | _ ->
+      None
+
+
+(** [Some d] when [atom] is [d ≠ 0] *)
+let disequality_offset (atom : Atom.t) =
+  let as_linear (t : Term.t) =
+    match t with
+    | Linear l ->
+        Some l
+    | Var v ->
+        Some (LinArith.of_var v)
+    | Const c ->
+        Some (LinArith.of_q c)
+    | _ ->
+        None
+  in
+  match atom with
+  | NotEqual (t1, t2) ->
+      let open IOption.Let_syntax in
+      let* l1 = as_linear t1 in
+      let+ l2 = as_linear t2 in
+      LinArith.subtract l1 l2
+  | _ ->
+      None
+
+
+(** [atom] and an atom of [phi] are a value at an end of its integer range and a disequality with
+    that end. Only a contradiction is detected: no equality is added. Both atoms mention every
+    variable of the value, so only the atoms of one of them are looked at. *)
+let contradicts_int_range_end phi (atom : Atom.t) =
+  let same d d' = LinArith.equal d d' || LinArith.equal d (LinArith.minus d') in
+  let atoms_sharing_a_variable d =
+    match LinArith.get_variables d () with
+    | Seq.Nil ->
+        Atom.Set.empty
+    | Seq.Cons (v, _) ->
+        Var.Map.find_opt v phi.atoms_occurrences |> Option.value ~default:Atom.Set.empty
+  in
+  let exists_in_phi d ~f = Atom.Set.exists (fun atom' -> Option.exists (f atom') ~f:(same d)) in
+  match int_range_end_offset atom with
+  | Some d ->
+      exists_in_phi d ~f:disequality_offset (atoms_sharing_a_variable d)
+  | None -> (
+    match disequality_offset atom with
+    | Some d ->
+        exists_in_phi d ~f:int_range_end_offset (atoms_sharing_a_variable d)
+    | None ->
+        false )
+
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig
@@ -1216,7 +1287,16 @@ end = struct
   and normalize_atom phi (atom : Atom.t) =
     let atom' = Atom.map_terms atom ~f:(fun t -> normalize_var_const phi t) in
     Debug.p "Normalizer.normalize_atom atom'=%a@\n" (Atom.pp_with_pp_var Var.pp) atom' ;
-    Atom.eval ~is_neq_zero:(is_neq_zero phi) atom'
+    let* atoms = Atom.eval ~is_neq_zero:(is_neq_zero phi) atom' in
+    match List.find atoms ~f:(contradicts_int_range_end phi) with
+    | Some atom ->
+        let reason () =
+          F.asprintf "%a contradicts a value at an end of its integer range"
+            (Atom.pp_with_pp_var Var.pp) atom
+        in
+        Unsat {reason; source= __POS__}
+    | None ->
+        Sat atoms
 
 
   (** add [l1 = l2] to [phi.linear_eqs] and resolves consequences of that new fact
