@@ -1120,6 +1120,64 @@ include struct
     start_model @@ fun () -> check_valid stream @@> apply_unknown_effect (to_aval buf)
 
 
+  (** the number of bytes [size] says, when it is a constant: a literal or a [sizeof] *)
+  let constant_bytes (size : Exp.t) =
+    match Exp.ignore_cast size with
+    | Const (Cint n) ->
+        IntLit.to_int n
+    | Sizeof {nbytes= Some n; dynamic_length= None} ->
+        Some n
+    | _ ->
+        None
+
+
+  (** When [size] is a constant number of bytes that ends before the end of the C record at [dest]
+      and the layout of that record is known: the record's fields with their offsets and sizes, and
+      that number. The bytes are written from the start of the record. *)
+  let prefix_of_record dest size =
+    let* {analysis_data= {proc_desc; tenv}} = get_data in
+    match (constant_bytes size, PulseContext.integer_widths ()) with
+    | Some bytes, Some widths ->
+        let* name_opt =
+          exec_pure_operation (fun astate ->
+              PulseOperations.struct_name_at_address proc_desc (fst (to_aval dest)) astate )
+        in
+        ret
+          (let open IOption.Let_syntax in
+           let* name = name_opt in
+           let* fields, {PulseCLayout.size} = PulseCLayout.fields_of widths tenv name in
+           Option.some_if (bytes < size) (fields, bytes) )
+    | _, _ ->
+        ret None
+
+
+  (** Write the first [bytes] bytes of the record at [dest], whose fields are [fields]: a field the
+      bytes cover is written by [write_covered], a nested record they cover in part is written the
+      same way, and another field they cover in part gets unknown contents. The fields after the
+      bytes keep their state: an uninitialized one stays uninitialized. *)
+  let rec write_record_prefix ?must_be_valid_reason ~write_covered dest fields bytes =
+    let* {analysis_data= {tenv}} = get_data in
+    list_iter fields ~f:(fun ((field : Struct.field), offset, size) ->
+        if offset >= bytes then ret ()
+        else
+          let* dest_field = access ?must_be_valid_reason NoAccess dest (FieldAccess field.name) in
+          if offset + size <= bytes then write_covered dest_field field.typ
+          else
+            let nested =
+              match (field.typ.desc, PulseContext.integer_widths ()) with
+              | Tstruct name, Some widths ->
+                  PulseCLayout.fields_of widths tenv name |> Option.map ~f:fst
+              | _, _ ->
+                  None
+            in
+            match nested with
+            | Some nested_fields ->
+                write_record_prefix ?must_be_valid_reason ~write_covered dest_field nested_fields
+                  (bytes - offset)
+            | None ->
+                overwrite_contents ?must_be_valid_reason dest_field )
+
+
   (* The destination is written through a [void *]: it is storage, and an occupant destroyed in
      place leaves the storage behind, so overwriting it is what the destruction was for. The
      source stays an ordinary check: no idiom reads back the bytes of an object someone has just
@@ -1129,8 +1187,23 @@ include struct
     @@ fun () ->
     check_valid ~must_be_valid_reason:CppStorageOnly dest
     @@> check_valid src
-    @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
-          (single_object_type size)
+    @@> ( match single_object_type size with
+      | Some _ as typ_opt ->
+          (* an object of the type of the size, written over the start of the destination; the
+               cells after it are left alone (see [overwrite_cells]) *)
+          overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest typ_opt
+      | None -> (
+          let* prefix = prefix_of_record dest size in
+          match prefix with
+          | Some (fields, bytes) ->
+              (* a copy of the first bytes of a record: the fields it covers get unknown
+                   contents, as the whole object does below *)
+              exec_command (AbductiveDomain.mark_copied_unseen (fst (to_aval src)))
+              @@> write_record_prefix ~must_be_valid_reason:CppStorageOnly (to_aval dest) fields
+                    bytes ~write_covered:(fun cell _typ ->
+                      overwrite_contents ~must_be_valid_reason:CppStorageOnly cell )
+          | None ->
+              overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest None ) )
     @@> data_dependency dest [src]
     @@> assign_ret (to_aval dest)
 
@@ -1138,20 +1211,67 @@ include struct
   (* [size] names the type of the destination only when it is written as a [sizeof]. Through a
      [void *] the size is usually a parameter instead, and then the bytes written are still
      written: the destination gets unknown contents, as it does for [memcpy]. Leaving it alone
-     would keep it uninitialized, which it no longer is. *)
+     would keep it uninitialized, which it no longer is. Only when the size is a constant that
+     ends inside a C record whose layout is known are the fields after it left as they were. *)
   let fill_object s size value : unit DSL.model_monad =
+    (* the scalar cells of an object of type [typ] at [cell] get [value]; the destination is not
+       initialized before the call (see [initializes_its_destination]), so they are initialized
+       here, and an object whose cells [fold_pointer_targets] does not visit, an array, gets
+       unknown contents *)
+    let fill_typed cell (typ : Typ.t) =
+      let* {path; analysis_data= {tenv}; location} = get_data in
+      match typ.desc with
+      | Tint _ | Tfloat _ | Tptr _ | Tstruct _ ->
+          exec_command (AbductiveDomain.AddressAttributes.initialize (fst cell))
+          @@> exec_command
+                (AbductiveDomain.fold_pointer_targets tenv path (`Malloc cell) typ location
+                   ~f:(fun cell astate ->
+                     AbductiveDomain.Memory.add_edge path cell Dereference value location astate
+                     |> AbductiveDomain.AddressAttributes.initialize (fst cell) ) )
+      | Tarray _ | Tvoid | Tfun _ | TVar _ ->
+          overwrite_contents ~must_be_valid_reason:CppStorageOnly cell
+    in
     check_valid ~must_be_valid_reason:CppStorageOnly s
-    @@>
-    match single_object_type size with
-    | None ->
-        overwrite_object ~must_be_valid_reason:CppStorageOnly s None
-    | Some typ ->
-        let* {path; analysis_data= {tenv}; location} = get_data in
-        exec_command
-          (AbductiveDomain.fold_pointer_targets tenv path
-             (`Malloc (to_aval s))
-             typ location
-             ~f:(fun cell -> AbductiveDomain.Memory.add_edge path cell Dereference value location) )
+    @@> let* prefix = prefix_of_record s size in
+        match (prefix, single_object_type size) with
+        | Some (fields, bytes), _ ->
+            write_record_prefix ~must_be_valid_reason:CppStorageOnly (to_aval s) fields bytes
+              ~write_covered:fill_typed
+        | None, None ->
+            overwrite_object ~must_be_valid_reason:CppStorageOnly s None
+        | None, Some typ ->
+            let* {analysis_data= {proc_desc}} = get_data in
+            let* object_name =
+              exec_pure_operation (fun astate ->
+                  PulseOperations.struct_name_at_address proc_desc (fst (to_aval s)) astate )
+            in
+            let is_other_record =
+              match (object_name, typ.desc) with
+              | Some name, Tstruct typ_name ->
+                  not (Typ.Name.equal name typ_name)
+              | Some _, _ ->
+                  true
+              | None, _ ->
+                  false
+            in
+            (* a [sizeof] of another type than the record at [s], whose layout is not known: the
+               bytes it covers are not known either *)
+            if is_other_record then overwrite_object ~must_be_valid_reason:CppStorageOnly s None
+            else fill_typed (to_aval s) typ
+
+
+  (** the models of these functions initialize what they write in their destination themselves, and
+      only that: the fields of a record after the bytes written keep their state *)
+  let initializes_its_destination callee_procname =
+    match (callee_procname : Procname.t) with
+    | C _ -> (
+      match Procname.get_method callee_procname with
+      | "memcpy" | "memmove" | "memset" | "__builtin_memset" | "bzero" ->
+          true
+      | _ ->
+          false )
+    | _ ->
+        false
 
 
   let memset s value size : model =

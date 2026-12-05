@@ -22,4 +22,8 @@ val apply_unknown_callee_effect_on_actuals :
 (** what an unknown callee may do to the actuals, given with the types of the formals: write through
     the pointers to non-const and take ownership of the file descriptors passed by value *)
 
+val initializes_its_destination : Procname.t -> bool
+(** the model of this function initializes the bytes it writes in the object its first argument
+    points to, and only those: that object is not initialized conservatively before the call *)
+
 val matchers : matcher list

@@ -592,6 +592,79 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
       false
 
 
+(* Whether the byte layout of a C record follows from the SIL types of its fields and the target's
+   natural alignment, so that Pulse can tell which fields a write of its first bytes covers. Ruled
+   out: any attribute on the record, its fields or the typedefs their types go through (packed,
+   aligned, a pragma pack...), any bit-field, which the tenv records as a whole integer, and enums
+   and long doubles, whose size the SIL type does not fix. A record field carries its own proof. *)
+let has_standard_layout (decl_info : Clang_ast_t.decl_info) definition_decl =
+  let open Clang_ast_t in
+  let no_attributes decl = List.is_empty (Clang_ast_proj.get_decl_tuple decl).di_attributes in
+  let rec plain_type ~is_last depth type_ptr =
+    (not (Int.equal depth 0))
+    &&
+    let next = plain_type ~is_last (depth - 1) in
+    match CAst_utils.get_type type_ptr with
+    | Some
+        (BuiltinType
+           ( _
+           , ( `Bool
+             | `Char_U
+             | `Char_S
+             | `SChar
+             | `UChar
+             | `Short
+             | `UShort
+             | `Int
+             | `UInt
+             | `Long
+             | `ULong
+             | `LongLong
+             | `ULongLong
+             | `Int128
+             | `UInt128
+             | `Float
+             | `Double ) ) )
+    | Some (PointerType _) ->
+        true
+    | Some (RecordType (_, pointer)) ->
+        Option.exists (CAst_utils.get_decl pointer) ~f:no_attributes
+    | Some (ConstantArrayType (_, {arti_element_type= {qt_type_ptr}}, _)) ->
+        plain_type ~is_last:false (depth - 1) qt_type_ptr
+    | Some (IncompleteArrayType (_, {arti_element_type= {qt_type_ptr}})) ->
+        is_last && plain_type ~is_last:false (depth - 1) qt_type_ptr
+    | Some (TypedefType (_, {tti_decl_ptr; tti_child_type= {qt_type_ptr}})) ->
+        Option.exists (CAst_utils.get_decl tti_decl_ptr) ~f:no_attributes && next qt_type_ptr
+    | Some (ParenType (_, {qt_type_ptr})) ->
+        next qt_type_ptr
+    | Some (ElaboratedType (type_info, {eti_named_type})) -> (
+      (* [struct S] as a field type: clang does not always export the named type *)
+      match eti_named_type with
+      | Some {qt_type_ptr} ->
+          next qt_type_ptr
+      | None ->
+          Option.exists type_info.ti_desugared_type ~f:next )
+    | _ ->
+        false
+  in
+  match definition_decl with
+  | RecordDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Union), {rdi_is_complete_definition= true})
+    when List.is_empty decl_info.di_attributes ->
+      let fields =
+        List.filter_map (get_struct_decls definition_decl) ~f:(function
+          | FieldDecl (field_decl_info, _, {qt_type_ptr}, {fldi_bit_width_expr}) ->
+              Some (field_decl_info, qt_type_ptr, fldi_bit_width_expr)
+          | _ ->
+              None )
+      in
+      let last = List.length fields - 1 in
+      List.for_alli fields ~f:(fun i ({di_attributes}, type_ptr, bit_width_expr) ->
+          Option.is_none bit_width_expr && List.is_empty di_attributes
+          && plain_type ~is_last:(Int.equal i last) 32 type_ptr )
+  | _ ->
+      false
+
+
 let rec get_struct_fields tenv ?cxx_record_decl_info decl =
   let open Clang_ast_t in
   let decl_list = get_struct_decls decl in
@@ -966,10 +1039,10 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
-          @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
-          else []
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
+          @ if has_standard_layout decl_info definition_decl then [Struct.standard_layout] else []
         in
         let class_info =
           let is_trivially_copyable =
