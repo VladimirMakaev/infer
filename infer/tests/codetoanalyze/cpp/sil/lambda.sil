@@ -16,7 +16,7 @@ type `lambda_lambda.cpp:14_HASH` = .annot = "Cpp-Class" {__anon_field_0: .lvalue
 
 type `lambda_lambda.cpp:9_HASH` = .annot = "Cpp-Class" {}
 
-define .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(this: *`lambda_lambda.cpp:9_HASH`, x: int) : int { @[9:20]
+define .plain_name = "operator()" .access = "public" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(this: *`lambda_lambda.cpp:9_HASH`, x: int) : int { @[9:20]
   #node_3: @[9:24]
       n0:int = load &x @[9:31]
       jmp node_4 @[9:31]
@@ -26,7 +26,7 @@ define .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637
       
 } @[9:38]
 
-define .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(this: *`lambda_lambda.cpp:14_HASH`, x: int) : int { @[14:22]
+define .plain_name = "operator()" .access = "public" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(this: *`lambda_lambda.cpp:14_HASH`, x: int) : int { @[14:22]
   #node_3: @[14:26]
       n0:int = load &x @[14:33]
       n1:.lvalue_reference *int = load &a @[14:37]

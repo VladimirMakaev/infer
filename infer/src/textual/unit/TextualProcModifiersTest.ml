@@ -149,3 +149,73 @@ define D.m(this: *D) : void {
           printf "%a: %a%s@\n" Procname.pp (Procdesc.get_proc_name pdesc) pp_access attrs.access
             (if attrs.is_java_synchronized_method then " synchronized" else "") ) ) ;
   [%expect {| void D.m(): default |}]
+
+
+(* class A { public: int pub(); protected: int prot(); private: int priv(); }; *)
+let class_a =
+  Typ.CppClass
+    {name= QualifiedCppName.of_list ["A"]; template_spec_info= NoTemplate; is_union= false}
+
+
+let cpp_method name mangled =
+  Procname.ObjC_Cpp (Procname.ObjC_Cpp.make class_a name (CPPMethod (Some mangled)) NoTemplate [])
+
+
+let cpp_methods =
+  [ (cpp_method "pub" "_ZN1A3pubEv", ProcAttributes.Public)
+  ; (cpp_method "prot" "_ZN1A4protEv", ProcAttributes.Protected)
+  ; (cpp_method "priv" "_ZN1A4privEv", ProcAttributes.Private) ]
+
+
+let%expect_test "the access of C++ methods is written and read back" =
+  let cfg = Cfg.create () in
+  let cpp_sourcefile = SourceFile.create ~check_abs_path:false "A.cpp" in
+  let cpp_loc = Location.none cpp_sourcefile in
+  List.iter cpp_methods ~f:(fun (pname, access) ->
+      let attrs =
+        { (ProcAttributes.default cpp_sourcefile pname) with
+          is_defined= true
+        ; loc= cpp_loc
+        ; access
+        ; clang_method_kind= CPP_INSTANCE
+        ; formals=
+            [(Mangled.from_string "this", Typ.mk_ptr (Typ.mk_struct class_a), Annot.Item.empty)]
+        ; ret_type= StdTyp.void }
+      in
+      let pdesc = Cfg.create_proc_desc cfg attrs in
+      let node kind = Procdesc.create_node pdesc cpp_loc kind [] in
+      let start = node Start_node in
+      let exit = node Exit_node in
+      Procdesc.set_start_node pdesc start ;
+      Procdesc.set_exit_node pdesc exit ;
+      Procdesc.node_set_succs pdesc start ~normal:[exit] ~exn:[] ) ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"A.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(String.is_prefix ~prefix:"define")
+  |> List.iter ~f:print_endline ;
+  let textual_file = Textual.SourceFile.create "A.sil" in
+  ( match capture textual_file text with
+  | Error errs ->
+      List.iter errs ~f:(fun err -> printf "%a@\n" (TextualParser.pp_error textual_file) err)
+  | Ok back ->
+      List.iter cpp_methods ~f:(fun (pname, access) ->
+          match Procname.Hash.find_opt back pname with
+          | None ->
+              printf "%a: not read back@\n" Procname.pp pname
+          | Some pdesc ->
+              let read = (Procdesc.get_attributes pdesc).access in
+              printf "%a: %a%s@\n" Procname.pp pname pp_access read
+                ( if ProcAttributes.equal_access access read then ""
+                  else " (differs from the capture)" ) ) ) ;
+  [%expect
+    {|
+    define .plain_name = "prot" .access = "protected" A.`prot(_ZN1A4protEv)`(this: *A) : void {
+    define .plain_name = "priv" .access = "private" A.`priv(_ZN1A4privEv)`(this: *A) : void {
+    define .plain_name = "pub" .access = "public" A.`pub(_ZN1A3pubEv)`(this: *A) : void {
+    A::pub: public
+    A::prot: protected
+    A::priv: private
+    |}]

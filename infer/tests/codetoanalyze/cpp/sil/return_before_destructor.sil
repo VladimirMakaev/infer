@@ -24,7 +24,7 @@ p: *int}
 type Guard = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
 p: *int}
 
-define .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
+define .plain_name = "~Guard" .access = "public" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
   #node_3: @[15:13]
       n0:*Guard = load &this @[15:13]
       n1:Guard = load n0 @[15:13]
@@ -33,13 +33,13 @@ define .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(this: *Guard) 
       
 } @[15:13]
 
-define .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
+define .plain_name = "__infer_inner_destructor_~Guard" .access = "public" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
   #node_1: @[15:3]
       ret null @[15:3]
       
 } @[15:13]
 
-define .plain_name = "~Bump" Bump.`~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
+define .plain_name = "~Bump" .access = "public" Bump.`~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
   #node_3: @[20:21]
       n0:*Bump = load &this @[20:21]
       n1:Bump = load n0 @[20:21]
@@ -48,7 +48,7 @@ define .plain_name = "~Bump" Bump.`~Bump(2927478056424275975)`(this: *Bump) : vo
       
 } @[20:21]
 
-define .plain_name = "__infer_inner_destructor_~Bump" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
+define .plain_name = "__infer_inner_destructor_~Bump" .access = "public" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
   #node_3: @[20:13]
       n2:*Bump = load &this @[20:14]
       n3:*int = load n2.Bump.p @[20:14]

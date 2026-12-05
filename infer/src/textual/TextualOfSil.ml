@@ -430,24 +430,20 @@ let procdecl_of_procdesc pdesc =
     ; result_type= with_quals procdecl.result_type (SilProcdesc.get_ret_type pdesc) }
   in
   let attrs = SilProcdesc.get_attributes pdesc in
-  (* a Java method's [synchronized] flag and access, read by RacerD and starvation. The access of a
-     C++ method is not written yet: RacerD reports a protected method only from the callers it sees
-     in other translation units, and a callee declared from its first call does not give them the
-     summary of the callee yet *)
+  (* a Java method's [synchronized] flag and a method's access, read by RacerD and starvation: they
+     report on no private method, and look for the callers of a protected C++ method *)
   let flags =
     (if attrs.ProcAttributes.is_java_synchronized_method then [Attr.mk_synchronized] else [])
     @
-    if not (SilProcname.is_java (SilProcdesc.get_proc_name pdesc)) then []
-    else
-      match attrs.ProcAttributes.access with
-      | ProcAttributes.Default ->
-          []
-      | ProcAttributes.Public ->
-          [Attr.mk_access "public"]
-      | ProcAttributes.Private ->
-          [Attr.mk_access "private"]
-      | ProcAttributes.Protected ->
-          [Attr.mk_access "protected"]
+    match attrs.ProcAttributes.access with
+    | ProcAttributes.Default ->
+        []
+    | ProcAttributes.Public ->
+        [Attr.mk_access "public"]
+    | ProcAttributes.Private ->
+        [Attr.mk_access "private"]
+    | ProcAttributes.Protected ->
+        [Attr.mk_access "protected"]
   in
   let procdecl = {procdecl with ProcDecl.attributes= procdecl.ProcDecl.attributes @ flags} in
   if attrs.ProcAttributes.is_clang_variadic then
