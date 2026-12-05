@@ -400,6 +400,8 @@ std::string* touched_other_string = nullptr;
 void touch_other_string() {
   if (touched_other_string) (*touched_other_string)[0] = 'X';
 }
+// The copy into expected is also reported, wrongly: the analysis does not see the allocator change
+// a through touched_other_string, and the path where the strings stay equal reaches the end.
 void foreign_allocator_changes_string_bad() {
   std::string a("a string long enough to require an allocation rather than small string storage");
   std::string expected(a);
