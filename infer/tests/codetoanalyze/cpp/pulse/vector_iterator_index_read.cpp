@@ -194,4 +194,53 @@ void FN_scalar_data_null_bad() {
   (*targets.data())->use();
 }
 
+// --- writes through an iterator read by index, and the reverse ---
+//
+// An iterator reads and writes a different cell from indexing, at() and
+// front(), so a value written through one is not seen through the other: a
+// null overwritten through an iterator is still reported through the index
+// (FP_), and a null written through one and read through the other is missed
+// (FN_).
+
+void FP_iterator_write_nonnull_then_index_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets[0]->use();
+}
+
+void FP_iterator_write_nonnull_then_at_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  auto it = targets.begin();
+  *it = &target;
+  targets.at(0)->use();
+}
+
+void FP_iterator_write_nonnull_then_front_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets.front()->use();
+}
+
+void FN_iterator_write_null_then_index_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  *targets.begin() = nullptr;
+  targets[0]->use();
+}
+
+void FN_index_write_null_then_iterate_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  targets[0] = nullptr;
+  (*targets.begin())->use();
+}
+
 } // namespace vector_iterator_index_read
