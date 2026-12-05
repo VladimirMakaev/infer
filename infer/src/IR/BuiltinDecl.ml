@@ -174,6 +174,10 @@ let __infer_skip_gcc_asm_stmt = Procname.from_string_c_fun "__infer_skip_gcc_asm
 
 let __infer_structured_binding = create_procname "__infer_structured_binding"
 
+let __infer_union_copy_storage = create_procname "__infer_union_copy_storage"
+
+let __infer_union_zero_storage = create_procname "__infer_union_zero_storage"
+
 let __instanceof = create_procname "__instanceof"
 
 let __java_throw = create_procname "__java_throw"

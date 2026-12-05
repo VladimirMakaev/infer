@@ -102,12 +102,27 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         let procname = CType_decl.CProcname.from_decl ~tenv meth_decl in
         CType_decl.method_signature_body_of_decl tenv meth_decl procname
       in
+      let copies_union_storage = CStructUtils.Union.of_implicit_copy tenv meth_decl in
       let body_opt =
         (* The body of a union's implicit assignment operator assigns nothing, so translating it
            claims the destination is unchanged by the assignment. Leave it undefined instead, as is
            already done for a trivial destructor, so that the call does not assert a copy that did
-           not happen. *)
-        if CMethodProperties.is_cpp_implicit_union_assignment meth_decl then None else body_opt
+           not happen, unless the copy of the storage is added to it. *)
+        if CMethodProperties.is_cpp_implicit_union_assignment meth_decl && not copies_union_storage
+        then None
+        else if copies_union_storage && Option.is_none body_opt then
+          (* a trivial copy may come without a body: the copy of the storage is the whole body *)
+          let decl_info = Clang_ast_proj.get_decl_tuple meth_decl in
+          Some
+            (`CompoundStmt
+               ( { (CAst_utils.dummy_stmt_info ()) with
+                   Clang_ast_t.si_source_range= decl_info.Clang_ast_t.di_source_range }
+               , [] ) )
+        else body_opt
+      in
+      let extra_instrs =
+        if copies_union_storage then extra_instrs @ [CFrontend_config.UnionCopyStorage]
+        else extra_instrs
       in
       match body_opt with
       | Some body ->

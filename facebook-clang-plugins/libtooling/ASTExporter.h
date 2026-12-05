@@ -1985,7 +1985,8 @@ int ASTExporter<ATDWriter>::FieldDeclTupleSize() {
 //@atd   ~is_mutable : bool;
 //@atd   ~is_module_private : bool;
 //@atd   ?init_expr : stmt option;
-//@atd   ?bit_width_expr : stmt option
+//@atd   ?bit_width_expr : stmt option;
+//@atd   ?union_member_size : int option
 //@atd } <ocaml field_prefix="fldi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitFieldDecl(const FieldDecl *D) {
@@ -1995,9 +1996,18 @@ void ASTExporter<ATDWriter>::VisitFieldDecl(const FieldDecl *D) {
   bool IsModulePrivate = D->isModulePrivate();
   bool HasBitWidth = D->isBitField() && D->getBitWidth();
   Expr *Init = D->getInClassInitializer();
+  // Every member of a union starts at the union's first byte, so the size of its type is the
+  // part of the union's storage it spans. The frontend needs it to know which members a zero
+  // stored in another member by a C++ initializer zeroes too. Only for C++ unions: no other
+  // record needs it.
+  const RecordDecl *Parent = D->getParent();
+  const Type *FieldType = D->getType().getTypePtr();
+  bool HasUnionMemberSize = Context.getLangOpts().CPlusPlus && Parent &&
+                            Parent->isUnion() && !Parent->isDependentType() &&
+                            !D->isInvalidDecl() && hasMeaningfulTypeInfo(FieldType);
   ObjectScope Scope(OF,
-                    0 + IsMutable + IsModulePrivate + HasBitWidth +
-                        (bool)Init); // not covered by tests
+                    0 + IsMutable + IsModulePrivate + HasBitWidth + (bool)Init +
+                        HasUnionMemberSize); // not covered by tests
 
   OF.emitFlag("is_mutable", IsMutable);
   OF.emitFlag("is_module_private", IsModulePrivate);
@@ -2010,6 +2020,11 @@ void ASTExporter<ATDWriter>::VisitFieldDecl(const FieldDecl *D) {
   if (Init) {
     OF.emitTag("init_expr");
     dumpStmt(Init);
+  }
+
+  if (HasUnionMemberSize) {
+    OF.emitTag("union_member_size");
+    OF.emitInteger(Context.getTypeInfo(FieldType).Width / 8);
   }
 }
 

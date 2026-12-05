@@ -6850,12 +6850,62 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let var_exp_typ = var_res_trans.return in
     let init_expr = ctor_init.Clang_ast_t.xci_init_expr in
     let init_res_trans = init_expr_trans trans_state' var_exp_typ child_stmt_info init_expr in
+    let zero_storage_res_trans =
+      match ctor_init.Clang_ast_t.xci_subject with
+      | `Member decl_ref ->
+          union_zero_storage_trans context sil_loc decl_ref (fst var_exp_typ)
+            init_res_trans.control.instrs
+          |> Option.map ~f:(fun instr ->
+              mk_trans_result var_exp_typ {empty_control with instrs= [instr]} )
+          |> Option.to_list
+      | `Delegating _ | `BaseClass _ ->
+          []
+    in
     let result =
       PriorityNode.compute_results_to_parent trans_state' sil_loc ConstructorInit this_stmt_info
-        ~return:init_res_trans.return [var_res_trans; init_res_trans]
+        ~return:init_res_trans.return
+        ([var_res_trans; init_res_trans] @ zero_storage_res_trans)
     in
     L.debug Capture Verbose "@]@\n" ;
     result
+
+
+  (** [instrs] initialize the member [decl_ref] at [member_exp] in a constructor of its union. When
+      the last value they store there is the constant zero of a member that no other member is
+      larger than, every byte of the union is zero: return the call that tells the analysis so (see
+      [CStructUtils.Union]). Other unions and members are left as they are. *)
+  and union_zero_storage_trans context loc (decl_ref : Clang_ast_t.decl_ref) member_exp instrs =
+    match (member_exp : Exp.t) with
+    | Lfield ({exp= union_exp}, _, ({desc= Tstruct union_name} as union_typ))
+      when Typ.Name.is_union union_name ->
+        let stores_zero =
+          List.rev instrs
+          |> List.find_map ~f:(function
+            | Sil.Store {e1; e2} when Exp.equal e1 member_exp -> (
+              match Exp.ignore_cast e2 with
+              | Const (Cint n) ->
+                  Some (IntLit.iszero n)
+              | _ ->
+                  Some false )
+            | _ ->
+                None )
+          |> Option.value ~default:false
+        in
+        if
+          stores_zero
+          && CStructUtils.Union.zero_initializer_covers context.CContext.tenv ~union_typ:union_name
+               decl_ref
+        then
+          Some
+            (Sil.Call
+               ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+               , Const (Cfun BuiltinDecl.__infer_union_zero_storage)
+               , [(union_exp, Typ.mk_ptr union_typ)]
+               , loc
+               , CallFlags.default ) )
+        else None
+    | _ ->
+        None
 
 
   (** Given a translation state and list of translation functions it executes translation *)
@@ -6904,6 +6954,37 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         get_clang_stmt_trans node_name stmt trans_state
     | CXXConstructorInit instr ->
         cxx_constructor_init_trans instr trans_state
+    | UnionCopyStorage ->
+        union_copy_storage_trans trans_state
+
+
+  (** the implicit copy or move constructor or assignment operator of a union whose storage is
+      modelled copies the storage of its source, see [CStructUtils.Union] *)
+  and union_copy_storage_trans trans_state =
+    let procdesc = trans_state.context.CContext.procdesc in
+    let loc = Procdesc.get_loc procdesc in
+    match Procdesc.get_pvar_formals procdesc with
+    | (this_pvar, this_typ) :: (src_pvar, src_typ) :: _ ->
+        let this_id = Ident.create_fresh Ident.knormal in
+        let src_id = Ident.create_fresh Ident.knormal in
+        let instrs =
+          [ Sil.Load {id= this_id; e= Lvar this_pvar; typ= this_typ; loc}
+          ; Sil.Load {id= src_id; e= Lvar src_pvar; typ= src_typ; loc}
+          ; Sil.Call
+              ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+              , Const (Cfun BuiltinDecl.__infer_union_copy_storage)
+              , [(Var this_id, this_typ); (Var src_id, src_typ)]
+              , loc
+              , CallFlags.default ) ]
+        in
+        let stmt_info = CAst_utils.dummy_stmt_info () in
+        let trans_state' = PriorityNode.try_claim_priority_node trans_state stmt_info in
+        let return = (Exp.Var this_id, this_typ) in
+        PriorityNode.compute_results_to_parent trans_state' loc (Call "__infer_union_copy_storage")
+          stmt_info ~return
+          [mk_trans_result return {empty_control with instrs}]
+    | _ ->
+        mk_trans_result (Exp.zero, StdTyp.void) empty_control
 
 
   (** Given a translation state, this function translates a list of clang statements. *)

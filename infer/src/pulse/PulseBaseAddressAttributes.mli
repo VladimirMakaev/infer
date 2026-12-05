@@ -166,6 +166,18 @@ module type S = sig
 
   val has_cpp_lifetime_begun : key -> t -> bool
 
+  val get_union_storage_member : key -> t -> AbstractValue.t option
+  (** the union object whose modelled storage the address is part of *)
+
+  val is_union_projected : key -> t -> bool
+  (** the value was read out of zero union storage, see [Attribute.UnionProjected] *)
+
+  val is_union_storage_replaced : key -> t -> bool
+  (** see [Attribute.UnionStorageReplaced] *)
+
+  val is_written_at_offset : key -> t -> bool
+  (** see [Attribute.WrittenAtOffset] *)
+
   val is_global_initializer_called : key -> t -> bool
 
   val is_hack_constinit_called : key -> t -> bool

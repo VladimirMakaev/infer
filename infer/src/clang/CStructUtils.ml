@@ -115,3 +115,124 @@ let struct_copy tenv loc e1 e2 ~typ ~struct_name =
 let array_copy tenv loc e1 e2 ~typ =
   if Exp.equal e1 e2 then []
   else copy tenv ~unroll:(is_copy_unrolled tenv typ) loc e1 e2 typ [] |> List.rev
+
+
+(** Pulse models the storage of some unions as a whole (see [__infer_union_zero_storage]): the
+    unions that set their own initial value and all of whose members are all-zero bytes when they
+    are zero. *)
+module Union = struct
+  let as_cpp_union (decl : Clang_ast_t.decl) =
+    match decl with
+    | CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _)
+    | ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _) ->
+        Some decl
+    | _ ->
+        None
+
+
+  let parent_union (di : Clang_ast_t.decl_info) =
+    Option.bind (CAst_utils.get_decl_opt di.di_parent_pointer) ~f:as_cpp_union
+
+
+  let members union_decl =
+    Clang_ast_proj.get_decl_context_tuple union_decl |> Option.value_map ~f:fst ~default:[]
+
+
+  (* a member has a default member initializer, or a constructor written in the source initializes a
+     member *)
+  let initializes_itself union_decl =
+    let open Clang_ast_t in
+    List.exists (members union_decl) ~f:(function
+      | FieldDecl (_, _, _, {fldi_init_expr= Some _}) ->
+          true
+      | CXXConstructorDecl ({di_is_implicit= false}, _, _, _, {xmdi_cxx_ctor_initializers= _ :: _})
+        ->
+          true
+      | _ ->
+          false )
+
+
+  (** The SIL zero of every scalar of [typ] is its all-zero object representation: integers (enums
+      and [bool] included), floating-point numbers and raw pointers. A pointer to member is not: a
+      null pointer to data member is all ones on the Itanium ABI. SIL has no type for it ([Tvoid]),
+      so a type containing one is rejected, as are types SIL cannot describe. *)
+  let rec has_zero_representation tenv ~depth (typ : Typ.t) =
+    match typ.desc with
+    | Tint _ | Tfloat _ | Tptr (_, Pk_pointer) ->
+        true
+    | Tarray {elt; length= Some _} ->
+        has_zero_representation tenv ~depth elt
+    | Tstruct name when depth > 0 -> (
+      match Tenv.lookup tenv name with
+      | Some {fields= _ :: _ as fields; supers= []} ->
+          List.for_all fields ~f:(fun ({typ} : Struct.field) ->
+              has_zero_representation tenv ~depth:(depth - 1) typ )
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let is_modelled tenv union_decl =
+    initializes_itself union_decl
+    &&
+    let union_name = CType_decl.get_record_typename ~tenv union_decl in
+    match Tenv.lookup tenv union_name with
+    | Some {fields= _ :: _ as fields} ->
+        List.for_all fields ~f:(fun ({typ} : Struct.field) ->
+            has_zero_representation tenv ~depth:8 typ )
+    | _ ->
+        false
+
+
+  let covers_storage union_decl (member : Clang_ast_t.decl_ref) =
+    let open Clang_ast_t in
+    let size_of_member = ref None in
+    let sizes =
+      List.filter_map (members union_decl) ~f:(function
+        | FieldDecl (_, {ni_name; ni_qual_name}, _, {fldi_bit_width_expr= Some _})
+          when String.is_empty ni_name || List.hd ni_qual_name |> Option.exists ~f:String.is_empty
+          ->
+            (* an unnamed bit-field is padding, not a member *)
+            None
+        | FieldDecl ({di_pointer}, _, _, {fldi_union_member_size}) ->
+            if Int.equal di_pointer member.dr_decl_pointer then
+              size_of_member := fldi_union_member_size ;
+            Some fldi_union_member_size
+        | _ ->
+            None )
+    in
+    match !size_of_member with
+    | None ->
+        false
+    | Some member_size ->
+        List.for_all sizes ~f:(function Some size -> size <= member_size | None -> false)
+
+
+  let zero_initializer_covers tenv ~union_typ (member : Clang_ast_t.decl_ref) =
+    match CAst_utils.get_decl member.dr_decl_pointer with
+    | Some (FieldDecl (di, _, _, {fldi_bit_width_expr= None})) -> (
+      match parent_union di with
+      | Some union_decl ->
+          Typ.Name.equal (CType_decl.get_record_typename ~tenv union_decl) union_typ
+          && is_modelled tenv union_decl && covers_storage union_decl member
+      | None ->
+          false )
+    | _ ->
+        false
+
+
+  let of_implicit_copy tenv (method_decl : Clang_ast_t.decl) =
+    let union_of di = parent_union di |> Option.filter ~f:(is_modelled tenv) |> Option.is_some in
+    match method_decl with
+    | CXXConstructorDecl (di, _, _, _, _)
+      when di.di_is_implicit
+           && ( CMethodProperties.is_cpp_copy_ctor method_decl
+              || CMethodProperties.is_cpp_move_ctor method_decl ) ->
+        union_of di
+    | CXXMethodDecl (di, _, _, _, _)
+      when CMethodProperties.is_cpp_implicit_union_assignment method_decl ->
+        union_of di
+    | _ ->
+        false
+end
