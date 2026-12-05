@@ -52,6 +52,8 @@ module TextualFile : sig
   type translated =
     { sil: sil
     ; textual_module: Textual.Module.t
+          (** the module as verified, before the transformations that prepare its conversion to SIL:
+              what [--store-textual] stores *)
     ; declared: (Textual.ProcDesc.t * error list) list
           (** the procedures captured as declarations, each with the errors found in it *) }
 

@@ -254,11 +254,17 @@ module TextualFile = struct
       let external_procs = List.map declared ~f:fst in
       let result =
         let* verified = verify sourcefile module_ in
-        textual_to_sil ~locate_proc_errors:true ~external_procs sourcefile verified
+        let+ sil, _transformed =
+          textual_to_sil ~locate_proc_errors:true ~external_procs sourcefile verified
+        in
+        (sil, verified)
       in
       match result with
-      | Ok (sil, textual_module) ->
-          Ok {sil; textual_module; declared= List.rev declared}
+      | Ok (sil, verified) ->
+          (* the module as verified, before the transformations that only prepare its conversion
+             to SIL: [out_of_ssa], for one, uses variables it does not declare, so the transformed
+             module is not Textual that can be read back *)
+          Ok {sil; textual_module= verified; declared= List.rev declared}
       | Error (_, errs) -> (
           let located =
             List.concat_map errs ~f:split_error
