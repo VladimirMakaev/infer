@@ -36,7 +36,7 @@ define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`(
       
 } @[16:1]
 
-define .plain_name = "count_args<int,_int,_int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .lvalue_reference *int, ts: .lvalue_reference *int, ts: .lvalue_reference *int) : int {
+define .plain_name = "count_args<int,_int,_int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .lvalue_reference *int, `ts{1}`: .lvalue_reference *int, `ts{2}`: .lvalue_reference *int) : int {
   #node_1: @[9:1]
       jmp node_5, node_6 @[9:1]
       

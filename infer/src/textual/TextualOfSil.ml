@@ -37,8 +37,32 @@ end
 module VarNameBridge = struct
   open VarName
 
+  (* The formals of the procedure being converted that share their name with an earlier formal, as
+     the elements of a C++ parameter pack do: clang tells them apart by the mangled part of the
+     name, the parameter index, and so does their Textual name, [ts{1}]. *)
+  let repeated_formals : Mangled.t list ref = ref []
+
+  let with_formals formals ~f =
+    let names = List.map formals ~f:SilPvar.get_name in
+    let repeated =
+      List.filteri names ~f:(fun i name ->
+          List.existsi names ~f:(fun j other ->
+              j < i && String.equal (Mangled.to_string name) (Mangled.to_string other) ) )
+    in
+    repeated_formals := repeated ;
+    Exn.protect ~f ~finally:(fun () -> repeated_formals := [])
+
+
   let of_pvar (lang : Lang.t) (pvar : SilPvar.t) =
     match lang with
+    | C when List.mem !repeated_formals (SilPvar.get_name pvar) ~equal:Mangled.equal ->
+        (* the mangled part of the name, [ts{1}], as clang makes it for the parameter of index 1 *)
+        let name = SilPvar.get_name pvar in
+        let plain = Mangled.to_string name in
+        Mangled.to_string_full name
+        |> String.chop_prefix ~prefix:(plain ^ "{")
+        |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
+        |> Option.value ~default:plain |> of_string
     | Java | C ->
         SilPvar.get_name pvar |> Mangled.to_string |> of_string
     | Hack | Python | Rust | Swift | ObjectiveC ->
@@ -851,7 +875,7 @@ module ProcDescBridge = struct
     List.rev !order
 
 
-  let of_sil decls tenv pdesc =
+  let of_sil_with_formal_names decls tenv pdesc =
     let lang = TextualDecls.lang decls in
     let module P = SilProcdesc in
     let ret_typ = SilProcdesc.get_ret_type pdesc in
@@ -941,6 +965,12 @@ module ProcDescBridge = struct
     let exit_loc = P.get_loc pdesc |> LocationBridge.of_sil in
     let fresh_ident = None in
     {procdecl; nodes; fresh_ident; start; params; locals; exit_loc}
+
+
+  let of_sil decls tenv pdesc =
+    VarNameBridge.with_formals
+      (List.map (SilProcdesc.get_pvar_formals pdesc) ~f:fst)
+      ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc)
 end
 
 module ModuleBridge = struct

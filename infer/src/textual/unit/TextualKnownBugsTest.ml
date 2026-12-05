@@ -589,20 +589,35 @@ define f(x: int, y: int) : void {
 
 (* ---- F16: parameter packs *)
 
-let%expect_test "known bug F16: a parameter pack prints one formal name twice" =
+(* clang names every element of a parameter pack the same and tells them apart by the mangled
+   part of the name, the parameter index *)
+let%expect_test "F16: the formals of a parameter pack keep apart through the round trip" =
   let cfg = new_cfg () in
   let f = c_fun "f" in
-  add_proc cfg f
-    ~formals:[("ts", StdTyp.int); ("ts", StdTyp.int)]
-    ~ret_type:StdTyp.int
-    [stmt [ret_store f Exp.zero StdTyp.int]]
-  |> ignore ;
+  let attrs =
+    { (ProcAttributes.default sourcefile f) with
+      is_defined= true
+    ; formals=
+        List.init 2 ~f:(fun i ->
+            (Mangled.mangled "ts" (Int.to_string i), StdTyp.int, Annot.Item.empty) )
+    ; ret_type= StdTyp.int }
+  in
+  let pdesc = Cfg.create_proc_desc cfg attrs in
+  let start = Procdesc.create_node pdesc loc Start_node [] in
+  let exit = Procdesc.create_node pdesc loc Exit_node [] in
+  let body =
+    Procdesc.create_node pdesc loc (Stmt_node MethodBody) [ret_store f Exp.zero StdTyp.int]
+  in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
   export_and_verify ~lang:C cfg ~keep:(String.is_prefix ~prefix:"define") ;
   [%expect
     {|
-    define .source_file = "DUMMY from src/base/Location.ml" f(ts: int, ts: int) : int {
+    define .source_file = "DUMMY from src/base/Location.ml" f(ts: int, `ts{1}`: int) : int {
     --
-    SIL: Consistency Error: parameter ts is declared twice in the same function f in known_bugs.sil at line 11, column 67
+    ACCEPTED
     |}]
 
 

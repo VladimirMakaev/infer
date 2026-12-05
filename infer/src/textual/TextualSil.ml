@@ -1495,7 +1495,14 @@ module ClangParameterNames = struct
           let name = VarName.to_string param in
           if not_source_parameter name then (index, renaming)
           else
-            let mangled = Mangled.mangled name (string_of_int index) in
+            let index_string = string_of_int index in
+            (* a formal that shares its name with an earlier one, as in a C++ parameter pack, is
+               printed with its index, [ts{1}]: a C or C++ name has no braces *)
+            let plain =
+              String.chop_suffix name ~suffix:("{" ^ index_string ^ "}")
+              |> Option.value ~default:name
+            in
+            let mangled = Mangled.mangled plain index_string in
             ( index + 1
             , VarName.Map.add param
                 (VarName.of_mangled ~loc:(VarName.location param) mangled)
