@@ -22,6 +22,10 @@ struct Holder {
 };
 
 // --- scalar elements, read back through every accessor ---
+//
+// Indexing, at() and front() read the element push_back stored. An iterator
+// reads a different cell, so a stored null read back through begin(), a
+// range-for, an iterator loop or ++ is missed; those cases are FN_ here.
 
 void scalar_index_null_bad() {
   std::vector<Target*> targets;
@@ -41,14 +45,14 @@ void scalar_front_null_bad() {
   targets.front()->use();
 }
 
-void scalar_begin_null_bad() {
+void FN_scalar_begin_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   auto it = targets.begin();
   (*it)->use();
 }
 
-void scalar_range_for_null_bad() {
+void FN_scalar_range_for_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   for (Target* target : targets) {
@@ -56,7 +60,7 @@ void scalar_range_for_null_bad() {
   }
 }
 
-void scalar_iterator_loop_null_bad() {
+void FN_scalar_iterator_loop_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   for (auto it = targets.begin(); it != targets.end(); ++it) {
@@ -131,7 +135,7 @@ void struct_range_for_nonnull_ok() {
 
 // --- traversal: the index has to follow ++ and -- ---
 
-void traversal_second_element_null_bad() {
+void FN_traversal_second_element_null_bad() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(&target);
@@ -182,11 +186,61 @@ void invalidated_by_clear_bad() {
 }
 
 // A raw pointer into the array is dereferenced directly rather than through an
-// array access, so it does not reach the element cell the accessors above share.
+// array access, so it does not reach the element cell indexing, at() and front()
+// share.
 void FN_scalar_data_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   (*targets.data())->use();
+}
+
+// --- writes through an iterator read by index, and the reverse ---
+//
+// An iterator reads and writes a different cell from indexing, at() and
+// front(), so a value written through one is not seen through the other: a
+// null overwritten through an iterator is still reported through the index
+// (FP_), and a null written through one and read through the other is missed
+// (FN_).
+
+void FP_iterator_write_nonnull_then_index_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets[0]->use();
+}
+
+void FP_iterator_write_nonnull_then_at_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  auto it = targets.begin();
+  *it = &target;
+  targets.at(0)->use();
+}
+
+void FP_iterator_write_nonnull_then_front_ok() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(nullptr);
+  *targets.begin() = &target;
+  targets.front()->use();
+}
+
+void FN_iterator_write_null_then_index_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  *targets.begin() = nullptr;
+  targets[0]->use();
+}
+
+void FN_index_write_null_then_iterate_bad() {
+  Target target;
+  std::vector<Target*> targets;
+  targets.push_back(&target);
+  targets[0] = nullptr;
+  (*targets.begin())->use();
 }
 
 } // namespace vector_iterator_index_read
