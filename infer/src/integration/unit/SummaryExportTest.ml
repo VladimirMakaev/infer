@@ -493,6 +493,181 @@ let%expect_test "the records of a procedure left out do not reach the file" =
     |}]
 
 
+let%expect_test "128-bit integers: an opaque record, an unexported procedure, never an aborted file"
+    =
+  let open Writer in
+  let i128 = Typ.mk (Tint I128) and u128 = Typ.mk (Tint IU128) in
+  let s = c_struct "s128" in
+  (* template <class T> struct Box { T v; }; Box<__int128>, Box<unsigned __int128> *)
+  let box t =
+    Typ.CppClass
+      { name= QualifiedCppName.of_qual_string "Box"
+      ; template_spec_info= Template {mangled= None; args= [TType t]}
+      ; is_union= false }
+  in
+  let tenvs =
+    [ ("c.c", tenv [(fun t -> define t s [("k", StdTyp.int); ("v", i128)])])
+    ; ( "t.cpp"
+      , tenv
+          [ (fun t -> define t (box i128) [("v", i128)])
+          ; (fun t -> define t (box u128) [("v", u128)]) ] ) ]
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error =
+        write ~tenvs ~path
+          [ fn "c.c" "field" [("p", ptr_to s)]
+          ; fn "c.c" "formal" [("x", i128)]
+          ; fn "c.c" "unsigned_formal" [("p", Typ.mk_ptr u128)]
+          ; fn "t.cpp" "template_arg" [("b", ptr_to (box i128))]
+          ; fn "t.cpp" "unsigned_template_arg" [("b", ptr_to (box u128))] ]
+      in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      print_outline path ) ;
+  [%expect
+    {|
+    procedures: field template_arg unsigned_template_arg
+    type {"c_name":"Box<__int128_t>","id":"class Box<__int128_t>","opaque":true}
+    type {"c_name":"Box<__uint128_t>","id":"class Box<__uint128_t>","opaque":true}
+    type {"c_name":"struct s128","id":"struct s128@c.c","opaque":true}
+    unexported: signature 2
+    |}]
+
+
+let%expect_test "an array length outside 2^53-1 makes the record opaque, never an aborted file" =
+  let open Writer in
+  let uchar = Typ.mk (Tint IUChar) in
+  let fits = c_struct "fits" and huge = c_struct "huge" in
+  let bytes n = [("bytes", Typ.mk_array ~length:(IntLit.of_int n) uchar)] in
+  let tenvs =
+    [ ( "a.c"
+      , tenv
+          [ (fun t -> define t fits (bytes 9007199254740991))
+          ; (fun t -> define t huge (bytes 9007199254740992)) ] ) ]
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error =
+        write ~tenvs ~path
+          [fn "a.c" "use_fits" [("p", ptr_to fits)]; fn "a.c" "use_huge" [("p", ptr_to huge)]]
+      in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      print_outline path ) ;
+  [%expect
+    {|
+    procedures: use_fits use_huge
+    type {"c_name":"struct fits","fields":[["bytes",{"desc":{"array":{"elem":{"desc":{"int":"unsigned char"}},"length":9007199254740991}}}]],"id":"struct fits@a.c"}
+    type {"c_name":"struct huge","id":"struct huge@a.c","opaque":true}
+    unexported: none
+    |}]
+
+
+let%expect_test
+    "nested function parameters in a field: written within the budget, else an opaque record" =
+  let open Writer in
+  (* a field of type T_k * with T_k = void (T_(k-1)), T_0 = int: 4 levels per parameter and 2 for the
+     pointer, 4k + 4 in all; the budget is 495: 122 is written (492), 123 is not (496), nor is 126,
+     which the envelope alone would have held, nor 127 and 128, which aborted the file *)
+  let rec nested k =
+    if Int.equal k 0 then StdTyp.int
+    else Typ.mk (Tfun (Some {params_type= [nested (k - 1)]; return_type= StdTyp.void}))
+  in
+  let record k = c_struct (Printf.sprintf "f%d" k) in
+  let depths = [122; 123; 126; 127; 128] in
+  let tenvs =
+    [ ( "a.c"
+      , tenv (List.map depths ~f:(fun k t -> define t (record k) [("f", Typ.mk_ptr (nested k))])) )
+    ]
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error =
+        write ~tenvs ~path
+          (List.map depths ~f:(fun k ->
+               fn "a.c" (Printf.sprintf "use_f%d" k) [("p", ptr_to (record k))] ) )
+      in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      let doc = S.export_of_string (In_channel.read_all path) in
+      F.printf "procedures: %d@\n" (List.length doc.procedures) ;
+      List.iter doc.types ~f:(fun (r : J.record_def) ->
+          F.printf "%s: %s@\n" r.id
+            ( if r.opaque then "opaque"
+              else
+                Printf.sprintf "field written (%d bytes)" (String.length (S.string_of_record_def r))
+            ) ) ;
+      print_unexported doc ) ;
+  [%expect
+    {|
+    procedures: 5
+    struct f122@a.c: field written (7790 bytes)
+    struct f123@a.c: opaque
+    struct f126@a.c: opaque
+    struct f127@a.c: opaque
+    struct f128@a.c: opaque
+    unexported: none
+    |}]
+
+
+let%expect_test
+    "a constructor whose signature cannot be written is left out; the record stays defined" =
+  let open Writer in
+  let s = cpp_class "S" in
+  let ctor mangled formal =
+    let pname =
+      Procname.ObjC_Cpp
+        (Procname.ObjC_Cpp.make s "S" (CPPConstructor (Some mangled)) Typ.NoTemplate [])
+    in
+    let tu = SourceFile.create "s.cpp" in
+    let attrs =
+      { (ProcAttributes.default tu pname) with
+        formals=
+          [ (Mangled.from_string "this", Typ.mk_ptr (Typ.mk_struct s), Annot.Item.empty)
+          ; (Mangled.from_string "x", formal, Annot.Item.empty) ]
+      ; ret_type= StdTyp.void }
+    in
+    { pname
+    ; attributes= Some attrs
+    ; summary= false
+    ; sections= (fun _ -> {J.bufferoverrun= None; pulse= None})
+    ; cfg= (fun _ -> None) }
+  in
+  let rec nested k =
+    if Int.equal k 0 then StdTyp.int
+    else Typ.mk (Tfun (Some {params_type= [nested (k - 1)]; return_type= StdTyp.void}))
+  in
+  (* S(__int128) and S taking a pointer to a function nested 124 parameters deep are left out;
+     S(int) is written *)
+  let wide = ctor "_ZN1SC1En" (Typ.mk (Tint I128))
+  and deep = ctor "_ZN1SC1EPFvvE" (Typ.mk_ptr (nested 124))
+  and narrow = ctor "_ZN1SC1Ei" StdTyp.int in
+  let tenvs =
+    [ ( "s.cpp"
+      , tenv
+          [ (fun t ->
+              ignore
+                (Tenv.mk_struct t
+                   ~fields:[Struct.mk_field (Fieldname.make s "v") StdTyp.int]
+                   ~methods:
+                     (List.map [wide; deep; narrow] ~f:(fun c -> Struct.mk_tenv_method c.pname))
+                   s ) ) ] ) ]
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error = write ~tenvs ~path [wide; deep; narrow; fn "s.cpp" "use_s" [("p", ptr_to s)]] in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      print_outline path ) ;
+  [%expect
+    {|
+    procedures: use_s
+    type {"c_name":"S","constructors":[{"formals":[{"name":"this","type":{"desc":{"ptr":{"desc":{"record":"class S"}}}}},{"name":"x","type":{"desc":{"int":"int"}}}],"return":{"desc":{"void":true}}}],"fields":[["v",{"desc":{"int":"int"}}]],"id":"class S"}
+    unexported: none
+    |}]
+
+
 let%expect_test "a C++ record is defined by a unit that defines it, whichever comes first" =
   let open Writer in
   let ring = cpp_class "Ring" in

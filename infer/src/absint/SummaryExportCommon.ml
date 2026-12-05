@@ -267,8 +267,10 @@ let int_kind (ik : Typ.ikind) : J.int_kind =
   | IULongLong ->
       `ULongLong
   | I128 | IU128 ->
-      (* the clang frontend records __int128 as int
-         ([CType_to_sil_type.type_desc_of_builtin_type_kind]): only other frontends make these *)
+      (* the format has no 128-bit kind (section 5.3): a type of this kind is left out where it
+         would appear ([type_expr]), a fact of this kind is omitted from the path condition. This
+         version's clang frontend records __int128 as int
+         ([CType_to_sil_type.type_desc_of_builtin_type_kind]); other frontends keep it *)
       unexportable "int128"
 
 
@@ -279,22 +281,51 @@ type ctx =
   ; global_type: string -> Typ.t option
   ; register_record: Typ.Name.t -> string }
 
-let rec type_expr ctx (t : Typ.t) : J.type_expr option =
-  let open IOption.Let_syntax in
-  let+ desc =
+(* the largest array length the file can hold (section 3) *)
+let max_array_length = 9007199254740991 (* 2^53 - 1 *)
+
+(* A type's text nests as atdgen prints it: the type_expr object and its desc object (2 levels),
+   then per constructor: [ptr]/[ref] adds its pointee's levels; [array] adds 1 (the array object)
+   plus the element's; [func] adds 1 (the func object) plus the deeper of 1 + its deepest parameter
+   (the [params] list) and its return type. So a pointer costs 2 levels, an array element 3, a
+   return type 3 and a parameter 4.
+
+   The deepest place a type_expr sits in the file, from the schema: export, procedures[],
+   procedure, summaries, pulse, specializations[], specialization, disjuncts[], disjunct, kind,
+   error (issue), invalid_access, calling_context[], call, signature, formals[], formal: 17
+   containers around it (a record's field type has 5, a constructor's formal type 7). Section 3
+   allows 512 nested containers, so a type writes at most 512 - 17 = 495 levels; a deeper one is
+   absent wherever it stands, and no type can take a record's text, or a procedure's, past the
+   bound. *)
+let type_context_depth = 17
+
+let max_type_json_depth = max_depth - type_context_depth
+
+(* why a type is not written: the format has no form for it (a type variable, a 128-bit integer, an
+   array length outside 2^53 - 1), or its text would be too deep. A function type with an unwritable
+   parameter or return type keeps the rest (no [params], no [return]); a too deep one, which makes
+   every type around it too deep, makes them absent. *)
+type absent = Unwritable | Too_deep
+
+let rec type_expr_depth ctx (t : Typ.t) : (J.type_expr * int, absent) result =
+  let open IResult.Let_syntax in
+  let* desc, levels =
     match t.desc with
+    | Tint (I128 | IU128) ->
+        (* no 128-bit kind in the format: absent, as a type variable is *)
+        Error Unwritable
     | Tint ik ->
-        Some {empty_type_desc with int= Some (int_kind ik)}
+        Ok ({empty_type_desc with int= Some (int_kind ik)}, 0)
     | Tfloat fk ->
         let f =
           match fk with FFloat -> "float" | FDouble -> "double" | FLongDouble -> "long double"
         in
-        Some {empty_type_desc with float= Some f}
+        Ok ({empty_type_desc with float= Some f}, 0)
     | Tvoid ->
-        Some {empty_type_desc with void= true}
+        Ok ({empty_type_desc with void= true}, 0)
     | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
-        let+ r = type_expr ctx pointee in
-        {empty_type_desc with ref= Some r}
+        let+ r, d = type_expr_depth ctx pointee in
+        ({empty_type_desc with ref= Some r}, d)
     | Tptr
         ( pointee
         , ( Pk_pointer
@@ -303,25 +334,70 @@ let rec type_expr ctx (t : Typ.t) : J.type_expr option =
           | Pk_objc_autoreleasing
           | Pk_objc_nullable_block
           | Pk_objc_nonnull_block ) ) ->
-        let+ p = type_expr ctx pointee in
-        {empty_type_desc with ptr= Some p}
+        let+ p, d = type_expr_depth ctx pointee in
+        ({empty_type_desc with ptr= Some p}, d)
     | Tstruct name ->
-        Some {empty_type_desc with record= Some (ctx.register_record name)}
+        Ok ({empty_type_desc with record= Some (ctx.register_record name)}, 0)
     | TVar _ ->
-        None
+        Error Unwritable
     | Tarray {elt; length} ->
-        let+ elem = type_expr ctx elt in
-        let length = Option.bind length ~f:IntLit.to_int in
-        {empty_type_desc with array= Some {J.elem; length}}
+        (* a length the file cannot hold makes the type absent, never a length left out (which
+           means a flexible array) *)
+        let* length =
+          match length with
+          | None ->
+              Ok None
+          | Some l -> (
+            match IntLit.to_int l with
+            | Some n when n >= 0 && n <= max_array_length ->
+                Ok (Some n)
+            | Some _ | None ->
+                Error Unwritable )
+        in
+        let+ elem, d = type_expr_depth ctx elt in
+        ({empty_type_desc with array= Some {J.elem; length}}, 1 + d)
     | Tfun None ->
-        Some {empty_type_desc with func= Some {J.params= None; ret= None}}
+        Ok ({empty_type_desc with func= Some {J.params= None; ret= None}}, 1)
     | Tfun (Some {params_type; return_type}) ->
-        let params = List.map params_type ~f:(type_expr ctx) |> Option.all in
-        let ret = type_expr ctx return_type in
-        Some {empty_type_desc with func= Some {J.params; ret}}
+        let written = function
+          | Ok x ->
+              Ok (Some x)
+          | Error Unwritable ->
+              Ok None
+          | Error Too_deep ->
+              Error Too_deep
+        in
+        let* params =
+          List.map params_type ~f:(type_expr_depth ctx)
+          |> List.fold_result ~init:(Some []) ~f:(fun acc p ->
+              match (acc, p) with
+              | _, Error Too_deep ->
+                  Error Too_deep
+              | None, _ | _, Error Unwritable ->
+                  Ok None
+              | Some acc, Ok p ->
+                  Ok (Some (p :: acc)) )
+          |> Result.map ~f:(Option.map ~f:List.rev)
+        in
+        let+ ret = written (type_expr_depth ctx return_type) in
+        let deepest = List.fold ~init:0 ~f:(fun m (_, d) -> max m d) in
+        let levels =
+          1
+          + max
+              (Option.value_map params ~default:0 ~f:(fun ps -> 1 + deepest ps))
+              (Option.value_map ret ~default:0 ~f:snd)
+        in
+        ( { empty_type_desc with
+            func= Some {J.params= Option.map params ~f:(List.map ~f:fst); ret= Option.map ret ~f:fst}
+          }
+        , levels )
   in
-  {J.const= Typ.is_const t.quals; desc; volatile= Typ.is_volatile t.quals}
+  let depth = 2 + levels in
+  if depth > max_type_json_depth then Error Too_deep
+  else Ok ({J.const= Typ.is_const t.quals; desc; volatile= Typ.is_volatile t.quals}, depth)
 
+
+let type_expr ctx t = Result.ok (type_expr_depth ctx t) |> Option.map ~f:fst
 
 let signature ctx (attrs : ProcAttributes.t) : J.signature option =
   let open IOption.Let_syntax in

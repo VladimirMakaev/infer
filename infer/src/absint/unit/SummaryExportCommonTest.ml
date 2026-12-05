@@ -979,6 +979,191 @@ let%test_module "int_kind of every Typ.ikind" =
         unsigned long long "unsigned long long"
         __int128_t unexportable: int128
         __uint128_t unexportable: int128 |}]
+
+
+    let%expect_test "a 128-bit integer type has no form: absent where it would appear, never raised"
+        =
+      let ctx =
+        { C.tenv= None
+        ; formals= []
+        ; ret_type= StdTyp.void
+        ; global_type= (fun _ -> None)
+        ; register_record= Typ.Name.to_string }
+      in
+      let i128 = Typ.mk (Tint I128) and u128 = Typ.mk (Tint IU128) in
+      let fn params = Typ.mk (Tfun (Some {params_type= params; return_type= StdTyp.int})) in
+      List.iter
+        [ ("__int128", i128)
+        ; ("unsigned __int128", u128)
+        ; ("__int128 *", Typ.mk_ptr i128)
+        ; ( "const unsigned __int128 &"
+          , Typ.mk_ptr ~ptr_kind:Pk_lvalue_reference
+              (Typ.mk ~quals:(Typ.mk_type_quals ~is_const:true ()) (Tint IU128)) )
+        ; ("__int128[4]", Typ.mk_array ~length:(IntLit.of_int 4) i128)
+        ; ("int (*)(__int128)", Typ.mk_ptr (fn [i128]))
+        ; ("int (*)(int)", Typ.mk_ptr (fn [StdTyp.int])) ]
+        ~f:(fun (label, t) ->
+          F.printf "%-26s %s@\n" label
+            (Option.value_map (C.type_expr ctx t) ~default:"(absent)" ~f:S.string_of_type_expr) ) ;
+      let signature formals =
+        let attrs =
+          { (ProcAttributes.default (SourceFile.create "f.c") (Procname.from_string_c_fun "f")) with
+            formals=
+              List.map formals ~f:(fun (n, t) -> (Mangled.from_string n, t, Annot.Item.empty))
+          ; ret_type= StdTyp.int }
+        in
+        Option.value_map (C.signature ctx attrs) ~default:"(none: unexported, signature)"
+          ~f:S.string_of_signature
+      in
+      F.printf "f(int x)                   %s@\n" (signature [("x", StdTyp.int)]) ;
+      F.printf "f(__int128 x)              %s@\n" (signature [("x", i128)]) ;
+      F.printf "f(unsigned __int128 *p)    %s@\n" (signature [("p", Typ.mk_ptr u128)]) ;
+      [%expect
+        {|
+        __int128                   (absent)
+        unsigned __int128          (absent)
+        __int128 *                 (absent)
+        const unsigned __int128 &  (absent)
+        __int128[4]                (absent)
+        int (*)(__int128)          {"desc":{"ptr":{"desc":{"func":{"return":{"desc":{"int":"int"}}}}}}}
+        int (*)(int)               {"desc":{"ptr":{"desc":{"func":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}}}}
+        f(int x)                   {"formals":[{"name":"x","type":{"desc":{"int":"int"}}}],"return":{"desc":{"int":"int"}}}
+        f(__int128 x)              (none: unexported, signature)
+        f(unsigned __int128 *p)    (none: unexported, signature) |}]
+
+
+    let%expect_test "array lengths within 2^53-1; a return-only 128-bit signature" =
+      let ctx =
+        { C.tenv= None
+        ; formals= []
+        ; ret_type= StdTyp.void
+        ; global_type= (fun _ -> None)
+        ; register_record= Typ.Name.to_string }
+      in
+      let uchar = Typ.mk (Tint IUChar) in
+      let array length = Typ.mk_array ~length uchar in
+      let show label t =
+        F.printf "%-30s %s@\n" label
+          (Option.value_map (C.type_expr ctx t) ~default:"(absent)" ~f:(fun t ->
+               let s = S.string_of_type_expr t in
+               if String.length s > 60 then Printf.sprintf "(%d bytes)" (String.length s) else s )
+          )
+      in
+      show "unsigned char[2^53-1]" (array (IntLit.of_int 9007199254740991)) ;
+      show "unsigned char[2^53]" (array (IntLit.of_int 9007199254740992)) ;
+      show "unsigned char[2^64]" (array (IntLit.of_string "18446744073709551616")) ;
+      show "unsigned char (*)[2^53]" (Typ.mk_ptr (array (IntLit.of_int 9007199254740992))) ;
+      show "unsigned char[]" (Typ.mk_array uchar) ;
+      let attrs =
+        { (ProcAttributes.default (SourceFile.create "f.c") (Procname.from_string_c_fun "f")) with
+          formals= []
+        ; ret_type= Typ.mk (Tint I128) }
+      in
+      F.printf "__int128 f(void)               %s@\n"
+        (Option.value_map (C.signature ctx attrs) ~default:"(none: unexported, signature)"
+           ~f:S.string_of_signature ) ;
+      [%expect
+        {|
+        unsigned char[2^53-1]          (86 bytes)
+        unsigned char[2^53]            (absent)
+        unsigned char[2^64]            (absent)
+        unsigned char (*)[2^53]        (absent)
+        unsigned char[]                {"desc":{"array":{"elem":{"desc":{"int":"unsigned char"}}}}}
+        __int128 f(void)               (none: unexported, signature)
+        |}]
+
+
+    let%expect_test "nesting: the deepest written type of each shape, and one level more" =
+      let ctx =
+        { C.tenv= None
+        ; formals= []
+        ; ret_type= StdTyp.void
+        ; global_type= (fun _ -> None)
+        ; register_record= Typ.Name.to_string }
+      in
+      (* the deepest a text nests (no string in these texts holds a bracket) *)
+      let depth text =
+        String.fold text ~init:(0, 0) ~f:(fun (d, deepest) c ->
+            match c with
+            | '[' | '{' ->
+                (d + 1, max deepest (d + 1))
+            | ']' | '}' ->
+                (d - 1, deepest)
+            | _ ->
+                (d, deepest) )
+        |> snd
+      in
+      (* the deepest place a type sits in the file, as the schema nests it: a formal of a call of
+         the calling context of an invalid access of an error disjunct of a specialization *)
+      let in_deepest_context type_text =
+        {|{"procedures":[{"summaries":{"pulse":{"specializations":[{"disjuncts":[{"kind":{"error":{"invalid_access":{"calling_context":[{"signature":{"formals":[{"type":|}
+        ^ type_text ^ "}]}}]}}}}]}]}}}]}"
+      in
+      F.printf "context: %d containers (type_context_depth %d), budget %d@\n"
+        (depth (in_deepest_context "0"))
+        C.type_context_depth C.max_type_json_depth ;
+      let rec nest k f t = if Int.equal k 0 then t else nest (k - 1) f (f t) in
+      let fn params ret = Typ.mk (Tfun (Some {params_type= params; return_type= ret})) in
+      let shapes =
+        [ ("pointer", (fun t -> Typ.mk_ptr t), 246)
+        ; ("array element", (fun t -> Typ.mk_array t), 164)
+        ; ("function parameter", (fun t -> fn [t] StdTyp.void), 123)
+        ; ("return type", (fun t -> fn [] t), 164) ]
+      in
+      List.iter shapes ~f:(fun (shape, wrap, deepest) ->
+          List.iter
+            [deepest; deepest + 1]
+            ~f:(fun k ->
+              match C.type_expr ctx (nest k wrap StdTyp.int) with
+              | Some t ->
+                  let text = S.string_of_type_expr t in
+                  F.printf "%-18s x%d: depth %d, in the deepest context %d: %s@\n" shape k
+                    (depth text)
+                    (depth (in_deepest_context text))
+                    (Option.value
+                       (C.subset_violation (in_deepest_context text))
+                       ~default:"inside the subset" )
+              | None ->
+                  F.printf "%-18s x%d: absent@\n" shape k ) ) ;
+      (* the budget exactly: 245 pointers in an array (3 + 2 * 245 + 2 = 495 levels) *)
+      ( match C.type_expr ctx (Typ.mk_array (nest 245 (fun t -> Typ.mk_ptr t) StdTyp.int)) with
+      | Some t ->
+          let text = S.string_of_type_expr t in
+          F.printf "array of pointer x245: depth %d, in the deepest context %d: %s@\n" (depth text)
+            (depth (in_deepest_context text))
+            (Option.value
+               (C.subset_violation (in_deepest_context text))
+               ~default:"inside the subset" )
+      | None ->
+          F.printf "array of pointer x245: absent@\n" ) ;
+      (* the first pointer chain over the budget, built by hand: what the bound keeps out *)
+      let rec pointers k (t : J.type_expr) =
+        if Int.equal k 0 then t
+        else
+          pointers (k - 1)
+            {J.const= false; desc= {C.empty_type_desc with ptr= Some t}; volatile= false}
+      in
+      let over =
+        S.string_of_type_expr
+          (pointers 247
+             {J.const= false; desc= {C.empty_type_desc with int= Some `Int}; volatile= false} )
+      in
+      F.printf "pointer x247 by hand: depth %d, in the deepest context: %s@\n" (depth over)
+        (Option.value (C.subset_violation (in_deepest_context over)) ~default:"inside the subset") ;
+      [%expect
+        {|
+        context: 17 containers (type_context_depth 17), budget 495
+        pointer            x246: depth 494, in the deepest context 511: inside the subset
+        pointer            x247: absent
+        array element      x164: depth 494, in the deepest context 511: inside the subset
+        array element      x165: absent
+        function parameter x123: depth 494, in the deepest context 511: inside the subset
+        function parameter x124: absent
+        return type        x164: depth 494, in the deepest context 511: inside the subset
+        return type        x165: absent
+        array of pointer x245: depth 495, in the deepest context 512: inside the subset
+        pointer x247 by hand: depth 496, in the deepest context: nesting deeper than 512
+        |}]
   end )
 
 

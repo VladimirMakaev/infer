@@ -132,17 +132,15 @@ let definition (ctx : C.ctx) name =
       None
 
 
+let opaque_record ~c_name ~id : J.record_def =
+  {J.c_name; constructors= []; fields= []; id; opaque= true; supers= []; trivially_copyable= None}
+
+
 let export_record ~attributes (ctx : C.ctx) ~id (name : Typ.Name.t) : J.record_def =
   let c_name = c_name name in
   match definition ctx name with
   | None ->
-      { J.c_name
-      ; constructors= []
-      ; fields= []
-      ; id
-      ; opaque= true
-      ; supers= []
-      ; trivially_copyable= None }
+      opaque_record ~c_name ~id
   | Some s ->
       (* the record's own fields, sorted by name: the inherited ones are its bases' (section 5.3).
          All of them or none: a field the file cannot write (a type with no form in the format, an
@@ -385,7 +383,13 @@ let close_records unit =
                     ; global_type= (fun _ -> None)
                     ; register_record= register_into unit registered }
                   in
-                  let def = export_record ~attributes:unit.source.attributes ctx ~id name in
+                  let def =
+                    (* a record the file cannot write is opaque (section 5.3), never an aborted
+                       export: nothing in [export_record] raises, and this keeps it so *)
+                    try export_record ~attributes:unit.source.attributes ctx ~id name
+                    with C.Unexportable _ | C.Unexportable_procedure _ ->
+                      opaque_record ~c_name:(c_name name) ~id
+                  in
                   let names = named_in (C.jcs (S.string_of_record_def def)) registered in
                   let defined = Option.is_some (definition ctx name) in
                   if defined || Option.is_none stored then
