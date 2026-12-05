@@ -600,7 +600,8 @@ module ProcDeclBridge = struct
 
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
-  let c_procname_of_unique_name lang t ~plain_name unique_name : SilProcname.t option =
+  let c_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
+      SilProcname.t option =
     let open IOption.Let_syntax in
     match t.qualified_name.enclosing_class with
     | TopLevel ->
@@ -643,12 +644,26 @@ module ProcDeclBridge = struct
         in
         (* the procname's parameters are its formals but [this], each the class of a pointer to a
            class, or nothing: take the reading of the formals that prints as [parameters_string] *)
-        let formals =
-          Option.value t.formals_types ~default:[]
-          |> List.map ~f:(fun ({typ} : Typ.annotated) ->
-              SilProcname.Parameter.of_typ (TypBridge.to_sil lang typ)
-              |> Option.map ~f:TypeNameBridge.cpp_class_name )
+        (* [Procname.Parameter.of_typ] takes the class of a plain pointer only: a reference,
+           written as an attribute of the formal or of its pointer, is no class parameter *)
+        let is_reference ({typ; attributes} : Typ.annotated) =
+          let ptr_attributes = match typ with Ptr (_, attributes) -> attributes | _ -> [] in
+          List.exists (attributes @ ptr_attributes) ~f:(fun {Attr.name} ->
+              String.equal name (Attr.name Attr.ptr_lvalue_reference)
+              || String.equal name (Attr.name Attr.ptr_rvalue_reference) )
         in
+        let class_of (formal : Typ.annotated) =
+          SilProcname.Parameter.of_typ (TypBridge.to_sil lang formal.typ)
+          |> Option.map ~f:TypeNameBridge.cpp_class_name
+        in
+        let formals_types = Option.value t.formals_types ~default:[] in
+        let formals =
+          List.map formals_types ~f:(fun formal ->
+              if is_reference formal then None else class_of formal )
+        in
+        (* the receiver of a call may be a reference, as in [m.find(k)] with [m] a reference: the
+           first formal is the receiver by its class, reference or not *)
+        let receiver_class = Option.bind (List.hd formals_types) ~f:class_of in
         (* as Procname.Parameter.pp_parameters prints them in the unique id *)
         let prints_as parameters =
           let names = List.filter_map parameters ~f:(Option.map ~f:SilTyp.Name.to_string) in
@@ -656,8 +671,8 @@ module ProcDeclBridge = struct
             (if List.is_empty names then "" else "(" ^ String.concat ~sep:"," names ^ ")")
         in
         let without_this =
-          match formals with
-          | Some this :: parameters when SilTyp.Name.equal this class_name ->
+          match (receiver_class, formals) with
+          | Some this, _ :: parameters when SilTyp.Name.equal this class_name ->
               Some parameters
           | _ ->
               None
@@ -666,15 +681,29 @@ module ProcDeclBridge = struct
            a subclass of [class_name]: a first formal of another class is the receiver when
            dropping it is what prints as [parameters_string] *)
         let without_first =
-          match formals with Some _ :: parameters -> Some parameters | _ -> None
+          match (receiver_class, formals) with
+          | Some _, _ :: parameters ->
+              Some parameters
+          | _ ->
+              None
         in
-        (* the formals of a static method are its parameters *)
+        (* the formals of a static method are its parameters. A defined procedure says which it is:
+           its first formal is [this] or not. Else a first formal of another class that is a
+           reference is the receiver of a call more often than a parameter of a static method *)
+        let first_is_reference = Option.exists (List.hd formals_types) ~f:is_reference in
+        let candidates =
+          match this with
+          | `This ->
+              Option.to_list without_this @ Option.to_list without_first
+          | `Not_this ->
+              [formals]
+          | `Unknown when first_is_reference ->
+              Option.to_list without_this @ Option.to_list without_first @ [formals]
+          | `Unknown ->
+              Option.to_list without_this @ [formals] @ Option.to_list without_first
+        in
         let parameters =
-          match
-            List.find
-              (Option.to_list without_this @ [formals] @ Option.to_list without_first)
-              ~f:prints_as
-          with
+          match List.find candidates ~f:prints_as with
           | Some parameters ->
               parameters
           | None ->
@@ -754,7 +783,19 @@ module ProcDeclBridge = struct
         let procname =
           match List.find_map ~f:Attr.get_plain_name t.attributes with
           | Some plain_name ->
-              c_procname_of_unique_name lang t ~plain_name name
+              let this =
+                match
+                  Option.bind decls_env ~f:(fun decls_env ->
+                      TextualDecls.get_procdesc decls_env (ProcDecl.to_sig t lang) )
+                with
+                | Some {params= first :: _} when VarName.equal first (VarName.of_string "this") ->
+                    `This
+                | Some _ ->
+                    `Not_this
+                | None ->
+                    `Unknown
+              in
+              c_procname_of_unique_name ~this lang t ~plain_name name
           | None ->
               Option.bind decls_env ~f:(fun decls_env ->
                   c_global_initializer_procname decls_env name )
