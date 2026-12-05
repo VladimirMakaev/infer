@@ -1,0 +1,442 @@
+(*
+ * Copyright (c) Facebook, Inc. and its affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *)
+
+(* Infer summary export, format "infer-summary-export" 1.0, specified in
+   website/docs/summary-export.md; "section N" below refers to it. This file is its schema.
+
+   Conventions:
+   - Record fields are declared in the bytewise order of their JSON names, so that the compact
+     serialization atdgen writes is the RFC 8785 (JCS) serialization (section 12.2).
+   - UNIONS are records whose fields are all optional, written with exactly one key: {"eq": [a, b]},
+     {"deref": true}. A tag without payload is written `true`. A reader that finds no key it knows
+     applies the union's fallback (section 4.3). type_expr is not a union: it wraps the union
+     type_desc with two modifiers.
+   - ENUMS are strings (<json open_enum>): unknown values read as `Other`.
+   - `~` fields have a default and are omitted when they have it; `?` fields are optional, absent
+     means "unknown" or "does not apply". No field is ever null.
+   - Arbitrary-precision integers are decimal strings ("int string"): "0", "-12", "65535".
+   - Value ids are positive integers, local to one disjunct.
+   - Tuples that appear as list elements are named, so that atdgen generates their serializers.
+*)
+
+type version = { major: int; minor: int }
+
+type location = { ~col: int; file: string; line: int }
+
+type counts = (string * int) list <json repr="object">
+
+(* ---------------------------------------------------------------------------------- envelope *)
+
+type export = {
+  format: string;
+    (** "infer-summary-export" *)
+  infer_version: string;
+  procedures: procedure list;
+    (** sorted by translation unit, then id *)
+  sections: (string * version) list <json repr="object">;
+    (** checker name -> version of its section; read before decoding procedures *)
+  translation_units: translation_unit list;
+  types: record_def list;
+  ~unexported: counts;
+    (** analysed procedures that are not exported, by reason *)
+  version: version;
+    (** the core: envelope, procedures, signatures, types, paths, terms *)
+}
+
+type translation_unit = {
+  file: string;
+  ?int_widths: (string * int) list <json repr="object"> option;
+    (** bits of "char", "int", "long", "long long", "short", as captured *)
+}
+
+type procedure = {
+  id: string;
+    (** unique in the file *)
+  ~indirect_calls: indirect_call list;
+    (** calls through function pointers, with the types at the call *)
+  kind: proc_kind;
+  language: language;
+  loc: location;
+  ?member_name: string option;
+    (** methods: the member name, e.g. "peek" *)
+  name: string;
+    (** as report.json's "procedure" *)
+  ?record: string option;
+    (** methods: the record id of the class *)
+  signature: signature;
+  summaries: summaries;
+  translation_unit: string;
+}
+
+type language = [
+    C <json name="c">
+  | Cpp <json name="cpp">
+  | Other of string
+] <json open_enum>
+
+type proc_kind = [
+    Constructor <json name="constructor">
+  | Destructor <json name="destructor">
+  | Function <json name="function">
+  | InstanceMethod <json name="instance_method">
+  | StaticMethod <json name="static_method">
+  | Other of string
+] <json open_enum>
+
+type signature = {
+  formals: formal list;
+    (** declaration order; the receiver first for instance methods, constructors, destructors *)
+  ret <json name="return">: type_expr;
+  ~variadic: bool;
+}
+
+type formal = { name: string; type_ <json name="type">: type_expr }
+
+type indirect_call = {
+  callee: path;
+    (** the function pointer value the call goes through *)
+  location: location;
+  type_ <json name="type">: func_type;
+    (** the parameter and return types at the call *)
+}
+
+type summaries = {
+  ?bufferoverrun: bufferoverrun_section option;
+  ?pulse: pulse_section option;
+}
+
+(* ------------------------------------------------------------------------------------- types *)
+
+type type_expr = { ~const: bool; desc: type_desc; ~volatile: bool }
+
+(** union *)
+type type_desc = {
+  ?array: array_type option;
+  ?float: string option;
+    (** "double", "float", "long double" *)
+  ?func: func_type option;
+  ?int: int_kind option;
+  ?ptr: type_expr option;
+  ?record: string option;
+    (** key into types *)
+  ?ref: type_expr option;
+    (** C++ reference, lvalue or rvalue *)
+  ~void: bool;
+}
+
+type int_kind = [
+    Char <json name="char">
+      (** plain char where the target makes it signed; on other targets plain char is
+          "unsigned char" *)
+  | SChar <json name="signed char">
+  | UChar <json name="unsigned char">
+  | Bool <json name="bool">
+  | Short <json name="short">
+  | UShort <json name="unsigned short">
+  | Int <json name="int">
+  | UInt <json name="unsigned int">
+  | Long <json name="long">
+  | ULong <json name="unsigned long">
+  | LongLong <json name="long long">
+  | ULongLong <json name="unsigned long long">
+  | Other of string
+] <json open_enum>
+
+type array_type = { elem: type_expr; ?length: int option }
+
+type func_type = { ?params: type_expr list option; ?ret <json name="return">: type_expr option }
+
+type record_def = {
+  ?c_name: string option;
+    (** the spelling in a declaration: "struct record", "Ring"; absent for anonymous records *)
+  ~constructors: signature list;
+  ~fields: (string * type_expr) list;
+    (** the non-static fields the record itself declares, sorted by name; inherited fields are
+        those of the records in [supers] *)
+  id: string;
+    (** C++ records: Infer's record name ("class Ring"). C records: the name, "@" and the
+        translation unit's file ("struct state@a.c"): two C files may define one tag differently
+        (section 5.3) *)
+  ~opaque: bool;
+    (** [fields] are not given: the type environment has no definition, or one of the record's
+        own fields cannot be written (a type the format has no form for, an anonymous member, a
+        name two fields share) *)
+  ~supers: string list;
+  ?trivially_copyable: bool option;
+    (** C++ classes only: std::is_trivially_copyable, so true also means no virtual method *)
+}
+
+(* ------------------------------------------------------------------------------------- paths *)
+
+type path = { root: root; ~steps: access list }
+
+(** union *)
+type root = {
+  ?formal: int option;
+    (** the address of formal i *)
+  ?global: string option;
+    (** the address of a global variable *)
+  ~return: bool;
+    (** the address of the return slot *)
+}
+
+(** union *)
+type access = {
+  ~deref: bool;
+  ?field: string option;
+  ?index: term option;
+  ?model_field: string option;
+    (** a field Infer's models add; not in the program's type *)
+}
+
+(* ------------------------------------------------------------------------------------- terms *)
+
+(** union *)
+type term = {
+  ?and_ <json name="and">: (term * term) option;
+  ?app: (string * term list) option;
+    (** uninterpreted application of a named function *)
+  ?app_fn: (term * term list) option;
+    (** uninterpreted application of a function value *)
+  ?band: (term * term) option;
+    (** bitwise operations: on signed 64-bit integers (section 7.1) *)
+  ?bnot: term option;
+  ?bor: (term * term) option;
+  ?bxor: (term * term) option;
+  ?div: (term * term) option;
+    (** truncating; undefined when the divisor is 0 *)
+  ?eq: (term * term) option;
+  ?int: string option;
+  ?le: (term * term) option;
+  ?lin: term lin option;
+  ?lt: (term * term) option;
+  ?mul: (term * term) option;
+  ?ne: (term * term) option;
+  ?not: term option;
+  ?or_ <json name="or">: (term * term) option;
+  ?rem: (term * term) option;
+  ?shl: (term * term) option;
+  ?shr: (term * term) option;
+  ?v: int option;
+}
+
+(** k + sum of c * t; integer coefficients, none zero *)
+type 'a lin = {
+  ~k <ocaml default="\"0\"">: string;
+  ~terms: 'a lin_term list;
+}
+
+type 'a lin_term = (string * 'a)
+
+(** union *)
+type atom = {
+  ?eq: (term * term) option;
+  ?le: (term * term) option;
+  ?lt: (term * term) option;
+  ?ne: (term * term) option;
+}
+
+type path_condition = {
+  ~atoms: atom list;
+  ~int_kinds: int_kind_fact list;
+}
+
+(** the program loads or stores the term at the integer kind *)
+type int_kind_fact = (term * int_kind)
+
+(* ------------------------------------------------------------------------------------- pulse *)
+
+type pulse_section = {
+  disjuncts: disjunct list;
+  may_have_dropped_disjuncts: bool;
+    (** informational: true when Pulse's stored bit is set; false is not a completeness proof *)
+  ~omitted: counts;
+  ~specializations: specialization list;
+}
+
+type specialization = {
+  ~aliases: path list list;
+  disjuncts: disjunct list;
+  ~dynamic_types: dynamic_type list;
+  may_have_dropped_disjuncts: bool;
+}
+
+type dynamic_type = (path * string)
+
+type disjunct = {
+  ~analysis_order: bool;
+    (** some structurally tied values are numbered in the analysis's order (section 12.3) *)
+  kind: disjunct_kind;
+  ~omitted: counts;
+  path_condition: path_condition;
+  ~skipped_calls: call list;
+  ~unknown_values: bool;
+  ~values: value list;
+}
+
+(** union *)
+type disjunct_kind = {
+  ?error: issue option;
+  ~exception_ <json name="exception">: bool;
+  ~exit: bool;
+  ?latent_invalid_access: invalid_access option;
+  ~ok: bool;
+}
+
+type issue = {
+  base_type: string;
+    (** the issue type without its latent variant *)
+  ~calling_context: call list;
+  ?invalid_access: invalid_access option;
+  issue_type: string;
+    (** report.json's "bug_type"; latent when it differs from base_type *)
+  location: location;
+    (** report.json's location: the outermost call site *)
+  ?message: string option;
+  ~trace: trace_item list;
+}
+
+type invalid_access = {
+  access_location: location;
+    (** where the access happens: the expected crash site *)
+  ?address_value: int option;
+  ~calling_context: call list;
+    (** latent invalid accesses only; for errors see issue.calling_context *)
+  ?invalidation: invalidation option;
+  ?invalidation_location: location option;
+}
+
+type call = { callee: string; location: location; ?signature: signature option }
+
+type trace_item = { description: string; level: int; location: location }
+
+type invalidation = [
+    Closed <json name="closed">
+  | ConstantAddress <json name="constant_address">
+  | ContainerModified <json name="container_modified">
+  | Deleted <json name="deleted">
+  | DeletedArray <json name="deleted_array">
+  | EndIterator <json name="end_iterator">
+  | Freed <json name="freed">
+  | Null <json name="null">
+  | OptionalEmpty <json name="optional_empty">
+  | OutOfScope <json name="out_of_scope">
+  | Other of string
+] <json open_enum>
+
+type value = {
+  id: int;
+  ?nullness: nullness option;
+  ?path: path option;
+    (** absent: internal value *)
+  ~post_attrs: attribute list;
+  ~post_edges: edge list;
+    (** post edges that differ from the pre edges; every other pre edge not in post_unknown holds
+        after the call *)
+  ~post_only: bool;
+    (** the path walks the post heap *)
+  ~post_unknown: access list;
+    (** pre accesses with no post binding: Pulse forgot them (section 6.2); unknown after the
+        call *)
+  ~pre_attrs: attribute list;
+  ~pre_edges: edge list;
+  ~rational: bool;
+    (** an internal value that may be non-integral (section 7.2) *)
+  ?type_ <json name="type">: type_expr option;
+}
+
+type edge = (access * int)
+
+(** union *)
+type attribute = {
+  ?allocated: string option;
+    (** the allocator: "malloc", "new", "new_array", ... *)
+  ?invalid: invalidation option;
+  ~must_be_valid: bool;
+  ~written: bool;
+}
+
+type nullness = [
+    Excluded <json name="excluded">
+  | Pinned <json name="pinned">
+  | Unconstrained <json name="unconstrained">
+  | Other of string
+] <json open_enum>
+
+(* ----------------------------------------------------------------------------- buffer overrun *)
+
+type bufferoverrun_section = {
+  ~obligations: obligation list;
+  ~omitted: counts;
+}
+
+type obligation = {
+  condition: bo_condition;
+  ~guard: comparison list;
+    (** conjunction of comparisons of intervals *)
+  location: location;
+    (** the access or operation; for an obligation inherited from a callee, the callee's *)
+  ~unknown_guard: bool;
+    (** the obligation also depends on a branch Infer did not record *)
+}
+
+(** a comparison that holds for some value of each interval *)
+type comparison = (bo_cmp * bound list * bound list)
+
+(** union; intervals are written [b] when exact, [lb, ub] otherwise *)
+type bo_condition = {
+  ?alloc_size: alloc_size option;
+  ?array_access: array_access option;
+  ?integer_overflow: integer_overflow option;
+}
+
+(** 0 <= offset + index < length (<= length with last_included) *)
+type array_access = {
+  index: bound list;
+  ~last_included: bool;
+  length: bound list;
+  offset: bound list;
+}
+
+(** 0 <= length < 1000000, and 0 < length unless can_be_zero *)
+type alloc_size = { ~can_be_zero: bool; length: bound list }
+
+type integer_overflow = { kind: int_kind; lhs: bound list; op: bo_arith; rhs: bound list }
+
+type bo_arith = [
+    Add <json name="add">
+  | Mul <json name="mul">
+  | Sub <json name="sub">
+  | Other of string
+] <json open_enum>
+
+type bo_cmp = [
+    Eq <json name="eq">
+  | Ge <json name="ge">
+  | Gt <json name="gt">
+  | Le <json name="le">
+  | Lt <json name="lt">
+  | Ne <json name="ne">
+  | Other of string
+] <json open_enum>
+
+(** union; a symbol stands for a quantity at entry *)
+type bound = {
+  ?int: string option;
+  ?length: path option;
+    (** the number of elements of the object the pointer the path names points into *)
+  ?lin: bound lin option;
+  ?max: (bound * bound) option;
+  ?min: (bound * bound) option;
+  ~minf: bool;
+  ?mul: (bound * bound) option;
+  ?offset: path option;
+    (** the offset, in elements, of the pointer the path names *)
+  ~pinf: bool;
+  ?value: path option;
+    (** the value the path names *)
+}

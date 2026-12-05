@@ -158,3 +158,17 @@
  (deps semdiff_batch.atd)
  (action
   (run atdgen -t %{deps})))
+
+; ATD for the summary export (--dump-json-summaries)
+
+(rule
+ (targets jsonsummary_j.ml jsonsummary_j.mli)
+ (deps jsonsummary.atd)
+ (action
+  (run atdgen -j %{deps})))
+
+(rule
+ (targets jsonsummary_t.ml jsonsummary_t.mli)
+ (deps jsonsummary.atd)
+ (action
+  (run atdgen -t %{deps})))
