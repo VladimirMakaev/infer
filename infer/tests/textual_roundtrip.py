@@ -385,11 +385,8 @@ def roundtrip(a):
         if rc == 0 and os.path.isdir(a.export_dir) else []
     if not sils:
         return [f"export produced no .sil file (exit code {rc})"], facts, log
-    # since a rejected file stops the capture unless --keep-going, rejections are counted
-    # below instead, so that the files that are accepted are still compared
-    capture = [a.infer, "--results-dir", a.out, "--keep-going"] + a.infer_options
-    for sil in sils:
-        capture += ["--capture-textual", os.path.join(a.export_dir, sil)]
+    capture = capture_command(a.infer, a.out, a.infer_options,
+                              [os.path.join(a.export_dir, sil) for sil in sils])
     rc, _ = run(capture, log)
     if rc != 0:
         return [f"round-trip capture or analysis failed (exit code {rc})"], facts, log
@@ -637,6 +634,17 @@ OCAML_OTHER = bytes.fromhex(
     "01012c02000186a003000000012a05f2000078a0023535aa6c44")
 
 
+def capture_command(infer, out, infer_options, sils):
+    """The round-trip capture of the exported files [sils] with the suite's options. Since a
+    rejected file stops the capture unless --keep-going, rejections are counted after it instead,
+    so that the files that are accepted are still compared. --keep-going comes after the suite's
+    options: an option such as --debug-exceptions turns it off."""
+    capture = [infer, "--results-dir", out] + infer_options + ["--keep-going"]
+    for sil in sils:
+        capture += ["--capture-textual", sil]
+    return capture
+
+
 def self_test():
     checks = []
     shared = _marshal(("loc", ("x", "x")), sharing=True)
@@ -746,6 +754,9 @@ def self_test():
     for name, reason, failures, expected_ok in rule:
         ok, message = verdict("s", reason, failures, "list")
         checks.append((f"rule, {name}: {message.split(':')[0]}", ok == expected_ok))
+    capture = capture_command("infer", "out", ["--debug-exceptions", "--pulse-only"], ["a.sil"])
+    checks.append(("the round-trip capture keeps going after the suite's --debug-exceptions",
+                   capture.index("--keep-going") > capture.index("--debug-exceptions")))
     running = {"java/topl/hasnext", "java/topl/servlet", "cpp/pulse-11"}
     for entry in ("java/topl/baos", "java/topl", "java/topl/validRange", "cpp/pulse-17"):
         checks.append((f"stale entry {entry}", stale_entries({entry: "r"}, running) == [entry]))
