@@ -362,7 +362,9 @@ module TypBridge = struct
     let has_rust_const = List.exists ptr_attrs ~f:Textual.Attr.is_rust_const in
     let is_const = List.exists attrs ~f:Textual.Attr.is_const || has_rust_const in
     let is_reference = has_rust_ref in
-    let quals = SilTyp.mk_type_quals ~is_const ~is_reference () in
+    let is_volatile = List.exists attrs ~f:Textual.Attr.is_volatile in
+    let is_restrict = List.exists attrs ~f:Textual.Attr.is_restrict in
+    let quals = SilTyp.mk_type_quals ~is_const ~is_reference ~is_volatile ~is_restrict () in
     let desc : SilTyp.desc =
       match typ with
       | Int ->
@@ -1702,7 +1704,7 @@ module ProcDescBridge = struct
   let build_formals lang ({procdecl; params} as procdesc) =
     let mk_formal ({typ; attributes} : Typ.annotated) vname =
       let name = VarName.to_mangled vname in
-      let typ = TypBridge.to_sil lang typ in
+      let typ = TypBridge.to_sil lang ~attrs:attributes typ in
       let annots =
         (if List.exists ~f:Attr.is_notnull attributes then [Annot.notnull] else Annot.Item.empty)
         @ annotations_of attributes

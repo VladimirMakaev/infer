@@ -80,7 +80,7 @@ define .plain_name = "use_template" `use_template{9163833922682070205}`() : int 
 } @[18:1]
 
 define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990752618}`() : void { @[20:1]
-  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, x: .constexpr int
+  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, x: .constexpr .constant int
   #node_5: @[21:3]
       _ = __sil_metadata_variable_lifetime_begins(&x, <int>) @[21:3]
       store &x <- 10:int @[21:3]

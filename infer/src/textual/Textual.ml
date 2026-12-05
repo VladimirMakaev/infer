@@ -712,6 +712,18 @@ module Attr = struct
 
   let is_const {name; values} = String.equal name "constant" && List.is_empty values
 
+  (* the qualifiers of a C type written where a type takes attributes (a field, a local, a formal,
+     a result): [.constant] (the name [is_const] reads), [.volatile] and [.restrict] *)
+  let mk_const = mk "constant"
+
+  let mk_volatile = mk "volatile"
+
+  let is_volatile {name; values} = String.equal name "volatile" && List.is_empty values
+
+  let mk_restrict = mk "restrict"
+
+  let is_restrict {name; values} = String.equal name "restrict" && List.is_empty values
+
   let is_curry {name; values} = String.equal name "curry" && List.is_empty values
 
   let is_final {name; values} = String.equal name "final" && List.is_empty values

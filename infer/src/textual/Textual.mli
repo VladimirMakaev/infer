@@ -299,6 +299,17 @@ module Attr : sig
 
   val is_const : t -> bool
 
+  val mk_const : t
+  (** [.constant], read back as a const-qualified type *)
+
+  val mk_volatile : t
+
+  val is_volatile : t -> bool
+
+  val mk_restrict : t
+
+  val is_restrict : t -> bool
+
   val is_rust_reference : t -> bool
 
   val is_rust_raw : t -> bool

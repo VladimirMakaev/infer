@@ -219,6 +219,14 @@ module TypBridge = struct
 
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
+
+  (* the qualifiers of [typ] itself, as the attributes of a declaration of that type; TextualSil
+     reads them back *)
+  let quals_attributes ({quals} : SilTyp.t) =
+    let flag cond attr = if cond then [attr] else [] in
+    flag (SilTyp.is_const quals) Attr.mk_const
+    @ flag (SilTyp.is_volatile quals) Attr.mk_volatile
+    @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
 end
 
 let () =
@@ -403,6 +411,24 @@ let procdecl_of_procdesc pdesc =
     ProcDeclBridge.of_sil (SilProcdesc.get_proc_name pdesc) (SilProcdesc.get_ret_type pdesc)
       (SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd)
   in
+  (* the qualifiers of the procedure's own formals and result *)
+  let with_quals (annotated : Typ.annotated) sil_typ =
+    {annotated with attributes= annotated.attributes @ TypBridge.quals_attributes sil_typ}
+  in
+  let procdecl =
+    let formals = SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd in
+    let formals_types =
+      Option.map procdecl.ProcDecl.formals_types ~f:(fun formals_types ->
+          match List.map2 formals_types formals ~f:with_quals with
+          | Ok formals_types ->
+              formals_types
+          | Unequal_lengths ->
+              formals_types )
+    in
+    { procdecl with
+      formals_types
+    ; result_type= with_quals procdecl.result_type (SilProcdesc.get_ret_type pdesc) }
+  in
   if (SilProcdesc.get_attributes pdesc).ProcAttributes.is_clang_variadic then
     {procdecl with ProcDecl.attributes= Attr.mk_variadic :: procdecl.ProcDecl.attributes}
   else procdecl
@@ -411,11 +437,11 @@ let procdecl_of_procdesc pdesc =
 module FieldDeclBridge = struct
   open FieldDecl
 
-  let of_sil f typ is_final =
+  let of_sil ?(quals = []) f typ is_final =
     let name = SilFieldname.get_field_name f |> FieldName.of_string in
     let enclosing_class = SilFieldname.get_class_name f |> TypeNameBridge.of_sil in
     let qualified_name : qualified_fieldname = {name; enclosing_class} in
-    let attributes = if is_final then [Attr.mk_final] else [] in
+    let attributes = (if is_final then [Attr.mk_final] else []) @ quals in
     {qualified_name; typ; attributes}
 end
 
@@ -431,9 +457,11 @@ module StructBridge = struct
 
 
   let of_sil ?sil_name name (sil_struct : SilStruct.t) =
-    let of_sil_field {SilStruct.name= fieldname; typ; annot} =
-      let typ = TypBridge.of_sil typ in
-      FieldDeclBridge.of_sil fieldname typ (Annot.Item.is_final annot)
+    let of_sil_field {SilStruct.name= fieldname; typ= sil_typ; annot} =
+      let typ = TypBridge.of_sil sil_typ in
+      FieldDeclBridge.of_sil
+        ~quals:(TypBridge.quals_attributes sil_typ)
+        fieldname typ (Annot.Item.is_final annot)
     in
     let supers = sil_struct.supers |> List.map ~f:TypeNameBridge.of_sil in
     let fields = SilStruct.(sil_struct.fields @ sil_struct.statics) in
@@ -1097,7 +1125,8 @@ module ProcDescBridge = struct
                          Typ.Void )
             else TypBridge.of_sil typ
           in
-          (var, {Typ.typ; attributes= local_flags var_data}) )
+          ( var
+          , {Typ.typ; attributes= local_flags var_data @ TypBridge.quals_attributes var_data.typ} ) )
     in
     let exit_loc = P.Node.get_loc (P.get_exit_node pdesc) |> LocationBridge.of_sil in
     let fresh_ident = None in

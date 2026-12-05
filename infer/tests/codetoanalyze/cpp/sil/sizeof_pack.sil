@@ -11,7 +11,7 @@
 declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
 
 define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`() : int { @[16:1]
-  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: .tmp = "1" int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: .tmp = "2" int
+  local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: .tmp = "1" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: .tmp = "2" .constant int
   #node_3: @[16:44]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- 1:int @[16:44]
