@@ -83,6 +83,8 @@ DIRECT_TESTS += \
   c_starvation \
   c_starvation-dedup \
   c_starvation-per-file \
+  c_summary-export \
+  c_summary-export-recency \
   c_topl \
   cpp_annotreach \
   cpp_bufferoverrun \
@@ -116,6 +118,7 @@ DIRECT_TESTS += \
   cpp_starvation \
   cpp_starvation-20 \
   cpp_starvation-dedup \
+  cpp_summary-export \
 
 ifeq ($(BUILD_CPU),x86_64)
 DIRECT_TESTS += \
