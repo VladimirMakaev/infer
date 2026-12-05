@@ -944,6 +944,8 @@ val suffix_match_changed_files : bool
 
 val summaries_lru_max_size : int
 
+val summary_export_reverse_raw_order : bool
+
 val suppress_lint_ignore_types : bool
 
 val suppressions : bool

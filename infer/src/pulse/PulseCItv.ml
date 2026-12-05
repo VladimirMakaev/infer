@@ -574,3 +574,18 @@ let requires_integer_reasoning = function
 
 
 let nonnegative = between (Int IntLit.zero) PlusInfinity
+
+type view = Between of IntLit.t option * IntLit.t option | Outside of IntLit.t * IntLit.t
+
+let view (t : t) : view =
+  let int_opt = function
+    | Bound.Int i ->
+        Some i
+    | Bound.MinusInfinity | Bound.PlusInfinity ->
+        None
+  in
+  match t with
+  | Between (lo, hi) ->
+      Between (int_opt lo, int_opt hi)
+  | Outside (lo, hi) ->
+      Outside (lo, hi)
