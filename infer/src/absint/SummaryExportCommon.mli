@@ -123,7 +123,9 @@ val field_step : ctx -> static:Typ.t option -> Fieldname.t -> J.access
     anonymous member (see [is_anonymous_member]); an inherited field (capture records no [using]
     declarations and no static data members, so it lacks what C++ lookup of an unqualified name in
     the derived record needs); a field of a derived record (a cast); a record the type environment
-    does not define; no record where the path stands (an unknown type, [void *]). *)
+    does not define; no record where the path stands (an unknown type, [void *]). The Pulse section
+    lets it leave the procedure out; the buffer-overrun section catches it and omits only the
+    obligation ([symbol], section 9.3). *)
 
 val is_anonymous_member : string -> bool
 (** the name clang capture gives an anonymous member ([__anon_field_N]); a real member spelled that

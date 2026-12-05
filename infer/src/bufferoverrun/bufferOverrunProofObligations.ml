@@ -574,6 +574,31 @@ module Condition = struct
     | BinaryOperation of BinaryOperationCondition.t
   [@@deriving compare, equal]
 
+  type view =
+    | VAllocSize of {length: ItvPure.t; can_be_zero: bool}
+    | VArrayAccess of
+        {offset: ItvPure.t; idx: ItvPure.t; size: ItvPure.t; last_included: bool; void_ptr: bool}
+    | VBinaryOperation of
+        {binop: [`Plus | `Minus | `Mult]; typ: Typ.ikind; lhs: ItvPure.t; rhs: ItvPure.t}
+
+  let view = function
+    | AllocSize {AllocSizeCondition.length; can_be_zero} ->
+        VAllocSize {length; can_be_zero}
+    | ArrayAccess {ArrayAccessCondition.offset; idx; size; last_included; void_ptr} ->
+        VArrayAccess {offset; idx; size; last_included; void_ptr}
+    | BinaryOperation {BinaryOperationCondition.binop; typ; lhs; rhs} ->
+        let binop =
+          match binop with
+          | BinaryOperationCondition.Plus ->
+              `Plus
+          | BinaryOperationCondition.Minus ->
+              `Minus
+          | BinaryOperationCondition.Mult ->
+              `Mult
+        in
+        VBinaryOperation {binop; typ; lhs; rhs}
+
+
   let make_alloc_size = Option.map ~f:(fun c -> AllocSize c)
 
   let make_array_access = Option.map ~f:(fun c -> ArrayAccess c)
@@ -932,6 +957,11 @@ module ConditionSet = struct
 
 
   let for_summary condset = List.filter_map condset ~f:ConditionWithTrace.for_summary
+
+  let fold_summary (condset : summary_t) ~init ~f =
+    List.fold condset ~init ~f:(fun acc {ConditionWithTrace.cond; trace; reachability} ->
+        f acc cond trace.ConditionTrace.issue_location reachability )
+
 
   let pp_summary : F.formatter -> _ t0 -> unit =
    fun fmt condset ->

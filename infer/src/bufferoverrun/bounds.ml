@@ -266,6 +266,34 @@ module Bound = struct
 
   type eval_sym = t Symb.Symbol.eval
 
+  type view =
+    | VMInf
+    | VPInf
+    | VLinear of Z.t * (Symb.Symbol.t * Z.t) list
+    | VMinMax of Z.t * [`Plus | `Minus] * [`Min | `Max] * Z.t * Symb.Symbol.t
+    | VMinMaxB of [`Min | `Max] * t * t
+    | VMultB of Z.t * t * t
+
+  let view = function
+    | MInf ->
+        VMInf
+    | PInf ->
+        VPInf
+    | Linear (c, se) ->
+        VLinear
+          ( c
+          , SymLinear.M.fold (fun s (k : NonZeroInt.t) acc -> (s, (k :> Z.t)) :: acc) se []
+            |> List.rev )
+    | MinMax (c, sign, m, d, s) ->
+        let sign = match sign with Plus -> `Plus | Minus -> `Minus in
+        let m = match m with Min -> `Min | Max -> `Max in
+        VMinMax (c, sign, m, d, s)
+    | MinMaxB (m, b1, b2) ->
+        VMinMaxB ((match m with Min -> `Min | Max -> `Max), b1, b2)
+    | MultB (c, b1, b2) ->
+        VMultB (c, b1, b2)
+
+
   let mask_min_max_constant b =
     match b with
     | Linear (_c, x) ->

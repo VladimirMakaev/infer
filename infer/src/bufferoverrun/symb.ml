@@ -330,6 +330,8 @@ module Symbol = struct
 
   let is_length = function OneValue {path} | BoundEnd {path} -> SymbolPath.is_length path
 
+  let export_is_bound_end s = match s with OneValue _ -> false | BoundEnd _ -> true
+
   (* NOTE: This may not be satisfied in the cost checker for simplifying its results. *)
   let check_bound_end s be =
     if Config.bo_debug >= 3 then
