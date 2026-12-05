@@ -524,12 +524,19 @@ module IntraDomElt = struct
                     Var.equal copied_var (Var.of_pvar pvar)
                     && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
                         attrs.ProcAttributes.is_cpp_copy_ctor )
+                | IntoField {field}, Some (Exp.Lfield (_, copy_field, _)) ->
+                    Fieldname.equal field copy_field
+                    && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                        attrs.ProcAttributes.is_cpp_copy_ctor
+                        || attrs.ProcAttributes.is_cpp_copy_assignment )
                 | _ ->
                     false
               in
-              (* Timestamps from different loop paths are joined. Another path's execution of
-                 this same constructor is part of the copy, not a use after it. Actual loop
-                 copies remain excluded separately by the reporting loop guard. *)
+              (* Timestamps from different paths are joined, and the copy keeps the timestamp of
+                 only one of them. Another path's execution of this same constructor or
+                 assignment, into the same intermediate or field, is part of the copy, not a use
+                 after it. Actual loop copies remain excluded separately by the reporting loop
+                 guard. *)
               is_after_copy ~ignore_copy_site:is_defining_copy tracked_loc
               && not (Procname.is_destructor callee)
           | Unknown ->

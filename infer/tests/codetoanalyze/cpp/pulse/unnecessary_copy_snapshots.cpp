@@ -175,3 +175,164 @@ int representative_callee_write_ok(const ArrayRecord& source) {
   return snapshot.elements[0];
 }
 } // namespace copy_snapshots
+
+// A copy into a field reached by two paths of different lengths: the join keeps the timestamp of
+// one path, and the other path's run of the same copy is not a use of the source after it.
+namespace field_copy_after_join {
+using copy_snapshots::take_string;
+using copy_snapshots::use_string;
+
+std::string make_string();
+
+struct Holder {
+  std::string name;
+  std::string other;
+};
+
+void assign_after_longer_then_bad(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local;
+}
+
+void assign_after_longer_else_bad(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+  } else {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local;
+}
+
+Holder init_after_longer_then_bad(bool branch) {
+  std::string local = make_string();
+  if (branch) {
+    use_string(local);
+    use_string(local);
+  }
+  return Holder{local, ""};
+}
+
+Holder init_after_longer_else_bad(bool branch) {
+  std::string local = make_string();
+  if (branch) {
+  } else {
+    use_string(local);
+    use_string(local);
+  }
+  return Holder{local, ""};
+}
+
+void assign_on_one_path_bad(Holder& holder) {
+  std::string local = make_string();
+  holder.name = local;
+}
+
+Holder init_on_one_path_bad() {
+  std::string local = make_string();
+  return Holder{local, ""};
+}
+
+#define HOLDER_OF_BOTH(value) \
+  Holder { value, value }
+
+// Both copies have the location of the macro. Only the copy into other is unnecessary: the copy
+// into name is followed by the copy into other.
+Holder init_two_fields_at_one_location_bad() {
+  std::string local = make_string();
+  return HOLDER_OF_BOTH(local);
+}
+
+int read_after_longer_then_ok(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local;
+  return use_string(local);
+}
+
+int read_after_longer_else_ok(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+  } else {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local;
+  return use_string(local);
+}
+
+int read_after_on_same_line_ok(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+  } else {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local; return use_string(local);
+}
+
+void assign_in_loop_ok(Holder& holder, int count) {
+  std::string local = make_string();
+  for (int i = 0; i < count; ++i) {
+    holder.name = local;
+  }
+}
+
+int moved_after_longer_else_ok(Holder& holder, bool branch) {
+  std::string local = make_string();
+  if (branch) {
+  } else {
+    use_string(local);
+    use_string(local);
+  }
+  holder.name = local;
+  return take_string(std::move(local));
+}
+
+// The repeated copy is the unnecessary one, but the join keeps the first copy, and the repeated
+// copy is a use after it. The first copy must not be reported.
+void FN_assign_repeated_on_one_path_bad(Holder& holder, bool branch) {
+  std::string local = make_string();
+  holder.name = local;
+  if (branch) {
+    holder.name = local;
+  }
+}
+
+void assign_repeated_on_other_path_bad(Holder& holder, bool branch) {
+  std::string local = make_string();
+  holder.name = local;
+  if (branch) {
+  } else {
+    holder.name = local;
+  }
+}
+
+// A by-value parameter is loaded before the copy, at another location than the copy call, so the
+// other path's load is still a use after the copy.
+void assign_parameter_after_longer_then_bad(Holder& holder, std::string value, bool branch) {
+  if (branch) {
+    use_string(value);
+    use_string(value);
+  }
+  holder.name = value;
+}
+
+void FN_assign_parameter_after_longer_else_bad(Holder& holder,
+                                               std::string value,
+                                               bool branch) {
+  if (branch) {
+  } else {
+    use_string(value);
+    use_string(value);
+  }
+  holder.name = value;
+}
+} // namespace field_copy_after_join
