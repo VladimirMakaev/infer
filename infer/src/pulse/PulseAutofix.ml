@@ -67,6 +67,12 @@ let make_autofix ?(is_alloc_loc = false) {Location.file; line; col} ~replacer =
   match line_str with
   | None ->
       []
+  | Some line_str when (not is_alloc_loc) && (col < 1 || col - 1 > String.length line_str) ->
+      (* the column comes from the captured translation unit and the line from disk; a column
+         outside the line means they disagree (after [#line] or a line marker, e.g. in a
+         preprocessed file with its macros expanded, or after a change since capture) and no edit
+         can be placed safely *)
+      []
   | Some line_str ->
       List.filter_opt
         (List.map (replacer line_str) ~f:(fun (original, replacement) ->
@@ -146,11 +152,9 @@ let get_autofix pdesc diagnostic =
         let allocation_loc = Trace.get_outer_location allocation_trace in
         let is_alloc_loc = true in
         make_autofix ~is_alloc_loc allocation_loc ~replacer:(fun line_str ->
-            let pos = allocation_loc.col - 1 in
-            let input =
-              if pos >= 0 then String.sub line_str ~pos ~len:(String.length line_str - pos)
-              else line_str
-            in
+            (* the text from the allocation's column on; [drop_prefix] is empty when the column is
+               past the end of the line read from disk *)
+            let input = String.drop_prefix line_str (max 0 (allocation_loc.col - 1)) in
             let matches = Re.matches re_unawaited_awaitable input in
             match matches with
             | [] ->
