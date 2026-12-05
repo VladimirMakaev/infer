@@ -817,8 +817,8 @@ let%expect_test "known bug T17n: a lambda's captured variables are not declared"
       String.is_prefix l ~prefix:"define" || String.is_substring l ~substring:"&text" ) ;
   [%expect
     {|
-    define .source_file = "DUMMY from src/base/Location.ml" lambda_body() : int {
+    define .source_file = "DUMMY from src/base/Location.ml" .captured = "text,,by_value,<int>" lambda_body() : int {
           n0:int = load &text @?
     --
-    Textual: Type Error: variable text has not been declared in known_bugs.sil at line 13, column 21
+    ACCEPTED
     |}]

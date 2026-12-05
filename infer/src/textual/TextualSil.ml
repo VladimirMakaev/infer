@@ -324,6 +324,8 @@ let swift_mixed_type_textual = Typ.Void
 
 let rust_mixed_type_textual = Typ.Void
 
+let parse_template_args = TypeNameBridge.parse_template_args
+
 let default_return_type (lang : Lang.t) loc =
   match lang with
   | Hack ->
@@ -1039,6 +1041,34 @@ module StructBridge = struct
     Tenv.mk_struct tenv ~fields ~annots ~supers ~methods ?class_info ?source_file name |> ignore
 end
 
+(* a variable a C++ lambda captures, from its [.captured] attribute: a variable of the procedure
+   [pname], as the clang frontend names those of a closure (the procedure that builds it) and of
+   the lambda's [operator()] *)
+let captured_var_of_attribute lang pname attr : CapturedVar.t option =
+  let open IOption.Let_syntax in
+  let* plain, mangled, by_ref, typ = Attr.get_captured attr in
+  let name =
+    match
+      String.chop_prefix mangled ~prefix:(plain ^ "{")
+      |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
+    with
+    | Some inner ->
+        Mangled.mangled plain inner
+    | None ->
+        Mangled.from_string plain
+  in
+  match TypeNameBridge.parse_template_args typ with
+  | Some [TemplateArg.Type typ] ->
+      Some
+        { CapturedVar.pvar= SilPvar.mk name pname
+        ; typ= !TypeNameBridge.template_arg_typ_to_sil lang typ
+        ; capture_mode= (if by_ref then ByReference else ByValue)
+        ; captured_from= None
+        ; context_info= None }
+  | _ ->
+      None
+
+
 module ExpBridge = struct
   open Exp
 
@@ -1163,6 +1193,42 @@ module ExpBridge = struct
                  (Mangled.from_string (ProcName.to_string proc.QualifiedProcName.name)) )
           in
           SilExp.Closure {name; captured_vars= []}
+      | Closure {proc; captured; attributes} when Lang.is_c lang ->
+          (* a C++ lambda: the procedure is the lambda's [operator()], declared or defined in the
+             module; each captured value has a [.captured] attribute, in the same order *)
+          let name =
+            TextualDecls.fold_procdecls decls_env ~init:None ~f:(fun found (decl : ProcDecl.t) ->
+                match found with
+                | Some (_ : ProcDecl.t) ->
+                    found
+                | None when QualifiedProcName.equal decl.qualified_name proc ->
+                    Some decl
+                | None ->
+                    None )
+            |> Option.value_map
+                 ~default:(SilProcname.from_string_c_fun (ProcName.to_string proc.name))
+                 ~f:(ProcDeclBridge.to_sil ~decls_env lang sourcefile)
+          in
+          let caller = ProcDeclBridge.to_sil ~decls_env lang sourcefile procname in
+          let captured_var exp attr =
+            match captured_var_of_attribute lang caller attr with
+            | Some captured_var ->
+                (aux exp, captured_var)
+            | None ->
+                L.die InternalError "a captured value of a C++ lambda has no valid [.captured]"
+          in
+          let captured_attributes =
+            List.filter attributes ~f:(fun attr -> Option.is_some (Attr.get_captured attr))
+          in
+          let captured_vars =
+            match List.map2 captured captured_attributes ~f:captured_var with
+            | Ok captured_vars ->
+                captured_vars
+            | Unequal_lengths ->
+                L.die InternalError "a C++ lambda has %d captured values and %d [.captured]"
+                  (List.length captured) (List.length captured_attributes)
+          in
+          SilExp.Closure {name; captured_vars}
       | Closure _ | Apply _ ->
           L.die InternalError "Internal error: closures should not appear inside sub-expressions"
     in
@@ -1757,9 +1823,43 @@ module ClangParameterNames = struct
       (Mangled.mangled plain inner)
 
 
-  let rename ({params; locals; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+  let rename ({procdecl; params; locals; nodes} as pdesc : ProcDesc.t) : ProcDesc.t =
+    (* the variables a C++ lambda's [operator()] captures are named as locals are *)
+    let closure_attributes =
+      let rec of_exp acc (e : Exp.t) =
+        match e with
+        | Closure {captured; attributes} ->
+            List.fold captured ~init:(attributes @ acc) ~f:of_exp
+        | Call {args} ->
+            List.fold args ~init:acc ~f:of_exp
+        | Load {exp} | Field {exp} ->
+            of_exp acc exp
+        | Index (e1, e2) ->
+            of_exp (of_exp acc e1) e2
+        | _ ->
+            acc
+      in
+      List.fold nodes ~init:[] ~f:(fun acc (node : Node.t) ->
+          List.fold node.instrs ~init:acc ~f:(fun acc (instr : Instr.t) ->
+              match instr with
+              | Store {exp2} ->
+                  of_exp acc exp2
+              | Let {exp} ->
+                  of_exp acc exp
+              | _ ->
+                  acc ) )
+    in
+    let captured =
+      List.filter_map (procdecl.attributes @ closure_attributes) ~f:(fun attr ->
+          Attr.get_captured attr
+          |> Option.bind ~f:(fun (_, mangled, _, _) ->
+              Option.some_if (not (String.is_empty mangled)) (VarName.of_string mangled) ) )
+    in
     let local_renaming =
-      List.fold locals ~init:VarName.Map.empty ~f:(fun renaming (local, _) ->
+      List.fold
+        (List.map locals ~f:fst @ captured)
+        ~init:VarName.Map.empty
+        ~f:(fun renaming local ->
           match mangled_local (VarName.to_string local) with
           | Some mangled ->
               VarName.Map.add local
@@ -1960,6 +2060,9 @@ module ProcDescBridge = struct
     ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
     ; formals
     ; locals
+    ; captured=
+        (* the variables a C++ lambda's [operator()] captures *)
+        List.filter_map procdecl.attributes ~f:(captured_var_of_attribute lang sil_procname)
     ; ret_type= sil_ret_type
     ; ret_annots= annotations_of procdecl.result_type.attributes
     ; loc= definition_loc }

@@ -161,6 +161,10 @@ let verify_decl ~env errors (decl : Module.decl) =
         let nb_generics_args = count_generics_args args generics in
         let nb_args = List.length args in
         verify_call loc errors proc nb_args nb_generics_args
+    | Closure {captured} when Lang.is_c (TextualDecls.lang env) ->
+        (* a C++ lambda: its procedure ([operator()]) takes the lambda object and its own
+           arguments, not the captured values *)
+        List.fold ~f:(verify_exp loc generics) ~init:errors captured
     | Closure {proc; captured; params} ->
         let errors = List.fold ~f:(verify_exp loc generics) ~init:errors captured in
         let nb_generics_args = count_generics_args captured generics in

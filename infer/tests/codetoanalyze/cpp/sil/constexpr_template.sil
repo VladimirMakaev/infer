@@ -89,7 +89,7 @@ define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990
       
   #node_3: @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <`lambda_constexpr_template.cpp:22_HASH`>) @[22:3]
-      store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- "lambda_constexpr_template.cpp:22_HASH::operator()()":`lambda_constexpr_template.cpp:22_HASH` @[22:3]
+      store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- fun () -> `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`():`lambda_constexpr_template.cpp:22_HASH` @[22:3]
       jmp node_4 @[22:3]
       
   #node_4: @[22:3]

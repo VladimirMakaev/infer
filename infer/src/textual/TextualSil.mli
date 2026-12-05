@@ -35,6 +35,9 @@ val dump_module : show_location:bool -> filename:string -> Textual.Module.t -> u
 
 val default_return_type : Textual.Lang.t -> Textual.Location.t -> Textual.Typ.t
 
+val parse_template_args : string -> Textual.TemplateArg.t list option
+(** the C++ template arguments in the text [<arg, ...>] *)
+
 val hack_dict_type_name : Typ.name
 
 val hack_dict_iter_type_name : Typ.name

@@ -371,6 +371,10 @@ module Attr : sig
   val get_mangled : t -> string option
 
   val mk_template_args : string -> t
+
+  val mk_captured : plain:string -> mangled:string -> by_ref:bool -> typ:string -> t
+
+  val get_captured : t -> (string * string * bool * string) option
   (** the C++ template arguments of a procedure, as [<arg, ...>] (see [TemplateArg]) *)
 
   val get_template_args : t -> string option

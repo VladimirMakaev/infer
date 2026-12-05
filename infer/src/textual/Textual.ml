@@ -927,6 +927,36 @@ module Attr = struct
     else None
 
 
+  (* a variable a C++ lambda captures, in one value: its name ([plain] and the mangled part, empty
+     for none), [by_ref] or [by_value], and its type as the text of a template argument, which keeps
+     the kinds of its pointers: [a,a{0},by_ref,<.lvalue_reference *int>] *)
+  let mk_captured ~plain ~mangled ~by_ref ~typ =
+    { name= "captured"
+    ; values=
+        [String.concat ~sep:"," [plain; mangled; (if by_ref then "by_ref" else "by_value"); typ]]
+    ; loc= Location.Unknown }
+
+
+  let get_captured attr =
+    if String.equal attr.name "captured" then
+      match attr.values with
+      | [value] -> (
+          let open IOption.Let_syntax in
+          let* plain, rest = String.lsplit2 value ~on:',' in
+          let* mangled, rest = String.lsplit2 rest ~on:',' in
+          let* mode, typ = String.lsplit2 rest ~on:',' in
+          match mode with
+          | "by_ref" ->
+              Some (plain, mangled, true, typ)
+          | "by_value" ->
+              Some (plain, mangled, false, typ)
+          | _ ->
+              None )
+      | _ ->
+          None
+    else None
+
+
   let mk_method_offset offset =
     {name= "method_offset"; values= [Int.to_string offset]; loc= Location.Unknown}
 

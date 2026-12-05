@@ -548,6 +548,29 @@ module StructBridge = struct
     {name; supers; fields; attributes}
 end
 
+(* a variable a C++ lambda captures, as a [.captured] attribute (Attr.mk_captured), of the closure
+   that builds the lambda and of the lambda's [operator()] *)
+let captured_attribute {CapturedVar.pvar; typ; capture_mode} =
+  let name = SilPvar.get_name pvar in
+  let plain = Mangled.to_string name in
+  let mangled =
+    if String.equal plain (Mangled.to_string_full name) then "" else VarNameBridge.mangled_part name
+  in
+  let typ = F.asprintf "%a" TemplateArg.pp_list [TypeNameBridge.template_arg_of_sil (TType typ)] in
+  Attr.mk_captured ~plain ~mangled ~by_ref:(CapturedVar.is_captured_by_ref capture_mode) ~typ
+
+
+(* the captured variables of a C++ lambda's [operator()] that a [.captured] attribute can describe:
+   none of an Objective-C block *)
+let cpp_captured lang captured =
+  if
+    Lang.is_c lang
+    && List.for_all captured ~f:(fun {CapturedVar.captured_from; context_info} ->
+        Option.is_none captured_from && Option.is_none context_info )
+  then captured
+  else []
+
+
 module ExpBridge = struct
   open Exp
 
@@ -630,6 +653,21 @@ module ExpBridge = struct
         call_non_virtual pname [of_sil decls tenv e1; of_sil decls tenv e2]
     | Exn _ ->
         unsupported "exception expression"
+    | Closure {name; captured_vars}
+      when Lang.is_c lang
+           && List.for_all captured_vars ~f:(fun (_, {CapturedVar.captured_from; context_info}) ->
+               Option.is_none captured_from && Option.is_none context_info ) ->
+        (* a C++ lambda: [fun () -> operator()(captured, ...)], each captured variable described by
+           a [.captured] attribute, in the same order; TextualSil reads it back as the SIL closure *)
+        let procdecl = ProcDeclBridge.of_sil name (SilTyp.mk SilTyp.Tvoid) [] in
+        let already_declared =
+          TextualDecls.fold_procdecls decls ~init:false ~f:(fun found (decl : ProcDecl.t) ->
+              found || QualifiedProcName.equal decl.qualified_name procdecl.qualified_name )
+        in
+        if already_declared then () else TextualDecls.declare_proc decls (Decl procdecl) ;
+        let captured = List.map captured_vars ~f:(fun (exp, _) -> of_sil decls tenv exp) in
+        let attributes = List.map captured_vars ~f:(fun (_, var) -> captured_attribute var) in
+        Closure {proc= procdecl.qualified_name; captured; params= []; attributes}
     | Closure {name} ->
         (* TODO: SIL closures and Textual closures have different semantics. A proper translation
            requires understanding the differences. For now, emit the closure's procedure name as a
@@ -1145,6 +1183,14 @@ module ProcDescBridge = struct
     let ret_typ = SilProcdesc.get_ret_type pdesc in
     let procdecl = procdecl_of_procdesc pdesc in
     let procdecl =
+      (* the variables a C++ lambda's [operator()] captures, which its body reads *)
+      match cpp_captured lang (P.get_captured pdesc) with
+      | [] ->
+          procdecl
+      | captured ->
+          {procdecl with attributes= procdecl.attributes @ List.map captured ~f:captured_attribute}
+    in
+    let procdecl =
       let procdecl = with_annotations lang (P.get_attributes pdesc) procdecl in
       if (P.get_attributes pdesc).ProcAttributes.is_no_return then
         ProcDeclBridge.with_noreturn procdecl
@@ -1240,14 +1286,45 @@ module ProcDescBridge = struct
     {procdecl; nodes; fresh_ident; start; params; locals; exit_loc}
 
 
+  (* the variables the C++ lambdas built by [pdesc] capture, other than its formals: an
+     init-capture [[b = a + 1]] is a variable of the procedure that is none of its locals *)
+  let closure_captured lang pdesc =
+    let formals = List.map (SilProcdesc.get_pvar_formals pdesc) ~f:(fun (pvar, _) -> pvar) in
+    let rec of_exp acc (e : SilExp.t) =
+      match e with
+      | Closure {captured_vars} ->
+          List.fold captured_vars ~init:acc ~f:(fun acc (e, captured) -> of_exp (captured :: acc) e)
+      | UnOp (_, e, _) | Exn e | Cast (_, e) | Lfield ({exp= e}, _, _) ->
+          of_exp acc e
+      | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+          of_exp (of_exp acc e1) e2
+      | Var _ | Const _ | Lvar _ | Sizeof _ ->
+          acc
+    in
+    SilProcdesc.fold_instrs pdesc ~init:[] ~f:(fun acc _ (instr : Sil.instr) ->
+        match instr with
+        | Store {e2} ->
+            of_exp acc e2
+        | Call (_, _, args, _, _) ->
+            List.fold args ~init:acc ~f:(fun acc (e, _) -> of_exp acc e)
+        | _ ->
+            acc )
+    |> cpp_captured lang
+    |> List.filter ~f:(fun {CapturedVar.pvar} -> not (List.mem formals pvar ~equal:SilPvar.equal))
+
+
   let of_sil decls tenv pdesc =
+    let lang = TextualDecls.lang decls in
     VarNameBridge.with_formals
       (List.map (SilProcdesc.get_pvar_formals pdesc) ~f:fst)
       ~locals:
-        (List.filter_map (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name} ->
-             Option.some_if
-               (not (String.equal (Mangled.to_string name) (Mangled.to_string_full name)))
-               name ) )
+        ( List.map
+            (cpp_captured lang (SilProcdesc.get_captured pdesc) @ closure_captured lang pdesc)
+            ~f:(fun {CapturedVar.pvar} -> SilPvar.get_name pvar)
+        @ List.filter_map (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name} ->
+            Option.some_if
+              (not (String.equal (Mangled.to_string name) (Mangled.to_string_full name)))
+              name ) )
       ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc)
 end
 

@@ -1259,6 +1259,46 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
     List.fold pdesc.locals ~init:vars_with_params ~f:(fun map (vname, {Typ.typ}) ->
         VarName.Map.add vname typ map )
   in
+  (* the variables a C++ lambda's [operator()] captures, named as in its body, and those its
+     closures capture that it does not declare (an init-capture) *)
+  let closure_attributes =
+    let rec of_exp acc (e : Exp.t) =
+      match e with
+      | Closure {captured; attributes} ->
+          List.fold captured ~init:(attributes @ acc) ~f:of_exp
+      | Call {args} ->
+          List.fold args ~init:acc ~f:of_exp
+      | Load {exp} | Field {exp} ->
+          of_exp acc exp
+      | Index (e1, e2) ->
+          of_exp (of_exp acc e1) e2
+      | _ ->
+          acc
+    in
+    List.fold pdesc.nodes ~init:[] ~f:(fun acc (node : Node.t) ->
+        List.fold node.instrs ~init:acc ~f:(fun acc (instr : Instr.t) ->
+            match instr with
+            | Store {exp2} ->
+                of_exp acc exp2
+            | Let {exp} ->
+                of_exp acc exp
+            | _ ->
+                acc ) )
+  in
+  let vars_with_locals =
+    List.fold (pdesc.procdecl.attributes @ closure_attributes) ~init:vars_with_locals
+      ~f:(fun map attr ->
+        match Attr.get_captured attr with
+        | Some (plain, mangled, _, typ) -> (
+            let name = VarName.of_string (if String.is_empty mangled then plain else mangled) in
+            match TextualSil.parse_template_args typ with
+            | Some [Type {typ}] when not (VarName.Map.mem name map) ->
+                VarName.Map.add name typ map
+            | _ ->
+                map )
+        | None ->
+            map )
+  in
   let typecheck_nodes () =
     let init : state =
       { decls

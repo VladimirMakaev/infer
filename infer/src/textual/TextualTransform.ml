@@ -1013,6 +1013,10 @@ let remove_effects_in_subexprs lang decls_env module_ =
           (Var fresh, State.push_instr new_instr state |> State.incr_fresh)
     | Closure {proc; captured; params; attributes} when Lang.is_swift lang ->
         (Closure {proc; captured; params; attributes}, state)
+    | Closure {proc; captured; params; attributes} when Lang.is_c lang ->
+        (* a C++ lambda becomes a SIL closure (TextualSil), its captured values flattened *)
+        let captured, state = flatten_exp_list loc captured state in
+        (Closure {proc; captured; params; attributes}, state)
     | Closure {proc; captured; params; attributes} ->
         let captured, state = flatten_exp_list loc captured state in
         let signature = TransformClosures.signature_body lang proc captured params in
