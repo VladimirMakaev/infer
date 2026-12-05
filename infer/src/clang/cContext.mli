@@ -18,7 +18,10 @@ type cxx_temporary =
   ; qual_type: Clang_ast_t.qual_type
   ; marker: (Pvar.t * Sil.if_kind) option
         (** [Some (m, _)] means that creating [pvar] should also set [m] to [1] so that we know
-            whether [pvar] needs to be destroyed after the current full-expression *) }
+            whether [pvar] needs to be destroyed after the current full-expression *)
+  ; construction_index: int
+        (** rank of [pvar] in the order in which the full-expression completes the construction of
+            its temporaries; they are destroyed in the reverse order *) }
 
 type var_to_destroy =
   | VarDecl of

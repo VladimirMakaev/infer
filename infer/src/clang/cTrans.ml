@@ -1356,7 +1356,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | [s1; s2], _, `Comma ->
         let ({control= {instrs}} as res_trans) =
           CTrans_utils.PriorityNode.force_sequential sil_loc node_name trans_state stmt_info
-            ~mk_first_opt:(fun trans_state _ -> Some (instruction trans_state s1))
+            ~mk_first_opt:(fun trans_state _ ->
+              (* The left operand's value is discarded: it must not initialize the destination of
+                 the whole expression, e.g. the reference returned by [return (b && f(), x);]. *)
+              Some (instruction {trans_state with var_exp_typ= None} s1) )
             ~mk_second:(fun trans_state _ -> instruction trans_state s2)
             ~mk_return:(fun ~fst:_ ~snd -> snd.return)
         in
@@ -2653,7 +2656,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           if is_cpp || Option.is_some cleanup then
             let pvar = CVar_decl.sil_var_of_decl context decl procname in
             let typ = CType_decl.qual_type_to_sil_type context.CContext.tenv qual_type in
-            Some ({CContext.pvar; typ; qual_type; marker= None}, cleanup)
+            Some ({CContext.pvar; typ; qual_type; marker= None; construction_index= 0}, cleanup)
           else None
         in
         let vars_to_destroy =
@@ -5957,7 +5960,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     L.debug Capture Verbose "Destroying [%a] in state %a@\n" CContext.CXXTemporarySet.pp temporaries
       pp_trans_state trans_state ;
-    match destroy_all stmt_info [] trans_state (CContext.CXXTemporarySet.elements temporaries) with
+    let temporaries_in_construction_order =
+      CContext.CXXTemporarySet.elements temporaries
+      |> List.sort
+           ~compare:(fun {CContext.construction_index= i1} {CContext.construction_index= i2} ->
+             Int.compare i1 i2 )
+    in
+    (* [destroy_all] wires the last element first: destroy in the reverse order of construction *)
+    match destroy_all stmt_info [] trans_state temporaries_in_construction_order with
     | [] ->
         expr_trans_result
     | _ :: _ as destr_trans_results ->

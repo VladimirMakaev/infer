@@ -100,7 +100,10 @@ module CXXTemporaries = struct
                 (Pp.of_string ~f:Clang_ast_j.string_of_stmt)
                 stmt
         in
-        let temporaries =
+        (* name the temporary (and its marker) before visiting the sub-expressions, as before, but
+           rank it after them: the temporaries its initializer creates complete their construction
+           first *)
+        let temporary =
           if should_accumulate then
             let pvar, typ = CVar_decl.materialize_cpp_temporary context stmt_info expr_info in
             if Option.is_none bound_to_decl && Typ.is_unique_pointer typ then
@@ -109,7 +112,7 @@ module CXXTemporaries = struct
                  sometimes via copy-elision, but Infer cannot understand excatly when the
                  copy-elision happens, so which resulted in FPs of use after lifetime after
                  injecting destructor calls at incorrect places. *)
-              temporaries
+              None
             else (
               L.debug Capture Verbose "+%a:%a@," (Pvar.pp Pp.text) pvar (Typ.pp Pp.text) typ ;
               let marker =
@@ -121,12 +124,18 @@ module CXXTemporaries = struct
                       marker_pvar (Pvar.pp Pp.text) pvar ;
                     (marker_pvar, if_kind) )
               in
-              CContext.CXXTemporarySet.add
-                {CContext.pvar; typ; qual_type= expr_info.ei_qual_type; marker}
-                temporaries )
-          else temporaries
+              Some (pvar, typ, marker) )
+          else None
         in
-        visit_stmt_list ~bound_to_decl context stmt_list ~marker temporaries
+        let temporaries = visit_stmt_list ~bound_to_decl context stmt_list ~marker temporaries in
+        Option.value_map temporary ~default:temporaries ~f:(fun (pvar, typ, marker) ->
+            CContext.CXXTemporarySet.add
+              { CContext.pvar
+              ; typ
+              ; qual_type= expr_info.ei_qual_type
+              ; marker
+              ; construction_index= CContext.CXXTemporarySet.cardinal temporaries }
+              temporaries )
     | `ConditionalOperator (_, [cond; then_; else_], _) ->
         (* temporaries created in branches need instrumentation markers to remember if they have
            been created or not during the evaluation of the expression *)
@@ -376,7 +385,9 @@ module Variables = struct
                           let typ =
                             CType_decl.qual_type_to_sil_type context.CContext.tenv qual_type
                           in
-                          Some (CContext.CXXTemporary {pvar; typ; qual_type; marker= None})
+                          Some
+                            (CContext.CXXTemporary
+                               {pvar; typ; qual_type; marker= None; construction_index= 0} )
                       | _ ->
                           None )
                     | _ ->
