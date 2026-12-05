@@ -29,10 +29,18 @@ let quote style =
 
 let mk_arg_file prefix style args =
   let file = IFilename.temp_file prefix ~in_dir:(ResultsDir.get_path Temporary) ".txt" in
+  (* [quote] quotes for a shell, but clang reads this file with response-file rules *)
+  let quote_arg =
+    match style with
+    | SingleQuotes ->
+        Escape.escape_in_single_quotes_for_response_file
+    | EscapedDoubleQuotes | EscapedNoQuotes ->
+        quote style
+  in
   let write_args outc =
     List.iter
       ~f:(fun arg ->
-        quote style arg |> Out_channel.output_string outc ;
+        quote_arg arg |> Out_channel.output_string outc ;
         Out_channel.newline outc )
       args
   in

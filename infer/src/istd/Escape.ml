@@ -146,3 +146,13 @@ let escape_shell =
         (* ends on-going single quote, output single quote inside double quotes, then open a new
            single quote *)
         escape_map (function '\'' -> Some "'\"'\"'" | _ -> None) arg |> F.sprintf "'%s'"
+
+
+(* clang reads a response file (@file) with the GNU rules of [llvm::cl::TokenizeGNUCommandLine],
+   which quote like a shell except that a backslash escapes the next character between single
+   quotes too. Doubling every backslash first makes shell quoting read back as the original. *)
+let for_response_file escape s = escape (escape_map (function '\\' -> Some "\\\\" | _ -> None) s)
+
+let escape_in_single_quotes_for_response_file s = for_response_file escape_in_single_quotes s
+
+let escape_shell_for_response_file s = for_response_file escape_shell s
