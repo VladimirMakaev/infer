@@ -1637,7 +1637,17 @@ module Struct = struct
     let pp_attributes fmt =
       List.iter attributes ~f:(fun attr -> F.fprintf fmt "%a " Attr.pp attr)
     in
-    if List.is_empty supers then
+    if List.exists attributes ~f:Attr.is_alias && List.is_empty fields && not (List.is_empty supers)
+    then
+      (* a typedef, [type T equals T1, T2]: the parser records it as a struct without fields, whose
+         supers are the aliased types *)
+      let attributes = List.filter attributes ~f:(fun attr -> not (Attr.is_alias attr)) in
+      F.fprintf fmt "%a equals %a%a" TypeName.pp name
+        (F.pp_print_list ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ") TypeName.pp)
+        supers
+        (fun fmt -> List.iter ~f:(F.fprintf fmt " %a" Attr.pp))
+        attributes
+    else if List.is_empty supers then
       F.fprintf fmt "%a = %t{@[<hov>%a@]}" TypeName.pp name pp_attributes pp_fields fields
     else
       F.fprintf fmt "%a extends @[<hov>%a@] = %t{@[<hov>%a@]}" TypeName.pp name pp_supers supers
