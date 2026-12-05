@@ -49,9 +49,9 @@ let debug () =
             Out_channel.flush channel
           in
           let output_all_summaries proc_names =
-            let filename = Filename.concat Config.results_dir "all_summaries.json" in
-            Utils.with_file_out filename ~f:(fun channel ->
-                output_summaries_json channel proc_names )
+            SummaryExport.write
+              ~path:(Filename.concat Config.results_dir "summary-export.json")
+              proc_names
           in
           let output_specialized_call_graph proc_names =
             let builder = PulseSpecializedCallGraph.JsonBuilder.make () in

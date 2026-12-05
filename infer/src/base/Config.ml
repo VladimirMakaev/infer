@@ -1495,7 +1495,11 @@ and export_textual =
 and dump_json_summaries =
   CLOpt.mk_bool ~long:"dump-json-summaries"
     ~in_help:InferCommand.[(Debug, manual_debug_procedures)]
-    "Directly output the json export of each analyzed procedures in <output-dir>/all_summaries.json"
+    "Write the documented summary export (website/docs/summary-export.md) of the analyzed C and \
+     C++ procedures to <output-dir>/summary-export.json; combine with $(b,--procedures-filter) to \
+     select procedures. The raw summaries this option used to write to \
+     <output-dir>/all_summaries.json are printed by $(b,infer debug --procedures \
+     --procedures-summary-json --select all)."
     ~default:false
 
 
