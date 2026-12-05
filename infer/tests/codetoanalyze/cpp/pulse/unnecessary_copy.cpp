@@ -340,9 +340,9 @@ void constructor_bad() {
   auto cpy = source;
 }
 
-// We can't detect this due to aliasing problem when we analyze the source code
-// of shared ptr copy ctor
-void shared_ptr_bad_FN(std::shared_ptr<Arr> source) { auto c = source; }
+// copying a shared_ptr parameter neither tests nor changes it, so the copy is
+// seen to be unnecessary
+void shared_ptr_bad(std::shared_ptr<Arr> source) { auto c = source; }
 
 void copy_assignment_bad(std::set<int> source) {
   std::set<int> init_set; // default constructor is called

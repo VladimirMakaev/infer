@@ -305,6 +305,50 @@ module SharedPtr = struct
 
   let managed_access = Access.FieldAccess managed_field
 
+  (* The copies of a control block whose count is not known, e.g. one reached from a parameter or a
+     container element, that are still alive. Whether such a block owns an object (count > 0) or is
+     empty (count = 0) is left undecided by the copy; the few operations that need to know split
+     then. Each such copy adds [pending_weight] to the count, so that the destructor of another
+     owner that does not see this field, e.g. in a callee, never takes itself for the last owner
+     while the copy lives. A missing field means no such copy. The models only store constants
+     there. *)
+  let pending_weight = 2
+
+  let pending_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_shared_pending_copies"
+
+
+  let pending_access = Access.FieldAccess pending_field
+
+  let pending_copies control astate =
+    Memory.find_edge_opt control pending_access astate
+    |> Option.bind ~f:(fun (pending, _) -> PulseArithmetic.as_constant_q astate pending)
+    |> Option.bind ~f:(fun q ->
+        Option.some_if (Z.equal (Q.den q) Z.one && Z.fits_int (Q.num q)) (Z.to_int (Q.num q)) )
+    |> Option.value ~default:0
+
+
+  let write_pending path location (control, hist) pending astate =
+    let astate, value = PulseArithmetic.absval_of_int astate (IntLit.of_int pending) in
+    PulseOperations.write_field path location ~ref:(control, hist) pending_field ~obj:(value, hist)
+      astate
+
+
+  (* the count of the block when its first pending copy was made: whether the block owns an object
+     does not change while it has owners, even if owners that cannot see the pending copies, e.g.
+     in a callee, are destroyed *)
+  let pending_base_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_shared_pending_base"
+
+
+  let pending_base_access = Access.FieldAccess pending_base_field
+
+  let pending_control this astate =
+    Memory.find_edge_opt (fst this) count_access astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+    |> Option.filter ~f:(fun (control, _) -> Int.is_positive (pending_copies control astate))
+
+
   let to_internal_count ?(access = count_access) path mode location value astate =
     PulseOperations.eval_access path mode location value access astate
 
@@ -396,7 +440,7 @@ module SharedPtr = struct
     fun tenv typ -> find_element_type_common matchers tenv typ
 
 
-  let destructor FuncArg.{arg_payload= this; typ} ~desc : model =
+  let destructor_of_owner FuncArg.{arg_payload= this; typ} ~desc : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*!> astate, pointer = to_internal_count_deref path Read location this astate in
@@ -480,6 +524,33 @@ module SharedPtr = struct
     (SatUnsat.to_list ref_count_gt_one @ SatUnsat.to_list ref_count_zero @ ref_count_one, non_disj)
 
 
+  let destructor (FuncArg.{arg_payload= this} as arg) ~desc : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    match pending_control this astate with
+    | Some ((control, _) as pointer) ->
+        (* the count includes a live copy of a block that may be empty: if the block owns an
+           object, another owner remains *)
+        let pending = pending_copies control astate in
+        ( (let<*> astate, (count, count_hist) =
+             PulseOperations.eval_access path Read location pointer Dereference astate
+           in
+           let<**> astate, decremented =
+             PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (MinusA None)
+               (AbstractValueOperand count)
+               (ConstOperand (Cint (IntLit.of_int pending_weight)))
+               astate
+           in
+           let hist = Hist.add_call path location desc count_hist in
+           let<*> astate =
+             PulseOperations.write_deref path location ~ref:pointer ~obj:(decremented, hist) astate
+           in
+           let<+> astate = write_pending path location pointer (pending - 1) astate in
+           astate )
+        , non_disj )
+    | None ->
+        destructor_of_owner arg ~desc model_data astate non_disj
+
+
   let assign_raw_pointer this value ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<*> astate, _ = write_value path location this ~value ~desc astate in
@@ -550,57 +621,65 @@ module SharedPtr = struct
         astate
 
 
+  (* a block with pending copies stays untracked: its count includes those copies, so it does not
+     tell an empty block from an owning one *)
   let tracked_control value astate =
     Memory.find_edge_opt (fst value) count_access astate
     |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
     |> Option.exists ~f:(fun (control, _) ->
-        Option.is_some (Memory.find_edge_opt control managed_access astate)
-        || Option.exists (Memory.find_edge_opt control Dereference astate) ~f:(fun (count, _) ->
-            Option.is_some (PulseArithmetic.as_constant_q astate count) ) )
+        Int.equal (pending_copies control astate) 0
+        && ( Option.is_some (Memory.find_edge_opt control managed_access astate)
+           || Option.exists (Memory.find_edge_opt control Dereference astate) ~f:(fun (count, _) ->
+               Option.is_some (PulseArithmetic.as_constant_q astate count) ) ) )
 
 
   let copy_untracked_constructor FuncArg.{arg_payload= this} other ~desc : model_no_non_disj =
    fun {path; location} astate ->
-    (* copy value pointer*)
+    (* the pointer is copied without being tested: copying it does not say that it is null *)
     let<*> astate, value = to_internal_value_deref path Read location other astate in
     let<*> astate, _ = write_value path location this ~value ~desc astate in
-    (* if 'other' is managing an object *)
-    let astate_not_nullptr =
-      let** astate = PulseArithmetic.prune_positive (fst value) astate in
-      let=* astate, (this_internal_count, _) = to_internal_count path Read location this astate in
-      let=* astate, (pointer, int_hist) = to_internal_count_deref path Read location other astate in
-      let=* astate, count =
-        PulseOperations.eval_access path Read location (pointer, int_hist) Dereference astate
-      in
-      let** astate = PulseArithmetic.and_positive (fst count) astate in
-      (* copy the pointer to ref count*)
-      let=* astate =
-        PulseOperations.write_deref path location ~ref:(this_internal_count, int_hist)
-          ~obj:(pointer, int_hist) astate
-      in
-      let hist = Hist.add_call path location desc int_hist in
-      (* compute the increased ref count *)
-      let=* astate, (count_addr, _) =
-        PulseOperations.eval_access path Read location (pointer, hist) Dereference astate
-      in
-      let incremented_count = AbstractValue.mk_fresh () in
-      let+* astate, incremented_count =
-        PulseArithmetic.eval_binop incremented_count (PlusA None) (AbstractValueOperand count_addr)
-          (ConstOperand (Cint (IntLit.of_int 1)))
-          astate
-      in
-      (* update the ref count *)
+    let<*> astate, (this_internal_count, _) = to_internal_count path Read location this astate in
+    let<*> astate, (pointer, int_hist) = to_internal_count_deref path Read location other astate in
+    let<*> astate, (count, _) =
+      PulseOperations.eval_access path Read location (pointer, int_hist) Dereference astate
+    in
+    (* share the control block and count the copy, as a pending one: whether the block owns an
+       object is not known, and is only decided where the count is read *)
+    let<*> astate =
+      PulseOperations.write_deref path location ~ref:(this_internal_count, int_hist)
+        ~obj:(pointer, int_hist) astate
+    in
+    let pending = pending_copies pointer astate in
+    let<*> astate =
+      if Int.equal pending 0 then
+        PulseOperations.write_field path location ~ref:(pointer, int_hist) pending_base_field
+          ~obj:(count, int_hist) astate
+      else Ok astate
+    in
+    let<**> astate, incremented_count =
+      PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+        (AbstractValueOperand count)
+        (ConstOperand (Cint (IntLit.of_int pending_weight)))
+        astate
+    in
+    (* no destructor can find the count at 0 or 1 now; this is said with disequalities because a
+       lower bound on the count read would make it a restricted value of the precondition, which
+       reads as an assumption on the caller *)
+    let<**> astate =
+      PulseArithmetic.and_not_equal (AbstractValueOperand incremented_count)
+        (ConstOperand (Cint IntLit.zero)) astate
+    in
+    let<**> astate =
+      PulseArithmetic.and_not_equal (AbstractValueOperand incremented_count)
+        (ConstOperand (Cint IntLit.one)) astate
+    in
+    let hist = Hist.add_call path location desc int_hist in
+    let<*> astate =
       PulseOperations.write_deref path location ~ref:(pointer, int_hist)
-        ~obj:(incremented_count, int_hist) astate
-      |> Basic.map_continue
+        ~obj:(incremented_count, hist) astate
     in
-    (* if 'other' is not managing an object *)
-    let astate_nullptr =
-      PulseArithmetic.prune_eq_zero (fst value) astate
-      >>== assign_count path location this ~constant:IntLit.zero ~desc
-      >>|| ExecutionDomain.continue
-    in
-    SatUnsat.to_list astate_not_nullptr @ SatUnsat.to_list astate_nullptr
+    let<+> astate = write_pending path location (pointer, hist) (pending + 1) astate in
+    astate
 
 
   let copy_tracked_constructor FuncArg.{arg_payload= this} other ~desc : model_no_non_disj =
@@ -798,13 +877,60 @@ module SharedPtr = struct
     astate
 
 
-  let use_count ~access this ~desc : model_no_non_disj =
+  let use_count ~stored_access ~access this ~desc : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let<*> astate, pointer = to_internal_count_deref ~access path Read location this astate in
-    let<+> astate, (value_addr, value_hist) =
+    let<*> astate, (value_addr, value_hist) =
       PulseOperations.eval_access path Read location pointer Dereference astate
     in
-    PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
+    let return value astate =
+      PulseOperations.write_id ret_id (value, Hist.add_call path location desc value_hist) astate
+    in
+    let pending = pending_copies (fst pointer) astate in
+    if Int.equal pending 0 then Basic.ok_continue (return value_addr astate)
+    else
+      (* the count includes [pending] copies of a block that may be empty: it is empty if it was
+         when the first of them was made *)
+      let empty_or_owning ~owning astate =
+        match Memory.find_edge_opt (fst pointer) pending_base_access astate with
+        | Some (base, _) ->
+            PulseArithmetic.prune_binop ~negated:false
+              (if owning then Gt else Eq)
+              (AbstractValueOperand base) (ConstOperand (Cint IntLit.zero)) astate
+        | None ->
+            PulseArithmetic.prune_binop ~negated:false
+              (if owning then Gt else Eq)
+              (AbstractValueOperand value_addr)
+              (ConstOperand (Cint (IntLit.of_int (pending_weight * pending))))
+              astate
+      in
+      let empty =
+        let<**> astate = empty_or_owning ~owning:false astate in
+        let astate, zero = PulseArithmetic.absval_of_int astate IntLit.zero in
+        Basic.ok_continue (return zero astate)
+      in
+      let owning =
+        let<**> astate = empty_or_owning ~owning:true astate in
+        (* each pending copy is one owner *)
+        let<**> astate, owners =
+          PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (MinusA None)
+            (AbstractValueOperand value_addr)
+            (ConstOperand (Cint (IntLit.of_int ((pending_weight - 1) * pending))))
+            astate
+        in
+        (* an owning pointer whose control block is not tracked is taken not to be null, as its
+           copies were before they were made pending *)
+        match stored_access with
+        | None ->
+            Basic.ok_continue (return owners astate)
+        | Some access ->
+            let<*> astate, (stored, _) =
+              to_internal_value_deref ~access path Read location this astate
+            in
+            let<**> astate = PulseArithmetic.prune_positive stored astate in
+            Basic.ok_continue (return owners astate)
+      in
+      empty @ owning
 
 
   let default_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
@@ -1691,7 +1817,8 @@ let matchers : matcher list =
   ; -"std" &:: "shared_ptr" &:: "~shared_ptr" $ capt_arg
     $--> SharedPtr.destructor ~desc:"std::shared_ptr::~shared_ptr()"
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "use_count" $ capt_arg_payload
-    $--> SharedPtr.use_count ~access:SharedPtr.count_access ~desc:"std::shared_ptr::use_count()"
+    $--> SharedPtr.use_count ~stored_access:(Some value_access) ~access:SharedPtr.count_access
+           ~desc:"std::shared_ptr::use_count()"
     |> with_non_disj
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg $+ capt_arg_payload
     $--> SharedPtr.reset ~desc:"std::shared_ptr::reset(T*)"
@@ -1754,7 +1881,8 @@ let matchers : matcher list =
       ; -"std" &:: weak_ptr &:: "swap" $ capt_arg_payload $+ capt_arg_payload
         $--> WeakPtr.swap ~desc:"std::weak_ptr::swap(std::weak_ptr<T>)"
       ; -"std" &:: weak_ptr &:: "use_count" $ capt_arg_payload
-        $--> SharedPtr.use_count ~access:WeakPtr.count_field ~desc:"std::weak_ptr::use_count()"
+        $--> SharedPtr.use_count ~stored_access:None ~access:WeakPtr.count_field
+               ~desc:"std::weak_ptr::use_count()"
       ; -"std" &:: weak_ptr &:: "expired" $ capt_arg_payload
         $--> WeakPtr.expired ~desc:"std::weak_ptr::expired()"
       ; -"std" &:: weak_ptr &:: "lock" $ capt_arg $+ capt_arg_payload
