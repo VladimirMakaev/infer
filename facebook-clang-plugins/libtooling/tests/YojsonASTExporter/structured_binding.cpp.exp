@@ -689,6 +689,7 @@
           },
           {
             "is_copy_constructor" : true,
+            "constructor_is_nothrow" : true,
             "cxx_ctor_initializers" : [
               {
                 "subject" : <"Member" : {
@@ -1294,7 +1295,8 @@
             )>
           },
           {
-            "is_copy_constructor" : true
+            "is_copy_constructor" : true,
+            "constructor_is_nothrow" : true
           }
         )>,
         <"CXXConstructorDecl" : (

@@ -700,7 +700,8 @@
                                         )>
                                       },
                                       {
-                                        "is_move_constructor" : true
+                                        "is_move_constructor" : true,
+                                        "constructor_is_nothrow" : true
                                       }
                                     )>
                                   ],
@@ -1275,7 +1276,8 @@
                                             )>
                                           },
                                           {
-                                            "is_move_constructor" : true
+                                            "is_move_constructor" : true,
+                                            "constructor_is_nothrow" : true
                                           }
                                         )>
                                       ],
@@ -2026,6 +2028,7 @@
                                       },
                                       {
                                         "is_move_constructor" : true,
+                                        "constructor_is_nothrow" : true,
                                         "cxx_ctor_initializers" : [
                                           {
                                             "subject" : <"Member" : {
@@ -3118,6 +3121,7 @@
                                           },
                                           {
                                             "is_move_constructor" : true,
+                                            "constructor_is_nothrow" : true,
                                             "cxx_ctor_initializers" : [
                                               {
                                                 "subject" : <"Member" : {
@@ -4079,6 +4083,7 @@
                                       },
                                       {
                                         "is_move_constructor" : true,
+                                        "constructor_is_nothrow" : true,
                                         "cxx_ctor_initializers" : [
                                           {
                                             "subject" : <"Member" : {
@@ -4942,6 +4947,7 @@
                                           },
                                           {
                                             "is_move_constructor" : true,
+                                            "constructor_is_nothrow" : true,
                                             "cxx_ctor_initializers" : [
                                               {
                                                 "subject" : <"Member" : {
