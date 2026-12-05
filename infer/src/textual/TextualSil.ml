@@ -1348,7 +1348,7 @@ module ProcDescBridge = struct
         make_var_data name typ )
 
 
-  let attributes lang decls_env ~is_defined ({procdecl; exit_loc} as pdesc) =
+  let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =
     let sourcefile = TextualDecls.source_file decls_env in
     let sil_procname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl in
     let sil_ret_type =
@@ -1373,6 +1373,12 @@ module ProcDescBridge = struct
           |> Option.map ~f:fst )
     in
     let formals = build_formals lang pdesc in
+    (* the clang frontend returns a struct through a last formal of this name *)
+    let has_added_return_param =
+      Lang.is_c lang
+      && Option.exists (List.last params) ~f:(fun param ->
+          Mangled.is_return_param (VarName.to_mangled param) )
+    in
     let locals = if is_defined then build_locals lang pdesc else [] in
     { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
       is_defined
@@ -1383,6 +1389,7 @@ module ProcDescBridge = struct
     ; is_hack_wrapper
     ; hack_variadic_position
     ; python_args
+    ; has_added_return_param
     ; formals
     ; locals
     ; ret_type= sil_ret_type
