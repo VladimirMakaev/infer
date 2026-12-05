@@ -837,15 +837,7 @@ let simplify_shallow t =
     | Mod (t1, t2) when equal_syntax t1 t2 ->
         (* [t % t = 0] *)
         zero
-    | Mod (t1, (Const m as t2)) -> (
-        (* [(num + z) mod m] for constants [z] and [m]. [Mod] is truncated remainder, which takes
-           the sign of the dividend, so the only rewrite kept is the one for [m] dividing [z]:
-           [(num + z) mod m = num mod m]. It preserves whether the remainder is zero, but not its
-           value when [num] and [num + z] differ in sign: num=-1, z=2, m=2 gives -1 instead of
-           1, and this function has no intervals to rule that out. Reducing [z] modulo [m] in
-           other cases has the same sign problem, and returning [num] when [z] was already
-           reduced dropped the [mod] altogether, so neither is done. Only a constant divisor
-           qualifies: [m mod (num + z)] is a different term, as remainder is not commutative. *)
+    | Mod (t1, (Const m as t2)) | Mod ((Const m as t2), t1) -> (
         let is_t1_var_plus_const =
           match t1 with
           | Add (t, Const q) | Add (Const q, t) ->
@@ -867,10 +859,12 @@ let simplify_shallow t =
                 raise_notrace LinArith.NotRepresentable )
         in
         match (is_t1_var_plus_int, Q.to_bigint m) with
-        | Some (num, z), Some m -> (
+        | Some (t, z), Some m -> (
           match Z.(z mod m) with
           | Some z_simpl when Z.(equal z_simpl zero) ->
-              Mod (num, t2)
+              Mod (t, t2)
+          | Some z_simpl when Z.(not (equal z z_simpl)) ->
+              Mod (Add (t, Const (Q.of_bigint z_simpl)), t2)
           | Some _ ->
               t
           | None ->
