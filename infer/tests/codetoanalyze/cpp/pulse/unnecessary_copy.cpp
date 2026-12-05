@@ -1983,6 +1983,123 @@ int copy_modified_after_exit_branch_ok(bool b) {
   a.arr[0] = 1;
   return a.arr[0];
 }
+
+// The null dereferences below stop their paths in an issue, which is reported in its own right.
+void store_zero(int* p) { *p = 0; }
+
+// A branch whose paths all stop, one by exiting and one in a latent issue, used to make the join
+// forget the copy too
+int copy_then_exit_or_latent_branch_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      exit(1);
+    }
+    *p = 0;
+  }
+  return a.arr[0];
+}
+
+int copy_then_exit_or_latent_else_branch_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p != nullptr) {
+  } else {
+    if (stop) {
+      exit(1);
+    }
+    *p = 0;
+  }
+  return a.arr[0];
+}
+
+int copy_then_latent_branch_bad(int* p) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    *p = 0;
+  }
+  return a.arr[0];
+}
+
+int copy_then_exit_or_latent_call_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      exit(1);
+    }
+    store_zero(p);
+  }
+  return a.arr[0];
+}
+
+int copy_then_throw_or_latent_branch_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      throw 0;
+    }
+    *p = 0;
+  }
+  return a.arr[0];
+}
+
+int copy_then_two_exits_branch_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      exit(1);
+    }
+    exit(2);
+  }
+  return a.arr[0];
+}
+
+// a throw outside a throwing copy or move constructor ends the path like an exit
+int copy_then_exit_or_throw_branch_bad(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      exit(1);
+    }
+    throw 0;
+  }
+  return a.arr[0];
+}
+
+int copy_modified_after_exit_or_latent_branch_ok(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    if (stop) {
+      exit(1);
+    }
+    *p = 0;
+  }
+  a.arr[0] = 1;
+  return a.arr[0];
+}
+
+// an issue may be an imprecision of the analysis whose path goes on, so a modification made before
+// it still counts
+int copy_modified_before_latent_issue_ok(int* p, bool stop) {
+  auto a = get_a_ref();
+  if (p == nullptr) {
+    a.arr[0] = 1;
+    if (stop) {
+      exit(1);
+    }
+    *p = 0;
+  }
+  return a.arr[0];
+}
+
+// an exit does end its path, so a modification made only before it does not count
+int copy_modified_before_exit_bad(bool stop) {
+  auto a = get_a_ref();
+  if (stop) {
+    a.arr[0] = 1;
+    exit(1);
+  }
+  return a.arr[0];
+}
 } // namespace exiting_branch
 
 #include <cstdlib>

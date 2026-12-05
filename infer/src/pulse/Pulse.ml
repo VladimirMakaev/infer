@@ -2905,17 +2905,24 @@ module PulseTransferFunctions = struct
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
 
   let non_disj_of_non_executable disjuncts non_disj =
-    if
+    let all_exited =
       List.for_all disjuncts ~f:(function
         | ExecutionDomain.Stopped (ExitProgram _), _ ->
             true
         | _ ->
             false )
-    then
-      (* exiting disjuncts do not reach the next join, so they must not contribute to it *)
-      if Config.pulse_non_disj_bottom_after_exit then
+    in
+    if Config.pulse_non_disj_bottom_after_exit then
+      if all_exited then
+        (* exiting disjuncts do not reach the next join, so they must not contribute to it *)
         NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
-      else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
+      else
+        (* Some disjuncts ended in a manifest or latent issue, which may be an imprecision of the
+           analysis: in reality their paths may go on. Treat them as dropped disjuncts, as top
+           did, but keep what they tracked so far instead of forgetting what the other paths
+           tracked too. *)
+        NonDisjDomain.remember_dropped_disjuncts disjuncts non_disj
+    else if all_exited then NonDisjDomain.top_keeping_dropped_disjuncts non_disj
     else NonDisjDomain.top
 
 
