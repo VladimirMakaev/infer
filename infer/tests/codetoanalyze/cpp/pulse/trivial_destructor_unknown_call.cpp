@@ -7,14 +7,14 @@
 
 #include <map>
 
-// Known false positives. A destructor defaulted on its first declaration is trivial, so it has no
-// body, but it is not implicit, and its call is kept and treated as a call to an unknown function:
-// everything reachable from the destroyed object is havocked. An iterator that points back to its
-// owner and is returned by copy from the owner's lookups is destroyed after each lookup, so the
-// owner's fields are forgotten, the `it != end()` check no longer separates the end iterator from
-// a found one, and the guarded dereference is reported as an end-of-collection access. The FP_
-// rows disappear when a call to a bodiless trivial destructor does nothing; the _bad controls,
-// which dereference the end iterator, must stay reported.
+// A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
+// implicit, and its call is kept and treated as a call to an unknown function: everything
+// reachable from the destroyed object is havocked. An iterator that points back to its owner and
+// is returned by copy from the owner's lookups is destroyed after each lookup, so the owner's
+// fields are forgotten and the `it != end()` check no longer separates the end iterator from a
+// found one. Every dereference here goes through DocIter::operator*, a callee, and a past-end
+// iterator is not checked across a call, so the guarded _ok reads are silent, and so are the FN_
+// controls that do dereference the end iterator. A cross-call check must keep the _ok reads silent.
 
 namespace trivial_destructor_unknown_call {
 
@@ -49,7 +49,7 @@ struct Doc {
     }
     return result;
   }
-  // The FP surfaces here as a latent issue, made manifest in its caller.
+  // A cross-call check that loses the end discriminator reports here, latent until a caller.
   int value(int key, const int& fallback) const {
     if (is_map()) {
       const auto& it = find(key);
@@ -70,13 +70,13 @@ void DocIter::set_end() {
 
 void fill_doc(Doc* doc);
 
-int FP_value_guarded_ok() {
+int value_guarded_ok() {
   Doc doc;
   fill_doc(&doc);
   return doc.value(1, 0);
 }
 
-int FP_find_or_end_short_circuit_ok() {
+int find_or_end_short_circuit_ok() {
   Doc doc;
   fill_doc(&doc);
   DocIter it = doc.find(2);
@@ -86,13 +86,13 @@ int FP_find_or_end_short_circuit_ok() {
   return 1;
 }
 
-int end_deref_bad() {
+int FN_end_deref_bad() {
   Doc doc;
   fill_doc(&doc);
   return *doc.end();
 }
 
-int deref_on_end_branch_bad() {
+int FN_deref_on_end_branch_bad() {
   Doc doc;
   fill_doc(&doc);
   DocIter it = doc.find(2);
