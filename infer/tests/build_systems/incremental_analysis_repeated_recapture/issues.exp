@@ -1,0 +1,8 @@
+src/caller_of_removed.c, FP_deref_of_removed_definition_ok, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `null_source`,is assigned to the null pointer,returned,return from call to `null_source`,assigned,invalid access occurs here]
+src/early_from.c, deref_of_early_move_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `early_null_source`,is assigned to the null pointer,returned,return from call to `early_null_source`,assigned,invalid access occurs here]
+src/header_from.c, deref_of_header_definition_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `header_null_source`,is assigned to the null pointer,returned,return from call to `header_null_source`,assigned,invalid access occurs here]
+src/late_from.c, deref_of_late_move_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `late_null_source`,is assigned to the null pointer,returned,return from call to `late_null_source`,assigned,invalid access occurs here]
+src/moved_from.c, deref_of_moved_definition_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `moved_null_source`,is assigned to the null pointer,returned,return from call to `moved_null_source`,assigned,invalid access occurs here]
+src/noop_recapture.c, null_deref_after_noop_recapture_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+src/not_recaptured.c, null_deref_in_file_not_recaptured_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+src/sibling_edit.c, null_deref_after_sibling_edit_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

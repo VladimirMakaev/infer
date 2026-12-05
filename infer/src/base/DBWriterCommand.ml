@@ -55,14 +55,20 @@ module Implementation : DBWriterS.S = struct
 
 
   let delete_attributes =
-    let delete_statement =
-      Database.register_statement CaptureDatabase "DELETE FROM procedures WHERE proc_uid = :k"
+    let delete_statement db =
+      Database.register_statement db "DELETE FROM procedures WHERE proc_uid = :k"
     in
-    fun ~proc_uid ->
-      Database.with_registered_statement delete_statement ~f:(fun db delete_stmt ->
-          Sqlite3.bind delete_stmt 1 (Sqlite3.Data.TEXT proc_uid)
-          |> SqliteUtils.check_result_code db ~log:"delete attrs bind proc_uid" ;
-          SqliteUtils.result_unit ~finalize:false ~log:"delete attrs" db delete_stmt )
+    let delete_statement_adb = delete_statement AnalysisDatabase in
+    let delete_statement_cdb = delete_statement CaptureDatabase in
+    fun ~proc_uids ~analysis ->
+      let stmt = if analysis then delete_statement_adb else delete_statement_cdb in
+      let db = Database.get_database (if analysis then AnalysisDatabase else CaptureDatabase) in
+      SqliteUtils.transaction ~immediate:true db ~f:(fun () ->
+          List.iter proc_uids ~f:(fun proc_uid ->
+              Database.with_registered_statement stmt ~f:(fun db delete_stmt ->
+                  Sqlite3.bind delete_stmt 1 (Sqlite3.Data.TEXT proc_uid)
+                  |> SqliteUtils.check_result_code db ~log:"delete attrs bind proc_uid" ;
+                  SqliteUtils.result_unit ~finalize:false ~log:"delete attrs" db delete_stmt ) ) )
 
 
   let delete_issue_logs =
@@ -275,13 +281,19 @@ module Implementation : DBWriterS.S = struct
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in
+    let overwrite_statement db =
+      Database.register_statement db
+        "INSERT OR REPLACE INTO procedures VALUES (:uid, :pattr, :cfg, :callees)"
+    in
+    let overwrite_statement_adb = overwrite_statement AnalysisDatabase in
+    let overwrite_statement_cdb = overwrite_statement CaptureDatabase in
     let select_definition_statement db =
       Database.register_statement db
         "SELECT proc_attributes FROM procedures WHERE proc_uid = :k AND cfg IS NOT NULL"
     in
     let select_definition_statement_adb = select_definition_statement AnalysisDatabase in
     let select_definition_statement_cdb = select_definition_statement CaptureDatabase in
-    fun ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
+    fun ~check_stored_definition ~overwrite ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
       Option.iter check_stored_definition ~f:(fun check ->
           let stmt =
             if analysis then select_definition_statement_adb else select_definition_statement_cdb
@@ -304,8 +316,15 @@ module Implementation : DBWriterS.S = struct
             |> SqliteUtils.check_result_code db ~log:"replace bind callees" ;
             SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
       in
-      if analysis then run_query attribute_replace_statement_adb
-      else run_query attribute_replace_statement_cdb
+      match (overwrite, analysis) with
+      | false, true ->
+          run_query attribute_replace_statement_adb
+      | false, false ->
+          run_query attribute_replace_statement_cdb
+      | true, true ->
+          run_query overwrite_statement_adb
+      | true, false ->
+          run_query overwrite_statement_cdb
 
 
   (** drop everything except reports *)
@@ -497,7 +516,7 @@ type t =
       ; textual: Sqlite3.Data.t }
   | Checkpoint
   | DeleteAllSpecs
-  | DeleteAttributes of {proc_uid: string}
+  | DeleteAttributes of {proc_uids: string list; analysis: bool}
   | DeleteIssueLogs of {source_file: Sqlite3.Data.t}
   | DeleteSpecs of {proc_uids: string list}
   | MarkAllSourceFilesStale
@@ -509,7 +528,8 @@ type t =
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
       ; analysis: bool
-      ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
+      ; check_stored_definition: (Sqlite3.Data.t -> unit) option
+      ; overwrite: bool }
   | ShrinkAnalysisDB
   | Start
   | StoreIssueLog of {checker: string; source_file: Sqlite3.Data.t; issue_log: Sqlite3.Data.t}
@@ -571,8 +591,8 @@ let perform = function
       Implementation.canonicalize ()
   | DeleteAllSpecs ->
       Implementation.delete_all_specs ()
-  | DeleteAttributes {proc_uid} ->
-      Implementation.delete_attributes ~proc_uid
+  | DeleteAttributes {proc_uids; analysis} ->
+      Implementation.delete_attributes ~proc_uids ~analysis
   | DeleteIssueLogs {source_file} ->
       Implementation.delete_issue_logs ~source_file
   | DeleteSpecs {proc_uids} ->
@@ -583,10 +603,10 @@ let perform = function
       Implementation.merge_captures ~root ~infer_deps_file
   | MergeSummaries {infer_outs} ->
       Implementation.merge_summaries ~infer_outs
-  | ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition}
-    ->
-      Implementation.replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg
-        ~callees ~analysis
+  | ReplaceAttributes
+      {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition; overwrite} ->
+      Implementation.replace_attributes ~check_stored_definition ~overwrite ~proc_uid
+        ~proc_attributes ~cfg ~callees ~analysis
   | ShrinkAnalysisDB ->
       Implementation.shrink_analysis_db ()
   | Start ->
