@@ -698,6 +698,49 @@ module StdArray = struct
         false
 
 
+  let array_length tenv (typ : Typ.t) =
+    match typ.desc with
+    | Tarray {length} ->
+        length
+    | Tstruct typename -> (
+      match BufferOverrunTypModels.dispatch tenv typename with
+      | Some (CArray {length}) ->
+          Some length
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (* A pointer to a [std::array], e.g. a reference parameter, points to the elements of that array:
+     the symbolic block of the pointer takes the caller's array of elements. When the elements are
+     arrays, an element is represented by its own array, as when the array is known. The on-demand
+     value of the element would be typed by the pointer, i.e. as the outer array, so it is built
+     here from [elt_typ]. *)
+  let symbolic_rows tenv elt_typ elt_v mem =
+    let open IOption.Let_syntax in
+    let* length = array_length tenv elt_typ in
+    let locs = Dom.Val.get_array_locs elt_v in
+    let row loc acc =
+      let* acc in
+      let+ row =
+        match Dom.Mem.find_opt loc mem with
+        | Some _ as row ->
+            row
+        | None ->
+            let+ path = Loc.get_param_path loc in
+            let allocsite =
+              Symb.SymbolPath.deref ~deref_kind:Deref_ArrayIndex path |> Allocsite.make_symbol
+            in
+            Dom.Val.of_c_array_alloc allocsite ~stride:None ~offset:Itv.zero
+              ~size:(Itv.of_int_lit length) ~traces:(Dom.Val.get_traces elt_v)
+      in
+      Dom.Val.join acc row
+    in
+    if Option.is_none (PowLoc.min_elt_opt locs) then None
+    else PowLoc.fold row locs (Some Dom.Val.bot)
+
+
   let at ?(unchecked = false) elt_typ size {exp= array_exp} {exp= index_exp} =
     let {exec; check} = at ~size array_exp index_exp in
     let check ({tenv; integer_type_widths; location} as model_env) mem cond_set =
@@ -729,17 +772,22 @@ module StdArray = struct
     let exec ({tenv} as model_env) ~ret:((id, _) as ret) mem =
       let mem = exec model_env ~ret mem in
       let elt_v = Dom.Mem.find (Loc.of_id id) mem in
+      let blk_size = Dom.Val.get_array_blk elt_v |> ArrayBlk.get_size in
       let in_array_of_std_array =
         (* false for the symbolic pointer to a std::array passed by reference *)
-        Dom.Val.get_array_blk elt_v |> ArrayBlk.get_size |> Itv.get_const
-        |> Option.exists ~f:(Z.equal (Z.of_int64 size))
+        Itv.get_const blk_size |> Option.exists ~f:(Z.equal (Z.of_int64 size))
       in
       if in_array_of_std_array && is_array_typ tenv elt_typ then
         (* as for the rows of nested C arrays, an element that is an array is represented by the
            value of that array *)
         let elt_arr = Dom.Mem.find_set (Dom.Val.get_all_locs elt_v) mem in
         Dom.Mem.add_stack (Loc.of_id id) elt_arr mem
-      else mem
+      else
+        match (Itv.get_const blk_size, symbolic_rows tenv elt_typ elt_v mem) with
+        | None, Some elt_arr ->
+            Dom.Mem.add_stack (Loc.of_id id) elt_arr mem
+        | _ ->
+            mem
     in
     {exec; check}
 
@@ -772,6 +820,24 @@ module StdArray = struct
         Sem.eval_arg integer_type_widths array_exp mem |> Dom.Val.set_array_offset location offset
       in
       Dom.Mem.add_stack (Loc.of_id id) v mem
+    in
+    {exec; check= no_check}
+end
+
+module StdVariant = struct
+  (* [std::variant<Ts...>::index()] is [variant_npos] only for a variant left valueless by an
+     exception thrown while it changes alternative. Infer does not follow those exceptions, so the
+     index is one of the alternatives, the template arguments of the class. *)
+  let index =
+    let exec {pname} ~ret:(id, _) mem =
+      let itv =
+        match Procname.get_class_type_name pname with
+        | Some (Typ.CppClass {template_spec_info= Typ.Template {args= _ :: _ as args; _}; _}) ->
+            Itv.join Itv.zero (Itv.of_int (List.length args - 1))
+        | _ ->
+            Itv.nat
+      in
+      Dom.Mem.add_stack (Loc.of_id id) (Dom.Val.of_itv itv) mem
     in
     {exec; check= no_check}
 end
@@ -2420,6 +2486,7 @@ module Call = struct
       ; -"std" &:: "array" < capt_typ &+ capt_int >:: "operator[]" $ capt_arg $+ capt_arg
         $!--> StdArray.at ~unchecked:true
       ; -"std" &:: "array" &::.*--> no_model
+      ; -"std" &:: "variant" &:: "index" &--> StdVariant.index
       ; -"std" &:: "basic_string" &:: "compare" &--> by_value Dom.Val.Itv.top
       ; -"std" &:: "basic_string" < capt_typ &+...>:: "basic_string" $ capt_arg
         $+ capt_exp_of_prim_typ char_ptr

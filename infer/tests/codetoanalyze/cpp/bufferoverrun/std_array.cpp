@@ -259,9 +259,38 @@ int std_array_3d_Bad() {
   return a[3][1][3];
 }
 
-// As for a std::array passed by reference, the inner arrays are not found.
-int FN_std_array_2d_ref_param_Bad(std::array<std::array<int, 3>, 2>& a) {
+int std_array_2d_ref_param_Bad(std::array<std::array<int, 3>, 2>& a) {
   return a[0][3];
+}
+
+// The rows of a std::array passed by reference are arrays of their own: a row
+// index is not added to the index of the row in the caller's array.
+int std_array_2d_ref_param_loop(const std::array<std::array<int, 3>, 2>& a) {
+  int sum = 0;
+  for (int i = 0; i < 2; i++) {
+    sum += a[i][0] + a[i][1] + a[i][2];
+  }
+  return sum;
+}
+
+int call_std_array_2d_ref_param_loop_Good() {
+  std::array<std::array<int, 3>, 2> a = {};
+  return std_array_2d_ref_param_loop(a);
+}
+
+int std_array_2d_ref_param_row(const std::array<std::array<int, 3>, 2>& a,
+                               int i) {
+  return a[i][2];
+}
+
+int call_std_array_2d_ref_param_row_Good() {
+  std::array<std::array<int, 3>, 2> a = {};
+  return std_array_2d_ref_param_row(a, 1);
+}
+
+int call_std_array_2d_ref_param_row_Bad() {
+  std::array<std::array<int, 3>, 2> a = {};
+  return std_array_2d_ref_param_row(a, 2);
 }
 
 struct std_array_ref_member {
