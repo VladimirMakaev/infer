@@ -55,14 +55,74 @@ let assign_value_nullptr ?access ?nullable_origin path location this ~desc astat
     location (ConstantDereference IntLit.zero) value astate
 
 
+(* A copy of a [std::shared_ptr] whose control block is not tracked does not test the pointer it
+   copies: it only decides whether it shares an owned object or is empty. The control block it
+   ends up with records that decision together with the pointer that was copied, so that the
+   decision is only used for that pointer in that control block: replacing either one, by a write,
+   a move, a swap or a reset, forgets it. *)
+let copy_owner_field = Fieldname.make PulseOperations.pulse_model_type "__infer_shared_copy_owner"
+
+let copy_empty_field = Fieldname.make PulseOperations.pulse_model_type "__infer_shared_copy_empty"
+
+let shared_count_access =
+  Access.FieldAccess (Fieldname.make PulseOperations.pulse_model_type "__infer_backing_count")
+
+
+let record_copy path location ~control ~owns ~pointer astate =
+  PulseOperations.write_field path location ~ref:control
+    (if owns then copy_owner_field else copy_empty_field)
+    ~obj:(pointer, ValueHistory.epoch) astate
+
+
+(** [Some true] if [this] stores the pointer of an owning copy and still has its control block,
+    [Some false] for an empty copy, [None] otherwise *)
+let copy_owns this astate =
+  let open IOption.Let_syntax in
+  let* cell, _ = Memory.find_edge_opt (fst this) shared_count_access astate in
+  let* control, _ = Memory.find_edge_opt cell Dereference astate in
+  let* cell, _ = Memory.find_edge_opt (fst this) value_access astate in
+  let* pointer, _ = Memory.find_edge_opt cell Dereference astate in
+  let records field =
+    Memory.find_edge_opt control (FieldAccess field) astate
+    |> Option.exists ~f:(fun (recorded, _) ->
+        AbductiveDomain.is_known_equal astate recorded pointer )
+  in
+  if records copy_owner_field then Some true
+  else if records copy_empty_field then Some false
+  else None
+
+
+let may_be_null value astate =
+  Option.is_some (SatUnsat.sat (PulseArithmetic.prune_eq_zero value astate))
+
+
+(* An empty copy stores null, so a dereference of it refutes that case, unless its pointer comes from
+   the precondition: it may be null in the caller, which the latent issue reports there. *)
+let empty_copy_dereferenced pointer astate =
+  match
+    AddressAttributes.find_opt `Pre pointer astate |> Option.bind ~f:Attributes.get_must_be_valid
+  with
+  | Some (_, trace, reason) ->
+      Sat
+        (AccessResult.of_abductive_result
+           (Error (`PotentialInvalidAccess (astate, pointer, (trace, reason)))) )
+  | None ->
+      Unsat {reason= (fun () -> "an empty copy of a shared_ptr is dereferenced"); source= __POS__}
+
+
 let dereference this ~desc : model_no_non_disj =
  fun {path; location; ret= ret_id, _} astate ->
   let<*> astate, ((value_addr, value_hist) as value) =
     to_internal_value_deref path Write location this astate
   in
+  let empty_copy = Option.exists (copy_owns this astate) ~f:not && may_be_null value_addr astate in
   (* Check dereference to show an error at the callsite of `operator*()` or `operator->()` *)
-  let<+> astate, _ = PulseOperations.eval_access path Write location value Dereference astate in
-  PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
+  let<*> astate, _ = PulseOperations.eval_access path Write location value Dereference astate in
+  if empty_copy then
+    SatUnsat.to_list (empty_copy_dereferenced value_addr astate >>|| ExecutionDomain.continue)
+  else
+    PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
+    |> Basic.ok_continue
 
 
 let get this ~desc : model_no_non_disj =
@@ -129,7 +189,15 @@ let check_null this ~(result : is_null:bool -> AbstractValue.t -> AbductiveDomai
     let<**> astate = PulseArithmetic.prune_positive value_addr astate in
     return ~is_null:false astate
   in
-  null @ non_null
+  (* the pointer of a copy is taken to be null exactly when the copy is empty, as long as nothing
+     says otherwise about that pointer *)
+  match (copy_owns this astate, null, non_null) with
+  | Some true, _, _ :: _ ->
+      non_null
+  | Some false, _ :: _, _ ->
+      null
+  | _ ->
+      null @ non_null
 
 
 let operator_bool this ~desc : model_no_non_disj =
@@ -564,9 +632,8 @@ module SharedPtr = struct
     (* copy value pointer*)
     let<*> astate, value = to_internal_value_deref path Read location other astate in
     let<*> astate, _ = write_value path location this ~value ~desc astate in
-    (* if 'other' is managing an object *)
-    let astate_not_nullptr =
-      let** astate = PulseArithmetic.prune_positive (fst value) astate in
+    (* 'other' is managing an object: share it *)
+    let owning astate =
       let=* astate, (this_internal_count, _) = to_internal_count path Read location this astate in
       let=* astate, (pointer, int_hist) = to_internal_count_deref path Read location other astate in
       let=* astate, count =
@@ -592,15 +659,44 @@ module SharedPtr = struct
       (* update the ref count *)
       PulseOperations.write_deref path location ~ref:(pointer, int_hist)
         ~obj:(incremented_count, int_hist) astate
-      |> Basic.map_continue
     in
-    (* if 'other' is not managing an object *)
-    let astate_nullptr =
-      PulseArithmetic.prune_eq_zero (fst value) astate
-      >>== assign_count path location this ~constant:IntLit.zero ~desc
-      >>|| ExecutionDomain.continue
-    in
-    SatUnsat.to_list astate_not_nullptr @ SatUnsat.to_list astate_nullptr
+    (* 'other' is not managing an object *)
+    let empty astate = assign_count path location this ~constant:IntLit.zero ~desc astate in
+    match
+      ( PulseArithmetic.prune_positive (fst value) astate
+      , PulseArithmetic.prune_eq_zero (fst value) astate )
+    with
+    | Sat (Ok _), Sat (Ok _) ->
+        (* Nothing says whether the copied pointer is null, so it is not tested: the copy only
+           decides whether it shares an owned object, on the count, and records that in the
+           control block, see [copy_owns]. *)
+        let<*> astate, (control, int_hist) =
+          to_internal_count_deref path Read location other astate
+        in
+        let owning_copy =
+          let+* astate = owning astate in
+          record_copy path location ~control:(control, int_hist) ~owns:true ~pointer:(fst value)
+            astate
+          |> Basic.map_continue
+        in
+        let empty_copy =
+          let=* astate, (count, _) =
+            PulseOperations.eval_access path Read location (control, int_hist) Dereference astate
+          in
+          let** astate = PulseArithmetic.and_eq_int count IntLit.zero astate in
+          let=* astate =
+            record_copy path location ~control:(control, int_hist) ~owns:false ~pointer:(fst value)
+              astate
+          in
+          let** astate = empty astate in
+          let=+ astate, copy_control = to_internal_count_deref path Read location this astate in
+          record_copy path location ~control:copy_control ~owns:false ~pointer:(fst value) astate
+          |> Basic.map_continue
+        in
+        SatUnsat.to_list owning_copy @ SatUnsat.to_list empty_copy
+    | not_null, null ->
+        SatUnsat.to_list (not_null >>== owning >>|| ExecutionDomain.continue)
+        @ SatUnsat.to_list (null >>== empty >>|| ExecutionDomain.continue)
 
 
   let copy_tracked_constructor FuncArg.{arg_payload= this} other ~desc : model_no_non_disj =
@@ -611,10 +707,15 @@ module SharedPtr = struct
     let<*> astate, (count, _) =
       PulseOperations.eval_access path Read location (pointer, hist) Dereference astate
     in
+    let empty_copy_of_empty_copy = Option.exists (copy_owns other astate) ~f:not in
     let empty =
-      PulseArithmetic.prune_eq_zero count astate
-      >>== assign_count path location this ~constant:IntLit.zero ~desc
-      >>|| ExecutionDomain.continue
+      let** astate = PulseArithmetic.prune_eq_zero count astate in
+      let** astate = assign_count path location this ~constant:IntLit.zero ~desc astate in
+      if empty_copy_of_empty_copy then
+        let=+ astate, copy_control = to_internal_count_deref path Read location this astate in
+        record_copy path location ~control:copy_control ~owns:false ~pointer:(fst value) astate
+        |> Basic.map_continue
+      else Sat (Ok (ExecutionDomain.continue astate))
     in
     let owning =
       let** astate = PulseArithmetic.prune_positive count astate in
@@ -1085,8 +1186,11 @@ module WeakPtr = struct
       in
       write path location this ~value ~count ~desc astate
     in
-    SatUnsat.to_list (astate_not_nullptr >>|| ExecutionDomain.continue)
-    @ SatUnsat.to_list (astate_nullptr >>|| ExecutionDomain.continue)
+    let not_nullptr = SatUnsat.to_list (astate_not_nullptr >>|| ExecutionDomain.continue) in
+    (* the pointer of an owning copy is taken not to be null, as when the program tests it *)
+    if Option.exists (copy_owns shared astate) ~f:Fn.id && not (List.is_empty not_nullptr) then
+      not_nullptr
+    else not_nullptr @ SatUnsat.to_list (astate_nullptr >>|| ExecutionDomain.continue)
 
 
   let from_shared this shared ~desc : model_no_non_disj =
