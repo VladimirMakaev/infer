@@ -38,6 +38,10 @@ val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list ->
     no-argument [lock] and [unlock] methods, for a tracked guard with an empty lock-state summary.
     Other ordinary annotated methods keep their body semantics. *)
 
+val is_empty_guard_construct : Procname.t -> HilExp.t list -> bool
+(** A call to the constructor of a built-in scope guard that leaves it owning no lock: without a
+    mutex, or with [std::defer_lock]. *)
+
 val is_guard_type : Tenv.t -> Typ.name -> bool
 (** A built-in scope guard or a class annotated [scoped_lockable]. Uses the same built-in list and
     unmodelled-mutex exclusion as guard construction. This says nothing about an instance's state.

@@ -112,6 +112,8 @@ module Clang : sig
   val lock_type_recursion : QualifiedCppName.t -> bool option
 
   val is_guard_type : Typ.name -> bool
+
+  val is_empty_guard_construct : Procname.t -> HilExp.t list -> bool
 end = struct
   type lock_model =
     { classname: string [@default ""]
@@ -373,11 +375,11 @@ end = struct
 
   let is_scoped_lock_constructor = mk_matcher ["std::scoped_lock::scoped_lock"]
 
-  let is_adopt_lock_tag =
-    let matcher = QualifiedCppName.Match.of_fuzzy_qual_names ["std::adopt_lock_t"] in
+  let is_lock_tag tag_type =
+    let matcher = QualifiedCppName.Match.of_fuzzy_qual_names [tag_type] in
     function
     | HilExp.AccessExpression access_exp -> (
-      (* the tag is passed by value, as (the address of) a temporary copy of [std::adopt_lock] *)
+      (* the tag is passed by value, as (the address of) a temporary copy of the tag constant *)
       match HilExp.AccessExpression.get_base access_exp with
       | _, {desc= Tstruct name | Tptr ({desc= Tstruct name}, _)} ->
           QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name)
@@ -386,6 +388,10 @@ end = struct
     | _ ->
         false
 
+
+  let is_adopt_lock_tag = is_lock_tag "std::adopt_lock_t"
+
+  let is_defer_lock_tag = is_lock_tag "std::defer_lock_t"
 
   (** Unlike the other guards, [std::scoped_lock] takes any number of mutexes, optionally preceded
       by [std::adopt_lock] when they are already held. Otherwise it acquires them all at once, with
@@ -600,6 +606,22 @@ end = struct
     else if is_guard_destructor pname then make_guard_destructor pname actuals
     else if is_guard_trylock pname then make_guard_trylock pname actuals
     else get_capability_lock_effect pname actuals
+
+
+  (* the built-in guard constructors that leave the guard owning no lock: the one without a mutex,
+     whose lock effect is none, and the one taking [std::defer_lock] *)
+  let is_empty_guard_construct pname actuals =
+    is_guard_constructor pname
+    && (not (is_scoped_lock_constructor pname))
+    && (not (is_locked_ptr_of_unmodelled_mutex pname))
+    &&
+    match actuals with
+    | [_guard] ->
+        true
+    | [_guard; _lock; tag] ->
+        is_defer_lock_tag tag
+    | _ ->
+        false
 end
 
 module Java : sig
@@ -830,6 +852,8 @@ let runs_on_ui_thread tenv pname =
 
 
 let get_scoped_capability_lock_effect = Clang.get_scoped_capability_lock_effect
+
+let is_empty_guard_construct = Clang.is_empty_guard_construct
 
 let is_guard_type tenv typename =
   Clang.is_guard_type typename

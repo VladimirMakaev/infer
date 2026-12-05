@@ -176,6 +176,11 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** The guards known to own no lock, among the local guards whose whole lifetime the analysis can
+    follow: constructed without a mutex or with [std::defer_lock], unlocked, or moved from such a
+    guard. Intersected at joins, and never part of a summary. *)
+module EmptyGuards : AbstractDomain.InvertedSetS with type elt = Var.t
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +193,8 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; empty_guards: EmptyGuards.t }
 
 include AbstractDomain.S with type t := t
 
