@@ -11,6 +11,7 @@ module AbstractValue = PulseAbstractValue
 module Access = PulseAccess
 module Atom = PulseFormulaAtom
 module Term = PulseFormulaTerm
+module LinArith = PulseFormulaLinArit
 module Invalidation = PulseInvalidation
 module Attribute = PulseAttribute
 module T = PulseSummaryExport.Testing
@@ -1047,4 +1048,420 @@ let%test_module "every Pulse constructor the export maps" =
         awaitable -> (not exported)
         file descriptor -> file_descriptor
         |}]
+  end )
+
+
+let%test_module "bounds of the numbering (section 12.3)" =
+  ( module struct
+    (* every export of [build] under two creation orders, each with every edge list reversed *)
+    let outputs build =
+      List.concat_map
+        [ ["slot"; "s"; "x1"; "x2"; "x3"; "y1"; "y2"; "y3"; "t1"; "t2"; "u1"; "u2"]
+        ; ["u2"; "u1"; "t2"; "t1"; "y3"; "y2"; "y1"; "x3"; "x2"; "x1"; "s"; "slot"] ]
+        ~f:(fun order ->
+          [ isolated (fun () -> S.string_of_disjunct (build ~order ~rev:false))
+          ; isolated (fun () -> S.string_of_disjunct (build ~order ~rev:true)) ] )
+
+
+    (* f(struct s *p) with two disconnected components of three interchangeable internal values,
+       x1 + x2 + x3 = 5 and y1 + y2 + y3 = 7: the constants tell the components apart, nothing tells
+       the values of one apart *)
+    let two_triples ~order ~rev =
+      let v = lookup (fresh order) in
+      let formula =
+        let sum3 a b c t1 t2 k phi =
+          let* phi =
+            PulseFormula.and_equal_binop (v t1) (PlusA None) (operand (v a)) (operand (v b)) phi
+          in
+          let* phi =
+            PulseFormula.and_equal_binop (v t2) (PlusA None) (operand (v t1)) (operand (v c)) phi
+          in
+          let* phi = PulseFormula.and_equal (operand (v t2)) (int_operand k) phi in
+          phi
+        in
+        sum3 "x1" "x2" "x3" "t1" "t2" 5 PulseFormula.ttrue |> sum3 "y1" "y2" "y3" "u1" "u2" 7
+      in
+      T.disjunct (ctx ())
+        ~roots:[(formal 0, v "slot", `Pre)]
+        ~pre_edges:(maybe_rev ~rev [(v "slot", Access.Dereference, v "s")])
+        ~post_edges:[] ~formula ~post_attrs:[] ~named_by_issue:[]
+
+
+    let marked s = String.is_substring s ~substring:"\"analysis_order\":true"
+
+    (* the four raw orders agree on marking, and give one export when it is not marked *)
+    let agree outs =
+      let first = List.hd_exn outs in
+      if List.for_all outs ~f:marked then `Marked
+      else if List.for_all outs ~f:(String.equal first) then `Canonical
+      else `Disagree
+
+
+    let%expect_test
+        "the work budget falls back for the whole disjunct, the same under every raw order" =
+      (* review r1 of H6: falling back from the component that exhausts the budget onwards would let
+         the raw order of the components decide which values stay canonical. For one analysis (one
+         creation order), the raw orders of the export (the hidden reverse option) and of the edge
+         lists all mark the disjunct below the work it is charged, and give one canonical export at
+         it. Two creation orders are two analyses: Pulse keeps the system in another basis, which
+         the work before the search reads, so only their canonical exports must agree *)
+      let variants order w =
+        T.with_bounds {T.default_bounds with max_work= w} (fun () ->
+            List.concat_map [false; true] ~f:(fun reversed ->
+                List.map [false; true] ~f:(fun rev ->
+                    let export () = S.string_of_disjunct (two_triples ~order ~rev) in
+                    isolated (fun () ->
+                        if reversed then T.with_raw_order_reversed export else export () ) ) ) )
+      in
+      let orders =
+        [ ["slot"; "s"; "x1"; "x2"; "x3"; "y1"; "y2"; "y3"; "t1"; "t2"; "u1"; "u2"]
+        ; ["u2"; "u1"; "t2"; "t1"; "y3"; "y2"; "y1"; "x3"; "x2"; "x1"; "s"; "slot"] ]
+      in
+      let charged order =
+        let rec search lo hi =
+          if lo >= hi then lo
+          else
+            let mid = (lo + hi) / 2 in
+            if Poly.equal (agree (variants order mid)) `Canonical then search lo mid
+            else search (mid + 1) hi
+        in
+        search 0 Int.max_value
+      in
+      let consistent order =
+        let c = charged order in
+        List.for_all [0; c / 4; c / 2; c - 1] ~f:(fun w -> List.for_all (variants order w) ~f:marked)
+        && Poly.equal (agree (variants order c)) `Canonical
+      in
+      F.printf
+        "per analysis, marked below the charge and one canonical export at it: %b; the analyses' \
+         canonical exports agree: %b@\n"
+        (List.for_all orders ~f:consistent)
+        (Poly.equal
+           (agree (List.concat_map orders ~f:(fun order -> variants order Int.max_value)))
+           `Canonical ) ;
+      [%expect
+        {| per analysis, marked below the charge and one canonical export at it: true; the analyses' canonical exports agree: true |}]
+
+
+    let%expect_test
+        "the memos change no output: none (a cap of 0 keeps nothing), a few entries, the default" =
+      let under memo =
+        T.with_bounds {T.default_bounds with max_memo= memo} (fun () -> outputs two_triples)
+      in
+      let all = List.concat_map [0; 600; T.default_bounds.max_memo] ~f:under in
+      let first = List.hd_exn all in
+      F.printf "identical: %b, marked: %b@\n"
+        (List.for_all all ~f:(String.equal first))
+        (marked first) ;
+      [%expect {| identical: true, marked: false |}]
+
+
+    let%expect_test
+        "a row component over the gate: the analysis's order, its rows as Pulse keeps them" =
+      let outs =
+        T.with_bounds {T.default_bounds with max_block_vars= 2} (fun () -> outputs two_triples)
+      in
+      F.printf "every raw order marks it: %b@\n%s@\n"
+        (Poly.equal (agree outs) `Marked)
+        (List.hd_exn outs) ;
+      [%expect
+        {|
+        every raw order marks it: true
+        {"analysis_order":true,"kind":{"ok":true},"path_condition":{"atoms":[{"eq":[{"int":"0"},{"lin":{"terms":[["-1",{"v":6}],["-1",{"v":7}],["1",{"v":10}]]}}]},{"eq":[{"int":"0"},{"lin":{"terms":[["-1",{"v":9}],["1",{"v":3}],["1",{"v":4}]]}}]},{"eq":[{"int":"5"},{"lin":{"terms":[["1",{"v":5}],["1",{"v":9}]]}}]},{"eq":[{"int":"7"},{"lin":{"terms":[["1",{"v":10}],["1",{"v":8}]]}}]}]},"values":[{"id":1,"path":{"root":{"formal":0}},"post_unknown":[{"deref":true}],"pre_edges":[[{"deref":true},2]],"type":{"desc":{"ptr":{"desc":{"ptr":{"desc":{"record":"struct s"}}}}}}},{"id":2,"nullness":"unconstrained","path":{"root":{"formal":0},"steps":[{"deref":true}]},"type":{"desc":{"ptr":{"desc":{"record":"struct s"}}}}},{"id":3,"rational":true},{"id":4,"rational":true},{"id":5,"rational":true},{"id":6,"rational":true},{"id":7,"rational":true},{"id":8,"rational":true},{"id":9,"rational":true},{"id":10,"rational":true}]}
+        |}]
+
+
+    let%expect_test "a tied component over the gate: the analysis's order" =
+      let outs =
+        T.with_bounds {T.default_bounds with max_component= 2} (fun () -> outputs two_triples)
+      in
+      F.printf "every raw order marks it: %b@\n" (Poly.equal (agree outs) `Marked) ;
+      [%expect {| every raw order marks it: true |}]
+
+
+    let%expect_test
+        "over the gate, a coefficient beyond 2^53 is written as Pulse keeps it, as a string" =
+      (* review r2 of H6: unreduced rows still satisfy the JSON subset (section 3): coefficients and
+         constants are strings *)
+      let build ~order ~rev =
+        let v = lookup (fresh order) in
+        let big = PulseFormula.ConstOperand (Cint (IntLit.of_string "1180591620717411303424")) in
+        let formula =
+          let* phi =
+            PulseFormula.and_equal_binop (v "t1") (PlusA None)
+              (operand (v "x1"))
+              (operand (v "x2"))
+              PulseFormula.ttrue
+          in
+          let* phi = PulseFormula.and_equal (operand (v "t1")) big phi in
+          phi
+        in
+        T.disjunct (ctx ())
+          ~roots:[(formal 0, v "slot", `Pre)]
+          ~pre_edges:(maybe_rev ~rev [(v "slot", Access.Dereference, v "s")])
+          ~post_edges:[] ~formula ~post_attrs:[] ~named_by_issue:[]
+      in
+      let outs =
+        T.with_bounds {T.default_bounds with max_block_vars= 1} (fun () -> outputs build)
+      in
+      let first = List.hd_exn outs in
+      F.printf "every raw order marks it: %b; the constant written: %b@\n"
+        (Poly.equal (agree outs) `Marked)
+        (String.is_substring first ~substring:"\"1180591620717411303424\"") ;
+      [%expect {| every raw order marks it: true; the constant written: true |}]
+
+
+    let%expect_test
+        "the work charged for a fact does not depend on Pulse's ids: every permutation of the ids \
+         of x, y and z in x + 2y - 4z <> 5 is charged the same" =
+      (* review r2 of H6: a size read off the fact's text with every value named alike depended on
+         the order Pulse keeps the variables in, which follows their ids. The least budget at which
+         an order numbers the values canonically is the work it is charged. *)
+      let charged names =
+        let v = lookup (fresh (["p"] @ names)) in
+        let affine =
+          LinArith.add
+            (LinArith.of_var (v "x"))
+            (LinArith.add
+               (LinArith.mult (Q.of_int 2) (LinArith.of_var (v "y")))
+               (LinArith.mult (Q.of_int (-4)) (LinArith.of_var (v "z"))) )
+        in
+        let canonical w =
+          T.with_bounds {T.default_bounds with max_work= w} (fun () ->
+              not
+                (snd
+                   (numbering
+                      ~roots:[(formal 0, v "p", `Pre)]
+                      ~atoms:[Atom.NotEqual (Term.Linear affine, Term.Const (Q.of_int 5))]
+                      ~values:[v "x"; v "y"; v "z"]
+                      () ) ) )
+        in
+        let rec search lo hi =
+          if lo >= hi then lo
+          else
+            let mid = (lo + hi) / 2 in
+            if canonical mid then search lo mid else search (mid + 1) hi
+        in
+        search 0 1_000_000
+      in
+      let charges =
+        List.map ~f:charged
+          [ ["x"; "y"; "z"]
+          ; ["x"; "z"; "y"]
+          ; ["y"; "x"; "z"]
+          ; ["y"; "z"; "x"]
+          ; ["z"; "x"; "y"]
+          ; ["z"; "y"; "x"] ]
+      in
+      F.printf "one charge for every permutation: %b; charged more than 0: %b@\n"
+        (List.for_all charges ~f:(Int.equal (List.hd_exn charges)))
+        (List.hd_exn charges > 0) ;
+      [%expect {| one charge for every permutation: true; charged more than 0: true |}]
+
+
+    let%expect_test
+        "GPT's case: x + 2y - 4z <> 5 and z + 2y - 4x <> 5 over values allocated in one order are \
+         charged the same" =
+      (* review r2 of H6: the text-based size gave 83 and 85 bytes per fact here, 516 and 528 units,
+         so at a budget of 516 the first was canonical and the second marked *)
+      let outcome coeffs w =
+        let v = lookup (fresh ["p"; "v1"; "v2"; "v3"]) in
+        let affine =
+          List.fold coeffs ~init:(LinArith.of_q Q.zero) ~f:(fun acc (name, c) ->
+              LinArith.add acc (LinArith.mult (Q.of_int c) (LinArith.of_var (v name))) )
+        in
+        T.with_bounds {T.default_bounds with max_work= w} (fun () ->
+            snd
+              (numbering
+                 ~roots:[(formal 0, v "p", `Pre)]
+                 ~atoms:[Atom.NotEqual (Term.Linear affine, Term.Const (Q.of_int 5))]
+                 ~values:[v "v1"; v "v2"; v "v3"]
+                 () ) )
+      in
+      F.printf "one outcome for every budget up to 1000: %b@\n"
+        (List.for_all (List.init 1001 ~f:Fn.id) ~f:(fun w ->
+             Bool.equal
+               (outcome [("v1", 1); ("v2", 2); ("v3", -4)] w)
+               (outcome [("v3", 1); ("v2", 2); ("v1", -4)] w) ) ) ;
+      [%expect {| one outcome for every budget up to 1000: true |}]
+
+
+    let%expect_test
+        "a signature is charged its block's reductions, however the memos fare: 64 equalities over \
+         128 values" =
+      (* review r2 of H6: rows times values undercharged a projection that misses the memo (two
+         reductions, every pivot against every row), so a 64 x 128 block ran 213 times slower per
+         unit than the measured envelope *)
+      let v = lookup (fresh (List.init 128 ~f:(fun i -> F.asprintf "v%d" i))) in
+      let row i =
+        let x j = LinArith.of_var (v (F.asprintf "v%d" j)) in
+        Atom.Equal
+          ( Term.Linear
+              (LinArith.add (x i)
+                 (LinArith.add
+                    (LinArith.mult (Q.of_int 2) (x (64 + i)))
+                    (x (64 + ((i + 1) mod 64))) ) )
+          , Term.Const (Q.of_int i) )
+      in
+      let work = T.signature_block_work (List.init 64 ~f:row) in
+      F.printf "charged at least two reductions of rank 64 over 64 rows and 129 columns: %b@\n"
+        (work >= 2 * 64 * 64 * 129) ;
+      [%expect {| charged at least two reductions of rank 64 over 64 rows and 129 columns: true |}]
+
+
+    let%expect_test
+        "a block's charge does not depend on the raw order: x + 2^61 y + 3 z = 0 reduced for x or \
+         for z" =
+      (* review r2 of H6: weighing a reduction by its reduced block's largest number read the basis
+         the raw order picks (pivot x: 1, 2^61 and 3, 63 bits; pivot z: 2^61/3, 64 bits), so the
+         charge crossed a word boundary in one order only *)
+      let v = lookup (fresh ["x"; "y"; "z"]) in
+      let atoms =
+        [ Atom.Equal
+            ( Term.Linear
+                (LinArith.add
+                   (LinArith.of_var (v "x"))
+                   (LinArith.add
+                      (LinArith.mult
+                         (Q.of_bigint (Z.shift_left Z.one 61))
+                         (LinArith.of_var (v "y")) )
+                      (LinArith.mult (Q.of_int 3) (LinArith.of_var (v "z"))) ) )
+            , Term.Const Q.zero ) ]
+      in
+      let forward = T.signature_block_work atoms in
+      let reversed = T.with_raw_order_reversed (fun () -> T.signature_block_work atoms) in
+      F.printf "the same charge in both raw orders: %b@\n" (Int.equal forward reversed) ;
+      [%expect {| the same charge in both raw orders: true |}]
+
+
+    (* a dense block: [rows] equalities over [cols] values, every coefficient drawn from
+       [-2^bits, 2^bits] by a fixed linear congruential generator *)
+    let dense ~rows ~cols ~bits ~seed =
+      let v = lookup (fresh (List.init cols ~f:(fun i -> F.asprintf "w%d" i))) in
+      let state = ref (Z.of_int seed) in
+      let modulus = Z.shift_left Z.one 64 in
+      let a = Z.of_string "6364136223846793005" and c = Z.of_string "1442695040888963407" in
+      let range = Z.shift_left Z.one (bits + 1) and offset = Z.shift_left Z.one bits in
+      let draw () =
+        state := Z.erem (Z.add (Z.mul !state a) c) modulus ;
+        Z.sub (Z.erem (Z.shift_right !state 3) range) offset
+      in
+      List.init rows ~f:(fun _ ->
+          let lin =
+            List.fold (List.init cols ~f:Fn.id) ~init:(LinArith.of_q Q.zero) ~f:(fun acc j ->
+                LinArith.add acc
+                  (LinArith.mult (Q.of_bigint (draw ())) (LinArith.of_var (v (F.asprintf "w%d" j)))) )
+          in
+          Atom.Equal (Term.Linear lin, Term.Const (Q.of_bigint (draw ()))) )
+
+
+    let%expect_test
+        "the charge covers the work the reductions count: signatures and the reductions before the \
+         search, on dense blocks small and large, with small and wide numbers" =
+      (* review r2 of H6: the charge must be an upper bound of the work done, each rational operation
+         weighed by its operands' sizes in words (Testing.count_work), whatever the coefficients
+         grow to; GPT's probes were a 64 x 128 block with small coefficients and a 24 x 48 one with
+         180-bit coefficients *)
+      List.iter
+        [ ("64 x 128, 2-bit", dense ~rows:64 ~cols:128 ~bits:2 ~seed:1)
+        ; ("24 x 48, 180-bit", dense ~rows:24 ~cols:48 ~bits:180 ~seed:2)
+        ; ("16 x 32, 60-bit", dense ~rows:16 ~cols:32 ~bits:60 ~seed:3)
+        ; ("40 x 40, 8-bit", dense ~rows:40 ~cols:40 ~bits:8 ~seed:4)
+        ; ("8 x 200, 1-bit", dense ~rows:8 ~cols:200 ~bits:1 ~seed:5)
+        ; ( "(2^4096 + 1)/2^65536 x + y = 0 (GPT's)"
+          , let v = lookup (fresh ["x"; "y"]) in
+            let wide =
+              Q.div
+                (Q.of_bigint (Z.succ (Z.shift_left Z.one 4096)))
+                (Q.of_bigint (Z.shift_left Z.one 65536))
+            in
+            [ Atom.Equal
+                ( Term.Linear
+                    (LinArith.add
+                       (LinArith.mult wide (LinArith.of_var (v "x")))
+                       (LinArith.of_var (v "y")) )
+                , Term.Const Q.zero ) ] )
+        ; ( "2^-4096 x + 2^-4096 y = 0 (GPT's)"
+          , let v = lookup (fresh ["x"; "y"]) in
+            let tiny = Q.div Q.one (Q.of_bigint (Z.shift_left Z.one 4096)) in
+            [ Atom.Equal
+                ( Term.Linear
+                    (LinArith.add
+                       (LinArith.mult tiny (LinArith.of_var (v "x")))
+                       (LinArith.mult tiny (LinArith.of_var (v "y"))) )
+                , Term.Const Q.zero ) ] ) ]
+        ~f:(fun (what, atoms) ->
+          let signatures = T.signature_check atoms in
+          let initial_charged, initial_counted = T.initial_check atoms in
+          F.printf "%s: signature charge >= work: %b; before the search: %b@\n" what
+            (List.for_all signatures ~f:(fun (charged, counted) -> charged >= counted))
+            (initial_charged >= initial_counted) ) ;
+      [%expect
+        {|
+        64 x 128, 2-bit: signature charge >= work: true; before the search: true
+        24 x 48, 180-bit: signature charge >= work: true; before the search: true
+        16 x 32, 60-bit: signature charge >= work: true; before the search: true
+        40 x 40, 8-bit: signature charge >= work: true; before the search: true
+        8 x 200, 1-bit: signature charge >= work: true; before the search: true
+        (2^4096 + 1)/2^65536 x + y = 0 (GPT's): signature charge >= work: true; before the search: true
+        2^-4096 x + 2^-4096 y = 0 (GPT's): signature charge >= work: true; before the search: true
+        |}]
+
+
+    let%expect_test
+        "a number wider than the input bound is not computed with: the disjunct keeps the \
+         analysis's order" =
+      let v = lookup (fresh ["x"; "y"]) in
+      let atom q =
+        Atom.Equal
+          ( Term.Linear
+              (LinArith.add (LinArith.mult q (LinArith.of_var (v "x"))) (LinArith.of_var (v "y")))
+          , Term.Const Q.zero )
+      in
+      F.printf "a 65,537-bit denominator: %b; 2^-4096: %b@\n"
+        (T.input_too_wide
+           [ atom
+               (Q.div
+                  (Q.of_bigint (Z.succ (Z.shift_left Z.one 4096)))
+                  (Q.of_bigint (Z.shift_left Z.one 65536)) ) ] )
+        (T.input_too_wide [atom (Q.div Q.one (Q.of_bigint (Z.shift_left Z.one 4096)))]) ;
+      [%expect {| a 65,537-bit denominator: true; 2^-4096: false |}]
+
+
+    (* x_1/p_1 + ... + x_n/p_n = 0 over pairwise coprime denominators of about 200 bits: clearing it
+       multiplies them all together *)
+    let coprime_row n =
+      let v = lookup (fresh (List.init n ~f:(fun i -> F.asprintf "c%d" i))) in
+      let primes =
+        List.fold (List.init n ~f:Fn.id)
+          ~init:([], Z.shift_left Z.one 200)
+          ~f:(fun (acc, p) _ ->
+            let p = Z.nextprime p in
+            (p :: acc, p) )
+        |> fst |> List.rev
+      in
+      [ Atom.Equal
+          ( Term.Linear
+              (List.foldi primes ~init:(LinArith.of_q Q.zero) ~f:(fun i acc p ->
+                   LinArith.add acc
+                     (LinArith.mult
+                        (Q.div Q.one (Q.of_bigint p))
+                        (LinArith.of_var (v (F.asprintf "c%d" i))) ) ) )
+          , Term.Const Q.zero ) ]
+
+
+    let%expect_test
+        "reading the rows meets no number wider than the input bound: a row whose denominators \
+         multiply past it is not read at all" =
+      (* review r2 of H6: 160 terms with small coprime denominators passed the width of each number
+         and built a 33,919-bit multiple before falling back *)
+      let wide = coprime_row 160 and narrow = coprime_row 60 in
+      let charged, counted = T.initial_check narrow in
+      F.printf
+        "160 terms kept from reading: %b; 60 terms read: %b; widest number within the bound and \
+         charge >= work: %b@\n"
+        (T.input_too_wide wide)
+        (not (T.input_too_wide narrow))
+        (T.widest_reading narrow <= T.default_bounds.max_input_bits && charged >= counted) ;
+      [%expect {| 160 terms kept from reading: true; 60 terms read: true; widest number within the bound and charge >= work: true |}]
   end )

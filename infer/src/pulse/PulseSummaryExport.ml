@@ -183,6 +183,31 @@ let lin_side (t : Term.t) =
 (** a constraint of the path condition, kept in Pulse's values until values are numbered *)
 type fact = Atom of Atom.t | Kind of Term.t * Typ.ikind [@@deriving compare]
 
+(** a fact's size for the work bound (section 12.3): its terms, and the bits of its coefficients and
+    constants; it does not depend on Pulse's ids or on the order it keeps variables in *)
+let fact_size fact =
+  let qbits q = Z.numbits (Q.num q) + Z.numbits (Q.den q) in
+  let rec term_size (t : Term.t) =
+    let own =
+      match t with
+      | Const q ->
+          1 + qbits q
+      | Linear l ->
+          let vs, k = linarith_parts l in
+          1 + qbits k + List.fold vs ~init:0 ~f:(fun acc (_, c) -> acc + 1 + qbits c)
+      | String str ->
+          1 + String.length str
+      | _ ->
+          1
+    in
+    Term.fold_map_direct_subterms t ~init:own ~f:(fun acc t' -> (acc + term_size t', t')) |> fst
+  in
+  match fact with
+  | Atom a ->
+      Atom.fold_terms a ~init:1 ~f:(fun acc t -> acc + term_size t)
+  | Kind (t, _) ->
+      1 + term_size t
+
 let atom ~name (a : Atom.t) : J.atom =
   let mk op l r =
     match op with
@@ -279,19 +304,61 @@ let row_is_zero r = VMap.is_empty r.coeffs
 
 let row_is_null r = row_is_zero r && Q.equal r.k Q.zero
 
-let row_scale c r = {coeffs= VMap.map (Q.mul c) r.coeffs; k= Q.mul c r.k}
+(** for the tests only: the work the reductions do, each rational operation weighed by the product of
+    its operands' sizes in 64-bit words (section 12.3's work units are checked against it) *)
+let counted_work : int ref option ref = ref None
+
+(** for the tests only: the most bits of a numerator or denominator an operation met *)
+let widest_operand = ref 0
+
+let words q = 1 + ((Z.numbits (Q.num q) + Z.numbits (Q.den q)) / 64)
+
+(** work units add up without overflow: past [max_int] they stay there *)
+let ( +| ) a b = if a > Int.max_value - b then Int.max_value else a + b
+
+let count a b =
+  match !counted_work with
+  | Some n ->
+      n := !n + (words a * words b) ;
+      List.iter [a; b] ~f:(fun q ->
+          widest_operand :=
+            max !widest_operand (max (Z.numbits (Q.num q)) (Z.numbits (Q.den q))) )
+  | None ->
+      ()
+
+let row_scale c r =
+  let mul x =
+    count c x ;
+    Q.mul c x
+  in
+  {coeffs= VMap.map mul r.coeffs; k= mul r.k}
+
 
 let row_sub r1 r2 =
+  let sub a b =
+    count a b ;
+    Q.sub a b
+  in
   { coeffs=
       VMap.merge
         (fun _ c1 c2 ->
-          let c = Q.sub (Option.value c1 ~default:Q.zero) (Option.value c2 ~default:Q.zero) in
+          let c = sub (Option.value c1 ~default:Q.zero) (Option.value c2 ~default:Q.zero) in
           if Q.equal c Q.zero then None else Some c )
         r1.coeffs r2.coeffs
-  ; k= Q.sub r1.k r2.k }
+  ; k= sub r1.k r2.k }
 
 
 let row_coeff r v = VMap.find_opt v r.coeffs |> Option.value ~default:Q.zero
+
+(** a row multiplied by the least common multiple of its denominators: integer entries, the same
+    equation *)
+let row_cleared r =
+  let lcm acc q =
+    count (Q.of_bigint acc) (Q.of_bigint (Q.den q)) ;
+    Z.lcm acc (Q.den q)
+  in
+  let m = VMap.fold (fun _ c acc -> lcm acc c) r.coeffs (lcm Z.one r.k) in
+  if Z.equal m Z.one then r else row_scale (Q.of_bigint m) r
 
 (** the linear equality a fact states, if it states one between two linear sides: the values written
     as constants ([consts]) are folded into the constant *)
@@ -303,11 +370,16 @@ let row_of_fact ~consts fact =
         let row =
           List.fold
             (cl @ List.map cr ~f:(fun (v, c) -> (v, Q.neg c)))
-            ~init:{coeffs= VMap.empty; k= Q.sub kr kl}
+            ~init:
+              ( count kr kl ;
+                {coeffs= VMap.empty; k= Q.sub kr kl} )
             ~f:(fun row (v, c) ->
               match VMap.find_opt v consts with
               | Some q ->
-                  {row with k= Q.sub row.k (Q.mul c q)}
+                  count c q ;
+                  let cq = Q.mul c q in
+                  count row.k cq ;
+                  {row with k= Q.sub row.k cq}
               | None ->
                   row_sub row {coeffs= VMap.singleton v (Q.neg c); k= Q.zero} )
         in
@@ -342,7 +414,9 @@ let rref ~key rows =
         | None ->
             (pivots, remaining)
         | Some (i, r) ->
-            let pivot = row_scale (Q.inv (row_coeff r v)) r in
+            let c = row_coeff r v in
+            count c c ;
+            let pivot = row_scale (Q.inv c) r in
             let remaining =
               List.filteri remaining ~f:(fun j _ -> not (Int.equal i j))
               |> List.map ~f:(eliminate v pivot)
@@ -358,15 +432,191 @@ let rref ~key rows =
 (** the systems of the path condition: the linear equalities between linear sides, as the blocks of
     their row space (a block's values occur in no other block's rows; the blocks do not depend on
     the basis), each given by its rows. The other facts are returned apart. *)
-let linear_systems ~consts facts =
-  let rows, others =
-    List.partition_map facts ~f:(fun fact ->
-        match row_of_fact ~consts fact with Some row -> First row | None -> Second fact )
+(** the rows grouped by shared values (the components of the rows: a reduction never joins two), in
+    the order of their first rows, and the rows with no value *)
+let row_groups rows =
+  let parent = VTbl.create 16 in
+  let rec find v =
+    match VTbl.find_opt parent v with
+    | Some p when not (AbstractValue.equal p v) ->
+        let r = find p in
+        VTbl.replace parent v r ;
+        r
+    | _ ->
+        v
   in
-  (* any order gives the same blocks: the reduced form of a direct sum is the union of the reduced
-     forms of its summands *)
-  let reduced = rref ~key:(fun _ -> "") rows in
-  let blocks =
+  let union a b =
+    let ra = find a and rb = find b in
+    if not (AbstractValue.equal ra rb) then VTbl.replace parent ra rb
+  in
+  List.iter rows ~f:(fun row ->
+      match VMap.min_binding_opt row.coeffs with
+      | None ->
+          ()
+      | Some (v0, _) ->
+          VMap.iter (fun v _ -> union v0 v) row.coeffs ) ;
+  let groups = VTbl.create 16 and order = ref [] and constant = ref [] in
+  List.iter rows ~f:(fun row ->
+      match VMap.min_binding_opt row.coeffs with
+      | None ->
+          constant := row :: !constant
+      | Some (v0, _) ->
+          let r = find v0 in
+          if not (VTbl.mem groups r) then order := r :: !order ;
+          VTbl.add groups r row ) ;
+  (List.rev_map !order ~f:(fun r -> List.rev (VTbl.find_all groups r)), List.rev !constant)
+
+
+(** a number of the facts wider than this many bits, in its numerator or denominator, keeps the
+    whole disjunct in the analysis's order before any arithmetic is done on it (section 12.3) *)
+let input_too_wide ~max_bits ~consts facts =
+  let wide q = Z.numbits (Q.num q) > max_bits || Z.numbits (Q.den q) > max_bits in
+  let rec term_wide (t : Term.t) =
+    ( match t with
+    | Const q ->
+        wide q
+    | Linear l ->
+        let vs, k = linarith_parts l in
+        wide k || List.exists vs ~f:(fun (_, c) -> wide c)
+    | _ ->
+        false )
+    || Term.fold_map_direct_subterms t ~init:false ~f:(fun acc t' -> (acc || term_wide t', t'))
+       |> fst
+  in
+  (* reading an equality into a row adds and multiplies its numbers (and the constants of the values
+     written as constants) and clears its denominators: no number it meets has more bits than all of
+     them together *)
+  let bits q = Z.numbits (Q.num q) + Z.numbits (Q.den q) in
+  let equality_too_wide = function
+    | Atom (Equal (l, r)) -> (
+      match (lin_side l, lin_side r) with
+      | Some (cl, kl), Some (cr, kr) ->
+          List.fold (cl @ cr) ~init:(bits kl + bits kr) ~f:(fun acc (v, c) ->
+              acc + bits c + (VMap.find_opt v consts |> Option.value_map ~default:0 ~f:bits) )
+          > max_bits
+      | _ ->
+          false )
+    | _ ->
+        false
+  in
+  VMap.exists (fun _ q -> wide q) consts
+  || List.exists facts ~f:(fun fact ->
+         equality_too_wide fact
+         ||
+         match fact with
+         | Atom a ->
+             Atom.fold_terms a ~init:false ~f:(fun acc t -> acc || term_wide t)
+         | Kind (t, _) ->
+             term_wide t )
+
+
+(** the equality rows of the facts, read once for the gates, the work charged before the search,
+    the search and the file *)
+type row_reading =
+  { cleared: row list  (** every equality row, cleared of its denominators *)
+  ; others: fact list  (** the other facts *)
+  ; max_vars: int  (** the most values of a component of the rows (joined by shared values) *)
+  ; max_rows: int  (** the most rows of such a component *)
+  ; max_hadamard: int  (** the most Hadamard bits of such a component *)
+  ; hadamard_of: AbstractValue.t -> int  (** the Hadamard bits of a value's component *)
+  ; components: (int * int * int) list  (** each component's values, rows and Hadamard bits *)
+  ; reading: int
+        (** the work of reading them, whatever they hold: for each equality, (terms + 2)^2 times
+            (the words of its numbers + 1)^2, times 8 (building the row, its denominators' lcm, the
+            clearing) *) }
+
+let read_rows ~consts facts =
+  let rows, others, reading =
+    List.fold facts ~init:([], [], 0) ~f:(fun (rows, others, reading) fact ->
+        match row_of_fact ~consts fact with
+        | None ->
+            (rows, fact :: others, reading)
+        | Some row ->
+            let terms, words_in =
+              match fact with
+              | Atom (Equal (l, r)) ->
+                  let parts t =
+                    match lin_side t with Some (vs, k) -> (vs, k) | None -> ([], Q.zero)
+                  in
+                  let vl, kl = parts l and vr, kr = parts r in
+                  let vs = vl @ vr in
+                  ( List.length vs
+                  , words kl + words kr
+                    + List.fold vs ~init:0 ~f:(fun acc (v, c) ->
+                        acc + words c
+                        + (VMap.find_opt v consts |> Option.value_map ~default:0 ~f:words) ) )
+              | _ ->
+                  (0, 0)
+            in
+            let m = terms + 2 and w = words_in + 1 in
+            (row_cleared row :: rows, others, reading +| (8 * m * m * w * w)) )
+  in
+  let rows = List.rev rows and others = List.rev others in
+  let parent = VTbl.create 16 in
+  let rec find v =
+    match VTbl.find_opt parent v with
+    | Some p when not (AbstractValue.equal p v) ->
+        let r = find p in
+        VTbl.replace parent v r ;
+        r
+    | _ ->
+        v
+  in
+  let union a b =
+    let ra = find a and rb = find b in
+    if not (AbstractValue.equal ra rb) then VTbl.replace parent ra rb
+  in
+  List.iter rows ~f:(fun row ->
+      match VMap.min_binding_opt row.coeffs with
+      | None ->
+          ()
+      | Some (v0, _) ->
+          VMap.iter (fun v _ -> union v0 v) row.coeffs ) ;
+  let vars = VTbl.create 16 and nrows = VTbl.create 16 and hadamard = VTbl.create 16 in
+  (* a bound of the bits of every minor of a component's rows, all integers now (Hadamard): each row
+     adds the bits of its largest entry and half the bits of its length *)
+  List.iter rows ~f:(fun row ->
+      match VMap.min_binding_opt row.coeffs with
+      | None ->
+          ()
+      | Some (v0, _) ->
+          let r = find v0 in
+          VTbl.replace nrows r (1 + (VTbl.find_opt nrows r |> Option.value ~default:0)) ;
+          VMap.iter (fun v _ -> VTbl.replace vars v r) row.coeffs ;
+          let top =
+            VMap.fold (fun _ c m -> max m (Z.numbits (Q.num c))) row.coeffs (Z.numbits (Q.num row.k))
+          in
+          let len = 1 + VMap.cardinal row.coeffs in
+          let row_bits = top + ((Z.numbits (Z.of_int len) + 1) / 2) + 1 in
+          VTbl.replace hadamard r (row_bits + (VTbl.find_opt hadamard r |> Option.value ~default:0)) ) ;
+  let size = VTbl.create 16 in
+  VTbl.iter (fun _ r -> VTbl.replace size r (1 + (VTbl.find_opt size r |> Option.value ~default:0))) vars ;
+  let get tbl r = VTbl.find_opt tbl r |> Option.value ~default:0 in
+  { cleared= rows
+  ; others
+  ; max_vars= VTbl.fold (fun _ n m -> max m n) size 0
+  ; max_rows= VTbl.fold (fun _ n m -> max m n) nrows 0
+  ; max_hadamard= VTbl.fold (fun _ n m -> max m n) hadamard 0
+  ; hadamard_of= (fun v -> match VTbl.find_opt vars v with Some r -> get hadamard r | None -> 0)
+  ; components= VTbl.fold (fun r n acc -> (n, get nrows r, get hadamard r) :: acc) size []
+  ; reading }
+
+
+let linear_systems_of reading =
+  let rows = reading.cleared and others = reading.others in
+  (* the reduced form of a direct sum is the union of the reduced forms of its summands: each
+     component of the rows is reduced alone, so a reduction costs its component's size, not the
+     whole system's; an inconsistent component, or a row 0 = c with c <> 0, makes the whole system
+     0 = 1 as a reduction of all the rows together would *)
+  let groups, constant = row_groups rows in
+  (* the rows are cleared of their denominators (read_rows): the reduced form of a row space is the
+     same for every basis of it, and integer rows keep every number within the Hadamard bound *)
+  let reduced = List.map groups ~f:(fun rows -> rref ~key:(fun _ -> "") rows) in
+  let inconsistent =
+    List.exists constant ~f:(fun row -> not (row_is_null row))
+    || List.exists reduced ~f:(List.exists ~f:(fun row -> VMap.is_empty row.coeffs))
+  in
+  let blocks_of reduced =
     List.fold reduced ~init:[] ~f:(fun blocks row ->
         let vars = VMap.fold (fun v _ acc -> VSet.add v acc) row.coeffs VSet.empty in
         let joined, apart =
@@ -377,7 +627,19 @@ let linear_systems ~consts facts =
             (VSet.union vs bvs, brs @ rs) )
         :: apart )
   in
+  let blocks =
+    if inconsistent then
+      List.concat_map reduced ~f:(fun part ->
+          List.filter_map part ~f:(fun row ->
+              if VMap.is_empty row.coeffs then None else Some {row with k= Q.zero} )
+          |> blocks_of )
+      @ [(VSet.empty, [{coeffs= VMap.empty; k= Q.one}])]
+    else List.concat_map reduced ~f:blocks_of
+  in
   (blocks, others)
+
+
+let linear_systems ~consts facts = linear_systems_of (read_rows ~consts facts)
 
 
 (** a system's rows as atoms, reduced with the values in the order of their names: the same atoms
@@ -934,27 +1196,168 @@ type ranker =
             values keep their relative order *)
   ; facts_of: AbstractValue.t -> fact list  (** the facts besides the systems *)
   ; systems: (VSet.t * row list) list  (** the systems of linear equalities, by block *)
-  ; edges_of: AbstractValue.t -> edge_entry list  (** in, out and labelled edges *) }
+  ; edges_of: AbstractValue.t -> edge_entry list  (** in, out and labelled edges *)
+  ; work: int ref  (** the work units spent so far (section 12.3) *)
+  ; block_cost: AbstractValue.t -> int  (** a signature's work on [v]'s block, 0 outside one *)
+  ; fact_cost: AbstractValue.t -> int  (** the size of [v]'s facts *)
+  ; block_of: AbstractValue.t -> (VSet.t * row list) option  (** [v]'s block, if any *)
+  ; hadamard_of: AbstractValue.t -> int
+        (** the Hadamard bits of [v]'s row component, read off Pulse's rows *) }
+
+(** a reduction's work, whatever the memos hold: its elimination steps, the rank (a reduced block's
+    rows) times the rows times the columns (the values and the constant), each weighed by the
+    Hadamard bits of the block's row component in 64-bit words (they bound every number the
+    reduction meets, and are read off Pulse's own rows, so they do not depend on the raw order) *)
+let elimination_cost ~hadamard ~rows ~rank ~columns =
+  (* at most [rank] pivots, each scaled and eliminated from every other row (a scaling and a
+     subtraction per column); every number met has at most 2H bits per numerator and denominator,
+     and a product before reduction twice that, so an operation costs at most twice the square of
+     the words of 2H bits *)
+  let w = 1 + (2 * hadamard / 64) in
+  2 * rank * columns * (1 + (2 * rows) + (2 * rank)) * w * w
+
+
+let reduction_cost ~hadamard_of (vars, rows) =
+  let r = List.length rows in
+  elimination_cost ~hadamard:(hadamard_of (VSet.min_elt vars)) ~rows:r ~rank:r
+    ~columns:(VSet.cardinal vars + 1)
+
+
+(** the blocks the values touch, each once *)
+let touched_blocks ranker values =
+  let seen = VTbl.create 16 in
+  List.filter_map values ~f:(fun v ->
+      match ranker.block_of v with
+      | Some ((vars, _) as block) ->
+          let key = VSet.min_elt vars in
+          if VTbl.mem seen key then None
+          else (
+            VTbl.replace seen key () ;
+            Some block )
+      | None ->
+          None )
 
 (** [decoration v]: what the file writes for [v] besides its path, edges and facts (attributes,
     whether the issue names it): two values it tells apart are never treated as interchangeable. A
     signature is followed by the decoration, so that the decoration only splits values whose
     signatures are equal. *)
-let make_ranker graph ~values ~decoration =
+(** {2 Bounds of the canonical numbering (section 12.3)}
+
+    The search is bounded by structural work and gated by size; a disjunct over a bound is numbered
+    in the analysis's order and marked [analysis_order]. A work unit is a value ranked or a step of a
+    named value's minimal path (squared), per refinement; a value, a unit of a fact's size or an edge
+    read by a signature; and an elimination step of a block's reduction (rank times rows times
+    columns, weighed by the Hadamard bits of the block's row component), two per signature and one
+    per block a leaf key touches; memo hits included; and the work before the search (the gate's
+    reading, each row component reduced twice: once shared, once written). The work bound is the largest canonical disjunct of the measured
+    corpus, the size gates at least four times it (section 15). *)
+
+type bounds =
+  { max_work: int  (** work units per disjunct *)
+  ; max_values: int  (** values to number *)
+  ; max_block_vars: int  (** values of a component of the linear equalities' rows *)
+  ; max_block_rows: int  (** rows of such a component *)
+  ; max_hadamard: int  (** bits of a Hadamard bound of such a component's minors *)
+  ; max_component: int  (** values of a tied component *)
+  ; max_memo: int  (** bytes of the memos, as estimated *)
+  ; max_input_bits: int  (** bits of a number of the facts, numerator or denominator *) }
+
+let default_bounds =
+  { max_work= 3_260_000_000_000
+  ; max_values= 16_384
+  ; max_block_vars= 320
+  ; max_block_rows= 320
+  ; max_hadamard= 16_384
+  ; max_component= 160
+  ; max_memo= 512 * 1024 * 1024
+  ; max_input_bits= 16_384 }
+
+
+let bounds = ref default_bounds
+
+exception Out_of_work
+
+(** the components of the rows of the systems of linear equalities by shared values (a reduced
+    block lies inside one: reduction never joins two), as their largest number of values, of rows,
+    and of bits of a Hadamard bound of their minors: what the size gate reads before any reduction *)
+(** the work done before the search, charged to the same budget: the gate's reading of the facts and
+    values, the clearing of every row's denominators, and each row component reduced twice (once
+    for the search and the file, once more when its blocks are written under the final ids) *)
+let initial_work graph (reading : row_reading) ~named ~values =
+  1 + List.length graph.facts + VMap.cardinal named + List.length values +| reading.reading
+  +| List.fold reading.components ~init:0 ~f:(fun acc (vars, rows, hadamard) ->
+      let once = elimination_cost ~hadamard ~rows ~rank:(min rows vars) ~columns:(vars + 1) in
+      acc +| once +| once )
+
+
+(** the size gate (section 12.3): more values to number than the bound, or a component of the
+    systems' rows above the bound in values, rows or Hadamard bits *)
+let over_gate (reading : row_reading) ~named ~values =
+  let b = !bounds in
+  VMap.cardinal named + List.length values > b.max_values
+  || reading.max_vars > b.max_block_vars
+  || reading.max_rows > b.max_block_rows
+  || reading.max_hadamard > b.max_hadamard
+
+
+(** the analysis's order: every value to number, by raw id (section 12.3, a disjunct over a bound) *)
+let analysis_order_ranks ~named ~values =
+  let named = VMap.fold (fun v _ acc -> v :: acc) named [] in
+  List.dedup_and_sort ~compare:raw_compare (named @ values)
+  |> List.foldi ~init:VMap.empty ~f:(fun i acc v -> VMap.add v (i + 1) acc)
+
+
+let make_ranker ?reading ?systems ?(initial_work = 0) graph ~values ~decoration =
+  let (reading : row_reading) =
+    match reading with Some r -> r | None -> read_rows ~consts:graph.consts graph.facts
+  in
   let named_set =
     let _, visited = bfs ~name:(fun _ -> {C.empty_term with v= Some 0}) graph in
     VMap.fold (fun v _ acc -> VSet.add v acc) visited VSet.empty
   in
   let all = List.dedup_and_sort ~compare:raw_compare (VSet.elements named_set @ values) in
-  let systems, others = linear_systems ~consts:graph.consts graph.facts in
+  let n_all = List.length all in
+  let work = ref initial_work in
+  let systems, others =
+    match systems with
+    | Some systems ->
+        systems
+    | None ->
+        linear_systems_of reading
+  in
+  let hadamard_of = reading.hadamard_of in
   let facts_tbl = VTbl.create 16 in
+  (* a value's facts' work: each fact sized once *)
+  let fact_cost = VTbl.create 16 in
   List.iter others ~f:(fun fact ->
-      VSet.iter (fun v -> VTbl.add facts_tbl v fact) (fact_vars VSet.empty fact) ) ;
+      let size = fact_size fact in
+      VSet.iter
+        (fun v ->
+          VTbl.add facts_tbl v fact ;
+          VTbl.replace fact_cost v (size + Option.value (VTbl.find_opt fact_cost v) ~default:0) )
+        (fact_vars VSet.empty fact) ) ;
   (* a value's system enters its signature by what does not depend on the basis Pulse keeps it in:
      the ranks of the block's values and the number of independent rows *)
   let system_of = VTbl.create 16 in
-  (* the reduced projections, by block, ranking and kept value *)
+  (* the reduced projections, by block, ranking and kept value; pure, so bounded by clearing *)
   let reduced_memo = Hashtbl.create (module String) in
+  (* a value's block part of its signature, by block, the block's full positional ranking and the
+     value (even untied: the part filters the rows by it and writes it -1); pure, bounded alike *)
+  let system_memo = Hashtbl.create (module String) in
+  (* one allowance for both memos: an entry larger than it is not kept, and one that does not fit
+     clears both first. A cap of 0 keeps nothing. *)
+  let memo_size = ref 0 in
+  let memo_set tbl ~cost ~key ~data =
+    let cap = !bounds.max_memo in
+    let cost = cost + String.length key in
+    if cost <= cap then (
+      if !memo_size + cost > cap then (
+        Hashtbl.clear reduced_memo ;
+        Hashtbl.clear system_memo ;
+        memo_size := 0 ) ;
+      memo_size := !memo_size + cost ;
+      Hashtbl.set tbl ~key ~data )
+  in
   List.iter systems ~f:(fun ((vars, rows) as system) ->
       ignore rows ;
       VSet.iter (fun v -> VTbl.replace system_of v system) vars ) ;
@@ -974,8 +1377,38 @@ let make_ranker graph ~values ~decoration =
         heap ) ;
   let facts_of v = find_all facts_tbl v in
   let edges_of v = find_all edges_tbl v in
+  (* a signature reduces its block twice: the relations among the values, then the projection *)
+  let block_cost v =
+    match VTbl.find_opt system_of v with
+    | Some block ->
+        2 * reduction_cost ~hadamard_of block
+    | None ->
+        0
+  in
+  (* a signature's work: the value, its facts and edges, its block; and an iteration's: every value
+     ranked, every step of the named values' paths *)
+  let fact_cost v = VTbl.find_opt fact_cost v |> Option.value ~default:0 in
+  let sig_cost = VTbl.create 16 in
+  List.iter all ~f:(fun v ->
+      VTbl.replace sig_cost v (1 + fact_cost v + List.length (edges_of v) + block_cost v) ) ;
+  (* the minimal paths are walked once per iteration, each copied step by step: their squared
+     lengths *)
+  let path_steps =
+    VMap.fold
+      (fun _ ((_, steps), _) acc ->
+        let n = 1 + List.length steps in
+        acc + (n * n) )
+      (min_paths ~name:(fun _ -> {C.empty_term with v= Some 0}) graph)
+      0
+  in
+  let budget = !bounds.max_work in
+  let charge n =
+    work := !work +| n ;
+    if !work > budget then raise_notrace Out_of_work
+  in
   let refine ~only ranks =
     let rec loop ranks n_classes =
+      charge (n_all + path_steps) ;
       let get v = VMap.find_opt v ranks |> Option.value ~default:0 in
       (* what a block says about [v] whatever basis Pulse keeps it in: the rows of a block are
          projected on the block's values with ranks of their own (and on [v]), and reduced in rank
@@ -1038,7 +1471,12 @@ let make_ranker graph ~values ~decoration =
               |> List.filter ~f:(fun row -> VMap.for_all (fun w _ -> kept w) row.coeffs)
             in
             let r = rref ~key projection @ relations in
-            Hashtbl.set reduced_memo ~key:memo_key ~data:r ;
+            let coeff_bytes c = 64 + ((Z.numbits (Q.num c) + Z.numbits (Q.den c)) / 8) in
+            memo_set reduced_memo
+              ~cost:
+                (List.fold r ~init:64 ~f:(fun acc row ->
+                     VMap.fold (fun _ c acc -> acc + coeff_bytes c) row.coeffs (acc + coeff_bytes row.k) ) )
+              ~key:memo_key ~data:r ;
             r
       in
       let name v =
@@ -1080,15 +1518,24 @@ let make_ranker graph ~values ~decoration =
             let render_system (vars, rows) =
               (* the rows of the projection that mention [v], [v] written [-1], and the block's
                  values by rank *)
-              let reduced = projected (vars, rows) v in
-              let _, _, sorted_ranks = info_of vars in
-              F.asprintf "L%s:%s" sorted_ranks
-                ( try
-                    String.concat ~sep:"|"
-                      ( List.filter reduced ~f:(fun row -> VMap.mem v row.coeffs)
-                      |> reduced_atoms ~name:self |> List.map ~f:S.string_of_atom
-                      |> List.sort ~compare:String.compare )
-                  with C.Unexportable _ -> "?" )
+              let ranks_key, _, sorted_ranks = info_of vars in
+              let key = F.asprintf "%s|%a" ranks_key AbstractValue.pp v in
+              match Hashtbl.find system_memo key with
+              | Some part ->
+                  part
+              | None ->
+                  let reduced = projected (vars, rows) v in
+                  let part =
+                    F.asprintf "L%s:%s" sorted_ranks
+                      ( try
+                          String.concat ~sep:"|"
+                            ( List.filter reduced ~f:(fun row -> VMap.mem v row.coeffs)
+                            |> reduced_atoms ~name:self |> List.map ~f:S.string_of_atom
+                            |> List.sort ~compare:String.compare )
+                        with C.Unexportable _ -> "?" )
+                  in
+                  memo_set system_memo ~cost:(64 + String.length part) ~key ~data:part ;
+                  part
             in
             let contexts =
               List.filter_map (facts_of v) ~f:render_fact
@@ -1099,7 +1546,13 @@ let make_ranker graph ~values ~decoration =
         ^ "\x00" ^ decoration v
       in
       let keyed =
-        List.map all ~f:(fun v -> (v, (get v, if VSet.mem v only then signature v else "")))
+        List.map all ~f:(fun v ->
+            ( v
+            , ( get v
+              , if VSet.mem v only then (
+                  charge (VTbl.find sig_cost v) ;
+                  signature v )
+                else "" ) ) )
       in
       let ranks', n = renumber keyed in
       if n > n_classes then loop ranks' n else ranks'
@@ -1110,7 +1563,8 @@ let make_ranker graph ~values ~decoration =
     in
     loop ranks n
   in
-  {all; refine; facts_of; systems; edges_of}
+  let block_of v = VTbl.find_opt system_of v in
+  {all; refine; facts_of; systems; edges_of; work; block_cost; fact_cost; block_of; hadamard_of}
 
 
 (** the values of [vs] grouped by rank: classes of two or more, smallest first, then by rank *)
@@ -1158,19 +1612,22 @@ let tie_components ranker tied =
     | v :: rest ->
         List.iter rest ~f:(union v)
   in
+  let linked_blocks = VTbl.create 16 in
   VSet.iter
     (fun v ->
       List.iter (ranker.facts_of v) ~f:(fun f -> link (VSet.elements (fact_vars VSet.empty f))) ;
-      List.iter ranker.systems ~f:(fun (vars, _) ->
-          if VSet.mem v vars then link (VSet.elements vars) ) ;
+      Option.iter (ranker.block_of v) ~f:(fun (vars, _) ->
+          let key = VSet.min_elt vars in
+          if not (VTbl.mem linked_blocks key) then (
+            VTbl.replace linked_blocks key () ;
+            link (VSet.elements vars) ) ) ;
       List.iter (ranker.edges_of v) ~f:(fun {src; access; dst} ->
           link (src :: dst :: Option.to_list (index_label access)) ) )
     tied ;
   let groups = VTbl.create 16 in
   VSet.iter (fun v -> VTbl.add groups (find v) v) tied ;
-  VTbl.fold
-    (fun root _ acc -> if List.mem acc root ~equal:AbstractValue.equal then acc else root :: acc)
-    groups []
+  VTbl.fold (fun root _ acc -> VSet.add root acc) groups VSet.empty
+  |> VSet.elements
   |> List.map ~f:(fun root -> find_all groups root |> List.sort ~compare:raw_compare)
   |> List.sort ~compare:(fun c1 c2 -> raw_compare (List.hd_exn c1) (List.hd_exn c2))
 
@@ -1589,7 +2046,7 @@ let decoration data v =
 
 
 (** the disjunct, with value ids from a total order of ranks *)
-let render data ranks ~analysis_order : J.disjunct =
+let render ?(gated = false) ?systems data ranks ~analysis_order : J.disjunct =
   let {ctx; graph} = data in
   let omitted = C.Counts.create () in
   List.iter data.static_omitted ~f:(fun (what, n) -> C.Counts.add ~n omitted what) ;
@@ -1703,7 +2160,16 @@ let render data ranks ~analysis_order : J.disjunct =
             ; rational= false
             ; type_= Option.bind typ ~f:(C.type_expr ctx) } )
   in
-  let systems, others = linear_systems ~consts:graph.consts graph.facts in
+  let systems, others =
+    (* over the size gate, the systems are written as Pulse keeps them: no reduction *)
+    if gated then ([], graph.facts)
+    else
+      match systems with
+      | Some systems ->
+          systems
+      | None ->
+          linear_systems ~consts:graph.consts graph.facts
+  in
   let system_atoms =
     List.concat_map systems ~f:(fun (_, rows) ->
         try system_atoms ~name rows
@@ -1754,7 +2220,20 @@ let disjunct_key dj = C.jcs (S.string_of_disjunct dj)
     [tie_budget] leaves keeps the analysis's order and marks the disjunct [analysis_order]. Returns
     the ranks to number values with and that mark. [consts] are the internal values written as their
     constant, [rational v] whether the path condition leaves [v] non-integral. *)
-let canonical ~consts ~rational ~decoration ranker =
+(** the canonical numbering, or, over the work budget or the tied-component gate, the whole disjunct
+    in the analysis's order (section 12.3) *)
+let rec canonical ~consts ~rational ~decoration ranker =
+  try canonical_bounded ~consts ~rational ~decoration ranker
+  with Out_of_work ->
+    (List.foldi ranker.all ~init:VMap.empty ~f:(fun i acc v -> VMap.add v (i + 1) acc), true)
+
+
+and canonical_bounded ~consts ~rational ~decoration ranker =
+  let budget = !bounds.max_work in
+  let charge n =
+    ranker.work := !(ranker.work) +| n ;
+    if !(ranker.work) > budget then raise_notrace Out_of_work
+  in
   let zero = List.fold ranker.all ~init:VMap.empty ~f:(fun acc v -> VMap.add v 0 acc) in
   let base = ranker.refine ~only:(VSet.of_list ranker.all) zero in
   let base_rank v = VMap.find_opt v base |> Option.value ~default:0 in
@@ -1805,11 +2284,9 @@ let canonical ~consts ~rational ~decoration ranker =
           F.asprintf "e%s:%d:%s:%d" state (enc src)
             (try S.string_of_access (render_access ~name access) with C.Unexportable _ -> "?")
             (enc dst) )
-      @ List.concat_map ranker.systems ~f:(fun (vars, rows) ->
-          if VSet.exists (fun v -> VSet.mem v comp_set) vars then
-            try List.map (system_atoms ~name rows) ~f:(fun a -> "s" ^ S.string_of_atom a)
-            with C.Unexportable _ -> []
-          else [] )
+      @ List.concat_map (touched_blocks ranker comp) ~f:(fun (_, rows) ->
+          try List.map (system_atoms ~name rows) ~f:(fun a -> "s" ^ S.string_of_atom a)
+          with C.Unexportable _ -> [] )
       @ List.map comp ~f:(fun v -> F.asprintf "r%d:%b" (enc v) (rational v))
       |> List.sort ~compare:String.compare |> String.concat ~sep:"\n"
       (* the decorations only decide between leaves and components the rest leaves equal *)
@@ -1821,6 +2298,13 @@ let canonical ~consts ~rational ~decoration ranker =
     let exception Over_budget in
     let canon comp =
       let comp_set = VSet.of_list comp in
+      (* a leaf key's work: the component's facts and edges and the blocks it touches *)
+      let leaf_cost =
+        List.fold comp ~init:0 ~f:(fun acc v ->
+            acc + ranker.fact_cost v + List.length (ranker.edges_of v) )
+        +| List.fold (touched_blocks ranker comp) ~init:0 ~f:(fun acc block ->
+            acc +| reduction_cost ~hadamard_of:ranker.hadamard_of block )
+      in
       let leaves = ref 0 in
       let best = ref None in
       let rec go ranks =
@@ -1828,6 +2312,7 @@ let canonical ~consts ~rational ~decoration ranker =
         | [] -> (
             incr leaves ;
             if !leaves > tie_budget then raise_notrace Over_budget ;
+            charge leaf_cost ;
             let key = local_key comp ranks in
             match !best with
             | Some (k, _) when String.compare k key <= 0 ->
@@ -1842,12 +2327,15 @@ let canonical ~consts ~rational ~decoration ranker =
           let key, leaf = Option.value_exn !best in
           (key, (fun v -> VMap.find v leaf), false)
       | exception Over_budget ->
-          let order = List.mapi comp ~f:(fun i v -> (v, i)) in
-          ("", (fun v -> List.Assoc.find_exn order ~equal:AbstractValue.equal v), true)
+          let order = List.foldi comp ~init:VMap.empty ~f:(fun i acc v -> VMap.add v i acc) in
+          ("", (fun v -> VMap.find v order), true)
     in
     let fallback = ref false in
     let placement = VTbl.create 16 in
-    List.iteri (tie_components ranker tied) ~f:(fun ci comp ->
+    let components = tie_components ranker tied in
+    if List.exists components ~f:(fun comp -> List.length comp > !bounds.max_component) then
+      raise_notrace Out_of_work ;
+    List.iteri components ~f:(fun ci comp ->
         let key, position, fell_back = canon comp in
         if fell_back then fallback := true ;
         List.iter comp ~f:(fun v -> VTbl.replace placement v (key, ci, position v)) ) ;
@@ -2056,13 +2544,37 @@ and export_graph_past (ctx : C.ctx) ~omitted ~graph0 ~rules ~formula ~(pre : Bas
           VTbl.replace memo v d ;
           d
   in
-  let ranker = make_ranker graph ~values:(raw_elements internal) ~decoration in
-  let ranks, analysis_order =
-    canonical ~consts:graph.consts
-      ~rational:(fun v -> VSet.mem v data.in_facts && not (VSet.mem v data.integral))
-      ~decoration ranker
+  let values = raw_elements internal in
+  (* the values a path names: the BFS above, which the constants do not change *)
+  (* a number too wide is not computed with at all; the rows are read once, for the gates, the work
+     before the search, the search and the file *)
+  let reading =
+    if input_too_wide ~max_bits:!bounds.max_input_bits ~consts:graph.consts graph.facts then None
+    else Some (read_rows ~consts:graph.consts graph.facts)
   in
-  render data ranks ~analysis_order
+  let gated =
+    match reading with None -> true | Some r -> over_gate r ~named:reachable ~values
+  in
+  (* the work before the search counts against the budget too; over it, nothing is reduced *)
+  let initial_work =
+    match reading with
+    | Some r when not gated ->
+        initial_work graph r ~named:reachable ~values
+    | _ ->
+        0
+  in
+  let gated = gated || initial_work > !bounds.max_work in
+  (* the systems are reduced once, for the numbering and for the file *)
+  let systems = if gated then None else Option.map reading ~f:linear_systems_of in
+  let ranks, analysis_order =
+    if gated then (analysis_order_ranks ~named:reachable ~values, true)
+    else
+      let ranker = make_ranker ?reading ?systems ~initial_work graph ~values ~decoration in
+      canonical ~consts:graph.consts
+        ~rational:(fun v -> VSet.mem v data.in_facts && not (VSet.mem v data.integral))
+        ~decoration ranker
+  in
+  render data ranks ~analysis_order ~gated ?systems
 
 
 let export_disjunct (ctx : C.ctx) ~section_omitted (exec : ExecutionDomain.summary) :
@@ -2238,6 +2750,94 @@ let export (ctx : C.ctx) (summary : PulseSummary.t) : J.pulse_section =
 
 
 module Testing = struct
+  type nonrec bounds = bounds =
+    { max_work: int
+    ; max_values: int
+    ; max_block_vars: int
+    ; max_block_rows: int
+    ; max_hadamard: int
+    ; max_component: int
+    ; max_memo: int
+    ; max_input_bits: int }
+
+  let default_bounds = default_bounds
+
+  let with_bounds b f =
+    let previous = !bounds in
+    bounds := b ;
+    Exn.protect ~f ~finally:(fun () -> bounds := previous)
+
+
+  let signature_block_work atoms =
+    let facts = List.map atoms ~f:(fun a -> Atom a) in
+    let (reading : row_reading) = read_rows ~consts:VMap.empty facts in
+    let systems, _ = linear_systems_of reading in
+    List.fold systems ~init:0 ~f:(fun acc block ->
+        max acc (2 * reduction_cost ~hadamard_of:reading.hadamard_of block) )
+
+
+  let input_too_wide atoms =
+    input_too_wide ~max_bits:!bounds.max_input_bits ~consts:VMap.empty
+      (List.map atoms ~f:(fun a -> Atom a))
+
+
+  let count_work f =
+    let n = ref 0 in
+    let previous = !counted_work in
+    counted_work := Some n ;
+    let r = Exn.protect ~f ~finally:(fun () -> counted_work := previous) in
+    (r, !n)
+
+
+  let widest_reading atoms =
+    widest_operand := 0 ;
+    let _ =
+      count_work (fun () -> read_rows ~consts:VMap.empty (List.map atoms ~f:(fun a -> Atom a)))
+    in
+    !widest_operand
+
+
+  (* the charge and the counted work of what a signature does on each block, the worst way: every
+     value kept, so both reductions (the relations, then the projection) run on the whole block *)
+  let signature_check atoms =
+    let facts = List.map atoms ~f:(fun a -> Atom a) in
+    let (reading : row_reading) = read_rows ~consts:VMap.empty facts in
+    let hadamard_of = reading.hadamard_of in
+    let systems, _ = linear_systems_of reading in
+    List.map systems ~f:(fun ((_, rows) as block) ->
+        let (), counted =
+          count_work (fun () ->
+              let key w = Printf.sprintf "%012d" (AbstractValue.hash w land 0xffff) in
+              let relations = rref ~key:(fun w -> "1" ^ key w) rows in
+              let projection =
+                List.filter_map rows ~f:(fun row ->
+                    let row = {row with k= Q.zero} in
+                    if row_is_null row then None else Some row )
+              in
+              ignore (rref ~key projection @ relations) )
+        in
+        (2 * reduction_cost ~hadamard_of block, counted) )
+
+
+  (* the charge and the counted work of the reductions before the search: the shared reduction, and
+     each block reduced again as when it is written *)
+  let initial_check atoms =
+    let facts = List.map atoms ~f:(fun a -> Atom a) in
+    let graph =
+      {pre_heap= VMap.empty; post_heap= VMap.empty; roots= []; facts; consts= VMap.empty}
+    in
+    (* everything before the search: reading the rows (the gates read them too), the shared
+       reduction, and each block reduced again as when it is written *)
+    let charged, counted =
+      count_work (fun () ->
+          let reading = read_rows ~consts:VMap.empty facts in
+          let systems, _ = linear_systems_of reading in
+          List.iter systems ~f:(fun (_, rows) -> ignore (rref ~key:(fun _ -> "") rows)) ;
+          initial_work graph reading ~named:VMap.empty ~values:[] )
+    in
+    (charged, counted)
+
+
   let with_raw_order_reversed f =
     let previous = !raw_order_reversed_in_test in
     raw_order_reversed_in_test := true ;
