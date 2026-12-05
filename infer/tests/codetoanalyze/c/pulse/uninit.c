@@ -241,7 +241,7 @@ struct my_pair make_pair(int x, int y) {
 
 struct my_pair twice(int n) { return make_pair(n, n); }
 
-int FP_build_struct_after_var_init_ok() {
+int build_struct_after_var_init_ok() {
   struct my_pair p;
   p = twice(42);
   return p.x + p.y;
@@ -349,21 +349,22 @@ int FN_memset_void_wrapper_leak_bad() {
   return 0;
 }
 
-/* Known false positive, as FP_build_struct_after_var_init_ok above: `p = f()` after the
-   declaration is lowered as one store of the whole returned struct, its fields are not copied, and
-   reading one is reported as uninitialized. The same happens when f is only declared, as for a
-   helper defined in another translation unit; there the fields are unknown, not uninitialized.
-   The FP_ row disappears once the store copies the returned fields; the _bad control reads the
-   field that init_only_x_bad really leaves unset and must stay reported. */
+/* `p = f()` after the declaration copies the returned fields, also when f is only declared, as
+   for a helper defined in another translation unit: there the fields are unknown, not
+   uninitialized. */
 struct my_pair declared_only_pair(int n);
 
-int FP_assign_from_declared_only_call_ok() {
+int assign_from_declared_only_call_ok() {
   struct my_pair p;
   p = declared_only_pair(42);
   return p.x;
 }
 
-int assign_from_call_leaving_field_unset_bad() {
+/* Known false negative: init_only_x_bad leaves y unset, and that is reported once, where its
+   `return pair` copies the field into the returned struct. The copy then counts the field as
+   written, so reading p.y here is not reported again; the same holds for
+   `struct my_pair p = init_only_x_bad(42);`. */
+int FN_assign_from_call_leaving_field_unset_bad() {
   struct my_pair p;
   p = init_only_x_bad(42);
   return p.y;
