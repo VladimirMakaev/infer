@@ -495,3 +495,20 @@ Definition requires_integer_reasoning (function_parameter : t) : bool :=
 
 Definition nonnegative : t :=
   between (Bound.Int IntLit.zero) Bound.PlusInfinity.
+
+(* HAND REPAIR 3: type and constructors renamed (Rocq has no type-directed constructor
+   disambiguation, and the type cannot share the function's name).  See repair.py. *)
+Inductive view_kind : Set :=
+| View_between : option IntLit.t -> option IntLit.t -> view_kind
+| View_outside : IntLit.t -> IntLit.t -> view_kind.
+
+Definition view (t_value : t) : view_kind :=
+  let int_opt (function_parameter : Bound.t) : option IntLit.t :=
+    match function_parameter with
+    | Bound.Int i_value => Some i_value
+    | (Bound.MinusInfinity | Bound.PlusInfinity) => None
+    end in
+  match t_value with
+  | Unsafe.Between lo hi => View_between (int_opt lo) (int_opt hi)
+  | Unsafe.Outside lo hi => View_outside lo hi
+  end.

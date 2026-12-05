@@ -3748,6 +3748,12 @@ INTERNAL OPTIONS
            Specify size of summary LRU cache. Relevant only to multicore
            mode. Defaults to 2000
 
+       --summary-export-reverse-raw-order
+           Activates: Test option: reverse every ordering of Pulse's internal
+           value ids, and of its lists of heap edges, inside the summary
+           export; the export must not change. (Conversely:
+           --no-summary-export-reverse-raw-order)
+
        --suppress-lint-ignore-types
            Activates: [DEPRECATED] Check only the presence of @SuppressLint
            but not the issues types specified as parameters to the

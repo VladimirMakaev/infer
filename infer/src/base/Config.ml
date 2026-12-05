@@ -3778,6 +3778,12 @@ and summaries_lru_max_size =
     "Specify size of summary LRU cache. Relevant only to multicore mode. Defaults to 2000"
 
 
+and summary_export_reverse_raw_order =
+  CLOpt.mk_bool ~in_help:[] ~long:"summary-export-reverse-raw-order"
+    "Test option: reverse every ordering of Pulse's internal value ids, and of its lists of heap \
+     edges, inside the summary export; the export must not change."
+
+
 and suppress_lint_ignore_types =
   CLOpt.mk_bool ~long:"suppress-lint-ignore-types" ~default:false
     "[DEPRECATED] Check only the presence of @SuppressLint but not the issues types specified as \
@@ -5280,6 +5286,8 @@ and store_analysis_schedule = !store_analysis_schedule
 and suffix_match_changed_files = !suffix_match_changed_files
 
 and summaries_lru_max_size = !summaries_lru_max_size
+
+and summary_export_reverse_raw_order = !summary_export_reverse_raw_order
 
 and suppress_lint_ignore_types = !suppress_lint_ignore_types
 

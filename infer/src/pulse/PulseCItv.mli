@@ -14,6 +14,13 @@ type t [@@deriving compare, equal, yojson_of]
 val unknown : t
 (** the interval that constrains nothing *)
 
+(** an interval's bounds, for tools outside the analysis *)
+type view =
+  | Between of IntLit.t option * IntLit.t option  (** [lo <= x <= hi]; [None]: infinite *)
+  | Outside of IntLit.t * IntLit.t  (** [x < lo || x > hi] *)
+
+val view : t -> view
+
 val equal_to : IntLit.t -> t
 
 val nonnegative : t
