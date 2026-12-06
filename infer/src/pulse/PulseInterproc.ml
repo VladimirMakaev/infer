@@ -1718,6 +1718,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
     ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
+    let callee_post = AbductiveDomain.Summary.get_post callee_summary in
+    PulseBudget.charge_callee_post callee_post ;
     let empty_call_state =
       { astate
       ; subst= empty_to_caller_subst
@@ -1728,7 +1730,7 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; first_error= None
       ; callee_pre
       ; callee_pre_dict_keys= lazy (get_callee_pre_dict_keys callee_pre)
-      ; callee_post= AbductiveDomain.Summary.get_post callee_summary
+      ; callee_post
       ; call_location
       ; callee_proc_name
       ; callee_summary

@@ -77,6 +77,7 @@ module TransferFunctions = struct
     in
     let copy_reachable_locs_from locs mem =
       let copy loc acc =
+        Timer.charge Timer.BoCalleeLocation 1 ;
         Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc ~f:(fun v ->
             let locs = PowLoc.subst_loc loc eval_locpath in
             let locs =
@@ -654,7 +655,7 @@ let compute_invariant_map :
   Analyzer.exec_pdesc ~do_narrowing:true ~initial analysis_data proc_desc
 
 
-type cached_invariant_map = Analyzed of invariant_map | Skipped
+type cached_invariant_map = Analyzed of invariant_map | Skipped | Stopped
 
 let cached_compute_invariant_map =
   let cache_get, cache_set = Procname.UnitCache.create () in
@@ -663,7 +664,7 @@ let cached_compute_invariant_map =
     match cache_get pname with
     | Some (Analyzed inv_map) ->
         Some inv_map
-    | Some Skipped ->
+    | Some (Skipped | Stopped) ->
         None
     | None
       when Procdesc.is_too_big BufferOverrunAnalysis ~max_cfg_size:Config.bo_max_cfg_size proc_desc
@@ -671,7 +672,13 @@ let cached_compute_invariant_map =
         cache_set pname Skipped ;
         None
     | None ->
-        let inv_map = compute_invariant_map analysis_data in
+        let inv_map =
+          try compute_invariant_map analysis_data
+          with Timer.Timeout _ as exn ->
+            (* the analysis ran out of time or work: remember it, so that the checker pass gives up
+               on this procedure too rather than running the analysis again under its own limits *)
+            IExn.reraise_after exn ~f:(fun () -> cache_set pname Stopped)
+        in
         cache_set pname (Analyzed inv_map) ;
         Some inv_map
 
