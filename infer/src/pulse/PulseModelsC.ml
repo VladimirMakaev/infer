@@ -388,6 +388,9 @@ include struct
 
   let non_det_ret : model = start_model @@ fun () -> assign_ret @= fresh ()
 
+  (** the code that runs is not constant evaluated, as an [if consteval] says *)
+  let not_constant_evaluated : model = start_model @@ fun () -> assign_ret @= int 0
+
   let nonneg_non_det_ret : model = start_model @@ fun () -> assign_ret @= fresh_nonneg ()
 
   let ret_arg arg : model = start_model @@ fun () -> assign_ret (to_aval arg)
@@ -1756,6 +1759,7 @@ let matchers : matcher list =
   ; -"__atomic_test_and_set" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_test_and_set
   ; -"__atomic_clear" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_clear
   ; -"__builtin_memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memset
+  ; -"__builtin_is_constant_evaluated" $$--> not_constant_evaluated
   ; -"bzero" <>$ capt_arg_payload $+ capt_exp $--> bzero
   ; -"clearerr" <>$ capt_arg_payload $--> valid_arg
   ; -"close" <>$ capt_arg_payload_of_prim_typ StdTyp.int $--> close

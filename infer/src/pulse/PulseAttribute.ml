@@ -1141,7 +1141,22 @@ module Attributes = struct
           (* releasing the descriptor is invalid in more cases than using it, e.g. after [fdopen] *)
           update value attrs
       | MustBeValid (_, _, reason)
+        when Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
+               | MustBeValid (_, _, Some CppReferenceToStorage) ->
+                   not
+                     (Option.exists reason
+                        ~f:(Invalidation.equal_must_be_valid_reason CppReferenceToStorage) )
+               | MustBeValid (_, _, Some CppReferenceToObject) ->
+                   not (Invalidation.is_reference_binding_reason reason)
+               | _ ->
+                   false ) ->
+          (* a requirement of a reference binding is left out where the binding may not run (see
+             [Pulse]), so it must not stand for any other requirement on the same address, nor for
+             a binding that needs more *)
+          update value attrs
+      | MustBeValid (_, _, reason)
         when Invalidation.is_relevant_for_every_invalidation reason
+             && (not (Invalidation.is_reference_binding_reason reason))
              && Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
                | MustBeValid (_, _, Some Invalidation.CppStorageOnly) ->
                    true

@@ -2175,6 +2175,101 @@ module PulseTransferFunctions = struct
     |> List.exists ~f:(function SatUnsat.Sat _ -> true | SatUnsat.Unsat _ -> false)
 
 
+  (** Clang computes [__builtin_constant_p], [__builtin_classify_type] and the object size builtins
+      from operands it does not evaluate. When it cannot do so on the AST, it leaves a call, and the
+      optimization level of the actual build decides the value: [__builtin_constant_p(x)] is 0
+      without optimization and can be 1 with it. Code that runs only for some of the values may not
+      exist in the build, and a pointer may be chosen by the value, e.g. by a branch that the build
+      does not take. So once a path has branched on such a value, the reference bindings that
+      follow, which the analysis did not check before, are not checked, also in the callees. A call
+      counts as such a branch when an argument may depend on such a value, or when the callee called
+      one of the builtins: its summary may then hold one outcome per value. *)
+  module OptimizerDependence = struct
+    let is_builtin (pname : Procname.t) =
+      match pname with
+      | C {c_name} -> (
+        match QualifiedCppName.to_rev_list c_name with
+        | [ ( "__builtin_constant_p"
+            | "__builtin_classify_type"
+            | "__builtin_object_size"
+            | "__builtin_dynamic_object_size" ) ] ->
+            true
+        | _ ->
+            false )
+      | _ ->
+          false
+
+
+    let has_builtin skipped_calls =
+      SkippedCalls.exists (fun callee _ -> is_builtin callee) skipped_calls
+
+
+    (** only a path that called one of the builtins, directly or in a callee, can have a value that
+        depends on one *)
+    let may_have_dependent_values (astate : AbductiveDomain.t) = has_builtin astate.skipped_calls
+
+    (** whether [hist] may be the history of a value computed from one of the builtins: they return
+        values of unknown calls, whose history names the callee, and a value computed from one keeps
+        that in its history through memory, arithmetic and callees. Past a budget of history nodes,
+        answers that it may. *)
+    let history_may_depend hist =
+      let is_builtin_call : CallEvent.t -> bool = function
+        | Call pname | ModelName pname | SkippedKnownCall (pname, _) ->
+            is_builtin pname
+        | Model _ | SkippedUnknownCall _ ->
+            false
+      in
+      let rec aux budget (todo : ValueHistory.t list) =
+        match todo with
+        | [] ->
+            false
+        | _ when budget <= 0 ->
+            true
+        | hist :: todo -> (
+            let budget = budget - 1 in
+            match hist with
+            | Epoch ->
+                aux budget todo
+            | Sequence (Call {f; in_call}, hist) ->
+                is_builtin_call f || aux budget (in_call :: hist :: todo)
+            | Sequence (_, hist) | FromCellIds (_, hist) ->
+                aux budget (hist :: todo)
+            | BinaryOp (_, hist1, hist2) ->
+                aux budget (hist1 :: hist2 :: todo)
+            | Multiplex hists ->
+                aux budget (hists @ todo)
+            | UnknownCall {f; actuals} ->
+                is_builtin_call f || aux budget (actuals @ todo) )
+      in
+      aux 1000 [hist]
+
+
+    let callee_called_builtin =
+      let cache = Procname.Hash.create 16 in
+      fun {InterproceduralAnalysis.analyze_dependency} callee ->
+        match Procname.Hash.find_opt cache callee with
+        | Some called ->
+            called
+        | None ->
+            let called =
+              match analyze_dependency callee with
+              | Ok {PulseSummary.main= {pre_post_list}} ->
+                  List.exists pre_post_list ~f:(fun (exec : ExecutionDomain.summary) ->
+                      let summary =
+                        match exec with
+                        | ContinueProgram summary | ExceptionRaised summary ->
+                            summary
+                        | Stopped stopped ->
+                            ExecutionDomain.summary_of_stopped_execution stopped
+                      in
+                      has_builtin (AbductiveDomain.Summary.get_skipped_calls summary) )
+              | Error _ ->
+                  false
+            in
+            Procname.Hash.add cache callee called ;
+            called
+  end
+
   let max_inlined_global_constant_cells = 64
 
   (** whether values of type [typ] have no volatile parts and are made of at most
@@ -2383,6 +2478,32 @@ module PulseTransferFunctions = struct
         ([astate], path, astate_n)
     | ContinueProgram astate -> (
       match instr with
+      | Load {e= rhs_exp; loc} when Sil.is_binding_check instr ->
+          (* Binding a reference needs the storage, not a live or initialized object: it is fine to
+             bind one to an object destroyed in place to build another there, or to an
+             uninitialized [int] for the callee to write. So check that the address is valid
+             storage, without reading the value there and without materializing the cell, which
+             would separate it from the cells it may alias. None of the rest of a load applies. A
+             binding that converts to a virtual base reads the object, so that one needs a live
+             object. Where the binding may not run in the build, it is not checked, as before. *)
+          let astates =
+            if path.PathContext.branched_on_optimizer_value then [ContinueProgram astate]
+            else
+              let must_be_valid_reason =
+                match Sil.get_binding_check instr with
+                | Some BindsLiveObject ->
+                    Invalidation.CppReferenceToObject
+                | Some BindsStorage | None ->
+                    Invalidation.CppReferenceToStorage
+              in
+              (let** astate, addr_hist = PulseOperations.eval path Read loc rhs_exp astate in
+               Sat
+                 (PulseOperations.check_addr_access path ~must_be_valid_reason NoAccess loc
+                    addr_hist astate ) )
+              |> SatUnsat.to_list
+              |> PulseReport.report_results analysis_data path loc
+          in
+          (astates, path, astate_n)
       | Load {id= lhs_id; e= Lfield _ as rhs_exp; loc} when Language.curr_language_is Python ->
           (* note: Python frontend only uses load during closure calls, for captured arguments *)
           let astates =
@@ -2605,6 +2726,7 @@ module PulseTransferFunctions = struct
           let astates = List.take astates limit in
           (* [astates_before] are the states after we evaluate args but before we apply the callee. This is needed for PulseNonDisjunctiveOperations to determine whether we are copying from something pointed to by [this].  *)
           CallGlobalForStats.init_before_call () ;
+          let is_optimizer_dependent_branch = ref false in
           let astates, astate_n, astates_before, closure_calls =
             let astates_before = ref [] in
             let closure_calls = ref [] in
@@ -2647,10 +2769,37 @@ module PulseTransferFunctions = struct
                            , List.map func_args ~f:(fun {FuncArg.arg_payload} ->
                                  ValueOrigin.value arg_payload ) )
                            :: !disjunct_calls ;
-                         dispatch_call_eval_args (limit - n_disjuncts) analysis_data path ret
-                           call_exp func_args loc call_flags astate astate_n callee_pname
+                         let args_may_depend_on_optimizer =
+                           (* the builtins of the analysis, e.g. the one that records a value cast
+                              to [void], are not procedures that may branch on their arguments *)
+                           (not (Option.exists callee_pname ~f:BuiltinDecl.is_declared))
+                           && OptimizerDependence.may_have_dependent_values astate
+                           && List.exists func_args ~f:(fun {FuncArg.arg_payload} ->
+                               OptimizerDependence.history_may_depend (ValueOrigin.hist arg_payload) )
+                         in
+                         if args_may_depend_on_optimizer then is_optimizer_dependent_branch := true ;
+                         let path_of_call =
+                           PathContext.set_unchecked_reference_bindings
+                             ( call_flags.CallFlags.cf_may_be_unevaluated
+                             || args_may_depend_on_optimizer
+                             || path.PathContext.branched_on_optimizer_value )
+                             path
+                         in
+                         dispatch_call_eval_args (limit - n_disjuncts) analysis_data path_of_call
+                           ret call_exp func_args loc call_flags astate astate_n callee_pname
                        in
                        let afters = List.filter_map new_astates ~f:PulseResult.ok in
+                       if
+                         (not !is_optimizer_dependent_branch)
+                         && List.exists afters ~f:(function
+                           | ContinueProgram after ->
+                               OptimizerDependence.may_have_dependent_values after
+                           | _ ->
+                               false )
+                         && List.exists !disjunct_calls ~f:(fun (_, callee, _) ->
+                             Option.exists callee
+                               ~f:(OptimizerDependence.callee_called_builtin analysis_data) )
+                       then is_optimizer_dependent_branch := true ;
                        let astate_n =
                          PulseNonDisjunctiveOperations.mark_modified_copies_eagerly afters astate_n
                        in
@@ -2737,6 +2886,10 @@ module PulseTransferFunctions = struct
             List.fold actuals ~init:astate_n ~f:(fun astate_n (exp, _) ->
                 NonDisjDomain.set_captured_variables exp astate_n )
           in
+          let path =
+            if !is_optimizer_dependent_branch then PathContext.set_branched_on_optimizer_value path
+            else path
+          in
           (astates, path, astate_n)
       | Prune (condition, loc, _is_then_branch, Ik_switch_exhaustive_fallback)
         when is_satisfiable proc_desc path loc
@@ -2748,14 +2901,21 @@ module PulseTransferFunctions = struct
              only once the scrutinee is known to match no enumerator. *)
           ([], path, astate_n)
       | Prune (condition, loc, _is_then_branch, _if_kind) ->
+          let may_depend_on_optimizer = OptimizerDependence.may_have_dependent_values astate in
+          let depends_on_optimizer = ref false in
           let results =
             let<*> astate = check_config_usage analysis_data loc condition astate in
             PulseOperations.prune proc_desc path loc ~condition astate
             |> List.concat_map ~f:(fun prune_result ->
-                let<++> astate, _ = prune_result in
+                let<++> astate, hist = prune_result in
+                if may_depend_on_optimizer && OptimizerDependence.history_may_depend hist then
+                  depends_on_optimizer := true ;
                 astate )
           in
           let astates = PulseReport.report_exec_results analysis_data path loc results in
+          let path =
+            if !depends_on_optimizer then PathContext.set_branched_on_optimizer_value path else path
+          in
           (List.take astates limit, path, astate_n)
       | Metadata (ExitScope (vars, location)) ->
           let exec_states, non_disj =

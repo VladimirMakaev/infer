@@ -302,13 +302,36 @@ type must_be_valid_reason =
           occupant's own initialisation, reached after a lifetime began here. Null and freed storage
           still fail it; an occupant destroyed in place does not, because leaving that behind is
           what placement new is for. *)
+  | CppReferenceToStorage
+      (** a reference is bound to the address, which needs the storage, as [CppStorageOnly] *)
+  | CppReferenceToObject
+      (** a reference is bound to the address through a conversion to a virtual base, which reads
+          the object, so it needs a live one, as an ordinary access *)
 [@@deriving compare, equal, yojson_of]
+
+let is_reference_binding_reason = function
+  | Some (CppReferenceToStorage | CppReferenceToObject) ->
+      true
+  | None
+  | Some
+      ( BlockCall
+      | InsertionIntoCollectionKey
+      | InsertionIntoCollectionValue
+      | SelfOfNonPODReturnMethod _
+      | NullArgumentWhereNonNullExpected _
+      | FileDescriptorUse
+      | FileDescriptorRelease
+      | CppStorageOnly ) ->
+      false
+
 
 let is_file_descriptor_reason = function
   | FileDescriptorUse | FileDescriptorRelease ->
       true
   | BlockCall
   | CppStorageOnly
+  | CppReferenceToStorage
+  | CppReferenceToObject
   | InsertionIntoCollectionKey
   | InsertionIntoCollectionValue
   | SelfOfNonPODReturnMethod _
@@ -325,9 +348,10 @@ let is_relevant_for_every_invalidation = function
       | InsertionIntoCollectionKey
       | InsertionIntoCollectionValue
       | SelfOfNonPODReturnMethod _
-      | NullArgumentWhereNonNullExpected _ ) ->
+      | NullArgumentWhereNonNullExpected _
+      | CppReferenceToObject ) ->
       true
-  | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly) ->
+  | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly | CppReferenceToStorage) ->
       false
 
 
@@ -354,7 +378,7 @@ let is_relevant_for_reason must_be_valid_reason invalidation =
     | StdContainer _
     | CppMap _ ->
         false )
-  | Some CppStorageOnly ->
+  | Some (CppStorageOnly | CppReferenceToStorage) ->
       (* only an occupant destroyed in place is tolerated: the storage outlives it by definition.
          Everything else -- null, freed, deleted, out of scope -- means the storage itself is not
          there to build in, which is a real bug at the placement new. *)
@@ -364,7 +388,8 @@ let is_relevant_for_reason must_be_valid_reason invalidation =
       | InsertionIntoCollectionKey
       | InsertionIntoCollectionValue
       | SelfOfNonPODReturnMethod _
-      | NullArgumentWhereNonNullExpected _ )
+      | NullArgumentWhereNonNullExpected _
+      | CppReferenceToObject )
   | None ->
       true
 
@@ -388,6 +413,10 @@ let pp_must_be_valid_reason f = function
       F.fprintf f "FileDescriptorRelease"
   | Some CppStorageOnly ->
       F.fprintf f "CppStorageOnly"
+  | Some CppReferenceToStorage ->
+      F.fprintf f "CppReferenceToStorage"
+  | Some CppReferenceToObject ->
+      F.fprintf f "CppReferenceToObject"
 
 
 let issue_type_of_cause ~latent invalidation must_be_valid_reason =
@@ -398,7 +427,13 @@ let issue_type_of_cause ~latent invalidation must_be_valid_reason =
       IssueType.compared_to_null_and_dereferenced
   | ConstantDereference i when IntLit.iszero i -> (
     match must_be_valid_reason with
-    | None | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly) ->
+    | None
+    | Some
+        ( FileDescriptorUse
+        | FileDescriptorRelease
+        | CppStorageOnly
+        | CppReferenceToStorage
+        | CppReferenceToObject ) ->
         IssueType.nullptr_dereference ~latent
     | Some BlockCall ->
         IssueType.nil_block_call ~latent

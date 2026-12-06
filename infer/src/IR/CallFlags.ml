@@ -30,6 +30,9 @@ type t =
   ; cf_optional_value_caught: bool
         (** a single matching C++ handler catches bad_optional_access from this optional::value call
         *)
+  ; cf_may_be_unevaluated: bool
+        (** the call is in an operand that the frontend translates without knowing whether it is
+            evaluated: the reference bindings of the callee are not checked here *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that
@@ -47,6 +50,7 @@ let pp f
      ; cf_virtual
      ; cf_return_null_checked
      ; cf_optional_value_caught
+     ; cf_may_be_unevaluated
      ; cf_caller_ret_annots }
      [@warning "+missing-record-field-pattern"] ) =
   if cf_assign_last_arg then F.pp_print_string f " assign_last" ;
@@ -57,6 +61,7 @@ let pp f
   if cf_virtual then F.pp_print_string f " virtual" ;
   if cf_return_null_checked then F.pp_print_string f " return_null_checked" ;
   if cf_optional_value_caught then F.pp_print_string f " optional_value_caught" ;
+  if cf_may_be_unevaluated then F.pp_print_string f " may_be_unevaluated" ;
   if not (List.is_empty cf_caller_ret_annots) then
     F.fprintf f " caller_ret_annots=%a" Annot.Item.pp cf_caller_ret_annots ;
   ()
@@ -71,4 +76,5 @@ let default =
   ; cf_virtual= false
   ; cf_return_null_checked= false
   ; cf_optional_value_caught= false
+  ; cf_may_be_unevaluated= false
   ; cf_caller_ret_annots= Annot.Item.empty }

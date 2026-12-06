@@ -51,6 +51,10 @@ val builtin_memset_chk : string
 
 val builtin_object_size : string
 
+val builtin_classify_type : string
+
+val builtin_constant_p : string
+
 val clang_bin : string -> string
 (** Script to run our own clang. The argument is expected to be either "" or "++". *)
 
