@@ -1427,10 +1427,12 @@ end)
 
 module UnitCache = struct
   let create () =
-    let cache = ref None in
+    (* one entry per domain: a domain analysing another procedure must not evict this one's *)
+    let cache = DLS.new_key (fun () -> None) in
     let cache_get pname =
-      Option.bind !cache ~f:(fun (pname', value) -> Option.some_if (equal pname pname') value)
+      Option.bind (DLS.get cache) ~f:(fun (pname', value) ->
+          Option.some_if (equal pname pname') value )
     in
-    let cache_set pname value = cache := Some (pname, value) in
+    let cache_set pname value = DLS.set cache (Some (pname, value)) in
     (cache_get, cache_set)
 end

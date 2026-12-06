@@ -33,6 +33,7 @@ module F = Format
 let stable_stat_events =
   IString.Set.of_list
     [ "count.analysis_scheduler_gc_stats.compactions"
+    ; "count.backend_stats.budget_exhaustions"
     ; "count.backend_stats.pulse_aliasing_contradictions"
     ; "count.backend_stats.pulse_captured_vars_length_contradictions"
     ; "count.backend_stats.pulse_summaries_count_0_percent"

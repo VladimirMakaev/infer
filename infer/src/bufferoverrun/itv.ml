@@ -101,15 +101,20 @@ module ItvPure = struct
 
 
   let join : t -> t -> t =
-   fun (l1, u1) (l2, u2) -> (Bound.underapprox_min l1 l2, Bound.overapprox_max u1 u2)
+   fun (l1, u1) (l2, u2) ->
+    Timer.charge_bo_interval_join () ;
+    (Bound.underapprox_min l1 l2, Bound.overapprox_max u1 u2)
 
 
   let widen : prev:t -> next:t -> num_iters:int -> t =
-   fun ~prev:(l1, u1) ~next:(l2, u2) ~num_iters:_ -> (Bound.widen_l l1 l2, Bound.widen_u u1 u2)
+   fun ~prev:(l1, u1) ~next:(l2, u2) ~num_iters:_ ->
+    Timer.charge_bo_interval_join () ;
+    (Bound.widen_l l1 l2, Bound.widen_u u1 u2)
 
 
   let widen_thresholds : thresholds:Z.t list -> prev:t -> next:t -> num_iters:int -> t =
    fun ~thresholds ~prev:(l1, u1) ~next:(l2, u2) ~num_iters:_ ->
+    Timer.charge_bo_interval_join () ;
     (Bound.widen_l_thresholds ~thresholds l1 l2, Bound.widen_u_thresholds ~thresholds u1 u2)
 
 

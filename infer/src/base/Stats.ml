@@ -257,6 +257,7 @@ type t =
   ; pulse_summaries_count: IntCounter.t PulseSummaryCountMap.t Atomic.t
   ; pulse_summaries_count_0_continue_program: IntCounter.t Atomic.t
   ; pulse_summaries_count_0_percent: IntCounter.t Atomic.t
+  ; budget_exhaustions: IntCounter.t Atomic.t
   ; timeouts: IntCounter.t Atomic.t
   ; timings: TimingsStat.t Atomic.t
   ; longest_proc_duration_heap: LongestProcDurationHeap.t Atomic.t
@@ -333,7 +334,8 @@ let pp fmt stats =
     ~pulse_summaries_with_some_unreachable_nodes_percent:(pp_int_field fmt)
     ~pulse_summaries_with_some_unreachable_returns:(pp_int_field fmt)
     ~pulse_summaries_with_some_unreachable_returns_percent:(pp_percent_field fmt)
-    ~timeouts:(pp_int_field fmt) ~restart_scheduler_useful_time:(pp_time_counter_field fmt)
+    ~budget_exhaustions:(pp_int_field fmt) ~timeouts:(pp_int_field fmt)
+    ~restart_scheduler_useful_time:(pp_time_counter_field fmt)
     ~restart_scheduler_total_time:(pp_time_counter_field fmt)
     ~spec_store_times:(pp_time_counter_field fmt)
     ~timings:(pp_serialized_field TimingsStat.deserialize Timings.pp fmt)
@@ -540,6 +542,8 @@ let add_proc_duration_us file pname duration_us =
       LongestProcDurationHeap.update new_elt heap ;
       heap )
 
+
+let incr_budget_exhaustions () = incr Fields.budget_exhaustions
 
 let incr_timeouts () = incr Fields.timeouts
 

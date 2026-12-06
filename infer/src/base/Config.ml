@@ -3833,7 +3833,9 @@ and timeout =
     ?default:(if is_running_unit_test then None else Some 120.0)
     ~in_help:[(Analyze, manual_generic); (Run, manual_generic)]
     "Time after which any checker should give up analysing the current function or method, in \
-     seconds. Defaults to 120 seconds."
+     seconds. Pulse and the buffer-overrun analysis turn it into an amount of work, the same on \
+     every machine, and give up on wall-clock time only after 8 times as long. Defaults to 120 \
+     seconds."
 
 
 and timeout_total =

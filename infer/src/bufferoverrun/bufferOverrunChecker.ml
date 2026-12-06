@@ -528,6 +528,7 @@ let check_instrs :
         check_instr get_checks_summary get_summary get_formals pname tenv integer_type_widths
           is_dead_wrap node instr pre checks.cond_set
       in
+      Timer.check_timeout () ;
       print_debug_info instr pre cond_set ;
       {checks with cond_set}
 

@@ -836,6 +836,7 @@ module ConditionSet = struct
   let empty = []
 
   let try_merge ~existing:(existing_cwt, existing_checked) ~new_:(new_cwt, new_checked) =
+    Timer.charge Timer.BoConditionComparison 1 ;
     (* we don't want to remove issues that would end up in a higher bucket,
        e.g. [a, b] < [c, d] is subsumed by [a, +oo] < [c, d] but the latter is less precise *)
     let try_deduplicate () =
@@ -861,6 +862,9 @@ module ConditionSet = struct
 
 
   let join_one condset new_ =
+    (* adding one obligation compares it with all the others: check before, so that instantiating a
+       callee's many obligations at one call cannot run on unchecked *)
+    Timer.check_timeout () ;
     let pp_cond fmt (cond, _) = ConditionWithTrace.pp fmt cond in
     let rec aux acc ~same = function
       | [] ->

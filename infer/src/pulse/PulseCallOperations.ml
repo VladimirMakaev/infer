@@ -1061,6 +1061,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
+          Timer.charge Timer.CalleePrePost 1 ;
           Timer.check_timeout () ;
           match
             apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state

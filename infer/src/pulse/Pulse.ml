@@ -2870,6 +2870,11 @@ module PulseTransferFunctions = struct
         raise_notrace AboutToOOM
     | _ ->
         () ) ;
+    ( match (astate : ExecutionDomain.t) with
+    | ContinueProgram astate ->
+        PulseBudget.charge_state astate
+    | ExceptionRaised _ | Stopped _ ->
+        () ) ;
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in
