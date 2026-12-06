@@ -8,9 +8,9 @@
 
 .source_file = "method.cpp" @?
 
-declare .plain_name = "Point" Point.`Point{5640362180579640987}`(*Point) : void
-
 declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.lvalue_reference *Point) : int
+
+declare .plain_name = "Point" Point.`Point{5640362180579640987}`(*Point) : void
 
 type Point = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
 x: int; y: int}

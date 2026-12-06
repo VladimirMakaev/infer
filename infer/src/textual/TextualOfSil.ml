@@ -2239,15 +2239,108 @@ module ModuleBridge = struct
       then ProcDeclBridge.with_added_return_param procdecl
       else procdecl
     in
+    (* A class read back lists its methods in the order the module first names them: declarations,
+       then definitions. Natively a C++ class lists them in the order clang does, its tenv entry's.
+       So a class's members are declared in that order, and when its definitions would still put
+       them out of it, its defined members are declared too, ahead of their definitions. *)
+    let native_index =
+      if not (Lang.is_c lang) then IString.Map.empty
+      else
+        Tenv.fold tenv ~init:IString.Map.empty ~f:(fun sil_tname (sil_struct : SilStruct.t) acc ->
+            match sil_tname with
+            | SilTyp.CppClass _ when not (List.is_empty sil_struct.methods) -> (
+              match TypeNameBridge.of_sil sil_tname with
+              | tname when Option.is_some (TextualDecls.get_struct env tname) ->
+                  List.foldi sil_struct.methods ~init:acc ~f:(fun index acc meth ->
+                      match
+                        ProcDeclBridge.of_sil
+                          (SilStruct.name_of_tenv_method meth)
+                          (SilTyp.mk SilTyp.Tvoid) []
+                      with
+                      | procdecl ->
+                          IString.Map.add (name_of procdecl) index acc
+                      | exception Unsupported _ ->
+                          acc )
+              | _ ->
+                  acc
+              | exception Unsupported _ ->
+                  acc )
+            | _ ->
+                acc )
+    in
+    let index_of (procdecl : ProcDecl.t) = IString.Map.find_opt (name_of procdecl) native_index in
+    let compare_procdecls (a : ProcDecl.t) (b : ProcDecl.t) =
+      match (index_of a, index_of b) with
+      | Some i, Some j
+        when QualifiedProcName.equal_enclosing_class a.qualified_name.enclosing_class
+               b.qualified_name.enclosing_class ->
+          Int.compare i j
+      | _ ->
+          QualifiedProcName.compare a.qualified_name b.qualified_name
+    in
+    ( if not (IString.Map.is_empty native_index) then
+        let declared = TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc p -> p :: acc) in
+        let declared_names =
+          List.fold declared ~init:IString.Set.empty ~f:(fun acc p ->
+              IString.Set.add (name_of p) acc )
+        in
+        (* the definitions are printed in the order of [decls]; a member already declared is named by
+           its declaration *)
+        let defined =
+          List.filter_map decls ~f:(function
+            | Proc (pdesc : ProcDesc.t)
+              when not (IString.Set.mem (name_of pdesc.procdecl) declared_names) ->
+                Some pdesc.procdecl
+            | _ ->
+                None )
+        in
+        let by_class procdecls =
+          List.fold procdecls ~init:[] ~f:(fun acc (p : ProcDecl.t) ->
+              match (index_of p, p.qualified_name.enclosing_class) with
+              | Some _, Enclosing tname ->
+                  (tname, p) :: acc
+              | _ ->
+                  acc )
+          |> List.rev
+        in
+        let declared = by_class (List.sort declared ~compare:compare_procdecls) in
+        let defined = by_class defined in
+        let classes =
+          List.map (declared @ defined) ~f:fst |> List.dedup_and_sort ~compare:TypeName.compare
+        in
+        List.iter classes ~f:(fun tname ->
+            let members l =
+              List.filter_map l ~f:(fun (c, p) -> Option.some_if (TypeName.equal c tname) p)
+            in
+            let read_back = members declared @ members defined |> List.filter_map ~f:index_of in
+            let rec ascending = function
+              | x :: (y :: _ as rest) ->
+                  x < y && ascending rest
+              | _ ->
+                  true
+            in
+            (* the declaration only names the procedure: its definition, which carries its
+               annotations, replaces it; a declaration with annotations would be read back as a
+               procedure of its own *)
+            let without_annots (procdecl : ProcDecl.t) =
+              let strip (typ : Typ.annotated) =
+                { typ with
+                  attributes=
+                    List.filter typ.attributes ~f:(fun attr ->
+                        Option.is_none (Attr.find_annot attr) ) }
+              in
+              { procdecl with
+                result_type= strip procdecl.result_type
+              ; formals_types= Option.map procdecl.formals_types ~f:(List.map ~f:strip) }
+            in
+            if not (ascending read_back) then
+              List.iter (members defined) ~f:(fun procdecl ->
+                  TextualDecls.declare_proc env (Decl (without_annots procdecl)) ) ) ) ;
     let procdecls =
       TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procdecl ->
           Procdecl (mark_noreturn procdecl) :: acc )
       |> List.sort ~compare:(fun a b ->
-          match (a, b) with
-          | Procdecl a, Procdecl b ->
-              QualifiedProcName.compare a.qualified_name b.qualified_name
-          | _ ->
-              0 )
+          match (a, b) with Procdecl a, Procdecl b -> compare_procdecls a b | _ -> 0 )
     in
     let decls = procdecls @ structs @ globals @ decls in
     let macro_files =
