@@ -98,9 +98,12 @@ let field_offsets proc_desc ~hist ~ikind vtable field astate =
   | Some offset ->
       [Sat (Ok (astate, offset))]
   | None ->
-      let outcome prune =
+      let outcome ?(nonnegative = true) prune =
         let offset = (AbstractValue.mk_fresh (), hist) in
-        let** astate = PulseArithmetic.and_nonnegative (fst offset) astate in
+        let** astate =
+          if nonnegative then PulseArithmetic.and_nonnegative (fst offset) astate
+          else Sat (Ok astate)
+        in
         let** astate = PulseArithmetic.and_is_int (fst offset) ikind astate in
         let++ astate = prune (fst offset) astate in
         let astate =
@@ -110,7 +113,7 @@ let field_offsets proc_desc ~hist ~ikind vtable field astate =
         (astate, offset)
       in
       let present = outcome PulseArithmetic.prune_ne_zero in
-      let absent = outcome PulseArithmetic.prune_eq_zero in
+      let absent = outcome ~nonnegative:false PulseArithmetic.prune_eq_zero in
       if verifier_helper then [outcome (fun _ astate -> Sat (Ok astate)); absent]
       else if is_get_pointer proc_desc then [present; absent]
       else [absent; present]
