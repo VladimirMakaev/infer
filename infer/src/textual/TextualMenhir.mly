@@ -369,8 +369,20 @@ declaration_types:
     /* Declaration with an ellipsis is a special syntax to support declarations of external
        functions in Hack where the number and types of formals is unknown. */
     { None }
-  | types = separated_list(COMMA, annotated_typ)
+  | types = separated_list(COMMA, declaration_formal)
     { Some types }
+
+(* a formal of a declaration: its type, or [name: typ] as a formal of a definition. The type with
+   no attributes is a production of its own, so that a leading identifier is read as a name or a
+   type by the token after it *)
+declaration_formal:
+  | annots=nonempty_list(annot) typ=unannotated_typ
+    { {Typ.attributes=annots; typ} }
+  | typ=unannotated_typ
+    { {Typ.attributes=[]; typ} }
+  | name=vname COLON annotated_typ=annotated_typ
+    { let attributes = Attr.mk_formal_name (VarName.to_string name) :: annotated_typ.Typ.attributes in
+      {annotated_typ with Typ.attributes} }
 
 body:
  | LBRACKET lcls = locals nds=block+ RBRACKET

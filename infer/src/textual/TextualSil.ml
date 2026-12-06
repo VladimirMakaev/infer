@@ -2432,18 +2432,30 @@ module ProcDescBridge = struct
         false
 
 
-  (* the names of the formals of a procedure without a body: a declaration names none, but the
-     receiver of a C++ instance method is [this], as clang names it; the thread-safety capabilities
-     of a declared method name its fields from it ([AcquireCapability("mu")] is [this->mu]) *)
-  let declared_formal_names lang decls_env (procdecl : ProcDecl.t) ~unnamed =
+  (* the names of the formals of a procedure without a body: those its declaration writes, [name:
+     typ], and otherwise the receiver of a C++ instance method is [this], as clang names it, and the
+     other formals are positional. The thread-safety capabilities of a declared procedure name its
+     formals ([AcquireCapability("mu")] is the formal [mu], or [this->mu]). As for a definition
+     (ClangParameterNames), a C/C++ source parameter is named with its index among them, as clang
+     does. *)
+  let declared_formal_names lang decls_env (procdecl : ProcDecl.t) ~unnamed : Mangled.t list =
     let is_instance_method =
       Lang.is_c lang
       &&
       let sourcefile = TextualDecls.source_file decls_env in
       is_cpp_instance_method (ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl) procdecl
     in
-    List.mapi (Option.value procdecl.formals_types ~default:[]) ~f:(fun i _ ->
-        if Int.equal i 0 && is_instance_method then "this" else unnamed i )
+    List.foldi (Option.value procdecl.formals_types ~default:[]) ~init:(0, [])
+      ~f:(fun i (index, names) ({attributes} : Typ.annotated) ->
+        match List.find_map attributes ~f:Attr.find_formal_name with
+        | Some name when Lang.is_c lang && not (ClangParameterNames.not_source_parameter name) ->
+            (index + 1, Mangled.mangled name (Int.to_string index) :: names)
+        | Some name ->
+            (index, Mangled.from_string name :: names)
+        | None ->
+            if Int.equal i 0 && is_instance_method then (index, Mangled.from_string "this" :: names)
+            else (index + 1, Mangled.from_string (unnamed i) :: names) )
+    |> snd |> List.rev
 
 
   let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
@@ -2589,7 +2601,7 @@ module ProcDescBridge = struct
       let formals =
         List.map2_exn names (Option.value procdecl.formals_types ~default:[])
           ~f:(fun name ({typ; attributes} : Typ.annotated) ->
-            (Mangled.from_string name, TypBridge.to_sil lang ~attrs:attributes typ, Annot.Item.empty) )
+            (name, TypBridge.to_sil lang ~attrs:attributes typ, Annot.Item.empty) )
       in
       let attributes =
         attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
@@ -2746,7 +2758,7 @@ module ProcDescBridge = struct
       in
       let params =
         declared_formal_names lang decls_env procdecl ~unnamed:(F.sprintf "__arg%d")
-        |> List.map ~f:VarName.of_string
+        |> List.map ~f:VarName.of_mangled
       in
       let start = NodeName.of_string "entry" in
       external_to_sil lang decls_env cfgs

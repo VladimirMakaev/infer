@@ -98,7 +98,7 @@ let%expect_test "reference and const formals read back, for a defined and a decl
             pp_indices attrs.reference_formals pp_indices attrs.const_formals ) ) ;
   [%expect
     {|
-    declare ...(declared)`(*Node, .lvalue_reference *Node, .by_value .lvalue_reference *Node, .const_pointee *.constant int, .rvalue_reference *int
+    declare ...(declared)`(this: *Node, r: .lvalue_reference *Node, v: .by_value .lvalue_reference *Node, c: .const_pointee *.constant int, m: .rvalue_reference *int
     define  ...(defined)`(this: *Node, r: .lvalue_reference *Node, v: .by_value .lvalue_reference *Node, c: .const_pointee *.constant int, m: .rvalue_reference *int
     declared: reference_formals [1,4], const_formals [3]
     defined: reference_formals [1,4], const_formals [3]
@@ -231,6 +231,6 @@ let%expect_test "a callee is declared with the pointer kinds of its own formals"
           () ) ;
   [%expect
     {|
-    size(.by_value .lvalue_reference *Node
-    take(*Node, .rvalue_reference *Node
+    size(this: .by_value .lvalue_reference *Node
+    take(this: *Node, other: .rvalue_reference *Node
     |}]

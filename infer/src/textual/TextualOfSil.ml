@@ -1368,6 +1368,30 @@ let with_annotations lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
     {procdecl with result_type= add procdecl.result_type attrs.ret_annots; formals_types}
 
 
+(* the names of the formals of a C/C++ procedure without a body, as its procdesc gives them: its
+   declaration writes them [name: typ]. The annotations of a declared procedure name its formals (a
+   thread-safety capability [ACQUIRE(mu)] names the formal [mu]), and the analyses resolve them by
+   these names. *)
+let with_formal_names lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
+  if not (Lang.is_c lang) then procdecl
+  else
+    let formals_types =
+      Option.map procdecl.formals_types ~f:(fun formals_types ->
+          match
+            List.map2 formals_types attrs.formals
+              ~f:(fun (annotated : Typ.annotated) (name, _, _) ->
+                { annotated with
+                  attributes= Attr.mk_formal_name (Mangled.to_string name) :: annotated.attributes
+                } )
+          with
+          | Ok named ->
+              named
+          | Unequal_lengths ->
+              formals_types )
+    in
+    {procdecl with formals_types}
+
+
 (* the per-formal facts of a C++ procedure that its formal types do not carry: [.by_value] on a
    formal printed with a reference type that is not one of its [reference_formals] (a class passed by
    value, which clang passes as a reference to a copy, or a receiver that a call site types as a
@@ -1967,7 +1991,9 @@ module ModuleBridge = struct
       match procdecl_of_procdesc pdesc with
       | procdecl ->
           let attrs = SilProcdesc.get_attributes pdesc in
-          Some (with_annotations lang attrs procdecl |> with_formal_flags lang attrs)
+          Some
+            ( with_annotations lang attrs procdecl
+            |> with_formal_flags lang attrs |> with_formal_names lang attrs )
       | exception Unsupported msg ->
           L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp pname
             msg ;
@@ -2070,7 +2096,8 @@ module ModuleBridge = struct
                   TextualDecls.declare_proc env
                     (Decl
                        ( with_formal_kinds lang attrs call_site_decl
-                       |> with_annotations lang attrs |> with_formal_flags lang attrs ) ) ) ) ;
+                       |> with_annotations lang attrs |> with_formal_flags lang attrs
+                       |> with_formal_names lang attrs ) ) ) ) ;
     (* A SIL variable has no type: a C global is declared with the type its procedures give it. The
        clang frontend records the declared type of a global array or struct in the [globals] of each
        procedure that names it (TextualSil rebuilds them from it), and a global is declared, loaded

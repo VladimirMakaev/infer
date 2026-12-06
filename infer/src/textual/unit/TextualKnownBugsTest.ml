@@ -685,7 +685,7 @@ let%expect_test "known bug T17e: an undefined procdesc is printed as an empty de
     ext (declared)
     f (defined)
     --
-    declare ext(int) : int
+    declare ext(x: int) : int
           n0 = ext(1) @?
     --
     ACCEPTED

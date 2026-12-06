@@ -12,9 +12,9 @@ declare roundtrip_calls_fatal() : void
 
 declare .noreturn roundtrip_die() : void
 
-declare .noreturn roundtrip_fatal(int) : void
+declare .noreturn roundtrip_fatal(code: int) : void
 
-declare roundtrip_log(int) : void
+declare roundtrip_log(code: int) : void
 
 define .noreturn roundtrip_die() : void { @[19:1]
   #node_3 .stmt = "Call", "_fun_roundtrip_fatal": @[19:54]

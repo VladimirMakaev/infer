@@ -1016,6 +1016,17 @@ module Attr = struct
     match values with [stamp] when String.equal name "tmp" -> Int.of_string_opt stamp | _ -> None
 
 
+  (* the name of a formal of a declaration, printed [name: typ] and never as an attribute *)
+  let formal_name_attr = "formal_name"
+
+  let mk_formal_name name =
+    {name= formal_name_attr; values= [name]; params= []; loc= Location.Unknown}
+
+
+  let find_formal_name {name; values} =
+    match values with [v] when String.equal name formal_name_attr -> Some v | _ -> None
+
+
   let mk_python_args values = {name= "args"; values; params= []; loc= Location.Unknown}
 
   let find_python_args {name; values} = if String.equal name "args" then Some values else None
@@ -1537,12 +1548,24 @@ module ProcDecl = struct
         ProcSig.Other {qualified_name}
 
 
+  (* a formal of a declaration that has a name is printed [name: typ], as a formal of a definition *)
+  let pp_formal fmt ({attributes} as annotated : Typ.annotated) =
+    match List.find_map attributes ~f:Attr.find_formal_name with
+    | Some name ->
+        let attributes =
+          List.filter attributes ~f:(fun attr -> Option.is_none (Attr.find_formal_name attr))
+        in
+        F.fprintf fmt "%a: %a" pp_name name Typ.pp_annotated {annotated with attributes}
+    | None ->
+        Typ.pp_annotated fmt annotated
+
+
   let pp_formals fmt formals =
     match formals with
     | None ->
         F.fprintf fmt "..."
     | Some formals ->
-        pp_list_with_comma Typ.pp_annotated fmt formals
+        pp_list_with_comma pp_formal fmt formals
 
 
   let pp fmt {qualified_name; formals_types; result_type; attributes} =

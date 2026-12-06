@@ -105,7 +105,7 @@ let%expect_test "noreturn procedures keep their attribute through the round trip
     f: defined, 0 formals
     fatal: declared, noreturn, 1 formals
     declare ext() : void
-    declare .noreturn fatal(int) : void
+    declare .noreturn fatal(code: int) : void
     define f() : void {
     define .noreturn die() : void {
     round trip:

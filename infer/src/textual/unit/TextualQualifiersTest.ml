@@ -303,9 +303,9 @@ let%expect_test "a call site declares its callee with the callee's own const" =
   |> List.iter ~f:print_endline ;
   [%expect
     {|
-    declare look(*.constant int) : void
-    declare peek(.by_value .lvalue_reference *int) : void
-    declare take(*int) : void
+    declare look(p: *.constant int) : void
+    declare peek(p: .by_value .lvalue_reference *int) : void
+    declare take(p: *int) : void
     |}]
 
 

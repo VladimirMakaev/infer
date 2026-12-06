@@ -134,8 +134,8 @@ let%expect_test "C variadic callees and a variadic definition, called with sever
   round_trip cfg ~keep:["declare"; "define"] ;
   [%expect
     {|
-    declare .variadic printf(*int<char>) : int
-    declare .variadic snprintf(*int<char>, int<unsigned long>, *int<char>) : int
+    declare .variadic printf(fmt: *int<char>) : int
+    declare .variadic snprintf(s: *int<char>, n: int<unsigned long>, fmt: *int<char>) : int
     declare sum(int, int, int) : int
     define .variadic sum(n: int) : int {
     define calls_sum() : void {

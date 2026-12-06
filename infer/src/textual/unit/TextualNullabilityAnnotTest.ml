@@ -144,10 +144,10 @@ let%expect_test "nullability annotations of declared C functions read back uncha
                 (same_annotations (annotations attrs) (annotations native)) ) ) ;
   [%expect
     {|
-    declare get_item(int) : .annot = "Nonnull" *item
-    declare lock(*int<char>) : .annot = "AcquireCapability"("mu") void
-    declare next_token(.annot = "Nullable" *int<char>, .annot = "Nonnull" *int<char>) : .annot = "Nullable" *int<char>
-    declare plain(int) : int
+    declare get_item(key: int) : .annot = "Nonnull" *item
+    declare lock(mu: *int<char>) : .annot = "AcquireCapability"("mu") void
+    declare next_token(str: .annot = "Nullable" *int<char>, delim: .annot = "Nonnull" *int<char>) : .annot = "Nullable" *int<char>
+    declare plain(x: int) : int
     define .source_file = "DUMMY from src/base/Location.ml" f(p: .annot = "NonnullParameter" *int<char>) : .annot = "Nullable" *int<char> {
     get_item (defined: false): ret <_Nonnull>; formals <>; same as captured: true
     next_token (defined: false): ret <_Nullable>; formals <_Nullable>, <_Nonnull>; same as captured: true

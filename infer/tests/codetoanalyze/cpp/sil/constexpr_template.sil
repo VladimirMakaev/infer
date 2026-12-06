@@ -8,7 +8,7 @@
 
 .source_file = "constexpr_template.cpp" @?
 
-declare .plain_name = "foo" `foo{972177164323193218}`(int) : int
+declare .plain_name = "foo" `foo{972177164323193218}`(a: int) : int
 
 declare .plain_name = "X" X<3>.`X{3913387444002231410}`(*X<3>) : void
 

@@ -134,7 +134,7 @@ let%expect_test "a callee called with several numbers of arguments has unknown f
     {|
     declare __infer_skip(...) : int
     declare kr(...) : int
-    declare takes(*int<char>) : int
+    declare takes(s: *int<char>) : int
     kr(int)
     kr(char*,int)
     __infer_skip(int)

@@ -127,9 +127,9 @@ let%expect_test "procedures the capture only declares are printed as declaration
     strlen (declared)
     unused (declared)
     -- printed
-    declare ext(int) : int
+    declare ext(x: int) : int
     declare strlen(*int<char>) : int
-    declare unused(int) : int
+    declare unused(y: int) : int
     define .source_file = "DUMMY from src/base/Location.ml" f(s: *int<char>) : void {
     -- read back
     ext (declared)
@@ -179,7 +179,7 @@ let%expect_test "a variadic callee is declared with its own formals" =
         print_procnames cfg ) ) ;
   [%expect
     {|
-    declare .variadic snprintf(*int<char>, int<unsigned long>, *int<char>) : int
+    declare .variadic snprintf(s: *int<char>, n: int<unsigned long>, fmt: *int<char>) : int
           n1 = snprintf(null, 0, null, 1) @?
           n0 = snprintf(null, 0, null) @?
     -- read back, each procedure with an error captured as a declaration

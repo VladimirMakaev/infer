@@ -405,6 +405,11 @@ module Attr : sig
 
   val find_tmp : t -> int option
 
+  val mk_formal_name : string -> t
+  (** the name of a formal of a declaration, printed [name: typ] (never as an attribute) *)
+
+  val find_formal_name : t -> string option
+
   val is_interface : t -> bool
 
   val is_trait : t -> bool
