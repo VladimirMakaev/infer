@@ -696,6 +696,18 @@ module StructBridge = struct
         []
 
 
+  (* what clang finds about a C++ class that the analyses read (Pulse tells a cheap copy from an
+     expensive one by whether the class is trivially copyable, and whether it has a move to offer
+     instead): each fact is written only when it holds *)
+  let cpp_class_info_attributes lang (sil_struct : SilStruct.t) =
+    match ((lang : Lang.t), sil_struct.class_info) with
+    | C, CppClassInfo {is_trivially_copyable; has_no_move_operations} ->
+        (if is_trivially_copyable then [Attr.mk_trivially_copyable] else [])
+        @ if has_no_move_operations then [Attr.mk_no_move_operations] else []
+    | _ ->
+        []
+
+
   let without_module_source_file ~module_source_file ({attributes} as struct_ : Struct.t) =
     let is_module_source_file ({name; values} : Attr.t) =
       String.equal name "source_file"
@@ -731,6 +743,7 @@ module StructBridge = struct
       @ annotations lang sil_struct.annots
       @ source_file_attribute lang sil_struct
       @ union_attribute sil_name
+      @ cpp_class_info_attributes lang sil_struct
     in
     (* a Java class's location is written by the module of its file ([with_java_class_location]) *)
     {name; supers; fields; attributes; loc= Location.Unknown}

@@ -11,9 +11,7 @@
    one in an implicit copy or move constructor, liveness reads implicit procedures, RacerD and
    starvation the access, Pulse treats the locals of a coroutine as living across its suspension
    points. Each fact that is not the default is an attribute of the procedure, on its
-   definition and on its declaration, and is read back; [.copy_ctor], [.move_ctor] and
-   [.copy_assignment] are printed but not applied yet (Pulse would need whether a class is trivially
-   copyable, which Textual does not carry). *)
+   definition and on its declaration, and is read back. *)
 
 open! IStd
 module F = Format
@@ -66,9 +64,6 @@ let none =
   ; coroutine= false
   ; access= Default }
 
-
-(* the facts the reader applies: all but the copy and move ones *)
-let applied facts = {facts with copy_ctor= false; move_ctor= false; copy_assignment= false}
 
 let facts_of (attrs : ProcAttributes.t) =
   { implicit= attrs.is_cpp_implicit
@@ -216,7 +211,7 @@ let%expect_test
           | Some pdesc ->
               let read = facts_of (Procdesc.get_attributes pdesc) in
               printf "%s: %a%s@\n" name pp_facts read
-                (if Poly.equal read (applied facts) then "" else " (differs from the capture)") ) ) ;
+                (if Poly.equal read facts then "" else " (differs from the capture)") ) ) ;
   [%expect
     {|
     declare .plain_name = "ext" A.`ext(_ZN1A3extEv)`() : void
@@ -229,14 +224,14 @@ let%expect_test
     define .plain_name = "gone" .deleted .access = "private" A.`gone(_ZN1A4goneEv)`(this: *A) : void {
     define .plain_name = "copy" .implicit .copy_ctor .access = "public" A.`copy(_ZN1A4copyEv)`(this: *A) : void {
     define .plain_name = "get" .virtual .const_member .ret_constexpr A.`get(_ZN1A3getEv)`(this: *A) : void {
-    copy: implicit public
-    move: (none)
-    assign: protected
+    copy: implicit copy_ctor public
+    move: move_ctor
+    assign: copy_assignment protected
     get: virtual const_member ret_constexpr
     make: empty_user_ctor
     gone: deleted private
     resume: coroutine
     plain: (none)
-    ext_move: implicit public
+    ext_move: implicit move_ctor public
     ext: (none)
     |}]

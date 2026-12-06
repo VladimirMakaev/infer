@@ -418,6 +418,13 @@ module Attr : sig
 
   val is_union : t -> bool
 
+  val is_trivially_copyable : t -> bool
+  (** [.trivially_copyable] on a C++ struct: clang found the class trivially copyable *)
+
+  val is_no_move_operations : t -> bool
+  (** [.no_move_operations] on a C++ struct: the class has no move constructor or move assignment to
+      use *)
+
   val is_variadic : t -> bool
 
   val is_const : t -> bool
@@ -469,6 +476,10 @@ module Attr : sig
 
   val mk_union : t
   (** [.kind = "union"] on a C/C++ type declaration: the type is a union, not a struct *)
+
+  val mk_trivially_copyable : t
+
+  val mk_no_move_operations : t
 
   val ptr_rust_reference : t
 

@@ -769,6 +769,10 @@ module Attr = struct
 
   let mk_union = {name= "kind"; values= ["union"]; params= []; loc= Location.Unknown}
 
+  let mk_trivially_copyable = mk "trivially_copyable"
+
+  let mk_no_move_operations = mk "no_move_operations"
+
   let mk_weak = mk "weak"
 
   (* [.annot = "Nonnull"], or [.annot = "GuardedBy"("mu")] with parameters: a SIL annotation, on a
@@ -839,6 +843,14 @@ module Attr = struct
   let is_trait {name; values} = String.equal name "kind" && List.equal String.equal values ["trait"]
 
   let is_union {name; values} = String.equal name "kind" && List.equal String.equal values ["union"]
+
+  let is_trivially_copyable {name; values} =
+    String.equal name "trivially_copyable" && List.is_empty values
+
+
+  let is_no_move_operations {name; values} =
+    String.equal name "no_move_operations" && List.is_empty values
+
 
   let is_static {name; values} = String.equal name "static" && List.is_empty values
 

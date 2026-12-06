@@ -16,9 +16,9 @@ declare .plain_name = "X" X<3>.`X{3913387444002231410}`(*X<3>) : void
 
 declare .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(.lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
-type X<3> = .annot = "Cpp-Class" {}
+type X<3> = .annot = "Cpp-Class" .trivially_copyable {}
 
-type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" {
+type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" .trivially_copyable {
 }
 
 define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *.constant `lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]

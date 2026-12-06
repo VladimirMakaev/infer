@@ -12,7 +12,7 @@ declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.lvalue_reference 
 
 declare .plain_name = "Point" Point.`Point{5640362180579640987}`(*Point) : void
 
-type Point = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
+type Point = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" .trivially_copyable {
 x: int; y: int}
 
 define .plain_name = "Point" .implicit .access = "public" Point.`Point{5640362180579640987}`(this: *Point) : void { @[8:8]

@@ -1150,6 +1150,13 @@ module StructBridge = struct
           Some (to_hack_class_info decls_env name)
       | Textual.Lang.Java ->
           to_java_class_info (TextualDecls.source_file decls_env) loc
+      | Textual.Lang.C ->
+          (* what clang found about a C++ class, written only when it holds *)
+          let is_trivially_copyable = List.exists attributes ~f:Attr.is_trivially_copyable in
+          let has_no_move_operations = List.exists attributes ~f:Attr.is_no_move_operations in
+          if is_trivially_copyable || has_no_move_operations then
+            Some (SilStruct.ClassInfo.CppClassInfo {is_trivially_copyable; has_no_move_operations})
+          else None
       | _ ->
           None
     in
@@ -2603,10 +2610,10 @@ module ProcDescBridge = struct
     ; is_java_synchronized_method
     ; access
     ; is_cpp_implicit= has Implicit
-    ; (* [.copy_ctor], [.move_ctor] and [.copy_assignment] are printed but not applied yet: Pulse
-         tells a cheap copy from an expensive one by whether the class is trivially copyable, which
-         Textual does not carry, so it would report the copies of every trivially copyable class *)
-      is_cpp_virtual= has Virtual
+    ; is_cpp_copy_ctor= has Copy_ctor
+    ; is_cpp_move_ctor= has Move_ctor
+    ; is_cpp_copy_assignment= has Copy_assignment
+    ; is_cpp_virtual= has Virtual
     ; is_cpp_deleted= has Deleted
     ; is_cpp_const_member_fun= has Const_member
     ; is_ret_constexpr= has Ret_constexpr
