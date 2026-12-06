@@ -604,7 +604,28 @@ module GlobalBridge = struct
       List.find_map attributes ~f:Attr.find_translation_unit
       |> Option.map ~f:(SilSourceFile.create ~check_abs_path:false)
     in
-    SilPvar.mk_global ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
+    (* a C++ variable template specialization: its SIL name is its [.plain_name], with the template
+       arguments of [.template_args] *)
+    let template_args : SilTyp.template_spec_info =
+      match List.find_map attributes ~f:Attr.get_template_args with
+      | Some text -> (
+        match TypeNameBridge.parse_template_args text with
+        | Some args ->
+            let mangled = List.find_map attributes ~f:Attr.get_template_mangled in
+            Template {mangled; args= List.map args ~f:(TypeNameBridge.template_arg_to_sil lang)}
+        | None ->
+            NoTemplate )
+      | None ->
+          NoTemplate
+    in
+    let mangled =
+      match (template_args, List.find_map attributes ~f:Attr.get_plain_name) with
+      | Template _, Some plain_name ->
+          Mangled.from_string plain_name
+      | _ ->
+          mangled
+    in
+    SilPvar.mk_global ~template_args ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
       ~is_pod:(not (has Attr.Not_pod))
       ~is_static_local:(has Attr.Static_local) ~is_static_global:(has Attr.Static_global)
       ~is_constant_array:(has Attr.Constant_array) ~is_const:(has Attr.Const)

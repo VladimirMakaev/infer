@@ -107,7 +107,20 @@ module VarNameBridge = struct
           (Textual.Lang.to_string lang)
 
 
-  let of_pvar (lang : Lang.t) (pvar : SilPvar.t) = of_name lang (SilPvar.get_name pvar)
+  (* a specialization of a C++ variable template is the global of its name AND its template
+     arguments, two specializations two globals: its Textual name is its SIL one, as
+     [Pvar.to_string] prints it ([pointer<V1>]); the declaration also carries [.plain_name] and
+     [.template_args] (GlobalBridge) *)
+  let of_pvar (lang : Lang.t) (pvar : SilPvar.t) =
+    match SilPvar.get_template_args pvar with
+    | Template {args= _ :: _} as template_args when Lang.is_c lang ->
+        F.asprintf "%s%a"
+          (Mangled.to_string (SilPvar.get_name pvar))
+          (SilTyp.pp_template_spec_info Pp.text)
+          template_args
+        |> of_string
+    | _ ->
+        of_name lang (SilPvar.get_name pvar)
 end
 
 module TypeNameBridge = struct
@@ -736,6 +749,18 @@ module ExpBridge = struct
     @ flag (SilPvar.is_volatile pvar) Attr.Volatile
     @ flag (SilPvar.is_weak pvar) Attr.Weak
     @ flag (SilPvar.is_thread_local pvar) Attr.Thread_local
+    @
+    (* a variable template specialization: its plain name and its template arguments, as a
+       procedure's ([.template_mangled] when the template has a mangled name) *)
+    match SilPvar.get_template_args pvar with
+    | Template {mangled; args= _ :: _ as args} ->
+        Attr.mk_plain_name (Mangled.to_string (SilPvar.get_name pvar))
+        :: Attr.mk_template_args
+             (F.asprintf "%a" TemplateArg.pp_list
+                (List.map args ~f:TypeNameBridge.template_arg_of_sil) )
+        :: Option.to_list (Option.map mangled ~f:Attr.mk_template_mangled)
+    | _ ->
+        []
 
 
   (* [sil_tname] is the SIL name of [tname] when the caller has it: rebuilding it from the Textual
