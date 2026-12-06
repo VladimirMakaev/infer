@@ -382,6 +382,7 @@
         "is_complete_definition" : true
       },
       {
+        "has_trivial_destructor" : true,
         "destructor" : {
           "kind" : <"CXXDestructor">,
           "decl_pointer" : 21,

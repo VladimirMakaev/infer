@@ -88,8 +88,10 @@ void forward_wide_with_pointer_bad(ImplicitWideWithPtr x) {
   consume_implicit_wide_with_ptr(x);
 }
 
-// A copy constructor written by hand is free to follow the pointer, so the width
-// of this type says nothing about what copying it costs.
-void forward_user_copy_pointer_bad(UserCopyPtr x) { consume_user_copy_ptr(x); }
+// A copy constructor written by hand, but the destructor is trivial and the type
+// holds a pointer: a view, cheap to copy whatever its width. A view whose copy
+// constructor copies what it points to is a known false negative
+// (unnecessary_copy_trivial_view.cpp).
+void forward_user_copy_pointer_ok(UserCopyPtr x) { consume_user_copy_ptr(x); }
 
 } // namespace pointer_width

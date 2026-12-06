@@ -239,7 +239,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     )>,
     <"FunctionDecl" : (
@@ -537,7 +538,8 @@
                   },
                   {
                     "is_pod" : true,
-                    "is_trivially_copyable" : true
+                    "is_trivially_copyable" : true,
+                    "has_trivial_destructor" : true
                   }
                 )>
               ]
@@ -845,7 +847,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     )>,
     <"VarDecl" : (
@@ -1025,7 +1028,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     )>,
     <"TypedefDecl" : (

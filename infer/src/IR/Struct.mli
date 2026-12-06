@@ -36,7 +36,11 @@ module ClassInfo : sig
         { is_trivially_copyable: bool
         ; has_no_move_operations: bool
               (** the class declares a destructor or a copy operation and no move operation, so
-                  moving an object of the class copies it *) }  (** class kind in C++ *)
+                  moving an object of the class copies it *)
+        ; has_trivial_destructor: bool
+              (** destroying an object of the class runs no code: the class owns nothing it could
+                  release. An AST that does not record it reads as [false]. *) }
+        (** class kind in C++ *)
     | JavaClassInfo of
         { kind: java_class_kind  (** class kind in Java *)
         ; loc: Location.t option

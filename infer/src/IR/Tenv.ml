@@ -651,6 +651,38 @@ let is_pointer_free tenv typ =
   aux Typ.Name.Set.empty typ
 
 
+let is_non_owning_view tenv typ =
+  let rec reaches_pointer visited {Typ.desc} =
+    match desc with
+    | Tptr _ ->
+        true
+    | Tarray {elt} ->
+        reaches_pointer visited elt
+    | Tstruct name ->
+        (* a class reached twice is being looked at by an enclosing call, which decides it *)
+        (not (Typ.Name.Set.mem name visited))
+        &&
+        let visited = Typ.Name.Set.add name visited in
+        (* [fields] already holds the data members a C++ class inherits *)
+        Option.exists (lookup tenv name) ~f:(fun {Struct.fields; dummy} ->
+            (not dummy)
+            && List.exists fields ~f:(fun ({typ} : Struct.field) -> reaches_pointer visited typ) )
+    | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
+        false
+  in
+  match typ.Typ.desc with
+  | Tstruct name -> (
+    match lookup tenv name with
+    | Some {class_info= CppClassInfo {has_trivial_destructor= true}; dummy= false} ->
+        (* a destructor that runs no code means every base and by-value member has one too, so
+           nothing reached below owns storage either *)
+        reaches_pointer Typ.Name.Set.empty typ
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
 let has_no_move_operations tenv {Typ.desc} =
   match desc with
   | Tstruct name -> (

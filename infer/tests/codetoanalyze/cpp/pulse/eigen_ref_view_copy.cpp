@@ -8,15 +8,15 @@
 #include <memory>
 #include <vector>
 
-// Known false positives. Eigen::Ref is a non-owning view: copying it copies a pointer and its
-// dimensions, never the elements. It is not trivially copyable, though, because its copy
-// assignment assigns the referenced elements, so a by-value Ref forwarded to another by-value
-// parameter is reported as an unnecessary intermediate copy, and neither remedy the report offers
-// applies (Eigen's API is deep-const, so `const Ref&` cannot write through the view). The FP_
-// rows (the copy, and the matching suggestion to take the Ref by const reference) disappear
-// when Eigen::Ref is known to be cheap to copy. The _bad controls must stay
-// reported: an owning matrix in the same shape, and a hand-written view with the same special
-// members, which shows the decision is by type and not by special-member shape.
+// Eigen::Ref is a non-owning view: copying it copies a pointer and its dimensions, never the
+// elements. It is not trivially copyable, because its copy assignment assigns the referenced
+// elements, but its destructor is trivial and it holds a pointer, so it is cheap to copy: a
+// by-value Ref forwarded to another by-value parameter is not an unnecessary copy, and neither
+// remedy such a report would offer applies (Eigen's API is deep-const, so `const Ref&` cannot
+// write through the view). The decision is by layout, not by name: a hand-written view with the
+// same special members is cheap to copy too. The _bad controls must stay reported: an owning
+// matrix in the same shape, whose destructor releases its elements (std::vector's), so a copy
+// of it copies them.
 
 // A stand-in with the real special members of Eigen::Ref: a defaulted copy constructor and a
 // user-provided copy assignment that assigns the referenced elements.
@@ -56,7 +56,7 @@ using MatrixRef = Eigen::Ref<Matrix>;
 
 void fill_block(MatrixRef m) { m(0, 0) = 1.0; }
 
-void FP_forward_ref_to_writing_callee_ok(MatrixRef m) { fill_block(m); }
+void forward_ref_to_writing_callee_ok(MatrixRef m) { fill_block(m); }
 
 // Forwarded to a pure virtual through a pimpl.
 struct FillImpl {
@@ -66,12 +66,12 @@ struct FillImpl {
 
 struct FillFacade {
   std::unique_ptr<FillImpl> pimpl;
-  void FP_forward_ref_to_virtual_ok(MatrixRef m) const { pimpl->fill(m); }
+  void forward_ref_to_virtual_ok(MatrixRef m) const { pimpl->fill(m); }
 };
 
-double FP_read_coeff_ok(MatrixRef m) { return m(0, 0); }
+double read_coeff_ok(MatrixRef m) { return m(0, 0); }
 
-double FP_forward_ref_to_reading_callee_ok(MatrixRef m) { return FP_read_coeff_ok(m); }
+double forward_ref_to_reading_callee_ok(MatrixRef m) { return read_coeff_ok(m); }
 
 double read_owning_bad(Matrix m) { return m.values.empty() ? 0.0 : m.values[0]; }
 
@@ -91,8 +91,8 @@ struct View {
   }
 };
 
-double read_view_bad(View v) { return v.data[0]; }
+double read_view_ok(View v) { return v.data[0]; }
 
-double forward_hand_written_view_bad(View v) { return read_view_bad(v); }
+double forward_hand_written_view_ok(View v) { return read_view_ok(v); }
 
 } // namespace eigen_ref_view_copy

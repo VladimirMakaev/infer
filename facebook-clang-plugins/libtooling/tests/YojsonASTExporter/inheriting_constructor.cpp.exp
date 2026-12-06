@@ -461,6 +461,7 @@
       },
       {
         "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true,
         "destructor" : {
           "kind" : <"CXXDestructor">,
           "decl_pointer" : 26,
@@ -906,7 +907,8 @@
         "bases" : [
           49
         ],
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     )>,
     <"FunctionDecl" : (

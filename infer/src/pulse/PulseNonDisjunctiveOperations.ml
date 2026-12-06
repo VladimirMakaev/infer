@@ -242,6 +242,9 @@ let is_smaller_than_64_bits integer_type_widths tenv typ =
 
 let is_cheap_to_copy_one integer_type_widths tenv typ =
   (Typ.is_pointer typ && Tenv.is_trivially_copyable tenv (Typ.strip_ptr typ))
+  (* copying a view copies a handle even when its copy constructor is not trivial, and a copy
+     assignment that writes the referenced elements makes "not modified" meaningless *)
+  || (Typ.is_pointer typ && Tenv.is_non_owning_view tenv (Typ.strip_ptr typ))
   || is_modeled_as_cheap_to_copy tenv typ
   || is_known_cheap_copy tenv typ
   || is_smaller_than_64_bits integer_type_widths tenv typ

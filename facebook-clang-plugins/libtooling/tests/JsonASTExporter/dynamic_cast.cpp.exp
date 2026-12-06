@@ -550,6 +550,7 @@
         "is_complete_definition" : true
       },
       {
+        "has_trivial_destructor" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 21,
@@ -997,6 +998,7 @@
         "bases" : [
           47
         ],
+        "has_trivial_destructor" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 43,
@@ -1080,7 +1082,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     ]],
     ["FunctionDecl" , [

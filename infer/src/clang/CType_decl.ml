@@ -974,8 +974,13 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
             Option.exists cxx_record_decl_info ~f:(fun {Clang_ast_t.xrdi_is_trivially_copyable} ->
                 xrdi_is_trivially_copyable )
           in
+          let has_trivial_destructor =
+            Option.exists cxx_record_decl_info ~f:(fun {Clang_ast_t.xrdi_has_trivial_destructor} ->
+                xrdi_has_trivial_destructor )
+          in
           let has_no_move_operations = has_no_move_operations definition_decl in
-          Struct.ClassInfo.CppClassInfo {is_trivially_copyable; has_no_move_operations}
+          Struct.ClassInfo.CppClassInfo
+            {is_trivially_copyable; has_no_move_operations; has_trivial_destructor}
         in
         let source_file =
           (fst decl_info.Clang_ast_t.di_source_range).sl_file

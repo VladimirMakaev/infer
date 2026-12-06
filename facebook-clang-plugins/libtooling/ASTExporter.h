@@ -2237,6 +2237,7 @@ int ASTExporter<ATDWriter>::CXXRecordDeclTupleSize() {
 //@atd   ~transitive_vbases : type_ptr list;
 //@atd   ~is_pod : bool;
 //@atd   ~is_trivially_copyable : bool;
+//@atd   ~has_trivial_destructor : bool;
 //@atd   ?destructor : decl_ref option;
 //@atd   ?lambda_call_operator : decl_ref option;
 //@atd   ~lambda_captures : lambda_capture_info list;
@@ -2271,14 +2272,16 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   bool HasTransitiveVBases = numTransitiveVBases > 0;
   bool IsPOD = D->isPOD();
   bool IsTriviallyCopyable = D->isTriviallyCopyable();
+  bool HasTrivialDestructor = D->hasTrivialDestructor();
   const CXXDestructorDecl *DestructorDecl = D->getDestructor();
   const CXXMethodDecl *LambdaCallOperator = D->getLambdaCallOperator();
 
   auto I = D->captures_begin(), E = D->captures_end();
   ObjectScope Scope(OF,
                     0 + HasNonVBases + HasVBases + HasTransitiveVBases + IsPOD +
-                        IsTriviallyCopyable + (bool)DestructorDecl +
-                        (bool)LambdaCallOperator + (I != E));
+                        IsTriviallyCopyable + HasTrivialDestructor +
+                        (bool)DestructorDecl + (bool)LambdaCallOperator +
+                        (I != E));
 
   if (HasNonVBases) {
     OF.emitTag("bases");
@@ -2303,6 +2306,7 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   }
   OF.emitFlag("is_pod", IsPOD);
   OF.emitFlag("is_trivially_copyable", IsTriviallyCopyable);
+  OF.emitFlag("has_trivial_destructor", HasTrivialDestructor);
 
   if (DestructorDecl) {
     OF.emitTag("destructor");

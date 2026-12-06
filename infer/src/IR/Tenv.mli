@@ -178,6 +178,12 @@ val is_pointer_free : t -> Typ.t -> bool
     and no field, base or array element is a class that holds one. A class the type environment has
     no definition for is not pointer-free, since it may own anything. *)
 
+val is_non_owning_view : t -> Typ.t -> bool
+(** whether the type is a C++ class whose destructor runs no code, so that it owns nothing, and that
+    reaches a pointer or a reference through its fields, the fields of its by-value members or its
+    array elements, so that it refers to storage it does not own. Copying such a view copies a
+    handle, whatever its copy constructor is. *)
+
 val has_no_move_operations : t -> Typ.t -> bool
 (** whether the type is a C++ class that declares a destructor or a copy operation and no move
     operation *)
