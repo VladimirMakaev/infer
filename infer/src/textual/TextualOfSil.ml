@@ -442,6 +442,48 @@ module ProcDeclBridge = struct
     else {procdecl with attributes= procdecl.attributes @ [Attr.mk_noreturn]}
 end
 
+(* the facts of a procedure that differ from the defaults, one attribute each: its access, read by
+   RacerD and starvation (they report on no private method, and look for the callers of a protected
+   C++ method), and the facts clang records on a C++ procedure (Pulse copies the fields of a class
+   one by one in its implicit copy and move constructors, liveness reads implicit procedures and
+   empty user constructors) *)
+let proc_facts (attrs : ProcAttributes.t) =
+  let access =
+    match attrs.access with
+    | Default ->
+        []
+    | Public ->
+        [Attr.mk_access "public"]
+    | Private ->
+        [Attr.mk_access "private"]
+    | Protected ->
+        [Attr.mk_access "protected"]
+  in
+  let has : Attr.proc_flag -> bool = function
+    | Implicit ->
+        attrs.is_cpp_implicit
+    | Copy_ctor ->
+        attrs.is_cpp_copy_ctor
+    | Move_ctor ->
+        attrs.is_cpp_move_ctor
+    | Copy_assignment ->
+        attrs.is_cpp_copy_assignment
+    | Virtual ->
+        attrs.is_cpp_virtual
+    | Deleted ->
+        attrs.is_cpp_deleted
+    | Const_member ->
+        attrs.is_cpp_const_member_fun
+    | Ret_constexpr ->
+        attrs.is_ret_constexpr
+    | Empty_user_ctor ->
+        attrs.is_cpp_empty_user_ctor
+  in
+  List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
+      Option.some_if (has flag) (Attr.mk_proc_flag flag) )
+  @ access
+
+
 (* the declaration of a procedure, from its procdesc: a C variadic procedure is [.variadic] *)
 let procdecl_of_procdesc pdesc =
   let procdecl =
@@ -467,20 +509,10 @@ let procdecl_of_procdesc pdesc =
     ; result_type= with_quals procdecl.result_type (SilProcdesc.get_ret_type pdesc) }
   in
   let attrs = SilProcdesc.get_attributes pdesc in
-  (* a Java method's [synchronized] flag and a method's access, read by RacerD and starvation: they
-     report on no private method, and look for the callers of a protected C++ method *)
+  (* a Java method's [synchronized] flag, read by RacerD and starvation *)
   let flags =
     (if attrs.ProcAttributes.is_java_synchronized_method then [Attr.mk_synchronized] else [])
-    @
-    match attrs.ProcAttributes.access with
-    | ProcAttributes.Default ->
-        []
-    | ProcAttributes.Public ->
-        [Attr.mk_access "public"]
-    | ProcAttributes.Private ->
-        [Attr.mk_access "private"]
-    | ProcAttributes.Protected ->
-        [Attr.mk_access "protected"]
+    @ proc_facts attrs
   in
   let procdecl = {procdecl with ProcDecl.attributes= procdecl.ProcDecl.attributes @ flags} in
   if attrs.ProcAttributes.is_clang_variadic then
@@ -1673,10 +1705,23 @@ module ModuleBridge = struct
             | Some _ when ProcDecl.is_c_variadic procdecl ->
                 TextualDecls.declare_proc env (Decl procdecl)
             | Some call_site_decl ->
-                (* the call site's declaration is kept, with the annotations of the procedure and
-                   the pointer kinds of its formals *)
+                (* the call site's declaration is kept, with the annotations and the facts of the
+                   procedure and the pointer kinds of its formals *)
                 let attrs = SilProcdesc.get_attributes pdesc in
-                if Lang.is_c lang || has_annotations attrs || has_formal_flags attrs then
+                let facts = proc_facts attrs in
+                if
+                  Lang.is_c lang || has_annotations attrs || has_formal_flags attrs
+                  || not (List.is_empty facts)
+                then
+                  let call_site_decl =
+                    { call_site_decl with
+                      attributes=
+                        call_site_decl.attributes
+                        @ List.filter facts ~f:(fun fact ->
+                            not
+                              (List.exists call_site_decl.attributes ~f:(fun attr ->
+                                   String.equal attr.Attr.name fact.Attr.name ) ) ) }
+                  in
                   TextualDecls.declare_proc env
                     (Decl
                        ( with_formal_kinds lang attrs call_site_decl

@@ -853,6 +853,58 @@ module Attr = struct
     String.equal name (local_flag_name flag) && List.is_empty values
 
 
+  (* the facts the clang frontend records on a C++ procedure, one attribute each when it is not the
+     default (its access is [.access]); on definitions and declarations alike *)
+  type proc_flag =
+    | Implicit
+    | Copy_ctor
+    | Move_ctor
+    | Copy_assignment
+    | Virtual
+    | Deleted
+    | Const_member
+    | Ret_constexpr
+    | Empty_user_ctor
+
+  let all_of_proc_flag =
+    [ Implicit
+    ; Copy_ctor
+    ; Move_ctor
+    ; Copy_assignment
+    ; Virtual
+    ; Deleted
+    ; Const_member
+    ; Ret_constexpr
+    ; Empty_user_ctor ]
+
+
+  let proc_flag_name = function
+    | Implicit ->
+        "implicit"
+    | Copy_ctor ->
+        "copy_ctor"
+    | Move_ctor ->
+        "move_ctor"
+    | Copy_assignment ->
+        "copy_assignment"
+    | Virtual ->
+        "virtual"
+    | Deleted ->
+        "deleted"
+    | Const_member ->
+        "const_member"
+    | Ret_constexpr ->
+        "ret_constexpr"
+    | Empty_user_ctor ->
+        "empty_user_ctor"
+
+
+  let mk_proc_flag flag = mk (proc_flag_name flag)
+
+  let is_proc_flag flag {name; values} =
+    String.equal name (proc_flag_name flag) && List.is_empty values
+
+
   (* [.tmp = "<stamp>"]: the local is the temporary of the SIL ident with this stamp *)
   let mk_tmp stamp = {name= "tmp"; values= [Int.to_string stamp]; loc= Location.Unknown}
 

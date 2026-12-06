@@ -310,6 +310,25 @@ module Attr : sig
 
   val is_local_flag : local_flag -> t -> bool
 
+  (** the facts of a C++ procedure that differ from the defaults, on its definition or declaration
+      (its access is [.access]) *)
+  type proc_flag =
+    | Implicit
+    | Copy_ctor
+    | Move_ctor
+    | Copy_assignment
+    | Virtual
+    | Deleted
+    | Const_member
+    | Ret_constexpr
+    | Empty_user_ctor
+
+  val all_of_proc_flag : proc_flag list
+
+  val mk_proc_flag : proc_flag -> t
+
+  val is_proc_flag : proc_flag -> t -> bool
+
   val mk_tmp : int -> t
   (** [.tmp = "<stamp>"]: the local is the temporary of the SIL ident with this stamp *)
 

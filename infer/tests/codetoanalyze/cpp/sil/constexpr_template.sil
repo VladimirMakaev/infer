@@ -21,7 +21,7 @@ type X<3> = .annot = "Cpp-Class" {}
 type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" {
 }
 
-define .plain_name = "operator()" .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
+define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
   #node_3: @[22:15]
       n0:int = load &v @[22:19]
       n1 = `foo{972177164323193218}`(n0) @[22:15]
@@ -29,7 +29,7 @@ define .plain_name = "operator()" .access = "public" `lambda_constexpr_template.
       
 } @[22:23]
 
-define .plain_name = "X" .access = "public" X<3>.`X{3913387444002231410}`(this: *X<3>) : void { @[11:8]
+define .plain_name = "X" .implicit .ret_constexpr .access = "public" X<3>.`X{3913387444002231410}`(this: *X<3>) : void { @[11:8]
   #node_1: @[11:8]
       ret null @[11:8]
       

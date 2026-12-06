@@ -2085,6 +2085,7 @@ module ProcDescBridge = struct
       | _ ->
           Default
     in
+    let has flag = List.exists procdecl.attributes ~f:(Attr.is_proc_flag flag) in
     let python_args =
       List.find_map procdecl.attributes ~f:Attr.find_python_args |> Option.value ~default:[]
     in
@@ -2121,6 +2122,15 @@ module ProcDescBridge = struct
     ; is_no_return
     ; is_java_synchronized_method
     ; access
+    ; is_cpp_implicit= has Implicit
+    ; (* [.copy_ctor], [.move_ctor] and [.copy_assignment] are printed but not applied yet: Pulse
+         tells a cheap copy from an expensive one by whether the class is trivially copyable, which
+         Textual does not carry, so it would report the copies of every trivially copyable class *)
+      is_cpp_virtual= has Virtual
+    ; is_cpp_deleted= has Deleted
+    ; is_cpp_const_member_fun= has Const_member
+    ; is_ret_constexpr= has Ret_constexpr
+    ; is_cpp_empty_user_ctor= has Empty_user_ctor
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param
@@ -2164,16 +2174,23 @@ module ProcDescBridge = struct
       ~has_added_return_param procdecl
 
 
-  (* a [declare] that says more about the procedure than a call site can, that it does not return
-     or which of its formals are references or const, gives it a procdesc without a body, as the
-     clang frontend does for the procedures a file calls but does not define; callers' analyses
-     read these facts *)
+  (* a [declare] that says more about the procedure than a call site can (that it does not return,
+     which of its formals are references or const, or in a C module the facts clang records on a C++
+     procedure) gives it a procdesc without a body, as the clang frontend does for the procedures a
+     file calls but does not define; callers' analyses read these facts *)
   let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
     let reference_formals, const_formals = formal_flags lang procdecl in
+    let has_facts () =
+      Lang.is_c lang
+      && List.exists procdecl.attributes ~f:(fun attr ->
+          Option.is_some (Attr.find_access attr)
+          || List.exists Attr.all_of_proc_flag ~f:(fun flag -> Attr.is_proc_flag flag attr) )
+    in
     if
       List.exists procdecl.attributes ~f:Attr.is_noreturn
       || (not (List.is_empty reference_formals))
-      || not (List.is_empty const_formals)
+      || (not (List.is_empty const_formals))
+      || has_facts ()
     then
       let sourcefile = TextualDecls.source_file decls_env in
       let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
