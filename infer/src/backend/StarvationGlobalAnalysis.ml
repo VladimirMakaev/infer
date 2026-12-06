@@ -79,6 +79,10 @@ let report work_set =
     TaskBar.set_remaining_tasks task_bar !to_do_items ;
     TaskBar.update_status task_bar ~slot:0 (Some (Mtime_clock.now ())) (Procname.to_string procname) ;
     TaskBar.refresh task_bar ;
+    (* the reports print access paths in the procedure's language: this runs outside the analysis
+       callbacks, which set it, in a process that may never have captured a file of that
+       language, as after a separate [infer capture] *)
+    Language.set_language (Procname.get_language procname) ;
     Summary.OnDisk.get analysis_req procname
     |> Option.fold ~init ~f:(fun acc summary ->
         let pattrs = Attributes.load_exn procname in
@@ -110,10 +114,12 @@ let report work_set =
 
 let whole_program_analysis () =
   L.progress "Starvation whole program analysis starts.@." ;
+  let language = Language.get_language () in
   let work_set = WorkHashSet.create 1 in
   L.progress "Processing on-disk summaries...@." ;
   Summary.OnDisk.iter_specs ~f:(iter_summary ~f:(WorkHashSet.add_pair work_set)) ;
   let num_pairs = WorkHashSet.length work_set in
   L.progress "Loaded %d pairs@." num_pairs ;
   L.progress "Reporting on processed summaries...@." ;
-  report work_set
+  report work_set ;
+  Language.set_language language

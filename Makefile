@@ -352,6 +352,7 @@ DIRECT_TESTS += \
   java_starvation \
   java_starvation-dedup \
   java_starvation-whole-program \
+  java_starvation-whole-program-separate \
   java_topl \
   sil_pulse \
   sil_topl \
