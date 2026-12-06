@@ -22,6 +22,9 @@ type lock_effect =
   | GuardDestroy of HilExp.t  (** destroy guard and unlock underlying mutex - clang only *)
   | GuardTransfer of {guard: HilExp.t; from: HilExp.t}
       (** [guard] takes over the mutex of [from], which keeps none - clang only *)
+  | GuardWait of HilExp.t
+      (** a condition variable wait releases this lock while blocked and owns it again when it
+          returns, so the lock is held before and after the call - clang only *)
   | NoEffect  (** function call has no lock-relevant effect *)
 
 type thread = BackgroundThread | MainThread | MainThreadIfTrue | UnknownThread

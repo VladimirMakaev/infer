@@ -750,6 +750,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         Domain.lock_if_zero ret_access_exp astate
     | GuardConstruct {acquire_now= false} ->
         astate
+    | GuardWait _ ->
+        (* the lock is held before and after the wait, and the thread makes no access while the
+           wait has it released: the lock state does not change and the wait's body is not
+           applied *)
+        astate
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->

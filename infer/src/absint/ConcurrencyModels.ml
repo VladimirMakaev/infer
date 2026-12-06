@@ -19,6 +19,7 @@ type lock_effect =
   | GuardUnlock of HilExp.t
   | GuardDestroy of HilExp.t
   | GuardTransfer of {guard: HilExp.t; from: HilExp.t}
+  | GuardWait of HilExp.t
   | NoEffect
 
 let make_lock_action type_str action procname locks =
@@ -371,6 +372,66 @@ end = struct
         false
 
 
+  let is_condition_variable_wait =
+    mk_matcher
+      (List.concat_map ["std::condition_variable"; "std::condition_variable_any"] ~f:(fun cv ->
+           List.map ["wait"; "wait_for"; "wait_until"] ~f:(fun mthd -> cv ^ "::" ^ mthd) ) )
+
+
+  (** a mutex we have a model for, or a [std::unique_lock] or [std::shared_lock] of one *)
+  let is_known_lock_or_guard_of_one (typ : Typ.t) =
+    let is_known_lock (name : Typ.Name.t) =
+      match name with CppClass {name} | CStruct name -> is_known_lock_type name | _ -> false
+    in
+    match typ.desc with
+    | Tstruct
+        (CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct mutex} :: _}})
+      when List.mem
+             ["std::unique_lock"; "std::shared_lock"]
+             (QualifiedCppName.to_qual_string name)
+             ~equal:String.equal ->
+        is_known_lock mutex
+    | Tstruct name ->
+        is_known_lock name
+    | _ ->
+        false
+
+
+  (** The waits of [std::condition_variable] and [std::condition_variable_any] that take neither a
+      predicate nor a [std::stop_token]: [wait(lock)], [wait_for(lock, duration)] and
+      [wait_until(lock, time_point)], told from the other overloads by their number of arguments,
+      [this] included. Each of them releases [lock] while blocked and owns it again on every return,
+      normal or exceptional (the program terminates otherwise), so for the caller the lock is held
+      before and after the call. Their bodies are not analysed: libc++'s steady-clock timed wait
+      tests [lock.owns_lock()] before blocking, and that test, counted as an acquisition, would
+      leave the lock counted after its guard's scope. The overloads with a predicate or a
+      [std::stop_token] keep their bodies, which evaluate the predicate with the lock held and wait
+      through these.
+
+      The lock must be one we know. [std::condition_variable] waits on a
+      [std::unique_lock<std::mutex>], which its signature fixes. [std::condition_variable_any] waits
+      on any lock, the first template argument of the wait; a lock of another type keeps the call's
+      own semantics. *)
+  let make_condition_variable_wait (pname : Procname.t) actuals =
+    let leaf_arity = if String.equal (Procname.get_method pname) "wait" then 2 else 3 in
+    match (pname, actuals) with
+    | ObjC_Cpp {class_name; template_args}, _ :: lock :: _
+      when Int.equal (List.length actuals) leaf_arity -> (
+      match QualifiedCppName.to_qual_string (Typ.Name.qual_name class_name) with
+      | "std::condition_variable" ->
+          GuardWait lock
+      | "std::condition_variable_any" -> (
+        match template_args with
+        | Template {args= TType lock_typ :: _} when is_known_lock_or_guard_of_one lock_typ ->
+            GuardWait lock
+        | _ ->
+            NoEffect )
+      | _ ->
+          NoEffect )
+    | _ ->
+        NoEffect
+
+
   let is_scoped_lock_constructor = mk_matcher ["std::scoped_lock::scoped_lock"]
 
   let is_adopt_lock_tag =
@@ -588,6 +649,7 @@ end = struct
     else if is_trylock pname then make_trylock pname fst_arg
     else if is_zero_trylock pname then make_zero_trylock pname fst_arg
     else if is_locked_ptr_of_unmodelled_mutex pname then get_capability_lock_effect pname actuals
+    else if is_condition_variable_wait pname then make_condition_variable_wait pname actuals
     else if is_scoped_lock_constructor pname then make_scoped_lock_construct actuals
     else if is_guard_constructor pname then
       match actuals with
