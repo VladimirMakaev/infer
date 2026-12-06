@@ -396,6 +396,36 @@ module SharedPtr = struct
     fun tenv typ -> find_element_type_common matchers tenv typ
 
 
+  (** Whether the owner being destroyed can be shown to be the last one by [count], the reference
+      count of the control block [control], i.e. the count cannot be 2 or more. That holds for a
+      count a model wrote when it created the control block, and for one the program checked, e.g.
+      when [use_count() > 1] was false. A control block from the precondition, as for a parameter,
+      keeps the last owner case as before. Otherwise the control block came out of memory written by
+      an unknown call, e.g. it is the result of a function without a body that returns a
+      [shared_ptr]. That function may keep owners of its own, which Pulse never sees. *)
+  let may_be_last_owner control count astate =
+    Memory.exists_edge ~pre_or_post:`Pre control astate ~f:(fun (access, _) ->
+        match (access : Access.t) with
+        | Dereference ->
+            true
+        | FieldAccess _ | ArrayAccess _ ->
+            false )
+    ||
+    match PulseArithmetic.as_constant_q astate count with
+    | Some count ->
+        Q.(count < of_int 2)
+    | None -> (
+      match
+        PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand count)
+          (ConstOperand (Cint (IntLit.of_int 2)))
+          astate
+      with
+      | Unsat _ ->
+          true
+      | Sat _ ->
+          false )
+
+
   let destructor FuncArg.{arg_payload= this; typ} ~desc : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -403,6 +433,7 @@ module SharedPtr = struct
     let<*!> astate, count =
       PulseOperations.eval_access path Read location pointer Dereference astate
     in
+    let may_be_last_owner = may_be_last_owner (fst pointer) (fst count) astate in
     let<*!> astate, (value_addr, value_hist) =
       to_internal_value_deref path Read location this astate
     in
@@ -414,9 +445,10 @@ module SharedPtr = struct
           (value_addr, value_hist)
     in
     let value = (value_addr, Hist.add_call path location desc value_hist) in
-    (* ref_count greater than one: decrement ref_count *)
+    (* ref_count greater than one, or positive if it cannot show the last owner: decrement it *)
     let ref_count_gt_one =
-      PulseArithmetic.prune_gt_one (fst count) astate
+      (if may_be_last_owner then PulseArithmetic.prune_gt_one else PulseArithmetic.prune_positive)
+        (fst count) astate
       >>== decrease_count path location this ~desc
       >>|| ExecutionDomain.continue
     in
@@ -463,19 +495,21 @@ module SharedPtr = struct
           (Basic.ok_continue astate, non_disj)
     in
     let ref_count_one, non_disj =
-      bind_sat_result non_disj
-        (PulseArithmetic.prune_eq_one (fst count) astate)
-        (fun astate ->
-          let astates, non_disj = dispose astate non_disj in
-          ( List.concat_map astates ~f:(fun exec_state_result ->
-                let<*> exec_state = exec_state_result in
-                match exec_state with
-                | ContinueProgram astate ->
-                    let<++> astate = expire_count path location this ~desc astate in
-                    astate
-                | _ ->
-                    [Ok exec_state] )
-          , non_disj ) )
+      if not may_be_last_owner then ([], non_disj)
+      else
+        bind_sat_result non_disj
+          (PulseArithmetic.prune_eq_one (fst count) astate)
+          (fun astate ->
+            let astates, non_disj = dispose astate non_disj in
+            ( List.concat_map astates ~f:(fun exec_state_result ->
+                  let<*> exec_state = exec_state_result in
+                  match exec_state with
+                  | ContinueProgram astate ->
+                      let<++> astate = expire_count path location this ~desc astate in
+                      astate
+                  | _ ->
+                      [Ok exec_state] )
+            , non_disj ) )
     in
     (SatUnsat.to_list ref_count_gt_one @ SatUnsat.to_list ref_count_zero @ ref_count_one, non_disj)
 
