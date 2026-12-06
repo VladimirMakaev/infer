@@ -58,7 +58,7 @@ module Location = struct
     type t =
       | Known of {line: int; col: int}
       | Unknown
-      | Macro of {line: int; col: int; macro_line: int}
+      | Macro of {line: int; col: int; macro_file: int option; macro_line: int}
     [@@deriving compare]
   end
 
@@ -71,8 +71,8 @@ module Location = struct
         Unknown
     | Known {line; col} ->
         Known {line= line - 1; col}
-    | Macro {line; col; macro_line} ->
-        Macro {line= line - 1; col; macro_line}
+    | Macro macro ->
+        Macro {macro with line= macro.line - 1}
 
 
   let pp fmt = function
@@ -91,10 +91,14 @@ module Location = struct
           F.fprintf fmt " @%d" line
       | Known {line; col} ->
           F.fprintf fmt " @@[%d:%d]" line col
-      | Macro {line; col= -1; macro_line} ->
+      | Macro {line; col= -1; macro_file= None; macro_line} ->
           F.fprintf fmt " @@%d@@%d" line macro_line
-      | Macro {line; col; macro_line} ->
+      | Macro {line; col= -1; macro_file= Some index; macro_line} ->
+          F.fprintf fmt " @@%d@@%d:%d" line index macro_line
+      | Macro {line; col; macro_file= None; macro_line} ->
           F.fprintf fmt " @@[%d:%d@@%d]" line col macro_line
+      | Macro {line; col; macro_file= Some index; macro_line} ->
+          F.fprintf fmt " @@[%d:%d@@%d:%d]" line col index macro_line
       | Unknown ->
           F.fprintf fmt " @@?"
     else ()
@@ -116,7 +120,8 @@ module SourceFile = struct
     ; line_map: LineMap.t option [@ignore]
     ; annotations: Location.t IInt.Hash.t [@ignore]
     ; line_files: SourceFile.t IInt.Hash.t [@ignore]
-    ; mutable origin: SourceFile.t option [@ignore] }
+    ; mutable origin: SourceFile.t option [@ignore]
+    ; mutable macro_files: SourceFile.t array [@ignore] }
   [@@deriving compare]
 
   let create ?check_abs_path ?line_map filename =
@@ -124,7 +129,8 @@ module SourceFile = struct
     ; line_map
     ; annotations= IInt.Hash.create 64
     ; line_files= IInt.Hash.create 16
-    ; origin= None }
+    ; origin= None
+    ; macro_files= [||] }
 
 
   let line_map {line_map} = line_map
@@ -148,6 +154,12 @@ module SourceFile = struct
      header), else the file of the whole Textual file *)
   let file_of_line t line =
     match IInt.Hash.find_opt t.line_files line with Some file -> file | None -> file t
+
+
+  let set_macro_files t files = t.macro_files <- Array.of_list files
+
+  let macro_file t index =
+    if 0 <= index && index < Array.length t.macro_files then Some t.macro_files.(index) else None
 
 
   let pp fmt {file} = SourceFile.pp fmt file

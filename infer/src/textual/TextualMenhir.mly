@@ -302,9 +302,10 @@ tname_dot_pname_and_lparen:
           let loc = location_of_pos $startpos(proc_ident) in
           raise (SpecialSyntaxError (loc, "a qualified method name after a class type name")) }
 
+(* a module attribute, [.source_file = "f.c"], or with a list of values, [.macro_files = "a.h", "b.h"] *)
 attribute:
-  | DOT name=ident EQ value=STRING
-    { {Attr.name=name; values=[value]; params= []; loc=location_of_pos $startpos} }
+  | DOT name=ident EQ values=separated_nonempty_list(COMMA, STRING)
+    { {Attr.name=name; values; params= []; loc=location_of_pos $startpos} }
 
 extends:
   | EXTENDS supers=separated_nonempty_list(COMMA,tname)

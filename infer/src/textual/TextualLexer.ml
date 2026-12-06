@@ -43,7 +43,9 @@ let annotation_numbers lexeme =
 
 
 (* [@[line:col@macro_line]] or [@line@macro_line]: the location of a construct in a macro expansion
-   and the line SIL records for the expansion, which is [-1] when clang gives none *)
+   and the line SIL records for the expansion, which is [-1] when clang gives none; with
+   [@[line:col@index:macro_line]] or [@line@index:macro_line], the expansion is in the file
+   [index] of the module's [.macro_files] *)
 let macro_annotation_numbers lexeme =
   String.chop_prefix_if_exists lexeme ~prefix:"@"
   |> String.filter ~f:(fun c ->
@@ -245,14 +247,32 @@ let build_mainlex keywords =
     | "@[", Plus digit, ":", Plus digit, "@", Opt "-", Plus digit, "]" ->
         ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
         | [line; col; macro_line] ->
-            record_annotation lexbuf (Textual.Location.Macro {line; col; macro_line})
+            record_annotation lexbuf
+              (Textual.Location.Macro {line; col; macro_file= None; macro_line})
+        | _ ->
+            () ) ;
+        mainlex lexbuf
+    | "@[", Plus digit, ":", Plus digit, "@", Plus digit, ":", Opt "-", Plus digit, "]" ->
+        ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line; col; index; macro_line] ->
+            record_annotation lexbuf
+              (Textual.Location.Macro {line; col; macro_file= Some index; macro_line})
         | _ ->
             () ) ;
         mainlex lexbuf
     | "@", Plus digit, "@", Opt "-", Plus digit ->
         ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
         | [line; macro_line] ->
-            record_annotation lexbuf (Textual.Location.Macro {line; col= -1; macro_line})
+            record_annotation lexbuf
+              (Textual.Location.Macro {line; col= -1; macro_file= None; macro_line})
+        | _ ->
+            () ) ;
+        mainlex lexbuf
+    | "@", Plus digit, "@", Plus digit, ":", Opt "-", Plus digit ->
+        ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line; index; macro_line] ->
+            record_annotation lexbuf
+              (Textual.Location.Macro {line; col= -1; macro_file= Some index; macro_line})
         | _ ->
             () ) ;
         mainlex lexbuf

@@ -29,6 +29,12 @@ let seq_fallible_iter ?(errors = []) ~f seq =
 module LocationBridge = struct
   open Location
 
+  (* the file of a macro expansion: the one of the module's [.macro_files] it names, else the file
+     of the location *)
+  let expansion_file sourcefile ~file macro_file =
+    Option.bind macro_file ~f:(SourceFile.macro_file sourcefile) |> Option.value ~default:file
+
+
   let to_sil sourcefile loc =
     let file = SourceFile.file sourcefile in
     match loc with
@@ -39,13 +45,14 @@ module LocationBridge = struct
         match SourceFile.annotation sourcefile textual_line with
         | Some (Known {line; col}) ->
             BaseLocation.{line; col; file; macro_file_opt= None; macro_line= -1}
-        | Some (Macro {line; col; macro_line}) ->
-            (* the expansion is in the file of the location, as Textual names no other *)
-            BaseLocation.{line; col; file; macro_file_opt= Some file; macro_line}
+        | Some (Macro {line; col; macro_file; macro_line}) ->
+            let macro_file = expansion_file sourcefile ~file macro_file in
+            BaseLocation.{line; col; file; macro_file_opt= Some macro_file; macro_line}
         | Some Unknown | None ->
             BaseLocation.none file )
-    | Macro {line; col; macro_line} ->
-        BaseLocation.{line; col; file; macro_file_opt= Some file; macro_line}
+    | Macro {line; col; macro_file; macro_line} ->
+        let macro_file = expansion_file sourcefile ~file macro_file in
+        BaseLocation.{line; col; file; macro_file_opt= Some macro_file; macro_line}
     | Known {line; col} -> (
       match SourceFile.line_map sourcefile with
       | None ->

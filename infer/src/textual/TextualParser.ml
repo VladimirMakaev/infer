@@ -59,15 +59,38 @@ let source_file_attr attrs =
       match attr with {name= "source_file"; values= [path]} -> Some path | _ -> None )
 
 
+(* the files a macro location names by index, [@[line:col@index:macro_line]] *)
+let macro_files_attr attrs =
+  List.find_map attrs ~f:(fun (attr : Textual.Attr.t) ->
+      match attr with {name= "macro_files"; values} -> Some values | _ -> None )
+  |> Option.value ~default:[]
+
+
 let use_annotations sourcefile (module_ : Textual.Module.t) =
   if Option.is_none (Textual.SourceFile.line_map sourcefile) then (
     IInt.Hash.iter
       (fun line location -> Textual.SourceFile.add_annotation sourcefile ~line location)
       TextualLexer.annotations ;
-    if Textual.SourceFile.has_annotations sourcefile then
+    if Textual.SourceFile.has_annotations sourcefile then (
       source_file_attr module_.attrs
       |> Option.iter ~f:(fun path ->
           Textual.SourceFile.set_origin sourcefile (SourceFile.create ~check_abs_path:false path) ) ;
+      let macro_files = macro_files_attr module_.attrs in
+      Textual.SourceFile.set_macro_files sourcefile
+        (List.map macro_files ~f:(SourceFile.create ~check_abs_path:false)) ;
+      IInt.Hash.iter
+        (fun line (location : Textual.Location.t) ->
+          match location with
+          | Macro {macro_file= Some index} when index >= List.length macro_files ->
+              let loc = Textual.Location.known ~line ~col:(-1) in
+              raise
+                (Textual.SpecialSyntaxError
+                   ( loc
+                   , F.asprintf "the macro location names entry %d of .macro_files, which has %d"
+                       index (List.length macro_files) ) )
+          | _ ->
+              () )
+        TextualLexer.annotations ) ;
     (* a procedure printed from another file than the module's (inline or template code from a
        header) has its own [.source_file]: it applies to the lines of that procedure *)
     if Textual.SourceFile.has_annotations sourcefile then

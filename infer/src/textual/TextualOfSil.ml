@@ -38,21 +38,30 @@ module LocationBridge = struct
     Exn.protect ~f ~finally:(fun () -> procedure_file := None)
 
 
-  (* A location in a macro expansion keeps the line SIL records for the expansion. Textual names no
-     file for it: it reads back as the file of the procedure, so it is written only when that is
-     the file SIL records for the expansion. *)
+  (* the files of the macro expansions written so far that are not the file of their procedure,
+     in the order they were first written: the module's [.macro_files] *)
+  let macro_files : SilSourceFile.t list ref = ref []
+
+  let macro_file_index file =
+    match List.findi !macro_files ~f:(fun _ known -> SilSourceFile.equal known file) with
+    | Some (index, _) ->
+        index
+    | None ->
+        macro_files := !macro_files @ [file] ;
+        List.length !macro_files - 1
+
+
+  (* A location in a macro expansion keeps the file and line SIL records for the expansion. An
+     expansion in the file of the procedure, which the location reads back with, names no file;
+     one in another file (a macro of a system header) names its entry in [macro_files]. *)
   let of_sil ({line; col; macro_file_opt; macro_line} : BaseLocation.t) =
     if Int.(line = -1 && col = -1) then Unknown
     else
       match macro_file_opt with
       | Some macro_file when Option.exists !procedure_file ~f:(SilSourceFile.equal macro_file) ->
-          Macro {line; col; macro_line}
+          Macro {line; col; macro_file= None; macro_line}
       | Some macro_file ->
-          L.debug Capture Medium
-            "Textual conversion: the macro expansion at %d:%d is written without its line (it is \
-             in %a, which the location does not read back with)@\n"
-            line col SilSourceFile.pp macro_file ;
-          Known {line; col}
+          Macro {line; col; macro_file= Some (macro_file_index macro_file); macro_line}
       | None ->
           Known {line; col}
 end
@@ -1961,6 +1970,7 @@ module ModuleBridge = struct
 
 
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
+    LocationBridge.macro_files := [] ;
     let env = TextualDecls.init sourcefile lang in
     let origin =
       match sil_source_file with
@@ -2240,8 +2250,20 @@ module ModuleBridge = struct
               0 )
     in
     let decls = procdecls @ structs @ globals @ decls in
+    let macro_files =
+      match !LocationBridge.macro_files with
+      | [] ->
+          []
+      | files ->
+          [ { Attr.name= "macro_files"
+            ; values= List.map files ~f:SilSourceFile.to_string
+            ; params= []
+            ; loc= Location.Unknown } ]
+    in
+    LocationBridge.macro_files := [] ;
     let attrs =
-      Attr.mk_source_language lang :: Option.to_list (Option.map origin ~f:source_file_attr)
+      (Attr.mk_source_language lang :: Option.to_list (Option.map origin ~f:source_file_attr))
+      @ macro_files
     in
     {attrs; decls; sourcefile}
 end

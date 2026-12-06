@@ -29,10 +29,12 @@ module Location : sig
   type t =
     | Known of {line: int; col: int}
     | Unknown
-    | Macro of {line: int; col: int; macro_line: int}
-        (** a location in the expansion of a macro: [line] and [col] as for [Known], and the line
-            SIL records for the expansion (its [Location.macro_line]), written
-            [@[line:col@macro_line]] in a location annotation *)
+    | Macro of {line: int; col: int; macro_file: int option; macro_line: int}
+        (** a location in the expansion of a macro: [line] and [col] as for [Known], and the file
+            and line SIL records for the expansion (its [Location.macro_file_opt] and [macro_line]),
+            written [@[line:col@macro_line]] in a location annotation when the file is the one the
+            location reads back with ([macro_file = None]), else [@[line:col@index:macro_line]],
+            [index] naming an entry of the module's [.macro_files] *)
   [@@deriving compare]
 
   val known : line:int -> col:int -> t
@@ -985,6 +987,12 @@ module SourceFile : sig
   (** [line] belongs to a procedure whose own [.source_file] attribute names another file *)
 
   val file_of_line : t -> int -> SourceFile.t
+
+  val set_macro_files : t -> SourceFile.t list -> unit
+  (** the files the macro locations of this Textual file name by index, from its [.macro_files]
+      attribute *)
+
+  val macro_file : t -> int -> SourceFile.t option
 
   val pp : F.formatter -> t -> unit
 
