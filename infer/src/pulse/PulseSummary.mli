@@ -23,7 +23,11 @@ type summary =
         (** what a caller may conclude about this procedure: it exits fatally exactly when the value
             [deref_depth] dereferences into formal [formal_index] is null. The depth is what makes a
             reference parameter's pointee expressible; keyed on the formal alone, the shipped
-            precondition macros would never match. *) }
+            precondition macros would never match. *)
+  ; manifest_witnesses: PulseManifestWitness.t list
+        (** the manifest issues this procedure reported for which no disjunct of [pre_post_list] is
+            an error, each with the state it was found in, one per {!PulseManifestWitness.key};
+            never applied by callers *) }
 [@@deriving yojson_of]
 
 val forces_null : AbductiveDomain.Summary.t -> AbstractValue.t -> bool
@@ -51,6 +55,10 @@ val add_disjunctive_pre_post : ExecutionDomain.summary -> summary -> summary
 val empty : summary
 
 val join : summary -> summary -> summary
+
+val with_manifest_witnesses : PulseManifestWitness.t list -> summary -> summary
+(** set the summary's witnesses to those of the given ones that no error disjunct of the summary has
+    the key of *)
 
 val force_exit_program :
      ignore_leaks:bool

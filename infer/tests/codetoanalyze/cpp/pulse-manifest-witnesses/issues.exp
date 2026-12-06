@@ -1,0 +1,7 @@
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, uninit_read_bad, 2, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `x` declared here,read to uninitialized value occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, branches_then_loop_null_bad, 10, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, callee_null_after_cap_bad, 9, NULLPTR_DEREFERENCE, no_bucket, ERROR, [when calling `store_null_if_one` here,is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, uninit_twice_bad, 8, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `x` declared here,read to uninitialized value occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, uninit_twice_bad, 10, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `z` declared here,read to uninitialized value occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, few_paths_null_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-manifest-witnesses/witnesses.cpp, loop_null_few_paths_bad, 5, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
