@@ -820,9 +820,23 @@ module ProcDeclBridge = struct
                 parameters ) )
 
 
+  (* a Java top-level procedure named after a SIL builtin: native Java SIL calls builtins such as
+     [__get_array_length] and [__set_file_attribute], which the Textual of a Java module declares at
+     the top level; Java SIL has no other top-level procedures *)
+  let java_builtin ({qualified_name= {enclosing_class; name}} : ProcDecl.t) =
+    match enclosing_class with
+    | TopLevel ->
+        let pname = SilProcname.from_string_c_fun name.ProcName.value in
+        Option.some_if (BuiltinDecl.is_declared pname) pname
+    | Enclosing _ ->
+        None
+
+
   let to_sil_tenv ?decls_env lang sourcefile t : SilStruct.tenv_method =
     let method_name = t.qualified_name.name.ProcName.value in
     match (lang : Lang.t) with
+    | Java when Option.is_some (java_builtin t) ->
+        Option.value_exn (java_builtin t) |> SilStruct.mk_tenv_method
     | Java ->
         let class_name =
           TypeNameBridge.to_sil lang
