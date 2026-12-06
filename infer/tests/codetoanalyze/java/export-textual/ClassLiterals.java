@@ -5,27 +5,27 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-// Constructs Textual cannot express yet must not abort a capture with
-// --store-textual: the procedures that use them are exported as declarations.
-class Unsupported {
+// A class literal is written __sil_class("C") in the Textual copy, so the procedures that use one
+// are exported as definitions.
+class ClassLiterals {
   Class<?> classLiteral() {
-    return Unsupported.class;
+    return ClassLiterals.class;
   }
 
   int plain(int x) {
     return x + 1;
   }
 
-  // The class literal makes the Textual copy of the next two methods a declaration; the native
-  // analysis of the same capture still sees both bodies.
+  // The native analysis of the --store-textual capture reports the null dereference after the class
+  // literal; the next method is its negative control.
   int classLiteralThenNullBad() {
-    Class<?> c = Unsupported.class;
+    Class<?> c = ClassLiterals.class;
     Object o = null;
     return o.hashCode() + c.hashCode();
   }
 
   int classLiteralThenObjectOk() {
-    Class<?> c = Unsupported.class;
+    Class<?> c = ClassLiterals.class;
     Object o = new Object();
     return o.hashCode() + c.hashCode();
   }

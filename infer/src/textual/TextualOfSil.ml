@@ -337,7 +337,7 @@ module ConstBridge = struct
     | Cfun _ ->
         unsupported "function constant in this position"
     | Cclass _ ->
-        unsupported "class constant"
+        unsupported "class constant in this position"
 end
 
 let mangle_java_procname jpname =
@@ -807,6 +807,9 @@ module ExpBridge = struct
         let procdecl = ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         call_non_virtual ProcDecl.cfun_name [Const (Str procdecl.qualified_name.name.value)]
+    | Const (SilConst.Cclass name) ->
+        (* a Java class literal [C.class]: [__sil_class("C")], read back by TextualSil *)
+        call_non_virtual ProcDecl.class_const_name [Const (Str (SilIdent.name_to_string name))]
     | Const (Cint i) when (Lang.equal lang Java || Lang.is_c lang) && IntLit.isnull i ->
         (* Java [null] and a C null pointer constant are zeros that SIL marks as pointers *)
         Const Null

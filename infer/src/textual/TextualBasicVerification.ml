@@ -275,9 +275,11 @@ let verify_decl ~env errors (decl : Module.decl) =
     let errors = verify_variadic_position errors procdesc in
     List.fold ~f:(verify_node generics) ~init:errors procdesc.nodes
   in
-  (* [__sil_exn] is SIL's exception expression, not a procedure *)
+  (* [__sil_exn] is SIL's exception expression and [__sil_class] its class constant, not
+     procedures *)
   let verify_reserved_name errors (qualified_name : QualifiedProcName.t) =
-    if ProcDecl.is_exn_builtin qualified_name then ReservedProcName {proc= qualified_name} :: errors
+    if ProcDecl.is_exn_builtin qualified_name || ProcDecl.is_class_const_builtin qualified_name then
+      ReservedProcName {proc= qualified_name} :: errors
     else errors
   in
   match decl with

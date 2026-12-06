@@ -710,6 +710,12 @@ module ProcDecl : sig
 
   val is_exn_builtin : QualifiedProcName.t -> bool
 
+  val class_const_name : QualifiedProcName.t
+  (** [__sil_class("C")]: SIL's class constant [Cclass C], the [java.lang.Class] object of the Java
+      class [C] ([C.class]); it is a reserved name *)
+
+  val is_class_const_builtin : QualifiedProcName.t -> bool
+
   val is_sizeof_builtin : QualifiedProcName.t -> bool
 
   val is_generics_constructor_builtin : QualifiedProcName.t -> bool

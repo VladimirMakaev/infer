@@ -7,22 +7,22 @@
     ]
   },
   {
+    "source": "codetoanalyze/java/export-textual/ClassLiterals.java",
+    "sil": "ClassLiterals.sil",
+    "procedures": [
+      "ClassLiterals.<init>()", "Class ClassLiterals.classLiteral()",
+      "int ClassLiterals.classLiteralThenNullBad()",
+      "int ClassLiterals.classLiteralThenObjectOk()",
+      "int ClassLiterals.plain(int)"
+    ]
+  },
+  {
     "source": "codetoanalyze/java/export-textual/Exceptions.java",
     "sil": "Exceptions.sil",
     "procedures": [
       "Exceptions.<init>()", "void Exceptions.synchronizedBlock(Object)",
       "void Exceptions.throwsException()",
       "int Exceptions.typedCatch(Object)"
-    ]
-  },
-  {
-    "source": "codetoanalyze/java/export-textual/Unsupported.java",
-    "sil": "Unsupported.sil",
-    "procedures": [
-      "Unsupported.<init>()", "Class Unsupported.classLiteral()",
-      "int Unsupported.classLiteralThenNullBad()",
-      "int Unsupported.classLiteralThenObjectOk()",
-      "int Unsupported.plain(int)"
     ]
   }
 ]

@@ -258,6 +258,7 @@ type expected_kind =
   | PtrStruct
   | Typ
   | IntLiteral
+  | StrLiteral
   | SubTypeOf of Typ.t
   | SuperTypeOf of Typ.t
 
@@ -277,6 +278,8 @@ let pp_expected_kind fmt expected =
       F.fprintf fmt "a supertype of %a" Typ.pp typ
   | IntLiteral ->
       F.pp_print_string fmt "an integer literal"
+  | StrLiteral ->
+      F.pp_print_string fmt "a string literal"
 
 
 type error =
@@ -872,6 +875,8 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       typeof_sizeof_builtin lang proc args
   | Call {proc; args} when ProcDecl.is_exn_builtin proc ->
       typeof_exn_builtin proc args
+  | Call {proc; args} when ProcDecl.is_class_const_builtin proc ->
+      typeof_class_const_builtin proc args
   | Call {proc; args} when ProcDecl.is_instanceof_builtin proc ->
       typeof_instanceof_builtin proc args
   | Call {proc; args} when ProcDecl.is_checkcast_builtin proc ->
@@ -1106,6 +1111,27 @@ and typeof_exn_builtin (proc : QualifiedProcName.t) args =
   | [exp] ->
       let+ exp, _ = typeof_exp exp in
       (Exp.call_non_virtual proc [exp], Typ.Void)
+  | _ ->
+      let* loc = get_location in
+      let* () =
+        add_error
+          (WrongNumberBuiltinArgs {proc; expected= 1; given= List.length args; at_least= false; loc})
+      in
+      abort
+
+
+(* [__sil_class("C")] is the [java.lang.Class] object of the class [C], a SIL class constant *)
+and typeof_class_const_builtin (proc : QualifiedProcName.t) args =
+  match args with
+  | [(Exp.Const (Str _) as name)] ->
+      ret
+        ( Exp.call_non_virtual proc [name]
+        , Typ.mk_ptr (Typ.Struct (TypeName.of_string "java.lang.Class")) )
+  | [exp] ->
+      let* exp, typ = typeof_exp exp in
+      let* loc = get_location in
+      let* () = add_error (TypeMismatch {exp; typ; expected= StrLiteral; loc}) in
+      abort
   | _ ->
       let* loc = get_location in
       let* () =

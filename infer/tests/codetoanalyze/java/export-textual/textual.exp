@@ -1,9 +1,9 @@
-declare Unsupported.classLiteral
-declare Unsupported.classLiteralThenNullBad
-declare Unsupported.classLiteralThenObjectOk
+define ClassLiterals.__sil_java_constructor
+define ClassLiterals.classLiteral
+define ClassLiterals.classLiteralThenNullBad
+define ClassLiterals.classLiteralThenObjectOk
+define ClassLiterals.plain_I
 define Exceptions.__sil_java_constructor
 define Exceptions.synchronizedBlock_java::lang::Object
 define Exceptions.throwsException
 define Exceptions.typedCatch_java::lang::Object
-define Unsupported.__sil_java_constructor
-define Unsupported.plain_I

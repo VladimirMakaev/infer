@@ -53,14 +53,16 @@ let print_conversion result =
 
 let%expect_test "a procedure with an unsupported construct is printed as a declaration" =
   let cfg = Cfg.create () in
-  let class_literal =
-    Sil.Load
-      { id= Ident.create_fresh Ident.knormal
-      ; e= Exp.Const (Cclass (Ident.string_to_name "C"))
-      ; typ= StdTyp.Java.pointer_to_java_lang_object
-      ; loc= Location.dummy }
+  (* a call through a function pointer: Textual has no form for a call to a non-constant callee *)
+  let indirect_call =
+    Sil.Call
+      ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+      , Exp.Var (Ident.create_fresh Ident.knormal)
+      , []
+      , Location.dummy
+      , CallFlags.default )
   in
-  add_proc cfg (java_method "literal") ~formals:[] ~ret_type:StdTyp.void [class_literal] ;
+  add_proc cfg (java_method "indirect") ~formals:[] ~ret_type:StdTyp.void [indirect_call] ;
   add_proc cfg (java_method "plain") ~formals:[] ~ret_type:StdTyp.void [] ;
   let result = convert ~lang:Java cfg in
   (* the conversion logs the errors it recovers from, with a backtrace that depends on line
@@ -71,7 +73,7 @@ let%expect_test "a procedure with an unsupported construct is printed as a decla
     {|
     .source_language = "java" @?
     .source_file = "DUMMY from src/textual/unit/TextualOfSilTest.ml" @?
-    declare .static C.literal() : void
+    declare .static C.indirect() : void
     define .source_file = "DUMMY from src/base/Location.ml" .static C.plain() : void {
       #node_2: @?
           ret null @?
