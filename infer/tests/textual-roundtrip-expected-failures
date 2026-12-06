@@ -82,4 +82,3 @@ java/topl/hasnext F8 T17 F3: 3/4 files rejected (T17 3); issues and summaries na
 java/topl/immutableArray F4 F8 F3: 2/3 files rejected (F4 2); issues and summaries name the .sil file
 java/topl/strLiteral F8 F3: issues and summaries name the .sil file
 java/topl/typeFilter F8 F3: issues and summaries name the .sil file
-java/topl/validRange T17 F3: 1/1 files rejected (T17 1); issues and summaries name the .sil file

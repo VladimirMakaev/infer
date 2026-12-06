@@ -2577,6 +2577,32 @@ module ProcDescBridge = struct
           false
     in
     let nodes = if empty_void_body then [] else nodes in
+    (* the clang and Java frontends give the start node of a procedure that begins with a branch (an
+       [if] or a loop test) the branch's two prune nodes as successors, and TextualOfSil prints such a
+       start node as the first block: empty, jumping to two or more blocks, and jumped to by none, as
+       no SIL node jumps to the start node. That block is not created: the start node, which keeps its
+       id, jumps where it jumps. [Lang.is_c] covers C, C++ and Objective-C. *)
+    let start_jumps =
+      match nodes with
+      | {label; instrs= []; last= Jump (_ :: _ :: _ as targets); exn_succs= []; ssa_parameters= []}
+        :: rest
+        when (Lang.is_c lang || Lang.equal lang Java)
+             && NodeName.equal label start
+             && List.for_all rest ~f:(fun (node : Node.t) ->
+                 let succs =
+                   ( match node.last with
+                     | Jump calls ->
+                         List.map calls ~f:(fun ({label} : Terminator.node_call) -> label)
+                     | _ ->
+                         [] )
+                   @ node.exn_succs
+                 in
+                 not (List.mem succs label ~equal:NodeName.equal) ) ->
+          Some targets
+      | _ ->
+          None
+    in
+    let nodes = if Option.is_some start_jumps then List.tl_exn nodes else nodes in
     (* In C and Java, a block labelled [node_<n>] is the SIL node [n]: when every label has that form,
        the nodes get these ids back. Other labels give nodes in block order. *)
     let id_of_label =
@@ -2659,6 +2685,13 @@ module ProcDescBridge = struct
         let key = node.Node.label.value in
         Hashtbl.replace node_map key data |> ignore ) ;
     ( match Hashtbl.find_opt node_map start.value with
+    | _ when Option.is_some start_jumps ->
+        let targets = Option.value_exn start_jumps in
+        P.node_set_succs pdesc start_node
+          ~normal:
+            (List.map targets ~f:(fun ({label} : Terminator.node_call) ->
+                 Hashtbl.find node_map label.value |> snd ) )
+          ~exn:[]
     | _ when empty_void_body ->
         P.node_set_succs pdesc start_node ~normal:[exit_node] ~exn:[]
     | Some (_, first_node) ->

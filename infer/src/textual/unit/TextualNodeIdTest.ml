@@ -114,8 +114,8 @@ let%expect_test "a C procedure reads back with the ids of its nodes" =
     |}]
 
 
-(* start -> [a; b] -> exit: a start node that branches is printed as a block, which keeps its id;
-   the exit node keeps its own *)
+(* start -> [a; b] -> exit: a start node that branches is printed as a block, which reads back as
+   the start node with its id; the exit node keeps its own *)
 let%expect_test "the exit node keeps its id when the start node is printed as a block" =
   Ident.NameGenerator.reset () ;
   let cfg = Cfg.create () in
@@ -143,10 +143,9 @@ let%expect_test "the exit node keeps its id when the start node is printed as a 
       read_back text ~f:print_ids ) ;
   F.print_flush () ;
   Ident.NameGenerator.reset () ;
-  [%expect
-    {|
+  [%expect {|
     native:     start=1 exit=2 a=3 b=4
-    round trip: ?=1 exit=2 a=3 b=4 start=5
+    round trip: start=1 exit=2 a=3 b=4
     |}]
 
 

@@ -177,13 +177,12 @@ let%expect_test "a result stored before the join keeps the native CFG" =
     store &return <- 2:int @?
     jmp node_4 @?
     round trip:
-      0 start [] -> [1]
-      1 stmt [] -> [2 6]
-      2 prune [load; prune; return := 1] -> [3]
+      0 start [] -> [1 5]
+      1 prune [load; prune; return := 1] -> [2]
+      2 stmt [] -> [3]
       3 stmt [] -> [4]
-      4 stmt [] -> [5]
-      5 exit [] -> []
-      6 prune [load; prune; return := 2] -> [3]
+      4 exit [] -> []
+      5 prune [load; prune; return := 2] -> [2]
       unreachable nodes: 0
     |}]
 
