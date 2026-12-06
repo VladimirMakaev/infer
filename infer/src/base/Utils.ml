@@ -479,16 +479,16 @@ let get_available_memory_MB () =
   else with_file_in proc_meminfo ~f:scan_for_expected_output
 
 
+let infer_deps_results_dir ~root target_results_dir =
+  if Filename.is_relative target_results_dir then Filename.dirname (root ^/ target_results_dir)
+  else target_results_dir
+
+
 let fold_infer_deps ~root infer_deps_file ~init ~f =
   let one_line acc line =
     match String.split ~on:'\t' line with
     | [_; _; target_results_dir] ->
-        let infer_out_src =
-          if Filename.is_relative target_results_dir then
-            Filename.dirname (root ^/ target_results_dir)
-          else target_results_dir
-        in
-        f acc infer_out_src
+        f acc (infer_deps_results_dir ~root target_results_dir)
     | _ ->
         Die.die InternalError "Couldn't parse deps file '%s', line: %s" infer_deps_file line
   in

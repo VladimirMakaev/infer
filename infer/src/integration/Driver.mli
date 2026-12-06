@@ -48,6 +48,10 @@ val is_analyze_mode : mode -> bool
 val mode_from_command_line : mode Lazy.t
 (** driver mode computed from the command-line arguments and settings in Config *)
 
+val with_merge_root : mode -> f:(root:string -> unit) -> unit
+(** If [mode] merges captures, call [f] with the root that relative paths to them are resolved
+    against. *)
+
 val report : unit -> unit
 
 val run : mode -> unit

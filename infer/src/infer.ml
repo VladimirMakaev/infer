@@ -13,7 +13,33 @@ module Cmd = InferCommandImplementation
 (** Top-level driver that orchestrates build system integration, frontends, backend, and reporting
 *)
 
+(* Refuse an input of another format before anything touches the results directory, which capturing
+   and extracting reset, so that a refused import leaves it as it was. *)
+let assert_import_formats () =
+  match Config.command with
+  | (Analyze | Capture | Compile | Run) when not (List.is_empty Config.merge_capture) ->
+      let driver_mode =
+        match Config.command with
+        | Analyze ->
+            Driver.Analyze
+        | _ ->
+            Lazy.force Driver.mode_from_command_line
+      in
+      Driver.with_merge_root driver_mode ~f:MergeCapture.assert_explicit_inputs_format
+  | Debug ->
+      Option.iter Config.extract_capture_from ~f:(fun results_dir ->
+          ResultsDir.assert_input_format ~results_dir CaptureDB ) ;
+      Option.iter Config.complete_capture_from ~f:(fun results_dir ->
+          ResultsDir.assert_input_format ~results_dir CaptureDB )
+  | Report ->
+      List.iter (Cmd.summaries_to_merge ()) ~f:(fun results_dir ->
+          ResultsDir.assert_input_format ~results_dir AnalysisDB )
+  | _ ->
+      ()
+
+
 let setup () =
+  assert_import_formats () ;
   ( match Config.command with
   | Analyze ->
       ResultsDir.assert_results_dir "have you run capture before?"

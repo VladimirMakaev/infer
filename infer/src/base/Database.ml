@@ -97,6 +97,35 @@ let schema_hum =
     ; callers_schema "" ]
 
 
+(* Version of the OCaml values stored marshalled, such as type environments, procedures and
+   summaries. Bump it whenever their representation changes. Every database records it as its
+   [user_version], and it is part of the results directory format, so data written by an infer with
+   another version is refused instead of being misread. Version 1 is the first: it also covers the
+   C++ class information that type environments gained before databases recorded a version. *)
+let marshalled_data_version = 1
+
+let get_marshalled_data_version db_file =
+  (* [create_db] records the version before the database switches to write-ahead logging, so the
+     header of the file holds it: a database starts with this magic string and stores its
+     [user_version] as a big-endian 4-byte integer at offset 60 (see "The Database Header" in
+     https://www.sqlite.org/fileformat.html). Reading the file opens exactly the path the importing
+     code attaches, whatever its length or characters, without a connection of its own; reading
+     just the header, without a buffered channel, keeps the cost of a merge input negligible. *)
+  let magic = "SQLite format 3\000" in
+  let header = Bytes.create 64 in
+  let fd = IUnix.openfile ~mode:[O_RDONLY; O_SHARE_DELETE] db_file in
+  let length =
+    protect
+      ~finally:(fun () -> Unix.close fd)
+      ~f:(fun () -> IUnix.read fd ~buf:header ~pos:0 ~len:(Bytes.length header))
+  in
+  if
+    Int.equal length (Bytes.length header)
+    && String.equal (Bytes.To_string.sub header ~pos:0 ~len:(String.length magic)) magic
+  then Stdlib.Bytes.get_int32_be header 60 |> Int32.to_int_trunc
+  else (* an empty file is a database that records no version *) 0
+
+
 let create_procedures_table ~prefix db =
   SqliteUtils.exec db ~log:"creating procedures table" ~stmt:(procedures_schema prefix)
 
@@ -163,7 +192,12 @@ let create_db location id =
   let db = do_in_db_dir temp_db_path ~f:(fun db_path -> Sqlite3.db_open ~mutex:`FULL db_path) in
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
-  create_tables db id ;
+  (* one transaction, so that recording the version adds no synchronous write to creating a
+     database *)
+  SqliteUtils.transaction db ~f:(fun () ->
+      create_tables db id ;
+      SqliteUtils.exec db ~log:"user_version"
+        ~stmt:(Printf.sprintf "PRAGMA user_version=%d" marshalled_data_version) ) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with

@@ -163,7 +163,7 @@ let check_xcpretty () =
          @."
 
 
-let capture ~changed_files mode =
+let rec capture ~changed_files mode =
   ( if not (List.is_empty Config.merge_capture) then (
       let expanded_args = Utils.inline_argument_files Config.merge_capture in
       let infer_deps_file = ResultsDir.get_path CaptureDependencies in
@@ -268,6 +268,12 @@ let capture ~changed_files mode =
             CaptureCompilationDatabase.get_compilation_database_files_xcodebuild ~prog ~args
           in
           CaptureCompilationDatabase.capture ~changed_files ~db_files ) ;
+  with_merge_root mode ~f:MergeCapture.merge_captured_targets
+
+
+(* If [mode] merges captures, call [f] with the root that relative paths to them are resolved
+   against. *)
+and with_merge_root mode ~f =
   let should_merge =
     match mode with
     | BxlClang _ | BxlJava _ | BxlPython _ | Gradle _ ->
@@ -283,7 +289,7 @@ let capture ~changed_files mode =
       | _ ->
           Config.project_root
     in
-    MergeCapture.merge_captured_targets ~root
+    f ~root
 
 
 let log_db_size_mb db db_entry debug_mode label =

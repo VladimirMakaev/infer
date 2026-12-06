@@ -326,9 +326,16 @@ let merge_reports () =
   ReportSet.store acc
 
 
+let summaries_to_merge () =
+  List.map Config.merge_summaries ~f:(fun results_dir ->
+      if Filename.is_relative results_dir then Stdlib.Sys.getcwd () ^/ results_dir else results_dir )
+
+
 let merge_summaries () =
   let (), duration =
-    Utils.timeit ~f:(fun () -> DBWriter.merge_summaries ~infer_outs:Config.merge_summaries)
+    Utils.timeit ~f:(fun () ->
+        (* checked before the results directory is set up, see [Infer.setup] *)
+        DBWriter.merge_summaries ~infer_outs:(summaries_to_merge ()) )
   in
   L.debug Analysis Quiet "Merging summaries took %a.@\n" Mtime.Span.pp duration
 

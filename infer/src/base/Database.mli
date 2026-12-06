@@ -18,6 +18,14 @@ type location =
 val schema_hum : string
 (** some human-readable string describing the tables *)
 
+val marshalled_data_version : int
+(** version of the OCaml values the databases store marshalled; every database records it as its
+    [user_version] *)
+
+val get_marshalled_data_version : string -> int
+(** the version a database file records, [0] for one written before databases recorded it or for a
+    file that is not a database *)
+
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
 val get_database : id -> Sqlite3.db

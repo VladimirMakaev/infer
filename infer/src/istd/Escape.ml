@@ -51,6 +51,9 @@ let escape_url s =
         Some "%23"
     | '$' ->
         Some "%24"
+    | '%' ->
+        (* or a reader decodes the characters that follow it *)
+        Some "%25"
     | '&' ->
         Some "%26"
     | '\'' ->
