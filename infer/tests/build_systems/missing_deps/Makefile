@@ -11,6 +11,8 @@ include $(TESTS_DIR)/infer.make
 
 export INFER_BIN
 
-infer-out$(TEST_SUFFIX)/report.json: $(SOURCES) $(MAKEFILE_LIST)
+infer-out$(TEST_SUFFIX)/report.json: $(SOURCES) $(MAKEFILE_LIST) refuse_other_version.py
 	$(MAKE) clean
+	$(QUIET)$(call silent_on_success,Refusing data of another version in $(TEST_REL_DIR),\
+	  ./refuse_other_version.py)
 	$(QUIET)$(call silent_on_success,Testing distributed analysis in $(TEST_REL_DIR), ./dist.py)

@@ -7,4 +7,9 @@
 
 open! IStd
 
+val assert_explicit_inputs_format : root:string -> unit
+(** Stop unless every capture given with --merge-capture, resolved against [root] the way the merge
+    resolves it, exists and holds data in the format of this infer. Run it before the results
+    directory is set up, so that a refused merge leaves it as it was. *)
+
 val merge_captured_targets : root:string -> unit

@@ -40,39 +40,37 @@ module TenvMerger = struct
       Mtime.Span.pp (Mtime_clock.count time0) Mtime.Span.pp (Mtime_clock.count time1)
 
 
-  let merge_global_tenvs ~normalize infer_deps_file =
+  let merge_global_tenvs ~normalize ~root infer_deps_file =
     let dep_tenv_path infer_out_src =
       ResultsDirEntryName.get_path ~results_dir:infer_out_src GlobalTypeEnvironment
       |> DB.filename_from_string
     in
-    let fold_dep_paths =
-      Utils.fold_infer_deps ~root:Config.project_root |> IContainer.map ~f:dep_tenv_path
-    in
+    let fold_dep_paths = Utils.fold_infer_deps ~root |> IContainer.map ~f:dep_tenv_path in
     let paths = Container.to_list ~fold:fold_dep_paths infer_deps_file in
     merge_into_global ~normalize paths
 
 
-  let merge_global_tenvs ~normalize infer_deps_file =
+  let merge_global_tenvs ~normalize ~root infer_deps_file =
     StatsLogging.execute_with_time_logging "merge_captured_tenvs" (fun () ->
         GCStats.log_f ~name:"tenv_merge" MergeCapture (fun () ->
-            merge_global_tenvs ~normalize infer_deps_file ) )
+            merge_global_tenvs ~normalize ~root infer_deps_file ) )
 
 
-  let start infer_deps_file =
+  let start ~root infer_deps_file =
     if Config.multicore then
       `DomainWorker
         (Domain.spawn (fun () ->
              Database.new_database_connections Primary ;
-             merge_global_tenvs ~normalize:true infer_deps_file ) )
+             merge_global_tenvs ~normalize:true ~root infer_deps_file ) )
     else if not Config.unix_fork then
       (* [fork(2)] without [exec] is unsafe on macOS and Windows (the same condition as
          [Config.unix_fork]) and crashes the child with SIGBUS. Run the merge in-process there: it is
          a single sequential task, so no parallelism is lost. *)
-      `SequentialWorker (merge_global_tenvs ~normalize:true infer_deps_file)
+      `SequentialWorker (merge_global_tenvs ~normalize:true ~root infer_deps_file)
     else
       match IUnix.fork () with
       | `In_the_child ->
-          ForkUtils.protect ~f:(merge_global_tenvs ~normalize:true) infer_deps_file ;
+          ForkUtils.protect ~f:(merge_global_tenvs ~normalize:true ~root) infer_deps_file ;
           L.exit 0
       | `In_the_parent child_pid ->
           `ForkWorker child_pid
@@ -92,7 +90,7 @@ module TenvMerger = struct
           Tenv.Global.force_load () |> ignore )
 end
 
-let merge_captured_stats infer_deps_file =
+let merge_captured_stats ~root infer_deps_file =
   (* only merge json objects containing
      [{ "normal":{"message": ...}}] or
      [{ "normal":{ "event": "count.capture..*" }}]
@@ -124,8 +122,7 @@ let merge_captured_stats infer_deps_file =
   in
   let top_level_stats_file = StatsLogging.get_stats_log_file () in
   Utils.with_file_out ~append:true top_level_stats_file ~f:(fun stats_file_out ->
-      Utils.fold_infer_deps infer_deps_file ~root:Config.project_root ~init:()
-        ~f:(fun () results_dir ->
+      Utils.fold_infer_deps infer_deps_file ~root ~init:() ~f:(fun () results_dir ->
           let stats_dir = ResultsDirEntryName.get_path ~results_dir Stats in
           match ISys.is_directory stats_dir with
           | `No | `Unknown ->
@@ -134,15 +131,30 @@ let merge_captured_stats infer_deps_file =
               Utils.directory_iter (process_stats_file stats_file_out) stats_dir ) )
 
 
+let assert_explicit_inputs_format ~root =
+  Utils.inline_argument_files Config.merge_capture
+  |> List.iter ~f:(fun input ->
+      ResultsDir.assert_input_format
+        ~results_dir:(Utils.infer_deps_results_dir ~root input)
+        CaptureDB )
+
+
 let merge_captured_targets ~root =
   let time0 = Mtime_clock.counter () in
   L.progress "Merging captured targets...@\n%!" ;
   let infer_deps_file = ResultsDir.get_path CaptureDependencies in
-  let tenv_merger_child = TenvMerger.start infer_deps_file in
+  (* Every step reads the captures under the same [root]: the databases are checked before the type
+     environments next to them are read and before any row is copied. The inputs given with
+     --merge-capture were checked before the results directory was set up, see
+     [assert_explicit_inputs_format]. *)
+  if List.is_empty Config.merge_capture then
+    Utils.iter_infer_deps ~root infer_deps_file ~f:(fun results_dir ->
+        ResultsDir.assert_input_format ~results_dir CaptureDB ) ;
+  let tenv_merger_child = TenvMerger.start ~root infer_deps_file in
   DBWriter.merge_captures ~root ~infer_deps_file ;
   TenvMerger.wait tenv_merger_child ;
   (* wait until forked process is done to avoid racing on the stats file *)
-  merge_captured_stats infer_deps_file ;
+  merge_captured_stats ~root infer_deps_file ;
   let targets_num =
     let counter = ref 0 in
     let incr_counter _line = incr counter in

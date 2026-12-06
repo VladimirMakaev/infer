@@ -17,9 +17,9 @@ module RunState = struct
     let open Runstate_t in
     { run_sequence= []
     ; results_dir_format=
-        Printf.sprintf "db_filename: %s\ndb_schema: %s"
+        Printf.sprintf "db_filename: %s\ndb_schema: %s\nmarshalled_data_version: %d"
           (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
-          Database.schema_hum }
+          Database.schema_hum Database.marshalled_data_version }
 
 
   let state : Runstate_t.t ref = ref state0
@@ -138,6 +138,25 @@ let assert_results_dir advice =
       L.die UserError "%s@\nPlease remove '%s' and try again" error Config.results_dir ) ;
   prepare_logging_and_db () ;
   ()
+
+
+let assert_input_format ~results_dir entry =
+  (* the file the importing code attaches *)
+  let db_file = ResultsDirEntryName.get_path ~results_dir entry |> SqliteUtils.absolute_db_path in
+  if not (ISys.file_exists db_file) then
+    L.die UserError "ERROR: cannot read '%s': no such file@." db_file ;
+  let version = Database.get_marshalled_data_version db_file in
+  if not (Int.equal version Database.marshalled_data_version) then
+    L.die UserError
+      "ERROR: cannot read '%s':@\n\
+      \  Incompatible formats: found@\n\
+      \  marshalled_data_version: %d@\n\
+       @\n\
+       but expected this format:@\n\
+      \  marshalled_data_version: %d@\n\
+       @\n\
+       Was it created using an older version of infer? Please create it again.@."
+      db_file version Database.marshalled_data_version
 
 
 let scrub_for_incremental () =

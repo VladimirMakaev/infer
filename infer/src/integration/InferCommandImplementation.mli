@@ -17,6 +17,10 @@ val help : unit -> unit
 
 val report : unit -> unit
 
+val summaries_to_merge : unit -> string list
+(** the results directories given with --merge-summaries, as the absolute paths both the format
+    check and the merge read *)
+
 val report_diff : unit -> unit
 
 val sem_diff : unit -> unit

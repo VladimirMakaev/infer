@@ -23,6 +23,11 @@ val get_path : ResultsDirEntryName.id -> string
 val assert_results_dir : string -> unit
 (** Check that the results dir exists and sets up logging, the database, etc. *)
 
+val assert_input_format : results_dir:string -> ResultsDirEntryName.id -> unit
+(** Stop unless the database [entry] of another results directory exists and holds data in the
+    format of this infer. Run it before reading, copying or deleting anything on its behalf, on the
+    path the importing code opens. *)
+
 val remove_results_dir : unit -> unit
 (** Recursively delete the results directory. *)
 

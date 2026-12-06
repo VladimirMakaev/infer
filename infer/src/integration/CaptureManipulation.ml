@@ -124,6 +124,7 @@ let copy_sourcefile_with_procedures_recursively acc file =
 
 
 let extract ~files ~input_capture_path =
+  (* the input is checked before the results directory is replaced, see [Infer.setup] *)
   let db_file = ResultsDirEntryName.get_path ~results_dir:input_capture_path CaptureDB in
   let db = Database.get_database CaptureDatabase in
   SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ~immutable:true ~f:(fun () ->
@@ -139,6 +140,7 @@ let extract ~files ~input_capture_path =
 
 
 let complete ~input_capture_path =
+  (* the input is checked before the results directory is set up, see [Infer.setup] *)
   let missing_deps = MissingDependencies.load () in
   let db_file = ResultsDirEntryName.get_path ~results_dir:input_capture_path CaptureDB in
   let db = Database.get_database CaptureDatabase in
