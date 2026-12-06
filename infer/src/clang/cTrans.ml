@@ -824,6 +824,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
            Note: Implicit trivial constructors *do* get an empty body in the AST, except default
            constructors used only for value-initialization (see [cxxConstructExpr_trans]). *)
         None
+    | Some (CXXDestructorDecl (_, _, _, {fdi_body= None; fdi_decl_ptr_with_body= None}, _)) ->
+        (* DIAGNOSTIC ONLY: drop every bodiless destructor call *)
+        None
     | Some (CXXDestructorDecl _) ->
         Some decl_ref
     | _ ->
