@@ -163,6 +163,9 @@ module Unsafe : sig
               make sure we actually do, so in case something goes wrong we don't just continue with
               a broken (partial) summary application. *)
     ; callee_pre: BaseDomain.t  (** the pre-condition of the callee summary being applied *)
+    ; callee_pre_dict_keys: (AbstractValue.t * Attribute.ConstKeys.t) list Lazy.t
+          (** the addresses of [callee_pre] with the dictionary keys the callee reads from them, in
+              decreasing order of address; computed at most once per summary application *)
     ; callee_post: BaseDomain.t  (** the post-condition of the callee summary being applied *)
     ; call_location: Location.t  (** the source location of the call site *)
     ; callee_proc_name: Procname.t  (** the name of the procedure being called *)
@@ -237,6 +240,7 @@ end = struct
     ; array_indices_to_visit: callee_index_to_visit list
     ; first_error: AbstractValue.t option
     ; callee_pre: BaseDomain.t
+    ; callee_pre_dict_keys: (AbstractValue.t * Attribute.ConstKeys.t) list Lazy.t
     ; callee_post: BaseDomain.t
     ; call_location: Location.t
     ; callee_proc_name: Procname.t
@@ -299,6 +303,7 @@ let pp_call_state fmt
      ; array_indices_to_visit
      ; first_error
      ; callee_pre= _
+     ; callee_pre_dict_keys= _
      ; callee_post= _
      ; call_location= _
      ; callee_proc_name= _
@@ -665,16 +670,24 @@ let translate_access_to_caller astate subst (access_callee : Access.t) : _ * Acc
       (subst, access_callee)
 
 
-let check_dict_keys {astate; callee_pre; callee_proc_name; call_location; subst} =
+let get_callee_pre_dict_keys (callee_pre : BaseDomain.t) =
+  UnsafeAttributes.fold
+    (fun addr_pre attrs dict_keys ->
+      match Attributes.get_dict_read_const_keys attrs with
+      | None ->
+          dict_keys
+      | Some keys ->
+          (addr_pre, keys) :: dict_keys )
+    callee_pre.attrs []
+
+
+(** Called once per materialized pre address, so look up only the few callee addresses that carry
+    dictionary keys instead of going through the whole (growing) substitution each time. *)
+let check_dict_keys {astate; callee_pre_dict_keys; callee_proc_name; call_location; subst} =
   let keys_to_check =
-    to_caller_subst_fold_constant_astate astate
-      (fun addr_pre addr_hist_caller keys_to_check ->
-        match UnsafeAttributes.get_dict_read_const_keys addr_pre callee_pre.BaseDomain.attrs with
-        | None ->
-            keys_to_check
-        | Some keys ->
-            (addr_hist_caller, keys) :: keys_to_check )
-      subst []
+    List.filter_map (Lazy.force callee_pre_dict_keys) ~f:(fun (addr_pre, keys) ->
+        to_caller_value_ astate subst addr_pre
+        |> Option.map ~f:(fun addr_hist_caller -> (addr_hist_caller, keys)) )
   in
   PulseResult.list_fold keys_to_check ~init:astate
     ~f:(fun astate ((addr_caller, hist_caller), keys) ->
@@ -1704,6 +1717,7 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
 let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
     ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
   let aux () =
+    let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
     let empty_call_state =
       { astate
       ; subst= empty_to_caller_subst
@@ -1712,7 +1726,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; visited= AddressSet.empty
       ; array_indices_to_visit= []
       ; first_error= None
-      ; callee_pre= AbductiveDomain.Summary.get_pre callee_summary
+      ; callee_pre
+      ; callee_pre_dict_keys= lazy (get_callee_pre_dict_keys callee_pre)
       ; callee_post= AbductiveDomain.Summary.get_post callee_summary
       ; call_location
       ; callee_proc_name
