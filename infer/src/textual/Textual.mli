@@ -704,6 +704,12 @@ module ProcDecl : sig
 
   val is_cfun_builtin : QualifiedProcName.t -> bool
 
+  val exn_name : QualifiedProcName.t
+  (** [__sil_exn(e)]: SIL's exception expression [Exn e], the value a Java [throw] (or the rethrow
+      at the end of a catch) stores into the return variable; it is a reserved name *)
+
+  val is_exn_builtin : QualifiedProcName.t -> bool
+
   val is_sizeof_builtin : QualifiedProcName.t -> bool
 
   val is_generics_constructor_builtin : QualifiedProcName.t -> bool

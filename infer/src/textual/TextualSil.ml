@@ -1231,6 +1231,8 @@ module ExpBridge = struct
             ; dynamic_length
             ; subtype= Subtype.exact
             ; nullable= false }
+      | Call {proc; args= [exp]} when ProcDecl.is_exn_builtin proc ->
+          Exn (aux exp)
       | Call {proc; args= [Const (Str name)]} when ProcDecl.is_cfun_builtin proc ->
           (* the address of a C function: the conversion writes the function's unique name, for a
              static function [plain{crc}], and declares it with its [.plain_name], from which its
@@ -2668,12 +2670,26 @@ module ProcDescBridge = struct
       | Throw _ | Unreachable ->
           []
     in
+    (* the Java frontend ends the handler of a typed catch whose type does not match with a rethrow,
+       [store &return <- __sil_exn(e)], whose successor is the exceptions sink (jTransExn.ml); a
+       throw is followed by [__java_throw()] *)
+    let ends_with_rethrow (node : Node.t) =
+      Textual.Lang.equal lang Java
+      &&
+      match (node.last, List.last node.instrs) with
+      | Unreachable, Some (Store {exp1= Lvar var; exp2= Call {proc}}) ->
+          String.equal (VarName.to_string var) "return" && ProcDecl.is_exn_builtin proc
+      | _ ->
+          false
+    in
     let set_succs ((node : Node.t), sil_node) =
       let exn : P.Node.t list =
         List.map ~f:(fun name -> Hashtbl.find node_map name.NodeName.value |> snd) node.exn_succs
       in
       let exn = if List.is_empty exn then Option.to_list exn_sink_node else exn in
-      let normal = normal_succ node.last in
+      let normal =
+        if ends_with_rethrow node then Option.to_list exn_sink_node else normal_succ node.last
+      in
       P.node_set_succs pdesc sil_node ~normal ~exn
     in
     (* the order of these calls is the order of each node's predecessors, in which the analyses

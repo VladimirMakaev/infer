@@ -329,6 +329,8 @@ let builtin_cast = "__sil_cast"
 
 let builtin_cfun = "__sil_cfun"
 
+let builtin_exn = "__sil_exn"
+
 let builtin_sizeof = "__sil_sizeof"
 
 let builtin_get_lazy_class = "__sil_get_lazy_class"
@@ -1555,6 +1557,8 @@ module ProcDecl = struct
 
   let cfun_name = make_toplevel_name builtin_cfun Location.Unknown
 
+  let exn_name = make_toplevel_name builtin_exn Location.Unknown
+
   let sizeof_name = make_toplevel_name builtin_sizeof Location.Unknown
 
   let assert_fail_name = make_toplevel_name builtin_assert_fail Location.Unknown
@@ -1702,6 +1706,8 @@ module ProcDecl = struct
 
   let is_cfun_builtin qualified_name = QualifiedProcName.equal cfun_name qualified_name
 
+  let is_exn_builtin = QualifiedProcName.equal exn_name
+
   let is_sizeof_builtin qualified_name = QualifiedProcName.equal sizeof_name qualified_name
 
   let is_allocate_array_builtin qualified_name =
@@ -1736,7 +1742,7 @@ module ProcDecl = struct
   let is_side_effect_free_sil_expr ({enclosing_class; name} as qualified_name : QualifiedProcName.t)
       =
     is_cast_builtin qualified_name || is_cfun_builtin qualified_name
-    || is_sizeof_builtin qualified_name
+    || is_sizeof_builtin qualified_name || is_exn_builtin qualified_name
     ||
     match enclosing_class with
     | TopLevel ->

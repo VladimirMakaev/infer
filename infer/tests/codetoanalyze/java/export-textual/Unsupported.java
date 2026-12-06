@@ -8,10 +8,6 @@
 // Constructs Textual cannot express yet must not abort a capture with
 // --store-textual: the procedures that use them are exported as declarations.
 class Unsupported {
-  void throwsException() {
-    throw new IllegalStateException("unsupported");
-  }
-
   Class<?> classLiteral() {
     return Unsupported.class;
   }

@@ -32,10 +32,10 @@ issues.exp.test: $(SOURCES) $(INFER_BIN)
 	$(INFER_BIN) report -q -o infer-out-native --issues-tests $@
 
 # A procedure using an unsupported construct is exported as a declaration; the others stay
-# definitions.
+# definitions, also those that throw or catch exceptions.
 textual.exp.test: export
-	$(QUIET)sed -nE 's/^(declare|define) Unsupported\.([A-Za-z_]+)\(.*/\1 \2/p' \
-	  $(EXPORT_DIR)/Unsupported.sil | LC_ALL=C sort > $@
+	$(QUIET)sed -nE 's/^(declare|define) (Unsupported|Exceptions)\.([^ (]+)\(.*/\1 \2.\3/p' \
+	  $(EXPORT_DIR)/Exceptions.sil $(EXPORT_DIR)/Unsupported.sil | LC_ALL=C sort > $@
 
 .PHONY: check_native check_textual_structure
 check_native: issues.exp.test

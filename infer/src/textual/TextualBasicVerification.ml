@@ -10,6 +10,7 @@ open Textual
 
 type error =
   | ProcNotImplementedButInClosure of {proc: QualifiedProcName.t}
+  | ReservedProcName of {proc: QualifiedProcName.t}
   | UnknownField of qualified_fieldname
   (* TODO(arr): This is too specific to the Hack use-case. We should really check if there are other
      overloads and provide an error message based on this. *)
@@ -23,7 +24,7 @@ type error =
 let error_loc = function
   | UnknownField {enclosing_class; _} ->
       enclosing_class.name.loc
-  | ProcNotImplementedButInClosure {proc} | UnknownProc {proc} ->
+  | ProcNotImplementedButInClosure {proc} | ReservedProcName {proc} | UnknownProc {proc} ->
       proc.name.loc
   | UnknownLabel {label; _} ->
       label.loc
@@ -40,6 +41,9 @@ let pp_error fmt error =
   | ProcNotImplementedButInClosure {proc} ->
       F.fprintf fmt "function  %a is declared but not implemented: it can not be used in a closure"
         QualifiedProcName.pp proc
+  | ReservedProcName {proc} ->
+      F.fprintf fmt "%a is a reserved name: it can not be declared or defined" QualifiedProcName.pp
+        proc
   | UnknownField {enclosing_class; name} ->
       F.fprintf fmt "field %a.%a is not declared" TypeName.pp enclosing_class FieldName.pp name
   | UnknownProc {proc; args} ->
@@ -271,10 +275,18 @@ let verify_decl ~env errors (decl : Module.decl) =
     let errors = verify_variadic_position errors procdesc in
     List.fold ~f:(verify_node generics) ~init:errors procdesc.nodes
   in
+  (* [__sil_exn] is SIL's exception expression, not a procedure *)
+  let verify_reserved_name errors (qualified_name : QualifiedProcName.t) =
+    if ProcDecl.is_exn_builtin qualified_name then ReservedProcName {proc= qualified_name} :: errors
+    else errors
+  in
   match decl with
-  | Global _ | Struct _ | Procdecl _ ->
+  | Global _ | Struct _ ->
       errors
+  | Procdecl {qualified_name} ->
+      verify_reserved_name errors qualified_name
   | Proc pdesc ->
+      let errors = verify_reserved_name errors pdesc.procdecl.qualified_name in
       verify_procdesc errors pdesc
 
 

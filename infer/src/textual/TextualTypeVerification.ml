@@ -180,8 +180,36 @@ let load_pointer_as_pointer lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   Textual.Lang.is_c lang && match (t1, t2) with Ptr _, Ptr (Ptr _, _) -> true | _ -> false
 
 
+(** the Java frontend declares the variable of a typed catch with the type of the procedure's result
+    (jTransExn.ml), an [int] in [int f()], and reads the caught exception from it: [load &CatchVar]
+    at the exception's type. So in Java a pointer may be loaded from a cell of a scalar type. *)
+let load_pointer_from_scalar lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  Textual.Lang.equal lang Java
+  &&
+  match (t1, t2) with
+  | Ptr _, Ptr ((Int | IntKind _ | Float | FloatKind _), _) ->
+      true
+  | _ ->
+      false
+
+
+(** javac reuses a local slot for values of different types, and the Java frontend declares the
+    variable with one of them: [$bcvar3: *java::lang::Object] is assigned [-1]. So in Java a scalar
+    may be stored into a cell of a reference type. *)
+let store_scalar_into_reference lang ~address:(t1 : Typ.t) ~stored:(t2 : Typ.t) =
+  Textual.Lang.equal lang Java
+  &&
+  match (t1, t2) with
+  | Ptr (Ptr _, _), (Int | IntKind _ | Float | FloatKind _) ->
+      true
+  | _ ->
+      false
+
+
 let check_load_address lang typ given =
-  compat lang ~assigned:(Typ.mk_ptr typ) ~given || load_pointer_as_pointer lang ~loaded:typ ~given
+  compat lang ~assigned:(Typ.mk_ptr typ) ~given
+  || load_pointer_as_pointer lang ~loaded:typ ~given
+  || load_pointer_from_scalar lang ~loaded:typ ~given
 
 
 (** clang gives a sizeof the type it measures as its own type, and SIL keeps that type where the
@@ -842,6 +870,8 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       ret (exp, Typ.mk_ptr (Typ.Fun None))
   | Call {proc; args} when ProcDecl.is_sizeof_builtin proc ->
       typeof_sizeof_builtin lang proc args
+  | Call {proc; args} when ProcDecl.is_exn_builtin proc ->
+      typeof_exn_builtin proc args
   | Call {proc; args} when ProcDecl.is_instanceof_builtin proc ->
       typeof_instanceof_builtin proc args
   | Call {proc; args} when ProcDecl.is_checkcast_builtin proc ->
@@ -1069,6 +1099,22 @@ and typeof_checkcast_builtin (proc : QualifiedProcName.t) args =
       abort
 
 
+(* [__sil_exn(e)] is the exception [e] a Java [throw] stores into the return variable, whatever the
+   type of that variable: it is typed [void], which is compatible with every type *)
+and typeof_exn_builtin (proc : QualifiedProcName.t) args =
+  match args with
+  | [exp] ->
+      let+ exp, _ = typeof_exp exp in
+      (Exp.call_non_virtual proc [exp], Typ.Void)
+  | _ ->
+      let* loc = get_location in
+      let* () =
+        add_error
+          (WrongNumberBuiltinArgs {proc; expected= 1; given= List.length args; at_least= false; loc})
+      in
+      abort
+
+
 and typecheck_bool_exp loc (bexp : BoolExp.t) : BoolExp.t monad =
   let* lang = get_lang in
   match bexp with
@@ -1125,7 +1171,9 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
           let cell_typ = if is_sizeof lang exp2 then Typ.IntKind ULong else typ in
           let+ exp1 =
             typecheck_exp exp1
-              ~check:(fun assigned -> compat lang ~assigned ~given:(Typ.mk_ptr cell_typ))
+              ~check:(fun assigned ->
+                compat lang ~assigned ~given:(Typ.mk_ptr cell_typ)
+                || store_scalar_into_reference lang ~address:assigned ~stored:cell_typ )
               ~expected:(SuperTypeOf (Typ.mk_ptr cell_typ))
               ~loc
           in
@@ -1273,9 +1321,13 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
     (* in C and Java, [return] names the SIL return variable of the procedure, which is not
        declared *)
     match (TextualDecls.lang decls, pdesc.procdecl.result_type.typ) with
+    | Lang.Java, result_typ ->
+        (* a Java procedure stores the exception it throws into [return], also when it returns
+           [void] *)
+        VarName.Map.add (VarName.of_string "return") result_typ globals_types
     | _, Void ->
         globals_types
-    | (Lang.C | Lang.Java), result_typ ->
+    | Lang.C, result_typ ->
         VarName.Map.add (VarName.of_string "return") result_typ globals_types
     | _ ->
         globals_types

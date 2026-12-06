@@ -775,8 +775,10 @@ module ExpBridge = struct
     | BinOp (o, e1, e2) ->
         let pname = ProcDecl.of_binop o in
         call_non_virtual pname [of_sil decls tenv e1; of_sil decls tenv e2]
-    | Exn _ ->
-        unsupported "exception expression"
+    | Exn e ->
+        (* the exception a Java [throw], or the rethrow at the end of a catch, stores into the
+           return variable: [__sil_exn(e)], read back by TextualSil *)
+        call_non_virtual ProcDecl.exn_name [of_sil decls tenv e]
     | Closure {name; captured_vars}
       when Lang.is_c lang
            && List.for_all captured_vars ~f:(fun (_, {CapturedVar.captured_from; context_info}) ->
@@ -958,8 +960,11 @@ module InstrBridge = struct
         , _ )
       when Lang.equal (TextualDecls.lang decls) Java
            && SilProcname.equal pname BuiltinDecl.__instanceof
-           && Subtype.equal subtype Subtype.subtypes_instof ->
-        (* [__sil_instanceof(e, <T>[, 1])], the third argument when the test accepts [null] *)
+           && (Subtype.equal subtype Subtype.subtypes_instof || Subtype.equal subtype Subtype.exact)
+      ->
+        (* [__sil_instanceof(e, <T>[, 1])], the third argument when the test accepts [null]; the test
+           of a catch's exception type (jTransExn.ml) is [Subtype.exact], which the checkers do not
+           read, and reads back as an instanceof *)
         let nullable = if nullable then [Exp.Const (Int Z.one)] else [] in
         Let
           { id= Some (IdentBridge.of_sil id)
@@ -1055,8 +1060,8 @@ let split_at_last_return instrs =
 (* SIL lets an ident be assigned in several nodes: clang and javac load an if condition into the
    same ident in both prune nodes of a branch. Textual assigns each ident once per procedure, so
    every assignment of an ident after its first one takes a fresh ident, and so do the uses that
-   follow it in the same node. An ident assigned once keeps its stamp: it may be read in other
-   nodes. *)
+   follow it in the same node and in the nodes that continue it. An ident assigned once keeps its
+   stamp: it may be read in other nodes. *)
 module SingleAssignment = struct
   let rec rename_exp f (e : SilExp.t) : SilExp.t =
     match e with
@@ -1139,21 +1144,59 @@ module SingleAssignment = struct
     in
     let next_stamp = ref max_stamp in
     let seen = ref SilIdent.Set.empty in
+    (* the fresh ident each assignment after the first one of its ident takes, in the order of
+       [nodes] *)
+    let fresh = SilProcdesc.NodeHash.create 16 in
+    List.iter instrs ~f:(fun (node, instrs) ->
+        Array.map instrs ~f:(fun instr ->
+            match assigned instr with
+            | Some id when SilIdent.is_normal id && SilIdent.Set.mem id !seen ->
+                incr next_stamp ;
+                Some (id, SilIdent.create SilIdent.knormal !next_stamp)
+            | Some id ->
+                seen := SilIdent.Set.add id !seen ;
+                None
+            | None ->
+                None )
+        |> SilProcdesc.NodeHash.replace fresh node ) ;
+    let fresh_of node = SilProcdesc.NodeHash.find_opt fresh node |> Option.value ~default:[||] in
+    (* the renaming in force at the start of a node: a node whose only predecessor is another node
+       continues it, and reads the idents as that node last assigned them. The Java frontend assigns
+       the exception of every handler of a procedure to the same ident, which the prune nodes after
+       each handler read. *)
+    let out_maps = SilProcdesc.NodeHash.create 16 in
+    let rec in_map ~visiting node =
+      match SilProcdesc.Node.get_preds node with
+      | [pred] when not (List.mem visiting pred ~equal:SilProcdesc.Node.equal) ->
+          out_map ~visiting:(node :: visiting) pred
+      | _ ->
+          SilIdent.Map.empty
+    and out_map ~visiting node =
+      match SilProcdesc.NodeHash.find_opt out_maps node with
+      | Some renaming ->
+          renaming
+      | None ->
+          let renaming =
+            Array.fold (fresh_of node) ~init:(in_map ~visiting node) ~f:(fun renaming -> function
+              | Some (id, fresh) ->
+                  SilIdent.Map.add id fresh renaming
+              | None ->
+                  renaming )
+          in
+          SilProcdesc.NodeHash.replace out_maps node renaming ;
+          renaming
+    in
     List.map instrs ~f:(fun (node, instrs) ->
-        let renaming = ref SilIdent.Map.empty in
+        let renaming = ref (in_map ~visiting:[node] node) in
         let rename id = SilIdent.Map.find_opt id !renaming |> Option.value ~default:id in
+        let fresh = fresh_of node in
         let instrs =
-          Array.map instrs ~f:(fun instr ->
+          Array.mapi instrs ~f:(fun i instr ->
               let instr = rename_uses rename instr in
-              match assigned instr with
-              | Some id when SilIdent.is_normal id && SilIdent.Set.mem id !seen ->
-                  incr next_stamp ;
-                  let fresh = SilIdent.create SilIdent.knormal !next_stamp in
+              match fresh.(i) with
+              | Some (id, fresh) ->
                   renaming := SilIdent.Map.add id fresh !renaming ;
                   with_assigned fresh instr
-              | Some id ->
-                  seen := SilIdent.Set.add id !seen ;
-                  instr
               | None ->
                   instr )
         in
