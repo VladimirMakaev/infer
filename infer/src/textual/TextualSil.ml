@@ -1655,6 +1655,18 @@ module NodeKindAttributes = struct
         match (kind, found) with None, Some _ -> Ok found | _ -> Error attr )
 end
 
+(* as in the clang frontend: an instance method has [this] as an extra first formal, which is not
+   one of its procname's parameters *)
+let is_cpp_instance_method (sil_procname : SilProcname.t) (procdecl : ProcDecl.t) =
+  match sil_procname with
+  | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _; parameters} ->
+      Int.equal
+        (Option.value_map procdecl.formals_types ~default:0 ~f:List.length)
+        (List.length parameters + 1)
+  | _ ->
+      false
+
+
 module InstrBridge = struct
   open Instr
 
@@ -2000,6 +2012,25 @@ module InstrBridge = struct
                     (arg, formal_typ) )
           else typed_args
         in
+        (* clang passes a class by value as a reference to a copy: the callee's formal is a
+           reference marked [.by_value], and the native call gives its argument, the address of the
+           copy, the type of the class itself. Not the receiver of a method: [.by_value] also marks a
+           receiver that a call site types as a reference, and the native call types it so. *)
+        let by_value_record_types (annotated_formals : Typ.annotated list) typed_args =
+          let skip_receiver = is_cpp_instance_method pname callee_procdecl in
+          if Lang.is_c lang && Int.equal (List.length annotated_formals) (List.length typed_args)
+          then
+            List.mapi (List.zip_exn typed_args annotated_formals)
+              ~f:(fun index ((arg, (formal_typ : SilTyp.t)), ({attributes} : Typ.annotated)) ->
+                match formal_typ.desc with
+                | Tptr (({desc= Tstruct _} as record), (Pk_lvalue_reference | Pk_rvalue_reference))
+                  when List.exists attributes ~f:Attr.is_by_value
+                       && not (Int.equal index 0 && skip_receiver) ->
+                    (arg, record)
+                | _ ->
+                    (arg, formal_typ) )
+          else typed_args
+        in
         let args =
           match formals_types with
           | None when Lang.is_c lang ->
@@ -2038,6 +2069,7 @@ module InstrBridge = struct
               in
               List.map args ~f:(fun arg -> (arg, default_typ))
           | Some formals_types -> (
+              let annotated_formals = formals_types in
               let formals_types =
                 List.map formals_types ~f:(fun ({typ; attributes} : Typ.annotated) ->
                     TypBridge.to_sil lang ~attrs:attributes typ )
@@ -2066,7 +2098,7 @@ module InstrBridge = struct
               in
               match List.zip args formals_types with
               | Ok l ->
-                  own_pointer_types l
+                  own_pointer_types l |> by_value_record_types annotated_formals
               | _ ->
                   L.die UserError "the call %a has been given a wrong number of arguments"
                     (pp ~show_location:false) i )
@@ -2462,18 +2494,6 @@ module ProcDescBridge = struct
                 false )
       , indices ~f:(fun ({attributes} : Typ.annotated) ->
             List.exists attributes ~f:Attr.is_const_pointee ) )
-
-
-  (* as in the clang frontend: an instance method has [this] as an extra first formal, which is
-     not one of its procname's parameters *)
-  let is_cpp_instance_method (sil_procname : SilProcname.t) (procdecl : ProcDecl.t) =
-    match sil_procname with
-    | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _; parameters} ->
-        Int.equal
-          (Option.value_map procdecl.formals_types ~default:0 ~f:List.length)
-          (List.length parameters + 1)
-    | _ ->
-        false
 
 
   (* the names of the formals of a procedure without a body: those its declaration writes, [name:
