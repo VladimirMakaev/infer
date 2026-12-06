@@ -427,7 +427,11 @@ let rec to_textual_exp ~(proc_state : ProcState.t) loc ?generate_typ_exp (exp : 
          should be reserved for genuine coverage gaps. *)
       let textual_typ = Type.to_textual_typ lang ~mangled_map ~struct_map typ in
       ( Textual.Exp.Call
-          {proc= undef_proc_name; args= []; kind= NonVirtual; caller_ret_annots= Annot.Item.empty}
+          { proc= undef_proc_name
+          ; args= []
+          ; kind= NonVirtual
+          ; caller_ret_annots= Annot.Item.empty
+          ; attributes= [] }
       , Some textual_typ
       , [] )
   | FuncName {name} ->
@@ -789,7 +793,8 @@ and resolve_method_call ~proc_state proc args =
                  { proc= proc_name
                  ; args
                  ; kind= Textual.Exp.Virtual
-                 ; caller_ret_annots= Annot.Item.empty } )
+                 ; caller_ret_annots= Annot.Item.empty
+                 ; attributes= [] } )
         | None ->
             None )
       | _ ->
@@ -831,7 +836,8 @@ and to_textual_call_aux ~(proc_state : ProcState.t) ~kind (proc : Textual.Qualif
     | Some call_instr ->
         (call_instr, [])
     | None ->
-        (Textual.Exp.Call {proc; args; kind; caller_ret_annots= Annot.Item.empty}, [])
+        ( Textual.Exp.Call {proc; args; kind; caller_ret_annots= Annot.Item.empty; attributes= []}
+        , [] )
   in
   let call_exp, call_instrs =
     if List.exists Models.functions_to_skip ~f:(Textual.ProcName.equal proc.name) then

@@ -13,6 +13,19 @@
       let line = pos.Lexing.pos_lnum in
       let col = pos.Lexing.pos_cnum - pos.Lexing.pos_bol in
       Location.known ~line ~col
+
+    (* the attributes read before the expression of a [let]: a call's flags, or an annotated
+       closure's own attributes *)
+    let with_call_attributes pos attributes (exp : Exp.t) : Exp.t =
+      match (attributes, exp) with
+      | [], _ ->
+          exp
+      | _, Call call ->
+          Call {call with attributes= attributes @ call.attributes}
+      | _, Closure closure ->
+          Closure {closure with attributes= attributes @ closure.attributes}
+      | _ ->
+          raise (SpecialSyntaxError (location_of_pos pos, "attributes before an expression that is not a call"))
 %}
 
 %token AND
@@ -429,6 +442,14 @@ prune_attributes:
   | a=prune_attribute l=prune_attributes
     { a :: l }
 
+(* The attributes of a call, the SIL call flags, before its callee: [n0 = .injected f(n1)]. An
+   annotated closure also starts with [.]: its attributes are read here, then given back to it. *)
+call_attributes:
+  | %prec no_more_prune_attributes
+    { [] }
+  | a=annot l=call_attributes
+    { a :: l }
+
 (* [false] is a keyword, and the attribute of a prune on the else-branch of its condition *)
 prune_attribute:
   | DOT FALSE
@@ -510,10 +531,12 @@ instruction:
     { Instr.Prune {exp; attributes; loc=location_of_pos $startpos} }
   | PRUNE attributes=prune_attributes NOT exp=expression
     { Instr.Prune {exp=Exp.not exp; attributes; loc=location_of_pos $startpos} }
-  | id=LOCAL EQ exp=expression
-    { Instr.Let { id= Some (Ident.of_int id); exp; loc=location_of_pos $startpos } }
-  | WILDCARD EQ exp=expression
-    { Instr.Let { id= None; exp; loc=location_of_pos $startpos } }
+  | id=LOCAL EQ attributes=call_attributes exp=expression
+    { let exp = with_call_attributes $startpos(attributes) attributes exp in
+      Instr.Let { id= Some (Ident.of_int id); exp; loc=location_of_pos $startpos } }
+  | WILDCARD EQ attributes=call_attributes exp=expression
+    { let exp = with_call_attributes $startpos(attributes) attributes exp in
+      Instr.Let { id= None; exp; loc=location_of_pos $startpos } }
 
 bool_expression:
   | exp=expression
@@ -589,9 +612,9 @@ expression:
   | LPAREN IF cond=bool_expression THEN then_=expression ELSE else_=expression RPAREN
     { Exp.If {cond; then_; else_} }
   | proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.Call {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty} }
+    { Exp.Call {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty; attributes= []} }
   | proc=tname_dot_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.Call {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty} }
+    { Exp.Call {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty; attributes= []} }
   | closure=expression LPAREN args=separated_list(COMMA, expression) RPAREN
     (* remark: the lexer will never generate the sequence IDENT LPAREN because PROC_AND_LPAREN
        is more prioritary. We will fix that using TextualTransform.FixClosureAppExpr later *)

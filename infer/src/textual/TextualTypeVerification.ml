@@ -834,7 +834,7 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       (* TODO(T177210383): fix the type declared by hackc in order to deal with
          this case as a regular call *)
       ret (exp, typeof_generics)
-  | Call {proc; args; kind; caller_ret_annots}
+  | Call {proc; args; kind; caller_ret_annots; attributes}
     when Textual.QualifiedProcName.is_python_builtin proc
          || Textual.QualifiedProcName.is_llvm_builtin proc ->
       let* lang = get_lang in
@@ -849,8 +849,8 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
           Typ.(mk_ptr (Struct (Textual.TypeName.mk_swift_tuple_type_name [])))
         else TextualSil.default_return_type lang loc
       in
-      (Exp.Call {proc; args; kind; caller_ret_annots}, return_type)
-  | Call {proc; args; kind; caller_ret_annots} ->
+      (Exp.Call {proc; args; kind; caller_ret_annots; attributes}, return_type)
+  | Call {proc; args; kind; caller_ret_annots; attributes} ->
       let* lang = get_lang in
       let procsig = Exp.call_sig proc (List.length args) lang in
       let* nb_generics = count_generics_args args in
@@ -896,7 +896,7 @@ and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                 in
                 exp )
       in
-      (Exp.Call {proc; args; kind; caller_ret_annots}, result_type)
+      (Exp.Call {proc; args; kind; caller_ret_annots; attributes}, result_type)
   | Apply {closure; args} ->
       let* closure, _ = typeof_exp closure in
       let* args_and_types = mapM args ~f:typeof_exp in
@@ -918,7 +918,8 @@ and typeof_allocate_builtin (proc : QualifiedProcName.t) args =
   match args with
   | [Exp.Typ typ] ->
       ret
-        ( Exp.Call {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty}
+        ( Exp.Call
+            {proc; args; kind= Exp.NonVirtual; caller_ret_annots= Annot.Item.empty; attributes= []}
         , Typ.mk_ptr typ )
   | [exp] ->
       let* loc = get_location in

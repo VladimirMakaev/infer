@@ -1256,6 +1256,46 @@ module ExpBridge = struct
     aux exp
 end
 
+(* The SIL call flags of a call, other than [cf_virtual] (a virtual call has its own syntax) and
+   [cf_caller_ret_annots]: one attribute without values per flag that is set, written before the
+   callee. *)
+module CallFlagAttributes = struct
+  let flags : (string * (CallFlags.t -> bool) * (CallFlags.t -> CallFlags.t)) list =
+    [ ("assign_last", (fun f -> f.cf_assign_last_arg), fun f -> {f with cf_assign_last_arg= true})
+    ; ( "injected"
+      , (fun f -> f.cf_injected_destructor)
+      , fun f -> {f with cf_injected_destructor= true} )
+    ; ( "return_null_checked"
+      , (fun f -> f.cf_return_null_checked)
+      , fun f -> {f with cf_return_null_checked= true} )
+    ; ( "optional_value_caught"
+      , (fun f -> f.cf_optional_value_caught)
+      , fun f -> {f with cf_optional_value_caught= true} )
+    ; ("interface", (fun f -> f.cf_interface), fun f -> {f with cf_interface= true})
+    ; ("objc_block", (fun f -> f.cf_is_objc_block), fun f -> {f with cf_is_objc_block= true})
+    ; ( "objc_getter_setter"
+      , (fun f -> f.cf_is_objc_getter_setter)
+      , fun f -> {f with cf_is_objc_getter_setter= true} ) ]
+
+
+  let of_sil (call_flags : CallFlags.t) =
+    List.filter_map flags ~f:(fun (name, is_set, _) ->
+        Option.some_if (is_set call_flags) (Attr.mk name) )
+
+
+  (** the flags the attributes of a call name, on top of [init], or the attribute that names none *)
+  let to_sil ~init (attributes : Attr.t list) =
+    List.fold_result attributes ~init ~f:(fun call_flags (attr : Attr.t) ->
+        match
+          List.find flags ~f:(fun (name, _, _) ->
+              String.equal name attr.name && List.is_empty attr.values )
+        with
+        | Some (_, _, set) ->
+            Ok (set call_flags)
+        | None ->
+            Error attr )
+end
+
 (* The attributes of a prune: [.false] on the else-branch of its condition, and the kind of the
    condition by the name of its [Sil.if_kind]. The then-branch of an [if] has none. *)
 module PruneAttributes = struct
@@ -1402,8 +1442,8 @@ module InstrBridge = struct
     arg_type lang types exp |> Option.value ~default:TypBridge.c_mixed
 
 
-  let to_sil ?(ident_types = (Ident.Map.empty, VarName.Map.empty)) lang decls_env procname i :
-      Sil.instr =
+  let to_sil_without_call_flags ?(ident_types = (Ident.Map.empty, VarName.Map.empty)) lang decls_env
+      procname i : Sil.instr =
     let sourcefile = TextualDecls.source_file decls_env in
     match i with
     | Let {exp= Call {proc; args}; loc} when Option.is_some (ProcDecl.sil_metadata_kind proc lang)
@@ -1716,6 +1756,25 @@ module InstrBridge = struct
                (pp ~show_location:false) i )
         in
         raise (TextualTransformError [{loc; msg}])
+
+
+  (* the call flags a call's attributes name go on the SIL call it becomes, a builtin's too *)
+  let to_sil ?ident_types lang decls_env procname i : Sil.instr =
+    let sil_instr = to_sil_without_call_flags ?ident_types lang decls_env procname i in
+    match (i, sil_instr) with
+    | ( Let {exp= Call {attributes= _ :: _ as attributes}; loc}
+      , Call (ret, callee, args, sil_loc, flags) ) -> (
+      match CallFlagAttributes.to_sil ~init:flags attributes with
+      | Ok flags ->
+          Call (ret, callee, args, sil_loc, flags)
+      | Error attr ->
+          textual_transformation_error loc
+            (lazy (F.asprintf "unknown attribute %a on a call" Attr.pp attr)) )
+    | Let {exp= Call {attributes= attr :: _}; loc}, _ ->
+        textual_transformation_error loc
+          (lazy (F.asprintf "attribute %a on a call that is not a SIL call" Attr.pp attr))
+    | _ ->
+        sil_instr
 end
 
 module TerminatorBridge = struct
@@ -2165,9 +2224,10 @@ module ProcDescBridge = struct
     let formals = build_formals lang pdesc in
     (* the clang frontend returns a struct through a last formal of this name *)
     let has_added_return_param =
-      Lang.is_c lang
-      && Option.exists (List.last params) ~f:(fun param ->
-          Mangled.is_return_param (VarName.to_mangled param) )
+      List.exists procdecl.attributes ~f:Attr.is_added_return_param
+      || Lang.is_c lang
+         && Option.exists (List.last params) ~f:(fun param ->
+             Mangled.is_return_param (VarName.to_mangled param) )
     in
     let locals = if is_defined then build_locals lang pdesc else [] in
     attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
@@ -2175,9 +2235,10 @@ module ProcDescBridge = struct
 
 
   (* a [declare] that says more about the procedure than a call site can (that it does not return,
-     which of its formals are references or const, or in a C module the facts clang records on a C++
-     procedure) gives it a procdesc without a body, as the clang frontend does for the procedures a
-     file calls but does not define; callers' analyses read these facts *)
+     that it returns through an added formal, which of its formals are references or const, or in a C
+     module the facts clang records on a C++ procedure) gives it a procdesc without a body, as the
+     clang frontend does for the procedures a file calls but does not define; callers' analyses read
+     these facts *)
   let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
     let reference_formals, const_formals = formal_flags lang procdecl in
     let has_facts () =
@@ -2186,8 +2247,10 @@ module ProcDescBridge = struct
           Option.is_some (Attr.find_access attr)
           || List.exists Attr.all_of_proc_flag ~f:(fun flag -> Attr.is_proc_flag flag attr) )
     in
+    let has_added_return_param = List.exists procdecl.attributes ~f:Attr.is_added_return_param in
     if
       List.exists procdecl.attributes ~f:Attr.is_noreturn
+      || has_added_return_param
       || (not (List.is_empty reference_formals))
       || (not (List.is_empty const_formals))
       || has_facts ()
@@ -2203,7 +2266,7 @@ module ProcDescBridge = struct
       in
       let attributes =
         attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
-          ~has_added_return_param:false procdecl
+          ~has_added_return_param procdecl
       in
       if not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name) then
         Cfg.create_proc_desc cfgs attributes |> ignore

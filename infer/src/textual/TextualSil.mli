@@ -24,6 +24,12 @@ val module_to_sil :
     translating a procedure is returned as a transformation error located at that procedure instead
     of being raised. *)
 
+module CallFlagAttributes : sig
+  val of_sil : CallFlags.t -> Textual.Attr.t list
+  (** the attributes printed on a SIL call, one per call flag set other than [cf_virtual] and
+      [cf_caller_ret_annots] *)
+end
+
 module PruneAttributes : sig
   val of_sil : is_then_branch:bool -> Sil.if_kind -> Textual.Attr.t list
   (** the attributes printed on a SIL prune: [.false] on the else-branch of its condition, and the

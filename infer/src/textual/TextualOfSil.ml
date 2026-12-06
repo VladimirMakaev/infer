@@ -440,6 +440,11 @@ module ProcDeclBridge = struct
   let with_noreturn procdecl =
     if List.exists procdecl.attributes ~f:Attr.is_noreturn then procdecl
     else {procdecl with attributes= procdecl.attributes @ [Attr.mk_noreturn]}
+
+
+  let with_added_return_param procdecl =
+    if List.exists procdecl.attributes ~f:Attr.is_added_return_param then procdecl
+    else {procdecl with attributes= procdecl.attributes @ [Attr.mk_added_return_param]}
 end
 
 (* the facts of a procedure that differ from the defaults, one attribute each: its access, read by
@@ -835,7 +840,7 @@ module InstrBridge = struct
           @ if is_cpp_structured_binding then [int_exp 1] else [] )
 
 
-  let of_sil decls tenv (i : Sil.instr) =
+  let of_sil_without_call_flags decls tenv (i : Sil.instr) =
     match i with
     | Load {id; e; typ; loc} ->
         let id = IdentBridge.of_sil id in
@@ -902,11 +907,26 @@ module InstrBridge = struct
         let loc = LocationBridge.of_sil loc in
         let kind = if call_flags.cf_virtual then Exp.Virtual else Exp.NonVirtual in
         let caller_ret_annots = call_flags.cf_caller_ret_annots in
-        Let {id= Some (IdentBridge.of_sil id); exp= Call {proc; args; kind; caller_ret_annots}; loc}
+        Let
+          { id= Some (IdentBridge.of_sil id)
+          ; exp= Call {proc; args; kind; caller_ret_annots; attributes= []}
+          ; loc }
     | Call _ ->
         unsupported "call with a non-constant callee"
     | Metadata meta ->
         of_sil_metadata decls meta
+
+
+  (* the call flags of a SIL call are attributes of the Textual call it becomes, also when that is
+     a builtin's: [__new] null-checked by a C++ new-expression, for one *)
+  let of_sil decls tenv (i : Sil.instr) =
+    let instr = of_sil_without_call_flags decls tenv i in
+    match (i, instr) with
+    | Call (_, _, _, _, call_flags), Let ({exp= Call call} as let_) ->
+        let attributes = TextualSil.CallFlagAttributes.of_sil call_flags in
+        if List.is_empty attributes then instr else Let {let_ with exp= Call {call with attributes}}
+    | _ ->
+        instr
 end
 
 let instr_is_return = function Sil.Store {e1= Lvar v} -> SilPvar.is_return v | _ -> false
@@ -1325,8 +1345,13 @@ module ProcDescBridge = struct
         with_annotations lang (P.get_attributes pdesc) procdecl
         |> with_formal_flags lang (P.get_attributes pdesc)
       in
-      if (P.get_attributes pdesc).ProcAttributes.is_no_return then
-        ProcDeclBridge.with_noreturn procdecl
+      let procdecl =
+        if (P.get_attributes pdesc).ProcAttributes.is_no_return then
+          ProcDeclBridge.with_noreturn procdecl
+        else procdecl
+      in
+      if (P.get_attributes pdesc).ProcAttributes.has_added_return_param then
+        ProcDeclBridge.with_added_return_param procdecl
       else procdecl
     in
     (* the procedure's location is printed on its [define] line, the exit node's after its closing
@@ -1811,9 +1836,31 @@ module ModuleBridge = struct
           | exception Unsupported _ ->
               noreturn )
     in
+    (* likewise, a procedure the clang frontend gave a formal for the struct it returns *)
+    let added_return_param =
+      Cfg.fold_sorted cfg ~init:IString.Map.empty ~f:(fun added pdesc ->
+          match
+            ProcDeclBridge.of_sil (SilProcdesc.get_proc_name pdesc) (SilTyp.mk SilTyp.Tvoid) []
+          with
+          | procdecl ->
+              let has_added_return_param =
+                (SilProcdesc.get_attributes pdesc).ProcAttributes.has_added_return_param
+              in
+              IString.Map.update (name_of procdecl)
+                (fun previous ->
+                  Some (has_added_return_param && Option.value previous ~default:true) )
+                added
+          | exception Unsupported _ ->
+              added )
+    in
     let mark_noreturn (procdecl : ProcDecl.t) =
-      if IString.Map.find_opt (name_of procdecl) noreturn |> Option.value ~default:false then
-        ProcDeclBridge.with_noreturn procdecl
+      let procdecl =
+        if IString.Map.find_opt (name_of procdecl) noreturn |> Option.value ~default:false then
+          ProcDeclBridge.with_noreturn procdecl
+        else procdecl
+      in
+      if IString.Map.find_opt (name_of procdecl) added_return_param |> Option.value ~default:false
+      then ProcDeclBridge.with_added_return_param procdecl
       else procdecl
     in
     let procdecls =

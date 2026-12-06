@@ -755,6 +755,14 @@ module Attr = struct
 
   let is_noreturn {name; values} = String.equal name "noreturn" && List.is_empty values
 
+  (* [.added_return_param] on a procedure: as the clang frontend does for a procedure returning a
+     struct, a last formal was added for the returned value *)
+  let mk_added_return_param = mk "added_return_param"
+
+  let is_added_return_param {name; values} =
+    String.equal name "added_return_param" && List.is_empty values
+
+
   (* [.synchronized] on a Java synchronized method *)
   let mk_synchronized = mk "synchronized"
 
@@ -1735,7 +1743,8 @@ module rec Exp : sig
         { proc: QualifiedProcName.t
         ; args: t list
         ; kind: call_kind
-        ; caller_ret_annots: Annot.Item.t  (** See [Textual.mli]. *) }
+        ; caller_ret_annots: Annot.Item.t  (** See [Textual.mli]. *)
+        ; attributes: Attr.t list  (** See [Textual.mli]. *) }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
@@ -1779,7 +1788,11 @@ end = struct
     | Const of Const.t
     | If of {cond: BoolExp.t; then_: t; else_: t}
     | Call of
-        {proc: QualifiedProcName.t; args: t list; kind: call_kind; caller_ret_annots: Annot.Item.t}
+        { proc: QualifiedProcName.t
+        ; args: t list
+        ; kind: call_kind
+        ; caller_ret_annots: Annot.Item.t
+        ; attributes: Attr.t list }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
@@ -1789,11 +1802,12 @@ end = struct
     | Typ of Typ.t
 
   let call_non_virtual proc args =
-    Call {proc; args; kind= NonVirtual; caller_ret_annots= Annot.Item.empty}
+    Call {proc; args; kind= NonVirtual; caller_ret_annots= Annot.Item.empty; attributes= []}
 
 
   let call_virtual proc recv args =
-    Call {proc; args= recv :: args; kind= Virtual; caller_ret_annots= Annot.Item.empty}
+    Call
+      {proc; args= recv :: args; kind= Virtual; caller_ret_annots= Annot.Item.empty; attributes= []}
 
 
   let call_sig qualified_name nb_args = function
@@ -1825,7 +1839,8 @@ end = struct
       { proc= ProcDecl.allocate_object_name
       ; args= [Typ (Typ.Struct typename)]
       ; kind= NonVirtual
-      ; caller_ret_annots= Annot.Item.empty }
+      ; caller_ret_annots= Annot.Item.empty
+      ; attributes= [] }
 
 
   let pp_fun_attributes fmt = function [] -> () | l -> List.iter l ~f:(Attr.pp fmt)
@@ -1854,16 +1869,18 @@ end = struct
         Const.pp fmt c
     | If {cond; then_; else_} ->
         F.fprintf fmt "(if %a then %a else %a)" BoolExp.pp cond pp then_ pp else_
-    | Call {proc; args; kind} -> (
-      match kind with
-      | Virtual -> (
-        match args with
-        | recv :: other ->
-            F.fprintf fmt "%a.%a%a" pp recv QualifiedProcName.pp proc pp_list other
-        | _ ->
-            L.die InternalError "virtual call with 0 args: %a" QualifiedProcName.pp proc )
-      | NonVirtual ->
-          F.fprintf fmt "%a%a" QualifiedProcName.pp proc pp_list args )
+    | Call {proc; args; kind; attributes} -> (
+        let pp_attributes fmt = List.iter attributes ~f:(F.fprintf fmt "%a " Attr.pp) in
+        match kind with
+        | Virtual -> (
+          match args with
+          | recv :: other ->
+              F.fprintf fmt "%t%a.%a%a" pp_attributes pp recv QualifiedProcName.pp proc pp_list
+                other
+          | _ ->
+              L.die InternalError "virtual call with 0 args: %a" QualifiedProcName.pp proc )
+        | NonVirtual ->
+            F.fprintf fmt "%t%a%a" pp_attributes QualifiedProcName.pp proc pp_list args )
     | Closure {proc; captured; params; attributes} ->
         let captured_and_params =
           captured @ List.map params ~f:(fun varname -> Load {exp= Lvar varname; typ= None})

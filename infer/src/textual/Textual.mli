@@ -262,6 +262,10 @@ module Attr : sig
 
   val is_noreturn : t -> bool
 
+  val mk_added_return_param : t
+
+  val is_added_return_param : t -> bool
+
   val mk_synchronized : t
   (** [.synchronized] on a Java synchronized method *)
 
@@ -719,7 +723,11 @@ module rec Exp : sig
                   list and is generally only populated by frontends that recover caller-side type
                   information (e.g. Swift recognising [Optional<T>] at the call site of an
                   unannotated ObjC method). Threaded down to [CallFlags.cf_caller_ret_annots] by
-                  [TextualSil.module_to_sil]. *) }
+                  [TextualSil.module_to_sil]. *)
+        ; attributes: Attr.t list
+              (** the SIL call flags other than virtual, written before the callee: [.assign_last],
+                  [.injected], [.return_null_checked], [.optional_value_caught], [.interface],
+                  [.objc_block], [.objc_getter_setter] *) }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
