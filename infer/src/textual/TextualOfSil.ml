@@ -589,6 +589,8 @@ let proc_facts (attrs : ProcAttributes.t) =
         attrs.is_synthetic_method
     | Bridge ->
         attrs.is_bridge_method
+    | Override ->
+        attrs.is_override
   in
   List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
       Option.some_if (has flag) (Attr.mk_proc_flag flag) )

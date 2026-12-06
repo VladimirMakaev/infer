@@ -2625,6 +2625,7 @@ module ProcDescBridge = struct
     ; is_cpp_coroutine= has Coroutine
     ; is_synthetic_method= has Synthetic
     ; is_bridge_method= has Bridge
+    ; is_override= has Override
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param

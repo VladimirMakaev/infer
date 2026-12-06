@@ -395,6 +395,7 @@ module Attr : sig
     | Coroutine  (** [.coroutine]: a C++20 coroutine *)
     | Synthetic
     | Bridge
+    | Override  (** the method overrides one it inherits (ProcAttributes.is_override) *)
 
   val all_of_proc_flag : proc_flag list
 

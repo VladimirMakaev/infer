@@ -7,11 +7,12 @@
 
 (* The clang frontend records facts of a C++ procedure that its type does not say: whether it is
    implicit, a copy or move constructor, a copy assignment, virtual, deleted, a const member,
-   constexpr, an empty user constructor, a coroutine, and its access. Pulse copies the fields of a class one by
-   one in an implicit copy or move constructor, liveness reads implicit procedures, RacerD and
-   starvation the access, Pulse treats the locals of a coroutine as living across its suspension
-   points. Each fact that is not the default is an attribute of the procedure, on its
-   definition and on its declaration, and is read back. *)
+   constexpr, an empty user constructor, a coroutine, an override, and its access. Pulse copies the
+   fields of a class one by one in an implicit copy or move constructor and gives no parameter
+   advice on an override, liveness reads implicit procedures, RacerD and starvation the access,
+   Pulse treats the locals of a coroutine as living across its suspension points. Each fact that is
+   not the default is an attribute of the procedure, on its definition and on its declaration, and
+   is read back. *)
 
 open! IStd
 module F = Format
@@ -49,6 +50,7 @@ type facts =
   ; ret_constexpr: bool
   ; empty_user_ctor: bool
   ; coroutine: bool
+  ; override_: bool
   ; access: ProcAttributes.access }
 
 let none =
@@ -62,6 +64,7 @@ let none =
   ; ret_constexpr= false
   ; empty_user_ctor= false
   ; coroutine= false
+  ; override_= false
   ; access= Default }
 
 
@@ -76,6 +79,7 @@ let facts_of (attrs : ProcAttributes.t) =
   ; ret_constexpr= attrs.is_ret_constexpr
   ; empty_user_ctor= attrs.is_cpp_empty_user_ctor
   ; coroutine= attrs.is_cpp_coroutine
+  ; override_= attrs.is_override
   ; access= attrs.access }
 
 
@@ -91,7 +95,8 @@ let pp_facts fmt facts =
       ; (facts.const_member, "const_member")
       ; (facts.ret_constexpr, "ret_constexpr")
       ; (facts.empty_user_ctor, "empty_user_ctor")
-      ; (facts.coroutine, "coroutine") ]
+      ; (facts.coroutine, "coroutine")
+      ; (facts.override_, "override") ]
       ~f:(fun (has, name) -> Option.some_if has name)
     @
     match facts.access with
@@ -119,6 +124,7 @@ let with_facts (attrs : ProcAttributes.t) f =
   ; is_ret_constexpr= f.ret_constexpr
   ; is_cpp_empty_user_ctor= f.empty_user_ctor
   ; is_cpp_coroutine= f.coroutine
+  ; is_override= f.override_
   ; access= f.access }
 
 
@@ -128,7 +134,7 @@ let defined =
   [ ("copy", {none with implicit= true; copy_ctor= true; access= Public})
   ; ("move", {none with move_ctor= true})
   ; ("assign", {none with copy_assignment= true; access= Protected})
-  ; ("get", {none with virtual_= true; const_member= true; ret_constexpr= true})
+  ; ("get", {none with virtual_= true; const_member= true; ret_constexpr= true; override_= true})
   ; ("make", {none with empty_user_ctor= true})
   ; ("gone", {none with deleted= true; access= Private})
   ; ("resume", {none with coroutine= true})
@@ -223,11 +229,11 @@ let%expect_test
     define .plain_name = "make" .empty_user_ctor A.`make(_ZN1A4makeEv)`(this: *A) : void {
     define .plain_name = "gone" .deleted .access = "private" A.`gone(_ZN1A4goneEv)`(this: *A) : void {
     define .plain_name = "copy" .implicit .copy_ctor .access = "public" A.`copy(_ZN1A4copyEv)`(this: *A) : void {
-    define .plain_name = "get" .virtual .const_member .ret_constexpr A.`get(_ZN1A3getEv)`(this: *A) : void {
+    define .plain_name = "get" .virtual .const_member .ret_constexpr .override A.`get(_ZN1A3getEv)`(this: *A) : void {
     copy: implicit copy_ctor public
     move: move_ctor
     assign: copy_assignment protected
-    get: virtual const_member ret_constexpr
+    get: virtual const_member ret_constexpr override
     make: empty_user_ctor
     gone: deleted private
     resume: coroutine

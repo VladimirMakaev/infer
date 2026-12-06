@@ -992,6 +992,7 @@ module Attr = struct
     | Coroutine
     | Synthetic
     | Bridge
+    | Override
 
   let all_of_proc_flag =
     [ Implicit
@@ -1005,7 +1006,8 @@ module Attr = struct
     ; Empty_user_ctor
     ; Coroutine
     ; Synthetic
-    ; Bridge ]
+    ; Bridge
+    ; Override ]
 
 
   let proc_flag_name = function
@@ -1033,6 +1035,8 @@ module Attr = struct
         "synthetic"
     | Bridge ->
         "bridge"
+    | Override ->
+        "override"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)
