@@ -419,8 +419,12 @@ module TypBridge = struct
 
   and to_sil_unqualified lang ~attrs (typ : t) : SilTyp.t =
     let ptr_attrs = match typ with Ptr (_, a) -> a | _ -> [] in
-    let has_rust_ref = List.exists ptr_attrs ~f:Textual.Attr.is_rust_reference in
-    let has_rust_const = List.exists ptr_attrs ~f:Textual.Attr.is_rust_const in
+    (* a declaration writes the attributes of its outermost pointer as its own ([r: .rust_mut =
+       "const" .rust_pointer = "reference" *.rust_mut = "const" ... *int]): they are read for that
+       pointer, as they are for its kind below; an inner pointer has its own *)
+    let outermost_ptr_attrs = match typ with Ptr _ -> ptr_attrs @ attrs | _ -> ptr_attrs in
+    let has_rust_ref = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_reference in
+    let has_rust_const = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_const in
     let is_const = List.exists attrs ~f:Textual.Attr.is_const || has_rust_const in
     let is_reference = has_rust_ref in
     (* the qualifiers of a pointer itself are also written as its attributes, as in
