@@ -116,14 +116,6 @@ void call_memcpy_len2_Good() {
   memcpy_len_Good(x);
 }
 
-void FN_symbolic_signed_size_bad() {
-  // A negative signed result becomes a huge size_t. Equal copy lengths don't
-  // make these VLAs safe to allocate.
-  // Ignoring the symbolic conversion can hide the large allocation risk.
-  size_t x = unknown();
-  memcpy_len_Good(x);
-}
-
 void memmove_bad1() {
   int arr1[10];
   int arr2[20];

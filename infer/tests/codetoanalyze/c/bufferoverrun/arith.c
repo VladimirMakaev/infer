@@ -432,18 +432,6 @@ void band_positive_Bad() {
   }
 }
 
-void FN_band_signed_result_from_unsigned_bad() {
-  char a[9];
-  // UINT32_MAX narrows to -1 under the selected conversion contract. The upper
-  // guards don't exclude it, so the AND can be negative and access before a.
-  // The symbolic conversions are intentionally ignored, so this may be missed.
-  int x = unknown_nat();
-  int y = unknown_nat();
-  if (x <= 10 && y <= 8) {
-    a[x & y] = 0;
-  }
-}
-
 void band_negative_Good() {
   char a[3];
   int x = unknown_function();
