@@ -2507,6 +2507,8 @@ module ProcDescBridge = struct
     ; is_ret_constexpr= has Ret_constexpr
     ; is_cpp_empty_user_ctor= has Empty_user_ctor
     ; is_cpp_coroutine= has Coroutine
+    ; is_synthetic_method= has Synthetic
+    ; is_bridge_method= has Bridge
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param

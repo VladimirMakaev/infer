@@ -943,8 +943,10 @@ module Attr = struct
     String.equal name (local_flag_name flag) && List.is_empty values
 
 
-  (* the facts the clang frontend records on a C++ procedure, one attribute each when it is not the
-     default (its access is [.access]); on definitions and declarations alike *)
+  (* the facts the frontends record on a procedure, one attribute each when it is not the default
+     (its access is [.access]); on definitions and declarations alike: clang's on a C++ procedure,
+     and javalib's on a Java method, that the compiler generated it ([.synthetic]) or that it is a
+     bridge to a method with a more specific signature ([.bridge]) *)
   type proc_flag =
     | Implicit
     | Copy_ctor
@@ -956,6 +958,8 @@ module Attr = struct
     | Ret_constexpr
     | Empty_user_ctor
     | Coroutine
+    | Synthetic
+    | Bridge
 
   let all_of_proc_flag =
     [ Implicit
@@ -967,7 +971,9 @@ module Attr = struct
     ; Const_member
     ; Ret_constexpr
     ; Empty_user_ctor
-    ; Coroutine ]
+    ; Coroutine
+    ; Synthetic
+    ; Bridge ]
 
 
   let proc_flag_name = function
@@ -991,6 +997,10 @@ module Attr = struct
         "empty_user_ctor"
     | Coroutine ->
         "coroutine"
+    | Synthetic ->
+        "synthetic"
+    | Bridge ->
+        "bridge"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)

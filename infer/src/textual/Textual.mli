@@ -377,8 +377,9 @@ module Attr : sig
 
   val is_local_flag : local_flag -> t -> bool
 
-  (** the facts of a C++ procedure that differ from the defaults, on its definition or declaration
-      (its access is [.access]) *)
+  (** the facts of a procedure that differ from the defaults, on its definition or declaration (its
+      access is [.access]): those clang records on a C++ procedure, and that a Java method is
+      synthetic or a bridge *)
   type proc_flag =
     | Implicit
     | Copy_ctor
@@ -390,6 +391,8 @@ module Attr : sig
     | Ret_constexpr
     | Empty_user_ctor
     | Coroutine  (** [.coroutine]: a C++20 coroutine *)
+    | Synthetic
+    | Bridge
 
   val all_of_proc_flag : proc_flag list
 

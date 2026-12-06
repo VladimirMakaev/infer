@@ -70,7 +70,6 @@ java/inefficientKeysetIterator T17 F3: 1/1 files rejected (T17 1); issues and su
 java/litho-required-props O6: --store-textual kills the native capture (Cclass constant is not supported yet)
 java/performance O6: --store-textual kills the native capture (Exp Exn translation not supported)
 java/pulse O6: --store-textual kills the native capture (Cclass constant is not supported yet)
-java/purity O6: --store-textual kills the native capture (Cclass constant is not supported yet)
 java/racerd O6: --store-textual kills the native capture (Exp Exn translation not supported)
 java/racerd-dedup O6: --store-textual kills the native capture (Exp Exn translation not supported)
 java/racerd-extras O6: --store-textual kills the native capture (Exp Exn translation not supported)
