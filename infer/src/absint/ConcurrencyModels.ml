@@ -19,6 +19,7 @@ type lock_effect =
   | GuardUnlock of HilExp.t
   | GuardDestroy of HilExp.t
   | GuardTransfer of {guard: HilExp.t; from: HilExp.t}
+  | GuardWait of HilExp.t
   | NoEffect
 
 let make_lock_action type_str action procname locks =
@@ -104,6 +105,8 @@ let get_thread_assert_effect = function
 
 module Clang : sig
   val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
+
+  val condition_variable_wait : Procname.t -> HilExp.t list -> lock_effect option
 
   val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 
@@ -371,6 +374,136 @@ end = struct
         false
 
 
+  (** a specialization's method name carries its template arguments, as in [wait_for<int,...>] *)
+  let no_template_name name = String.lsplit2 name ~on:'<' |> Option.value_map ~f:fst ~default:name
+
+  let is_condition_variable_wait =
+    let matcher =
+      mk_matcher
+        (List.concat_map ["std::condition_variable"; "std::condition_variable_any"] ~f:(fun cv ->
+             List.map ["wait"; "wait_for"; "wait_until"] ~f:(fun mthd -> cv ^ "::" ^ mthd) ) )
+    in
+    fun (pname : Procname.t) ->
+      (* the method name first: the qualified-name match is the costly part *)
+      match pname with
+      | ObjC_Cpp {method_name} ->
+          List.mem
+            ["wait"; "wait_for"; "wait_until"]
+            (no_template_name method_name) ~equal:String.equal
+          && matcher pname
+      | _ ->
+          false
+
+
+  let is_arithmetic (typ : Typ.t) = match typ.desc with Tint _ | Tfloat _ -> true | _ -> false
+
+  let is_standard_clock (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct name ->
+        List.mem
+          [ "std::chrono::steady_clock"
+          ; "std::chrono::system_clock"
+          ; "std::chrono::high_resolution_clock" ]
+          (QualifiedCppName.to_qual_string (Typ.Name.qual_name name))
+          ~equal:String.equal
+    | _ ->
+        false
+
+
+  let is_arithmetic_duration (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct (CppClass {name; template_spec_info= Template {args= TType rep :: _}})
+      when String.equal (QualifiedCppName.to_qual_string name) "std::chrono::duration" ->
+        is_arithmetic rep
+    | _ ->
+        false
+
+
+  (** Whether a wait without a predicate runs only library code besides blocking, from the template
+      arguments that follow the lock type: none for [wait], [Rep, Period] for [wait_for] and
+      [Clock, Duration] for [wait_until]. libc++ calls [Clock::now()] and computes with [Rep] before
+      it blocks, so a program-defined clock or representation runs program code inside the wait. *)
+  let runs_only_library_code method_name (timing : Typ.template_arg list) =
+    match (method_name, timing) with
+    | "wait", [] ->
+        true
+    | "wait_for", [TType rep; _] ->
+        is_arithmetic rep
+    | "wait_until", [TType clock; TType duration] ->
+        is_standard_clock clock && is_arithmetic_duration duration
+    | _ ->
+        false
+
+
+  (** A mutex of the standard library, or a [std::unique_lock] or [std::shared_lock] of one: the
+      lock types whose [lock()] and [unlock()], which [std::condition_variable_any] calls, run no
+      program code. A lock model, including one from [--lock-model], describes only the methods it
+      names, so it does not make a type's [lock()] and [unlock()] library code. *)
+  let is_standard_lock_or_guard_of_one (typ : Typ.t) =
+    let is_standard_mutex (typ : Typ.t) =
+      match typ.desc with
+      | Tstruct (CppClass {name}) ->
+          List.mem
+            [ "std::mutex"
+            ; "std::recursive_mutex"
+            ; "std::timed_mutex"
+            ; "std::recursive_timed_mutex"
+            ; "std::shared_mutex"
+            ; "std::shared_timed_mutex" ]
+            (QualifiedCppName.to_qual_string name)
+            ~equal:String.equal
+      | _ ->
+          false
+    in
+    match typ.desc with
+    | Tstruct (CppClass {name; template_spec_info= Template {args= TType mutex :: _}})
+      when List.mem
+             ["std::unique_lock"; "std::shared_lock"]
+             (QualifiedCppName.to_qual_string name)
+             ~equal:String.equal ->
+        is_standard_mutex mutex
+    | _ ->
+        is_standard_mutex typ
+
+
+  (** The waits of [std::condition_variable] and [std::condition_variable_any] that take neither a
+      predicate nor a [std::stop_token]: [wait(lock)], [wait_for(lock, duration)] and
+      [wait_until(lock, time_point)], told from the other overloads by their number of arguments,
+      [this] included. Each of them releases [lock] while blocked and owns it again on every return,
+      normal or exceptional (the program terminates otherwise), so for the caller the lock is held
+      before and after the call. Their bodies are not analysed: libc++'s steady-clock timed wait
+      tests [lock.owns_lock()] before blocking, and that test, counted as an acquisition, would
+      leave the lock counted after its guard's scope. The overloads with a predicate or a
+      [std::stop_token] keep their bodies, which evaluate the predicate with the lock held and wait
+      through these.
+
+      Only a wait that runs no program code is modelled: a timed wait on a program-defined clock or
+      duration representation keeps its body, which calls that code. [std::condition_variable] waits
+      on a [std::unique_lock<std::mutex>], which its signature fixes. [std::condition_variable_any]
+      waits on any lock, the first template argument of the wait, and calls its [unlock()] and
+      [lock()]: only a standard lock type is modelled. Any other call, a declined wait included, is
+      [None]: it keeps the ordinary dispatch. *)
+  let condition_variable_wait (pname : Procname.t) actuals =
+    match (pname, actuals) with
+    | ObjC_Cpp {class_name; method_name; template_args}, _ :: lock :: _
+      when is_condition_variable_wait pname
+           && Int.equal (List.length actuals)
+                (if String.equal (no_template_name method_name) "wait" then 2 else 3) -> (
+        let method_name = no_template_name method_name in
+        let template_args = match template_args with Template {args} -> args | NoTemplate -> [] in
+        match (QualifiedCppName.to_qual_string (Typ.Name.qual_name class_name), template_args) with
+        | "std::condition_variable", timing when runs_only_library_code method_name timing ->
+            Some (GuardWait lock)
+        | "std::condition_variable_any", TType lock_typ :: timing
+          when is_standard_lock_or_guard_of_one lock_typ
+               && runs_only_library_code method_name timing ->
+            Some (GuardWait lock)
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
   let is_scoped_lock_constructor = mk_matcher ["std::scoped_lock::scoped_lock"]
 
   let is_adopt_lock_tag =
@@ -599,7 +732,12 @@ end = struct
     else if is_guard_unlock pname then make_guard_unlock pname actuals
     else if is_guard_destructor pname then make_guard_destructor pname actuals
     else if is_guard_trylock pname then make_guard_trylock pname actuals
-    else get_capability_lock_effect pname actuals
+    else
+      match condition_variable_wait pname actuals with
+      | Some lock_effect ->
+          lock_effect
+      | None ->
+          get_capability_lock_effect pname actuals
 end
 
 module Java : sig
@@ -678,6 +816,8 @@ let get_lock_effect pname actuals =
   | _ ->
       NoEffect
 
+
+let condition_variable_wait = Clang.condition_variable_wait
 
 let get_current_class_and_annotated_superclasses is_annot tenv pname =
   match pname with

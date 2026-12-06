@@ -1,0 +1,15 @@
+{
+  "force-delete-results-dir": true,
+  "lock-model": [
+    {
+      "classname": "condition_variable_wait_libcxx::WaitLock",
+      "lock": ["native_lock"],
+      "unlock": ["native_unlock"]
+    },
+    {
+      "classname": "condition_variable_wait_libcxx::AcquiringWaitLock",
+      "lock": ["native_lock"],
+      "unlock": ["native_unlock"]
+    }
+  ]
+}

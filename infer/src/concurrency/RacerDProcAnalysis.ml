@@ -709,7 +709,23 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
   let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
       callee_pname actuals loc (astate : Domain.t) =
-    let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
+    let lock_effect : ConcurrencyModels.lock_effect =
+      match ConcurrencyModels.get_lock_effect callee_pname actuals with
+      | GuardWait guard
+        when not
+               ( match HilExp.get_access_exprs guard with
+               | [_] ->
+                   is_local_guard proc_desc formals guard
+               | _ ->
+                   false ) ->
+          (* a wait on a guard this procedure did not construct, such as its caller's held guard
+             reached through a formal, keeps the ordinary call: what the caller relies on after the
+             wait is the lock state of the call's summary and the guard formal's credit, which a
+             lock effect would withhold *)
+          NoEffect
+      | lock_effect ->
+          lock_effect
+    in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
     let astate =
@@ -749,6 +765,11 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | LockedIfZero _ ->
         Domain.lock_if_zero ret_access_exp astate
     | GuardConstruct {acquire_now= false} ->
+        astate
+    | GuardWait _ ->
+        (* a wait on a guard this procedure constructed: the lock is held before and after the
+           wait, and the thread makes no access while the wait has it released, so the lock state
+           does not change and the wait's body is not applied *)
         astate
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate

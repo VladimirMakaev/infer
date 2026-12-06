@@ -942,8 +942,10 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             else if may_do_ipc tenv callee actuals then Domain.ipc ~callee ~loc astate
             else if is_regex_op tenv callee actuals then Domain.regex_op ~callee ~loc astate
             else do_call analysis_data ret_exp callee actuals loc astate
-        | NoEffect ->
-            (* in C++/Obj C we only care about deadlocks, not starvation errors *)
+        | NoEffect | GuardWait _ ->
+            (* in C++/Obj C we only care about deadlocks, not starvation errors; the lock order of
+               the re-acquisition at the end of a condition variable wait is not modelled, so a wait
+               is analysed like any other call *)
             let ret_exp = HilExp.AccessExpression.base ret_base in
             do_call_with_inferred_guards analysis_data ~assign_last_arg:cf_assign_last_arg ret_exp
               callee actuals loc astate )

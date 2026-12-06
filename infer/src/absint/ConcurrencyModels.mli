@@ -22,12 +22,21 @@ type lock_effect =
   | GuardDestroy of HilExp.t  (** destroy guard and unlock underlying mutex - clang only *)
   | GuardTransfer of {guard: HilExp.t; from: HilExp.t}
       (** [guard] takes over the mutex of [from], which keeps none - clang only *)
+  | GuardWait of HilExp.t
+      (** a condition variable wait releases this lock while blocked and owns it again when it
+          returns, so the lock is held before and after the call - clang only *)
   | NoEffect  (** function call has no lock-relevant effect *)
 
 type thread = BackgroundThread | MainThread | MainThreadIfTrue | UnknownThread
 
 val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
 (** describe how this procedure behaves with respect to locking *)
+
+val condition_variable_wait : Procname.t -> HilExp.t list -> lock_effect option
+(** [Some (GuardWait lock)] for a call [get_lock_effect] models as a condition variable wait: one
+    without a predicate or a [std::stop_token] that runs no program code (a standard lock type, a
+    standard clock and an arithmetic duration representation). [None] for any other call, a declined
+    wait included, which [get_lock_effect] dispatches as before. *)
 
 val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 (** the effect that the constructor or destructor of a [scoped_lockable] class declares through its
