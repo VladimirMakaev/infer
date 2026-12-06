@@ -737,7 +737,7 @@ let java_object = StdTyp.Java.pointer_to_java_lang_object
 
 let java_string = Typ.mk_ptr (Typ.mk_struct StdTyp.Name.Java.java_lang_string)
 
-let%expect_test "known bug T17j: the Java __cast builtin is declared as returning a bool" =
+let%expect_test "T17j: a Java checkcast is printed as __sil_checkcast and verifies" =
   let cfg = new_cfg () in
   let f = java_method "f" ~parameters:[java_object] ~ret_type:java_string in
   let n0 = fresh () and n1 = fresh () in
@@ -758,13 +758,12 @@ let%expect_test "known bug T17j: the Java __cast builtin is declared as returnin
             [(Exp.Var n0, java_object); (string_sizeof, StdTyp.void)]
         ; ret_store f (Exp.Var n1) java_string ] ]
   |> ignore ;
-  export_and_verify ~lang:Java cfg ~keep:(String.is_substring ~substring:"__cast") ;
+  export_and_verify ~lang:Java cfg ~keep:(String.is_substring ~substring:"cast") ;
   [%expect
     {|
-    declare __cast(*java::lang::Object, void) : int<bool>
-          n1 = __cast(n0, <java::lang::String>) @?
+          n1 = __sil_checkcast(n0, <java::lang::String>) @?
     --
-    Textual: Type Error: expression n1 has type int<bool>, while a subtype of *java::lang::String was expected in known_bugs.sil at line 17, column 6
+    ACCEPTED
     |}]
 
 

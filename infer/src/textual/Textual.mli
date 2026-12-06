@@ -712,6 +712,12 @@ module ProcDecl : sig
 
   val is_instanceof_builtin : QualifiedProcName.t -> bool
 
+  val checkcast_name : QualifiedProcName.t
+  (** [__sil_checkcast(e, <T>)]: a Java checkcast of [e] to [T], SIL's [__cast(e, sizeof(T))]; its
+      value is [e], of type [*T] *)
+
+  val is_checkcast_builtin : QualifiedProcName.t -> bool
+
   val allocate_object_name : QualifiedProcName.t
 
   val is_allocate_object_builtin : QualifiedProcName.t -> bool

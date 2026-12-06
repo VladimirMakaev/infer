@@ -335,6 +335,8 @@ let builtin_get_lazy_class = "__sil_get_lazy_class"
 
 let builtin_instanceof = "__sil_instanceof"
 
+let builtin_checkcast = "__sil_checkcast"
+
 let builtin_boxnew = "__sil_boxnew"
 
 let builtin_boxdrop = "__sil_boxdrop"
@@ -1571,6 +1573,8 @@ module ProcDecl = struct
 
   let instanceof_name = make_toplevel_name builtin_instanceof Location.Unknown
 
+  let checkcast_name = make_toplevel_name builtin_checkcast Location.Unknown
+
   let boxnew_name = make_toplevel_name builtin_boxnew Location.Unknown
 
   let boxdrop_name = make_toplevel_name builtin_boxdrop Location.Unknown
@@ -1718,12 +1722,15 @@ module ProcDecl = struct
 
   let is_instanceof_builtin = QualifiedProcName.equal instanceof_name
 
+  let is_checkcast_builtin = QualifiedProcName.equal checkcast_name
+
   let is_type_builtin qualified_name =
     is_allocate_object_builtin qualified_name
     || is_allocate_array_builtin qualified_name
     || is_get_lazy_class_builtin qualified_name
     || is_lazy_class_initialize_builtin qualified_name
     || is_instanceof_builtin qualified_name
+    || is_checkcast_builtin qualified_name
 
 
   let is_side_effect_free_sil_expr ({enclosing_class; name} as qualified_name : QualifiedProcName.t)
@@ -1774,7 +1781,8 @@ module ProcDecl = struct
       ; builtin_generics_constructor
       ; builtin_cast
       ; builtin_get_lazy_class
-      ; builtin_instanceof ]
+      ; builtin_instanceof
+      ; builtin_checkcast ]
     in
     builtins @ unop_builtins @ binop_builtins
 

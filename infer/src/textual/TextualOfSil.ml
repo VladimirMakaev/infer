@@ -967,6 +967,24 @@ module InstrBridge = struct
               Exp.call_non_virtual ProcDecl.instanceof_name
                 (ExpBridge.of_sil decls tenv target :: Typ (TypBridge.of_sil typ) :: nullable)
           ; loc= LocationBridge.of_sil loc }
+    | Call
+        ( (id, _)
+        , Const (Cfun pname)
+        , [ (target, _)
+          ; (SilExp.Sizeof {typ; nbytes= None; dynamic_length= None; subtype; nullable= false}, _)
+          ]
+        , loc
+        , _ )
+      when Lang.equal (TextualDecls.lang decls) Java
+           && SilProcname.equal pname BuiltinDecl.__cast
+           && Subtype.equal subtype Subtype.subtypes_cast ->
+        (* a Java checkcast, [__sil_checkcast(e, <T>)] *)
+        Let
+          { id= Some (IdentBridge.of_sil id)
+          ; exp=
+              Exp.call_non_virtual ProcDecl.checkcast_name
+                [ExpBridge.of_sil decls tenv target; Typ (TypBridge.of_sil typ)]
+          ; loc= LocationBridge.of_sil loc }
     | Call ((id, ret_typ), Const (Cfun pname), args, loc, call_flags) ->
         let args_typ = List.map ~f:snd args in
         let procdecl = ProcDeclBridge.of_sil pname ret_typ args_typ in

@@ -844,6 +844,8 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       typeof_sizeof_builtin lang proc args
   | Call {proc; args} when ProcDecl.is_instanceof_builtin proc ->
       typeof_instanceof_builtin proc args
+  | Call {proc; args} when ProcDecl.is_checkcast_builtin proc ->
+      typeof_checkcast_builtin proc args
   | Call {proc} when ProcDecl.is_generics_constructor_builtin proc ->
       (* TODO(T177210383): fix the type declared by hackc in order to deal with
          this case as a regular call *)
@@ -1033,6 +1035,26 @@ and typeof_instanceof_builtin (proc : QualifiedProcName.t) args =
       let* exp1, _ = typeof_exp exp1 in
       let+ exp3, _ = typeof_exp exp3 in
       (Exp.call_non_virtual proc [exp1; exp2; exp3], Typ.Int)
+  | [_; exp] ->
+      let* loc = get_location in
+      let* _, typ = typeof_exp exp in
+      let* () = add_error (mk_type_mismatch_error Typ loc exp typ) in
+      abort
+  | _ ->
+      let* loc = get_location in
+      let* () =
+        add_error
+          (WrongNumberBuiltinArgs {proc; expected= 2; given= List.length args; at_least= false; loc})
+      in
+      abort
+
+
+(* [__sil_checkcast(e, <T>)] is [e] checked to be a [T]: its value has type [*T] *)
+and typeof_checkcast_builtin (proc : QualifiedProcName.t) args =
+  match args with
+  | [exp1; (Exp.Typ typ as exp2)] ->
+      let+ exp1, _ = typeof_exp exp1 in
+      (Exp.call_non_virtual proc [exp1; exp2], Typ.mk_ptr typ)
   | [_; exp] ->
       let* loc = get_location in
       let* _, typ = typeof_exp exp in

@@ -1651,6 +1651,24 @@ module InstrBridge = struct
         let loc = LocationBridge.to_sil sourcefile loc in
         let builtin_instanceof = SilExp.Const (SilConst.Cfun BuiltinDecl.__instanceof) in
         Call ((ret, StdTyp.boolean), builtin_instanceof, args, loc, CallFlags.default)
+    | Let {id= Some id; exp= Call {proc; args= [target; Typ typ]}; loc}
+      when ProcDecl.is_checkcast_builtin proc ->
+        (* a Java checkcast is the native [__cast(e, sizeof(T))], whose result type is [bool] *)
+        let typ = TypBridge.to_sil lang typ in
+        let sizeof =
+          SilExp.Sizeof
+            { typ
+            ; nbytes= None
+            ; dynamic_length= None
+            ; subtype= Subtype.subtypes_cast
+            ; nullable= false }
+        in
+        let target = ExpBridge.to_sil lang sourcefile decls_env procname target in
+        let args = [(target, StdTyp.void_star); (sizeof, StdTyp.void)] in
+        let ret = IdentBridge.to_sil id in
+        let loc = LocationBridge.to_sil sourcefile loc in
+        let builtin_cast = SilExp.Const (SilConst.Cfun BuiltinDecl.__cast) in
+        Call ((ret, StdTyp.boolean), builtin_cast, args, loc, CallFlags.default)
     | Let {id= Some id; exp= Call {proc; args= Typ element_typ :: exp :: _}; loc}
       when ProcDecl.is_allocate_array_builtin proc ->
         let element_typ = TypBridge.to_sil lang element_typ in
