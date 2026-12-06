@@ -14,7 +14,9 @@ open PulseDomainInterface
 type reporting_scope =
   { specialization: Specialization.Pulse.t option
   ; mutable pending: ExecutionDomain.conditional_manifest_report list
-  ; mutable exposed: bool }
+  ; mutable exposed: bool
+  ; mutable witnesses: (PulseManifestWitness.key * PulseManifestWitness.t) list
+        (** the manifest issues logged so far, latest first, one per key *) }
 
 (* Registered with the on-demand state manager: nested analyses must neither inherit nor
    overwrite their caller's pending reports and specialization. *)
@@ -32,6 +34,37 @@ let has_exposed_context () = Option.exists (DLS.get reporting_scope) ~f:(fun sco
 
 let mark_incomplete () =
   Option.iter (DLS.get reporting_scope) ~f:(fun scope -> scope.exposed <- true)
+
+
+(* a suppressed issue is dropped, except in Infer's tests *)
+let is_hidden ~is_suppressed = is_suppressed && not Config.pulse_report_issues_for_tests
+
+(* Keep the first state each manifest issue is logged in, for the summary: its error disjunct may
+   not survive (see {!PulseManifestWitness}). Called only for an issue that is logged (see
+   [do_report]'s [if_logged]), so an issue that is not reported gets none. Only written here, and
+   only read once the analysis is done, so it changes nothing the analysis computes. *)
+let record_witness path diagnostic astate =
+  if PulseManifestWitness.is_witnessed_kind diagnostic then
+    Option.iter (DLS.get reporting_scope) ~f:(fun scope ->
+        let key = PulseManifestWitness.key_of_diagnostic diagnostic in
+        if
+          not
+            (List.exists scope.witnesses ~f:(fun (key', _) ->
+                 PulseManifestWitness.equal_key key' key ) )
+        then
+          scope.witnesses <-
+            (key, {PulseManifestWitness.diagnostic; astate; non_disj= path.PathContext.is_non_disj})
+            :: scope.witnesses )
+
+
+let take_manifest_witnesses () =
+  match DLS.get reporting_scope with
+  | None ->
+      []
+  | Some scope ->
+      let witnesses = List.rev_map scope.witnesses ~f:snd in
+      scope.witnesses <- [] ;
+      witnesses
 
 
 (* Is nullptr dereference issue in Java class annotated with [@Nullsafe] *)
@@ -325,10 +358,13 @@ let flush_deferred_leaks () =
               |> Option.iter ~f:(fun {leak} -> remember_reported_leak leak) ) )
 
 
+(* [if_logged] runs when the issue is logged: it is not hidden, and its issue type is not filtered
+   out, the test [Reporting.log_issue_from_errlog] makes *)
 let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed ~latent
-    ?location_override ?extra_trace ?reachable_from (diagnostic : Diagnostic.t) =
+    ?location_override ?extra_trace ?reachable_from ?(if_logged = fun () -> ())
+    (diagnostic : Diagnostic.t) =
   let open Diagnostic in
-  let is_hidden = is_suppressed && not Config.pulse_report_issues_for_tests in
+  let is_hidden = is_hidden ~is_suppressed in
   (* Which allocation a leak is about is asked only where the answer can be used: a hidden
      diagnostic is dropped on the next line, and reading its chain of calls would be work done
      for nobody. The allocations already reported are not consulted here any more: a leak is held
@@ -468,6 +504,7 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
       else original_issue_type
     in
     let issue_type = get_issue_type tenv ~latent diagnostic proc_desc in
+    if (not Config.filtering) || issue_type.IssueType.enabled then if_logged () ;
     let message, suggestion = get_message_and_suggestion ~tenv diagnostic in
     let message =
       Option.fold reachable_from ~init:message ~f:(fun message reachable_from ->
@@ -554,7 +591,7 @@ let report_conditional_origin analysis_data
 
 let with_specialization analysis_data specialization ~f =
   let saved = DLS.get reporting_scope in
-  let scope = {specialization; pending= []; exposed= false} in
+  let scope = {specialization; pending= []; exposed= false; witnesses= []} in
   DLS.set reporting_scope (Some scope) ;
   Fun.protect
     ~finally:(fun () -> DLS.set reporting_scope saved)
@@ -897,7 +934,8 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
               Some (Stopped (ConditionalManifestIssue {astate= summary; report}))
           | _ ->
               if is_suppressed then L.d_printfln "ReportNow suppressed error" ;
-              report analysis_data ~latent:false ~is_suppressed diagnostic ;
+              do_report analysis_data ~latent:false ~is_suppressed diagnostic ~if_logged:(fun () ->
+                  record_witness path diagnostic summary ) ;
               if Diagnostic.aborts_execution path diagnostic then
                 Some (Stopped (AbortProgram {astate= summary; diagnostic; trace_to_issue}))
               else None )

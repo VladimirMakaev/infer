@@ -25,7 +25,8 @@ type exit_condition = {formal_index: int; deref_depth: int; condition: exit_cond
 type summary =
   { pre_post_list: pre_post_list
   ; non_disj: NonDisjDomain.Summary.t
-  ; exit_conditions: exit_condition list }
+  ; exit_conditions: exit_condition list
+  ; manifest_witnesses: PulseManifestWitness.t list [@yojson_drop_if List.is_empty] }
 [@@deriving yojson_of]
 
 type t =
@@ -53,14 +54,26 @@ let pp_exit_condition fmt {formal_index; deref_depth; condition= IsNull} =
   F.fprintf fmt "formal#%d%s is null" formal_index (String.make deref_depth '*')
 
 
-let pp_summary print_kind fmt ~pp_specialized_name {pre_post_list; non_disj; exit_conditions} =
+let pp_manifest_witnesses fmt manifest_witnesses =
+  F.open_vbox 0 ;
+  F.fprintf fmt "%d manifest witness(es)@;" (List.length manifest_witnesses) ;
+  List.iteri manifest_witnesses ~f:(fun i witness ->
+      F.fprintf fmt "#%d: @[%a@]@;" i PulseManifestWitness.pp witness ) ;
+  F.close_box ()
+
+
+let pp_summary print_kind fmt ~pp_specialized_name
+    {pre_post_list; non_disj; exit_conditions; manifest_witnesses} =
   if not (List.is_empty exit_conditions) then
     F.fprintf fmt "ExitConditions: [%a]@\n" (Pp.seq ~sep:", " pp_exit_condition) exit_conditions ;
   F.fprintf fmt "%a%a"
     (pp_pre_post_list print_kind ~pp_specialized_name)
     pre_post_list
     (Pp.html_collapsible_block ~name:"Non-disjunctive state" print_kind NonDisjDomain.Summary.pp)
-    non_disj
+    non_disj ;
+  if not (List.is_empty manifest_witnesses) then
+    Pp.html_collapsible_block ~name:"Manifest witnesses" print_kind pp_manifest_witnesses fmt
+      manifest_witnesses
 
 
 let pp_proc_name_sexp print_kind fmt specialized_proc_name =
@@ -100,14 +113,53 @@ let pp pp_env proc_name fmt ({failed} as summary) =
     failed
 
 
-let add_disjunctive_pre_post pre_post {pre_post_list; non_disj; exit_conditions} =
+let add_disjunctive_pre_post pre_post {pre_post_list; non_disj; exit_conditions; manifest_witnesses}
+    =
   (* the added post is not one [exit_conditions] was computed from, so the contract no longer
      describes this summary; dropping it is the only answer that cannot be wrong *)
   ignore exit_conditions ;
-  {pre_post_list= pre_post :: pre_post_list; non_disj; exit_conditions= []}
+  {pre_post_list= pre_post :: pre_post_list; non_disj; exit_conditions= []; manifest_witnesses}
 
 
-let empty = {pre_post_list= []; non_disj= NonDisjDomain.Summary.bottom; exit_conditions= []}
+let empty =
+  { pre_post_list= []
+  ; non_disj= NonDisjDomain.Summary.bottom
+  ; exit_conditions= []
+  ; manifest_witnesses= [] }
+
+
+(* the witnesses of the first list, then those of the second with another key; each list has one
+   witness per key already *)
+let append_manifest_witnesses witnesses1 witnesses2 =
+  let has_key key =
+    List.exists witnesses1 ~f:(fun witness ->
+        PulseManifestWitness.equal_key (PulseManifestWitness.key witness) key )
+  in
+  witnesses1
+  @ List.filter witnesses2 ~f:(fun witness -> not (has_key (PulseManifestWitness.key witness)))
+
+
+(* An error disjunct of the summary already witnesses its issue: keep only the witnesses of the
+   other issues. *)
+let with_manifest_witnesses witnesses summary =
+  match witnesses with
+  | [] ->
+      {summary with manifest_witnesses= []}
+  | _ :: _ ->
+      let error_keys =
+        List.filter_map summary.pre_post_list ~f:(function
+          | ExecutionDomain.Stopped (AbortProgram {diagnostic}) ->
+              Some (PulseManifestWitness.key_of_diagnostic diagnostic)
+          | _ ->
+              None )
+      in
+      let manifest_witnesses =
+        List.filter witnesses ~f:(fun witness ->
+            let key = PulseManifestWitness.key witness in
+            not (List.mem error_keys key ~equal:PulseManifestWitness.equal_key) )
+      in
+      {summary with manifest_witnesses}
+
 
 let join summary1 summary2 =
   let pre_post_list = summary1.pre_post_list @ summary2.pre_post_list in
@@ -136,7 +188,10 @@ let join summary1 summary2 =
     | false, false ->
         []
   in
-  {pre_post_list; non_disj; exit_conditions}
+  let manifest_witnesses =
+    append_manifest_witnesses summary1.manifest_witnesses summary2.manifest_witnesses
+  in
+  {pre_post_list; non_disj; exit_conditions; manifest_witnesses}
 
 
 let exec_summary_of_post_common ({InterproceduralAnalysis.proc_desc} as analysis_data) ~ignore_leaks
@@ -400,7 +455,8 @@ let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specializati
   in
   { pre_post_list
   ; non_disj= NonDisjDomain.make_summary (Procdesc.get_attributes proc_desc) location non_disj
-  ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list }
+  ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list
+  ; manifest_witnesses= [] }
 
 
 let mk_objc_self_pvar proc_name = Pvar.mk Mangled.self proc_name

@@ -3425,6 +3425,11 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
           (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id exit_node) invariant_map)
       in
       let exit_esink_summaries = PulseSummary.join summaries_for_exit summaries_at_exn_sink in
+      let exit_esink_summaries =
+        PulseSummary.with_manifest_witnesses
+          (PulseReport.take_manifest_witnesses ())
+          exit_esink_summaries
+      in
       report_on_and_return_summaries exit_esink_summaries )
 
 

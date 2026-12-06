@@ -1,0 +1,2 @@
+all_paths_null_bad | disjuncts 1 | error disjuncts 1 | witnesses [] | unwitnessed []
+nondisj_null_bad | disjuncts 1 | error disjuncts 0 | witnesses [NULLPTR_DEREFERENCE:20:nondisj] | unwitnessed []

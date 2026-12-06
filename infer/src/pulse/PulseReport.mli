@@ -25,6 +25,10 @@ val has_exposed_context : unit -> bool
 
 val mark_incomplete : unit -> unit
 
+val take_manifest_witnesses : unit -> PulseManifestWitness.t list
+(** the manifest issues of the current analysis that get a witness, in the order they were first
+    reported, one per {!PulseManifestWitness.key}; empties the list *)
+
 val report_conditional_origin :
   _ InterproceduralAnalysis.t -> ExecutionDomain.conditional_manifest_report -> unit
 

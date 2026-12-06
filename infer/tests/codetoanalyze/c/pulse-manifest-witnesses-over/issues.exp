@@ -1,0 +1,2 @@
+codetoanalyze/c/pulse-manifest-witnesses-over/nondisj.c, nondisj_null_bad, 9, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/c/pulse-manifest-witnesses-over/nondisj.c, all_paths_null_bad, 6, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

@@ -74,6 +74,7 @@ DIRECT_TESTS += \
   c_performance \
   c_pulse \
   c_pulse-max-blob-size \
+  c_pulse-manifest-witnesses-over \
   c_pulse-no-nullability-annotations \
   c_pulse-over-only \
   c_pulse-over-under \
@@ -106,6 +107,7 @@ DIRECT_TESTS += \
   cpp_pulse-20 \
   cpp_pulse-failure-outcomes \
   cpp_pulse-force-continue \
+  cpp_pulse-manifest-witnesses \
   cpp_pulse-no-nullability-annotations \
   cpp_pulse-shared-ptr-fallback \
   cpp_pulse-unsafe-malloc \
