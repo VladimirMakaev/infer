@@ -1750,29 +1750,64 @@ module InstrBridge = struct
         bad_arguments ()
 
 
-  (* the type of an extra argument of a C variadic call, which no formal gives: the type of the
-     ident's load or call, or of the constant *)
-  let arg_type lang (ident_types, var_types) (exp : Exp.t) : SilTyp.t option =
-    let textual_typ : Typ.t option =
-      match exp with
-      | Var id ->
-          Ident.Map.find_opt id ident_types
-      | Lvar var ->
-          VarName.Map.find_opt var var_types |> Option.map ~f:Typ.mk_ptr
-      | Const (Int _) ->
-          Some Typ.Int
-      | Const (Float _) ->
-          Some Typ.Float
-      | Const (Str _) ->
-          Some (Typ.mk_ptr Typ.Int)
-      | Const Null ->
-          Some Typ.Null
-      | Call {proc; args= [Typ typ; _]} when ProcDecl.is_cast_builtin proc ->
-          Some typ
+  (* the type an argument has of its own, in Textual: the type of the ident's load or call, of the
+     variable whose address it is, or of the constant *)
+  let arg_textual_type (ident_types, var_types) (exp : Exp.t) : Typ.t option =
+    match exp with
+    | Var id ->
+        Ident.Map.find_opt id ident_types
+    | Lvar var ->
+        VarName.Map.find_opt var var_types |> Option.map ~f:Typ.mk_ptr
+    | Const (Int _) ->
+        Some Typ.Int
+    | Const (Float _) ->
+        Some Typ.Float
+    | Const (Str _) ->
+        Some (Typ.mk_ptr Typ.Int)
+    | Const Null ->
+        Some Typ.Null
+    | Call {proc; args= [Typ typ; _]} when ProcDecl.is_cast_builtin proc ->
+        Some typ
+    | _ ->
+        None
+
+
+  (* the type of an extra argument of a C variadic call, which no formal gives *)
+  let arg_type lang types exp : SilTyp.t option =
+    arg_textual_type types exp |> Option.map ~f:(TypBridge.to_sil lang)
+
+
+  (* the class of a C++ argument that points to a strict subclass of the class [formal] its callee
+     takes: a receiver, or an argument converted from derived to base. The native call keeps the
+     type of the argument's own expression (clang's derived-to-base conversion does not change it),
+     but a callee declared from its first call takes the classes of that call's arguments, so every
+     other call would read back with them. A class is a subclass by the supertypes the module
+     declares; a cast between unrelated structs, which the native call types with the cast's type,
+     is left to the formal. *)
+  let own_subclass lang decls_env types textual_arg (formal : SilTyp.Name.t) =
+    let rec derives visited (tname : TypeName.t) =
+      (not (TypeName.Set.mem tname visited))
+      && Option.exists (TextualDecls.get_struct decls_env tname) ~f:(fun ({supers} : Struct.t) ->
+          List.exists supers ~f:(fun super ->
+              SilTyp.Name.equal (TypeNameBridge.to_sil lang super) formal
+              || derives (TypeName.Set.add tname visited) super ) )
+    in
+    let rec pointee_class (typ : Typ.t) =
+      match typ with
+      | Qualified (typ, _) ->
+          pointee_class typ
+      | Struct tname ->
+          Some tname
       | _ ->
           None
     in
-    Option.map textual_typ ~f:(TypBridge.to_sil lang)
+    match arg_textual_type types textual_arg with
+    | Some (Ptr (pointee, _)) ->
+        Option.filter (pointee_class pointee) ~f:(fun tname ->
+            (not (SilTyp.Name.equal (TypeNameBridge.to_sil lang tname) formal))
+            && derives TypeName.Set.empty tname )
+    | _ ->
+        None
 
 
   let c_vararg_type lang types exp =
@@ -2071,6 +2106,24 @@ module InstrBridge = struct
                     typed_arg )
           else typed_args
         in
+        let own_subclass_types typed_args =
+          if Lang.is_c lang && not (BuiltinDecl.is_declared pname) then
+            List.map2_exn typed_args textual_args
+              ~f:(fun ((arg, formal_typ) as typed_arg) textual_arg ->
+                match formal_typ.SilTyp.desc with
+                | Tptr (({desc= Tstruct formal} as pointee), kind) -> (
+                  match own_subclass lang decls_env ident_types textual_arg formal with
+                  | Some tname ->
+                      let pointee : SilTyp.t =
+                        {pointee with desc= Tstruct (TypeNameBridge.to_sil lang tname)}
+                      in
+                      (arg, ({formal_typ with desc= Tptr (pointee, kind)} : SilTyp.t))
+                  | None ->
+                      typed_arg )
+                | _ ->
+                    typed_arg )
+          else typed_args
+        in
         let args =
           match formals_types with
           | None when Lang.is_c lang ->
@@ -2136,7 +2189,7 @@ module InstrBridge = struct
               | Ok l ->
                   own_pointer_types l
                   |> by_value_record_types annotated_formals
-                  |> own_const_class_types
+                  |> own_subclass_types |> own_const_class_types
               | _ ->
                   L.die UserError "the call %a has been given a wrong number of arguments"
                     (pp ~show_location:false) i )
