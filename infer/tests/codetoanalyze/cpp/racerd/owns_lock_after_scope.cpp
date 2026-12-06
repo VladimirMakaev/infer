@@ -8,12 +8,12 @@
 #include <mutex>
 #include <thread>
 
-// Known false negative. A condition-variable wait checks the guard's owns_lock(), which is read
-// as a try-lock: on the successful branch the lock count goes up once more, so it is still
-// positive after the guard's scope has closed and the lock has been released. A protected helper
-// called after that scope is then credited with the lock, and its unprotected read racing with
-// the write under the mutex is not reported. The FN_ row appears when the count stops treating
-// owns_lock() as an acquisition; the _bad control without the wait is reported today.
+// A condition-variable wait checks the guard's owns_lock(), which is read as a try-lock: on the
+// successful branch the lock count goes up once more, so it is still positive after the guard's
+// scope has closed and the lock has been released. A protected helper is credited with its
+// callers' lock only when the callers are methods of the class, and a lambda is not one, so a
+// helper called from a lambda after that scope keeps its unprotected read and it is reported.
+// The same rule is why the helper called inside the guard's scope is reported too (FP_).
 namespace owns_lock_after_scope {
 
 [[noreturn]] void die();
@@ -35,7 +35,7 @@ class AfterWaitScope {
           std::unique_lock<std::mutex> lock(mutex_);
           wait_like(lock);
         }
-        if (FN_read_after_wait_scope_bad()) {
+        if (read_after_wait_scope_bad()) {
           return;
         }
       }
@@ -48,7 +48,7 @@ class AfterWaitScope {
   }
 
  protected:
-  bool FN_read_after_wait_scope_bad() { return ready_; }
+  bool read_after_wait_scope_bad() { return ready_; }
 
  private:
   std::mutex mutex_;
@@ -87,7 +87,9 @@ class AfterScope {
   std::thread thread_;
 };
 
-// Control: the helper is called while the guard still holds the lock, after the wait.
+// Known false positive: the helper is called while the guard still holds the lock, after the
+// wait. Its only caller is the lambda, which does not count as a caller, so the helper is never
+// credited with the lock and its read is reported.
 class InsideWaitScope {
  public:
   void start() {
@@ -95,7 +97,7 @@ class InsideWaitScope {
       while (true) {
         std::unique_lock<std::mutex> lock(mutex_);
         wait_like(lock);
-        if (read_inside_wait_scope_ok()) {
+        if (FP_read_inside_wait_scope_ok()) {
           return;
         }
       }
@@ -108,7 +110,7 @@ class InsideWaitScope {
   }
 
  protected:
-  bool read_inside_wait_scope_ok() { return ready_; }
+  bool FP_read_inside_wait_scope_ok() { return ready_; }
 
  private:
   std::mutex mutex_;

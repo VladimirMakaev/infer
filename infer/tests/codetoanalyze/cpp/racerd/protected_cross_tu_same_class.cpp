@@ -10,13 +10,12 @@
 namespace protected_cross_tu {
 
 // The unlocked caller lives here rather than next to the helper, so the file that defines
-// SameClass::set_locked_bad sees only locked callers and would otherwise drop its accesses.
-void SameClass::set_unlocked(int x) { set_locked_bad(x); }
+// SameClass::FN_set_locked_bad sees only locked callers and drops its accesses.
+void SameClass::set_unlocked(int x) { FN_set_locked_bad(x); }
 
-// Breaks the TOP of a chain from another translation unit. inner_bad is never called from here,
-// so it keeps its credit only as long as outer_bad keeps its own; losing it has to reach the
-// bottom of the chain as well.
-void ChainedSameClass::set_unlocked(int x) { outer_bad(x); }
+// Breaks the TOP of a chain from another translation unit. FN_inner_bad is never called from
+// here, so it should keep its credit only as long as FN_outer_bad keeps its own.
+void ChainedSameClass::set_unlocked(int x) { FN_outer_bad(x); }
 
 // Credited rather than locked: middle_ok takes no lock of its own, it is credited because its
 // only caller, over in the other translation unit, holds one. The helper below it is credited
@@ -29,6 +28,6 @@ void DeepCreditedCrossTu::outer_ok(int x) { middle_ok(x); }
 void DeepCreditedCrossTu::middle_ok(int x) { helper_ok(x); }
 
 // The only caller the helper has anywhere.
-void CreditedOnlyCrossTu::middle_ok(int x) { helper_ok(x); }
+void CreditedOnlyCrossTu::middle_ok(int x) { FP_helper_ok(x); }
 
 } // namespace protected_cross_tu
