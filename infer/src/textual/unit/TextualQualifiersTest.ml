@@ -5,9 +5,9 @@
  * LICENSE file in the root directory of this source tree.
  *)
 
-(* The qualifiers [volatile] and [restrict] are written before each type they qualify: a
-   pointee ([*.volatile int]), an array element ([(.volatile int)[3]]), a pointer itself
-   ([*.restrict *int]) and the type of a load, a store or a cast. A declaration's own type keeps
+(* The qualifiers [const] ([.constant]), [volatile] and [restrict] are written before each type
+   they qualify: a pointee ([*.volatile int]), an array element ([(.volatile int)[3]]), a pointer
+   itself ([*.restrict *int]) and the type of a load, a store or a cast. A declaration's own type keeps
    them as its attributes, as before. Read back, each SIL type has its qualifiers again. *)
 
 open! IStd
@@ -21,8 +21,8 @@ let textual_sourcefile = Textual.SourceFile.create "qualifiers.sil"
 
 let loc = Location.dummy
 
-let with_quals ?(is_volatile = false) ?(is_restrict = false) (typ : Typ.t) =
-  {typ with quals= Typ.mk_type_quals ~is_volatile ~is_restrict ()}
+let with_quals ?(is_const = false) ?(is_volatile = false) ?(is_restrict = false) (typ : Typ.t) =
+  {typ with quals= Typ.mk_type_quals ~is_const ~is_volatile ~is_restrict ()}
 
 
 let volatile_int = with_quals ~is_volatile:true StdTyp.int
@@ -163,6 +163,152 @@ let%expect_test "volatile and restrict are written before each type they qualify
     |}]
 
 
+let const_int = with_quals ~is_const:true StdTyp.int
+
+(* int g(const int* p, int* const q, const int c[2]) {
+     n0 = *p;   -- a load of a const int
+     n1 = q;    -- a load of a const pointer
+     return n0;
+   } *)
+let sil_const_program () =
+  let cfg = Cfg.create () in
+  let pname = Procname.from_string_c_fun "g" in
+  let pvar name = Pvar.mk (Mangled.from_string name) pname in
+  let const_ptr = with_quals ~is_const:true (Typ.mk_ptr StdTyp.int) in
+  let pdesc =
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile pname) with
+        is_defined= true
+      ; formals=
+          [ (Mangled.from_string "p", Typ.mk_ptr const_int, Annot.Item.empty)
+          ; (Mangled.from_string "q", const_ptr, Annot.Item.empty)
+          ; ( Mangled.from_string "c"
+            , Typ.mk_ptr
+                (Typ.mk_array ~length:(IntLit.of_int 2) ~stride:(IntLit.of_int 4) const_int)
+            , Annot.Item.empty ) ]
+      ; ret_type= StdTyp.int }
+  in
+  let id n = Ident.create Ident.knormal n in
+  let load i e typ = Sil.Load {id= id i; e; typ; loc} in
+  let instrs =
+    [ load 0 (Exp.Lvar (pvar "p")) (Typ.mk_ptr const_int)
+    ; load 1 (Exp.Var (id 0)) const_int
+    ; load 2 (Exp.Lvar (pvar "q")) const_ptr
+    ; Sil.Store {e1= Exp.Lvar (Pvar.get_ret_pvar pname); typ= StdTyp.int; e2= Exp.Var (id 1); loc}
+    ]
+  in
+  let node kind instrs = Procdesc.create_node pdesc loc kind instrs in
+  let start = node Start_node [] in
+  let body = node (Stmt_node MethodBody) instrs in
+  let exit = node Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
+  cfg
+
+
+let%expect_test "const is written before each type it qualifies" =
+  let cfg = sil_const_program () in
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"qualifiers.sil" (Tenv.create ()) cfg
+    |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(fun line -> String.is_substring line ~substring:"constant")
+  |> List.iter ~f:(fun line -> print_endline (String.strip line)) ;
+  ( match capture text with
+  | Error errs ->
+      pp_errors errs
+  | Ok back ->
+      let native = types cfg in
+      List.iter (types back) ~f:print_endline ;
+      printf "same types as captured: %b@\n" (List.equal String.equal native (types back)) ) ;
+  [%expect
+    {|
+    define .source_file = "DUMMY from src/base/Location.ml" g(p: *.constant int, q: .constant *int, c: *(.constant int)[2]) : int {
+    n0:*.constant int = load &p @?
+    n1:.constant int = load n0 @?
+    n2:.constant *int = load &q @?
+    formal p: int const *
+    formal q: int* const
+    formal c: int const [2*4](*)
+    access int const *
+    access int const
+    access int* const
+    access int
+    same types as captured: true
+    |}]
+
+
+(* void take(int* p);  void look(const int* p);  void peek(const int* p);
+   void caller(const int* c, int* m) { take((int* )c); look(m); peek(m), passed as a reference; }
+   A callee without a definition is declared from its call site: the argument's [const] is not the
+   formal's, and the callee's own formals give it back *)
+let%expect_test "a call site declares its callee with the callee's own const" =
+  let cfg = Cfg.create () in
+  let declare name formal_typ =
+    let pname = Procname.from_string_c_fun name in
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile pname) with
+        formals= [(Mangled.from_string "p", formal_typ, Annot.Item.empty)]
+      ; ret_type= StdTyp.void }
+    |> ignore ;
+    pname
+  in
+  let take = declare "take" (Typ.mk_ptr StdTyp.int) in
+  let look = declare "look" (Typ.mk_ptr const_int) in
+  (* [peek(const int* p)] called with a reference: a const pointee through a pointer is not one
+     through a reference *)
+  let peek = declare "peek" (Typ.mk_ptr const_int) in
+  let int_ref = Typ.mk_ptr ~ptr_kind:Pk_lvalue_reference StdTyp.int in
+  let pname = Procname.from_string_c_fun "caller" in
+  let pvar name = Pvar.mk (Mangled.from_string name) pname in
+  let pdesc =
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile pname) with
+        is_defined= true
+      ; formals=
+          [ (Mangled.from_string "c", Typ.mk_ptr const_int, Annot.Item.empty)
+          ; (Mangled.from_string "m", Typ.mk_ptr StdTyp.int, Annot.Item.empty) ]
+      ; ret_type= StdTyp.void }
+  in
+  let id n = Ident.create Ident.knormal n in
+  let call ret callee arg typ =
+    Sil.Call ((id ret, StdTyp.void), Exp.Const (Cfun callee), [(arg, typ)], loc, CallFlags.default)
+  in
+  let instrs =
+    [ Sil.Load {id= id 0; e= Exp.Lvar (pvar "c"); typ= Typ.mk_ptr const_int; loc}
+    ; call 1 take (Exp.Var (id 0)) (Typ.mk_ptr const_int)
+    ; Sil.Load {id= id 2; e= Exp.Lvar (pvar "m"); typ= Typ.mk_ptr StdTyp.int; loc}
+    ; call 3 look (Exp.Var (id 2)) (Typ.mk_ptr StdTyp.int)
+    ; call 4 peek (Exp.Var (id 2)) int_ref ]
+  in
+  let node kind instrs = Procdesc.create_node pdesc loc kind instrs in
+  let start = node Start_node [] in
+  let body = node (Stmt_node MethodBody) instrs in
+  let exit = node Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"qualifiers.sil" (Tenv.create ()) cfg
+    |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(fun line -> String.is_prefix line ~prefix:"declare")
+  |> List.iter ~f:print_endline ;
+  [%expect
+    {|
+    declare look(*.constant int) : void
+    declare peek(.by_value .lvalue_reference *int) : void
+    declare take(*int) : void
+    |}]
+
+
 (* each position of a type takes the attributes of the type it is written before, including a
    parenthesized type after a star: [*.volatile (] is an attribute and a parenthesis, not a call *)
 let%expect_test "the parser reads the qualifiers of each type" =
@@ -230,6 +376,19 @@ define ok(p: *int) : int {
       ret n2
 }
 |} ;
+  (* a const pointer parameter of a function type: [.constant] is a qualifier there too *)
+  check
+    {|
+.source_language = "C"
+
+define ok_fun(f: *(fun (.constant *int) -> void)) : void {
+  local g: *(fun (*int) -> void)
+  #entry:
+      n0:*(fun (.constant *int) -> void) = load &f
+      store &g <- n0:*(fun (*int) -> void)
+      ret null
+}
+|} ;
   check
     {|
 .source_language = "C"
@@ -246,6 +405,7 @@ define bad(s: *S) : void {
 |} ;
   [%expect
     {|
+    ACCEPTED
     ACCEPTED
     Textual: Type Error: expression n0 has type S, while a subtype of int was expected in qualifiers.sil at line 10, column 6
     |}]

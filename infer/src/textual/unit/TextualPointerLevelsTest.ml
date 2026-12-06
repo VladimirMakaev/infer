@@ -164,13 +164,13 @@ let c_types : (string * Typ.t) list =
 
 
 (* [g(...)] with a formal and a local of each type, each loaded once *)
-let add_c_proc cfg =
+let add_c_proc ?(types = c_types) cfg =
   let pname = Procname.from_string_c_fun "g" in
   let formals =
-    List.map c_types ~f:(fun (n, t) -> (Mangled.from_string ("f_" ^ n), t, Annot.Item.empty))
+    List.map types ~f:(fun (n, t) -> (Mangled.from_string ("f_" ^ n), t, Annot.Item.empty))
   in
   let locals =
-    List.map c_types ~f:(fun (n, t) ->
+    List.map types ~f:(fun (n, t) ->
         ProcAttributes.default_var_data (Pvar.mk (Mangled.from_string ("l_" ^ n)) pname) t )
   in
   let attrs =
@@ -185,7 +185,7 @@ let add_c_proc cfg =
   let start = Procdesc.create_node pdesc c_loc Start_node [] in
   let exit = Procdesc.create_node pdesc c_loc Exit_node [] in
   let loads =
-    List.map c_types ~f:(fun (n, t) ->
+    List.map types ~f:(fun (n, t) ->
         Sil.Load
           { id= Ident.create_fresh Ident.knormal
           ; e= Lvar (Pvar.mk (Mangled.from_string ("l_" ^ n)) pname)
@@ -226,4 +226,37 @@ let%expect_test "c: pointer kinds and qualifiers on an inner pointer" =
       load: ptr -> weak -> S
       load: ptr -> ptr[volatile] -> int
       load: rref -> ptr -> int
+    |}]
+
+
+(* [int const* const* const] and [int const* const&]: the [const] of each level, the outermost
+   pointer's written on the declaration, which also gives that pointer its kind *)
+let const_types : (string * Typ.t) list =
+  let with_const desc = Typ.mk ~quals:(Typ.mk_type_quals ~is_const:true ()) desc in
+  let const_ptr_to_const_int = with_const (Tptr (with_const (Tint IInt), Pk_pointer)) in
+  [ ("const_levels", with_const (Tptr (const_ptr_to_const_int, Pk_pointer)))
+  ; ("const_ref", Typ.mk (Tptr (const_ptr_to_const_int, Pk_lvalue_reference))) ]
+
+
+let%expect_test "c: const at each pointer level, with the outermost pointer's kind" =
+  Ident.NameGenerator.reset () ;
+  let cfg = Cfg.create () in
+  add_c_proc ~types:const_types cfg ;
+  ( match TextualOfSil.to_string ~lang:C ~filename:"levels.sil" (Tenv.create ()) cfg with
+  | None ->
+      F.printf "no textual@\n"
+  | Some text ->
+      Option.iter (parse text) ~f:(fun module_ ->
+          Option.iter (translate module_) ~f:(fun rt ->
+              compare_levels ~native:(levels cfg) ~round_trip:(levels rt) ) ) ) ;
+  Ident.NameGenerator.reset () ;
+  [%expect
+    {|
+    same:
+      formal f_const_levels: ptr[const] -> ptr[const] -> int[const]
+      formal f_const_ref: lref -> ptr[const] -> int[const]
+      local l_const_levels: ptr[const] -> ptr[const] -> int[const]
+      local l_const_ref: lref -> ptr[const] -> int[const]
+      load: ptr[const] -> ptr[const] -> int[const]
+      load: lref -> ptr[const] -> int[const]
     |}]

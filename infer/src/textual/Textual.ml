@@ -1330,7 +1330,7 @@ module Typ = struct
 
   let mk_without_attributes typ = {typ; attributes= []}
 
-  let is_qualifier attr = Attr.is_volatile attr || Attr.is_restrict attr
+  let is_qualifier attr = Attr.is_const attr || Attr.is_volatile attr || Attr.is_restrict attr
 
   let with_attrs attributes typ =
     match (typ, attributes) with

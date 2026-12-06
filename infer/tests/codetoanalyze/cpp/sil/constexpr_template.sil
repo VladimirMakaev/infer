@@ -21,7 +21,7 @@ type X<3> = .annot = "Cpp-Class" {}
 type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" {
 }
 
-define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
+define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *.constant `lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
   #node_3 .stmt = "Call", "_fun_foo": @[22:15]
       n0:int = load &v @[22:19]
       n1 = `foo{972177164323193218}`(n0) @[22:15]
@@ -83,7 +83,7 @@ define .plain_name = "use_template" `use_template{9163833922682070205}`() : int 
 define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990752618}`() : void { @[20:1]
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, `x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`: .constexpr .constant int
   #node_5 .stmt = "DeclStmt": @[21:3]
-      _ = __sil_metadata_variable_lifetime_begins(&`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`, <int>) @[21:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`, <.constant int>) @[21:3]
       store &`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}` <- 10:int @[21:3]
       jmp node_3 @[21:3]
       

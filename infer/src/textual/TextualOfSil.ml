@@ -237,10 +237,11 @@ module TypBridge = struct
 
 
   (* the qualifiers of [typ] itself that are written before each occurrence of a type, as in
-     [*.volatile int]: [.volatile] and [.restrict] *)
+     [*.constant int]: [.constant], [.volatile] and [.restrict] *)
   let qualifiers ({quals} : SilTyp.t) =
     let flag cond attr = if cond then [attr] else [] in
-    flag (SilTyp.is_volatile quals) Attr.mk_volatile
+    flag (SilTyp.is_const quals) Attr.mk_const
+    @ flag (SilTyp.is_volatile quals) Attr.mk_volatile
     @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
 
 
@@ -309,6 +310,30 @@ module TypBridge = struct
   and qualified_of_sil ?prototypes typ = Typ.with_attrs (qualifiers typ) (of_sil ?prototypes typ)
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
+
+  (* [typ] without [.constant] at any depth *)
+  let rec without_const (typ : Typ.t) : Typ.t =
+    let keep = List.filter ~f:(fun attr -> not (Attr.is_const attr)) in
+    match typ with
+    | Ptr (t, attrs) ->
+        Ptr (without_const t, keep attrs)
+    | Qualified (t, attrs) ->
+        Typ.with_attrs (keep attrs) (without_const t)
+    | Array (t, length) ->
+        Array (without_const t, length)
+    | Fun (Some {params_type; return_type}) ->
+        Fun
+          (Some
+             { params_type= List.map params_type ~f:without_const
+             ; return_type= without_const return_type } )
+    | Int | Float | IntKind _ | FloatKind _ | Null | Void | Fun None | Struct _ ->
+        typ
+
+
+  (* the type of an argument as a formal of the declaration a call site makes: an actual's
+     [const] says nothing about the callee's formal, and Pulse leaves the const pointee of an
+     unknown callee's argument untouched *)
+  let call_site_formal_of_sil typ = of_sil typ |> without_const |> mk_without_attributes
 
   (* the qualifiers of [typ] itself, as the attributes of a declaration of that type; TextualSil
      reads them back *)
@@ -424,7 +449,10 @@ module ProcDeclBridge = struct
         (ProcName.of_string default, [])
 
 
-  let of_sil (pname : SilProcname.t) ret_typ args_typ =
+  let of_sil ?(call_site = false) (pname : SilProcname.t) ret_typ args_typ =
+    let formal_of_sil =
+      if call_site then TypBridge.call_site_formal_of_sil else TypBridge.annotated_of_sil
+    in
     let module Procname = SilProcname in
     match pname with
     | Java jpname ->
@@ -471,7 +499,7 @@ module ProcDeclBridge = struct
           {enclosing_class= TopLevel; name; metadata= None}
         in
         { qualified_name
-        ; formals_types= Some (List.map ~f:TypBridge.annotated_of_sil args_typ)
+        ; formals_types= Some (List.map ~f:formal_of_sil args_typ)
         ; result_type= TypBridge.annotated_of_sil ret_typ
         ; attributes }
     | ObjC_Cpp objc_cpp ->
@@ -480,7 +508,7 @@ module ProcDeclBridge = struct
         let name, attributes = name_and_attributes pname ~default:objc_cpp.method_name in
         let qualified_name : QualifiedProcName.t = {enclosing_class; name; metadata= None} in
         { qualified_name
-        ; formals_types= Some (List.map ~f:TypBridge.annotated_of_sil args_typ)
+        ; formals_types= Some (List.map ~f:formal_of_sil args_typ)
         ; result_type= TypBridge.annotated_of_sil ret_typ
         ; attributes }
     | _ ->
@@ -1040,7 +1068,7 @@ module InstrBridge = struct
             (SilTyp.mk SilTyp.Tvoid, List.map args ~f:(fun _ -> SilTyp.mk SilTyp.Tvoid))
           else (ret_typ, List.map ~f:snd args)
         in
-        let procdecl = ProcDeclBridge.of_sil pname ret_typ args_typ in
+        let procdecl = ProcDeclBridge.of_sil ~call_site:true pname ret_typ args_typ in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         let proc = procdecl.qualified_name in
         let args = List.map ~f:(fun (e, _) -> ExpBridge.of_sil decls tenv e) args in
@@ -1385,6 +1413,66 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
    [reference_formals] and the formal types from them; the others keep the call site's type, which
    is the type of the argument in the native calls (a receiver typed as a reference is then
    [.by_value], see [with_formal_flags]). *)
+(* the formals of a call site's declaration [site] that are those of the procedure's own declaration
+   [own] up to [const] and the pointer kind, with the [const] of [own] where the pointer kinds agree:
+   the call site's pointer kinds stay, as [with_formal_kinds] expects *)
+let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
+  let rec key (typ : Typ.t) : Typ.t =
+    match typ with
+    | Ptr (t, attrs) ->
+        Ptr (key t, List.filter attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr)))
+    | Qualified (t, attrs) ->
+        Typ.with_attrs attrs (key t)
+    | Array (t, length) ->
+        Array (key t, length)
+    | _ ->
+        typ
+  in
+  let consts = List.filter ~f:Attr.is_const in
+  (* a const pointee through a reference and through a pointer are not alike for Pulse, which leaves
+     a const reference argument of an unknown callee untouched: where the call site's pointer kind
+     is not the callee's, the call site's type is kept without [const] *)
+  let same_kind own_attrs site_attrs =
+    let kinds attrs =
+      List.filter_map attrs ~f:(fun attr ->
+          Option.some_if (TypBridge.is_ptr_kind_attr attr) attr.Attr.name )
+      |> List.sort ~compare:String.compare
+    in
+    List.equal String.equal (kinds own_attrs) (kinds site_attrs)
+  in
+  let unqualified (typ : Typ.t) =
+    match typ with Qualified (t, attrs) -> (t, attrs) | _ -> (typ, [])
+  in
+  (* [site] with the [const] of [own], whose shape is the same *)
+  let rec with_const_of ~(own : Typ.t) (site : Typ.t) : Typ.t =
+    let own_t, own_quals = unqualified own and site_t, site_quals = unqualified site in
+    let inner : Typ.t =
+      match (own_t, site_t) with
+      | Ptr (o, own_attrs), Ptr (s, site_attrs) when same_kind own_attrs site_attrs ->
+          Ptr (with_const_of ~own:o s, consts own_attrs @ site_attrs)
+      | Array (o, _), Array (s, length) ->
+          Array (with_const_of ~own:o s, length)
+      | _ ->
+          site_t
+    in
+    Typ.with_attrs (consts own_quals @ site_quals) inner
+  in
+  match (own.formals_types, site.formals_types) with
+  | Some own_formals, Some site_formals -> (
+      let pick (own : Typ.annotated) (site : Typ.annotated) =
+        if Typ.equal (key (TypBridge.without_const own.typ)) (key site.typ) then
+          {site with typ= with_const_of ~own:own.typ site.typ}
+        else site
+      in
+      match List.map2 own_formals site_formals ~f:pick with
+      | Ok formals_types ->
+          {site with formals_types= Some formals_types}
+      | Unequal_lengths ->
+          site )
+  | _ ->
+      site
+
+
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
     match (annotated.typ, sil_typ.desc) with
@@ -1936,6 +2024,19 @@ module ModuleBridge = struct
       TextualDecls.fold_procdecls env ~init:IString.Map.empty ~f:(fun decls procdecl ->
           IString.Map.add (name_of procdecl) procdecl decls )
     in
+    (* a procedure defined in the module and called in it: the declaration its call site made
+       takes the [const] of its own formals, as the definition has it *)
+    Cfg.iter_sorted cfg ~f:(fun pdesc ->
+        if SilProcdesc.is_defined pdesc then
+          match procdecl_of_procdesc pdesc with
+          | own -> (
+            match IString.Map.find_opt (name_of own) call_site_decls with
+            | Some call_site_decl ->
+                TextualDecls.declare_proc env (Decl (with_own_const own call_site_decl))
+            | None ->
+                () )
+          | exception Unsupported _ ->
+              () ) ;
     (* a variadic procedure's own declaration accepts every call, and replaces the declaration of
        its first call site *)
     List.iter (List.rev !undefined) ~f:(fun pdesc ->
@@ -1947,7 +2048,10 @@ module ModuleBridge = struct
                 TextualDecls.declare_proc env (Decl procdecl)
             | Some call_site_decl ->
                 (* the call site's declaration is kept, with the annotations and the facts of the
-                   procedure and the pointer kinds of its formals *)
+                   procedure and the pointer kinds of its formals; a formal that is the call site's
+                   type up to [const] and the pointer kind takes the procedure's own, with its
+                   [const] *)
+                let call_site_decl = with_own_const procdecl call_site_decl in
                 let attrs = SilProcdesc.get_attributes pdesc in
                 let facts = proc_facts attrs in
                 if

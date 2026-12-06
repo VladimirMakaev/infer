@@ -425,7 +425,7 @@ module TypBridge = struct
     let outermost_ptr_attrs = match typ with Ptr _ -> ptr_attrs @ attrs | _ -> ptr_attrs in
     let has_rust_ref = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_reference in
     let has_rust_const = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_const in
-    let is_const = List.exists attrs ~f:Textual.Attr.is_const || has_rust_const in
+    let is_const = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_const || has_rust_const in
     let is_reference = has_rust_ref in
     (* the qualifiers of a pointer itself are also written as its attributes, as in
        [*.restrict *int] *)

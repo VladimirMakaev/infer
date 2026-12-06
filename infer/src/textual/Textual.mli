@@ -545,8 +545,8 @@ module Typ : sig
             number; [typ[3][2]] is 2 arrays of [typ[3]] *)
     | Qualified of t * Attr.t list
         (** a type that is not a pointer, with the attributes written before it: its qualifiers
-            [.volatile] and [.restrict], as in [*.volatile int]. The attributes written before a
-            pointer are those of its [Ptr]. Built by [with_attrs]. *)
+            [.constant], [.volatile] and [.restrict], as in [*.constant int]. The attributes written
+            before a pointer are those of its [Ptr]. Built by [with_attrs]. *)
   [@@deriving equal]
 
   type nonrec function_prototype = function_prototype = {params_type: t list; return_type: t}
@@ -575,7 +575,7 @@ module Typ : sig
   val mk_without_attributes : t -> annotated
 
   val is_qualifier : Attr.t -> bool
-  (** [.volatile] or [.restrict] *)
+  (** [.constant], [.volatile] or [.restrict] *)
 
   val with_attrs : Attr.t list -> t -> t
   (** the type with the attributes written before it: added to those of a pointer, else the

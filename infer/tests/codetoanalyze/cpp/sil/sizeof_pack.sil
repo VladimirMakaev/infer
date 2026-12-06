@@ -8,22 +8,22 @@
 
 .source_file = "sizeof_pack.cpp" @?
 
-declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(.lvalue_reference *int, .lvalue_reference *int, .lvalue_reference *int) : int
+declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(.lvalue_reference *.constant int, .lvalue_reference *.constant int, .lvalue_reference *.constant int) : int
 
 define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`() : int { @[16:1]
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: .tmp = "1" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: .tmp = "2" .constant int
   #node_3 .stmt = "DeclStmt": @[16:44]
-      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <.constant int>) @[16:44]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- 1:int @[16:44]
       jmp node_4 @[16:44]
       
   #node_4 .stmt = "DeclStmt": @[16:47]
-      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <int>) @[16:47]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <.constant int>) @[16:47]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$1` <- 2:int @[16:47]
       jmp node_5 @[16:47]
       
   #node_5 .stmt = "DeclStmt": @[16:50]
-      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$2`, <int>) @[16:50]
+      _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$2`, <.constant int>) @[16:50]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$2` <- 3:int @[16:50]
       jmp node_6 @[16:50]
       
@@ -36,7 +36,7 @@ define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`(
       
 } @[16:54]
 
-define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .const_pointee .lvalue_reference *int, `ts{1}`: .const_pointee .lvalue_reference *int, `ts{2}`: .const_pointee .lvalue_reference *int) : int { @[9:1]
+define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .const_pointee .lvalue_reference *.constant int, `ts{1}`: .const_pointee .lvalue_reference *.constant int, `ts{2}`: .const_pointee .lvalue_reference *.constant int) : int { @[9:1]
   #node_1: @[9:1]
       jmp node_5, node_6 @[9:1]
       
