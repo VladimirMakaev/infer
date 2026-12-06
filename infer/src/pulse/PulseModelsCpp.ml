@@ -1029,12 +1029,34 @@ module Function = struct
           ) )
 
 
+  let is_std_function name = String.is_prefix (Typ.Name.name name) ~prefix:"std::function<"
+
+  (** The copy [dst] of a lambda's closure [src] gets capture cells of its own, holding the values
+      that [src] captures, for the captures through which the lambda may write, release or let
+      something escape. An unknown call given the copy then reaches what those captures designate,
+      as a call of the lambda could, and nothing else: the other captures are left as a shallow copy
+      leaves them, and a write to a capture of one closure is never seen by the other. *)
+  let copy_effectful_captures tenv path location ~src ~dst astate =
+    PulseOperations.Closures.captured_vars tenv (fst src) astate
+    |> Option.value_map ~default:astate ~f:(fun (_, captured) ->
+        List.fold captured ~init:astate ~f:(fun astate captured_var ->
+            if PulseOperations.Closures.may_affect_through tenv (fst src) astate captured_var then
+              let field = PulseOperations.Closures.capture_field captured_var in
+              let astate, src_cell = Memory.eval_edge src (FieldAccess field) astate in
+              let astate, value = Memory.eval_edge src_cell Dereference astate in
+              let dst_cell = (AbstractValue.mk_fresh (), snd src_cell) in
+              Memory.add_edge path dst (FieldAccess field) dst_cell location astate
+              |> Memory.add_edge path dst_cell Dereference value location
+              |> AddressAttributes.initialize (fst dst_cell)
+            else astate ) )
+
+
   (* [std::function] and [folly::Function] are represented by the callable stored at [*this], so
      the object's own members -- [call_], [exec_], [data_] -- are never written. Record that the
      constructor initialised them: a [?:] branch temporary is copied field by field by the
      frontend, and that read is outside every model. *)
   let assign dest FuncArg.{arg_payload= src; typ= src_typ} ~desc : model_no_non_disj =
-   fun ({path; location; callee_procname} as model_data) astate ->
+   fun ({path; location; callee_procname; analysis_data} as model_data) astate ->
     let ret_id = fst model_data.ret in
     let event = Hist.call_event path location desc in
     let astate = initialize_declared_fields dest callee_procname model_data astate in
@@ -1071,8 +1093,20 @@ module Function = struct
         write_empty_target astate
     | None -> (
       (* with ask_specialization:true we make sure we will copy the dynamic type of the closure object *)
-      (* TODO: why do we realloc a closure here? Looks useless since closure are immuable values *)
       match src_typ.Typ.desc with
+      | Tptr ({desc= Tstruct name}, (Pk_lvalue_reference | Pk_rvalue_reference))
+        when is_std_function name ->
+          (* copied or moved from another [std::function] *)
+          let<*> astate, callable =
+            PulseOperations.eval_access path Read location src Dereference astate
+          in
+          let<*> astate, copy =
+            PulseOperations.shallow_copy ~ask_specialization:true path location callable astate
+          in
+          let astate =
+            copy_effectful_captures analysis_data.tenv path location ~src:callable ~dst:copy astate
+          in
+          write_target astate (fst copy, Hist.add_event event (snd copy))
       | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
           Basic.shallow_copy ~ask_specialization:true path location event ret_id dest src astate
       | _ ->

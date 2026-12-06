@@ -44,6 +44,16 @@ module Closures : sig
   val check_captured_addresses :
     PathContext.t -> Location.t -> AbstractValue.t -> t -> t AccessResult.t
   (** assert the validity of the addresses captured by the lambda *)
+
+  val capture_field : CapturedVar.t -> Fieldname.t
+  (** the field of a closure that holds the captured variable *)
+
+  val captured_vars : Tenv.t -> AbstractValue.t -> t -> (Typ.t * CapturedVar.t list) option
+  (** the dynamic type of a C++ lambda's closure and the variables it captures *)
+
+  val may_affect_through : Tenv.t -> AbstractValue.t -> t -> CapturedVar.t -> bool
+  (** whether the body of the lambda, when called, may write through the captured variable, release
+      what it reaches or let it escape; [true] when this is not known *)
 end
 
 val pulse_model_type : Typ.name

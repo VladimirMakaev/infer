@@ -193,6 +193,117 @@ module Closures = struct
     List.fold captured ~init:BaseMemory.Edges.empty ~f:add_edge
 
 
+  let capture_field {CapturedVar.pvar; typ; capture_mode} =
+    let captured_data =
+      {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
+    in
+    Fieldname.mk_capture_field_in_closure (Pvar.get_name pvar) captured_data
+      ~is_weak:(Typ.is_weak_pointer typ)
+
+
+  (** the call operator of a C++ lambda, from the dynamic type of its closure *)
+  let lambda_call_operator tenv closure astate =
+    match PulseArithmetic.get_dynamic_type closure astate with
+    | Some {typ= {desc= Tstruct name} as typ} ->
+        let open IOption.Let_syntax in
+        let* {Struct.methods} = Tenv.lookup tenv name in
+        let+ call_operator =
+          List.find_map methods ~f:(fun ({name} : Struct.tenv_method) ->
+              Option.some_if (Procname.is_cpp_lambda name) name )
+        in
+        (typ, call_operator)
+    | _ ->
+        None
+
+
+  let captured_vars tenv closure astate =
+    let open IOption.Let_syntax in
+    let* typ, call_operator = lambda_call_operator tenv closure astate in
+    let+ {ProcAttributes.captured} = IRAttributes.load call_operator in
+    (typ, captured)
+
+
+  (** The variables a lambda's body may write through, release or let escape: it stores through one
+      (except storing null in the variable a reference capture designates, or in what a pointer
+      capture points to), passes one to a call, or stores or returns a value derived from one. A
+      store into the closure's own copy of a capture by value is private to the closure. Anything
+      else is a read. *)
+  let effectful_captures_of_body proc_desc =
+    let captured = Procdesc.get_captured proc_desc in
+    let mentions ~pvar ~ids e =
+      Sequence.exists (Exp.program_vars e) ~f:(Pvar.equal pvar)
+      || Sequence.exists (Exp.free_vars e) ~f:(fun id -> Ident.Set.mem id ids)
+    in
+    let effectful {CapturedVar.pvar; capture_mode} =
+      (* the identifiers loaded from the capture, transitively, and those holding exactly what
+         the capture designates or points to *)
+      let derived =
+        let rec fixpoint ids =
+          let ids' =
+            Procdesc.fold_instrs proc_desc ~init:ids ~f:(fun ids _ (instr : Sil.instr) ->
+                match instr with
+                | Load {id; e} when mentions ~pvar ~ids e ->
+                    Ident.Set.add id ids
+                | _ ->
+                    ids )
+          in
+          if Ident.Set.equal ids ids' then ids else fixpoint ids'
+        in
+        fixpoint Ident.Set.empty
+      in
+      let first_level =
+        Procdesc.fold_instrs proc_desc ~init:Ident.Set.empty ~f:(fun ids _ (instr : Sil.instr) ->
+            match instr with
+            | Load {id; e= Lvar loaded} when Pvar.equal loaded pvar ->
+                Ident.Set.add id ids
+            | _ ->
+                ids )
+      in
+      let mentioned e = mentions ~pvar ~ids:derived e in
+      let is_null e = Exp.is_zero e || Exp.is_null_literal e in
+      Procdesc.fold_instrs proc_desc ~init:false ~f:(fun found _ (instr : Sil.instr) ->
+          found
+          ||
+          match instr with
+          | Store {e2} when mentioned e2 ->
+              true
+          | Store {e1= Lvar stored} when Pvar.equal stored pvar ->
+              CapturedVar.is_captured_by_ref capture_mode
+          | Store {e1= Var id; e2} when Ident.Set.mem id first_level && is_null e2 ->
+              false
+          | Store {e1} ->
+              mentioned e1
+          | Call (_, callee, args, _, _) ->
+              mentioned callee || List.exists args ~f:(fun (arg, _) -> mentioned arg)
+          | Load _ | Prune _ | Metadata _ ->
+              false )
+    in
+    List.filter_map captured ~f:(fun captured_var ->
+        Option.some_if (effectful captured_var) captured_var.CapturedVar.pvar )
+    |> Pvar.Set.of_list
+
+
+  let effectful_captures_cache = DLS.new_key (fun () -> Procname.Hash.create 8)
+
+  let effectful_captures call_operator =
+    let cache = DLS.get effectful_captures_cache in
+    match Procname.Hash.find_opt cache call_operator with
+    | Some effectful ->
+        effectful
+    | None ->
+        let effectful = Procdesc.load call_operator |> Option.map ~f:effectful_captures_of_body in
+        Procname.Hash.add cache call_operator effectful ;
+        effectful
+
+
+  let may_affect_through tenv closure astate {CapturedVar.pvar} =
+    match lambda_call_operator tenv closure astate with
+    | Some (_, call_operator) ->
+        Option.value_map (effectful_captures call_operator) ~default:true ~f:(Pvar.Set.mem pvar)
+    | None ->
+        true
+
+
   let check_captured_addresses path action lambda_addr (astate : t) =
     match AddressAttributes.get_closure_proc_name lambda_addr astate with
     | None ->

@@ -310,6 +310,50 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
   ()
 
 
+let is_std_function_class name = String.is_prefix (Typ.Name.name name) ~prefix:"std::function<"
+
+(** Destroying a [std::function] destroys its callable without calling it. That writes nothing when
+    the callable is a closure that is trivially destructible, or whose captures by value need a
+    destructor only as [std::function]s whose callables are in the same case. *)
+let rec disposal_writes_nothing tenv ~depth closure astate =
+  match PulseOperations.Closures.captured_vars tenv closure astate with
+  | Some (closure_typ, captured) ->
+      Tenv.is_trivially_copyable tenv closure_typ
+      || depth > 0
+         && List.for_all captured ~f:(fun ({CapturedVar.typ; capture_mode} as captured_var) ->
+             CapturedVar.is_captured_by_ref capture_mode
+             ||
+             (* an object captured by value is recorded with the type of a reference to it *)
+             let typ =
+               match typ.Typ.desc with
+               | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+                   pointee
+               | _ ->
+                   typ
+             in
+             Tenv.is_trivially_copyable tenv typ
+             ||
+             match typ.Typ.desc with
+             | Tstruct name when is_std_function_class name ->
+                 Option.exists (captured_function_callable closure captured_var astate)
+                   ~f:(fun inner -> disposal_writes_nothing tenv ~depth:(depth - 1) inner astate )
+             | _ ->
+                 false )
+  | None ->
+      false
+
+
+(** the callable of a [std::function] that a closure captures by value, when the state knows it: the
+    capture holds the function object, or directly its callable *)
+and captured_function_callable closure captured_var astate =
+  let open IOption.Let_syntax in
+  let field = PulseOperations.Closures.capture_field captured_var in
+  let* cell, _ = AbductiveDomain.Memory.find_edge_opt closure (FieldAccess field) astate in
+  let* stored, _ = AbductiveDomain.Memory.find_edge_opt cell Dereference astate in
+  if Option.is_some (PulseArithmetic.get_dynamic_type stored astate) then Some stored
+  else AbductiveDomain.Memory.find_edge_opt stored Dereference astate |> Option.map ~f:fst
+
+
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
     ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
   let hist =
@@ -358,6 +402,14 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
+  let disposes_without_writing ~index actual =
+    Int.equal index 0
+    && Option.exists callee_pname_opt ~f:(fun pname ->
+        Procname.is_destructor pname
+        && Option.exists (Procname.get_class_type_name pname) ~f:is_std_function_class )
+    && Option.exists (AbductiveDomain.Memory.find_edge_opt actual Dereference astate0)
+         ~f:(fun (callable, _) -> disposal_writes_nothing tenv ~depth:2 callable astate0 )
+  in
   let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
     let fold_on_reachable_from_arg astate f =
       let reachable_from_arg =
@@ -367,6 +419,37 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
     match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
+    | `ShouldHavoc when disposes_without_writing ~index actual ->
+        (* the function object is destroyed and its callable is not run: it no longer holds the
+           callable, and releases only what the callable may itself release or hand over *)
+        is_pure := false ;
+        let release_reachable_from cell astate =
+          AbstractValue.Set.fold AddressAttributes.remove_allocation_attr
+            (AbductiveDomain.reachable_addresses_from (Seq.return cell) astate0 `Post)
+            astate
+        in
+        let astate =
+          match AbductiveDomain.Memory.find_edge_opt actual Dereference astate0 with
+          | Some (callable, _) ->
+              PulseOperations.Closures.captured_vars tenv callable astate0
+              |> Option.value_map ~default:astate ~f:(fun (_, captured) ->
+                  List.fold captured ~init:astate ~f:(fun astate captured_var ->
+                      let field = PulseOperations.Closures.capture_field captured_var in
+                      match
+                        AbductiveDomain.Memory.find_edge_opt callable (FieldAccess field) astate0
+                      with
+                      | Some (cell, _)
+                        when PulseOperations.Closures.may_affect_through tenv callable astate0
+                               captured_var ->
+                          release_reachable_from cell astate
+                      | _ ->
+                          astate ) )
+          | None ->
+              astate
+        in
+        AbductiveDomain.Memory.add_edge path (actual, hist) Dereference
+          (AbstractValue.mk_fresh (), hist)
+          call_loc astate
     | `ShouldTransferOwnership ->
         (* The callee is left owning everything the argument reaches, so this procedure no longer
            has to release it. Nothing else changes: the values are not havoc'd and no [WrittenTo]
