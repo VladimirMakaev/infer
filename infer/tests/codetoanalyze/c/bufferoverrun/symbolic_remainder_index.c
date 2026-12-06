@@ -10,8 +10,8 @@
 /* Known false positives. The helper indexes with (N - (i + 1)) % N converted to size_t, into an
    array whose size only its callers know, so the access is checked at the callers. The remainder
    of a symbolic dividend whose sign is undecidable is kept only as the interval [1-N, N-1], with
-   no dependency on i; its conversion to size_t is then the whole range, and every caller is
-   reported, including those whose i keeps the dividend non-negative. The FP_ rows disappear when
+   no dependency on i, and every caller is reported, including those whose i keeps the dividend
+   non-negative. The FP_ rows disappear when
    a caller can resolve the remainder with its own value of i; the _bad controls make the dividend
    negative, so the conversion really wraps, and must stay reported. */
 
