@@ -7,6 +7,9 @@
 # belong to. Merging it with a good capture used to make the analysis of the good file die with
 # "could not find tenv" as soon as it reached one of those procedures, which cost every file in
 # the merge its results. The merge now leaves such a capture out and the good file is reported.
+#
+# A capture made with another version of the marshalled data cannot be merged either: the merge
+# refuses it before reading anything from it.
 
 TESTS_DIR = ../..
 
@@ -21,10 +24,13 @@ include $(TESTS_DIR)/infer.make
 
 PROJECT_ROOT ?= $(TESTS_DIR)
 
-infer-out$(TEST_SUFFIX)/report.json: $(CLANG_DEPS) $(SOURCES) $(MAKEFILE_LIST) unrecord_source_file.py
+infer-out$(TEST_SUFFIX)/report.json: $(CLANG_DEPS) $(SOURCES) $(MAKEFILE_LIST) unrecord_source_file.py \
+  refuse_other_version.py
 	$(QUIET)$(call silent_on_success,Capturing good.cpp,\
 	  $(INFER_BIN) capture --project-root $(PROJECT_ROOT) -o infer-out-good -- \
 	    clang $(CLANG_OPTIONS) good.cpp -o /dev/null)
+	$(QUIET)$(call silent_on_success,Refusing to merge a capture of another version,\
+	  python3 ./refuse_other_version.py $(INFER_BIN) $(PROJECT_ROOT) infer-out-good)
 	$(QUIET)$(call silent_on_success,Capturing broken.cpp,\
 	  $(INFER_BIN) capture --project-root $(PROJECT_ROOT) -o infer-out-broken -- \
 	    clang $(CLANG_OPTIONS) broken.cpp -o /dev/null)

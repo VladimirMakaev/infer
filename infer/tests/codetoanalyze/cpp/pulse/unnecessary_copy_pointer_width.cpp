@@ -11,7 +11,7 @@
 // trivially copyable one no copy constructor call is emitted, so every function
 // below would be silent for a reason that has nothing to do with the width.
 // Each type is therefore non-trivially copyable: five of them by declaring a
-// destructor, UserCopyPtr by its own copy constructor.
+// destructor, UserCopyPtr and UserDeepCopyPtr by their own copy constructors.
 //
 // These cases pin the current boundary rather than argue for one. The width walk
 // gives up on a field it cannot size, so a type holding a pointer is not "small"
@@ -62,12 +62,21 @@ struct UserCopyPtr {
   UserCopyPtr(const UserCopyPtr& other) : p(other.p) {}
 };
 
+int* clone(const int* p);
+
+struct UserDeepCopyPtr {
+  int* p;
+  UserDeepCopyPtr();
+  UserDeepCopyPtr(const UserDeepCopyPtr& other) : p(clone(other.p)) {}
+};
+
 void consume_implicit_ptr(ImplicitPtr);
 void consume_implicit_int(ImplicitInt);
 void consume_implicit_nested(ImplicitNested);
 void consume_implicit_wide(ImplicitWide);
 void consume_implicit_wide_with_ptr(ImplicitWideWithPtr);
 void consume_user_copy_ptr(UserCopyPtr);
+void consume_user_deep_copy_ptr(UserDeepCopyPtr);
 
 // One pointer and nothing else.
 void forward_pointer_field_bad(ImplicitPtr x) { consume_implicit_ptr(x); }
@@ -89,7 +98,12 @@ void forward_wide_with_pointer_bad(ImplicitWideWithPtr x) {
 }
 
 // A copy constructor written by hand is free to follow the pointer, so the width
-// of this type says nothing about what copying it costs.
-void forward_user_copy_pointer_bad(UserCopyPtr x) { consume_user_copy_ptr(x); }
+// of these types says nothing about what copying them costs: copying only the
+// pointer is cheap, cloning what it points to is not.
+void forward_user_copy_pointer_ok(UserCopyPtr x) { consume_user_copy_ptr(x); }
+
+void forward_user_deep_copy_pointer_bad(UserDeepCopyPtr x) {
+  consume_user_deep_copy_ptr(x);
+}
 
 } // namespace pointer_width

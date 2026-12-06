@@ -674,7 +674,11 @@ let%expect_test "a C++ record is defined by a unit that defines it, whichever co
   let defined t =
     define t ring
       ~class_info:
-        (Struct.ClassInfo.CppClassInfo {is_trivially_copyable= true; has_no_move_operations= false})
+        (Struct.ClassInfo.CppClassInfo
+           { is_trivially_copyable= true
+           ; has_no_move_operations= false
+           ; has_trivial_destructor= true
+           ; has_costly_copy_constructor= false } )
       [("head", StdTyp.int); ("tail", StdTyp.int)]
   in
   (* units are processed in the order of their files *)
@@ -1027,7 +1031,10 @@ let%expect_test "the writer, end to end" =
               define t ring
                 ~class_info:
                   (Struct.ClassInfo.CppClassInfo
-                     {is_trivially_copyable= true; has_no_move_operations= false} )
+                     { is_trivially_copyable= true
+                     ; has_no_move_operations= false
+                     ; has_trivial_destructor= true
+                     ; has_costly_copy_constructor= false } )
                 [("head", StdTyp.int); ("tail", StdTyp.int)] ) ] )
     ; ("sig.c", tenv [(fun t -> define t sig_only [("k", StdTyp.int)])]) ]
   in

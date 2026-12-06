@@ -164,7 +164,7 @@
           { },
           <#01fae064>,
           { #33244202: 7, #1a9a7e84: true },
-          { #298a4a8d: true })>,
+          { #298a4a8d: true, #dfcd6e74: true })>,
       <#0f3f4d35:
          ({ #d121c0bd: 20, #21793419: ({ }, { }), #eb8a1f5a: true },
           { #c8ff724b: "instancetype", #2cdb06fb: [ "instancetype" ] },

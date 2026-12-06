@@ -326,7 +326,8 @@
                 },
                 {
                   "is_pod" : true,
-                  "is_trivially_copyable" : true
+                  "is_trivially_copyable" : true,
+                  "has_trivial_destructor" : true
                 },
                 "",
                 {
@@ -439,7 +440,8 @@
                 },
                 {
                   "is_pod" : true,
-                  "is_trivially_copyable" : true
+                  "is_trivially_copyable" : true,
+                  "has_trivial_destructor" : true
                 },
                 "",
                 {
@@ -1012,7 +1014,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     ]],
     ["CXXRecordDecl" , [
@@ -1366,7 +1369,8 @@
       },
       {
         "is_pod" : true,
-        "is_trivially_copyable" : true
+        "is_trivially_copyable" : true,
+        "has_trivial_destructor" : true
       }
     ]],
     ["NamespaceDecl" , [
@@ -1542,7 +1546,8 @@
           },
           {
             "is_pod" : true,
-            "is_trivially_copyable" : true
+            "is_trivially_copyable" : true,
+            "has_trivial_destructor" : true
           },
           "",
           {
@@ -1654,7 +1659,8 @@
           },
           {
             "is_pod" : true,
-            "is_trivially_copyable" : true
+            "is_trivially_copyable" : true,
+            "has_trivial_destructor" : true
           },
           "",
           {

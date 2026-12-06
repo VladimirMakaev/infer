@@ -240,19 +240,30 @@ let is_smaller_than_64_bits integer_type_widths tenv typ =
       false
 
 
-let is_cheap_to_copy_one integer_type_widths tenv typ =
+let is_cheap_to_copy_one ~copy_constructs integer_type_widths tenv typ =
   (Typ.is_pointer typ && Tenv.is_trivially_copyable tenv (Typ.strip_ptr typ))
   || is_modeled_as_cheap_to_copy tenv typ
   || is_known_cheap_copy tenv typ
   || is_smaller_than_64_bits integer_type_widths tenv typ
+  (* Constructing a copy of a small view runs only cheap copy constructors even when they are not
+     trivial. A copy assignment runs the assignment operators instead, whose cost is not known. The
+     check walks the layout, so it comes last. *)
+  || (copy_constructs && Typ.is_pointer typ && Tenv.is_cheap_to_copy_view tenv (Typ.strip_ptr typ))
 
 
-let is_cheap_to_copy integer_type_widths tenv ~source ~target =
+let is_cheap_to_copy ~(from : Attribute.CopyOrigin.t) integer_type_widths tenv ~source ~target =
+  let copy_constructs =
+    match from with
+    | CopyAssignment _ ->
+        false
+    | CopyCtor | CopyInGetDefault | CopyToOptional ->
+        true
+  in
   ( if Typ.is_thrift_field_ref target then
       (* On thrift field copy, it is good enough to check on source only. *)
       false
-    else is_cheap_to_copy_one integer_type_widths tenv target )
-  || is_cheap_to_copy_one integer_type_widths tenv source
+    else is_cheap_to_copy_one ~copy_constructs integer_type_widths tenv target )
+  || is_cheap_to_copy_one ~copy_constructs integer_type_widths tenv source
 
 
 let has_copy_in str = String.is_substring (String.lowercase str) ~substring:"copy"
@@ -466,7 +477,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
+    when (not
+            (is_cheap_to_copy ~from integer_type_widths tenv ~source:source_typ ~target:copy_type) )
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
       let get_copy_spec, astate, source_addr_typ_opt =
@@ -556,7 +568,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
               (get_copy_spec source_opt) astate_n
           , astate' ) )
   | ((Lfield (_, field, _) as exp), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type) ->
+    when not (is_cheap_to_copy ~from integer_type_widths tenv ~source:source_typ ~target:copy_type)
+    ->
       (* NOTE: Before running get_copied_and_source, we need to evaluate exp first to update the decompiler map in the abstract state. *)
       try_eval path location exp astate
       |> Option.bind ~f:(fun (astate, copy_addr) ->
@@ -619,7 +632,8 @@ let add_copies_to_return integer_type_widths tenv proc_desc path location from a
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | (Var copy_var, copy_type) :: (source_exp, source_typ) :: _
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
+    when (not
+            (is_cheap_to_copy ~from integer_type_widths tenv ~source:source_typ ~target:copy_type) )
          && (not (Typ.is_pointer_to_smart_pointer copy_type))
          && (not (has_copy_in_name (Procdesc.get_proc_name proc_desc)))
          && (not (NonDisjDomain.is_locked astate_n))
@@ -943,7 +957,7 @@ let init_const_refable_parameters procdesc integer_type_widths tenv astates asta
             let var = Var.of_pvar pvar in
             if
               Var.appears_in_source_code var && Typ.is_reference typ
-              && (not (is_cheap_to_copy_one integer_type_widths tenv typ))
+              && (not (is_cheap_to_copy_one ~copy_constructs:true integer_type_widths tenv typ))
               && (not (Var.is_cpp_unnamed_param var))
               && (not (Pvar.is_gmock_param pvar))
               (* [unique_ptr] is ignored since it is not copied. This condition can be removed if

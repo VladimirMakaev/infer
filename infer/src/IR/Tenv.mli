@@ -178,6 +178,19 @@ val is_pointer_free : t -> Typ.t -> bool
     and no field, base or array element is a class that holds one. A class the type environment has
     no definition for is not pointer-free, since it may own anything. *)
 
+val is_cheap_to_copy_view : t -> Typ.t -> bool
+(** whether the type is a C++ class that refers to storage it does not own and that is cheap to copy
+    whatever its copy constructor is:
+    - its destructor runs no code, so it owns nothing;
+    - it reaches a pointer or a reference through its fields, the fields of its by-value members or
+      its array elements;
+    - no class a copy constructs, that is the class, its bases and by-value members, theirs, and so
+      on, has a costly copy constructor (see [Struct.ClassInfo]), so every copy constructor the copy
+      runs copies a few members;
+    - a copy moves at most eight scalars, each array element counted.
+
+    A base without a definition in the type environment rules the class out. *)
+
 val has_no_move_operations : t -> Typ.t -> bool
 (** whether the type is a C++ class that declares a destructor or a copy operation and no move
     operation *)

@@ -420,6 +420,7 @@
         "is_complete_definition" : true
       },
       {
+        "has_costly_copy_constructor" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 22,

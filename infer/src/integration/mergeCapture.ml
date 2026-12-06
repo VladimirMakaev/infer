@@ -134,10 +134,32 @@ let merge_captured_stats infer_deps_file =
               Utils.directory_iter (process_stats_file stats_file_out) stats_dir ) )
 
 
+(* A capture marshalled by an infer with another version would be misread, so every capture is
+   checked before the type environments or the databases are merged. A missing database is reported
+   by the merge itself. *)
+let check_capture_formats ~root infer_deps_file =
+  Utils.iter_infer_deps ~root infer_deps_file ~f:(fun results_dir ->
+      let db_file = ResultsDirEntryName.get_path ~results_dir CaptureDB in
+      if ISys.file_exists db_file then
+        let version = Database.get_marshalled_data_version db_file in
+        if not (Int.equal version Database.marshalled_data_version) then
+          L.die UserError
+            "ERROR: cannot merge the capture in '%s':@\n\
+            \  Incompatible formats: found@\n\
+            \  marshalled_data_version: %d@\n\
+             @\n\
+             but expected this format:@\n\
+            \  marshalled_data_version: %d@\n\
+             @\n\
+             Was it created using an older version of infer? Please capture it again.@."
+            results_dir version Database.marshalled_data_version )
+
+
 let merge_captured_targets ~root =
   let time0 = Mtime_clock.counter () in
   L.progress "Merging captured targets...@\n%!" ;
   let infer_deps_file = ResultsDir.get_path CaptureDependencies in
+  check_capture_formats ~root infer_deps_file ;
   let tenv_merger_child = TenvMerger.start infer_deps_file in
   DBWriter.merge_captures ~root ~infer_deps_file ;
   TenvMerger.wait tenv_merger_child ;

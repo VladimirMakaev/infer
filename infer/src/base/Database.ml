@@ -97,6 +97,30 @@ let schema_hum =
     ; callers_schema "" ]
 
 
+(* Version of the OCaml values that capture stores marshalled, such as type environments. Bump it
+   whenever their representation changes. It is part of the results directory format, and every
+   database records it as its [user_version], which a merge checks before reading anything: a
+   capture made by an infer with another version is then refused instead of being misread. *)
+let marshalled_data_version = 1
+
+let get_marshalled_data_version db_file =
+  let db =
+    Sqlite3.db_open ~mode:`READONLY ~cache:`PRIVATE ~mutex:`NO ?vfs:Config.sqlite_vfs db_file
+  in
+  let log = Printf.sprintf "reading the user_version of '%s'" db_file in
+  let version =
+    match
+      SqliteUtils.result_single_column_option db ~log (Sqlite3.prepare db "PRAGMA user_version")
+    with
+    | Some (Sqlite3.Data.INT version) ->
+        Int64.to_int_exn version
+    | _ ->
+        0
+  in
+  SqliteUtils.db_close db ;
+  version
+
+
 let create_procedures_table ~prefix db =
   SqliteUtils.exec db ~log:"creating procedures table" ~stmt:(procedures_schema prefix)
 
@@ -164,6 +188,8 @@ let create_db location id =
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
   create_tables db id ;
+  SqliteUtils.exec db ~log:"user_version"
+    ~stmt:(Printf.sprintf "PRAGMA user_version=%d" marshalled_data_version) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with

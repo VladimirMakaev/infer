@@ -30,13 +30,26 @@ type java_class_kind = Interface | AbstractClass | NormalClass [@@deriving equal
 type hack_class_kind = Class | AbstractClass | Interface | Trait | Alias
 
 module ClassInfo : sig
+  (* Type environments are saved marshalled: changing this type requires bumping
+     [Database.marshalled_data_version]. *)
   type t =
     | NoInfo
     | CppClassInfo of
         { is_trivially_copyable: bool
         ; has_no_move_operations: bool
               (** the class declares a destructor or a copy operation and no move operation, so
-                  moving an object of the class copies it *) }  (** class kind in C++ *)
+                  moving an object of the class copies it *)
+        ; has_trivial_destructor: bool
+              (** destroying an object of the class runs no code: the class owns nothing it could
+                  release. An AST that does not record it reads as [false]. *)
+        ; has_costly_copy_constructor: bool
+              (** the class provides a copy constructor of its own that may cost more than copying a
+                  few members: it, or a function it calls, loops, recurses, allocates, throws, calls
+                  through a pointer or a virtual function, calls a function the translation unit
+                  does not define, copies more than 64 bytes at once, or runs more than 256
+                  statements and expressions. A defaulted or implicit copy constructor copies the
+                  bases and members, whose classes decide its cost. An AST that does not record it
+                  reads as [false]. *) }  (** class kind in C++ *)
     | JavaClassInfo of
         { kind: java_class_kind  (** class kind in Java *)
         ; loc: Location.t option

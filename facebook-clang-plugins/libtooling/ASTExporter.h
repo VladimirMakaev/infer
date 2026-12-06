@@ -342,6 +342,9 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   // The \c FullComment parent of the comment being dumped.
   const FullComment *FC;
 
+  // What a call to each function looked at by hasCostlyCopyConstructor runs.
+  llvm::DenseMap<const FunctionDecl *, unsigned> FunctionCosts;
+
   NamePrinter<ATDWriter> NamePrint;
 
  public:
@@ -397,6 +400,11 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   void dumpTypeOld(const Type *T);
   void dumpDeclRef(const Decl &Node);
   bool shouldSkipBodyOf(const FunctionDecl *D);
+  unsigned addCost(unsigned Cost, unsigned More);
+  unsigned stmtCost(const Stmt *S);
+  unsigned calleeCost(const FunctionDecl *FD);
+  unsigned functionCost(const FunctionDecl *FD);
+  bool hasCostlyCopyConstructor(const CXXRecordDecl *D);
   bool hasNodes(const DeclContext *DC);
   void dumpLookups(const DeclContext &DC);
   void dumpSelector(const Selector sel);
@@ -1944,6 +1952,168 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   }
 }
 
+// What a call runs is measured in statements and expressions, every call
+// inlined. A copy constructor is cheap when it runs at most MaxCopyCost of
+// them; a trivial copy or move of more than MaxTrivialCopyBytes, one cache
+// line, is not cheap.
+static constexpr unsigned MaxCopyCost = 256;
+static constexpr unsigned UnboundedCost = ~0U;
+static constexpr int64_t MaxTrivialCopyBytes = 64;
+
+template <class ATDWriter>
+unsigned ASTExporter<ATDWriter>::addCost(unsigned Cost, unsigned More) {
+  if (Cost == UnboundedCost || More == UnboundedCost ||
+      Cost + More > MaxCopyCost) {
+    return UnboundedCost;
+  }
+  return Cost + More;
+}
+
+template <class ATDWriter>
+unsigned ASTExporter<ATDWriter>::stmtCost(const Stmt *S) {
+  if (!S) {
+    return 0;
+  }
+  // what may run any number of times, allocates, throws, or runs code not in
+  // this translation unit
+  if (isa<ForStmt,
+          WhileStmt,
+          DoStmt,
+          CXXForRangeStmt,
+          ObjCForCollectionStmt,
+          GotoStmt,
+          IndirectGotoStmt,
+          AsmStmt,
+          ArrayInitLoopExpr,
+          CXXNewExpr,
+          CXXDeleteExpr,
+          CXXThrowExpr,
+          CXXDynamicCastExpr,
+          ObjCMessageExpr,
+          CoroutineBodyStmt,
+          CoroutineSuspendExpr>(S)) {
+    return UnboundedCost;
+  }
+  unsigned Cost = 1;
+  if (const auto *Call = dyn_cast<CallExpr>(S)) {
+    Cost = addCost(Cost, calleeCost(Call->getDirectCallee()));
+  } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(S)) {
+    // an array is constructed element by element
+    Cost = Construct->getType()->isArrayType()
+               ? UnboundedCost
+               : addCost(Cost, calleeCost(Construct->getConstructor()));
+  } else if (const auto *Inherited = dyn_cast<CXXInheritedCtorInitExpr>(S)) {
+    Cost = addCost(Cost, calleeCost(Inherited->getConstructor()));
+  } else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(S)) {
+    Cost = addCost(Cost, calleeCost(Bind->getTemporary()->getDestructor()));
+  } else if (const auto *DefaultArg = dyn_cast<CXXDefaultArgExpr>(S)) {
+    Cost = addCost(Cost, stmtCost(DefaultArg->getExpr()));
+  } else if (const auto *DefaultInit = dyn_cast<CXXDefaultInitExpr>(S)) {
+    Cost = addCost(Cost, stmtCost(DefaultInit->getExpr()));
+  } else if (const auto *Decls = dyn_cast<DeclStmt>(S)) {
+    // a local variable is destroyed at the end of its scope
+    for (const Decl *D : Decls->decls()) {
+      const auto *Var = dyn_cast<VarDecl>(D);
+      const CXXRecordDecl *Record =
+          Var ? Var->getType()->getAsCXXRecordDecl() : nullptr;
+      if (Var && Var->getType()->isArrayType()) {
+        Cost = UnboundedCost;
+      } else if (Record && Record->hasDefinition() &&
+                 !Record->hasTrivialDestructor()) {
+        Cost = addCost(Cost, calleeCost(Record->getDestructor()));
+      }
+    }
+  }
+  for (const Stmt *Child : S->children()) {
+    if (Cost == UnboundedCost) {
+      break;
+    }
+    Cost = addCost(Cost, stmtCost(Child));
+  }
+  return Cost;
+}
+
+template <class ATDWriter>
+unsigned ASTExporter<ATDWriter>::calleeCost(const FunctionDecl *FD) {
+  if (!FD) {
+    // a call through a pointer
+    return UnboundedCost;
+  }
+  if (FD->isNoReturn()) {
+    // the call does not come back, as on a failed assertion
+    return 1;
+  }
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(FD)) {
+    if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+        !Method->getParent()->hasAttr<FinalAttr>()) {
+      return UnboundedCost;
+    }
+    if (Method->isTrivial()) {
+      const auto *Ctor = dyn_cast<CXXConstructorDecl>(Method);
+      const CXXRecordDecl *Record = Method->getParent();
+      bool CopiesBytes = (Ctor && Ctor->isCopyOrMoveConstructor()) ||
+                         Method->isCopyAssignmentOperator() ||
+                         Method->isMoveAssignmentOperator();
+      if (CopiesBytes &&
+          (Record->isInvalidDecl() || Record->isDependentContext() ||
+           !Record->isCompleteDefinition() ||
+           Context.getTypeSizeInChars(Context.getTypeDeclType(Record))
+                   .getQuantity() > MaxTrivialCopyBytes)) {
+        return UnboundedCost;
+      }
+      return 1;
+    }
+  }
+  if (!FD->hasBody()) {
+    unsigned BuiltinID = FD->getBuiltinID();
+    return BuiltinID != 0 && Context.BuiltinInfo.isConst(BuiltinID)
+               ? 1
+               : UnboundedCost;
+  }
+  return functionCost(FD);
+}
+
+template <class ATDWriter>
+unsigned ASTExporter<ATDWriter>::functionCost(const FunctionDecl *FD) {
+  FD = FD->getCanonicalDecl();
+  auto Known = FunctionCosts.find(FD);
+  if (Known != FunctionCosts.end()) {
+    // a function reached again while it is being looked at is recursive
+    return Known->second;
+  }
+  FunctionCosts[FD] = UnboundedCost;
+  unsigned Cost = UnboundedCost;
+  const FunctionDecl *Definition = nullptr;
+  const Stmt *Body = FD->getBody(Definition);
+  // the code of a template is not looked at, only that of its instantiations
+  if (Body && !Definition->isDependentContext()) {
+    Cost = stmtCost(Body);
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(Definition)) {
+      for (const CXXCtorInitializer *Init : Ctor->inits()) {
+        Cost = addCost(Cost, stmtCost(Init->getInit()));
+      }
+    }
+  }
+  FunctionCosts[FD] = Cost;
+  return Cost;
+}
+
+// Whether a copy constructor that the class provides itself may do more than a
+// copy of a few members: it, or a function it calls, loops, recurses,
+// allocates, throws, calls through a pointer or a virtual function, calls a
+// function without a definition in this translation unit, makes a large
+// trivial copy, or runs more than MaxCopyCost statements and expressions.
+template <class ATDWriter>
+bool ASTExporter<ATDWriter>::hasCostlyCopyConstructor(const CXXRecordDecl *D) {
+  for (const auto *Ctor : D->ctors()) {
+    if (Ctor->isCopyConstructor() && Ctor->isUserProvided() &&
+        functionCost(Ctor) == UnboundedCost) {
+      return true;
+    }
+  }
+  return false;
+}
+
 template <class ATDWriter>
 bool ASTExporter<ATDWriter>::shouldSkipBodyOf(const FunctionDecl *D) {
   if (Options.skipBodiesPathRegex.empty()) {
@@ -2237,6 +2407,8 @@ int ASTExporter<ATDWriter>::CXXRecordDeclTupleSize() {
 //@atd   ~transitive_vbases : type_ptr list;
 //@atd   ~is_pod : bool;
 //@atd   ~is_trivially_copyable : bool;
+//@atd   ~has_trivial_destructor : bool;
+//@atd   ~has_costly_copy_constructor : bool;
 //@atd   ?destructor : decl_ref option;
 //@atd   ?lambda_call_operator : decl_ref option;
 //@atd   ~lambda_captures : lambda_capture_info list;
@@ -2271,13 +2443,16 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   bool HasTransitiveVBases = numTransitiveVBases > 0;
   bool IsPOD = D->isPOD();
   bool IsTriviallyCopyable = D->isTriviallyCopyable();
+  bool HasTrivialDestructor = D->hasTrivialDestructor();
+  bool HasCostlyCopyConstructor = hasCostlyCopyConstructor(D);
   const CXXDestructorDecl *DestructorDecl = D->getDestructor();
   const CXXMethodDecl *LambdaCallOperator = D->getLambdaCallOperator();
 
   auto I = D->captures_begin(), E = D->captures_end();
   ObjectScope Scope(OF,
                     0 + HasNonVBases + HasVBases + HasTransitiveVBases + IsPOD +
-                        IsTriviallyCopyable + (bool)DestructorDecl +
+                        IsTriviallyCopyable + HasTrivialDestructor +
+                        HasCostlyCopyConstructor + (bool)DestructorDecl +
                         (bool)LambdaCallOperator + (I != E));
 
   if (HasNonVBases) {
@@ -2303,6 +2478,8 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   }
   OF.emitFlag("is_pod", IsPOD);
   OF.emitFlag("is_trivially_copyable", IsTriviallyCopyable);
+  OF.emitFlag("has_trivial_destructor", HasTrivialDestructor);
+  OF.emitFlag("has_costly_copy_constructor", HasCostlyCopyConstructor);
 
   if (DestructorDecl) {
     OF.emitTag("destructor");

@@ -651,6 +651,84 @@ let is_pointer_free tenv typ =
   aux Typ.Name.Set.empty typ
 
 
+(* A copy of a view moves at most this many scalars: one cache line of 8-byte words. *)
+let max_view_scalars = 8
+
+(* what a copy moves, each array element counted, at most [max_view_scalars] *)
+type view_layout = {scalars: int; reaches_pointer: bool}
+
+let is_cheap_to_copy_view tenv typ =
+  (* Each class is visited at most once per query, and [None], for a class that is unknown, cyclic,
+     over the bound or costly to copy, is remembered as well, so the query is linear in the number
+     of classes. *)
+  let memo = Typ.Name.Hash.create 16 in
+  let bounded layout = Option.some_if (layout.scalars <= max_view_scalars) layout in
+  let add acc field =
+    bounded
+      { scalars= acc.scalars + field.scalars
+      ; reaches_pointer= acc.reaches_pointer || field.reaches_pointer }
+  in
+  let rec of_typ {Typ.desc} =
+    match desc with
+    | Tptr _ ->
+        Some {scalars= 1; reaches_pointer= true}
+    | Tint _ | Tfloat _ ->
+        Some {scalars= 1; reaches_pointer= false}
+    | Tarray {elt; length= Some length} ->
+        let open IOption.Let_syntax in
+        let* elt = of_typ elt in
+        let* length = IntLit.to_int length in
+        bounded {elt with scalars= elt.scalars * length}
+    | Tstruct name ->
+        of_class name
+    | Tarray {length= None} | Tvoid | Tfun _ | TVar _ ->
+        None
+  and of_class name =
+    match Typ.Name.Hash.find_opt memo name with
+    | Some layout ->
+        layout
+    | None ->
+        (* a class reached again before its layout is known is on a cycle *)
+        Typ.Name.Hash.replace memo name None ;
+        let layout = layout_of_class name in
+        Typ.Name.Hash.replace memo name layout ;
+        layout
+  and layout_of_class name =
+    match lookup tenv name with
+    | Some
+        {fields; supers; class_info= CppClassInfo {has_costly_copy_constructor= false}; dummy= false}
+      ->
+        (* [fields] already holds the data members a C++ class inherits; a base is visited for its
+           own copy constructor *)
+        if List.for_all supers ~f:(fun super -> Option.is_some (of_class super)) then
+          of_fields {scalars= 0; reaches_pointer= false} fields
+        else None
+    | _ ->
+        None
+  and of_fields acc = function
+    | [] ->
+        Some acc
+    | ({typ} : Struct.field) :: fields -> (
+      (* stop at the first field that is costly or goes over the bound *)
+      match Option.bind (of_typ typ) ~f:(add acc) with
+      | Some acc ->
+          of_fields acc fields
+      | None ->
+          None )
+  in
+  match typ.Typ.desc with
+  | Tstruct name -> (
+    match lookup tenv name with
+    | Some {class_info= CppClassInfo {has_trivial_destructor= true}; dummy= false} ->
+        (* a destructor that runs no code means every base and by-value member has one too, so
+           nothing reached below owns storage either *)
+        Option.exists (of_class name) ~f:(fun {reaches_pointer} -> reaches_pointer)
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
 let has_no_move_operations tenv {Typ.desc} =
   match desc with
   | Tstruct name -> (
