@@ -2147,6 +2147,41 @@ module ProcDescBridge = struct
       Cfg.create_proc_desc cfgs attributes |> ignore
 
 
+  (* The clang frontend loads into the dummy identifier [_] a value it discards, such as the object
+     a destructor injected at the end of a scope is called on, and the analyses skip such a load.
+     Textual names every loaded identifier, so this is an interpretation rule: a C load of a
+     struct-typed variable whose identifier no instruction reads is read back as a discarded load.
+     It is not applied to other unread loads, which clang does make into normal identifiers (an
+     unread [*&this], a scalar local that liveness counts as read). An explicit marker for a
+     discarded load in Textual would carry this without the rule. *)
+  let discard_unread_loads pdesc =
+    let read =
+      SilProcdesc.fold_instrs pdesc ~init:SilIdent.Set.empty ~f:(fun read _ (instr : Sil.instr) ->
+          let exps =
+            match instr with
+            | Load {e} ->
+                [e]
+            | Call (_, e, args, _, _) ->
+                e :: List.map ~f:fst args
+            | Metadata (ExitScope _) ->
+                []
+            | _ ->
+                Sil.exps_of_instr instr
+          in
+          List.fold exps ~init:read ~f:(fun read e ->
+              Sequence.fold (SilExp.free_vars e) ~init:read ~f:(fun read id ->
+                  SilIdent.Set.add id read ) ) )
+    in
+    SilProcdesc.replace_instrs pdesc ~f:(fun _ (instr : Sil.instr) ->
+        match instr with
+        | Load ({id; e= Lvar _; typ= {desc= Tstruct _}} as load) when not (SilIdent.Set.mem id read)
+          ->
+            Load {load with id= SilIdent.create_none ()}
+        | _ ->
+            instr )
+    |> ignore
+
+
   (* As the clang frontend does, record in [globals] the declared type of each global array or
      struct the procedure names: BufferOverrun reads it to see a global array as an array. The
      initializer of a global does not record that global: the frontend defines it there rather than
@@ -2401,6 +2436,7 @@ module ProcDescBridge = struct
     if Lang.is_c lang || Lang.equal lang Java then
       List.iter nodes ~f:(fun (node : Node.t) -> set_succs (Hashtbl.find node_map node.label.value))
     else Hashtbl.iter (fun _ data -> set_succs data) node_map ;
+    if Lang.is_c lang then discard_unread_loads pdesc ;
     if Lang.is_c lang then add_globals lang decls_env pdesc
 end
 
