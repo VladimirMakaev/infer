@@ -1,5 +1,20 @@
 /* @generated */
 digraph cfg {
+"immediate_construction#1970171057.55153574bac73d3e_1" [label="1: Start immediate_construction\nFormals: \nLocals:  0$?%__sil_tmp__temp_construct_n$0:squared \n  " color=yellow style=filled]
+	
+
+	 "immediate_construction#1970171057.55153574bac73d3e_1" -> "immediate_construction#1970171057.55153574bac73d3e_3" ;
+"immediate_construction#1970171057.55153574bac73d3e_2" [label="2: Exit immediate_construction \n  " color=yellow style=filled]
+	
+
+"immediate_construction#1970171057.55153574bac73d3e_3" [label="3:  Return Stmt \n   n$1=_fun_squared::squared(&0$?%__sil_tmp__temp_construct_n$0:squared*,3:int) constant_evaluated [line 20, column 51]\n  n$2=_fun_use_squared(&0$?%__sil_tmp__temp_construct_n$0:squared) [line 20, column 39]\n " shape="box"]
+	
+
+	 "immediate_construction#1970171057.55153574bac73d3e_3" -> "immediate_construction#1970171057.55153574bac73d3e_4" ;
+"immediate_construction#1970171057.55153574bac73d3e_4" [label="4:  Return Stmt \n   *&return:int=n$2 [line 20, column 32]\n " shape="box"]
+	
+
+	 "immediate_construction#1970171057.55153574bac73d3e_4" -> "immediate_construction#1970171057.55153574bac73d3e_2" ;
 "immediate_invocation#623818096180.f10475d1c9f56704_1" [label="1: Start immediate_invocation\nFormals: \nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -11,6 +26,44 @@ digraph cfg {
 	
 
 	 "immediate_invocation#623818096180.f10475d1c9f56704_3" -> "immediate_invocation#623818096180.f10475d1c9f56704_2" ;
+"make_pair_of#18394660765360722805.03c72922ad17e464_1" [label="1: Start make_pair_of\nFormals:  x:int __return_param:pair_of*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "make_pair_of#18394660765360722805.03c72922ad17e464_1" -> "make_pair_of#18394660765360722805.03c72922ad17e464_3" ;
+"make_pair_of#18394660765360722805.03c72922ad17e464_2" [label="2: Exit make_pair_of \n  " color=yellow style=filled]
+	
+
+"make_pair_of#18394660765360722805.03c72922ad17e464_3" [label="3:  Return Stmt \n   n$0=*&__return_param:pair_of* [line 27, column 41]\n " shape="box"]
+	
+
+	 "make_pair_of#18394660765360722805.03c72922ad17e464_3" -> "make_pair_of#18394660765360722805.03c72922ad17e464_4" ;
+"make_pair_of#18394660765360722805.03c72922ad17e464_4" [label="4:  Return Stmt \n   n$1=*&x:int [line 27, column 49]\n  *n$0.first:int=n$1 [line 27, column 48]\n  n$2=*&x:int [line 27, column 52]\n  *n$0.second:int=(n$2 + 1) [line 27, column 48]\n " shape="box"]
+	
+
+	 "make_pair_of#18394660765360722805.03c72922ad17e464_4" -> "make_pair_of#18394660765360722805.03c72922ad17e464_5" ;
+"make_pair_of#18394660765360722805.03c72922ad17e464_5" [label="5:  Return Stmt \n  " shape="box"]
+	
+
+	 "make_pair_of#18394660765360722805.03c72922ad17e464_5" -> "make_pair_of#18394660765360722805.03c72922ad17e464_2" ;
+"runtime_construction#161925577251.773f25cfb118a240_1" [label="1: Start runtime_construction\nFormals:  x:int\nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:pair_of \n  " color=yellow style=filled]
+	
+
+	 "runtime_construction#161925577251.773f25cfb118a240_1" -> "runtime_construction#161925577251.773f25cfb118a240_3" ;
+"runtime_construction#161925577251.773f25cfb118a240_2" [label="2: Exit runtime_construction \n  " color=yellow style=filled]
+	
+
+"runtime_construction#161925577251.773f25cfb118a240_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:pair_of); [line 30, column 42]\n  n$1=*&x:int [line 30, column 55]\n  n$3=_fun_make_pair_of(n$1:int,&0$?%__sil_tmpSIL_materialize_temp__n$0:pair_of*) assign_last [line 30, column 42]\n " shape="box"]
+	
+
+	 "runtime_construction#161925577251.773f25cfb118a240_3" -> "runtime_construction#161925577251.773f25cfb118a240_4" ;
+"runtime_construction#161925577251.773f25cfb118a240_4" [label="4:  Return Stmt \n   n$4=*&0$?%__sil_tmpSIL_materialize_temp__n$0.second:int [line 30, column 42]\n " shape="box"]
+	
+
+	 "runtime_construction#161925577251.773f25cfb118a240_4" -> "runtime_construction#161925577251.773f25cfb118a240_5" ;
+"runtime_construction#161925577251.773f25cfb118a240_5" [label="5:  Return Stmt \n   *&return:int=n$4 [line 30, column 35]\n " shape="box"]
+	
+
+	 "runtime_construction#161925577251.773f25cfb118a240_5" -> "runtime_construction#161925577251.773f25cfb118a240_2" ;
 "square#7773060727202749708.939abda1a5ef10b8_1" [label="1: Start square\nFormals:  x:int\nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -26,4 +79,19 @@ digraph cfg {
 	
 
 	 "square#7773060727202749708.939abda1a5ef10b8_4" -> "square#7773060727202749708.939abda1a5ef10b8_2" ;
+"squared#squared#{1450489202166768.f6fbeedd46b60706_1" [label="1: Start squared::squared\nFormals:  this:squared* x:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "squared#squared#{1450489202166768.f6fbeedd46b60706_1" -> "squared#squared#{1450489202166768.f6fbeedd46b60706_3" ;
+"squared#squared#{1450489202166768.f6fbeedd46b60706_2" [label="2: Exit squared::squared \n  " color=yellow style=filled]
+	
+
+"squared#squared#{1450489202166768.f6fbeedd46b60706_3" [label="3:  Constructor Init \n   n$1=*&this:squared* [line 14, column 30]\n " shape="box"]
+	
+
+	 "squared#squared#{1450489202166768.f6fbeedd46b60706_3" -> "squared#squared#{1450489202166768.f6fbeedd46b60706_4" ;
+"squared#squared#{1450489202166768.f6fbeedd46b60706_4" [label="4:  Constructor Init \n   n$2=*&x:int [line 14, column 36]\n  n$3=*&x:int [line 14, column 40]\n  *n$1.value:int=(n$2 * n$3) [line 14, column 30]\n " shape="box"]
+	
+
+	 "squared#squared#{1450489202166768.f6fbeedd46b60706_4" -> "squared#squared#{1450489202166768.f6fbeedd46b60706_2" ;
 }
