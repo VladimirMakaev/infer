@@ -2406,9 +2406,13 @@ module ProcDescBridge = struct
      Textual names every loaded identifier, so this is an interpretation rule: a C load of a
      struct-typed variable whose identifier no instruction reads is read back as a discarded load.
      It is not applied to other unread loads, which clang does make into normal identifiers (an
-     unread [*&this], a scalar local that liveness counts as read). An explicit marker for a
-     discarded load in Textual would carry this without the rule. *)
-  let discard_unread_loads pdesc =
+     unread [*&this], a scalar local that liveness counts as read). The Java frontend dereferences
+     an object or an array it is about to use, the receiver of a virtual call or the array of a
+     length or an element, with such a load, [_=*n], which Cost does not count: a Java load of an
+     object or array type from an identifier, whose identifier no instruction reads, is read back
+     as discarded too. A Java value is a reference or a scalar, so no other Java load has such a
+     type. An explicit marker for a discarded load in Textual would carry this without the rule. *)
+  let discard_unread_loads lang pdesc =
     let read =
       SilProcdesc.fold_instrs pdesc ~init:SilIdent.Set.empty ~f:(fun read _ (instr : Sil.instr) ->
           let exps =
@@ -2428,8 +2432,11 @@ module ProcDescBridge = struct
     in
     SilProcdesc.replace_instrs pdesc ~f:(fun _ (instr : Sil.instr) ->
         match instr with
-        | Load ({id; e= Lvar _; typ= {desc= Tstruct _}} as load) when not (SilIdent.Set.mem id read)
-          ->
+        | Load ({id; e= Lvar _; typ= {desc= Tstruct _}} as load)
+          when Lang.is_c lang && not (SilIdent.Set.mem id read) ->
+            Load {load with id= SilIdent.create_none ()}
+        | Load ({id; e= Var _; typ= {desc= Tstruct _ | Tarray _}} as load)
+          when Lang.equal lang Java && not (SilIdent.Set.mem id read) ->
             Load {load with id= SilIdent.create_none ()}
         | _ ->
             instr )
@@ -2705,7 +2712,7 @@ module ProcDescBridge = struct
     if Lang.is_c lang || Lang.equal lang Java then
       List.iter nodes ~f:(fun (node : Node.t) -> set_succs (Hashtbl.find node_map node.label.value))
     else Hashtbl.iter (fun _ data -> set_succs data) node_map ;
-    if Lang.is_c lang then discard_unread_loads pdesc ;
+    if Lang.is_c lang || Lang.equal lang Java then discard_unread_loads lang pdesc ;
     if Lang.is_c lang then add_globals lang decls_env pdesc
 end
 
