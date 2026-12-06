@@ -8,12 +8,12 @@
 
 .source_file = "lambda.cpp" @?
 
-declare .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(.lvalue_reference *`lambda_lambda.cpp:14_HASH`, int) : int
+declare .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(.reference .lvalue_reference *`lambda_lambda.cpp:14_HASH`, int) : int
 
-declare .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(.lvalue_reference *`lambda_lambda.cpp:9_HASH`, int) : int
+declare .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(.reference .lvalue_reference *`lambda_lambda.cpp:9_HASH`, int) : int
 
 type `lambda_lambda.cpp:14_HASH` = .annot = "Cpp-Class" .trivially_copyable {
-__anon_field_0: .lvalue_reference *int}
+__anon_field_0: .reference .lvalue_reference *int}
 
 type `lambda_lambda.cpp:9_HASH` = .annot = "Cpp-Class" .trivially_copyable {
 }

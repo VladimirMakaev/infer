@@ -439,7 +439,11 @@ module TypBridge = struct
     let has_rust_ref = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_reference in
     let has_rust_const = List.exists outermost_ptr_attrs ~f:Textual.Attr.is_rust_const in
     let is_const = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_const || has_rust_const in
-    let is_reference = has_rust_ref in
+    (* [.reference]: a reference in the source, as clang records it; a Rust reference says it
+       with its pointer kind *)
+    let is_reference =
+      has_rust_ref || List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_reference
+    in
     (* the qualifiers of a pointer itself are also written as its attributes, as in
        [*.restrict *int] *)
     let is_volatile = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_volatile in

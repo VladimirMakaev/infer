@@ -8,7 +8,7 @@
 
 .source_file = "sizeof_pack.cpp" @?
 
-declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(.lvalue_reference *.constant int, .lvalue_reference *.constant int, .lvalue_reference *.constant int) : int
+declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(.reference .lvalue_reference *.constant int, .reference .lvalue_reference *.constant int, .reference .lvalue_reference *.constant int) : int
 
 define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`() : int { @[16:1]
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: .tmp = "1" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: .tmp = "2" .constant int
@@ -36,7 +36,7 @@ define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`(
       
 } @[16:54]
 
-define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .const_pointee .lvalue_reference *.constant int, `ts{1}`: .const_pointee .lvalue_reference *.constant int, `ts{2}`: .const_pointee .lvalue_reference *.constant int) : int { @[9:1]
+define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>" `count_args<int,_int,_int>{3795761207696761655}`(ts: .reference .const_pointee .lvalue_reference *.constant int, `ts{1}`: .reference .const_pointee .lvalue_reference *.constant int, `ts{2}`: .reference .const_pointee .lvalue_reference *.constant int) : int { @[9:1]
   #node_1: @[9:1]
       jmp node_5, node_6 @[9:1]
       

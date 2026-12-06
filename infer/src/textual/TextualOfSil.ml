@@ -246,12 +246,13 @@ module TypBridge = struct
 
 
   (* the qualifiers of [typ] itself that are written before each occurrence of a type, as in
-     [*.constant int]: [.constant], [.volatile] and [.restrict] *)
+     [*.constant int]: [.constant], [.volatile], [.restrict] and [.reference] *)
   let qualifiers ({quals} : SilTyp.t) =
     let flag cond attr = if cond then [attr] else [] in
     flag (SilTyp.is_const quals) Attr.mk_const
     @ flag (SilTyp.is_volatile quals) Attr.mk_volatile
     @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
+    @ flag (SilTyp.is_reference_on_source quals) Attr.mk_reference
 
 
   (* [prototypes]: write a function type with its prototype, as a template argument needs to name
@@ -320,6 +321,13 @@ module TypBridge = struct
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
 
+  (* the type of a formal or a result in a declaration made from a call: its [.reference], which
+     the reader gives the call's argument, as clang gives it the argument's type *)
+  let annotated_of_sil_with_reference ({quals} as typ : SilTyp.t) =
+    let attributes = if SilTyp.is_reference_on_source quals then [Attr.mk_reference] else [] in
+    {Typ.typ= of_sil typ; attributes}
+
+
   (* [typ] without [.constant] at any depth *)
   let rec without_const (typ : Typ.t) : Typ.t =
     let keep = List.filter ~f:(fun attr -> not (Attr.is_const attr)) in
@@ -342,7 +350,9 @@ module TypBridge = struct
   (* the type of an argument as a formal of the declaration a call site makes: an actual's
      [const] says nothing about the callee's formal, and Pulse leaves the const pointee of an
      unknown callee's argument untouched *)
-  let call_site_formal_of_sil typ = of_sil typ |> without_const |> mk_without_attributes
+  let call_site_formal_of_sil typ =
+    {(annotated_of_sil_with_reference typ) with typ= of_sil typ |> without_const}
+
 
   (* the qualifiers of [typ] itself, as the attributes of a declaration of that type; TextualSil
      reads them back *)
@@ -351,6 +361,7 @@ module TypBridge = struct
     flag (SilTyp.is_const quals) Attr.mk_const
     @ flag (SilTyp.is_volatile quals) Attr.mk_volatile
     @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
+    @ flag (SilTyp.is_reference_on_source quals) Attr.mk_reference
 end
 
 (* a template argument is the type of a specialization's name: its qualifiers and a function
@@ -460,7 +471,8 @@ module ProcDeclBridge = struct
 
   let of_sil ?(call_site = false) (pname : SilProcname.t) ret_typ args_typ =
     let formal_of_sil =
-      if call_site then TypBridge.call_site_formal_of_sil else TypBridge.annotated_of_sil
+      if call_site then TypBridge.call_site_formal_of_sil
+      else TypBridge.annotated_of_sil_with_reference
     in
     let module Procname = SilProcname in
     match pname with
@@ -509,7 +521,7 @@ module ProcDeclBridge = struct
         in
         { qualified_name
         ; formals_types= Some (List.map ~f:formal_of_sil args_typ)
-        ; result_type= TypBridge.annotated_of_sil ret_typ
+        ; result_type= TypBridge.annotated_of_sil_with_reference ret_typ
         ; attributes }
     | ObjC_Cpp objc_cpp ->
         let class_name = Procname.ObjC_Cpp.get_class_type_name objc_cpp |> TypeNameBridge.of_sil in
@@ -518,7 +530,7 @@ module ProcDeclBridge = struct
         let qualified_name : QualifiedProcName.t = {enclosing_class; name; metadata= None} in
         { qualified_name
         ; formals_types= Some (List.map ~f:formal_of_sil args_typ)
-        ; result_type= TypBridge.annotated_of_sil ret_typ
+        ; result_type= TypBridge.annotated_of_sil_with_reference ret_typ
         ; attributes }
     | _ ->
         unsupported "procedure name %a" Procname.describe pname
@@ -591,7 +603,13 @@ let procdecl_of_procdesc pdesc =
   in
   (* the qualifiers of the procedure's own formals and result *)
   let with_quals (annotated : Typ.annotated) sil_typ =
-    {annotated with attributes= annotated.attributes @ TypBridge.quals_attributes sil_typ}
+    let quals =
+      List.filter (TypBridge.quals_attributes sil_typ) ~f:(fun (qual : Attr.t) ->
+          not
+            (List.exists annotated.attributes ~f:(fun (attr : Attr.t) ->
+                 String.equal attr.name qual.name ) ) )
+    in
+    {annotated with attributes= annotated.attributes @ quals}
   in
   let procdecl =
     let formals = SilProcdesc.get_pvar_formals pdesc |> List.map ~f:snd in

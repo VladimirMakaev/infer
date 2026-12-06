@@ -434,6 +434,12 @@ module Attr : sig
 
   val mk_volatile : t
 
+  val mk_reference : t
+  (** [.reference]: the type is a reference in the source (Typ.quals.is_reference), as clang records
+      for [T&] and [T&&]; the pointer kind alone does not say it *)
+
+  val is_reference : t -> bool
+
   val is_volatile : t -> bool
 
   val mk_restrict : t
