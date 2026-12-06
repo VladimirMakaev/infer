@@ -30,8 +30,31 @@ let unsupported fmt = F.kasprintf (fun msg -> raise (Unsupported msg)) fmt
 module LocationBridge = struct
   open Location
 
-  let of_sil ({line; col} : BaseLocation.t) =
-    if Int.(line = -1 && col = -1) then Unknown else Known {line; col}
+  (* the file of the procedure being converted, which the reader gives the locations of its code *)
+  let procedure_file : SilSourceFile.t option ref = ref None
+
+  let with_procedure_file file ~f =
+    procedure_file := Some file ;
+    Exn.protect ~f ~finally:(fun () -> procedure_file := None)
+
+
+  (* A location in a macro expansion keeps the line SIL records for the expansion. Textual names no
+     file for it: it reads back as the file of the procedure, so it is written only when that is
+     the file SIL records for the expansion. *)
+  let of_sil ({line; col; macro_file_opt; macro_line} : BaseLocation.t) =
+    if Int.(line = -1 && col = -1) then Unknown
+    else
+      match macro_file_opt with
+      | Some macro_file when Option.exists !procedure_file ~f:(SilSourceFile.equal macro_file) ->
+          Macro {line; col; macro_line}
+      | Some macro_file ->
+          L.debug Capture Medium
+            "Textual conversion: the macro expansion at %d:%d is written without its line (it is \
+             in %a, which the location does not read back with)@\n"
+            line col SilSourceFile.pp macro_file ;
+          Known {line; col}
+      | None ->
+          Known {line; col}
 end
 
 module VarNameBridge = struct
@@ -1517,7 +1540,9 @@ module ProcDescBridge = struct
             Option.some_if
               (not (String.equal (Mangled.to_string name) (Mangled.to_string_full name)))
               name ) )
-      ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc)
+      ~f:(fun () ->
+        LocationBridge.with_procedure_file (SilProcdesc.get_loc pdesc).BaseLocation.file
+          ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc ) )
 end
 
 module ModuleBridge = struct

@@ -55,23 +55,34 @@ end
 
 module Location = struct
   module T = struct
-    type t = Known of {line: int; col: int} | Unknown [@@deriving compare]
+    type t =
+      | Known of {line: int; col: int}
+      | Unknown
+      | Macro of {line: int; col: int; macro_line: int}
+    [@@deriving compare]
   end
 
   include T
 
   let known ~line ~col = Known {line; col}
 
-  let decr_line = function Unknown -> Unknown | Known {line; col} -> Known {line= line - 1; col}
+  let decr_line = function
+    | Unknown ->
+        Unknown
+    | Known {line; col} ->
+        Known {line= line - 1; col}
+    | Macro {line; col; macro_line} ->
+        Macro {line= line - 1; col; macro_line}
+
 
   let pp fmt = function
-    | Known {line; col} ->
+    | Known {line; col} | Macro {line; col} ->
         F.fprintf fmt "line %d, column %d" line col
     | Unknown ->
         F.fprintf fmt "<unknown location>"
 
 
-  let is_known = function Known _ -> true | Unknown -> false
+  let is_known = function Known _ | Macro _ -> true | Unknown -> false
 
   let pp_optional show_location fmt loc =
     if show_location then
@@ -80,13 +91,17 @@ module Location = struct
           F.fprintf fmt " @%d" line
       | Known {line; col} ->
           F.fprintf fmt " @@[%d:%d]" line col
+      | Macro {line; col= -1; macro_line} ->
+          F.fprintf fmt " @@%d@@%d" line macro_line
+      | Macro {line; col; macro_line} ->
+          F.fprintf fmt " @@[%d:%d@@%d]" line col macro_line
       | Unknown ->
           F.fprintf fmt " @@?"
     else ()
 
 
   let pp_line fmt = function
-    | Known {line} ->
+    | Known {line} | Macro {line} ->
         F.fprintf fmt "line %d" line
     | Unknown ->
         F.fprintf fmt "<unknown line>"

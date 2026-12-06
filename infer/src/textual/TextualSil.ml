@@ -39,8 +39,13 @@ module LocationBridge = struct
         match SourceFile.annotation sourcefile textual_line with
         | Some (Known {line; col}) ->
             BaseLocation.{line; col; file; macro_file_opt= None; macro_line= -1}
+        | Some (Macro {line; col; macro_line}) ->
+            (* the expansion is in the file of the location, as Textual names no other *)
+            BaseLocation.{line; col; file; macro_file_opt= Some file; macro_line}
         | Some Unknown | None ->
             BaseLocation.none file )
+    | Macro {line; col; macro_line} ->
+        BaseLocation.{line; col; file; macro_file_opt= Some file; macro_line}
     | Known {line; col} -> (
       match SourceFile.line_map sourcefile with
       | None ->
@@ -2245,7 +2250,7 @@ module ProcDescBridge = struct
       let name_loc = procdecl.qualified_name.name.loc in
       let header_annotated =
         match name_loc with
-        | Known {line} ->
+        | Known {line} | Macro {line} ->
             Option.is_some (SourceFile.annotation sourcefile line)
         | Unknown ->
             false
@@ -2620,7 +2625,11 @@ module ModuleBridge = struct
     else
       let loc = pdesc.procdecl.qualified_name.name.loc in
       let located (err : transform_error) =
-        match err.loc with Location.Unknown -> {err with loc} | Location.Known _ -> err
+        match err.loc with
+        | Location.Unknown ->
+            {err with loc}
+        | Location.Known _ | Location.Macro _ ->
+            err
       in
       match ProcDescBridge.to_sil lang decls_env cfgs pdesc with
       | () ->

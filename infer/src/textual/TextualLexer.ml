@@ -27,7 +27,8 @@ let lex_error (lexbuf : Sedlexing.lexbuf) =
 
 
 (* The location annotations the printer writes at the end of each construct ([@[line:col]],
-   [@line], [@?]; see [Textual.Location.pp_optional]) produce no token. Each one is recorded
+   [@line], [@?], and in a macro expansion [@[line:col@macro_line]] and [@line@macro_line]; see
+   [Textual.Location.pp_optional]) produce no token. Each one is recorded
    against the line of the .sil file it ends, for [TextualParser] to hand to the source file. *)
 let annotations : Textual.Location.t IInt.Hash.t = IInt.Hash.create 64
 
@@ -39,6 +40,16 @@ let record_annotation (lexbuf : Sedlexing.lexbuf) location =
 let annotation_numbers lexeme =
   String.filter lexeme ~f:(fun c -> Char.is_digit c || Char.equal c ':')
   |> String.split ~on:':' |> List.map ~f:Int.of_string
+
+
+(* [@[line:col@macro_line]] or [@line@macro_line]: the location of a construct in a macro expansion
+   and the line SIL records for the expansion, which is [-1] when clang gives none *)
+let macro_annotation_numbers lexeme =
+  String.chop_prefix_if_exists lexeme ~prefix:"@"
+  |> String.filter ~f:(fun c ->
+      Char.is_digit c || Char.equal c ':' || Char.equal c '@' || Char.equal c '-' )
+  |> String.split_on_chars ~on:[':'; '@']
+  |> List.map ~f:Int.of_string
 
 
 let textual_keywords =
@@ -231,6 +242,20 @@ let build_mainlex keywords =
         mainlex lexbuf
     | "/*" ->
         comment lexbuf
+    | "@[", Plus digit, ":", Plus digit, "@", Opt "-", Plus digit, "]" ->
+        ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line; col; macro_line] ->
+            record_annotation lexbuf (Textual.Location.Macro {line; col; macro_line})
+        | _ ->
+            () ) ;
+        mainlex lexbuf
+    | "@", Plus digit, "@", Opt "-", Plus digit ->
+        ( match macro_annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
+        | [line; macro_line] ->
+            record_annotation lexbuf (Textual.Location.Macro {line; col= -1; macro_line})
+        | _ ->
+            () ) ;
+        mainlex lexbuf
     | "@[", Plus digit, ":", Plus digit, "]" ->
         ( match annotation_numbers (SedlexingEncoding.lexeme lexbuf) with
         | [line; col] ->

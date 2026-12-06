@@ -213,7 +213,7 @@ module TextualFile = struct
     match loc with
     | Unknown ->
         None
-    | Known {line} ->
+    | Known {line} | Macro {line} ->
         List.find_map module_.decls ~f:(function
           | Textual.Module.Proc
               ({procdecl= {qualified_name= {name= {loc= Known {line= first}}}}; exit_loc} as pdesc)

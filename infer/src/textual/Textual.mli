@@ -26,7 +26,14 @@ val is_plain_ident : string -> bool
     the printer writes any other name between backquotes, which reads back as the exact name *)
 
 module Location : sig
-  type t = Known of {line: int; col: int} | Unknown [@@deriving compare]
+  type t =
+    | Known of {line: int; col: int}
+    | Unknown
+    | Macro of {line: int; col: int; macro_line: int}
+        (** a location in the expansion of a macro: [line] and [col] as for [Known], and the line
+            SIL records for the expansion (its [Location.macro_line]), written
+            [@[line:col@macro_line]] in a location annotation *)
+  [@@deriving compare]
 
   val known : line:int -> col:int -> t
 
