@@ -2471,6 +2471,291 @@ module Module = struct
         L.die InternalError "source_language attribute is either missing or has no value"
 
 
+  (* Procedure metadata (QualifiedProcName.metadata): the language of a callee and its
+     Objective-C method kind, which the Swift frontend gives the Objective-C methods a Swift
+     procedure calls. The grammar has no place for it on a call: it is written as the attributes
+     [.lang] and [.method_kind] of the callee's declaration, and read back into every use of the
+     name. A name has one metadata value in a module; uses that disagree are an error. *)
+
+  let lang_attr_name = "lang"
+
+  let method_kind_attr_name = "method_kind"
+
+  let all_langs : Lang.t list = [C; Hack; Java; Python; Rust; Swift; ObjectiveC]
+
+  let metadata_attributes ({lang; method_kind} : QualifiedProcName.proc_metadata) =
+    let attr name value : Attr.t = {name; values= [value]; params= []; loc= Location.Unknown} in
+    Option.to_list (Option.map lang ~f:(fun lang -> attr lang_attr_name (Lang.to_string lang)))
+    @ Option.to_list
+        (Option.map method_kind ~f:(fun (kind : QualifiedProcName.method_kind) ->
+             attr method_kind_attr_name
+               (match kind with ClassMethod -> "class" | InstanceMethod -> "instance") ) )
+
+
+  let is_metadata_attribute ({name} : Attr.t) =
+    String.equal name lang_attr_name || String.equal name method_kind_attr_name
+
+
+  (* the attributes of a declaration that give its metadata, or an error message *)
+  let metadata_of_attributes attributes : (QualifiedProcName.proc_metadata option, string) result =
+    let value name =
+      List.filter_map attributes ~f:(fun ({name= name'; values} : Attr.t) ->
+          if String.equal name name' then Some values else None )
+    in
+    let one name ~f =
+      match value name with
+      | [] ->
+          Ok None
+      | [[v]] -> (
+        match f v with
+        | Some x ->
+            Ok (Some x)
+        | None ->
+            Error (F.asprintf "unknown value %S of .%s" v name) )
+      | _ ->
+          Error (F.asprintf ".%s must be given once, with one value" name)
+    in
+    let lang_of v = List.find all_langs ~f:(fun lang -> String.equal (Lang.to_string lang) v) in
+    let kind_of = function
+      | "class" ->
+          Some QualifiedProcName.ClassMethod
+      | "instance" ->
+          Some QualifiedProcName.InstanceMethod
+      | _ ->
+          None
+    in
+    match (one lang_attr_name ~f:lang_of, one method_kind_attr_name ~f:kind_of) with
+    | Error msg, _ | _, Error msg ->
+        Error msg
+    | Ok None, Ok None ->
+        Ok None
+    | Ok lang, Ok method_kind ->
+        Ok (Some {QualifiedProcName.lang; method_kind})
+
+
+  (* [f] applied to the name of every procedure the module declares, defines or calls *)
+  let map_proc_names ~f module_ =
+    let rec map_exp (exp : Exp.t) : Exp.t =
+      match exp with
+      | Var _ | Lvar _ | Const _ | Typ _ ->
+          exp
+      | Load r ->
+          Load {r with exp= map_exp r.exp}
+      | Field r ->
+          Field {r with exp= map_exp r.exp}
+      | Index (exp1, exp2) ->
+          Index (map_exp exp1, map_exp exp2)
+      | If {cond; then_; else_} ->
+          If {cond= map_bexp cond; then_= map_exp then_; else_= map_exp else_}
+      | Call r ->
+          Call {r with proc= f r.proc; args= List.map r.args ~f:map_exp}
+      | Closure r ->
+          Closure {r with proc= f r.proc; captured= List.map r.captured ~f:map_exp}
+      | Apply {closure; args} ->
+          Apply {closure= map_exp closure; args= List.map args ~f:map_exp}
+    and map_bexp (bexp : BoolExp.t) : BoolExp.t =
+      match bexp with
+      | Exp exp ->
+          Exp (map_exp exp)
+      | Not bexp ->
+          Not (map_bexp bexp)
+      | And (bexp1, bexp2) ->
+          And (map_bexp bexp1, map_bexp bexp2)
+      | Or (bexp1, bexp2) ->
+          Or (map_bexp bexp1, map_bexp bexp2)
+    in
+    let map_instr (instr : Instr.t) : Instr.t =
+      match instr with
+      | Load r ->
+          Load {r with exp= map_exp r.exp}
+      | Store r ->
+          Store {r with exp1= map_exp r.exp1; exp2= map_exp r.exp2}
+      | Prune r ->
+          Prune {r with exp= map_exp r.exp}
+      | Let r ->
+          Let {r with exp= map_exp r.exp}
+    in
+    let rec map_terminator (term : Terminator.t) : Terminator.t =
+      match term with
+      | If {bexp; then_; else_} ->
+          If {bexp= map_bexp bexp; then_= map_terminator then_; else_= map_terminator else_}
+      | Ret exp ->
+          Ret (map_exp exp)
+      | Jump calls ->
+          Jump
+            (List.map calls ~f:(fun (call : Terminator.node_call) ->
+                 {call with ssa_args= List.map call.ssa_args ~f:map_exp} ) )
+      | Throw exp ->
+          Throw (map_exp exp)
+      | Unreachable ->
+          Unreachable
+    in
+    let map_procdecl (procdecl : ProcDecl.t) =
+      {procdecl with qualified_name= f procdecl.qualified_name}
+    in
+    let map_decl = function
+      | Global global ->
+          Global {global with init_exp= Option.map global.init_exp ~f:map_exp}
+      | Struct _ as decl ->
+          decl
+      | Procdecl procdecl ->
+          Procdecl (map_procdecl procdecl)
+      | Proc pdesc ->
+          Proc
+            { pdesc with
+              procdecl= map_procdecl pdesc.procdecl
+            ; nodes=
+                List.map pdesc.nodes ~f:(fun (node : Node.t) ->
+                    { node with
+                      instrs= List.map node.instrs ~f:map_instr
+                    ; last= map_terminator node.last } ) }
+    in
+    {module_ with decls= List.map module_.decls ~f:map_decl}
+
+
+  (* a procedure name, whatever its metadata and the position it is written at *)
+  let proc_name_key ({enclosing_class; name} : QualifiedProcName.t) =
+    let enclosing =
+      match enclosing_class with
+      | TopLevel ->
+          ""
+      | Enclosing tname ->
+          F.asprintf "%a." TypeName.pp tname
+    in
+    enclosing ^ name.value
+
+
+  let pp_metadata_opt fmt (metadata : QualifiedProcName.proc_metadata option) =
+    match metadata with
+    | None ->
+        F.pp_print_string fmt "no metadata"
+    | Some metadata ->
+        Pp.seq ~sep:" " Attr.pp fmt (metadata_attributes metadata)
+
+
+  exception ProcMetadataConflict of Location.t * string
+
+  (* the metadata of each name that has some, checking that every use of the name has the same *)
+  let proc_metadata_table module_ =
+    let uses = Core.Hashtbl.create (module String) in
+    map_proc_names module_ ~f:(fun proc ->
+        Core.Hashtbl.add_multi uses ~key:(proc_name_key proc) ~data:proc ;
+        proc )
+    |> ignore ;
+    Core.Hashtbl.filter_map uses ~f:(fun procs ->
+        let metadata = List.map procs ~f:(fun (proc : QualifiedProcName.t) -> proc.metadata) in
+        if List.for_all metadata ~f:Option.is_none then None
+        else
+          match
+            List.dedup_and_sort metadata ~compare:[%compare: QualifiedProcName.proc_metadata option]
+          with
+          | [metadata] ->
+              metadata
+          | m1 :: m2 :: _ ->
+              let (proc : QualifiedProcName.t) = List.hd_exn procs in
+              raise
+                (ProcMetadataConflict
+                   ( proc.name.loc
+                   , F.asprintf "%a has two procedure metadata in one module: %a and %a"
+                       QualifiedProcName.pp proc pp_metadata_opt m1 pp_metadata_opt m2 ) )
+          | [] ->
+              None )
+
+
+  let declare_proc_metadata ~result_type module_ =
+    let table = proc_metadata_table module_ in
+    if Core.Hashtbl.is_empty table then module_
+    else
+      let with_metadata (procdecl : ProcDecl.t) =
+        match Core.Hashtbl.find table (proc_name_key procdecl.qualified_name) with
+        | Some metadata ->
+            { procdecl with
+              attributes=
+                List.filter procdecl.attributes ~f:(fun attr -> not (is_metadata_attribute attr))
+                @ metadata_attributes metadata }
+        | None ->
+            procdecl
+      in
+      let declared = Core.Hash_set.create (module String) in
+      let decls =
+        List.map module_.decls ~f:(function
+          | Procdecl procdecl ->
+              Core.Hash_set.add declared (proc_name_key procdecl.qualified_name) ;
+              Procdecl (with_metadata procdecl)
+          | Proc pdesc ->
+              Core.Hash_set.add declared (proc_name_key pdesc.procdecl.qualified_name) ;
+              Proc {pdesc with procdecl= with_metadata pdesc.procdecl}
+          | decl ->
+              decl )
+      in
+      (* a name the module only calls is declared, with what the reader assumes of an undeclared
+         procedure: unknown formals and the language's default result type *)
+      let carriers =
+        let names = ref [] in
+        map_proc_names module_ ~f:(fun proc ->
+            let key = proc_name_key proc in
+            if Core.Hashtbl.mem table key && not (Core.Hash_set.mem declared key) then (
+              Core.Hash_set.add declared key ;
+              names := proc :: !names ) ;
+            proc )
+        |> ignore ;
+        List.rev_map !names ~f:(fun (proc : QualifiedProcName.t) ->
+            Procdecl
+              (with_metadata
+                 { qualified_name= {proc with name= {proc.name with loc= Location.Unknown}}
+                 ; formals_types= None
+                 ; result_type= Typ.mk_without_attributes result_type
+                 ; attributes= [] } ) )
+      in
+      {module_ with decls= carriers @ decls}
+
+
+  let read_proc_metadata module_ =
+    let table = Core.Hashtbl.create (module String) in
+    let decls =
+      List.map module_.decls ~f:(fun decl ->
+          let read (procdecl : ProcDecl.t) =
+            match metadata_of_attributes procdecl.attributes with
+            | Error msg ->
+                raise (ProcMetadataConflict (procdecl.qualified_name.name.loc, msg))
+            | Ok None ->
+                procdecl
+            | Ok (Some metadata) ->
+                let key = proc_name_key procdecl.qualified_name in
+                ( match Core.Hashtbl.find table key with
+                | Some other when not (QualifiedProcName.equal_proc_metadata other metadata) ->
+                    raise
+                      (ProcMetadataConflict
+                         ( procdecl.qualified_name.name.loc
+                         , F.asprintf "%a is declared with two procedure metadata: %a and %a"
+                             QualifiedProcName.pp procdecl.qualified_name pp_metadata_opt
+                             (Some other) pp_metadata_opt (Some metadata) ) )
+                | _ ->
+                    Core.Hashtbl.set table ~key ~data:metadata ) ;
+                { procdecl with
+                  attributes=
+                    List.filter procdecl.attributes ~f:(fun attr ->
+                        not (is_metadata_attribute attr) ) }
+          in
+          match decl with
+          | Procdecl procdecl ->
+              Procdecl (read procdecl)
+          | Proc pdesc ->
+              Proc {pdesc with procdecl= read pdesc.procdecl}
+          | decl ->
+              decl )
+    in
+    let module_ = {module_ with decls} in
+    if Core.Hashtbl.is_empty table then module_
+    else
+      map_proc_names module_ ~f:(fun proc ->
+          match Core.Hashtbl.find table (proc_name_key proc) with
+          | Some metadata ->
+              {proc with metadata= Some metadata}
+          | None ->
+              proc )
+
+
   let pp_attr ~show_location fmt attr =
     let pp = if show_location then Attr.pp_with_loc else Attr.pp in
     F.fprintf fmt "%a@\n@\n" pp attr

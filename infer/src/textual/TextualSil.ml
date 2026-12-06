@@ -3136,6 +3136,20 @@ let pp_copyright fmt =
 
 
 let dump_module ~show_location ~filename module_ =
+  (* the procedure metadata of the names the module uses is written on their declarations, which
+     carry what the reader assumes of an undeclared procedure *)
+  let module_ =
+    let result_type =
+      match Module.lang_opt module_ with
+      | Some lang ->
+          default_return_type lang Location.Unknown
+      | None ->
+          Typ.mk_ptr Typ.Void
+    in
+    try Module.declare_proc_metadata ~result_type module_
+    with Module.ProcMetadataConflict (loc, msg) ->
+      raise (TextualTransformError [{loc; msg= lazy msg}])
+  in
   Utils.with_file_out filename ~f:(fun oc ->
       let fmt = F.formatter_of_out_channel oc in
       pp_copyright fmt ;

@@ -1000,6 +1000,19 @@ module Module : sig
   val lang_opt : t -> Lang.t option
 
   val pp : ?show_location:bool -> F.formatter -> t -> unit [@@warning "-unused-value-declaration"]
+
+  exception ProcMetadataConflict of Location.t * string
+
+  val declare_proc_metadata : result_type:Typ.t -> t -> t
+  (** the procedure metadata of the names the module uses (QualifiedProcName.metadata), written as
+      the attributes [.lang] and [.method_kind] of each name's declaration; a name the module does
+      not declare gets one, with unknown formals and [result_type]. Raises [ProcMetadataConflict]
+      when two uses of a name have different metadata. *)
+
+  val read_proc_metadata : t -> t
+  (** the converse of [declare_proc_metadata]: the metadata a declaration's attributes give is set
+      on every use of the name. Raises [ProcMetadataConflict] on a malformed or conflicting
+      declaration. *)
 end
 
 type transform_error = {loc: Location.t; msg: string Lazy.t}

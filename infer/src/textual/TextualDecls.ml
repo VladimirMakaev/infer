@@ -307,6 +307,11 @@ let get_proc_entries_by_enclosing_class decls =
         | Some proc -> (
             let pdecl = ProcEntry.decl proc in
             match pdecl.ProcDecl.qualified_name.enclosing_class with
+            | Enclosing _ when QualifiedProcName.is_cross_lang pdecl.qualified_name ->
+                (* the declaration of a method of another language, which only carries its
+                   metadata (Module.declare_proc_metadata): it is not a method of a class here, as
+                   a call to the undeclared method is not *)
+                (map, set)
             | Enclosing tname ->
                 let set =
                   if TypeName.Hashtbl.mem decls.structs tname then set

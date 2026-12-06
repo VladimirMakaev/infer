@@ -117,8 +117,11 @@ let parse_buf sourcefile filebuf =
     use_annotations sourcefile parsed ;
     (* the parser needs context to understand ident(args) expression because ident may be
        a variable or a procname *)
-    Ok (TextualTransform.fix_closure_app parsed)
+    let parsed = TextualTransform.fix_closure_app parsed in
+    Ok (Textual.Module.read_proc_metadata parsed)
   with
+  | Textual.Module.ProcMetadataConflict (loc, msg) ->
+      Error [SyntaxError {loc; msg}]
   | TextualMenhir.Error ->
       let token = TextualLexer.Lexbuf.lexeme filebuf in
       let Lexing.{pos_lnum; pos_cnum; pos_bol}, _ = TextualLexer.Lexbuf.lexing_positions filebuf in
