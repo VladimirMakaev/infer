@@ -1208,28 +1208,154 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
+(* a condition that never makes a state latent, whatever its call depth *)
+let is_excused_condition ~is_allocated atom =
+  let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
+  is_ground
+  ||
+  match Atom.get_as_var_neq_zero atom with
+  | Some x ->
+      (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make an
+         issue latent and we still need to remember that [x≠0] was tested by the program
+         explicitly *)
+      is_allocated x
+  | None -> (
+    match Atom.get_as_disequal_vars atom with
+    | Some (x, y) ->
+        (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already implies
+           they are different (the heap uses separation logic implicitly) *)
+        is_allocated x && is_allocated y
+    | None ->
+        false )
+
+
+let is_manifest_condition ~is_allocated atom depth =
+  ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
+  || is_excused_condition ~is_allocated atom
+
+
 let is_manifest ~is_allocated formula =
-  Atom.Map.for_all
-    (fun atom depth ->
-      let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
-      is_ground
-      || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
-      ||
-      match Atom.get_as_var_neq_zero atom with
-      | Some x ->
-          (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make
-             an issue latent and we still need to remember that [x≠0] was tested by the program
-             explicitly *)
-          is_allocated x
-      | None -> (
-        match Atom.get_as_disequal_vars atom with
-        | Some (x, y) ->
-            (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already
-               implies they are different (the heap uses separation logic implicitly) *)
-            is_allocated x && is_allocated y
-        | None ->
-            false ) )
-    formula.conditions
+  Atom.Map.for_all (is_manifest_condition ~is_allocated) formula.conditions
+
+
+let has_one_latent_condition ~is_allocated formula =
+  let rec count_latent n conditions =
+    match (conditions () : _ Seq.node) with
+    | Nil ->
+        n
+    | Cons ((atom, depth), conditions) ->
+        if is_manifest_condition ~is_allocated atom depth then count_latent n conditions
+        else if n >= 1 then n + 1
+        else count_latent (n + 1) conditions
+  in
+  Int.equal (count_latent 0 (Atom.Map.to_seq formula.conditions)) 1
+
+
+(* [a ∨ b] is valid, i.e. [¬a ∧ ¬b] is unsatisfiable *)
+let atoms_exhaustive a b =
+  match prune_atoms ~depth:0 [Atom.nnot a; Atom.nnot b] (ttrue, RevList.empty) with
+  | Unsat _ ->
+      true
+  | Sat _ ->
+      false
+
+
+(* Two disjuncts reaching the same error under [C ∧ a] and [C ∧ b], with [a ∨ b] valid, reach it
+   under [C]. Only a single complementary split is recognised: the conditions of the two disjuncts,
+   renamed into a shared vocabulary, must differ in exactly one condition each, and every condition
+   they share must be manifest on its own (current procedure, or excused in BOTH disjuncts). A
+   condition that only one disjunct needs, such as the validity of the input that its side of a
+   test selects, is part of the difference and makes the pair fail.
+
+   So each disjunct of a pair has exactly one latent condition, which is its side of the test, and
+   the two share all the others: the disjuncts are bucketed by those, and only two members of one
+   bucket with different sides are tried, one solver check each. *)
+let first_complementary_pair ~max_checks disjuncts =
+  let side_and_rest i (formula, is_allocated, rename) =
+    let vars =
+      Atom.Map.fold
+        (fun atom _depth vars ->
+          Atom.fold_variables atom ~init:vars ~f:(fun vars v -> Var.Set.add v vars) )
+        formula.conditions Var.Set.empty
+    in
+    (* a renaming that merges two of the disjunct's own variables would lose what tells them apart *)
+    if not (Int.equal (Var.Set.cardinal (Var.Set.map rename vars)) (Var.Set.cardinal vars)) then
+      None
+    else
+      let renamed =
+        Atom.Map.fold
+          (fun atom depth renamed ->
+            let excused = is_excused_condition ~is_allocated atom in
+            let manifest = is_manifest_condition ~is_allocated atom depth in
+            let atom = Atom.subst_variables atom ~f:(fun v -> Term.VarSubst (rename v)) in
+            Atom.Map.update atom
+              (function
+                | None ->
+                    Some (depth, excused, manifest)
+                | Some (depth', excused', manifest') ->
+                    Some (max depth depth', excused && excused', manifest && manifest') )
+              renamed )
+          formula.conditions Atom.Map.empty
+      in
+      match
+        Atom.Map.bindings (Atom.Map.filter (fun _ (_, _, manifest) -> not manifest) renamed)
+      with
+      | [(side, _)] ->
+          let rest = Atom.Map.bindings (Atom.Map.remove side renamed) in
+          Some (List.map rest ~f:fst, side, rest, i)
+      | _ ->
+          None
+  in
+  let compare_rest_and_side (atoms1, side1, _, _) (atoms2, side2, _, _) =
+    [%compare: Atom.t list * Atom.t] (atoms1, side1) (atoms2, side2)
+  in
+  let buckets =
+    List.filter_mapi disjuncts ~f:side_and_rest
+    |> List.sort ~compare:compare_rest_and_side
+    (* the same side twice cannot make a pair *)
+    |> List.remove_consecutive_duplicates ~equal:(fun d1 d2 ->
+        Int.equal (compare_rest_and_side d1 d2) 0 )
+    |> List.group ~break:(fun (atoms1, _, _, _) (atoms2, _, _, _) ->
+        not (Int.equal ([%compare: Atom.t list] atoms1 atoms2) 0) )
+  in
+  (* the shared conditions are each manifest in each disjunct; also, whichever disjunct is
+     reported, they must be so for the same reason *)
+  let shared_conditions_are_manifest rest1 rest2 =
+    List.for_all2_exn rest1 rest2 ~f:(fun (_, (depth1, excused1, _)) (_, (depth2, excused2, _)) ->
+        Int.equal (max depth1 depth2) 0 || (excused1 && excused2) )
+  in
+  let rec try_pairs checks = function
+    | [] ->
+        (None, checks)
+    | (_, side1, rest1, i) :: others -> (
+        let rec try_with checks = function
+          | [] ->
+              `Next checks
+          | _ when checks >= max_checks ->
+              `Stop checks
+          | (_, side2, rest2, j) :: others ->
+              if not (shared_conditions_are_manifest rest1 rest2) then try_with checks others
+              else if atoms_exhaustive side1 side2 then `Found ((min i j, max i j), checks + 1)
+              else try_with (checks + 1) others
+        in
+        match try_with checks others with
+        | `Found (pair, checks) ->
+            (Some pair, checks)
+        | `Stop checks ->
+            (None, checks)
+        | `Next checks ->
+            try_pairs checks others )
+  in
+  List.fold_until buckets ~init:0
+    ~f:(fun checks bucket ->
+      match try_pairs checks bucket with
+      | Some pair, checks ->
+          Stop (Some pair, checks)
+      | None, checks when checks >= max_checks ->
+          Stop (None, checks)
+      | None, checks ->
+          Continue checks )
+    ~finish:(fun checks -> (None, checks))
 
 
 let get_var_repr formula v = (Formula.get_repr formula.phi v :> Var.t)

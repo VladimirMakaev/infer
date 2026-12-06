@@ -385,6 +385,204 @@ let exit_conditions_of_posts proc_desc pre_post_list =
             else None ) )
 
 
+(* REPORTING A LATENT ISSUE THAT BOTH SIDES OF A CALLEE'S TEST REACH.
+
+   A callee that tests a value of the caller's pre splits the caller into one disjunct per outcome,
+   each carrying its half of the test at call depth 1. When both disjuncts then reach the same
+   error, [is_manifest] keeps each one latent although the error does not depend on the test.
+   Disjuncts are under-approximate: every state satisfying a disjunct's pre and conditions reaches
+   its post. So two disjuncts with the SAME precondition that reach the same error under [C ∧ a] and
+   [C ∧ b], with [a ∨ b] valid, reach it under [C] alone, and the error is manifest if [C] is.
+
+   The two halves do not use the same variables: each callee disjunct is applied on its own, which
+   creates a fresh value for the caller's [s.rank] in each. So the values of each pre are named by
+   their access path (root variable, then each access with its full field name), and only a pre in
+   which every value has exactly one path takes part: with aliasing, a path would not identify a
+   value alike in both disjuncts. A variable outside the pre keeps its own id: fresh values are
+   unique within one procedure's analysis, so the same id in two disjuncts is one value created
+   before they split.
+
+   The conditions do not show every test of the current procedure, though: a test on a value that
+   the pre does not reach, such as the result of an unknown call or of a callee, leaves no
+   condition. Two disjuncts that took different branches of such a test, then each called its own
+   callee, can look complementary while the error happens only when the test agrees with the
+   callee. So only disjuncts that took the same branches of the current procedure pair up, as their
+   path contexts tell: their split comes from the calls they both made.
+
+   The summary itself is left as it is. The issue is reported once more, at its origin, and the
+   callers keep their latent disjuncts: a report at the origin may still be hidden later (Pulse's
+   own suppressions are checked here, but source suppressions and report filters only apply when
+   the reports are written), and a caller's own report must not depend on it. *)
+
+module PreAccessPath = struct
+  type t = Var.t * BaseMemory.Access.t list [@@deriving compare, equal]
+end
+
+type pre_paths =
+  { path_of: PreAccessPath.t AbstractValue.Map.t
+  ; obligations: (PreAccessPath.t * bool * bool) list
+        (** each path with whether its value must be valid and whether it is allocated, sorted: two
+            disjuncts take part together only when these are equal *) }
+
+(* the access path of every value reachable in [astate]'s pre, or [None] when some value is
+   reached by more than one path *)
+let pre_paths (astate : AbductiveDomain.Summary.t) =
+  let canon v = AbductiveDomain.CanonValue.canon (astate :> AbductiveDomain.t) v in
+  let pre = AbductiveDomain.Summary.get_pre astate in
+  let queue = Queue.create () in
+  BaseStack.iter
+    (fun var vo -> Queue.enqueue queue ((var, []), canon (ValueOrigin.value vo)))
+    pre.BaseDomain.stack ;
+  let rec walk path_of =
+    match Queue.dequeue queue with
+    | None ->
+        Some path_of
+    | Some (((root, rev_accesses) as path), v) ->
+        let key = AbductiveDomain.CanonValue.downcast v in
+        if AbstractValue.Map.mem key path_of then None
+        else (
+          Option.iter (BaseMemory.find_opt v pre.BaseDomain.heap) ~f:(fun edges ->
+              BaseMemory.Edges.fold edges ~init:() ~f:(fun () (access, (v', _)) ->
+                  Queue.enqueue queue ((root, access :: rev_accesses), canon v') ) ) ;
+          walk (AbstractValue.Map.add key path path_of) )
+  in
+  walk AbstractValue.Map.empty
+  |> Option.map ~f:(fun path_of ->
+      let obligations =
+        AbstractValue.Map.fold
+          (fun v path obligations ->
+            ( path
+            , AbductiveDomain.Summary.get_must_be_valid v astate |> Option.is_some
+            , AbductiveDomain.Summary.is_heap_allocated astate v )
+            :: obligations )
+          path_of []
+        |> List.sort ~compare:[%compare: PreAccessPath.t * bool * bool]
+      in
+      {path_of; obligations} )
+
+
+let is_allocated_in astate v =
+  AbductiveDomain.Summary.is_heap_allocated astate v
+  || AbductiveDomain.Summary.get_must_be_valid v astate |> Option.is_some
+
+
+(* at most this many solver checks per summary *)
+let max_complementary_checks = 64
+
+(* a latent disjunct of one report identity, among those that took the same branches, that reaches
+   the error with another one under conditions of the current procedure only, if any; and the
+   solver checks spent *)
+let complementary_member ~max_checks members =
+  let compare_obligations = [%compare: (PreAccessPath.t * bool * bool) list] in
+  (* both disjuncts of a pair must have the same precondition *)
+  let buckets =
+    List.filter_map members ~f:(fun ((_i, astate, _diagnostic) as member) ->
+        Option.map (pre_paths astate) ~f:(fun paths -> (member, paths)) )
+    |> List.stable_sort ~compare:(fun (_, {obligations= o1}) (_, {obligations= o2}) ->
+        compare_obligations o1 o2 )
+    |> List.group ~break:(fun (_, {obligations= o1}) (_, {obligations= o2}) ->
+        not (Int.equal (compare_obligations o1 o2) 0) )
+    |> List.filter ~f:(fun bucket -> List.length bucket >= 2)
+  in
+  let module PathMap = Stdlib.Map.Make (PreAccessPath) in
+  let complementary_in_bucket ~max_checks bucket =
+    let representative =
+      List.fold bucket ~init:PathMap.empty ~f:(fun representative (_, {path_of}) ->
+          AbstractValue.Map.fold
+            (fun v path representative ->
+              if PathMap.mem path representative then representative
+              else PathMap.add path v representative )
+            path_of representative )
+    in
+    let disjuncts =
+      List.map bucket ~f:(fun ((_i, (astate : AbductiveDomain.Summary.t), _), {path_of}) ->
+          let rename (v : AbstractValue.t) =
+            let key =
+              AbductiveDomain.CanonValue.canon' (astate :> AbductiveDomain.t) v
+              |> AbductiveDomain.CanonValue.downcast
+            in
+            match AbstractValue.Map.find_opt key path_of with
+            | Some path ->
+                PathMap.find path representative
+            | None ->
+                v
+          in
+          (AbductiveDomain.Summary.get_path_condition astate, is_allocated_in astate, rename) )
+    in
+    let found, checks = Formula.first_complementary_pair ~max_checks disjuncts in
+    (Option.map found ~f:(fun (i, _j) -> fst (List.nth_exn bucket i)), checks)
+  in
+  List.fold_until buckets ~init:0
+    ~f:(fun checks bucket ->
+      match complementary_in_bucket ~max_checks:(max_checks - checks) bucket with
+      | (Some _ as found), checks' ->
+          Stop (found, checks + checks')
+      | None, checks' when checks + checks' >= max_checks ->
+          Stop (None, checks + checks')
+      | None, checks' ->
+          Continue (checks + checks') )
+    ~finish:(fun checks -> (None, checks))
+
+
+let report_latent_issues_reached_on_both_sides_of_a_test analysis_data posts =
+  (* the call-depth rule this works around does not apply to Erlang; the scope is C, C++ and ObjC *)
+  if Language.curr_language_is Clang then
+    let latent =
+      List.filter_mapi posts ~f:(fun i ((exec : ExecutionDomain.t), (path : PathContext.t)) ->
+          match (exec, path.tests) with
+          | ( Stopped (LatentAbortProgram {astate; latent_issue= AccessToInvalidAddress access})
+            , Some tests )
+          (* only where the error happens: an issue that comes from a callee was looked at in that
+             callee, and its callers keep their latent disjuncts, so looking again at every caller
+             would report one error once per caller *)
+            when List.is_empty access.calling_context
+                 (* as in [PulseArithmetic.is_manifest], a pre that relies on assumptions stays
+                    latent; and a disjunct of a pair has a single latent condition, its side of the
+                    test (see [Formula.first_complementary_pair]): checked first, as it is cheap and
+                    rules out most latent disjuncts *)
+                 && (not (AbductiveDomain.Summary.pre_heap_has_assumptions astate))
+                 && Formula.has_one_latent_condition ~is_allocated:(is_allocated_in astate)
+                      (AbductiveDomain.Summary.get_path_condition astate) ->
+              let diagnostic = Diagnostic.AccessToInvalidAddress access in
+              (* the identity a report is deduplicated on, and the branches taken *)
+              let key =
+                ( (Diagnostic.get_issue_type ~latent:false diagnostic).unique_id
+                , Diagnostic.get_location diagnostic
+                , fst (Diagnostic.get_message_and_suggestion diagnostic)
+                , tests )
+              in
+              Some (key, (i, astate, diagnostic))
+          | _ ->
+              None )
+    in
+    let compare_key = [%compare: string * Location.t * string * int] in
+    let groups =
+      List.stable_sort latent ~compare:(fun (k1, _) (k2, _) -> compare_key k1 k2)
+      |> List.group ~break:(fun (k1, _) (k2, _) -> not (Int.equal (compare_key k1 k2) 0))
+      |> List.filter ~f:(fun members -> List.length members >= 2)
+    in
+    let same_identity (unique_id1, location1, message1, _) (unique_id2, location2, message2, _) =
+      String.equal unique_id1 unique_id2
+      && Location.equal location1 location2
+      && String.equal message1 message2
+    in
+    List.fold groups ~init:(max_complementary_checks, []) ~f:(fun (budget, reported) members ->
+        match members with
+        | (key, _) :: _ when budget > 0 && not (List.mem reported key ~equal:same_identity) -> (
+            let found, checks = complementary_member ~max_checks:budget (List.map ~f:snd members) in
+            match found with
+            | Some (i, _astate, diagnostic) ->
+                L.d_printfln "Latent issue %a of disjunct %d is reached on both sides of a test"
+                  Diagnostic.pp diagnostic i ;
+                PulseReport.report_latent_issue_as_manifest analysis_data diagnostic ;
+                (budget - checks, key :: reported)
+            | None ->
+                (budget - checks, reported) )
+        | _ ->
+            (budget, reported) )
+    |> ignore
+
+
 let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specialization location posts
     non_disj =
   let pre_post_list =

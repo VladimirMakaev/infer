@@ -211,6 +211,23 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
     Some equalities might be represented implicitly in the precondition, see the documentation of
     {!PulseArithmetic.is_manifest}. *)
 
+val has_one_latent_condition : is_allocated:(Var.t -> bool) -> t -> bool
+(** whether exactly one condition keeps the formula from being {!is_manifest} *)
+
+val first_complementary_pair :
+  max_checks:int -> (t * (Var.t -> bool) * (Var.t -> Var.t)) list -> (int * int) option * int
+(** Whether two disjuncts that reach the same latent error reach it under conditions of the current
+    procedure only, taken together. Each disjunct is given as its path condition, its [is_allocated]
+    predicate (as for {!is_manifest}) and a renaming of its variables into a vocabulary shared by
+    all the disjuncts.
+
+    A pair [(i, j)] qualifies when its renamed conditions are [C ∪ {a}] and [C ∪ {b}], with
+    [¬a ∧ ¬b] unsatisfiable, and every condition of [C] is of the current procedure or excused (as
+    {!is_manifest} excuses allocated pointers) in both disjuncts: every state satisfying [C] then
+    satisfies one of them. At most [max_checks] pairs reach the solver, and only pairs with the same
+    [C] are tried. A renaming that merges two variables of the same disjunct leaves that disjunct
+    out. Returns a qualifying pair, if one is found, and the number of solver checks spent. *)
+
 val get_var_repr : t -> Var.t -> Var.t
 (** get the canonical representative for the variable according to the equality relation *)
 

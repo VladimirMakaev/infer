@@ -44,6 +44,10 @@ val report_summary_error :
 (** [None] means that the execution can continue but we could not compute the continuation state
     (because this only takes a [AccessResult.error], which doesn't have the ok state) *)
 
+val report_latent_issue_as_manifest : _ InterproceduralAnalysis.t -> Diagnostic.t -> unit
+(** report, as manifest, a latent issue of the current procedure found to happen in every calling
+    context; nothing when Pulse suppresses it or the analysis is specialized *)
+
 val report_result :
      _ InterproceduralAnalysis.t
   -> PathContext.t

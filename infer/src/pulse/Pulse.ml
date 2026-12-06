@@ -2756,7 +2756,9 @@ module PulseTransferFunctions = struct
                 astate )
           in
           let astates = PulseReport.report_exec_results analysis_data path loc results in
-          (List.take astates limit, path, astate_n)
+          ( List.take astates limit
+          , PathContext.record_test path (Procdesc.Node.get_id cfg_node)
+          , astate_n )
       | Metadata (ExitScope (vars, location)) ->
           let exec_states, non_disj =
             exit_scope limit vars location path astate astate_n analysis_data
@@ -3407,24 +3409,29 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
     Some summary
   in
   let exn_sink_node_opt = Procdesc.get_exn_sink proc_desc in
+  let posts_at node = DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id node) invariant_map in
+  let posts_at_exn_sink = Option.bind exn_sink_node_opt ~f:posts_at in
   let summaries_at_exn_sink =
     (* We extract postconditions from the exceptions sink. *)
     match exn_sink_node_opt with
     | Some esink_node ->
         with_html_debug_node esink_node ~desc:"pulse summary creation (for exception sink node)"
           ~f:(fun () ->
-            process_postconditions ~convert_normal_to_exceptional:true esink_node
-              (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id esink_node) invariant_map) )
+            process_postconditions ~convert_normal_to_exceptional:true esink_node posts_at_exn_sink )
     | None ->
         PulseSummary.empty
   in
   let exit_node = Procdesc.get_exit_node proc_desc in
   with_html_debug_node exit_node ~desc:"pulse summary creation" ~f:(fun () ->
+      let posts_for_exit = posts_at exit_node in
       let summaries_for_exit =
-        process_postconditions ~convert_normal_to_exceptional:false exit_node
-          (DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id exit_node) invariant_map)
+        process_postconditions ~convert_normal_to_exceptional:false exit_node posts_for_exit
       in
       let exit_esink_summaries = PulseSummary.join summaries_for_exit summaries_at_exn_sink in
+      (* the posts rather than the summary: their path contexts tell which branches each took *)
+      let disjuncts = Option.value_map ~default:[] ~f:fst in
+      PulseSummary.report_latent_issues_reached_on_both_sides_of_a_test analysis_data
+        (disjuncts posts_for_exit @ disjuncts posts_at_exn_sink) ;
       report_on_and_return_summaries exit_esink_summaries )
 
 

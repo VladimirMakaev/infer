@@ -35,17 +35,16 @@ void create_branching(int b) {
   }
 }
 
-// FN because it's flagged only as latent at the moment
-void FN_nonlatent_use_after_free_bad(int b, int* x) {
-  // the branch is independent of the issue here, so we should report the issue
-  // in this function
+// the callee's branch is independent of the issue, which is reached on both
+// sides of it, so the issue is reported in this function
+void nonlatent_use_after_free_bad(int b, int* x) {
   create_branching(b);
   free(x);
   *x = 42;
 }
 
 // same as above but branch after freeing
-void FN_nonlatent_use_after_free_bad2(int b, int* x) {
+void nonlatent_use_after_free_bad2(int b, int* x) {
   free(x);
   create_branching(b);
   *x = 42;

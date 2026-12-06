@@ -830,6 +830,30 @@ let summary_error_of_error proc_desc location (error : AccessResult.error) : _ S
       summary_of_error_post proc_desc location (fun summary -> (error, summary)) astate
 
 
+let report_latent_issue_as_manifest ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
+    (diagnostic : Diagnostic.t) =
+  (* a specialized analysis reports through conditional issues carried by summary disjuncts, which
+     this does not change; the unspecialized analysis of the same procedure reports instead *)
+  if Option.is_none (current_specialization ()) then
+    let is_nullptr_dereference =
+      match diagnostic with AccessToInvalidAddress _ -> true | _ -> false
+    in
+    let is_suppressed =
+      is_suppressed tenv proc_desc ~is_nullptr_dereference
+        ~is_constant_deref_without_invalidation:
+          (is_constant_deref_without_invalidation_diagnostic diagnostic)
+        ~is_optional_empty:(is_optional_empty diagnostic)
+    in
+    (* a suppressed report would only record the issue as hidden: nothing to add *)
+    if not is_suppressed then (
+      (* [Reporting] stamps an issue with the "last node seen", which by now is the exit node *)
+      let saved_node = AnalysisState.get_node () in
+      AnalysisState.set_node_opt (node_at_location proc_desc (Diagnostic.get_location diagnostic)) ;
+      Fun.protect
+        ~finally:(fun () -> AnalysisState.set_node_opt saved_node)
+        (fun () -> report analysis_data ~latent:false ~is_suppressed:false diagnostic) )
+
+
 (* the access error and summary must come from [summary_error_of_error] *)
 let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path
     ((access_error : AccessResult.error), summary) : _ ExecutionDomain.base_t option =

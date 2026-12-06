@@ -52,6 +52,15 @@ val empty : summary
 
 val join : summary -> summary -> summary
 
+val report_latent_issues_reached_on_both_sides_of_a_test :
+  t InterproceduralAnalysis.t -> (ExecutionDomain.t * PathContext.t) list -> unit
+(** C, C++ and ObjC: when two latent [AccessToInvalidAddress] disjuncts among the final [posts] have
+    one report identity, the same precondition and the same branches of the current procedure, and
+    reach the error on both sides of a test of their callees (see
+    {!Formula.first_complementary_pair}) under conditions of the current procedure only, report the
+    issue once more, as manifest, where it happens. The summary is unchanged: callers keep their
+    latent disjuncts. *)
+
 val force_exit_program :
      ignore_leaks:bool
   -> exit:ExecutionDomain.exit_info
