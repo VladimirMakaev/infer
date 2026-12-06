@@ -788,8 +788,6 @@ val quiet : bool
 
 val racerd_always_report_java : bool
 
-val racerd_caller_index : bool
-
 val racerd_guardedby : bool
 
 val racerd_ignore_classes : IString.Set.t
