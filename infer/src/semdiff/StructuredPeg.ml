@@ -797,12 +797,11 @@ let rec resolve_exp ?(extends = T.Ident.Map.empty) (defs : T.Exp.t T.Ident.Map.t
       | Some updates ->
           List.fold updates ~init:base ~f:(fun acc update ->
               match update with
-              | T.Exp.Call {proc; args= _container :: rest; kind; caller_ret_annots; attributes} ->
+              | T.Exp.Call {proc; args= _container :: rest; kind; attributes} ->
                   T.Exp.Call
                     { proc
                     ; args= acc :: List.map rest ~f:(resolve_exp ~extends defs)
                     ; kind
-                    ; caller_ret_annots
                     ; attributes }
               | _ ->
                   acc )
@@ -814,13 +813,8 @@ let rec resolve_exp ?(extends = T.Ident.Map.empty) (defs : T.Exp.t T.Ident.Map.t
       Field {exp= resolve_exp ~extends defs exp; field}
   | Index (e1, e2) ->
       Index (resolve_exp ~extends defs e1, resolve_exp ~extends defs e2)
-  | Call {proc; args; kind; caller_ret_annots; attributes} ->
-      Call
-        { proc
-        ; args= List.map args ~f:(resolve_exp ~extends defs)
-        ; kind
-        ; caller_ret_annots
-        ; attributes }
+  | Call {proc; args; kind; attributes} ->
+      Call {proc; args= List.map args ~f:(resolve_exp ~extends defs); kind; attributes}
   | Apply {closure; args} ->
       Apply
         { closure= resolve_exp ~extends defs closure

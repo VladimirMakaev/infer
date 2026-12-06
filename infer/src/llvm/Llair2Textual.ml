@@ -426,12 +426,7 @@ let rec to_textual_exp ~(proc_state : ProcState.t) loc ?generate_typ_exp (exp : 
          the [internal_error] log or the unsupported-exp counter bump — those
          should be reserved for genuine coverage gaps. *)
       let textual_typ = Type.to_textual_typ lang ~mangled_map ~struct_map typ in
-      ( Textual.Exp.Call
-          { proc= undef_proc_name
-          ; args= []
-          ; kind= NonVirtual
-          ; caller_ret_annots= Annot.Item.empty
-          ; attributes= [] }
+      ( Textual.Exp.Call {proc= undef_proc_name; args= []; kind= NonVirtual; attributes= []}
       , Some textual_typ
       , [] )
   | FuncName {name} ->
@@ -789,12 +784,7 @@ and resolve_method_call ~proc_state proc args =
         | Some proc_name ->
             ProcState.reset_offsets ~proc_state ;
             Some
-              (Textual.Exp.Call
-                 { proc= proc_name
-                 ; args
-                 ; kind= Textual.Exp.Virtual
-                 ; caller_ret_annots= Annot.Item.empty
-                 ; attributes= [] } )
+              (Textual.Exp.Call {proc= proc_name; args; kind= Textual.Exp.Virtual; attributes= []})
         | None ->
             None )
       | _ ->
@@ -836,8 +826,7 @@ and to_textual_call_aux ~(proc_state : ProcState.t) ~kind (proc : Textual.Qualif
     | Some call_instr ->
         (call_instr, [])
     | None ->
-        ( Textual.Exp.Call {proc; args; kind; caller_ret_annots= Annot.Item.empty; attributes= []}
-        , [] )
+        (Textual.Exp.Call {proc; args; kind; attributes= []}, [])
   in
   let call_exp, call_instrs =
     if List.exists Models.functions_to_skip ~f:(Textual.ProcName.equal proc.name) then
@@ -945,13 +934,17 @@ and to_textual_call ~(proc_state : ProcState.t) (call : 'a Llair.call) =
     (* If the original LLAIR [objc_msgSend] [areturn] was identified by the
        bridge-analysis prepass as carrying a structural nullability signal
        (an [as?]-cast re-bridge or an [Optional<T>] passthrough getter),
-       attach a [Nullable] caller_ret_annots so SwiftObjCNullability does
+       attach a [.annot = "Nullable"] call attribute, the annotation the caller gives the call's
+       result ([CallFlags.cf_caller_ret_annots] once read back), so SwiftObjCNullability does
        not report on the call. *)
     match (call.areturn, call_exp) with
-    | Some areturn, Textual.Exp.Call ({caller_ret_annots; _} as call_record)
-      when List.is_empty caller_ret_annots
+    | Some areturn, Textual.Exp.Call ({attributes; _} as call_record)
+      when (not
+              (List.exists attributes ~f:(fun attr -> Option.is_some (Textual.Attr.find_annot attr))) )
            && Hashtbl.mem proc_state.ProcState.nullability_hint_msg_sends (Llair.Reg.id areturn) ->
-        Textual.Exp.Call {call_record with caller_ret_annots= [Annot.nullable]}
+        Textual.Exp.Call
+          { call_record with
+            attributes= attributes @ [Textual.Attr.mk_annot Annot.nullable.class_name] }
     | _ ->
         call_exp
   in

@@ -27,7 +27,8 @@ val module_to_sil :
 module CallFlagAttributes : sig
   val of_sil : CallFlags.t -> Textual.Attr.t list
   (** the attributes printed on a SIL call, one per call flag set other than [cf_virtual] and
-      [cf_caller_ret_annots] (whose annotations TextualOfSil writes as [.annot] attributes) *)
+      [cf_caller_ret_annots] (whose annotations TextualOfSil and the Swift frontend write as
+      [.annot] attributes) *)
 end
 
 module PruneAttributes : sig

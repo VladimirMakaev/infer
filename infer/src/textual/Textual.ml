@@ -1924,7 +1924,6 @@ module rec Exp : sig
         { proc: QualifiedProcName.t
         ; args: t list
         ; kind: call_kind
-        ; caller_ret_annots: Annot.Item.t  (** See [Textual.mli]. *)
         ; attributes: Attr.t list  (** See [Textual.mli]. *) }
     | Closure of
         { proc: QualifiedProcName.t
@@ -1968,12 +1967,7 @@ end = struct
     (*  | Sizeof of sizeof_data *)
     | Const of Const.t
     | If of {cond: BoolExp.t; then_: t; else_: t}
-    | Call of
-        { proc: QualifiedProcName.t
-        ; args: t list
-        ; kind: call_kind
-        ; caller_ret_annots: Annot.Item.t
-        ; attributes: Attr.t list }
+    | Call of {proc: QualifiedProcName.t; args: t list; kind: call_kind; attributes: Attr.t list}
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
@@ -1982,14 +1976,9 @@ end = struct
     | Apply of {closure: t; args: t list}
     | Typ of Typ.t
 
-  let call_non_virtual proc args =
-    Call {proc; args; kind= NonVirtual; caller_ret_annots= Annot.Item.empty; attributes= []}
+  let call_non_virtual proc args = Call {proc; args; kind= NonVirtual; attributes= []}
 
-
-  let call_virtual proc recv args =
-    Call
-      {proc; args= recv :: args; kind= Virtual; caller_ret_annots= Annot.Item.empty; attributes= []}
-
+  let call_virtual proc recv args = Call {proc; args= recv :: args; kind= Virtual; attributes= []}
 
   let call_sig qualified_name nb_args = function
     | Lang.Hack ->
@@ -2020,7 +2009,6 @@ end = struct
       { proc= ProcDecl.allocate_object_name
       ; args= [Typ (Typ.Struct typename)]
       ; kind= NonVirtual
-      ; caller_ret_annots= Annot.Item.empty
       ; attributes= [] }
 
 

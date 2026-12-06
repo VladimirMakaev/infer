@@ -155,7 +155,7 @@ module ProcState = struct
           (* Reg.ids of objc_msgSend [areturn]s whose downstream CFG carries a
              structural nullability signal -- either an [as?]-cast re-bridge
              or an [Optional<T>] passthrough getter. Translation injects
-             [Nullable] into [caller_ret_annots] for these calls so
+             a [.annot = "Nullable"] call attribute for these calls so
              SwiftObjCNullability does not report on them. *)
     ; module_state: ModuleState.t }
 

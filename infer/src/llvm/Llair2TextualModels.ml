@@ -298,12 +298,7 @@ let rewrite_to_method ~(proc_state : ProcState.t) method_name args arg_types =
           (* Native convention: (Receiver, ...Params) *)
           receiver @ actual_params
       in
-      Textual.Exp.Call
-        { proc= qname
-        ; args= final_args
-        ; kind= Virtual
-        ; caller_ret_annots= Annot.Item.empty
-        ; attributes= [] }
+      Textual.Exp.Call {proc= qname; args= final_args; kind= Virtual; attributes= []}
   | None -> (
       (* CASE: Fallback for ObjC Land (External/SDK/Captured SIL) *)
 
@@ -377,12 +372,7 @@ let rewrite_to_method ~(proc_state : ProcState.t) method_name args arg_types =
               (* Match Clang convention: no 'self' for class methods *)
             else receiver @ actual_params
           in
-          Textual.Exp.Call
-            { proc= qname
-            ; args= final_args
-            ; kind= call_kind
-            ; caller_ret_annots= Annot.Item.empty
-            ; attributes= [] }
+          Textual.Exp.Call {proc= qname; args= final_args; kind= call_kind; attributes= []}
       | None
         when let known_inits = ["init"; "initWithFrame"; "initWithCoder"] in
              List.exists known_inits ~f:(fun prefix -> String.is_prefix final_method_name ~prefix)
@@ -399,11 +389,7 @@ let rewrite_to_method ~(proc_state : ProcState.t) method_name args arg_types =
               ; metadata }
           in
           Textual.Exp.Call
-            { proc= qname
-            ; args= receiver @ actual_params
-            ; kind= Virtual
-            ; caller_ret_annots= Annot.Item.empty
-            ; attributes= [] }
+            {proc= qname; args= receiver @ actual_params; kind= Virtual; attributes= []}
       | None ->
           (* Dynamic path: The type was erased (e.g. AnyObject / Phi node).
              We emit a call to the builtin objc_msgSend so Pulse can resolve the
