@@ -150,7 +150,10 @@ type trans_state =
   ; is_fst_arg_objc_instance_method_call: bool
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
         (** Current to-be-translated instruction is being passed as argument to the given method in
-            a position annotated with NS_NOESCAPE *) }
+            a position annotated with NS_NOESCAPE *)
+  ; is_constant_evaluated: bool
+        (** the expression being translated is evaluated at compile time: the operand of a
+            [ConstantExpr] *) }
 
 let pp_trans_state fmt
     ({ context= _
@@ -162,7 +165,8 @@ let pp_trans_state fmt
      ; array_init_index
      ; is_objc_getter_setter_call
      ; is_fst_arg_objc_instance_method_call
-     ; block_as_arg_attributes }
+     ; block_as_arg_attributes
+     ; is_constant_evaluated }
      [@warning "+missing-record-field-pattern"] ) =
   F.fprintf fmt
     "{@[succ_nodes=[%a];@;\
@@ -173,7 +177,8 @@ let pp_trans_state fmt
      array_init_index=%a;@;\
      is_objc_getter_setter_call=%b;@;\
      is_fst_arg_objc_instance_method_call=%b;@;\
-     passed_as_noescape_block_to=%a@]}"
+     passed_as_noescape_block_to=%a;@;\
+     is_constant_evaluated=%b@]}"
     (Pp.seq ~sep:";" Procdesc.Node.pp)
     succ_nodes (Pp.option pp_continuation) continuation pp_priority_node priority
     (Pp.option (Pp.pair ~fst:Exp.pp ~snd:(Typ.pp_full Pp.text_break)))
@@ -182,7 +187,7 @@ let pp_trans_state fmt
     opaque_exp (Pp.option Exp.pp) array_init_index is_objc_getter_setter_call
     is_fst_arg_objc_instance_method_call
     (Pp.option ProcAttributes.pp_block_as_arg_attributes)
-    block_as_arg_attributes
+    block_as_arg_attributes is_constant_evaluated
 
 
 let default_trans_state context =
@@ -195,7 +200,8 @@ let default_trans_state context =
   ; array_init_index= None
   ; is_objc_getter_setter_call= false
   ; is_fst_arg_objc_instance_method_call= false
-  ; block_as_arg_attributes= None }
+  ; block_as_arg_attributes= None
+  ; is_constant_evaluated= false }
 
 
 type control =

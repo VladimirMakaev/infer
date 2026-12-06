@@ -18,6 +18,9 @@ type location =
 val schema_hum : string
 (** some human-readable string describing the tables *)
 
+val cfg_format_version : int
+(** version of the layout of the procedure descriptions stored in the procedures table *)
+
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
 val get_database : id -> Sqlite3.db
