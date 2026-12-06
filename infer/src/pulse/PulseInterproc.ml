@@ -1579,9 +1579,16 @@ let check_all_valid path ~source_actuals call_state =
     | `MustBeAwaited ->
         Timestamp.t0
   in
-  List.sort addresses_to_check ~compare:(fun (_, _, check1) (_, _, check2) ->
-      (* smaller timestamp first *)
-      Timestamp.compare (timestamp_of_check check1) (timestamp_of_check check2) )
+  List.sort addresses_to_check ~compare:(fun (addr_pre1, _, check1) (addr_pre2, _, check2) ->
+      (* smaller timestamp first. Requirements of the same step, such as two arguments a model
+         checks or that a summary applied at one call site required, in the order the callee read
+         the values: the order of the arguments of a call. A summary records them all at the
+         timestamp of the call, so a caller of the caller sees them tie again, and only an order
+         that does not depend on the timestamp keeps reporting the same argument through any number
+         of wrappers. *)
+      [%compare: Timestamp.t * AbstractValue.t]
+        (timestamp_of_check check1, addr_pre1)
+        (timestamp_of_check check2, addr_pre2) )
   |> List.fold_result ~init:call_state.astate ~f:(fun astate (addr_pre, addr_hist, check) ->
       let addr_caller, hist_caller = addr_hist in
       let mk_access_trace callee_access_trace =

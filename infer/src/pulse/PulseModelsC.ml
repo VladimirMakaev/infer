@@ -1282,7 +1282,23 @@ include struct
       ; prune_ne_zero (to_aval size) @@> lift_to_monad (sprintf str format args) ]
 
 
-  let vsnprintf str size =
+  (* the destination first, then the format, as in [snprintf] *)
+  let vsprintf str format =
+    start_model @@ fun () -> check_valid str @@> check_valid format @@> assign_ret @= fresh ()
+
+
+  let vsnprintf str size format =
+    start_model
+    @@ fun () ->
+    disj
+      [ prune_eq_zero (to_aval size) @@> check_valid format
+      ; prune_ne_zero (to_aval size) @@> check_valid str @@> check_valid format ]
+    @@> assign_ret @= fresh ()
+
+
+  (* [vsnprintf] of another signature, such as a C++ overload: only its destination, as before the
+     format was checked *)
+  let vsnprintf_destination str size =
     start_model
     @@ fun () ->
     disj [prune_eq_zero (to_aval size); prune_ne_zero (to_aval size) @@> check_valid str]
@@ -1681,6 +1697,24 @@ let matchers : matcher list =
   let ignore_args2 model _arg1 _arg2 = model in
   let taint_ret_from_arg arg = start_model @@ fun () -> data_dependency_to_ret [arg] in
   let map_context_tenv f (x, _) = f x in
+  (* The format checks of [printf], [vsprintf] and [vsnprintf] are for the C library functions, not
+     for a function of the same name that the program defines or overloads, whatever its signature.
+     The library function is the C symbol itself: a non-static function with C linkage, whose name
+     the frontend leaves unmangled. Static functions and C++ overloads carry a mangled part. The
+     exceptions are the fortified [vsnprintf] and [vsprintf] of bionic, Android's C library: with
+     _FORTIFY_SOURCE they are static overloadable wrappers, defined in its bits/fortify/stdio.h. *)
+  let is_c_library_function name (_tenv, callee) s =
+    String.equal s name
+    &&
+    match (callee : Procname.t) with
+    | C {c_mangled= None} ->
+        true
+    | C _ ->
+        Option.exists (IRAttributes.load callee) ~f:(fun {ProcAttributes.loc} ->
+            String.is_suffix (SourceFile.to_string loc.Location.file) ~suffix:"bits/fortify/stdio.h" )
+    | _ ->
+        false
+  in
   [ +BuiltinDecl.(match_builtin free) <>$ capt_arg $--> free
   ; +BuiltinDecl.(match_builtin __builtin_va_start) <>$ capt_arg_payload $+...$--> va_start
   ; +BuiltinDecl.(match_builtin __builtin_va_copy)
@@ -1870,6 +1904,9 @@ let matchers : matcher list =
   ; -"popen" <>$ capt_arg_payload $+ capt_arg_payload $--> fopen
   ; ( -"pread" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg $+ capt_arg
     $--> fun fd buf count offset -> use_fd fd [buf; count; offset] )
+  ; +is_c_library_function "printf"
+    <>$ capt_arg_payload
+    $+...$--> compose1 valid_arg (ignore_arg non_det_ret)
   ; (-"printf" &--> start_model @@ fun () -> assign_ret @= fresh ())
   ; -"pthread_create" <>$ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg $--> pthread_create
   ; -"pthread_exit" <>$ capt_arg $--> thread_exit ~desc:"pthread_exit"
@@ -1971,7 +2008,11 @@ let matchers : matcher list =
   ; -"vfscanf" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> vfscanf
   ; -"vprintf" <>$ capt_arg_payload $+...$--> compose1 valid_arg (ignore_arg non_det_ret)
   ; -"vscanf" <>$ capt_arg_payload $+ any_arg $--> vscanf
-  ; -"vsnprintf" <>$ capt_arg_payload $+ capt_arg_payload $+...$--> vsnprintf
+  ; +is_c_library_function "vsnprintf"
+    <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> vsnprintf
+  ; -"vsnprintf" <>$ capt_arg_payload $+ capt_arg_payload $+...$--> vsnprintf_destination
+  ; +is_c_library_function "vsprintf"
+    <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> vsprintf
   ; -"vsprintf" <>$ capt_arg_payload $+...$--> compose1 valid_arg (ignore_arg non_det_ret)
   ; -"vsscanf" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> vfscanf
   ; -"write" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> write_fd
