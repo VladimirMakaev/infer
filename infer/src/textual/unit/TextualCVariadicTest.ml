@@ -151,6 +151,8 @@ let%expect_test "C variadic callees and a variadic definition, called with sever
     calls_sum (defined)
       calls sum(int)
       calls sum(int,int,int)
+    printf (declared, variadic)
+    snprintf (declared, variadic)
     sum (defined, variadic)
     |}]
 
@@ -192,6 +194,7 @@ define too_few() : void {
     {|
     SIL: Consistency Error: function f called with 1 arguments while declared with 2 parameters in variadic.sil at line 17, column 6
 
+    f (declared, variadic)
     g (defined)
       calls f(int,int*)
       calls f(int,int*,int,float,int*)

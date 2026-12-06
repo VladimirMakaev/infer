@@ -338,6 +338,8 @@ let%expect_test "a result stored before a destructor stays before it" =
     n2 = destroy_x(&x) @?
     jmp  @?
     round trip:
+      0 skip [] -> []
+      unreachable nodes: 0
       0 start [] -> [1]
       1 stmt [load; return := n$0; load; call] -> [2]
       2 exit [] -> []

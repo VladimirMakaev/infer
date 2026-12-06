@@ -96,6 +96,7 @@ let%expect_test "a void procedure ends with ret null" =
           n0 = g() @?
           ret null @?
     f: exit node reachable
+    g: exit node reachable
     |}]
 
 
@@ -121,6 +122,7 @@ let%expect_test
           store &return <- 1:int @?
           n0 = g(&x) @?
           jmp  @?
+    g: exit node reachable
     h: exit node reachable
     |}]
 
@@ -139,5 +141,6 @@ let%expect_test "a non-void procedure that falls off its end still reaches the e
       #node_2: @?
           n0 = g() @?
           jmp  @?
+    g: exit node reachable
     k: exit node reachable
     |}]

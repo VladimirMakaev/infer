@@ -108,6 +108,7 @@ let%expect_test "an empty void C procedure reads back as start -> exit, a [retur
     round trip:
     calls: 3->[2] 2->[] 1->[3]
     empty: 2->[] 1->[2]
+    g:
     returns: 3->[2] 2->[] 1->[3]
     |}]
 

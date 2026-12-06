@@ -210,6 +210,7 @@ define f(x: int, r: *int) : int {
   [%expect
     {|
     f: defined=true added_return_param=false calls: g [ assign_last injected]; g [ return_null_checked optional_value_caught]; g [ objc_block objc_getter_setter]; h []; g [ injected]; g []
+    g: defined=false added_return_param=false calls:
     h: defined=false added_return_param=true calls:
     |}]
 
@@ -252,6 +253,7 @@ define f() : int {
     Textual: Transformation Error: unknown attribute .bogus on a call in flags.sil at line 8, column 6
 
     f: defined=false added_return_param=false calls:
+    g: defined=false added_return_param=false calls:
     |}]
 
 

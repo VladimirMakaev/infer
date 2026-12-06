@@ -691,6 +691,7 @@ let%expect_test "known bug T17e: an undefined procdesc is printed as an empty de
     --
     ACCEPTED
     -- after the round trip
+    ext (declared)
     f (defined)
     |}]
 
@@ -721,6 +722,7 @@ let%expect_test "T17e: a procedure declared in one file and defined in another k
   [%expect {|
     a.c:
     f (defined)
+    g (declared)
     b.c:
     g (defined)
     |}]

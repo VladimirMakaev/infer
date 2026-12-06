@@ -103,7 +103,9 @@ let%expect_test "the names come back exact in SIL" =
       List.iter errs ~f:(fun err ->
           F.printf "rejected: %s@\n" (String.strip (TextualParser.error_to_string sourcefile err)) )
   ) ;
-  [%expect {|
+  [%expect
+    {|
+    std::operator!=(__param_0,__param_1)
     operator()(n1,if,two words)
     ~vector(this)
     |}]

@@ -38,7 +38,9 @@ let read_back textual_file text =
     | Error _ ->
         print_endline "rejected"
     | Ok {sil= {cfg}} ->
-        Cfg.iter_sorted cfg ~f:print_exit_preds )
+        (* the procedures defined in the module; its callees read back without a body *)
+        Cfg.iter_sorted cfg ~f:(fun pdesc ->
+            if Procdesc.is_defined pdesc then print_exit_preds pdesc ) )
 
 
 (* start -> dispatch -> [branches] blocks, each calling g and flowing into the exit node; as clang does, a
@@ -159,7 +161,8 @@ let%expect_test "a join node reads back with its native predecessor order" =
         | Error _ ->
             print_endline "rejected"
         | Ok {sil= {cfg}} ->
-            Cfg.iter_sorted cfg ~f:print_join_preds ) ) ) ;
+            Cfg.iter_sorted cfg ~f:(fun pdesc ->
+                if Procdesc.is_defined pdesc then print_join_preds pdesc ) ) ) ) ;
   F.print_flush () ;
   Ident.NameGenerator.reset () ;
   [%expect {|

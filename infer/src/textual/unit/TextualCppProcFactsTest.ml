@@ -229,5 +229,5 @@ let%expect_test
     gone: deleted private
     plain: (none)
     ext_move: implicit public
-    ext: no procedure read back
+    ext: (none)
     |}]

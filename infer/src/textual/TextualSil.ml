@@ -2353,7 +2353,8 @@ module ProcDescBridge = struct
      that it returns through an added formal, which of its formals are references or const, or in a C
      module the facts clang records on a C++ procedure) gives it a procdesc without a body, as the
      clang frontend does for the procedures a file calls but does not define; callers' analyses read
-     these facts *)
+     these facts. In a C module so does every other declaration, as clang records every callee, except
+     one naming a SIL builtin, which has no procdesc natively. *)
   let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
     let reference_formals, const_formals = formal_flags lang procdecl in
     let has_facts () =
@@ -2363,13 +2364,14 @@ module ProcDescBridge = struct
           || List.exists Attr.all_of_proc_flag ~f:(fun flag -> Attr.is_proc_flag flag attr) )
     in
     let has_added_return_param = List.exists procdecl.attributes ~f:Attr.is_added_return_param in
-    if
+    let says_more =
       List.exists procdecl.attributes ~f:Attr.is_noreturn
       || has_added_return_param
       || (not (List.is_empty reference_formals))
       || (not (List.is_empty const_formals))
       || has_facts ()
-    then
+    in
+    if says_more || Lang.is_c lang then
       let sourcefile = TextualDecls.source_file decls_env in
       let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
       let names =
@@ -2385,8 +2387,10 @@ module ProcDescBridge = struct
         attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
           ~has_added_return_param procdecl
       in
-      if not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name) then
-        Cfg.create_proc_desc cfgs attributes |> ignore
+      if
+        (not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name))
+        && (says_more || not (BuiltinDecl.is_declared attributes.ProcAttributes.proc_name))
+      then Cfg.create_proc_desc cfgs attributes |> ignore
 
 
   (* a procedure that is captured as a declaration: its signature, with no body, like the external

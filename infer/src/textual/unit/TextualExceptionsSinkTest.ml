@@ -96,9 +96,11 @@ let%expect_test "a C procedure reads back with the native nodes and no exception
       read_back (Textual.SourceFile.create "sink.sil") text ) ;
   F.print_flush () ;
   Ident.NameGenerator.reset () ;
-  [%expect {|
+  [%expect
+    {|
     native: f: 3:stmt 2:exit 1:start
     round trip: f: 3:stmt 2:exit 1:start
+    g:
     |}]
 
 

@@ -97,7 +97,9 @@ let%expect_test "a procedure reads back with the native path from its start node
   F.print_flush () ;
   (* the conversion creates fresh idents: leave the generator as the next test expects it *)
   Ident.NameGenerator.reset () ;
-  [%expect {|
+  [%expect
+    {|
     native: start(0) stmt(1) exit(0)
     round trip: start(0) stmt(1) exit(0)
+    round trip: skip(0)
     |}]

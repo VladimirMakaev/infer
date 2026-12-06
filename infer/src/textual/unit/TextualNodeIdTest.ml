@@ -65,7 +65,8 @@ let read_back text ~f =
     | Error _ ->
         F.printf "rejected@\n"
     | Ok {sil= {cfg}} ->
-        Cfg.iter_sorted cfg ~f )
+        (* the procedures defined in the module; its callees read back without a body *)
+        Cfg.iter_sorted cfg ~f:(fun pdesc -> if Procdesc.is_defined pdesc then f pdesc) )
 
 
 (* start -> a -> loop -> b -> exit, loop -> a, where the loop head is created after [b] and one

@@ -132,7 +132,10 @@ let%expect_test "procedures the capture only declares are printed as declaration
     declare unused(int) : int
     define .source_file = "DUMMY from src/base/Location.ml" f(s: *int<char>) : void {
     -- read back
+    ext (declared)
     f (defined)
+    strlen (declared)
+    unused (declared)
     |}]
 
 
@@ -182,4 +185,5 @@ let%expect_test "a variadic callee is declared with its own formals" =
     -- read back, each procedure with an error captured as a declaration
     a_three (defined)
     b_four (defined)
+    snprintf (declared)
     |}]

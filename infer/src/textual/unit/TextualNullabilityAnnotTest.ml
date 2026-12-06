@@ -152,6 +152,6 @@ let%expect_test "nullability annotations of declared C functions read back uncha
     get_item (defined: false): ret <_Nonnull>; formals <>; same as captured: true
     next_token (defined: false): ret <_Nullable>; formals <_Nullable>, <_Nonnull>; same as captured: true
     lock (defined: false): ret <_AcquireCapability("mu")>; formals <>; same as captured: true
-    plain: no procedure read back
+    plain (defined: false): ret <>; formals <>; same as captured: true
     f (defined: true): ret <_Nullable>; formals <_NonnullParameter>; same as captured: true
     |}]

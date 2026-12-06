@@ -110,6 +110,7 @@ let%expect_test "noreturn procedures keep their attribute through the round trip
     define .noreturn die() : void {
     round trip:
     die: defined, noreturn, 0 formals
+    ext: declared, 0 formals
     f: defined, 0 formals
     fatal: declared, noreturn, 1 formals
     |}]
@@ -133,7 +134,9 @@ let%expect_test "a declaration without the attribute reads as before" =
     }
     |} ;
   F.print_flush () ;
-  [%expect {|
+  [%expect
+    {|
+    ext: declared, 1 formals
     fatal: declared, noreturn, 1 formals
     g: defined, 1 formals
     |}]

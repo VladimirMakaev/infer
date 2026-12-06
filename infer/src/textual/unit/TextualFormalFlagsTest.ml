@@ -105,9 +105,10 @@ let%expect_test "reference and const formals read back, for a defined and a decl
     |}]
 
 
-(* only a declaration with such a fact gets a procdesc: the others, in any language, are not
-   translated, as before *)
-let%expect_test "a declaration without reference or const formals gets no procdesc" =
+(* in a C module every declaration gets a procdesc without a body, as clang records every callee,
+   except one naming a SIL builtin, which has none natively; a builtin declared [.noreturn] keeps its
+   own. Elsewhere, a declaration without facts is not translated, as before. *)
+let%expect_test "a C declaration gets a procdesc, a builtin only when it is noreturn" =
   let read text =
     let textual_file = Textual.SourceFile.create "declarations.sil" in
     match
@@ -124,7 +125,9 @@ let%expect_test "a declaration without reference or const formals gets no procde
     | Ok ({cfg}, _) ->
         F.printf "procdescs:" ;
         Cfg.iter_sorted cfg ~f:(fun pdesc ->
-            F.printf " %s" (Procname.get_method (Procdesc.get_proc_name pdesc)) ) ;
+            F.printf " %s%s"
+              (Procname.get_method (Procdesc.get_proc_name pdesc))
+              (if (Procdesc.get_attributes pdesc).is_no_return then "(noreturn)" else "") ) ;
         F.printf "@\n"
   in
   read {|
@@ -137,10 +140,16 @@ declare cons(int) : node
 .source_language = "c"
 declare plain(*int) : void
 declare flagged(.const_pointee *int) : void
+declare __infer_assume(int) : void
+|} ;
+  read {|
+.source_language = "c"
+declare .noreturn exit(int) : void
 |} ;
   [%expect {|
     procdescs:
-    procdescs: flagged
+    procdescs: flagged plain
+    procdescs: exit(noreturn)
     |}]
 
 

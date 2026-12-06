@@ -56,6 +56,7 @@ define h() : int {
     {|
     f:
       n$0=_fun_g() [line 8, column 6]
+    g:
     h:
       *&return:=1 [line 14, column 6]
     |}]

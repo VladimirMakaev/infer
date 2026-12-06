@@ -199,7 +199,11 @@ define use_grid() : int {
   | Ok cfg ->
       Cfg.fold_sorted cfg ~init:() ~f:(fun () pdesc ->
           F.printf "captured %a@\n" Procname.pp (Procdesc.get_proc_name pdesc) ) ) ;
-  [%expect {| captured use_grid |}]
+  [%expect {|
+    captured cell
+    captured first
+    captured use_grid
+    |}]
 
 
 let%expect_test "an array of rows does not decay to a pointer to another element type" =
