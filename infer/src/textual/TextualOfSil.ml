@@ -994,7 +994,17 @@ module InstrBridge = struct
                 [ExpBridge.of_sil decls tenv target; Typ (TypBridge.of_sil typ)]
           ; loc= LocationBridge.of_sil loc }
     | Call ((id, ret_typ), Const (Cfun pname), args, loc, call_flags) ->
-        let args_typ = List.map ~f:snd args in
+        let ret_typ, args_typ =
+          if
+            Lang.equal (TextualDecls.lang decls) Java
+            && SilProcname.equal pname BuiltinDecl.__unwrap_exception
+          then
+            (* the Java frontend types the argument and the result of each handler's
+               [__unwrap_exception] with its procedure's result type (jTransExn.ml), which differs
+               from one procedure to the next: the declaration takes [void], which accepts them all *)
+            (SilTyp.mk SilTyp.Tvoid, List.map args ~f:(fun _ -> SilTyp.mk SilTyp.Tvoid))
+          else (ret_typ, List.map ~f:snd args)
+        in
         let procdecl = ProcDeclBridge.of_sil pname ret_typ args_typ in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         let proc = procdecl.qualified_name in
