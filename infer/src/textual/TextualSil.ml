@@ -2526,6 +2526,16 @@ module ProcDescBridge = struct
            ~f:(fun ({attributes} : Typ.annotated) ->
              List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
     then
+      (* a Java declaration carries no location: the Java frontend gives the abstract and native
+         methods of a class [Location.none] in their file, while the position of the name is one in
+         the .sil file *)
+      let procdecl =
+        if Lang.equal lang Java then
+          let {qualified_name= {name} as qualified_name} : ProcDecl.t = procdecl in
+          let name = {name with loc= Location.Unknown} in
+          {procdecl with qualified_name= {qualified_name with name}}
+        else procdecl
+      in
       let params =
         declared_formal_names lang decls_env procdecl ~unnamed:(F.sprintf "__arg%d")
         |> List.map ~f:VarName.of_string
