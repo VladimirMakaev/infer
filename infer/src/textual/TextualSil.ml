@@ -592,18 +592,28 @@ module GlobalBridge = struct
   open Global
 
   (* a Java static field is a field of the global named after its class, [a.b.C]: the Textual name
-     of that global, like every Textual name, holds [a::b::C] *)
+     of that global, like every Textual name, holds [a::b::C]. The clang frontend names a static
+     local [f.x], after its function [f] (which may be qualified, [ns::f]): its last [::] is that
+     dot, since the local's own name has none, and Pvar.get_simplified_name shows what follows it *)
   let to_sil ~lang {name; attributes} =
+    let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
     let mangled =
       match (lang : Lang.t) with
       | Java ->
           Mangled.to_string (VarName.to_mangled name)
           |> String.substr_replace_all ~pattern:"::" ~with_:"."
           |> Mangled.from_string
+      | _ when Lang.is_c lang && has Attr.Static_local -> (
+          let str = Mangled.to_string (VarName.to_mangled name) in
+          (* the rightmost [::], overlaps included: in [m:::x] the dot follows [m:] *)
+          match List.last (String.substr_index_all str ~may_overlap:true ~pattern:"::") with
+          | Some i ->
+              Mangled.from_string (String.prefix str i ^ "." ^ String.drop_prefix str (i + 2))
+          | None ->
+              VarName.to_mangled name )
       | _ ->
           VarName.to_mangled name
     in
-    let has flag = List.exists attributes ~f:(Attr.is_global_flag flag) in
     let translation_unit =
       List.find_map attributes ~f:Attr.find_translation_unit
       |> Option.map ~f:(SilSourceFile.create ~check_abs_path:false)
