@@ -182,9 +182,9 @@ let%expect_test "a C++ struct with two bases with a field of the same name" =
   [%expect
     {|
     type Both extends A, B = {A.x: int; B.x: int}
-    struct A fields: struct A.x
-    struct B fields: struct B.x
-    struct Both fields: struct A.x, struct B.x
-    use loads struct A.x
-    use loads struct B.x
+    class A fields: class A.x
+    class B fields: class B.x
+    class Both fields: class A.x, class B.x
+    use loads class A.x
+    use loads class B.x
     |}]

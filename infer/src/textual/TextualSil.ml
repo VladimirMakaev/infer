@@ -3038,9 +3038,20 @@ end
 
 let proc_decl_to_sil lang procdecl = ProcDeclBridge.to_sil lang procdecl
 
-(* a C module with a C++ method: the C/C++ export names one by its unique id, with a
-   [.plain_name], in its class (TextualOfSil.ProcDeclBridge.c_unique_name) *)
+(* a C module printed from a C++ (or Objective-C++) translation unit, whose records clang names C++
+   classes (CType_decl.get_record_typename): its [.source_file] (the translation unit, printed by the
+   C/C++ export) has a C++ extension, as clang tells the language, or it has a C++ method, which the
+   export names by its unique id with a [.plain_name] in its class
+   (TextualOfSil.ProcDeclBridge.c_unique_name) *)
 let is_cpp_module (lang : Lang.t) (module_ : Module.t) =
+  let cpp_source_file () =
+    List.exists module_.attrs ~f:(function
+      | {Attr.name= "source_file"; values= [path]} ->
+          List.exists [".cpp"; ".cc"; ".cxx"; ".c++"; ".C"; ".mm"] ~f:(fun suffix ->
+              String.is_suffix path ~suffix )
+      | _ ->
+          false )
+  in
   let is_cpp_method ({qualified_name; attributes} : ProcDecl.t) =
     ( match qualified_name.enclosing_class with
       | QualifiedProcName.Enclosing _ ->
@@ -3050,11 +3061,12 @@ let is_cpp_module (lang : Lang.t) (module_ : Module.t) =
     && List.exists attributes ~f:(fun attr -> Option.is_some (Attr.get_plain_name attr))
   in
   Lang.equal lang C
-  && List.exists module_.decls ~f:(function
-    | Module.Proc {procdecl} | Module.Procdecl procdecl ->
-        is_cpp_method procdecl
-    | Module.Global _ | Module.Struct _ ->
-        false )
+  && ( cpp_source_file ()
+     || List.exists module_.decls ~f:(function
+       | Module.Proc {procdecl} | Module.Procdecl procdecl ->
+           is_cpp_method procdecl
+       | Module.Global _ | Module.Struct _ ->
+           false ) )
 
 
 (* the [.mangled] of each C++ class template specialization the module declares *)
