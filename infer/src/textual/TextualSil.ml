@@ -1011,18 +1011,37 @@ module StructBridge = struct
     let name = TypeNameBridge.to_sil lang name in
     let supers = rev_hack_supers lang supers in
     let supers = List.map supers ~f:(TypeNameBridge.to_sil lang) in
+    (* the methods of a class, in the order the module names them. In C++ a declared method is a
+       member of its class too (the clang frontend lists the class's declared methods, defined or
+       not): a constructor the module only declares is what the Pulse models look up. The
+       destructor the clang frontend adds for the members ([__infer_inner_destructor_]) is not one
+       of the class's methods. Other languages keep the defined procedures only: there a
+       declaration may name its callee by the class of the receiver, not by the class that has the
+       method. *)
     let methods =
       List.filter_map proc_entries ~f:(fun proc_entry ->
           match (proc_entry : TextualDecls.ProcEntry.t) with
           | Desc proc ->
               Some proc.procdecl
+          | Decl procdecl when Lang.is_c lang ->
+              Some procdecl
           | Decl _ ->
-              (* TODO: Don't just throw Decls away entirely *)
               None )
       |> List.map
            ~f:
              (ProcDeclBridge.to_sil_tenv ~decls_env lang
                 (Textual.SourceFile.create (SilSourceFile.to_string source_file)) )
+      |> List.filter ~f:(fun ({name} : SilStruct.tenv_method) ->
+          match name with
+          | Procname.ObjC_Cpp cpp_name ->
+              not (Procname.ObjC_Cpp.is_inner_destructor cpp_name)
+          | _ ->
+              true )
+      |> List.fold ~init:(Procname.Set.empty, []) ~f:(fun (seen, rev_methods) m ->
+          let name = SilStruct.name_of_tenv_method m in
+          if Procname.Set.mem name seen then (seen, rev_methods)
+          else (Procname.Set.add name seen, m :: rev_methods) )
+      |> snd |> List.rev
     in
     let fields =
       List.map fields ~f:(fun ({FieldDecl.typ; attributes} as fdecl) ->

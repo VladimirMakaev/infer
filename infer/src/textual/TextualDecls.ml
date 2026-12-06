@@ -30,6 +30,8 @@ end
 type t =
   { globals: Global.t VarName.Hashtbl.t
   ; procs: ProcEntry.t ProcSig.Hashtbl.t
+  ; mutable procs_order: ProcSig.t list
+        (** the keys of [procs] in the order the module first names them, most recent first *)
   ; variadic_procs: ProcDesc.t QualifiedProcName.Hashtbl.t
   ; structs: Struct.t TypeName.Hashtbl.t
   ; sourcefile: SourceFile.t
@@ -38,6 +40,7 @@ type t =
 let init sourcefile lang =
   { globals= VarName.Hashtbl.create 32
   ; procs= ProcSig.Hashtbl.create 32
+  ; procs_order= []
   ; variadic_procs= QualifiedProcName.Hashtbl.create 32
   ; structs= TypeName.Hashtbl.create 32
   ; sourcefile
@@ -137,8 +140,9 @@ let declare_default_if_necessary decls proc =
   match procsig with
   | ProcSig.Hack {qualified_name; arity= Some _} ->
       let procsig_default = ProcSig.Hack {qualified_name; arity= None} in
-      if not (ProcSig.Hashtbl.mem decls.procs procsig_default) then
-        ProcSig.Hashtbl.add decls.procs procsig_default (ProcEntry.remove_formals_types proc)
+      if not (ProcSig.Hashtbl.mem decls.procs procsig_default) then (
+        ProcSig.Hashtbl.add decls.procs procsig_default (ProcEntry.remove_formals_types proc) ;
+        decls.procs_order <- procsig_default :: decls.procs_order )
   | _ ->
       ()
 
@@ -152,6 +156,7 @@ let declare_proc decls (proc : ProcEntry.t) =
   | Some (Desc _), Decl _ ->
       ()
   | _, _ ->
+      if Option.is_none existing_proc then decls.procs_order <- procsig :: decls.procs_order ;
       ProcSig.Hashtbl.replace decls.procs procsig proc
 
 
@@ -282,17 +287,28 @@ let fold_structs decls ~init ~f =
 
 
 let get_proc_entries_by_enclosing_class decls =
-  fold_procs decls ~init:(TypeName.Map.empty, TypeName.Set.empty) ~f:(fun (map, set) proc ->
-      let pdecl = ProcEntry.decl proc in
-      match pdecl.ProcDecl.qualified_name.enclosing_class with
-      | Enclosing tname ->
-          let set =
-            if TypeName.Hashtbl.mem decls.structs tname then set else TypeName.Set.add tname set
-          in
-          let methods = TypeName.Map.find_opt tname map |> Option.value ~default:[] in
-          (TypeName.Map.add tname (proc :: methods) map, set)
-      | TopLevel ->
-          (map, set) )
+  (* in the order the module first names each procedure, as a class lists its methods, not in the
+     order of the hashtable *)
+  let map, set =
+    List.fold_right decls.procs_order ~init:(TypeName.Map.empty, TypeName.Set.empty)
+      ~f:(fun procsig (map, set) ->
+        match ProcSig.Hashtbl.find_opt decls.procs procsig with
+        | None ->
+            (map, set)
+        | Some proc -> (
+            let pdecl = ProcEntry.decl proc in
+            match pdecl.ProcDecl.qualified_name.enclosing_class with
+            | Enclosing tname ->
+                let set =
+                  if TypeName.Hashtbl.mem decls.structs tname then set
+                  else TypeName.Set.add tname set
+                in
+                let methods = TypeName.Map.find_opt tname map |> Option.value ~default:[] in
+                (TypeName.Map.add tname (proc :: methods) map, set)
+            | TopLevel ->
+                (map, set) ) )
+  in
+  (TypeName.Map.map List.rev map, set)
 
 
 let source_file {sourcefile} = sourcefile
