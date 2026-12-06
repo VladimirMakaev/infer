@@ -852,7 +852,11 @@ module rec Exp : sig
                   [.objc_block], [.objc_getter_setter], and one [.annot = "Nullable"] per annotation
                   the caller gives the call's result ([cf_caller_ret_annots]): the Swift frontend
                   marks the result of an unannotated ObjC method this way when the call site treats
-                  it as an [Optional<T>] *) }
+                  it as an [Optional<T>] *)
+        ; arg_types: Typ.t option list
+              (** the types written after arguments, [f(e1, e2 : *void)]: the type of the argument
+                  in the call, in place of the one its formal or its expression gives it. Either
+                  empty or one per argument; a virtual call's receiver has none. *) }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list

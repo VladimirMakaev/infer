@@ -1779,6 +1779,12 @@ module InstrBridge = struct
     arg_type lang types exp |> Option.value ~default:TypBridge.c_mixed
 
 
+  (* the type of an argument of a call to a C callee with unknown formals: its own, and [void*]
+     for [null] *)
+  let unknown_formal_arg_type lang types (exp : Exp.t) =
+    match exp with Const Null -> TypBridge.c_mixed | _ -> c_vararg_type lang types exp
+
+
   let to_sil_without_call_flags ?(ident_types = (Ident.Map.empty, VarName.Map.empty)) lang decls_env
       procname i : Sil.instr =
     let sourcefile = TextualDecls.source_file decls_env in
@@ -1969,7 +1975,7 @@ module InstrBridge = struct
         in
         (* TODO: we may want to use the class_of_class type here *)
         Call ((ret, class_type), builtin, args, loc, CallFlags.default)
-    | Let {id= Some id; exp= Call {proc; args; kind}; loc} ->
+    | Let {id= Some id; exp= Call {proc; args; kind; arg_types}; loc} ->
         let ret = IdentBridge.to_sil id in
         let procsig = Exp.call_sig proc (List.length args) (TextualDecls.lang decls_env) in
         let variadic_status, ({formals_types} as callee_procdecl : ProcDecl.t) =
@@ -2071,12 +2077,8 @@ module InstrBridge = struct
               (* a C callee with unknown formals: each argument has its own type, as in the native
                  call, from its ident's load or call, its [&var] or its constant; [void*] when it
                  has none, and for [null] *)
-              List.map2_exn args textual_args ~f:(fun arg (textual_arg : Exp.t) ->
-                  match textual_arg with
-                  | Const Null ->
-                      (arg, TypBridge.c_mixed)
-                  | _ ->
-                      (arg, c_vararg_type lang ident_types textual_arg) )
+              List.map2_exn args textual_args ~f:(fun arg textual_arg ->
+                  (arg, unknown_formal_arg_type lang ident_types textual_arg) )
           | None ->
               let default_typ =
                 match lang with
@@ -2138,6 +2140,17 @@ module InstrBridge = struct
               | _ ->
                   L.die UserError "the call %a has been given a wrong number of arguments"
                     (pp ~show_location:false) i )
+        in
+        (* a type written after an argument is its type in the call: the native call's, which
+           neither the formal nor the expression gives, such as the [void*] that C converts
+           [__placement_new]'s storage to *)
+        let args =
+          match List.zip args arg_types with
+          | Ok typed_args ->
+              List.map typed_args ~f:(fun ((arg, typ), written) ->
+                  (arg, Option.value_map written ~default:typ ~f:(TypBridge.to_sil lang)) )
+          | Unequal_lengths ->
+              args
         in
         let loc = LocationBridge.to_sil sourcefile loc in
         let cf_virtual = Exp.equal_call_kind kind Virtual in
@@ -3186,6 +3199,14 @@ module ModuleBridge = struct
 end
 
 let proc_decl_to_sil lang procdecl = ProcDeclBridge.to_sil lang procdecl
+
+let typ_to_sil lang typ = TypBridge.to_sil lang typ
+
+let unknown_formal_arg_type decls_env pdesc =
+  let lang = TextualDecls.lang decls_env in
+  let types = ProcDescBridge.ident_types lang decls_env pdesc in
+  InstrBridge.unknown_formal_arg_type lang types
+
 
 (* a C module printed from a C++ (or Objective-C++) translation unit, whose records clang names C++
    classes (CType_decl.get_record_typename): its [.source_file] (the translation unit, printed by the

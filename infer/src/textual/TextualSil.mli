@@ -10,6 +10,12 @@ open! IStd
 val proc_decl_to_sil : Textual.Lang.t -> Textual.SourceFile.t -> Textual.ProcDecl.t -> Procname.t
 [@@warning "-unused-value-declaration"]
 
+val typ_to_sil : Textual.Lang.t -> Textual.Typ.t -> Typ.t
+
+val unknown_formal_arg_type : TextualDecls.t -> Textual.ProcDesc.t -> Textual.Exp.t -> Typ.t
+(** [unknown_formal_arg_type decls pdesc arg]: the type that an argument [arg] of a call in [pdesc]
+    to a C callee with unknown formals is read back with, when no type is written after it *)
+
 val module_to_sil :
      ?locate_proc_errors:bool
   -> ?external_procs:Textual.ProcDesc.t list

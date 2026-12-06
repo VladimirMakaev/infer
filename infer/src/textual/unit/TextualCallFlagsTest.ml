@@ -150,23 +150,23 @@ let%expect_test "every call flag and the added return formal survive the round t
   [%expect
     {|
     declare .added_return_param g() : int
-    n = .assign_last .injected __new(__sil_sizeof(<int>)) @?
+    n = .assign_last .injected __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .assign_last .injected g() @?
-    n = .assign_last __new(__sil_sizeof(<int>)) @?
+    n = .assign_last __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .assign_last g() @?
-    n = .injected __new(__sil_sizeof(<int>)) @?
+    n = .injected __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .injected g() @?
-    n = .interface __new(__sil_sizeof(<int>)) @?
+    n = .interface __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .interface g() @?
-    n = .objc_block __new(__sil_sizeof(<int>)) @?
+    n = .objc_block __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .objc_block g() @?
-    n = .objc_getter_setter __new(__sil_sizeof(<int>)) @?
+    n = .objc_getter_setter __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .objc_getter_setter g() @?
-    n = .optional_value_caught __new(__sil_sizeof(<int>)) @?
+    n = .optional_value_caught __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .optional_value_caught g() @?
-    n = .return_null_checked __new(__sil_sizeof(<int>)) @?
+    n = .return_null_checked __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = .return_null_checked g() @?
-    n = __new(__sil_sizeof(<int>)) @?
+    n = __new(__sil_sizeof(<int>) : int<unsigned int>) @?
     n = g() @?
     f_assign_last: defined=true added_return_param=false calls: g [ assign_last]; __new [ assign_last]
     f_injected: defined=true added_return_param=false calls: g [ injected]; __new [ injected]

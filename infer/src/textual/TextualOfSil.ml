@@ -1114,10 +1114,21 @@ module InstrBridge = struct
         let procdecl = ProcDeclBridge.of_sil ~call_site:true pname ret_typ args_typ in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         let proc = procdecl.qualified_name in
+        (* in C, each argument keeps its type in the call; [written_arg_types] keeps those the
+           reader cannot give back *)
+        let arg_types =
+          if Lang.is_c (TextualDecls.lang decls) then
+            List.map args_typ ~f:(fun typ ->
+                match TypBridge.of_sil typ with typ -> Some typ | exception Unsupported _ -> None )
+          else []
+        in
         let args = List.map ~f:(fun (e, _) -> ExpBridge.of_sil decls tenv e) args in
         let loc = LocationBridge.of_sil loc in
         let kind = if call_flags.cf_virtual then Exp.Virtual else Exp.NonVirtual in
-        Let {id= Some (IdentBridge.of_sil id); exp= Call {proc; args; kind; attributes= []}; loc}
+        Let
+          { id= Some (IdentBridge.of_sil id)
+          ; exp= Call {proc; args; kind; attributes= []; arg_types}
+          ; loc }
     | Call _ ->
         unsupported "call with a non-constant callee"
     | Metadata meta ->
@@ -1974,17 +1985,15 @@ module ModuleBridge = struct
 
 
   (* the C functions without a definition in [cfg] whose calls pass different numbers of
-     arguments, such as the SIL builtins [__infer_skip] or [__builtin_cxx_co_return]. Not
-     [__placement_new]: the placement new models find the storage by its [void*] type, which only
-     the formal of a declaration from a call gives back. *)
+     arguments, such as the SIL builtins [__infer_skip], [__builtin_cxx_co_return] or
+     [__placement_new] *)
   let callees_of_several_arities cfg =
     let arities = SilProcname.Hash.create 16 in
     Cfg.iter_sorted cfg ~f:(fun pdesc ->
         SilProcdesc.iter_instrs
           (fun _ (instr : Sil.instr) ->
             match instr with
-            | Call (_, Const (Cfun (C _ as callee)), args, _, _)
-              when not (SilProcname.equal callee BuiltinDecl.__placement_new) ->
+            | Call (_, Const (Cfun (C _ as callee)), args, _, _) ->
                 let arity = List.length args in
                 let seen = SilProcname.Hash.find_opt arities callee |> Option.value ~default:[] in
                 if not (List.mem seen arity ~equal:Int.equal) then
@@ -1999,6 +2008,50 @@ module ModuleBridge = struct
         in
         if List.length seen > 1 && not is_defined then callee :: callees else callees )
       arities []
+
+
+  (* a call to a C callee with unknown formals reads each argument back with its own type
+     (TextualSil.unknown_formal_arg_type), which is the native one unless C converted the argument:
+     [__placement_new]'s storage is a [void*], whatever it points to. Such an argument is written
+     with its type; every other written type is dropped. *)
+  let written_arg_types env (pdesc : ProcDesc.t) =
+    let read_back = lazy (TextualSil.unknown_formal_arg_type env pdesc) in
+    let lang = TextualDecls.lang env in
+    let has_unknown_formals proc nb_args =
+      match TextualDecls.get_procdecl env (Exp.call_sig proc nb_args lang) nb_args with
+      | Some (_, _, {formals_types= None}) ->
+          true
+      | Some _ | None ->
+          false
+    in
+    let written_types (call : Exp.t) =
+      match call with
+      | Call ({proc; args; arg_types= _ :: _ as arg_types} as call) ->
+          let arg_types =
+            if has_unknown_formals proc (List.length args) then
+              List.map2_exn args arg_types ~f:(fun arg typ ->
+                  Option.filter typ ~f:(fun typ ->
+                      not (SilTyp.equal (TextualSil.typ_to_sil lang typ) (Lazy.force read_back arg)) ) )
+            else []
+          in
+          let arg_types = if List.for_all arg_types ~f:Option.is_none then [] else arg_types in
+          Exp.Call {call with arg_types}
+      | _ ->
+          call
+    in
+    let nodes =
+      List.map pdesc.nodes ~f:(fun (node : Node.t) ->
+          let instrs =
+            List.map node.instrs ~f:(fun (instr : Instr.t) ->
+                match instr with
+                | Let ({exp= Call _ as exp} as let_) ->
+                    Instr.Let {let_ with exp= written_types exp}
+                | _ ->
+                    instr )
+          in
+          {node with instrs} )
+    in
+    {pdesc with nodes}
 
 
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
@@ -2373,6 +2426,9 @@ module ModuleBridge = struct
           Procdecl (mark_noreturn procdecl) :: acc )
       |> List.sort ~compare:(fun a b ->
           match (a, b) with Procdecl a, Procdecl b -> compare_procdecls a b | _ -> 0 )
+    in
+    let decls =
+      List.map decls ~f:(function Proc pdesc -> Proc (written_arg_types env pdesc) | decl -> decl)
     in
     let decls = procdecls @ structs @ globals @ decls in
     let macro_files =

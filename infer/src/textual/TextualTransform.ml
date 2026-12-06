@@ -132,11 +132,11 @@ module FixClosureAppExpr = struct
           Field {f with exp= of_exp f.exp}
       | Index (exp1, exp2) ->
           Index (of_exp exp1, of_exp exp2)
-      | Call {proc; args; kind; attributes} ->
+      | Call ({proc; args} as call) ->
           let args = List.map args ~f:of_exp in
           Option.value_map (is_varname proc)
             ~f:(fun closure -> Apply {closure; args})
-            ~default:(Call {proc; args; kind; attributes})
+            ~default:(Call {call with args})
       | Closure {proc; captured; params; attributes} ->
           Closure {proc; captured= List.map captured ~f:of_exp; params; attributes}
       | Apply {closure; args} ->
@@ -232,11 +232,11 @@ module FixHackWrapper = struct
       | last_node :: others ->
           let instrs =
             List.map last_node.Node.instrs ~f:(function
-              | Instr.Let {id; exp= Exp.Call {proc; args; kind= Virtual; attributes}; loc} ->
+              | Instr.Let {id; exp= Exp.Call ({proc; kind= Virtual} as call); loc} ->
                   let enclosing_class = procdecl.qualified_name.enclosing_class in
                   let proc : QualifiedProcName.t = {proc with enclosing_class} in
                   let instr =
-                    Instr.Let {id; exp= Exp.Call {proc; args; kind= NonVirtual; attributes}; loc}
+                    Instr.Let {id; exp= Exp.Call {call with proc; kind= NonVirtual}; loc}
                   in
                   instr
               | instr ->
@@ -1010,9 +1010,9 @@ let remove_effects_in_subexprs lang decls_env module_ =
         let new_instr : Instr.t = Let {id= Some fresh; exp; loc} in
         let state = {state with State.may_need_iteration= exp_needs_flattening exp} in
         (Var fresh, State.push_instr new_instr state |> State.incr_fresh)
-    | Call {proc; args; kind; attributes} ->
+    | Call ({proc; args} as call) ->
         let args, state = flatten_exp_list loc args state in
-        let call_exp = Exp.Call {proc; args; kind; attributes} in
+        let call_exp = Exp.Call {call with args} in
         if ProcDecl.is_side_effect_free_sil_expr proc then (call_exp, state)
         else
           let fresh = state.State.fresh_ident in
@@ -1101,10 +1101,10 @@ let remove_effects_in_subexprs lang decls_env module_ =
     | Prune ({exp; loc} as args) ->
         let exp, state = flatten_exp loc exp state in
         State.push_instr (Prune {args with exp}) state
-    | Let {id; exp= Call {proc; args; kind; attributes}; loc}
+    | Let {id; exp= Call ({proc; args} as call); loc}
       when not (ProcDecl.is_side_effect_free_sil_expr proc) ->
         let args, state = flatten_exp_list loc args state in
-        State.push_instr (Let {id; exp= Call {proc; args; kind; attributes}; loc}) state
+        State.push_instr (Let {id; exp= Call {call with args}; loc}) state
     | Let {id; exp; loc} ->
         let exp, state = flatten_exp loc ~toplevel:true exp state in
         State.push_instr (Let {id; exp; loc}) state

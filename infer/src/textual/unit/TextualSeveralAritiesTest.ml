@@ -9,7 +9,8 @@
    ([__infer_skip], [__builtin_cxx_co_return]) or a function without a prototype can be called with
    different numbers of arguments in one file: declared from one of its calls, the other calls were
    rejected, and with them the whole file. Such a callee is declared with unknown formals, and each
-   argument of a call reads back with its own type, as in the native capture. *)
+   argument of a call reads back with its own type, as in the native capture, or with the type
+   written after it when C converted it. *)
 
 open! IStd
 module F = Format
@@ -145,36 +146,41 @@ let%expect_test "a callee called with several numbers of arguments has unknown f
     |}]
 
 
-let%expect_test "__placement_new keeps the declaration of a call" =
-  (* control: its storage is found by its [void*] formal, which unknown formals would lose *)
+(* struct S;  void* kr();
+   void construct_twice(struct S* buf) {
+     kr(buf);                   -- the argument has its own type: nothing is written
+     new (buf) ...;             -- __placement_new(4, (void* )buf)
+     new (buf, 0) ...;          -- __placement_new(4, (void* )buf, 0)
+   }
+   [__placement_new] is called with two numbers of arguments, so it has unknown formals. C converts
+   its storage to [void*], the type the placement new models find it by, which the argument's own
+   type [S*] would lose: the call writes it. The size, an [unsigned long] constant, writes it too;
+   the [int] constant and [kr]'s argument read back with their own types and write none. *)
+let%expect_test "an argument C converted keeps its type in the call" =
   let cfg = Cfg.create () in
   let pname = Procname.from_string_c_fun "construct_twice" in
+  let s_ptr = Typ.mk_ptr (Typ.mk_struct (Typ.CStruct (QualifiedCppName.of_list ["S"]))) in
+  Cfg.create_proc_desc cfg {(ProcAttributes.default sourcefile kr) with ret_type= StdTyp.void_star}
+  |> ignore ;
   let pdesc =
     Cfg.create_proc_desc cfg
       { (ProcAttributes.default sourcefile pname) with
         is_defined= true
-      ; formals= [(Mangled.from_string "buf", StdTyp.void_star, Annot.Item.empty)]
+      ; formals= [(Mangled.from_string "buf", s_ptr, Annot.Item.empty)]
       ; ret_type= StdTyp.void }
   in
   let id n = Ident.create Ident.knormal n in
   let size = (Exp.Const (Cint (IntLit.of_int 4)), Typ.mk (Tint IULong)) in
   let storage = (Exp.Var (id 0), StdTyp.void_star) in
-  let new_ ret args =
-    Sil.Call
-      ( (id ret, StdTyp.void_star)
-      , Exp.Const (Cfun BuiltinDecl.__placement_new)
-      , args
-      , loc
-      , CallFlags.default )
+  let call ret callee args =
+    Sil.Call ((id ret, StdTyp.void_star), Exp.Const (Cfun callee), args, loc, CallFlags.default)
   in
   let instrs =
-    [ Sil.Load
-        { id= id 0
-        ; e= Exp.Lvar (Pvar.mk (Mangled.from_string "buf") pname)
-        ; typ= StdTyp.void_star
-        ; loc }
-    ; new_ 1 [size; storage]
-    ; new_ 2 [size; storage; (Exp.zero, StdTyp.int)] ]
+    [ Sil.Load {id= id 0; e= Exp.Lvar (Pvar.mk (Mangled.from_string "buf") pname); typ= s_ptr; loc}
+    ; call 1 kr [(Exp.Var (id 0), s_ptr)]
+    ; call 2 kr [(Exp.Var (id 0), s_ptr)]
+    ; call 3 BuiltinDecl.__placement_new [size; storage]
+    ; call 4 BuiltinDecl.__placement_new [size; storage; (Exp.zero, StdTyp.int)] ]
   in
   let node kind instrs = Procdesc.create_node pdesc loc kind instrs in
   let start = node Start_node [] in
@@ -189,6 +195,84 @@ let%expect_test "__placement_new keeps the declaration of a call" =
   in
   ignore ([%expect.output] : string) ;
   String.split_lines text
-  |> List.filter ~f:(String.is_prefix ~prefix:"declare")
+  |> List.filter_map ~f:(fun line ->
+      let line = String.strip line in
+      Option.some_if
+        ( String.is_prefix line ~prefix:"declare"
+        || String.is_substring line ~substring:"kr("
+        || String.is_substring line ~substring:"__placement_new(" )
+        line )
   |> List.iter ~f:print_endline ;
-  [%expect {| declare __placement_new(int<unsigned long>, *void, int) : *void |}]
+  ( match capture text with
+  | Error errs ->
+      pp_errors errs
+  | Ok back ->
+      let native = calls cfg in
+      let back = calls back in
+      List.iter back ~f:print_endline ;
+      printf "same argument types as captured: %b@\n" (List.equal String.equal native back) ) ;
+  [%expect
+    {|
+    declare __placement_new(...) : *void
+    declare kr(*S) : *void
+    n1 = kr(n0) @?
+    n2 = kr(n0) @?
+    n3 = __placement_new(4 : int<unsigned long>, n0 : *void) @?
+    n4 = __placement_new(4 : int<unsigned long>, n0 : *void, 0) @?
+    kr(S*)
+    kr(S*)
+    __placement_new(unsigned long,void*)
+    __placement_new(unsigned long,void*,int)
+    same argument types as captured: true
+    |}]
+
+
+(* the type written after an argument is its type in the call, whether the callee's formals are
+   unknown or declared; an argument without one keeps the type its formal or its expression gives
+   it, and a module prints the written types back *)
+let%expect_test "a written argument type is read as the argument's type in the call" =
+  let text =
+    {|
+.source_language = "C"
+
+declare kr(...) : int
+
+declare takes(*int) : int
+
+define caller(p: *int) : void {
+  #entry:
+      n0:*int = load &p
+      n1 = kr(n0 : *void, 1)
+      n2 = kr(n0, 1 : int<unsigned long>)
+      n3 = takes(n0 : *void)
+      n4 = takes(n0)
+      ret null
+}
+|}
+  in
+  ( match TextualParser.parse_string textual_sourcefile text with
+  | Error errs ->
+      pp_errors errs
+  | Ok module_ ->
+      F.asprintf "%a" (Textual.Module.pp ~show_location:false) module_
+      |> String.split_lines
+      |> List.filter ~f:(fun line ->
+          String.is_substring line ~substring:"= kr("
+          || String.is_substring line ~substring:"= takes(" )
+      |> List.iter ~f:(fun line -> print_endline (String.strip line)) ) ;
+  ( match capture text with
+  | Error errs ->
+      pp_errors errs
+  | Ok cfg ->
+      List.iter (calls cfg) ~f:print_endline ) ;
+  [%expect
+    {|
+    n1 = kr(n0 : *void, 1)
+    n2 = kr(n0, 1 : int<unsigned long>)
+    n3 = takes(n0 : *void)
+    n4 = takes(n0)
+    kr(void*,int)
+    kr(int*,unsigned long)
+    takes(void*)
+    takes(int*)
+    |}]

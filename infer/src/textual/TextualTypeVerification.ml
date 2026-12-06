@@ -885,7 +885,7 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
       (* TODO(T177210383): fix the type declared by hackc in order to deal with
          this case as a regular call *)
       ret (exp, typeof_generics)
-  | Call {proc; args; kind; attributes}
+  | Call ({proc; args} as call)
     when Textual.QualifiedProcName.is_python_builtin proc
          || Textual.QualifiedProcName.is_llvm_builtin proc ->
       let* lang = get_lang in
@@ -900,8 +900,8 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
           Typ.(mk_ptr (Struct (Textual.TypeName.mk_swift_tuple_type_name [])))
         else TextualSil.default_return_type lang loc
       in
-      (Exp.Call {proc; args; kind; attributes}, return_type)
-  | Call {proc; args; kind; attributes} ->
+      (Exp.Call {call with args}, return_type)
+  | Call ({proc; args} as call) ->
       let* lang = get_lang in
       let procsig = Exp.call_sig proc (List.length args) lang in
       let* nb_generics = count_generics_args args in
@@ -947,7 +947,12 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                 in
                 exp )
       in
-      (Exp.Call {proc; args; kind; attributes}, result_type)
+      (* a written type stays with its argument; the arguments a Hack call loses to its generics
+         have none *)
+      let arg_types =
+        if Int.equal (List.length args) (List.length call.args) then call.arg_types else []
+      in
+      (Exp.Call {call with args; arg_types}, result_type)
   | Apply {closure; args} ->
       let* closure, _ = typeof_exp closure in
       let* args_and_types = mapM args ~f:typeof_exp in
@@ -968,7 +973,8 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
 and typeof_allocate_builtin (proc : QualifiedProcName.t) args =
   match args with
   | [Exp.Typ typ] ->
-      ret (Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []}, Typ.mk_ptr typ)
+      ret
+        (Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []; arg_types= []}, Typ.mk_ptr typ)
   | [exp] ->
       let* loc = get_location in
       let* _, typ = typeof_exp exp in

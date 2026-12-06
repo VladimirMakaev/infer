@@ -426,7 +426,8 @@ let rec to_textual_exp ~(proc_state : ProcState.t) loc ?generate_typ_exp (exp : 
          the [internal_error] log or the unsupported-exp counter bump — those
          should be reserved for genuine coverage gaps. *)
       let textual_typ = Type.to_textual_typ lang ~mangled_map ~struct_map typ in
-      ( Textual.Exp.Call {proc= undef_proc_name; args= []; kind= NonVirtual; attributes= []}
+      ( Textual.Exp.Call
+          {proc= undef_proc_name; args= []; kind= NonVirtual; attributes= []; arg_types= []}
       , Some textual_typ
       , [] )
   | FuncName {name} ->
@@ -784,7 +785,9 @@ and resolve_method_call ~proc_state proc args =
         | Some proc_name ->
             ProcState.reset_offsets ~proc_state ;
             Some
-              (Textual.Exp.Call {proc= proc_name; args; kind= Textual.Exp.Virtual; attributes= []})
+              (Textual.Exp.Call
+                 {proc= proc_name; args; kind= Textual.Exp.Virtual; attributes= []; arg_types= []}
+              )
         | None ->
             None )
       | _ ->
@@ -826,7 +829,7 @@ and to_textual_call_aux ~(proc_state : ProcState.t) ~kind (proc : Textual.Qualif
     | Some call_instr ->
         (call_instr, [])
     | None ->
-        (Textual.Exp.Call {proc; args; kind; attributes= []}, [])
+        (Textual.Exp.Call {proc; args; kind; attributes= []; arg_types= []}, [])
   in
   let call_exp, call_instrs =
     if List.exists Models.functions_to_skip ~f:(Textual.ProcName.equal proc.name) then

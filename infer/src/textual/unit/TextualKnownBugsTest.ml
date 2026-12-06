@@ -516,8 +516,8 @@ let%expect_test "known bug F12: a variadic callee is declared with the arity of 
   [%expect
     {|
     declare printf(...) : int
-          n1 = printf("%d") @?
-          n0 = printf("%d", 1) @?
+          n1 = printf("%d" : *int<char>) @?
+          n0 = printf("%d" : *int<char>, 1) @?
     --
     ACCEPTED
     |}]

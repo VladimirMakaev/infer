@@ -2005,7 +2005,8 @@ module rec Exp : sig
         { proc: QualifiedProcName.t
         ; args: t list
         ; kind: call_kind
-        ; attributes: Attr.t list  (** See [Textual.mli]. *) }
+        ; attributes: Attr.t list  (** See [Textual.mli]. *)
+        ; arg_types: Typ.t option list  (** See [Textual.mli]. *) }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
@@ -2048,7 +2049,12 @@ end = struct
     (*  | Sizeof of sizeof_data *)
     | Const of Const.t
     | If of {cond: BoolExp.t; then_: t; else_: t}
-    | Call of {proc: QualifiedProcName.t; args: t list; kind: call_kind; attributes: Attr.t list}
+    | Call of
+        { proc: QualifiedProcName.t
+        ; args: t list
+        ; kind: call_kind
+        ; attributes: Attr.t list
+        ; arg_types: Typ.t option list }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list
@@ -2057,9 +2063,11 @@ end = struct
     | Apply of {closure: t; args: t list}
     | Typ of Typ.t
 
-  let call_non_virtual proc args = Call {proc; args; kind= NonVirtual; attributes= []}
+  let call_non_virtual proc args = Call {proc; args; kind= NonVirtual; attributes= []; arg_types= []}
 
-  let call_virtual proc recv args = Call {proc; args= recv :: args; kind= Virtual; attributes= []}
+  let call_virtual proc recv args =
+    Call {proc; args= recv :: args; kind= Virtual; attributes= []; arg_types= []}
+
 
   let call_sig qualified_name nb_args = function
     | Lang.Hack ->
@@ -2090,7 +2098,8 @@ end = struct
       { proc= ProcDecl.allocate_object_name
       ; args= [Typ (Typ.Struct typename)]
       ; kind= NonVirtual
-      ; attributes= [] }
+      ; attributes= []
+      ; arg_types= [] }
 
 
   let pp_fun_attributes fmt = function [] -> () | l -> List.iter l ~f:(Attr.pp fmt)
@@ -2119,18 +2128,26 @@ end = struct
         Const.pp fmt c
     | If {cond; then_; else_} ->
         F.fprintf fmt "(if %a then %a else %a)" BoolExp.pp cond pp then_ pp else_
-    | Call {proc; args; kind; attributes} -> (
+    | Call {proc; args; kind; attributes; arg_types} -> (
         let pp_attributes fmt = List.iter attributes ~f:(F.fprintf fmt "%a " Attr.pp) in
+        let typed_args =
+          match List.zip args arg_types with
+          | Ok typed_args ->
+              typed_args
+          | Unequal_lengths ->
+              List.map args ~f:(fun arg -> (arg, None))
+        in
         match kind with
         | Virtual -> (
-          match args with
-          | recv :: other ->
-              F.fprintf fmt "%t%a.%a%a" pp_attributes pp recv QualifiedProcName.pp proc pp_list
-                other
+          match typed_args with
+          | (recv, _) :: other ->
+              F.fprintf fmt "%t%a.%a%a" pp_attributes pp recv QualifiedProcName.pp proc
+                pp_typed_list other
           | _ ->
               L.die InternalError "virtual call with 0 args: %a" QualifiedProcName.pp proc )
         | NonVirtual ->
-            F.fprintf fmt "%t%a%a" pp_attributes QualifiedProcName.pp proc pp_list args )
+            F.fprintf fmt "%t%a%a" pp_attributes QualifiedProcName.pp proc pp_typed_list typed_args
+        )
     | Closure {proc; captured; params; attributes} ->
         let captured_and_params =
           captured @ List.map params ~f:(fun varname -> Load {exp= Lvar varname; typ= None})
@@ -2143,6 +2160,15 @@ end = struct
 
 
   and pp_list fmt l = F.fprintf fmt "(%a)" (pp_list_with_comma pp) l
+
+  and pp_typed_arg fmt = function
+    | arg, None ->
+        pp fmt arg
+    | arg, Some typ ->
+        F.fprintf fmt "%a : %a" pp arg Typ.pp typ
+
+
+  and pp_typed_list fmt l = F.fprintf fmt "(%a)" (pp_list_with_comma pp_typed_arg) l
 
   let rec contain_regular_call exp =
     match exp with

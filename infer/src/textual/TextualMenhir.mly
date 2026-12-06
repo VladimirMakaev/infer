@@ -26,6 +26,19 @@
           Closure {closure with attributes= attributes @ closure.attributes}
       | _ ->
           raise (SpecialSyntaxError (location_of_pos pos, "attributes before an expression that is not a call"))
+
+    (* the arguments of a call and their written types: no types when none is written *)
+    let split_call_args typed_args =
+      let args, arg_types = List.unzip typed_args in
+      if List.for_all arg_types ~f:Option.is_none then (args, []) else (args, arg_types)
+
+    let call_virtual_with_types proc recv typed_args : Exp.t =
+      let args, arg_types = split_call_args typed_args in
+      match (Exp.call_virtual proc recv args, arg_types) with
+      | Call call, _ :: _ ->
+          Call {call with arg_types= None :: arg_types}
+      | exp, _ ->
+          exp
 %}
 
 %token AND
@@ -637,6 +650,13 @@ opt_handlers:
   | HANDLERS l=separated_list(COMMA, nname)
     { l }
 
+(* an argument of a call, with the type it has in the call when that is written *)
+call_arg:
+  | exp=expression
+    { (exp, None) }
+  | exp=expression COLON typ=typ
+    { (exp, Some typ) }
+
 expression:
   | id=LOCAL
     { Exp.Var (Ident.of_int id) }
@@ -666,18 +686,20 @@ expression:
     { Exp.Const c }
   | LPAREN IF cond=bool_expression THEN then_=expression ELSE else_=expression RPAREN
     { Exp.If {cond; then_; else_} }
-  | proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []} }
-  | proc=tname_dot_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []} }
+  | proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, call_arg) RPAREN
+    { let args, arg_types = split_call_args args in
+      Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []; arg_types} }
+  | proc=tname_dot_pname_and_lparen args=separated_list(COMMA, call_arg) RPAREN
+    { let args, arg_types = split_call_args args in
+      Exp.Call {proc; args; kind= Exp.NonVirtual; attributes= []; arg_types} }
   | closure=expression LPAREN args=separated_list(COMMA, expression) RPAREN
     (* remark: the lexer will never generate the sequence IDENT LPAREN because PROC_AND_LPAREN
        is more prioritary. We will fix that using TextualTransform.FixClosureAppExpr later *)
     { Exp.Apply {closure; args} }
-  | recv=expression DOT proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.call_virtual proc recv args }
-  | recv=expression DOT proc=tname_dot_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
-    { Exp.call_virtual proc recv args }
+  | recv=expression DOT proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, call_arg) RPAREN
+    { call_virtual_with_types proc recv args }
+  | recv=expression DOT proc=tname_dot_pname_and_lparen args=separated_list(COMMA, call_arg) RPAREN
+    { call_virtual_with_types proc recv args }
   | attributes=annots FUN params=separated_list(COMMA, vname) RPAREN ARROW
      proc=opt_qualified_pname_and_lparen args=separated_list(COMMA, expression) RPAREN
     {
