@@ -143,7 +143,13 @@ let to_textual_field_decls lang ~struct_map ~tuple struct_name fields =
 
 let translate_struct lang ~struct_map ~tuple struct_name elements =
   let fields = to_textual_field_decls lang ~tuple ~struct_map struct_name elements in
-  let struct_ = {Textual.Struct.name= struct_name; supers= []; fields; attributes= []} in
+  let struct_ =
+    { Textual.Struct.name= struct_name
+    ; supers= []
+    ; fields
+    ; attributes= []
+    ; loc= Textual.Location.Unknown }
+  in
   struct_
 
 
@@ -240,8 +246,11 @@ let synthetic_swift_function_struct lang =
     Textual.FieldDecl.{qualified_name; typ= ptr_elt_typ; attributes= []}
   in
   ( struct_name
-  , {Textual.Struct.name= struct_name; supers= []; fields= [mk_field 0; mk_field 1]; attributes= []}
-  )
+  , { Textual.Struct.name= struct_name
+    ; supers= []
+    ; fields= [mk_field 0; mk_field 1]
+    ; attributes= []
+    ; loc= Textual.Location.Unknown } )
 
 
 (** Inject struct decls for synthetic closure-shaped types that LLAIR references structurally but

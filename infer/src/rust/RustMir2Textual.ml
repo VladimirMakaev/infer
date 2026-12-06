@@ -950,7 +950,7 @@ let mk_variant crate base_type type_decl (variant : Charon.Generated_Types.varia
   in
   let fields = List.mapi variant.fields ~f:(mk_field_decl crate name) in
   let fields = [discriminant] @ fields in
-  {Textual.Struct.name; supers= [base_type]; fields; attributes= []}
+  {Textual.Struct.name; supers= [base_type]; fields; attributes= []; loc= Textual.Location.Unknown}
 
 
 let mk_typedesc (crate : Charon.UllbcAst.crate) (type_decl : Charon.Generated_Types.type_decl) :
@@ -959,13 +959,19 @@ let mk_typedesc (crate : Charon.UllbcAst.crate) (type_decl : Charon.Generated_Ty
   match type_decl.kind with
   | Struct fields | Union fields ->
       let fields = List.mapi fields ~f:(mk_field_decl crate name) in
-      [{Textual.Struct.name; supers= []; fields; attributes= []}]
+      [{Textual.Struct.name; supers= []; fields; attributes= []; loc= Textual.Location.Unknown}]
   | Enum variants ->
       let discriminant = mk_discrimintant_qualified_fieldname name in
       let discriminant =
         {Textual.FieldDecl.qualified_name= discriminant; typ= Textual.Typ.Int; attributes= []}
       in
-      let base_type = {Textual.Struct.name; supers= []; fields= [discriminant]; attributes= []} in
+      let base_type =
+        { Textual.Struct.name
+        ; supers= []
+        ; fields= [discriminant]
+        ; attributes= []
+        ; loc= Textual.Location.Unknown }
+      in
       let variants = List.map variants ~f:(mk_variant crate name type_decl) in
       [base_type] @ variants
   | Alias _ ->
@@ -1052,7 +1058,11 @@ let mk_tuple_type crate (local : Charon.Generated_GAst.local) =
               let typ = ty_to_textual_typ crate typ in
               {Textual.FieldDecl.typ; qualified_name; attributes} )
         in
-        [{Textual.Struct.name= tuple_type_name; supers= []; fields; attributes= []}]
+        [ { Textual.Struct.name= tuple_type_name
+          ; supers= []
+          ; fields
+          ; attributes= []
+          ; loc= Textual.Location.Unknown } ]
     | TRef (_, ty, _) | TRawPtr (ty, _) ->
         mk_tuple ty
     | TAdt {generics} ->

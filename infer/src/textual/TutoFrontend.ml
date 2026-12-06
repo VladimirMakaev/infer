@@ -716,7 +716,8 @@ let build_module sourcefile (prog : program) : Textual.Module.t =
       { name= cell_type_name
       ; supers= []
       ; fields= [{qualified_name= cell_field; typ= Textual.Typ.Int; attributes= []}]
-      ; attributes= [] }
+      ; attributes= []
+      ; loc= Textual.Location.Unknown }
   in
   let procs = List.map prog ~f:(fun f -> Textual.Module.Proc (compile_func f)) in
   {attrs= [Textual.Attr.mk_source_language Textual.Lang.C]; decls= cell :: procs; sourcefile}

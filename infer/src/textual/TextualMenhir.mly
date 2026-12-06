@@ -330,12 +330,14 @@ declaration:
                         let attributes = annotated_typ.Typ.attributes in
                         {FieldDecl.qualified_name; typ; attributes}) in
       let supers = Option.value supers ~default:[] in
-      Module.Struct {name= typ_name; supers; fields; attributes} }
+      (* the closing brace's line holds the location annotation written after the type *)
+      let loc = location_of_pos $endpos in
+      Module.Struct {name= typ_name; supers; fields; attributes; loc} }
    | TYPE typ_name=tname EQUALS typ_definition=typedef alias_attributes=annots
     { let loc = location_of_pos $startpos(typ_name) in
       let kind_attribute  = {Attr.name="kind"; values=["typedef"]; params= []; loc} in
       let attributes =  kind_attribute :: alias_attributes in
-    Module.Struct {name= typ_name; supers=typ_definition; fields=[]; attributes}}
+    Module.Struct {name= typ_name; supers=typ_definition; fields=[]; attributes; loc= location_of_pos $endpos}}
   | DECLARE attributes=annots qualified_name=qualified_pname_and_lparen
             formals_types=declaration_types
             RPAREN COLON result_type=annotated_typ

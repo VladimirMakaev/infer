@@ -938,7 +938,13 @@ end
 
 module Struct : sig
   type t =
-    {name: TypeName.t; supers: TypeName.t list; fields: FieldDecl.t list; attributes: Attr.t list}
+    { name: TypeName.t
+    ; supers: TypeName.t list
+    ; fields: FieldDecl.t list
+    ; attributes: Attr.t list
+    ; loc: Location.t
+          (** the location written after the declaration, [type T = {...} @[line:col]]: the position
+              of a Java class in its source file; [Unknown] when none is written *) }
 
   val pp : F.formatter -> t -> unit
 end

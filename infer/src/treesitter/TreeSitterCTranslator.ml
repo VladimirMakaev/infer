@@ -1420,7 +1420,9 @@ let translate_struct (node : cst_node) : Textual.Module.decl option =
                   None
             else None )
       in
-      Some (Textual.Module.Struct {name= type_name; supers= []; fields; attributes= []})
+      Some
+        (Textual.Module.Struct
+           {name= type_name; supers= []; fields; attributes= []; loc= Textual.Location.Unknown} )
   | _ ->
       None
 

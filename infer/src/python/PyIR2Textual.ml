@@ -666,7 +666,7 @@ let pyir_type_to_textual module_name struct_types =
             {qualified_name= mk_fieldname name; typ= field_typ_to_textual typ; attributes= []} )
       in
       let supers = List.map ~f:(Typ.class_companion_name module_name) supers in
-      Textual.(Module.Struct {name; supers; fields; attributes= []}) )
+      Textual.(Module.Struct {name; supers; fields; attributes= []; loc= Location.Unknown}) )
 
 
 let add_pyir_type types ~module_name ({Textual.Module.decls} as textual) =

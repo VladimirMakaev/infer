@@ -1075,14 +1075,35 @@ module StructBridge = struct
         SilStruct.ClassInfo.HackClassInfo kind )
 
 
+  (* the location written after the declaration of a Java class, its position in its source file
+     ([JavaClassInfo.loc]); a class without one has none, as a class whose location the Java
+     frontend cannot find (the parser keeps a struct's location only when one is written). Textual
+     does not carry the kind of a Java class: it reads back as a normal class, which the readers of
+     the kind do not tell apart from a class without information. *)
+  let to_java_class_info sourcefile (loc : Location.t) =
+    match loc with
+    | Known _ | Macro _ ->
+        Some
+          (SilStruct.ClassInfo.JavaClassInfo
+             {kind= NormalClass; loc= Some (LocationBridge.to_sil sourcefile loc)} )
+    | Unknown ->
+        None
+
+
   (** For Hack, [supers] contains the optional parent class but also all used traits. During method
       resolution, we have to look up in a reverse order, and traits always come before the parent
       class. Therefore we keep [supers] as reverse to perform an efficient lookup. *)
   let rev_hack_supers lang supers = match lang with Lang.Hack -> List.rev supers | _ -> supers
 
-  let to_sil lang decls_env tenv proc_entries source_file {name; supers; fields; attributes} =
+  let to_sil lang decls_env tenv proc_entries source_file {name; supers; fields; attributes; loc} =
     let class_info =
-      match lang with Textual.Lang.Hack -> Some (to_hack_class_info decls_env name) | _ -> None
+      match lang with
+      | Textual.Lang.Hack ->
+          Some (to_hack_class_info decls_env name)
+      | Textual.Lang.Java ->
+          to_java_class_info (TextualDecls.source_file decls_env) loc
+      | _ ->
+          None
     in
     let name = TypeNameBridge.to_sil lang name in
     let supers = rev_hack_supers lang supers in

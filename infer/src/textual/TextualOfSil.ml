@@ -684,7 +684,8 @@ module StructBridge = struct
       @ annotations lang sil_struct.annots
       @ source_file_attribute lang sil_struct
     in
-    {name; supers; fields; attributes}
+    (* a Java class's location is written by the module of its file ([with_java_class_location]) *)
+    {name; supers; fields; attributes; loc= Location.Unknown}
 end
 
 (* a variable a C++ lambda captures, as a [.captured] attribute (Attr.mk_captured), of the closure
@@ -784,7 +785,9 @@ module ExpBridge = struct
               "declare_struct_from_tenv: type %a not found in tenv, declaring empty struct for \
                textual conversion@\n"
               SilTyp.Name.pp sil_tname ;
-            let empty_struct : Struct.t = {name= tname; supers= []; fields= []; attributes= []} in
+            let empty_struct : Struct.t =
+              {name= tname; supers= []; fields= []; attributes= []; loc= Location.Unknown}
+            in
             TextualDecls.declare_struct decls empty_struct
         | Some struct_ ->
             StructBridge.of_sil ~lang ~sil_name:sil_tname tname struct_
@@ -2023,9 +2026,28 @@ module ModuleBridge = struct
       |> List.sort ~compare:(fun a b ->
           match (a, b) with Global a, Global b -> VarName.compare a.name b.name | _ -> 0 )
     in
+    (* the location of a Java class in its source file ([JavaClassInfo.loc], which the scope
+       leakage checker reports), written after its declaration. Textual names no file for it and
+       the reader gives it the file of the module, so only the module of the class's own file
+       writes it. *)
+    let with_java_class_location (struct_ : Struct.t) =
+      match (lang : Lang.t) with
+      | Java -> (
+        match Tenv.lookup tenv (ExpBridge.typename_to_sil Java struct_.name) with
+        | Some {SilStruct.class_info= JavaClassInfo {loc= Some loc}}
+          when Option.exists origin ~f:(SilSourceFile.equal loc.BaseLocation.file) ->
+            {struct_ with loc= LocationBridge.of_sil loc}
+        | _ ->
+            struct_ )
+      | _ ->
+          struct_
+    in
     let structs =
       TextualDecls.fold_structs env ~init:[] ~f:(fun acc _ struct_ ->
-          Struct (StructBridge.without_module_source_file ~module_source_file:origin struct_) :: acc )
+          Struct
+            ( StructBridge.without_module_source_file ~module_source_file:origin struct_
+            |> with_java_class_location )
+          :: acc )
       |> List.sort ~compare:(fun a b ->
           match (a, b) with Struct a, Struct b -> TypeName.compare a.name b.name | _ -> 0 )
     in

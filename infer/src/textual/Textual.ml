@@ -1882,9 +1882,15 @@ end
 
 module Struct = struct
   type t =
-    {name: TypeName.t; supers: TypeName.t list; fields: FieldDecl.t list; attributes: Attr.t list}
+    { name: TypeName.t
+    ; supers: TypeName.t list
+    ; fields: FieldDecl.t list
+    ; attributes: Attr.t list
+    ; loc: Location.t }
 
-  let pp fmt {name; supers; fields; attributes} =
+  (* the location is printed after the declaration by [Module.pp], as it is printed after a
+     procedure's closing brace *)
+  let pp fmt {name; supers; fields; attributes; loc= _} =
     let pp_fields =
       Pp.seq ~print_env:Pp.text_break ~sep:";" (fun fmt ->
           F.fprintf fmt "%a" (FieldDecl.pp ~struct_name:name) )
@@ -2468,7 +2474,10 @@ module Module = struct
     | Procdecl procdecl ->
         F.fprintf fmt "declare %a@\n@\n" ProcDecl.pp procdecl
     | Struct struct_ ->
-        F.fprintf fmt "type %a@\n@\n" Struct.pp struct_
+        (* a struct has a location only when it is written: no [@?] for the others *)
+        F.fprintf fmt "type %a%a@\n@\n" Struct.pp struct_
+          (Location.pp_optional (show_location && Location.is_known struct_.loc))
+          struct_.loc
 
 
   let pp ?(show_location = false) fmt module_ =

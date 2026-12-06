@@ -85,12 +85,34 @@ let use_annotations sourcefile (module_ : Textual.Module.t) =
             () ) )
 
 
+(* A struct has a location only when one is written after it ([type C = {...} @[line:col]]): the
+   parser gives it the position of its end, which is kept only if an annotation with a location ends
+   that line. Printed back, a struct without one gets none. *)
+let with_struct_locations (module_ : Textual.Module.t) =
+  let decls =
+    List.map module_.decls ~f:(fun (decl : Textual.Module.decl) ->
+        match decl with
+        | Struct ({loc= Known {line}} as struct_) -> (
+          match IInt.Hash.find_opt TextualLexer.annotations line with
+          | Some (Known _ | Macro _) ->
+              decl
+          | Some Unknown | None ->
+              Textual.Module.Struct {struct_ with loc= Textual.Location.Unknown} )
+        | Struct ({loc= Macro _ | Unknown} as struct_) ->
+            Textual.Module.Struct {struct_ with loc= Textual.Location.Unknown}
+        | Global _ | Procdecl _ | Proc _ ->
+            decl )
+  in
+  {module_ with decls}
+
+
 let parse_buf sourcefile filebuf =
   try
     IInt.Hash.reset TextualLexer.annotations ;
     let lexer = TextualLexer.Lexbuf.with_tokenizer TextualLexer.textual_mainlex filebuf in
     let parsed =
       MenhirLib.Convert.Simplified.traditional2revised TextualMenhir.main lexer sourcefile
+      |> with_struct_locations
     in
     use_annotations sourcefile parsed ;
     (* the parser needs context to understand ident(args) expression because ident may be

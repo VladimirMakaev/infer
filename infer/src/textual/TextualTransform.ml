@@ -630,7 +630,7 @@ module TransformClosures = struct
 
 
   let type_declaration name fields : Struct.t =
-    {name; supers= []; fields; attributes= [Attr.mk_final]}
+    {name; supers= []; fields; attributes= [Attr.mk_final]; loc= Location.Unknown}
 
 
   let closure_call_qualified_procname loc : QualifiedProcName.t =

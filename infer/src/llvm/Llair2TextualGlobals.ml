@@ -139,7 +139,12 @@ let process_wvd_global ~lang ~mangled_map global_name struct_map =
               then struct_
               else {struct_ with fields= field_decl :: struct_.fields}
           | None ->
-              Textual.Struct.{name= class_name; supers= []; fields= [field_decl]; attributes= []}
+              Textual.Struct.
+                { name= class_name
+                ; supers= []
+                ; fields= [field_decl]
+                ; attributes= []
+                ; loc= Textual.Location.Unknown }
         in
         Textual.TypeName.Map.add class_name struct_ struct_map
     | None ->
@@ -233,7 +238,12 @@ let process_global_item ~lang ~mangled_map ~class_method_index ~method_class_ind
           if Textual.TypeName.Map.mem class_name struct_map then struct_map
           else
             let struct_ =
-              Textual.Struct.{name= class_name; supers= []; fields= []; attributes= []}
+              Textual.Struct.
+                { name= class_name
+                ; supers= []
+                ; fields= []
+                ; attributes= []
+                ; loc= Textual.Location.Unknown }
             in
             Textual.TypeName.Map.add class_name struct_ struct_map
         in
@@ -245,7 +255,12 @@ let process_global_item ~lang ~mangled_map ~class_method_index ~method_class_ind
         if String.is_suffix global_name ~suffix then (
           let struct_name = TypeName.to_textual_type_name lang global_name in
           let struct_ =
-            Textual.Struct.{name= struct_name; supers= []; fields= []; attributes= []}
+            Textual.Struct.
+              { name= struct_name
+              ; supers= []
+              ; fields= []
+              ; attributes= []
+              ; loc= Textual.Location.Unknown }
           in
           let struct_map = Textual.TypeName.Map.add struct_name struct_ struct_map in
           collect_class_method_indices ~lang ~mangled_map ~class_method_index ~method_class_index
