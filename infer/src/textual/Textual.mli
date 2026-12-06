@@ -822,7 +822,8 @@ module rec Exp : sig
         ; attributes: Attr.t list
               (** the SIL call flags other than virtual, written before the callee: [.assign_last],
                   [.injected], [.return_null_checked], [.optional_value_caught], [.interface],
-                  [.objc_block], [.objc_getter_setter] *) }
+                  [.objc_block], [.objc_getter_setter], and [.annot = "Nullable"] for each
+                  annotation of [cf_caller_ret_annots] *) }
     | Closure of
         { proc: QualifiedProcName.t
         ; captured: t list

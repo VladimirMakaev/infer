@@ -1023,12 +1023,17 @@ module InstrBridge = struct
 
 
   (* the call flags of a SIL call are attributes of the Textual call it becomes, also when that is
-     a builtin's: [__new] null-checked by a C++ new-expression, for one *)
+     a builtin's: [__new] null-checked by a C++ new-expression, for one. The annotations the caller
+     gives the call's result ([cf_caller_ret_annots]) are [.annot] attributes there too; one whose
+     parameters cannot be written is left out, as elsewhere *)
   let of_sil decls tenv (i : Sil.instr) =
     let instr = of_sil_without_call_flags decls tenv i in
     match (i, instr) with
     | Call (_, _, _, _, call_flags), Let ({exp= Call call} as let_) ->
-        let attributes = TextualSil.CallFlagAttributes.of_sil call_flags in
+        let attributes =
+          TextualSil.CallFlagAttributes.of_sil call_flags
+          @ List.filter_map call_flags.cf_caller_ret_annots ~f:annot_attribute
+        in
         if List.is_empty attributes then instr else Let {let_ with exp= Call {call with attributes}}
     | _ ->
         instr

@@ -1334,9 +1334,10 @@ module ExpBridge = struct
     aux exp
 end
 
-(* The SIL call flags of a call, other than [cf_virtual] (a virtual call has its own syntax) and
-   [cf_caller_ret_annots]: one attribute without values per flag that is set, written before the
-   callee. *)
+(* The SIL call flags of a call, other than [cf_virtual] (a virtual call has its own syntax): one
+   attribute without values per flag that is set, written before the callee, and one [.annot]
+   attribute per annotation of [cf_caller_ret_annots] (written by TextualOfSil, which converts
+   annotations). *)
 module CallFlagAttributes = struct
   let flags : (string * (CallFlags.t -> bool) * (CallFlags.t -> CallFlags.t)) list =
     [ ("assign_last", (fun f -> f.cf_assign_last_arg), fun f -> {f with cf_assign_last_arg= true})
@@ -1362,14 +1363,19 @@ module CallFlagAttributes = struct
 
 
   (** the flags the attributes of a call name, on top of [init], or the attribute that names none *)
-  let to_sil ~init (attributes : Attr.t list) =
-    List.fold_result attributes ~init ~f:(fun call_flags (attr : Attr.t) ->
+  let to_sil lang ~init (attributes : Attr.t list) =
+    List.fold_result attributes ~init ~f:(fun (call_flags : CallFlags.t) (attr : Attr.t) ->
         match
           List.find flags ~f:(fun (name, _, _) ->
               String.equal name attr.name && List.is_empty attr.values )
         with
         | Some (_, _, set) ->
             Ok (set call_flags)
+        | None when Option.is_some (Attr.find_annot attr) ->
+            Ok
+              { call_flags with
+                cf_caller_ret_annots= call_flags.cf_caller_ret_annots @ annotations_of lang [attr]
+              }
         | None ->
             Error attr )
 end
@@ -1860,7 +1866,7 @@ module InstrBridge = struct
     match (i, sil_instr) with
     | ( Let {exp= Call {attributes= _ :: _ as attributes}; loc}
       , Call (ret, callee, args, sil_loc, flags) ) -> (
-      match CallFlagAttributes.to_sil ~init:flags attributes with
+      match CallFlagAttributes.to_sil lang ~init:flags attributes with
       | Ok flags ->
           Call (ret, callee, args, sil_loc, flags)
       | Error attr ->
