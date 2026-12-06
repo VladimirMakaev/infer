@@ -140,9 +140,8 @@ let%expect_test "a C struct declared in a header keeps the header" =
 
 (* A struct a procedure names only by type, as the type of a local whose fields it never accesses,
    is in the type environment natively, and so must it be after the round trip. A union named only
-   by type is not declared: Textual would read it back as a struct. Nor is a struct that gets two
-   fields of the same name from two bases: Textual would declare the field twice and reject the
-   file. *)
+   by type is not declared: Textual would read it back as a struct. A struct that gets two fields of
+   the same name from two bases is declared, each field with the base that declares it. *)
 let%expect_test "a C struct named only by the type of a local is declared" =
   let c_file = SourceFile.create ~check_abs_path:false "vec.c" in
   let header = SourceFile.create ~check_abs_path:false "/nonexistent-include/vec.h" in
@@ -217,4 +216,8 @@ let%expect_test "a C struct named only by the type of a local is declared" =
           if not str.dummy then
             F.printf "%a: source file %s@\n" Typ.Name.pp name
               (Option.value_map str.source_file ~default:"none" ~f:SourceFile.to_string) ) ) ;
-  [%expect {| struct Vec: source file /nonexistent-include/vec.h |}]
+  [%expect
+    {|
+    struct Pair: source file /nonexistent-include/vec.h
+    struct Vec: source file /nonexistent-include/vec.h
+    |}]

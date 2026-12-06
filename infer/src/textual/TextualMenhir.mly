@@ -115,7 +115,7 @@
 %type <Typ.t> unannotated_typ
 %type <Typ.annotated> annotated_typ
 %type <Typ.t> base_typ
-%type <FieldName.t * Typ.annotated> typed_field
+%type <TypeName.t option * FieldName.t * Typ.annotated> typed_field
 %type <VarName.t * Typ.annotated> typed_var
 %type <Instr.t> instruction
 %type <Terminator.t> terminator
@@ -323,8 +323,8 @@ declaration:
   | TYPE typ_name=tname supers=extends? ioption(EQ) attributes=annots
          LBRACKET l=separated_list(SEMICOLON, typed_field) RBRACKET
     { let fields =
-        List.map l ~f:(fun (name, annotated_typ) ->
-                        let enclosing_class = typ_name in
+        List.map l ~f:(fun (declaring_class, name, annotated_typ) ->
+                        let enclosing_class = Option.value declaring_class ~default:typ_name in
                         let qualified_name : qualified_fieldname = {name; enclosing_class} in
                         let typ = annotated_typ.Typ.typ in
                         let attributes = annotated_typ.Typ.attributes in
@@ -512,7 +512,10 @@ annotated_typ:
 
 typed_field:
   | name=fname COLON annotated_typ=annotated_typ
-    { (name, annotated_typ) }
+    { (None, name, annotated_typ) }
+  (* a field inherited from the class [declaring_class] *)
+  | declaring_class=tname DOT name=fname COLON annotated_typ=annotated_typ
+    { (Some declaring_class, name, annotated_typ) }
 
 typed_var:
   | name=vname COLON annotated_typ=annotated_typ

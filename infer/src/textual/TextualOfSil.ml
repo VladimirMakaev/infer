@@ -1608,14 +1608,14 @@ module ModuleBridge = struct
         match TypeNameBridge.of_sil sil_tname with
         | tname when Option.is_none (TextualDecls.get_struct env tname) ->
             let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in
-            (* a C++ struct lists the fields of its bases, which Textual does not qualify by
-               class: two bases with a field of the same name would make it declare that field
-               twice, which the verifier rejects with the whole file *)
+            (* a field the struct lists twice from the same class would make the verifier reject
+               the whole file; fields of the same name from different bases are told apart by
+               their class *)
             if
               not
                 (List.contains_dup struct_.Struct.fields
                    ~compare:(fun (f1 : FieldDecl.t) (f2 : FieldDecl.t) ->
-                     FieldName.compare f1.qualified_name.name f2.qualified_name.name ) )
+                     compare_qualified_fieldname f1.qualified_name f2.qualified_name ) )
             then TextualDecls.declare_struct env struct_
         | _ ->
             ()

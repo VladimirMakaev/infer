@@ -68,7 +68,7 @@ let pp fmt {globals; procs; variadic_procs; structs; sourcefile; lang} =
 
 
 type error =
-  | FieldDeclaredTwice of qualified_fieldname
+  | FieldDeclaredTwice of TypeName.t * qualified_fieldname
   | GlobalDeclaredTwice of Global.t
   | NodeImplementedTwice of QualifiedProcName.t * NodeName.t
   | ParameterDeclatedTwice of QualifiedProcName.t * VarName.t
@@ -77,9 +77,13 @@ type error =
 
 let pp_error fmt err =
   match err with
-  | FieldDeclaredTwice qualified_fieldname ->
-      F.fprintf fmt "field %a is declared twice in type %a" FieldName.pp qualified_fieldname.name
-        TypeName.pp qualified_fieldname.enclosing_class
+  | FieldDeclaredTwice (struct_name, {enclosing_class; name}) ->
+      let pp_declaring_class fmt =
+        if not (TypeName.equal enclosing_class struct_name) then
+          F.fprintf fmt "%a." TypeName.pp enclosing_class
+      in
+      F.fprintf fmt "field %t%a is declared twice in type %a" pp_declaring_class FieldName.pp name
+        TypeName.pp struct_name
   | GlobalDeclaredTwice global ->
       F.fprintf fmt "global %a is declared twice in the same file" VarName.pp global.name
   | NodeImplementedTwice (qualified_procname, label) ->
@@ -98,7 +102,7 @@ let pp_error fmt err =
 (* the location of the second declaration or implementation *)
 let error_loc err : Location.t =
   match err with
-  | FieldDeclaredTwice {name} ->
+  | FieldDeclaredTwice (_, {name}) ->
       (name : FieldName.t).loc
   | GlobalDeclaredTwice global ->
       VarName.location global.Global.name
@@ -164,23 +168,28 @@ let declare_struct decls (s : Struct.t) = TypeName.Hashtbl.replace decls.structs
 
 let is_struct_declared decls (s : Struct.t) = TypeName.Hashtbl.mem decls.structs s.name
 
-let is_field_declared decls ({enclosing_class; name} : qualified_fieldname) =
-  match TypeName.Hashtbl.find_opt decls.structs enclosing_class with
-  | None ->
-      false
-  | Some struct_ ->
-      List.exists struct_.fields ~f:(fun {FieldDecl.qualified_name} ->
-          FieldName.equal qualified_name.name name )
-
-
-let get_global decls vname = VarName.Hashtbl.find_opt decls.globals vname
-
+(* the field [T.f] of struct [T]: the field [T] declares itself if there is one, else a field named
+   [f] that [T] inherits *)
 let get_fielddecl decls ({name; enclosing_class} : qualified_fieldname) =
   let open IOption.Let_syntax in
   let* struct_ = TypeName.Hashtbl.find_opt decls.structs enclosing_class in
-  List.find struct_.Struct.fields ~f:(fun ({qualified_name} : FieldDecl.t) ->
-      FieldName.equal qualified_name.name name )
+  let named =
+    List.filter struct_.Struct.fields ~f:(fun ({qualified_name} : FieldDecl.t) ->
+        FieldName.equal qualified_name.name name )
+  in
+  match
+    List.find named ~f:(fun ({qualified_name} : FieldDecl.t) ->
+        TypeName.equal qualified_name.enclosing_class enclosing_class )
+  with
+  | Some _ as own ->
+      own
+  | None ->
+      List.hd named
 
+
+let is_field_declared decls field = Option.is_some (get_fielddecl decls field)
+
+let get_global decls vname = VarName.Hashtbl.find_opt decls.globals vname
 
 let rec get_procentry decls procsig =
   match procsig with
@@ -315,14 +324,16 @@ let source_file {sourcefile} = sourcefile
 
 let lang {lang} = lang
 
+(* a struct may list two fields of the same name declared in different classes *)
 let check_fieldnames_not_declared_twice errors struct_ =
-  List.fold struct_.Struct.fields ~init:(errors, FieldName.Set.empty)
+  List.fold struct_.Struct.fields ~init:(errors, [])
     ~f:(fun (errors, seen) {FieldDecl.qualified_name} ->
-      let name = qualified_name.name in
       let errors =
-        if FieldName.Set.mem name seen then FieldDeclaredTwice qualified_name :: errors else errors
+        if List.mem seen qualified_name ~equal:equal_qualified_fieldname then
+          FieldDeclaredTwice (struct_.Struct.name, qualified_name) :: errors
+        else errors
       in
-      (errors, FieldName.Set.add name seen) )
+      (errors, qualified_name :: seen) )
   |> fst
 
 

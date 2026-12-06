@@ -1841,8 +1841,17 @@ end
 module FieldDecl = struct
   type t = {qualified_name: qualified_fieldname; typ: Typ.t; attributes: Attr.t list}
 
-  let pp fmt {qualified_name; typ; attributes} =
+  (* a field a struct inherits from a base class names that class, [Base.f: int]: the Java and
+     clang frontends list a class's inherited fields with its own, and a class may inherit two
+     fields of the same name, or hide one. A field of no known class ([?], as in the closures the
+     transformations make) is written as before. *)
+  let pp ~struct_name fmt {qualified_name; typ; attributes} =
     let annotated_typ : Typ.annotated = {typ; attributes} in
+    if
+      not
+        ( TypeName.equal qualified_name.enclosing_class struct_name
+        || TypeName.equal qualified_name.enclosing_class TypeName.wildcard )
+    then F.fprintf fmt "%a." TypeName.pp qualified_name.enclosing_class ;
     F.fprintf fmt "%a: %a" FieldName.pp qualified_name.name Typ.pp_annotated annotated_typ
 end
 
@@ -1852,7 +1861,8 @@ module Struct = struct
 
   let pp fmt {name; supers; fields; attributes} =
     let pp_fields =
-      Pp.seq ~print_env:Pp.text_break ~sep:";" (fun fmt -> F.fprintf fmt "%a" FieldDecl.pp)
+      Pp.seq ~print_env:Pp.text_break ~sep:";" (fun fmt ->
+          F.fprintf fmt "%a" (FieldDecl.pp ~struct_name:name) )
     in
     let pp_supers =
       Pp.seq ~print_env:Pp.text_break ~sep:"," (fun fmt -> F.fprintf fmt "%a" TypeName.pp)
