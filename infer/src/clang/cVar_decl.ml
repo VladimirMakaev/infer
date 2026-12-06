@@ -313,6 +313,152 @@ let add_var_to_locals procdesc var_decl typ pvar =
       assert false
 
 
+(** The local constants of [body] whose only uses are reads of their value inside one of three
+    constant expressions: the folded condition of an [if constexpr], a [case] label, the initializer
+    of an enumerator. Clang replaces such a read by the constant's value, so it leaves nothing in
+    SIL and only the store of the initializer remains. A constant qualifies when:
+    - it is an integral or enumeration [const], not [volatile], initialized with an integral
+      constant expression, and no other local of the procedure has the same name;
+    - at least one of those three expressions certainly reads its value: an lvalue-to-rvalue
+      conversion of the variable that is evaluated whenever the expression is, i.e. not under
+      [sizeof], [alignof], [noexcept] or [typeid], and not in the right operand of [&&]/[||] or an
+      arm of a conditional;
+    - it has no reference anywhere else, even one that never executes, e.g. after a [return]. A
+      reference inside one of the three expressions that is not a certain read neither qualifies nor
+      disqualifies. A body with a local class or a block, whose bodies are exported apart from the
+      statements, has references that are not accounted for here, so nothing in it qualifies.
+
+    The AST does not export the expression of a [static_assert], an array bound or a template
+    argument, so a constant used only there does not qualify. In C a [const] variable is never an
+    integer constant expression, so nothing qualifies. *)
+let constants_named_only_in_constant_expressions context procname body =
+  let open Clang_ast_t in
+  let locals = Procdesc.get_locals context.CContext.procdesc in
+  let has_constant_local () =
+    List.exists locals ~f:(fun {ProcAttributes.typ= {Typ.quals} as typ} ->
+        Typ.is_int typ && Typ.is_const quals )
+  in
+  if
+    (not (CGeneral_utils.is_cpp_translation context.CContext.translation_unit_context))
+    || not (has_constant_local ())
+  then
+    (* most bodies have no integral constant local: do not walk them *)
+    Mangled.Set.empty
+  else
+    let certainly_read = Stdlib.Hashtbl.create 16 in
+    let referenced_elsewhere = Stdlib.Hashtbl.create 16 in
+    let unaccounted = ref false in
+    let candidates = ref [] in
+    let is_candidate (decl_info : decl_info) qual_type vdi =
+      (not vdi.vdi_is_global) && vdi.vdi_is_init_ice
+      &&
+      let typ = CType_decl.qual_type_to_sil_type context.CContext.tenv qual_type in
+      Typ.is_int typ && Typ.is_const typ.quals
+      && (not (Typ.is_volatile typ.quals))
+      && decl_info.di_is_this_declaration_referenced
+    in
+    (* [folded]: inside one of the three constant expressions; [certain]: evaluated whenever that
+       expression is; [read]: the operand of an lvalue-to-rvalue conversion *)
+    let rec walk ~folded ~certain ~read (stmt : stmt) =
+      let walk_children ?(folded = folded) ?(certain = certain) ?(read = false) () =
+        let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+        List.iter children ~f:(walk ~folded ~certain ~read)
+      in
+      match stmt with
+      | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_kind= `Var; dr_decl_pointer}}) ->
+          if not folded then Stdlib.Hashtbl.replace referenced_elsewhere dr_decl_pointer ()
+          else if certain && read then Stdlib.Hashtbl.replace certainly_read dr_decl_pointer ()
+      | `DeclStmt (_, children, decls) ->
+          List.iter children ~f:(walk ~folded ~certain ~read:false) ;
+          List.iter decls ~f:(walk_decl ~folded ~certain)
+      | `BlockExpr _ ->
+          unaccounted := true
+      | `IfStmt (_, children, {isi_is_constexpr= true; isi_cond}) when not folded ->
+          List.iter children ~f:(fun child ->
+              let {si_pointer}, _ = Clang_ast_proj.get_stmt_tuple child in
+              match child with
+              | `ConstantExpr _ when Int.equal si_pointer isi_cond ->
+                  walk ~folded:true ~certain:true ~read:false child
+              | _ ->
+                  walk ~folded ~certain ~read:false child )
+      | `CaseStmt (_, children) when not folded ->
+          (* the label expressions come before the body *)
+          let labels, body = List.split_n children (List.length children - 1) in
+          List.iter labels ~f:(fun label ->
+              match label with
+              | `ConstantExpr _ ->
+                  walk ~folded:true ~certain:true ~read:false label
+              | _ ->
+                  walk ~folded ~certain ~read:false label ) ;
+          List.iter body ~f:(walk ~folded ~certain ~read:false)
+      | `ImplicitCastExpr (_, _, _, {cei_cast_kind= `LValueToRValue}, _) ->
+          walk_children ~read:true ()
+      | `ParenExpr _ ->
+          walk_children ~read ()
+      | `UnaryExprOrTypeTraitExpr _
+      | `CXXNoexceptExpr _
+      | `CXXTypeidExpr _
+      | `LambdaExpr _
+      | `StmtExpr _ ->
+          (* not evaluated, or not necessarily as part of the constant expression *)
+          walk_children ~certain:false ()
+      | `BinaryOperator (_, [left; right], _, {boi_kind= `LAnd | `LOr}) ->
+          walk ~folded ~certain ~read:false left ;
+          walk ~folded ~certain:false ~read:false right
+      | `ConditionalOperator (_, cond :: arms, _) | `BinaryConditionalOperator (_, cond :: arms, _)
+        ->
+          walk ~folded ~certain ~read:false cond ;
+          List.iter arms ~f:(walk ~folded ~certain:false ~read:false)
+      | _ ->
+          walk_children ()
+    and walk_decl ~folded ~certain (decl : decl) =
+      match decl with
+      | VarDecl (decl_info, _, qual_type, vdi) ->
+          if is_candidate decl_info qual_type vdi then
+            candidates := (decl_info.di_pointer, decl) :: !candidates
+      | EnumDecl (_, _, _, enumerators, _, _, _) ->
+          List.iter enumerators ~f:(function
+            | EnumConstantDecl (_, _, _, {ecdi_init_expr= Some init}) ->
+                let rec entry (stmt : stmt) =
+                  match stmt with
+                  | `ImplicitCastExpr (_, [e], _, _, _) | `ParenExpr (_, [e], _) ->
+                      entry e
+                  | `ConstantExpr _ when not folded ->
+                      walk ~folded:true ~certain:true ~read:false stmt
+                  | _ ->
+                      walk ~folded ~certain ~read:false stmt
+                in
+                entry init
+            | _ ->
+                () )
+      | TypedefDecl _
+      | TypeAliasDecl _
+      | UsingDecl _
+      | UsingDirectiveDecl _
+      | StaticAssertDecl _
+      | EmptyDecl _ ->
+          ()
+      | _ ->
+          (* e.g. a local class: its member bodies are not statements of [body] *)
+          unaccounted := true
+    in
+    walk ~folded:false ~certain:true ~read:false body ;
+    if !unaccounted then Mangled.Set.empty
+    else
+      let has_one_local name =
+        Int.equal 1
+          (List.count locals ~f:(fun {ProcAttributes.name= local} -> Mangled.equal name local))
+      in
+      List.fold !candidates ~init:Mangled.Set.empty ~f:(fun names (decl_pointer, decl) ->
+          if
+            Stdlib.Hashtbl.mem certainly_read decl_pointer
+            && not (Stdlib.Hashtbl.mem referenced_elsewhere decl_pointer)
+          then
+            let name = Pvar.get_name (sil_var_of_decl context decl procname) in
+            if has_one_local name then Mangled.Set.add name names else names
+          else names )
+
+
 (* The context here is of the method that contains the block *)
 let sil_var_of_captured_var (context : CContext.t) source_range procname decl_ref =
   let is_block_inside_objc_class_method = CContext.is_objc_class_method context in

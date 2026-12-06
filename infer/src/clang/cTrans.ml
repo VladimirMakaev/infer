@@ -6989,10 +6989,15 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 () )
           context.CContext.procdesc ) ;
     let vars_in_discarded_branches = !(context.CContext.vars_in_discarded_branches) in
+    let constants_named_only_in_constant_expressions =
+      CVar_decl.constants_named_only_in_constant_expressions context procname body
+    in
     attributes.locals <-
       List.map attributes.locals ~f:(fun (local : ProcAttributes.var_data) ->
-          if Mangled.Set.mem local.name vars_in_discarded_branches then
-            {local with is_declared_unused= true}
+          if
+            Mangled.Set.mem local.name vars_in_discarded_branches
+            || Mangled.Set.mem local.name constants_named_only_in_constant_expressions
+          then {local with is_declared_unused= true}
           else local ) ;
     (* Atomic builtins can lower to loads/stores and lose their node kind when merged into a
        parent. Only fresh capture evidence can certify an annotated constructor as assertion-only. *)

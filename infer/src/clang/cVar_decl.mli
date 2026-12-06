@@ -23,6 +23,11 @@ val binding_expr_of_decl_ref : CContext.t -> Clang_ast_t.decl_ref -> Clang_ast_t
 
 val add_var_to_locals : Procdesc.t -> Clang_ast_t.decl -> Typ.t -> Pvar.t -> unit
 
+val constants_named_only_in_constant_expressions :
+  CContext.t -> Procname.t -> Clang_ast_t.stmt -> Mangled.Set.t
+(** the local constants of a function body that the program names only where C++ requires a constant
+    expression, so that liveness does not report their initializer *)
+
 val sil_var_of_captured_var :
      CContext.t
   -> Clang_ast_t.source_range
