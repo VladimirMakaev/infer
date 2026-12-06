@@ -2311,6 +2311,7 @@ module ProcDescBridge = struct
     ; is_cpp_const_member_fun= has Const_member
     ; is_ret_constexpr= has Ret_constexpr
     ; is_cpp_empty_user_ctor= has Empty_user_ctor
+    ; is_cpp_coroutine= has Coroutine
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param

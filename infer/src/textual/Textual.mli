@@ -389,6 +389,7 @@ module Attr : sig
     | Const_member
     | Ret_constexpr
     | Empty_user_ctor
+    | Coroutine  (** [.coroutine]: a C++20 coroutine *)
 
   val all_of_proc_flag : proc_flag list
 

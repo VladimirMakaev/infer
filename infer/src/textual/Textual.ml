@@ -955,6 +955,7 @@ module Attr = struct
     | Const_member
     | Ret_constexpr
     | Empty_user_ctor
+    | Coroutine
 
   let all_of_proc_flag =
     [ Implicit
@@ -965,7 +966,8 @@ module Attr = struct
     ; Deleted
     ; Const_member
     ; Ret_constexpr
-    ; Empty_user_ctor ]
+    ; Empty_user_ctor
+    ; Coroutine ]
 
 
   let proc_flag_name = function
@@ -987,6 +989,8 @@ module Attr = struct
         "ret_constexpr"
     | Empty_user_ctor ->
         "empty_user_ctor"
+    | Coroutine ->
+        "coroutine"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)

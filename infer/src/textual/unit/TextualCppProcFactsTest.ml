@@ -7,9 +7,10 @@
 
 (* The clang frontend records facts of a C++ procedure that its type does not say: whether it is
    implicit, a copy or move constructor, a copy assignment, virtual, deleted, a const member,
-   constexpr, an empty user constructor, and its access. Pulse copies the fields of a class one by
+   constexpr, an empty user constructor, a coroutine, and its access. Pulse copies the fields of a class one by
    one in an implicit copy or move constructor, liveness reads implicit procedures, RacerD and
-   starvation the access. Each fact that is not the default is an attribute of the procedure, on its
+   starvation the access, Pulse treats the locals of a coroutine as living across its suspension
+   points. Each fact that is not the default is an attribute of the procedure, on its
    definition and on its declaration, and is read back; [.copy_ctor], [.move_ctor] and
    [.copy_assignment] are printed but not applied yet (Pulse would need whether a class is trivially
    copyable, which Textual does not carry). *)
@@ -49,6 +50,7 @@ type facts =
   ; const_member: bool
   ; ret_constexpr: bool
   ; empty_user_ctor: bool
+  ; coroutine: bool
   ; access: ProcAttributes.access }
 
 let none =
@@ -61,6 +63,7 @@ let none =
   ; const_member= false
   ; ret_constexpr= false
   ; empty_user_ctor= false
+  ; coroutine= false
   ; access= Default }
 
 
@@ -77,6 +80,7 @@ let facts_of (attrs : ProcAttributes.t) =
   ; const_member= attrs.is_cpp_const_member_fun
   ; ret_constexpr= attrs.is_ret_constexpr
   ; empty_user_ctor= attrs.is_cpp_empty_user_ctor
+  ; coroutine= attrs.is_cpp_coroutine
   ; access= attrs.access }
 
 
@@ -91,7 +95,8 @@ let pp_facts fmt facts =
       ; (facts.deleted, "deleted")
       ; (facts.const_member, "const_member")
       ; (facts.ret_constexpr, "ret_constexpr")
-      ; (facts.empty_user_ctor, "empty_user_ctor") ]
+      ; (facts.empty_user_ctor, "empty_user_ctor")
+      ; (facts.coroutine, "coroutine") ]
       ~f:(fun (has, name) -> Option.some_if has name)
     @
     match facts.access with
@@ -118,6 +123,7 @@ let with_facts (attrs : ProcAttributes.t) f =
   ; is_cpp_const_member_fun= f.const_member
   ; is_ret_constexpr= f.ret_constexpr
   ; is_cpp_empty_user_ctor= f.empty_user_ctor
+  ; is_cpp_coroutine= f.coroutine
   ; access= f.access }
 
 
@@ -130,6 +136,7 @@ let defined =
   ; ("get", {none with virtual_= true; const_member= true; ret_constexpr= true})
   ; ("make", {none with empty_user_ctor= true})
   ; ("gone", {none with deleted= true; access= Private})
+  ; ("resume", {none with coroutine= true})
   ; ("plain", none) ]
 
 
@@ -214,6 +221,7 @@ let%expect_test
     {|
     declare .plain_name = "ext" A.`ext(_ZN1A3extEv)`() : void
     declare .plain_name = "ext_move" .implicit .move_ctor .access = "public" A.`ext_move(_ZN1A8ext_moveEv)`() : void
+    define .plain_name = "resume" .coroutine A.`resume(_ZN1A6resumeEv)`(this: *A) : void {
     define .plain_name = "assign" .copy_assignment .access = "protected" A.`assign(_ZN1A6assignEv)`(this: *A) : void {
     define .plain_name = "plain" A.`plain(_ZN1A5plainEv)`(this: *A) : void {
     define .plain_name = "move" .move_ctor A.`move(_ZN1A4moveEv)`(this: *A) : void {
@@ -227,6 +235,7 @@ let%expect_test
     get: virtual const_member ret_constexpr
     make: empty_user_ctor
     gone: deleted private
+    resume: coroutine
     plain: (none)
     ext_move: implicit public
     ext: (none)

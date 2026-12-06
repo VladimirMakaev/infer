@@ -520,6 +520,8 @@ let proc_facts (attrs : ProcAttributes.t) =
         attrs.is_ret_constexpr
     | Empty_user_ctor ->
         attrs.is_cpp_empty_user_ctor
+    | Coroutine ->
+        attrs.is_cpp_coroutine
   in
   List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
       Option.some_if (has flag) (Attr.mk_proc_flag flag) )
