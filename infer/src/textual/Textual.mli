@@ -416,6 +416,8 @@ module Attr : sig
 
   val is_trait : t -> bool
 
+  val is_union : t -> bool
+
   val is_variadic : t -> bool
 
   val is_const : t -> bool
@@ -464,6 +466,9 @@ module Attr : sig
   val mk_weak_self_capture : t
 
   val mk_trait : t
+
+  val mk_union : t
+  (** [.kind = "union"] on a C/C++ type declaration: the type is a union, not a struct *)
 
   val ptr_rust_reference : t
 

@@ -30,8 +30,7 @@ let cpp_class parts =
 
 
 (* class Box<ns::T>::Inner, nested in a specialization whose argument has a [::]; class Plain; and
-   union U, as clang names a C++ union: still looked up by its rebuilt name, as a struct, so it is
-   not found and is declared without fields *)
+   union U, as clang names a C++ union: looked up by its own name too, and declared as a union *)
 let classes = [("inner", cpp_class ["Box<ns::T>"; "Inner"]); ("plain", cpp_class ["Plain"])]
 
 let union = [("u", Typ.CUnion (QualifiedCppName.of_list ["U"]))]
@@ -123,8 +122,8 @@ let%expect_test "a header struct is declared with its fields, whatever its name"
     |}]
 
 
-let%expect_test "a union is still declared without fields" =
+let%expect_test "a union is declared with its fields, as a union" =
   let text = export union in
   ignore ([%expect.output] : string) ;
   print_types text ;
-  [%expect {| type U = {} |}]
+  [%expect {| type U = .source_file = "box.h" .kind = "union" {x: int} |}]

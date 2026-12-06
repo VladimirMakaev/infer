@@ -12,11 +12,12 @@ type data = {value: int; weight: float}
 
 type has_union = {tag: int; payload: int_or_float}
 
-type int_or_float = {i: int; f: float}
+type int_or_float = .kind = "union" {i: int; f: float}
 
 type nested = {d: data; count: int}
 
-type tagged = {as_int: int; as_double: float<double>; as_char: int<char>}
+type tagged = .kind = "union" {as_int: int; as_double: float<double>;
+                               as_char: int<char>}
 
 type with_pointer = {ptr: *int; c: int<char>}
 

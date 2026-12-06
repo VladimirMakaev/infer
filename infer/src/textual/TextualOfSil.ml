@@ -706,6 +706,11 @@ module StructBridge = struct
       attributes= List.filter attributes ~f:(fun attr -> not (is_module_source_file attr)) }
 
 
+  (* a C union is declared like a struct, with [.kind = "union"]; read back by TextualSil *)
+  let union_attribute (sil_name : SilTyp.Name.t option) =
+    match sil_name with Some (CUnion _) -> [Attr.mk_union] | _ -> []
+
+
   let of_sil ~lang ?sil_name name (sil_struct : SilStruct.t) =
     let of_sil_field {SilStruct.name= fieldname; typ= sil_typ; annot} =
       let typ = TypBridge.of_sil sil_typ in
@@ -725,6 +730,7 @@ module StructBridge = struct
       @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
       @ annotations lang sil_struct.annots
       @ source_file_attribute lang sil_struct
+      @ union_attribute sil_name
     in
     (* a Java class's location is written by the module of its file ([with_java_class_location]) *)
     {name; supers; fields; attributes; loc= Location.Unknown}
@@ -807,19 +813,14 @@ module ExpBridge = struct
 
 
   (* [sil_tname] is the SIL name of [tname] when the caller has it: rebuilding it from the Textual
-     name splits at every [::], including inside template arguments, and misses the struct. A union
-     is still looked up by the rebuilt name, as a struct. *)
+     name splits at every [::], including inside template arguments, and misses the struct *)
   let declare_struct_from_tenv ?sil_tname lang decls tenv tname =
     match TextualDecls.get_struct decls tname with
     | Some _ ->
         ()
     | None -> (
         let sil_tname =
-          match sil_tname with
-          | Some sil_tname when Stdlib.not (SilTyp.Name.is_union sil_tname) ->
-              sil_tname
-          | _ ->
-              typename_to_sil lang tname
+          match sil_tname with Some sil_tname -> sil_tname | None -> typename_to_sil lang tname
         in
         match Tenv.lookup tenv sil_tname with
         | None ->
@@ -1821,8 +1822,7 @@ module ModuleBridge = struct
 
   (* the C/C++ structs a procedure names only by type (a local [std::vector<int> v] whose fields
      are never accessed): the native type environment has them, and the analyses look them up,
-     recording the file each is declared in. A union is left out: Textual reads it back as a
-     struct, which the analyses look up where they do not look up a union. *)
+     recording the file each is declared in *)
   let declare_c_structs_named_by_type env tenv cfg =
     let rec names_of (typ : SilTyp.t) =
       match typ.desc with
@@ -1835,8 +1835,7 @@ module ModuleBridge = struct
     in
     let declare sil_tname =
       match Tenv.lookup tenv sil_tname with
-      | Some sil_struct
-        when (not sil_struct.SilStruct.dummy) && not (SilTyp.Name.is_union sil_tname) -> (
+      | Some sil_struct when not sil_struct.SilStruct.dummy -> (
         match TypeNameBridge.of_sil sil_tname with
         | tname when Option.is_none (TextualDecls.get_struct env tname) ->
             let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in

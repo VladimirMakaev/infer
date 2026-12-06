@@ -767,6 +767,8 @@ module Attr = struct
 
   let mk_trait = {name= "kind"; values= ["trait"]; params= []; loc= Location.Unknown}
 
+  let mk_union = {name= "kind"; values= ["union"]; params= []; loc= Location.Unknown}
+
   let mk_weak = mk "weak"
 
   (* [.annot = "Nonnull"], or [.annot = "GuardedBy"("mu")] with parameters: a SIL annotation, on a
@@ -835,6 +837,8 @@ module Attr = struct
 
 
   let is_trait {name; values} = String.equal name "kind" && List.equal String.equal values ["trait"]
+
+  let is_union {name; values} = String.equal name "kind" && List.equal String.equal values ["union"]
 
   let is_static {name; values} = String.equal name "static" && List.is_empty values
 

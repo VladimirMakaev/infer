@@ -235,6 +235,10 @@ module TypeNameBridge = struct
      see [is_cpp_module]. *)
   let cpp_module = ref false
 
+  (* the C/C++ unions the module declares ([.kind = "union"] on their declaration): a Textual type
+     name does not tell a struct from a union, its declaration does. Set by [module_to_sil]. *)
+  let unions = ref IString.Set.empty
+
   let cpp_class_name (name : SilTyp.Name.t) : SilTyp.Name.t =
     match name with
     | CStruct name ->
@@ -255,6 +259,8 @@ module TypeNameBridge = struct
         L.die InternalError "to_sil conversion failed on Hack type name with non-empty args"
     | Python, _ ->
         PythonClass (to_python_class_name value args)
+    | C, [] when IString.Set.mem value !unions ->
+        SilTyp.Name.C.union_from_qual_name (qualified_cpp_name_of_plain_name value)
     | C, [] ->
         let name = SilTyp.Name.C.from_qual_name (qualified_cpp_name_of_plain_name value) in
         if !cpp_module then cpp_class_name name else name
@@ -3160,15 +3166,30 @@ let specialization_mangled (module_ : Module.t) =
           acc )
 
 
+(* the names of the unions a C module declares *)
+let unions lang (module_ : Module.t) =
+  if Lang.equal lang C then
+    List.filter_map module_.decls ~f:(function
+      | Module.Struct {name= {name= {value}; args= []}; attributes}
+        when List.exists attributes ~f:Attr.is_union ->
+          Some value
+      | Module.Struct _ | Module.Global _ | Module.Procdecl _ | Module.Proc _ ->
+          None )
+    |> IString.Set.of_list
+  else IString.Set.empty
+
+
 let module_to_sil ?locate_proc_errors ?(external_procs = []) lang (module_ : Module.t) decls_env =
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
   TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
+  TypeNameBridge.unions := unions lang module_ ;
   let result =
     Exn.protect
       ~f:(fun () -> ModuleBridge.to_sil ?locate_proc_errors ~external_procs lang module_ decls_env)
       ~finally:(fun () ->
         TypeNameBridge.cpp_module := false ;
-        TypeNameBridge.specialization_mangled := TypeName.Map.empty )
+        TypeNameBridge.specialization_mangled := TypeName.Map.empty ;
+        TypeNameBridge.unions := IString.Set.empty )
   in
   match result with
   | (cfgs, tenv), [] ->

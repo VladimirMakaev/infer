@@ -26,7 +26,6 @@ c/pulse F1 F4 F5 F12 T17 F3: 88/94 files rejected (F1 77, F4 1, F12 9, T17 1); i
 c/pulse-no-nullability-annotations F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
 c/pulse-over-under F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
 c/purity F1 F3: 3/3 files rejected (F1 3); issues and summaries name the .sil file
-c/starvation F1 F5 F12 T17 F3: 7/16 files rejected (F1 5, F12 1, T17 1); issues and summaries name the .sil file
 c/starvation-dedup F5 F3: issues and summaries name the .sil file
 c/starvation-per-file F1 F3: 1/1 files rejected (F1 1); issues and summaries name the .sil file
 cpp/annotreach F4 F3: 1/1 files rejected (F4 1); issues and summaries name the .sil file
