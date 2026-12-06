@@ -17,9 +17,9 @@ module RunState = struct
     let open Runstate_t in
     { run_sequence= []
     ; results_dir_format=
-        Printf.sprintf "db_filename: %s\ndb_schema: %s"
+        Printf.sprintf "db_filename: %s\ndb_schema: %s\ncfg_format: %d"
           (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
-          Database.schema_hum }
+          Database.schema_hum Database.cfg_format_version }
 
 
   let state : Runstate_t.t ref = ref state0
