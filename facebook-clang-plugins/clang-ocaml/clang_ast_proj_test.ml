@@ -63,7 +63,11 @@ let stmt_info pointer =
 
 
 let expr_info qual_type =
-  {ei_qual_type= qual_type; ei_value_kind= `RValue; ei_object_kind= `Ordinary}
+  { ei_qual_type= qual_type
+  ; ei_value_kind= `RValue
+  ; ei_object_kind= `Ordinary
+  ; ei_builtin_value= None
+  ; ei_typeid_is_potentially_evaluated= None }
 
 
 let cxx_construct_expr_info decl_ref is_copy_constructor =

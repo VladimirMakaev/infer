@@ -1710,6 +1710,8 @@ let is_address_requirement (reason : Invalidation.must_be_valid_reason option) =
   | Some
       ( BlockCall
       | CppStorageOnly
+      | CppReferenceToStorage
+      | CppReferenceToObject
       | InsertionIntoCollectionKey
       | InsertionIntoCollectionValue
       | SelfOfNonPODReturnMethod _

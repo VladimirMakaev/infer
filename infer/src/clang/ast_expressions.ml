@@ -88,14 +88,22 @@ let create_decl_ref_expr stmt_info pointer ni qual_type =
   `DeclRefExpr
     ( stmt_info
     , []
-    , {ei_qual_type= qual_type; ei_value_kind= `LValue; ei_object_kind= `Ordinary}
+    , { ei_qual_type= qual_type
+      ; ei_value_kind= `LValue
+      ; ei_object_kind= `Ordinary
+      ; ei_builtin_value= None
+      ; ei_typeid_is_potentially_evaluated= None }
     , {drti_decl_ref= Some (create_decl_ref pointer ni qual_type)} )
 
 
 let create_integer_literal n =
   let stmt_info = CAst_utils.dummy_stmt_info () in
   let expr_info =
-    {Clang_ast_t.ei_qual_type= create_int_type; ei_value_kind= `RValue; ei_object_kind= `Ordinary}
+    { Clang_ast_t.ei_qual_type= create_int_type
+    ; ei_value_kind= `RValue
+    ; ei_object_kind= `Ordinary
+    ; ei_builtin_value= None
+    ; ei_typeid_is_potentially_evaluated= None }
   in
   let integer_literal_info = {Clang_ast_t.ili_is_signed= true; ili_bitwidth= 32; ili_value= n} in
   `IntegerLiteral (stmt_info, [], expr_info, integer_literal_info)
@@ -105,7 +113,9 @@ let create_cstyle_cast_expr stmt_info stmts qt =
   let expr_info =
     { Clang_ast_t.ei_qual_type= create_void_star_type
     ; ei_value_kind= `RValue
-    ; ei_object_kind= `Ordinary }
+    ; ei_object_kind= `Ordinary
+    ; ei_builtin_value= None
+    ; ei_typeid_is_potentially_evaluated= None }
   in
   let cast_expr = {Clang_ast_t.cei_cast_kind= `NullToPointer; cei_base_path= []} in
   `CStyleCastExpr (stmt_info, stmts, expr_info, cast_expr, qt)
@@ -115,14 +125,20 @@ let create_parent_expr stmt_info stmts =
   let expr_info =
     { Clang_ast_t.ei_qual_type= create_void_star_type
     ; ei_value_kind= `RValue
-    ; ei_object_kind= `Ordinary }
+    ; ei_object_kind= `Ordinary
+    ; ei_builtin_value= None
+    ; ei_typeid_is_potentially_evaluated= None }
   in
   `ParenExpr (stmt_info, stmts, expr_info)
 
 
 let create_implicit_cast_expr stmt_info stmts typ cast_kind =
   let expr_info =
-    {Clang_ast_t.ei_qual_type= typ; ei_value_kind= `RValue; ei_object_kind= `Ordinary}
+    { Clang_ast_t.ei_qual_type= typ
+    ; ei_value_kind= `RValue
+    ; ei_object_kind= `Ordinary
+    ; ei_builtin_value= None
+    ; ei_typeid_is_potentially_evaluated= None }
   in
   let cast_expr_info = {Clang_ast_t.cei_cast_kind= cast_kind; cei_base_path= []} in
   `ImplicitCastExpr (stmt_info, stmts, expr_info, cast_expr_info, false)
@@ -147,7 +163,11 @@ let create_obj_c_message_expr stmt_info qual_type selector args =
   `ObjCMessageExpr
     ( stmt_info
     , args
-    , {ei_qual_type= qual_type; ei_value_kind= `RValue; ei_object_kind= `Ordinary}
+    , { ei_qual_type= qual_type
+      ; ei_value_kind= `RValue
+      ; ei_object_kind= `Ordinary
+      ; ei_builtin_value= None
+      ; ei_typeid_is_potentially_evaluated= None }
     , { omei_selector= selector
       ; omei_is_definition_found= false
       ; omei_decl_pointer= None

@@ -52,6 +52,10 @@ let builtin_memset_chk = "__builtin___memset_chk"
 
 let builtin_object_size = "__builtin_object_size"
 
+let builtin_classify_type = "__builtin_classify_type"
+
+let builtin_constant_p = "__builtin_constant_p"
+
 (** script to run our own clang *)
 let clang_bin xx =
   Config.bin_dir ^/ Filename.parent_dir_name ^/ Filename.parent_dir_name ^/ "facebook-clang-plugins"

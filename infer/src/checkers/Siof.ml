@@ -164,6 +164,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            The heuristic is limited to the case where the access sets the global being initialized
            in the current variable initializer function. *)
         add_globals astate loc (GlobalVarSet.singleton global)
+    | _ when Sil.is_binding_check instr ->
+        (* binding a reference to a global only takes its address *)
+        astate
     | Load {e= exp; loc} (* dereference -> add all the dangerous variables *)
     | Store {e2= exp; loc} (* except in the case above, consider all reads as dangerous *)
     | Prune (exp, loc, _, _) ->

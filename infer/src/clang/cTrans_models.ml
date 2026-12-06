@@ -22,9 +22,16 @@ let is_builtin_memcpy pname =
   String.equal (Procname.to_string pname) CFrontend_config.builtin_memcpy
 
 
-let is_builtin_object_size pname =
-  String.equal (Procname.to_string pname) CFrontend_config.builtin_object_size
+let is_builtin_with_unevaluated_args pname =
+  (* the operands of these builtins are never evaluated: clang computes the result from them *)
+  List.mem ~equal:String.equal
+    [ CFrontend_config.builtin_object_size
+    ; CFrontend_config.builtin_classify_type
+    ; CFrontend_config.builtin_constant_p ]
+    (Procname.to_string pname)
 
+
+let is_clang_builtin pname = String.is_prefix ~prefix:"__builtin_" (Procname.to_string pname)
 
 let is_std_addressof pname =
   (* since std_addressof is a template function, matching it requires QualifiedCppName *)

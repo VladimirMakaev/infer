@@ -101,6 +101,19 @@ val normalizer_hash_instr : instr -> int
 val instr_is_auxiliary : instr -> bool
 (** Check if an instruction is auxiliary, or if it comes from source instructions. *)
 
+(** what binding a reference to [*e] requires of [e] *)
+type binding_check =
+  | BindsStorage  (** storage for an object, which is all that most bindings need *)
+  | BindsLiveObject
+      (** a live object, because the binding converts to a virtual base, which reads the object *)
+
+val get_binding_check : instr -> binding_check option
+(** [_=*e:void], resp. [_=*e:volatile void], which the clang frontend emits where a reference is
+    bound to [*e]: no memory is read, but [e] must point to storage, resp. a live object *)
+
+val is_binding_check : instr -> bool
+(** see [get_binding_check] *)
+
 val location_of_instr : instr -> Location.t
 (** Get the location of the instruction *)
 

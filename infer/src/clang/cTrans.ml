@@ -255,6 +255,78 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     {res_trans with return}
 
 
+  (** A reference bound to [*e] is the pointer [e] itself: unlike a read of [*e], binding it
+      accesses no memory, so a null [e] was found only if the code that receives the reference reads
+      it on every path. Binding a reference to [*e] already requires [e] to point to storage for an
+      object, so check [e] where the reference is bound, with a discarded load of type [void]: the
+      backend checks that [e] is valid storage and reads nothing. A conversion to a virtual base on
+      the way reads the object, so it needs a live object, which a load of type [volatile void]
+      says. [res_trans] is the translation of [stmt] as a reference; [use_site] is where a default
+      argument or member initializer is used, which is where its check is reported. *)
+  let deref_where_reference_bound ?use_site ?(in_default = false) trans_state stmt res_trans =
+    let rec bound_deref ~live ~default (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ParenExpr (_, [stmt], _) | `BinaryOperator (_, [_; stmt], _, {Clang_ast_t.boi_kind= `Comma})
+        ->
+          bound_deref ~live ~default stmt
+      | `ImplicitCastExpr (_, [stmt], _, cast, _)
+      | `CStyleCastExpr (_, [stmt], _, cast, _)
+      | `CXXFunctionalCastExpr (_, [stmt], _, cast, _)
+      | `CXXStaticCastExpr (_, [stmt], _, cast, _, _)
+      | `CXXConstCastExpr (_, [stmt], _, cast, _, _) -> (
+        match cast.Clang_ast_t.cei_cast_kind with
+        | `NoOp | `DerivedToBase | `UncheckedDerivedToBase ->
+            let live =
+              live
+              || List.exists cast.cei_base_path ~f:(fun {Clang_ast_t.xbs_virtual} -> xbs_virtual)
+            in
+            bound_deref ~live ~default stmt
+        | _ ->
+            None )
+      | `CXXDefaultArgExpr (_, _, _, {xdaei_init_expr= Some stmt})
+      | `CXXDefaultInitExpr (_, _, _, {xdaei_init_expr= Some stmt}) ->
+          bound_deref ~live ~default:true stmt
+      | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `Deref}) ->
+          Some (live, default)
+      | _ ->
+          None
+    in
+    match res_trans.return with
+    | _ when trans_state.operand_may_be_unevaluated ->
+        res_trans
+    | _, {Typ.desc= Tptr ({desc= Tfun _ | Tvoid}, _)} ->
+        res_trans
+    | exp, {Typ.desc= Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference))} -> (
+      match bound_deref ~live:false ~default:in_default stmt with
+      | None ->
+          res_trans
+      | Some (live, default) ->
+          let loc =
+            match use_site with
+            | Some use_site when default ->
+                use_site
+            | _ ->
+                let stmt_info, _ = Clang_ast_proj.get_stmt_tuple stmt in
+                CLocation.location_of_stmt_info
+                  trans_state.context.translation_unit_context.source_file stmt_info
+          in
+          let typ =
+            if live then Typ.mk ~quals:(Typ.mk_type_quals ~is_volatile:true ()) Tvoid
+            else StdTyp.void
+          in
+          let deref = Sil.Load {id= Ident.create_none (); e= exp; typ; loc} in
+          { res_trans with
+            control= {res_trans.control with instrs= res_trans.control.instrs @ [deref]} } )
+    | _ ->
+        res_trans
+
+
+  (** translate an argument of a call: an argument that is a glvalue binds a reference parameter *)
+  let exec_call_arg ?use_site f trans_state stmt =
+    exec_with_glvalue_as_reference f trans_state stmt
+    |> deref_where_reference_bound ?use_site trans_state stmt
+
+
   (** Execute translation of e forcing to release priority (if it's not free) and then setting it
       back. This is used in conditional operators where we need to force the priority to be free for
       the computation of the expressions*)
@@ -317,7 +389,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       function_sil params_sil sil_loc call_flags ~is_inherited_ctor =
     let ret_id_typ = (Ident.create_fresh Ident.knormal, return_type) in
     let call_flags =
-      {call_flags with CallFlags.cf_is_objc_getter_setter= trans_state.is_objc_getter_setter_call}
+      { call_flags with
+        CallFlags.cf_is_objc_getter_setter= trans_state.is_objc_getter_setter_call
+      ; cf_may_be_unevaluated= trans_state.operand_may_be_unevaluated }
     in
     let ret_id', params, initd_exps, ret_exps, call_flags =
       (* Assumption: should_add_return_param will return true only for struct types *)
@@ -1912,7 +1986,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     (* we cannot translate the arguments of __builtin_object_size because preprocessing copies
        them verbatim from a call to a different function, and they might be side-effecting *)
     let should_translate_args =
-      not (Option.exists ~f:CTrans_models.is_builtin_object_size callee_pname_opt)
+      not (Option.exists ~f:CTrans_models.is_builtin_with_unevaluated_args callee_pname_opt)
     in
     let params_stmt = if should_translate_args then params_stmt else [] in
     (* As we may have nodes coming from different parameters we need to  *)
@@ -1920,7 +1994,12 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     (* afterwards. The 'instructions' function does not do that          *)
     let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
     let result_trans_params =
-      let instruction' = exec_with_glvalue_as_reference instruction in
+      let instruction' =
+        (* a builtin has no reference parameters: a glvalue operand of one is not a binding *)
+        if Option.exists ~f:CTrans_models.is_clang_builtin callee_pname_opt then
+          exec_with_glvalue_as_reference instruction
+        else exec_call_arg ~use_site:sil_loc instruction
+      in
       let callee_ms_opt = res_trans_callee.method_signature in
       List.mapi
         ~f:(fun i param_stmt ->
@@ -2000,7 +2079,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
        parameter and collect the results afterwards. The 'instructions' function does not do that *)
     let result_trans_params =
       let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
-      let instruction' = exec_with_glvalue_as_reference instruction in
+      let instruction' = exec_call_arg ~use_site:sil_loc instruction in
       let res_trans_p =
         List.mapi
           ~f:(fun i param_stmt ->
@@ -2073,7 +2152,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let res_trans_args =
       match use with
       | `Call args ->
-          List.map args ~f:instruction'
+          List.map args ~f:(exec_call_arg ~use_site:sil_loc instruction trans_state_param)
       | `Read | `Access | `Assign _ ->
           []
     in
@@ -2334,7 +2413,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
   and exec_instruction_with_trans_state trans_state_param callee_ms_opt i stmt =
     let trans_state_param' = add_block_as_arg_attributes trans_state_param callee_ms_opt i in
-    exec_with_glvalue_as_reference instruction trans_state_param' stmt
+    exec_call_arg instruction trans_state_param' stmt
 
 
   (** If the first argument of the call is self in a static context, remove it as an argument and
@@ -3709,7 +3788,11 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             `BinaryOperator
               ( stmt_info
               , [item_expr; next_object_call]
-              , {ei_qual_type= item_qual_type; ei_value_kind= `RValue; ei_object_kind= `Ordinary}
+              , { ei_qual_type= item_qual_type
+                ; ei_value_kind= `RValue
+                ; ei_object_kind= `Ordinary
+                ; ei_builtin_value= None
+                ; ei_typeid_is_potentially_evaluated= None }
               , {boi_kind= `Assign} )
           in
           `WhileStmt (stmt_info, [cond; body])
@@ -4161,7 +4244,20 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         | _ ->
             init_expr
       in
-      exec_with_block_priority_exception instruction' trans_state' init_expr var_stmt_info
+      if Typ.is_reference var_typ then
+        match init_expr with
+        | `ExprWithCleanups _
+        | `CXXDefaultInitExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some (`ExprWithCleanups _)})
+          ->
+            (* the reference is bound before the temporaries are destroyed, so let the translation
+               of the full expression check it *)
+            let in_default = match init_expr with `CXXDefaultInitExpr _ -> true | _ -> false in
+            let trans_state' = {trans_state' with reference_bound_at= Some (sil_loc, in_default)} in
+            exec_with_block_priority_exception instruction' trans_state' init_expr var_stmt_info
+        | _ ->
+            exec_with_block_priority_exception instruction' trans_state' init_expr var_stmt_info
+            |> deref_where_reference_bound ~use_site:sil_loc trans_state init_expr
+      else exec_with_block_priority_exception instruction' trans_state' init_expr var_stmt_info
     in
     L.debug Capture Verbose "init expr result: %a@\n" pp_control res_trans_ie.control ;
     let assign_trans_control_opt =
@@ -5697,9 +5793,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
     let res_trans_subexpr =
-      match stmts with
-      | [stmt] ->
-          let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
+      match (stmts, expr_info.Clang_ast_t.ei_typeid_is_potentially_evaluated) with
+      | [stmt], ((None | Some true) as is_evaluated) ->
+          (* the operand is evaluated only for a glvalue of polymorphic class type; an AST that does
+             not say is translated as before, without checking its reference bindings *)
+          let trans_state_param =
+            { trans_state_pri with
+              succ_nodes= []
+            ; var_exp_typ= None
+            ; operand_may_be_unevaluated=
+                trans_state.operand_may_be_unevaluated || Option.is_none is_evaluated }
+          in
           Some (instruction trans_state_param stmt)
       | _ ->
           None
@@ -5967,7 +6071,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           (expr_trans_result :: destr_trans_results)
 
 
-  and exprWithCleanups_trans trans_state stmt_info stmt_list =
+  and exprWithCleanups_trans ({reference_bound_at} as trans_state) stmt_info stmt_list =
     L.debug Capture Verbose "ExprWithCleanups trans_state={succ_nodes=[%a]}@\n"
       (Pp.seq Procdesc.Node.pp) trans_state.succ_nodes ;
     let loc =
@@ -5998,10 +6102,19 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
        conditional destructor markers before and after its nodes *)
     let trans_state =
       PriorityNode.force_claim_priority_node
-        {trans_state with context= {trans_state.context with temporaries_constructor_markers}}
+        { trans_state with
+          context= {trans_state.context with temporaries_constructor_markers}
+        ; reference_bound_at= None }
         stmt_info
     in
-    let sub_expr_result = instruction trans_state stmt in
+    let sub_expr_result =
+      match reference_bound_at with
+      | None ->
+          instruction trans_state stmt
+      | Some (use_site, in_default) ->
+          exec_with_glvalue_as_reference instruction trans_state stmt
+          |> deref_where_reference_bound ~use_site ~in_default trans_state stmt
+    in
     (* HACK: we can know which C++ temporaries were actually used by the translation of the
        sub-expression by inspecting the local variables *)
     let temporaries_to_destroy =
@@ -6365,6 +6478,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         binaryOperator_trans_with_cond trans_state stmt_info stmt_list expr_info binop_info
     | `AtomicExpr (stmt_info, stmt_list, expr_info, atomic_info) ->
         atomicExpr_trans trans_state atomic_info stmt_info expr_info stmt_list
+    | `CallExpr (_, _, ({Clang_ast_t.ei_builtin_value= Some integer_literal_info} as ei)) ->
+        (* a builtin that does not evaluate its operand, whose value clang knows *)
+        integerLiteral_trans trans_state ei integer_literal_info
     | `CallExpr (stmt_info, stmt_list, ei) | `UserDefinedLiteral (stmt_info, stmt_list, ei) ->
         callExpr_trans trans_state stmt_info stmt_list ei
     | `ConstantExpr (_, _, expr_info, {Clang_ast_t.ce_literal= Some integer_literal_info}) ->

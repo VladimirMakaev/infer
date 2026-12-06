@@ -767,7 +767,13 @@ let get_message_and_suggestion ?tenv diagnostic =
                    "%a is passed as argument to %a; this function requires a non-%s argument"
                    pp_prefix null CallEvent.pp_for_report call_event null ;
                  Option.iter index ~f:(fun index -> F.fprintf fmt " at position #%i" index)
-             | None | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly) ->
+             | None
+             | Some
+                 ( FileDescriptorUse
+                 | FileDescriptorRelease
+                 | CppStorageOnly
+                 | CppReferenceToStorage
+                 | CppReferenceToObject ) ->
                  F.fprintf fmt "%a is dereferenced%a" pp_prefix "null" pp_access_trace access_trace
            in
            F.asprintf "%a%a" pp_calling_context_prefix calling_context pp_must_be_valid_reason

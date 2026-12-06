@@ -911,6 +911,15 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
                    (Stopped
                       (LatentSpecializedTypeIssue {astate= astate_summary; specialized_type; trace})
                    ) )
+          | Stopped (LatentInvalidAccess {must_be_valid= _, must_be_valid_reason})
+            when path.PathContext.unchecked_reference_bindings
+                 && Invalidation.is_reference_binding_reason must_be_valid_reason ->
+              (* the callee stopped at a reference binding, but the call may not run in the build *)
+              let reason () =
+                F.asprintf "the latent invalid access at a reference binding in %a may not run"
+                  Procname.pp callee_proc_name
+              in
+              Unsat {reason; source= __POS__}
           | Stopped
               (LatentInvalidAccess
                  { address= address_callee
