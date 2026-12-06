@@ -70,7 +70,7 @@ declare .method_offset = "11" __infer_swift_type<T16AsyncActorGetter8AAGUtilsC,A
 
 declare $s16AsyncActorGetter8AAGUtilsC7counterSivs(int, *__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt>
 
-define .plain_name = "counter.get" $s16AsyncActorGetter8AAGUtilsC7counterSivg(var1: *__infer_swift_type<T16AsyncActorGetter8AAGUtilsC,AAGUtils>) : int {
+define .plain_name = "counter.get" $s16AsyncActorGetter8AAGUtilsC7counterSivg(var1: *__infer_swift_type<T16AsyncActorGetter8AAGUtilsC,AAGUtils>) : int { @[0:0]
   local var3: *int
   #: @[0:0]
       n1:*__infer_swift_type<T16AsyncActorGetter8AAGUtilsC,AAGUtils> = load &var1 @[0:0]
@@ -93,7 +93,7 @@ declare $s16AsyncActorGetter10AAGHandlerCfd(*__infer_swift_type<ptr_elt>) : *__i
 
 declare .method_offset = "-2" __infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>.$s16AsyncActorGetter10AAGHandlerCfD(*__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt>
 
-define .plain_name = "unownedExecutor.get" $s16AsyncActorGetter10AAGHandlerCScAAAScA15unownedExecutorScevgTW(var1: *__infer_swift_type<ptr_elt>, var2: *__infer_swift_type<ptr_elt>, var3: *__infer_swift_type<ptr_elt>) : *__infer_tuple_class<int,int> {
+define .plain_name = "unownedExecutor.get" $s16AsyncActorGetter10AAGHandlerCScAAAScA15unownedExecutorScevgTW(var1: *__infer_swift_type<ptr_elt>, var2: *__infer_swift_type<ptr_elt>, var3: *__infer_swift_type<ptr_elt>) : *__infer_tuple_class<int,int> { @[0:0]
   #: @[0:0]
       n1 = load &var1 @[0:0]
       n2 = $s16AsyncActorGetter10AAGHandlerC15unownedExecutorScevg(n1) @[0:0]
@@ -117,7 +117,7 @@ declare .method_offset = "15" __infer_swift_type<T16AsyncActorGetter10AAGHandler
 
 declare .method_offset = "13" __infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>.$s16AsyncActorGetter10AAGHandlerC5utilsAA8AAGUtilsCvs(*__infer_swift_type<ptr_elt>, *__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt>
 
-define .plain_name = "utils.get" .method_offset = "12" __infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>.$s16AsyncActorGetter10AAGHandlerC5utilsAA8AAGUtilsCvg(var1: *__infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>) : *__infer_swift_type<ptr_elt> {
+define .plain_name = "utils.get" .method_offset = "12" __infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>.$s16AsyncActorGetter10AAGHandlerC5utilsAA8AAGUtilsCvg(var1: *__infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>) : *__infer_swift_type<ptr_elt> { @[0:0]
   local var3: *int
   #: @[0:0]
       n1:*__infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler> = load &var1 @[0:0]
@@ -136,7 +136,7 @@ declare $s16AsyncActorGetter10AAGHandlerC27read_utils_no_cycle_good_FPSiyYaFTY0_
 
 declare $s16AsyncActorGetter10AAGHandlerC27read_utils_no_cycle_good_FPSiyYaF(*__infer_swift_type<ptr_elt>, *__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt>
 
-define .plain_name = "unownedExecutor.get" $s16AsyncActorGetter10AAGHandlerC15unownedExecutorScevg(self: *__infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>) : *__infer_tuple_class<int,int> {
+define .plain_name = "unownedExecutor.get" $s16AsyncActorGetter10AAGHandlerC15unownedExecutorScevg(self: *__infer_swift_type<T16AsyncActorGetter10AAGHandlerC,AAGHandler>) : *__infer_tuple_class<int,int> { @[0:0]
   #: @[0:0]
       n1 = load &self @[0:0]
       n4 = $sSceySceBecfC(__sil_cast(<int>, n1), 0) @[0:0]

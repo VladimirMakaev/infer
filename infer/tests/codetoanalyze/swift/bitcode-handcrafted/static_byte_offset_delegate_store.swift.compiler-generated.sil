@@ -8,7 +8,7 @@
 
 declare swift_allocObject(*__infer_swift_type<ptr_elt>, int, int) : *__infer_swift_type<ptr_elt>
 
-define $s4Test14ViewControllerC10navbarViewAA0c6NavbarF0CvgAGyXEfU_(self: *__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt> {
+define $s4Test14ViewControllerC10navbarViewAA0c6NavbarF0CvgAGyXEfU_(self: *__infer_swift_type<ptr_elt>) : *__infer_swift_type<ptr_elt> { @[0:0]
   #: @[0:0]
       n3 = $builtins.llvm_init_tuple() @[0:0]
       store n3.__infer_swift_type<swift::metadata_response>.field_0 <- __sil_swift_alloc(<__infer_swift_type<T4Test10NavbarViewC,NavbarView>>) @[0:0]
