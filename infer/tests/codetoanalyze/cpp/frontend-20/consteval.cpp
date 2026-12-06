@@ -8,3 +8,23 @@
 consteval int square(int x) { return x * x; }
 
 int immediate_invocation() { return square(3); }
+
+struct squared {
+  int value;
+  consteval squared(int x) : value(x * x) {}
+};
+
+int use_squared(squared s);
+
+// the constructor runs at compile time, the call that receives its value at run time
+int immediate_construction() { return use_squared(3); }
+
+struct pair_of {
+  int first;
+  int second;
+};
+
+constexpr pair_of make_pair_of(int x) { return {x, x + 1}; }
+
+// a constexpr call outside a constant context runs at run time
+int runtime_construction(int x) { return make_pair_of(x).second; }

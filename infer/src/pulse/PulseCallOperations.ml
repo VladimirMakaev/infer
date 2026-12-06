@@ -1522,10 +1522,41 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         let non_disj = record_direct_call ~specialization non_disj in
         (results, non_disj, contradiction)
   in
+  (* A constant-evaluated call returned normally at compile time, or the program would not have
+     compiled, so its exits, exceptions and errors cannot happen. When one of the callee's normal
+     posts applies here, the others are dropped: applying them would end the caller's paths and take
+     its disjunct budget from the ones that continue. When none applies, Pulse's view of the callee
+     is incomplete and the whole summary is applied, as for any other call. Returns the summary
+     used. *)
+  let call_keeping_normal_returns specialization (summary : PulseSummary.summary) astate =
+    let normal_posts =
+      if call_flags.CallFlags.cf_constant_evaluated then
+        List.filter summary.pre_post_list ~f:(function
+          | ContinueProgram _ ->
+              true
+          | ExceptionRaised _ | Stopped _ ->
+              false )
+      else []
+    in
+    let call_whole_summary () = (summary, call_specialized specialization summary astate) in
+    if
+      List.is_empty normal_posts
+      || Int.equal (List.length normal_posts) (List.length summary.pre_post_list)
+    then call_whole_summary ()
+    else
+      let normal_summary = {summary with pre_post_list= normal_posts} in
+      let ((res, _, _) as result) = call_specialized specialization normal_summary astate in
+      if has_continue_program res then (normal_summary, result)
+      else (
+        L.d_printfln "no normal post of the constant-evaluated call applies, applying them all" ;
+        call_whole_summary () )
+  in
   let rec iter_call ~max_iteration ~nth_iteration ~is_pulse_specialization_limit_reached
       ?(specialization = Specialization.Pulse.bottom) already_given summary astate =
     L.d_printfln ~color:Orange "iter_call %d" nth_iteration ;
-    let res, non_disj, contradiction = call_specialized specialization summary astate in
+    let summary, (res, non_disj, contradiction) =
+      call_keeping_normal_returns specialization summary astate
+    in
     let needs_aliasing_specialization =
       match (res, contradiction) with
       | [], Some (Aliasing _) ->

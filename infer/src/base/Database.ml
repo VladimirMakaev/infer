@@ -71,6 +71,12 @@ let issues_schema prefix =
     prefix
 
 
+(** The procedures table holds procedure descriptions written with [Marshal], which cannot tell that
+    a value was written with another layout: reading one is undefined behaviour. Change this when
+    the layout of a stored procedure description changes, so that a results directory captured
+    before is rejected by the run-state check instead of being misread. *)
+let cfg_format_version = 1
+
 let schema_hum =
   String.concat ~sep:";\n"
     [procedures_schema ""; source_files_schema ""; specs_schema ""; issues_schema ""]
