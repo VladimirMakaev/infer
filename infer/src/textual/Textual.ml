@@ -675,8 +675,59 @@ end
 
 module NodeName : NAME = Name
 
+(* Types, attributes and annotation values refer to one another: a pointer type has attributes, and
+   an annotation can have a class, written as a type, as the value of a parameter. They are defined
+   together here and named in [Typ] and [Attr]. *)
+type int_kind =
+  | Char
+  | SChar
+  | UChar
+  | Bool
+  | Short
+  | UShort
+  | UInt
+  | Long
+  | ULong
+  | LongLong
+  | ULongLong
+  | I128
+  | U128
+[@@deriving equal, hash]
+
+type float_kind = Double | LongDouble [@@deriving equal, hash]
+
+type typ =
+  | Int
+  | Float
+  | IntKind of int_kind
+  | FloatKind of float_kind
+  | Null
+  | Void
+  | Fun of function_prototype option
+  | Ptr of typ * attr list
+  | Struct of TypeName.t
+  | Array of typ * int option
+  | Qualified of typ * attr list
+
+and function_prototype = {params_type: typ list; return_type: typ}
+
+and attr = {name: string; values: string list; params: annot_param list; loc: (Location.t[@ignore])}
+
+and annot_param = {param_name: string option; param_value: annot_value}
+
+and annot_value =
+  | AnnotStr of string
+  | AnnotBool of bool
+  | AnnotEnum of TypeName.t * string
+  | AnnotClass of typ
+  | AnnotArray of annot_value list
+  | AnnotNested of string * annot_param list
+[@@deriving equal, hash]
+
 module Attr = struct
-  type t = {name: string; values: string list; loc: (Location.t[@ignore])} [@@deriving equal, hash]
+  type t = attr =
+    {name: string; values: string list; params: annot_param list; loc: (Location.t[@ignore])}
+  [@@deriving equal, hash]
 
   let name {name} = name
 
@@ -685,10 +736,10 @@ module Attr = struct
   let source_language = "source_language"
 
   let mk_source_language value =
-    {name= source_language; values= [Lang.to_string value]; loc= Location.Unknown}
+    {name= source_language; values= [Lang.to_string value]; params= []; loc= Location.Unknown}
 
 
-  let mk name = {name; values= []; loc= Location.Unknown}
+  let mk name = {name; values= []; params= []; loc= Location.Unknown}
 
   let mk_static = mk "static"
 
@@ -696,15 +747,23 @@ module Attr = struct
 
   let mk_final = mk "final"
 
-  let mk_trait = {name= "kind"; values= ["trait"]; loc= Location.Unknown}
+  let mk_trait = {name= "kind"; values= ["trait"]; params= []; loc= Location.Unknown}
 
   let mk_weak = mk "weak"
 
-  (* [.annot = "Nonnull"]: a SIL annotation without parameters on a result or formal type *)
-  let mk_annot class_name = {name= "annot"; values= [class_name]; loc= Location.Unknown}
+  (* [.annot = "Nonnull"], or [.annot = "GuardedBy"("mu")] with parameters: a SIL annotation, on a
+     struct, a field, a result or a formal *)
+  let mk_annot ?(params = []) class_name =
+    {name= "annot"; values= [class_name]; params; loc= Location.Unknown}
+
 
   let find_annot {name; values} =
     match values with [class_name] when String.equal name "annot" -> Some class_name | _ -> None
+
+
+  (* the annotation and its parameters *)
+  let find_annot_with_params ({params} as attr) =
+    Option.map (find_annot attr) ~f:(fun class_name -> (class_name, params))
 
 
   let is_async {name; values} = String.equal name "async" && List.is_empty values
@@ -787,7 +846,7 @@ module Attr = struct
      the default *)
   let access = "access"
 
-  let mk_access value = {name= access; values= [value]; loc= Location.Unknown}
+  let mk_access value = {name= access; values= [value]; params= []; loc= Location.Unknown}
 
   let find_access {name; values} =
     match values with [value] when String.equal name access -> Some value | _ -> None
@@ -798,7 +857,9 @@ module Attr = struct
      whose value is not the default of [Pvar.mk_global] *)
   let translation_unit = "translation_unit"
 
-  let mk_translation_unit file = {name= translation_unit; values= [file]; loc= Location.Unknown}
+  let mk_translation_unit file =
+    {name= translation_unit; values= [file]; params= []; loc= Location.Unknown}
+
 
   let find_translation_unit {name; values} =
     match values with [file] when String.equal name translation_unit -> Some file | _ -> None
@@ -929,13 +990,13 @@ module Attr = struct
 
 
   (* [.tmp = "<stamp>"]: the local is the temporary of the SIL ident with this stamp *)
-  let mk_tmp stamp = {name= "tmp"; values= [Int.to_string stamp]; loc= Location.Unknown}
+  let mk_tmp stamp = {name= "tmp"; values= [Int.to_string stamp]; params= []; loc= Location.Unknown}
 
   let find_tmp {name; values} =
     match values with [stamp] when String.equal name "tmp" -> Int.of_string_opt stamp | _ -> None
 
 
-  let mk_python_args values = {name= "args"; values; loc= Location.Unknown}
+  let mk_python_args values = {name= "args"; values; params= []; loc= Location.Unknown}
 
   let find_python_args {name; values} = if String.equal name "args" then Some values else None
 
@@ -975,27 +1036,31 @@ module Attr = struct
 
   let ptr_nullable = mk "nullable *"
 
-  let ptr_rust_reference = {name= "rust_pointer"; values= ["reference"]; loc= Location.Unknown}
+  let ptr_rust_reference =
+    {name= "rust_pointer"; values= ["reference"]; params= []; loc= Location.Unknown}
 
-  let ptr_rust_raw = {name= "rust_pointer"; values= ["pointer"]; loc= Location.Unknown}
 
-  let ptr_rust_mut = {name= "rust_mut"; values= ["mut"]; loc= Location.Unknown}
+  let ptr_rust_raw = {name= "rust_pointer"; values= ["pointer"]; params= []; loc= Location.Unknown}
 
-  let ptr_rust_const = {name= "rust_mut"; values= ["const"]; loc= Location.Unknown}
+  let ptr_rust_mut = {name= "rust_mut"; values= ["mut"]; params= []; loc= Location.Unknown}
 
-  let mk_plain_name name = {name= "plain_name"; values= [name]; loc= Location.Unknown}
+  let ptr_rust_const = {name= "rust_mut"; values= ["const"]; params= []; loc= Location.Unknown}
 
-  let mk_mangled mangled = {name= "mangled"; values= [mangled]; loc= Location.Unknown}
+  let mk_plain_name name = {name= "plain_name"; values= [name]; params= []; loc= Location.Unknown}
+
+  let mk_mangled mangled = {name= "mangled"; values= [mangled]; params= []; loc= Location.Unknown}
 
   let get_mangled attr =
     if String.equal attr.name "mangled" then match attr.values with [m] -> Some m | _ -> None
     else None
 
 
-  let mk_template_args text = {name= "template_args"; values= [text]; loc= Location.Unknown}
+  let mk_template_args text =
+    {name= "template_args"; values= [text]; params= []; loc= Location.Unknown}
+
 
   let mk_template_mangled mangled =
-    {name= "template_mangled"; values= [mangled]; loc= Location.Unknown}
+    {name= "template_mangled"; values= [mangled]; params= []; loc= Location.Unknown}
 
 
   let get_template_mangled attr =
@@ -1017,6 +1082,7 @@ module Attr = struct
     { name= "captured"
     ; values=
         [String.concat ~sep:"," [plain; mangled; (if by_ref then "by_ref" else "by_value"); typ]]
+    ; params= []
     ; loc= Location.Unknown }
 
 
@@ -1041,7 +1107,7 @@ module Attr = struct
 
 
   let mk_method_offset offset =
-    {name= "method_offset"; values= [Int.to_string offset]; loc= Location.Unknown}
+    {name= "method_offset"; values= [Int.to_string offset]; params= []; loc= Location.Unknown}
 
 
   let get_plain_name attr =
@@ -1057,14 +1123,46 @@ module Attr = struct
 
 
   (* each value is its own string, as [annot_value] reads them: [.args = "a", "b"] *)
-  let pp fmt {name; values} =
+  (* the printer of a type, for the class value of an annotation parameter; [Typ] sets it *)
+  let pp_typ : (F.formatter -> typ -> unit) ref = ref (fun _ _ -> ())
+
+  let pp_comma_list pp fmt l =
+    F.pp_print_list ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ") pp fmt l
+
+
+  (* a string, [true], [false], an enum constant [T.V], a class [<typ>], an array [{v, ...}] or an
+     annotation ["Name"(params)] *)
+  let rec pp_annot_value fmt = function
+    | AnnotStr str ->
+        F.fprintf fmt "\"%s\"" (String.escaped str)
+    | AnnotBool b ->
+        F.pp_print_bool fmt b
+    | AnnotEnum (tname, value) ->
+        F.fprintf fmt "%a.%a" TypeName.pp tname pp_name value
+    | AnnotClass typ ->
+        F.fprintf fmt "<%a>" !pp_typ typ
+    | AnnotArray values ->
+        F.fprintf fmt "{%a}" (pp_comma_list pp_annot_value) values
+    | AnnotNested (class_name, params) ->
+        F.fprintf fmt "\"%s\"(%a)" class_name (pp_comma_list pp_annot_param) params
+
+
+  and pp_annot_param fmt {param_name; param_value} =
+    match param_name with
+    | None ->
+        pp_annot_value fmt param_value
+    | Some name ->
+        F.fprintf fmt "%a = %a" pp_name name pp_annot_value param_value
+
+
+  let pp fmt {name; values; params} =
     if List.is_empty values then F.fprintf fmt ".%s" name
-    else
+    else (
       F.fprintf fmt ".%s = %a" name
-        (F.pp_print_list
-           ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ")
-           (fun fmt value -> F.fprintf fmt "\"%s\"" value) )
-        values
+        (pp_comma_list (fun fmt value -> F.fprintf fmt "\"%s\"" value))
+        values ;
+      if not (List.is_empty params) then F.fprintf fmt "(%a)" (pp_comma_list pp_annot_param) params
+      )
 
 
   let pp_with_loc fmt t = F.fprintf fmt "%a%a" pp t (Location.pp_optional true) t.loc
@@ -1072,7 +1170,7 @@ end
 
 module Typ = struct
   (* SIL's integer and float kinds other than IInt and FFloat, which are [Int] and [Float] *)
-  type int_kind =
+  type nonrec int_kind = int_kind =
     | Char
     | SChar
     | UChar
@@ -1088,7 +1186,7 @@ module Typ = struct
     | U128
   [@@deriving equal, hash]
 
-  type float_kind = Double | LongDouble [@@deriving equal, hash]
+  type nonrec float_kind = float_kind = Double | LongDouble [@@deriving equal, hash]
 
   let all_of_int_kind =
     [Char; SChar; UChar; Bool; Short; UShort; UInt; Long; ULong; LongLong; ULongLong; I128; U128]
@@ -1096,7 +1194,7 @@ module Typ = struct
 
   let all_of_float_kind = [Double; LongDouble]
 
-  type t =
+  type t = typ =
     | Int
     | Float
     | IntKind of int_kind
@@ -1110,7 +1208,8 @@ module Typ = struct
     | Qualified of t * Attr.t list
   [@@deriving equal, hash]
 
-  and function_prototype = {params_type: t list; return_type: t} [@@deriving equal, hash]
+  type nonrec function_prototype = function_prototype = {params_type: t list; return_type: t}
+  [@@deriving equal, hash]
 
   (* the kinds as C writes them, as in [Typ.ikind_to_string] *)
   let int_kind_name = function
@@ -1253,6 +1352,8 @@ module Typ = struct
 
   let any_type_swift = Struct (TypeName.mk_swift_type_name BaseTypeName.swift_any_type_name.value)
 end
+
+let () = Attr.pp_typ := Typ.pp
 
 module TemplateArg = struct
   type t =

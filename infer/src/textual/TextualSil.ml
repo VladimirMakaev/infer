@@ -997,10 +997,30 @@ module FieldDeclBridge = struct
       field.qualified_name.name.value
 end
 
-(** the SIL annotations written as [.annot] attributes of a result or formal type, or of a struct *)
-let annotations_of attributes : Annot.Item.t =
-  List.filter_map attributes ~f:Attr.find_annot
-  |> List.map ~f:(fun class_name -> {Annot.class_name; parameters= []})
+(** the SIL annotations written as [.annot] attributes of a result or formal type, a field or a
+    struct, with their parameters: [.annot = "GuardedBy"("mu")] *)
+let annotations_of lang attributes : Annot.Item.t =
+  let rec value : Textual.annot_value -> Annot.value = function
+    | AnnotStr str ->
+        Annot.Str str
+    | AnnotBool b ->
+        Annot.Bool b
+    | AnnotEnum (tname, value) ->
+        Annot.Enum {class_typ= SilTyp.mk_struct (TypeNameBridge.to_sil lang tname); value}
+    | AnnotClass typ ->
+        Annot.Class (TypBridge.to_sil lang typ)
+    | AnnotArray values ->
+        Annot.Array (List.map values ~f:value)
+    | AnnotNested (class_name, params) ->
+        Annot.Annot (annot class_name params)
+  and annot class_name params : Annot.t =
+    { class_name
+    ; parameters=
+        List.map params ~f:(fun ({param_name; param_value} : Textual.annot_param) ->
+            {Annot.name= param_name; value= value param_value} ) }
+  in
+  List.filter_map attributes ~f:Attr.find_annot_with_params
+  |> List.map ~f:(fun (class_name, params) -> annot class_name params)
 
 
 module StructBridge = struct
@@ -1071,7 +1091,7 @@ module StructBridge = struct
                 if Attr.is_abstract attr then Some Annot.abstract
                 else if Attr.is_final attr then Some Annot.final
                 else None )
-            @ annotations_of attributes
+            @ annotations_of lang attributes
           in
           SilStruct.mk_field ~annot
             (FieldDeclBridge.to_sil lang fdecl)
@@ -1080,7 +1100,7 @@ module StructBridge = struct
     let annots =
       List.filter_map attributes ~f:(fun attr ->
           if Attr.is_final attr then Some Annot.final else None )
-      @ annotations_of attributes
+      @ annotations_of lang attributes
     in
     (* the Java frontend records no source file for a class (only clang does, for incremental
        analysis); a Java class read back from Textual must not get one either. A C/C++ struct
@@ -2106,7 +2126,7 @@ module ProcDescBridge = struct
       let typ = TypBridge.to_sil lang ~attrs:attributes typ in
       let annots =
         (if List.exists ~f:Attr.is_notnull attributes then [Annot.notnull] else Annot.Item.empty)
-        @ annotations_of attributes
+        @ annotations_of lang attributes
       in
       (name, typ, annots)
     in
@@ -2240,7 +2260,7 @@ module ProcDescBridge = struct
         (* the variables a C++ lambda's [operator()] captures *)
         List.filter_map procdecl.attributes ~f:(captured_var_of_attribute lang sil_procname)
     ; ret_type= sil_ret_type
-    ; ret_annots= annotations_of procdecl.result_type.attributes
+    ; ret_annots= annotations_of lang procdecl.result_type.attributes
     ; loc= definition_loc }
 
 

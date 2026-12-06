@@ -9,7 +9,7 @@
    ([@ThreadSafe]), a field ([volatile], [final]), a method ([@UiThread], [@SuppressLint]) and its
    formals, and those of a callee the Java frontend found on the classpath. Each annotation without
    parameters is written as an [.annot] attribute, and [final] on a field as [.final], and read
-   back. Annotations with parameters are not carried yet. *)
+   back. An annotation with parameters is written with them, [.annot = "Name"(params)]. *)
 
 open! IStd
 module F = Format
@@ -24,7 +24,7 @@ let annot ?(parameters = []) class_name = {Annot.class_name; parameters}
 
 let thread_safe = annot "com.facebook.infer.annotation.ThreadSafe"
 
-(* [@ThreadSafe(enableChecks = false)]: an annotation with a parameter, not carried *)
+(* [@ThreadSafe(enableChecks = false)]: an annotation with a parameter *)
 let thread_safe_unchecked =
   annot "com.facebook.infer.annotation.ThreadSafe"
     ~parameters:[{name= Some "enableChecks"; value= Bool false}]
@@ -153,7 +153,7 @@ let annotations (tenv, cfg) =
   struct_annots @ proc_annots update @ proc_annots work
 
 
-let%expect_test "Java annotations without parameters are written as attributes and read back" =
+let%expect_test "Java annotations are written as attributes and read back" =
   let ((tenv, cfg) as sil) = sil_program () in
   let text = TextualOfSil.to_string ~lang:Java ~filename:"C.sil" tenv cfg |> Option.value_exn in
   ignore ([%expect.output] : string) ;
@@ -172,11 +172,13 @@ let%expect_test "Java annotations without parameters are written as attributes a
   [%expect
     {|
     declare .static D.work() : .annot = "androidx.annotation.WorkerThread" void
-    type C = .annot = "com.facebook.infer.annotation.ThreadSafe" {counter: .annot = "volatile" int;
+    type C = .annot = "com.facebook.infer.annotation.ThreadSafe" .annot = "com.facebook.infer.annotation.ThreadSafe"(enableChecks = false) {
+    counter: .annot = "volatile" int;
+    guarded: .annot = "javax.annotation.concurrent.GuardedBy"("this") int;
     define C.update_java::lang::Object(this: *C, o: .annot = "javax.annotation.Nullable" *java::lang::Object) : .annot = "androidx.annotation.UiThread" void {
-    class C: [_com.facebook.infer.annotation.ThreadSafe] (captured [_com.facebook.infer.annotation.ThreadSafe; _com.facebook.infer.annotation.ThreadSafe(enableChecks="false")])
+    class C: [_com.facebook.infer.annotation.ThreadSafe; _com.facebook.infer.annotation.ThreadSafe(enableChecks="false")]
     field counter: [_volatile]
-    field guarded: [] (captured [_javax.annotation.concurrent.GuardedBy("this")])
+    field guarded: [_javax.annotation.concurrent.GuardedBy("this")]
     field limit: [_final]
     field plain: []
     result of void C.update(Object): [_androidx.annotation.UiThread]

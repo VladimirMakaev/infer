@@ -30,7 +30,7 @@ let item_ptr = Typ.mk_ptr (Typ.mk_struct (Typ.CStruct (QualifiedCppName.of_list 
 
 (* struct item* _Nonnull get_item(int key);
    char* _Nullable next_token(char* _Nullable str, const char* _Nonnull delim);
-   void lock(struct m* mu) __attribute__((acquire_capability(mu)));  -- parameters: not carried
+   void lock(struct m* mu) __attribute__((acquire_capability(mu)));  -- with a parameter
    int plain(int);  -- no annotation *)
 let get_item = Procname.from_string_c_fun "get_item"
 
@@ -145,13 +145,13 @@ let%expect_test "nullability annotations of declared C functions read back uncha
   [%expect
     {|
     declare get_item(int) : .annot = "Nonnull" *item
-    declare lock(*int<char>) : void
+    declare lock(*int<char>) : .annot = "AcquireCapability"("mu") void
     declare next_token(.annot = "Nullable" *int<char>, .annot = "Nonnull" *int<char>) : .annot = "Nullable" *int<char>
     declare plain(int) : int
     define .source_file = "DUMMY from src/base/Location.ml" f(p: .annot = "NonnullParameter" *int<char>) : .annot = "Nullable" *int<char> {
     get_item (defined: false): ret <_Nonnull>; formals <>; same as captured: true
     next_token (defined: false): ret <_Nullable>; formals <_Nullable>, <_Nonnull>; same as captured: true
-    lock: no procedure read back
+    lock (defined: false): ret <_AcquireCapability("mu")>; formals <>; same as captured: true
     plain: no procedure read back
     f (defined: true): ret <_Nullable>; formals <_NonnullParameter>; same as captured: true
     |}]

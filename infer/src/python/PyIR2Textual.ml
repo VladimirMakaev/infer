@@ -225,7 +225,7 @@ let rec of_exp exp : Textual.Exp.t =
       let proc = mk_qualified_proc_name (RegularFunction qual_name) in
       let str_qual_name = F.asprintf "%a" QualName.pp qual_name in
       let attr : Textual.Attr.t =
-        {name= "name"; values= [str_qual_name]; loc= Textual.Location.Unknown}
+        {name= "name"; values= [str_qual_name]; params= []; loc= Textual.Location.Unknown}
       in
       let closure =
         Textual.Exp.Closure

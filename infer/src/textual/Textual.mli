@@ -206,8 +206,60 @@ val pp_qualified_fieldname : F.formatter -> qualified_fieldname -> unit
 
 module QualifiedFieldNameSet : Stdlib.Set.S with type elt = qualified_fieldname
 
+(** Types, attributes and annotation values refer to one another: a pointer type has attributes, and
+    the value of an annotation parameter can be a class, written as a type. They are defined
+    together here and named in [Typ] and [Attr]. *)
+type int_kind =
+  | Char
+  | SChar
+  | UChar
+  | Bool
+  | Short
+  | UShort
+  | UInt
+  | Long
+  | ULong
+  | LongLong
+  | ULongLong
+  | I128
+  | U128
+
+type float_kind = Double | LongDouble
+
+type typ =
+  | Int
+  | Float
+  | IntKind of int_kind
+  | FloatKind of float_kind
+  | Null
+  | Void
+  | Fun of function_prototype option
+  | Ptr of typ * attr list
+  | Struct of TypeName.t
+  | Array of typ * int option
+  | Qualified of typ * attr list
+
+and function_prototype = {params_type: typ list; return_type: typ}
+
+and attr = {name: string; values: string list; params: annot_param list; loc: Location.t}
+
+(** a parameter of an annotation, positional or named: [.annot = "Name"(v, name = v)] *)
+and annot_param = {param_name: string option; param_value: annot_value}
+
+(** the value of an annotation parameter: a string, [true] or [false], an enum constant [T.V], a
+    class [<typ>], an array [{v, ...}] or an annotation ["Name"(params)] *)
+and annot_value =
+  | AnnotStr of string
+  | AnnotBool of bool
+  | AnnotEnum of TypeName.t * string
+  | AnnotClass of typ
+  | AnnotArray of annot_value list
+  | AnnotNested of string * annot_param list
+
 module Attr : sig
-  type t = {name: string; values: string list; loc: Location.t}
+  (** [params] are the parameters of an annotation, [.annot = "Name"(params)]; empty for every other
+      attribute *)
+  type t = attr = {name: string; values: string list; params: annot_param list; loc: Location.t}
 
   val name : t -> string [@@warning "-unused-value-declaration"]
 
@@ -224,10 +276,14 @@ module Attr : sig
 
   val mk_weak : t
 
-  val mk_annot : string -> t
-  (** [.annot = "<class>"]: a SIL annotation without parameters, on a result or formal type *)
+  val mk_annot : ?params:annot_param list -> string -> t
+  (** [.annot = "<class>"], or [.annot = "<class>"(params)]: a SIL annotation, on a struct, a field,
+      a result or a formal type *)
 
   val find_annot : t -> string option
+
+  val find_annot_with_params : t -> (string * annot_param list) option
+  (** an annotation and its parameters *)
 
   val mk_final : t
 
@@ -448,7 +504,7 @@ module Typ : sig
       [char32_t] as [int<unsigned short>] and [int<unsigned int>], and [_Float16] as [void]; Java's
       [byte] is [int<signed char>], its [char] is [int<unsigned short>], and the Java frontend types
       a [(byte)] cast as [int<bool>]. *)
-  type int_kind =
+  type nonrec int_kind = int_kind =
     | Char
     | SChar
     | UChar
@@ -466,11 +522,11 @@ module Typ : sig
 
   val all_of_int_kind : int_kind list
 
-  type float_kind = Double | LongDouble [@@deriving equal]
+  type nonrec float_kind = float_kind = Double | LongDouble [@@deriving equal]
 
   val all_of_float_kind : float_kind list
 
-  type t =
+  type t = typ =
     | Int  (** integer type: SIL's IInt *)
     | Float  (** float type: SIL's FFloat *)
     | IntKind of int_kind  (** any other integer kind *)
@@ -489,7 +545,8 @@ module Typ : sig
             pointer are those of its [Ptr]. Built by [with_attrs]. *)
   [@@deriving equal]
 
-  and function_prototype = {params_type: t list; return_type: t} [@@deriving equal]
+  type nonrec function_prototype = function_prototype = {params_type: t list; return_type: t}
+  [@@deriving equal]
 
   val pp : F.formatter -> t -> unit
 

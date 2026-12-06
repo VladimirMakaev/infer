@@ -573,6 +573,38 @@ module FieldDeclBridge = struct
     {qualified_name; typ; attributes}
 end
 
+(* a SIL annotation as an [.annot] attribute, with its parameters: [.annot = "GuardedBy"("mu")]; an
+   enum constant is named after its class, and an annotation whose parameter cannot be written (an
+   enum of another type than a class, a type Textual does not have) is left out *)
+let annot_attribute (annot : Annot.t) =
+  let rec value : Annot.value -> annot_value = function
+    | Annot.Str str ->
+        AnnotStr str
+    | Annot.Bool b ->
+        AnnotBool b
+    | Annot.Enum {class_typ= {SilTyp.desc= SilTyp.Tstruct name}; value} ->
+        AnnotEnum (TypeNameBridge.of_sil name, value)
+    | Annot.Enum {class_typ} ->
+        unsupported "an annotation enum of type %a" (SilTyp.pp_full Pp.text) class_typ
+    | Annot.Class typ ->
+        AnnotClass (TypBridge.of_sil typ)
+    | Annot.Array values ->
+        AnnotArray (List.map values ~f:value)
+    | Annot.Annot {class_name; parameters} ->
+        AnnotNested (class_name, params parameters)
+  and params parameters =
+    List.map parameters ~f:(fun ({name; value= v} : Annot.parameter) ->
+        {param_name= name; param_value= value v} )
+  in
+  match params annot.parameters with
+  | params ->
+      Some (Attr.mk_annot ~params annot.class_name)
+  | exception Unsupported msg ->
+      L.debug Capture Medium "Textual conversion: annotation %s is omitted (%s)@\n" annot.class_name
+        msg ;
+      None
+
+
 module StructBridge = struct
   open Struct
 
@@ -584,14 +616,11 @@ module StructBridge = struct
         None
 
 
-  (* the SIL annotations without parameters of a C/C++ struct (a C++ class, a thread-safety
-     capability, a dense scalar layout) or a Java class ([ThreadSafe], [UiThread], ...), as [.annot]
-     attributes; read back by TextualSil *)
+  (* the SIL annotations of a C/C++ struct or field (a C++ class, a thread-safety capability, a
+     dense scalar layout, [GuardedBy("mu")]) or of a Java class or field ([ThreadSafe], [UiThread],
+     ...), as [.annot] attributes; read back by TextualSil *)
   let annotations lang (item : Annot.Item.t) =
-    if Lang.is_c lang || Lang.equal lang Java then
-      List.filter_map item ~f:(fun ({class_name; parameters} : Annot.t) ->
-          Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
-    else []
+    if Lang.is_c lang || Lang.equal lang Java then List.filter_map item ~f:annot_attribute else []
 
 
   (* the file clang declared a C/C++ struct in, which the analyses record for each summary that looks
@@ -602,7 +631,10 @@ module StructBridge = struct
     | C ->
         Option.to_list sil_struct.source_file
         |> List.map ~f:(fun file ->
-            {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown} )
+            { Attr.name= "source_file"
+            ; values= [SilSourceFile.to_string file]
+            ; params= []
+            ; loc= Location.Unknown } )
     | _ ->
         []
 
@@ -1176,15 +1208,13 @@ module NodeBridge = struct
     {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc}
 end
 
-(* the SIL annotations without parameters of a C procedure's result and formals, clang's
-   nullability ([Nonnull], [Nullable], [NullUnspecified], [NonnullParameter]), or of a Java method
+(* the SIL annotations of a C procedure's result and formals, clang's nullability ([Nonnull],
+   [Nullable], [NullUnspecified], [NonnullParameter]) and thread-safety capabilities
+   ([AcquireCapability("mu")], ...), or of a Java method
    (on its result) and its formals, as [.annot] attributes of their Textual types; read back by
    TextualSil *)
 let with_annotations lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
-  let annots (item : Annot.Item.t) =
-    List.filter_map item ~f:(fun ({class_name; parameters} : Annot.t) ->
-        Option.some_if (List.is_empty parameters) (Attr.mk_annot class_name) )
-  in
+  let annots (item : Annot.Item.t) = List.filter_map item ~f:annot_attribute in
   let add (typ : Typ.annotated) item = {typ with attributes= typ.attributes @ annots item} in
   if not (Lang.is_c lang || Lang.equal lang Java) then procdecl
   else
@@ -1281,7 +1311,7 @@ let has_formal_flags (attrs : ProcAttributes.t) =
 
 let has_annotations (attrs : ProcAttributes.t) =
   List.exists (attrs.ret_annots :: List.map attrs.formals ~f:trd3) ~f:(fun item ->
-      List.exists item ~f:(fun ({parameters} : Annot.t) -> List.is_empty parameters) )
+      List.exists item ~f:(fun annot -> Option.is_some (annot_attribute annot)) )
 
 
 (* the facts of a SIL local that differ from the defaults, as attributes of its Textual declaration
@@ -1551,7 +1581,10 @@ module ModuleBridge = struct
   (* [.source_file]: the file the module was printed from, so that reading it back gives the
      native locations and translation unit *)
   let source_file_attr file =
-    {Attr.name= "source_file"; values= [SilSourceFile.to_string file]; loc= Location.Unknown}
+    { Attr.name= "source_file"
+    ; values= [SilSourceFile.to_string file]
+    ; params= []
+    ; loc= Location.Unknown }
 
 
   (* the C/C++ structs a procedure names only by type (a local [std::vector<int> v] whose fields

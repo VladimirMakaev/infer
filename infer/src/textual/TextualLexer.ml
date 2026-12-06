@@ -368,6 +368,13 @@ let build_mainlex keywords =
         Option.value ~default:(IDENT lexeme) (Map.find keywords lexeme)
     | quoted ->
         IDENT (unquote (Lexbuf.lexeme lexbuf))
+    | '"', Star (Compl ('"' | '\\') | '\\', any), '"', "(" ->
+        (* an annotation with parameters, ["Name"(]: the parenthesis follows the string with no
+           blank, which tells it from an attribute value followed by a type that starts with a
+           parenthesis *)
+        let lexeme = Lexbuf.lexeme lexbuf in
+        let raw = String.sub ~pos:1 ~len:(String.length lexeme - 3) lexeme in
+        STRING_AND_LPAREN (unescape_string raw)
     | '"', Star (Compl ('"' | '\\') | '\\', any), '"' ->
         (* a string literal may contain escape sequences such as backslash-quote *)
         let lexeme = Lexbuf.lexeme lexbuf in

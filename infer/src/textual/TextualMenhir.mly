@@ -86,6 +86,7 @@
 %token <float> FLOATINGPOINT
 %token <string> LABEL
 %token <string option * string> PROC_AND_LPAREN
+%token <string> STRING_AND_LPAREN
 %token <string> STRING
 
 %right OR
@@ -303,7 +304,7 @@ tname_dot_pname_and_lparen:
 
 attribute:
   | DOT name=ident EQ value=STRING
-    { {Attr.name=name; values=[value]; loc=location_of_pos $startpos} }
+    { {Attr.name=name; values=[value]; params= []; loc=location_of_pos $startpos} }
 
 extends:
   | EXTENDS supers=separated_nonempty_list(COMMA,tname)
@@ -332,7 +333,7 @@ declaration:
       Module.Struct {name= typ_name; supers; fields; attributes} }
    | TYPE typ_name=tname EQUALS typ_definition=typedef alias_attributes=annots
     { let loc = location_of_pos $startpos(typ_name) in
-      let kind_attribute  = {Attr.name="kind"; values=["typedef"]; loc} in
+      let kind_attribute  = {Attr.name="kind"; values=["typedef"]; params= []; loc} in
       let attributes =  kind_attribute :: alias_attributes in
     Module.Struct {name= typ_name; supers=typ_definition; fields=[]; attributes}}
   | DECLARE attributes=annots qualified_name=qualified_pname_and_lparen
@@ -461,14 +462,40 @@ call_attributes:
 (* [false] is a keyword, and the attribute of a prune on the else-branch of its condition *)
 prune_attribute:
   | DOT FALSE
-    { {Attr.name="false"; values=[]; loc=location_of_pos $startpos} }
+    { {Attr.name="false"; values=[]; params= []; loc=location_of_pos $startpos} }
   | a=annot
     { a }
 
 annot:
   | DOT name=ident values=annot_value
     { let loc = location_of_pos $startpos(name) in
-      {Attr.name=name; values; loc} }
+      {Attr.name=name; values; params= []; loc} }
+  | DOT name=ident EQ class_name=STRING_AND_LPAREN params=separated_list(COMMA, annot_param) RPAREN
+    { let loc = location_of_pos $startpos(name) in
+      {Attr.name=name; values= [class_name]; params; loc} }
+
+(* a parameter of an annotation, [.annot = "Name"(v, name = v)] *)
+annot_param:
+  | param_value=annot_param_value
+    { {param_name= None; param_value} }
+  | param_name=ident EQ param_value=annot_param_value
+    { {param_name= Some param_name; param_value} }
+
+annot_param_value:
+  | str=STRING
+    { AnnotStr str }
+  | TRUE
+    { AnnotBool true }
+  | FALSE
+    { AnnotBool false }
+  | tname=tname DOT value=ident
+    { AnnotEnum (tname, value) }
+  | LABRACKET typ=typ RABRACKET
+    { AnnotClass typ }
+  | LBRACKET values=separated_list(COMMA, annot_param_value) RBRACKET
+    { AnnotArray values }
+  | class_name=STRING_AND_LPAREN params=separated_list(COMMA, annot_param) RPAREN
+    { AnnotNested (class_name, params) }
 
 %inline
 annot_value:
