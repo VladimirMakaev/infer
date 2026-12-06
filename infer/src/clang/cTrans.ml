@@ -141,6 +141,121 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     else res_trans
 
 
+  (** whether evaluating [stmt] has no effect besides its value: no call, assignment, increment,
+      allocation or throw. Anything not listed is assumed to have one. *)
+  let rec is_side_effect_free (stmt : Clang_ast_t.stmt) =
+    let open Clang_ast_t in
+    let all = List.for_all ~f:is_side_effect_free in
+    match stmt with
+    | `DeclRefExpr _
+    | `IntegerLiteral _
+    | `CharacterLiteral _
+    | `FloatingLiteral _
+    | `StringLiteral _
+    | `CXXBoolLiteralExpr _
+    | `CXXNullPtrLiteralExpr _
+    | `GNUNullExpr _
+    | `UnaryExprOrTypeTraitExpr _ ->
+        true
+    | `ParenExpr (_, stmts, _)
+    | `ConstantExpr (_, stmts, _, _)
+    | `ConditionalOperator (_, stmts, _)
+    | `ArraySubscriptExpr (_, stmts, _)
+    | `MemberExpr (_, stmts, _, _) ->
+        all stmts
+    | `ImplicitCastExpr (_, stmts, _, {cei_cast_kind}, _)
+    | `CStyleCastExpr (_, stmts, _, {cei_cast_kind}, _)
+    | `CXXStaticCastExpr (_, stmts, _, {cei_cast_kind}, _, _)
+    | `CXXFunctionalCastExpr (_, stmts, _, {cei_cast_kind}, _)
+    | `CXXReinterpretCastExpr (_, stmts, _, {cei_cast_kind}, _, _)
+    | `CXXConstCastExpr (_, stmts, _, {cei_cast_kind}, _, _) -> (
+      match cei_cast_kind with
+      | `UserDefinedConversion | `ConstructorConversion ->
+          false
+      | _ ->
+          all stmts )
+    | `BinaryOperator (_, stmts, _, boi) ->
+        (not (is_binary_assign_op boi)) && all stmts
+    | `UnaryOperator (_, _, _, {uoi_kind= `PostInc | `PostDec | `PreInc | `PreDec}) ->
+        false
+    | `UnaryOperator (_, stmts, _, _) ->
+        all stmts
+    | _ ->
+        false
+
+
+  (** The [UseWithoutRead] record for [stmt] when [stmt] is, through parentheses and implicit casts,
+      the conversion to a null pointer of a local of type [std::nullptr_t]. The conversion gives
+      null without reading the variable, so without the record nothing in SIL uses the variable.
+      Only a consumer of the converted value calls this, and puts the record in its own instruction
+      list, right before the instruction that consumes the value. *)
+  let use_of_null_conversion context loc (stmt : Clang_ast_t.stmt) =
+    let open Clang_ast_t in
+    let rec converted_operand (stmt : stmt) =
+      match stmt with
+      | `ParenExpr (_, [e], _) ->
+          converted_operand e
+      | `ImplicitCastExpr (_, [e], _, {cei_cast_kind}, _)
+      | `CStyleCastExpr (_, [e], _, {cei_cast_kind}, _)
+      | `CXXStaticCastExpr (_, [e], _, {cei_cast_kind}, _, _)
+      | `CXXFunctionalCastExpr (_, [e], _, {cei_cast_kind}, _) -> (
+        match (cei_cast_kind, stmt) with
+        | (`NullToPointer | `NullToMemberPointer), _ ->
+            Some e
+        | `NoOp, _ | _, `ImplicitCastExpr _ ->
+            converted_operand e
+        | _ ->
+            None )
+      | _ ->
+          None
+    in
+    let rec named_local (stmt : stmt) =
+      match stmt with
+      | `ParenExpr (_, [e], _) | `ImplicitCastExpr (_, [e], _, _, _) ->
+          named_local e
+      | `DeclRefExpr
+          (stmt_info, _, _, {drti_decl_ref= Some ({dr_kind= `Var | `ParmVar} as decl_ref)})
+        when not (Option.exists decl_ref.dr_qual_type ~f:CType.is_reference_type) ->
+          (* a reference is loaded to reach the [std::nullptr_t] it refers to, which is a use *)
+          let procname = Procdesc.get_proc_name context.CContext.procdesc in
+          let pvar =
+            CVar_decl.sil_var_of_decl_ref context stmt_info.si_source_range decl_ref procname
+          in
+          if Pvar.is_global pvar then None else Some pvar
+      | _ ->
+          None
+    in
+    match Option.bind (converted_operand stmt) ~f:named_local with
+    | Some pvar ->
+        [Sil.Metadata (UseWithoutRead {pvars= [pvar]; loc})]
+    | None ->
+        []
+
+
+  (** Put the records of the arguments [args] in front of the call instruction of [res_trans_call].
+      The record of an argument then follows the evaluation of the arguments after it, so it is
+      emitted only when none of them has an effect that could store to the variable. *)
+  let with_argument_uses context loc args res_trans_call =
+    let rec uses = function
+      | [] ->
+          []
+      | arg :: later -> (
+          let later_uses = uses later in
+          match use_of_null_conversion context loc arg with
+          | [] ->
+              later_uses
+          | arg_uses ->
+              if List.for_all later ~f:is_side_effect_free then arg_uses @ later_uses
+              else later_uses )
+    in
+    match uses args with
+    | [] ->
+        res_trans_call
+    | uses ->
+        let control = res_trans_call.control in
+        {res_trans_call with control= {control with instrs= uses @ control.instrs}}
+
+
   let exec_with_node_creation node_name ~f trans_state stmt =
     let res_trans = f trans_state stmt in
     let stmt_info, _ = Clang_ast_proj.get_stmt_tuple stmt in
@@ -1963,6 +2078,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc
             ~is_inherited_ctor:false
             {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+          |> with_argument_uses context sil_loc params_stmt
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_fe) in
         let all_res_trans = res_trans_callee :: (result_trans_params @ [res_trans_call]) in
@@ -2032,6 +2148,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let res_trans_call =
           create_call_instr trans_state_pri function_type sil_method actual_params sil_loc
             call_flags ~is_inherited_ctor
+          |> with_argument_uses context sil_loc params_stmt
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_method) in
         let all_res_trans =
@@ -2961,6 +3078,22 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       in
       let ((e', _) as return), instrs' =
         define_condition_side_effects res_trans_cond.return res_trans_cond.control.instrs sil_loc
+      in
+      let instrs' =
+        (* the prune nodes of an [if] or loop condition consume the operands of its comparison *)
+        match (if_kind, cond) with
+        | ( (Sil.Ik_if | Sil.Ik_while | Sil.Ik_for | Sil.Ik_dowhile)
+          , ( `BinaryOperator (_, [left; right], _, _)
+            | `ExprWithCleanups (_, [`BinaryOperator (_, [left; right], _, _)], _, _) ) )
+          when is_cmp ->
+            (* the records follow the evaluation of both operands: the left operand's record only
+               when the right operand has no effect that could store to the variable *)
+            let left_uses =
+              if is_side_effect_free right then use_of_null_conversion context sil_loc left else []
+            in
+            instrs' @ left_uses @ use_of_null_conversion context sil_loc right
+        | _ ->
+            instrs'
       in
       let prune_t = mk_prune_node ~branch:true ~negate_cond e' instrs' in
       let prune_f = mk_prune_node ~branch:false ~negate_cond:(not negate_cond) e' instrs' in
@@ -4196,7 +4329,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 CStructUtils.struct_copy context.CContext.tenv sil_loc var_exp sil_e1' ~typ:var_typ
                   ~struct_name
             | None ->
-                [Sil.Store {e1= var_exp; typ= ie_typ; e2= sil_e1'; loc= sil_loc}]
+                (* only a variable's initializer: the element of an initializer list is stored
+                   after the elements that follow it are evaluated *)
+                ( match var_exp with
+                  | Exp.Lvar _ ->
+                      use_of_null_conversion context sil_loc init_expr
+                  | _ ->
+                      [] )
+                @ [Sil.Store {e1= var_exp; typ= ie_typ; e2= sil_e1'; loc= sil_loc}]
         in
         Some {empty_control with instrs}
     in
@@ -4789,7 +4929,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             if List.exists ~f:(Exp.equal ret_exp) res_trans_stmt.control.initd_exps then []
             else
               let sil_expr, _ = res_trans_stmt.return in
-              [Sil.Store {e1= ret_exp; typ= ret_typ; e2= sil_expr; loc= sil_loc}] )
+              use_of_null_conversion context sil_loc stmt
+              @ [Sil.Store {e1= ret_exp; typ= ret_typ; e2= sil_expr; loc= sil_loc}] )
     | [], _ ->
         (* return; *)
         let ret_node = mk_ret_node [] in

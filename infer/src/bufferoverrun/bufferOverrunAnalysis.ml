@@ -623,7 +623,8 @@ module TransferFunctions = struct
           | TryEntry _
           | TryExit _
           | UnevaluatedMention _
-          | VariableLifetimeBegins _ ) ->
+          | VariableLifetimeBegins _
+          | UseWithoutRead _ ) ->
           mem
 
 

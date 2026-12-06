@@ -1,5 +1,45 @@
 /* @generated */
 digraph cfg {
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_1" [label="1: Start compareWithNullLocal\nFormals:  p:int*\nLocals:  n:int \n  " color=yellow style=filled]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_1" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_10" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_2" [label="2: Exit compareWithNullLocal \n  " color=yellow style=filled]
+	
+
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_3" [label="3: + \n  " ]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_3" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_9" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_4" [label="4:  BinaryOperatorStmt: NE \n   n$0=*&p:int* [line 24, column 10]\n " shape="box"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_4" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_5" ;
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_4" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_6" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_5" [label="5: Prune (true branch, boolean exp) \n   PRUNE((n$0 != null), true); [line 24, column 10]\n " shape="invhouse"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_5" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_7" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_6" [label="6: Prune (false branch, boolean exp) \n   PRUNE(!(n$0 != null), false); [line 24, column 10]\n " shape="invhouse"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_6" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_8" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_7" [label="7:  ConditionalStmt Branch \n   *&return:_Bool=1 [line 24, column 10]\n " shape="box"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_7" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_3" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_8" [label="8:  ConditionalStmt Branch \n   *&return:_Bool=0 [line 24, column 10]\n " shape="box"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_8" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_3" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_9" [label="9:  Return Stmt \n  " shape="box"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_9" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_2" ;
+"compareWithNullLocal#141293681796.ea0daddee432d2c7_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(n:int); [line 23, column 3]\n  *&n:int=null [line 23, column 3]\n " shape="box"]
+	
+
+	 "compareWithNullLocal#141293681796.ea0daddee432d2c7_10" -> "compareWithNullLocal#141293681796.ea0daddee432d2c7_4" ;
 "compareWithNullRef#16235672432661.a610ec87926e93c0_1" [label="1: Start compareWithNullRef\nFormals:  p:int* n:int const &\nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -72,6 +112,17 @@ digraph cfg {
 	
 
 	 "compareWithNullValue#139551133301.487071b18253cb3a_9" -> "compareWithNullValue#139551133301.487071b18253cb3a_2" ;
+"discardedConversion#1595907432867.32aac5d882aba9af_1" [label="1: Start discardedConversion\nFormals:  n:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "discardedConversion#1595907432867.32aac5d882aba9af_1" -> "discardedConversion#1595907432867.32aac5d882aba9af_3" ;
+"discardedConversion#1595907432867.32aac5d882aba9af_2" [label="2: Exit discardedConversion \n  " color=yellow style=filled]
+	
+
+"discardedConversion#1595907432867.32aac5d882aba9af_3" [label="3:  Return Stmt \n   *&return:int=0 [line 29, column 3]\n " shape="box"]
+	
+
+	 "discardedConversion#1595907432867.32aac5d882aba9af_3" -> "discardedConversion#1595907432867.32aac5d882aba9af_2" ;
 "getPtr#4816258365355431750.3065f9a978ec924d_1" [label="1: Start getPtr\nFormals: \nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -98,4 +149,15 @@ digraph cfg {
 	
 
 	 "memberPtrFromNull#130971804833996.01727bebc84897e1_4" -> "memberPtrFromNull#130971804833996.01727bebc84897e1_2" ;
+"memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_1" [label="1: Start memberPtrFromNullValue\nFormals:  n:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_1" -> "memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_3" ;
+"memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_2" [label="2: Exit memberPtrFromNullValue \n  " color=yellow style=filled]
+	
+
+"memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_3" [label="3:  Return Stmt \n   USE_WITHOUT_READ(&n); [line 20, column 64]\n  *&return:void=null [line 20, column 64]\n " shape="box"]
+	
+
+	 "memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_3" -> "memberPtrFromNullValue#4399263938.2ff3d64a3e786b9f_2" ;
 }

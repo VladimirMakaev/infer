@@ -572,8 +572,9 @@ let alias_node_id (node, backward_index) =
 
 
 (** the program variables read anywhere in the procedure, by the same notion of "read" as the
-    transfer function above: everything except the address a [Store] writes to. A mention in an
-    unevaluated operand is not a read, which is the whole point of recording it separately. *)
+    transfer function above: everything except the address a [Store] writes to, plus the variables a
+    [UseWithoutRead] uses. A mention in an unevaluated operand is not a read, which is the whole
+    point of recording it separately. *)
 let pvars_read_anywhere proc_desc =
   Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun acc _node (instr : Sil.instr) ->
       let add_exp acc exp =
@@ -589,6 +590,8 @@ let pvars_read_anywhere proc_desc =
           add_exp acc e
       | Call (_, call_exp, actuals, _, _) ->
           List.fold actuals ~init:(add_exp acc call_exp) ~f:(fun acc (e, _) -> add_exp acc e)
+      | Metadata (UseWithoutRead {pvars}) ->
+          List.fold pvars ~init:acc ~f:(fun acc pvar -> Pvar.Set.add pvar acc)
       | Metadata _ ->
           acc )
 
@@ -670,6 +673,10 @@ module CheckerTransferFunctions = struct
         List.fold pvars ~init:astate ~f:(fun astate pvar ->
             if Pvar.Set.mem pvar (Lazy.force read_pvars) then astate
             else Domain.add (Var.of_pvar pvar) astate )
+    | Metadata (UseWithoutRead {pvars}) ->
+        (* converting a [std::nullptr_t] variable to a pointer evaluates it and uses its value, even
+           though nothing is loaded; the pre-analysis ignores it, so no other analysis moves *)
+        List.fold pvars ~init:astate ~f:(fun astate pvar -> Domain.add (Var.of_pvar pvar) astate)
     | _ ->
         astate
 end

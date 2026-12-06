@@ -231,9 +231,19 @@ module Node = struct
   (** Get the location of the node *)
   let get_loc n = n.loc
 
-  (** Get the source location of the last instruction in the node *)
+  (** Get the source location of the last instruction in the node, not counting [UseWithoutRead]
+      records: the instructions the pre-analysis adds at the end of the node take this location, and
+      a record that does nothing outside liveness must not move them *)
   let get_last_loc n =
-    n |> get_instrs |> Instrs.last |> Option.value_map ~f:Sil.location_of_instr ~default:n.loc
+    let last =
+      match Instrs.last n.instrs with
+      | Some instr when Sil.is_use_without_read instr ->
+          Instrs.fold n.instrs ~init:None ~f:(fun last instr ->
+              if Sil.is_use_without_read instr then last else Some instr )
+      | last ->
+          last
+    in
+    Option.value_map last ~f:Sil.location_of_instr ~default:n.loc
 
 
   let find_in_node_or_preds =
@@ -960,8 +970,16 @@ let has_modify_in_block_attr procdesc pvar =
 
 
 let size pdesc =
+  (* a [UseWithoutRead] record does nothing outside liveness and always shares its node with other
+     instructions, so it does not count towards the size bound above which the other analyses skip
+     a procedure *)
   let f size node =
-    size + 1 + List.length (Node.get_succs node) + Instrs.count (Node.get_instrs node)
+    let instrs = Node.get_instrs node in
+    let records =
+      Instrs.fold instrs ~init:0 ~f:(fun n instr ->
+          if Sil.is_use_without_read instr then n + 1 else n )
+    in
+    size + 1 + List.length (Node.get_succs node) + Instrs.count instrs - records
   in
   fold_nodes pdesc ~init:0 ~f
 

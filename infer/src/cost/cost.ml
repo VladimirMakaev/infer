@@ -175,7 +175,8 @@ module InstrBasicCostWithReason = struct
         | TryEntry _
         | TryExit _
         | UnevaluatedMention _
-        | VariableLifetimeBegins _ ) ->
+        | VariableLifetimeBegins _
+        | UseWithoutRead _ ) ->
         CostDomain.zero_record
 
 

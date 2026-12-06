@@ -56,6 +56,7 @@ type instr_metadata =
   | UnevaluatedMention of {pvars: Pvar.t list; loc: Location.t}
   | VariableLifetimeBegins of
       {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
+  | UseWithoutRead of {pvars: Pvar.t list; loc: Location.t}
 [@@deriving compare, equal, hash, normalize]
 
 type ret_var = Ident.t * Typ.t [@@deriving compare, equal, hash, normalize]
@@ -183,7 +184,8 @@ let location_of_instr_metadata = function
   | TryEntry {loc}
   | TryExit {loc}
   | UnevaluatedMention {loc}
-  | VariableLifetimeBegins {loc} ->
+  | VariableLifetimeBegins {loc}
+  | UseWithoutRead {loc} ->
       loc
   | Skip | LoopEntry _ | LoopExit _ | LoopBackEdge _ ->
       Location.dummy
@@ -211,7 +213,12 @@ let exps_of_instr_metadata = function
       []
   | VariableLifetimeBegins {pvar} ->
       [Exp.Lvar pvar]
+  | UseWithoutRead _ ->
+      (* deliberately empty, as for [UnevaluatedMention]: nothing is read and no address is taken *)
+      []
 
+
+let is_use_without_read = function Metadata (UseWithoutRead _) -> true | _ -> false
 
 let exps_of_instr = function
   | Load {id; e} ->
@@ -256,6 +263,8 @@ let pp_instr_metadata pe f = function
       F.fprintf f "VARIABLE_DECLARED(%a:%a%t); [%a]" Pvar.pp_value pvar (Typ.pp_full pe) typ
         (fun f -> if is_cpp_structured_binding then F.pp_print_string f ", cpp_structured_binding")
         Location.pp loc
+  | UseWithoutRead {pvars; loc} ->
+      F.fprintf f "USE_WITHOUT_READ(%a); [%a]" (Pp.seq ~sep:"," (Pvar.pp pe)) pvars Location.pp loc
 
 
 let pp_instr ~print_types pe0 f instr =
@@ -362,7 +371,8 @@ let equal_structural_instr instr instr' exp_map =
       (true, exp_map)
   | Metadata (ExitScope (temps, _)), Metadata (ExitScope (temps', _)) ->
       var_list_equal_structural temps temps' exp_map
-  | Metadata (UnevaluatedMention {pvars}), Metadata (UnevaluatedMention {pvars= pvars'}) ->
+  | Metadata (UnevaluatedMention {pvars}), Metadata (UnevaluatedMention {pvars= pvars'})
+  | Metadata (UseWithoutRead {pvars}), Metadata (UseWithoutRead {pvars= pvars'}) ->
       var_list_equal_structural (List.map pvars ~f:Var.of_pvar) (List.map pvars' ~f:Var.of_pvar)
         exp_map
   | ( Metadata (VariableLifetimeBegins {pvar= pv; typ= t})

@@ -50,6 +50,10 @@ type instr_metadata =
   | VariableLifetimeBegins of
       {pvar: Pvar.t; typ: Typ.t; loc: Location.t; is_cpp_structured_binding: bool}
       (** stack variable declared *)
+  | UseWithoutRead of {pvars: Pvar.t list; loc: Location.t}
+      (** the program uses the values of these variables here without reading them from memory:
+          converting an lvalue of type [std::nullptr_t] to a pointer always gives null and fetches
+          nothing. Only liveness counts it, as a use; for every other analysis it does nothing. *)
 [@@deriving compare]
 
 (** An instruction. Syntactic invariants of instructions per-frontend are documented in
@@ -106,6 +110,8 @@ val location_of_instr : instr -> Location.t
 
 val exps_of_instr : instr -> Exp.t list
 (** get the expressions occurring in the instruction *)
+
+val is_use_without_read : instr -> bool
 
 val pp_instr_metadata : Pp.env -> F.formatter -> instr_metadata -> unit
 

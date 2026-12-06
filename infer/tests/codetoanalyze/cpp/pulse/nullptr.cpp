@@ -539,3 +539,36 @@ int string_literal_not_guarding_bad() {
   }
   return p->x;
 }
+
+decltype(nullptr) get_null_end();
+
+// converting a std::nullptr_t variable gives null, whatever was stored in it
+int deref_converted_nullptr_local_bad() {
+  auto end = get_null_end();
+  int* p = end;
+  return *p;
+}
+
+int guarded_converted_nullptr_local_ok() {
+  auto end = get_null_end();
+  int* p = end;
+  if (p != nullptr) {
+    return *p;
+  }
+  return 0;
+}
+
+decltype(nullptr) null_after_nulling(int** pointer) {
+  *pointer = nullptr;
+  return nullptr;
+}
+
+// converting the result of a call keeps what the call did
+int converted_call_result_keeps_effects_bad() {
+  int value = 42;
+  int* p = &value;
+  if (static_cast<int*>(null_after_nulling(&p)) == nullptr) {
+    return *p;
+  }
+  return 0;
+}

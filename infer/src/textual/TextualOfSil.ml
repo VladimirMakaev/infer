@@ -458,6 +458,9 @@ module InstrBridge = struct
     | VariableLifetimeBegins {pvar; typ; loc} ->
         call "variable_lifetime_begins" (LocationBridge.of_sil loc)
           [Exp.Lvar (VarNameBridge.of_pvar lang pvar); Typ (TypBridge.of_sil typ)]
+    | UseWithoutRead {pvars; loc} ->
+        call "use_without_read" (LocationBridge.of_sil loc)
+          (List.map pvars ~f:(fun pvar -> Exp.Lvar (VarNameBridge.of_pvar lang pvar)))
 
 
   let of_sil decls tenv (i : Sil.instr) =

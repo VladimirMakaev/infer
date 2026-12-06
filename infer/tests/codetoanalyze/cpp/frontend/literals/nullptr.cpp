@@ -16,3 +16,15 @@ struct WithMember {
 };
 
 int WithMember::*memberPtrFromNull(const decltype(nullptr)& n) { return n; }
+
+int WithMember::*memberPtrFromNullValue(decltype(nullptr) n) { return n; }
+
+bool compareWithNullLocal(int* p) {
+  decltype(nullptr) n = nullptr;
+  return p != n;
+}
+
+int discardedConversion(decltype(nullptr) n) {
+  static_cast<int*>(n);
+  return 0;
+}

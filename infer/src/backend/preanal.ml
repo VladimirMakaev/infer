@@ -372,7 +372,8 @@ module Liveness = struct
             | Skip
             | TryEntry _
             | TryExit _
-            | UnevaluatedMention _ ) ->
+            | UnevaluatedMention _
+            | UseWithoutRead _ ) ->
             astate
         | Metadata (Nullify _) ->
             L.die InternalError

@@ -2850,7 +2850,8 @@ module PulseTransferFunctions = struct
           | TryEntry _
           | TryExit _
           | UnevaluatedMention _
-          | VariableLifetimeBegins _ ) ->
+          | VariableLifetimeBegins _
+          | UseWithoutRead _ ) ->
           ([ContinueProgram astate], path, astate_n) )
 
 
