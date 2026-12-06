@@ -476,6 +476,10 @@ module Typ : sig
     | Array of t * int option
         (** array type, with its length if known: [typ[4]] has 4 elements, [typ[]] an unknown
             number; [typ[3][2]] is 2 arrays of [typ[3]] *)
+    | Qualified of t * Attr.t list
+        (** a type that is not a pointer, with the attributes written before it: its qualifiers
+            [.volatile] and [.restrict], as in [*.volatile int]. The attributes written before a
+            pointer are those of its [Ptr]. Built by [with_attrs]. *)
   [@@deriving equal]
 
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal]
@@ -502,7 +506,16 @@ module Typ : sig
 
   val mk_without_attributes : t -> annotated
 
-  val merge_attrs_into_ptr : annotated -> t
+  val is_qualifier : Attr.t -> bool
+  (** [.volatile] or [.restrict] *)
+
+  val with_attrs : Attr.t list -> t -> t
+  (** the type with the attributes written before it: added to those of a pointer, else the
+      qualifiers of a [Qualified] type *)
+
+  val strip_qualifiers : t -> t
+  (** the type with no qualifiers, at any depth: types that differ only in their qualifiers are
+      compatible *)
 
   val any_type_llvm : t
 

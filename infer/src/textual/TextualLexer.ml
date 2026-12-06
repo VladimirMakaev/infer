@@ -210,7 +210,7 @@ let next_attribute_context ctx (token : TextualMenhir.token) =
   | _, DOT -> (
     (* an attribute starts where a type or a declaration may be annotated *)
     match ctx.previous with
-    | Some (COLON | LPAREN | PROC_AND_LPAREN _ | COMMA | LABRACKET) ->
+    | Some (COLON | LPAREN | PROC_AND_LPAREN _ | COMMA | LABRACKET | STAR) ->
         Name
     | _ ->
         Outside )

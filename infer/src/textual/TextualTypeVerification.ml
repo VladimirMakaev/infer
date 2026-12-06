@@ -86,7 +86,8 @@ let is_java_array_supertype ({name} : TypeName.t) =
       false
 
 
-let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  let compat = compat_unqualified in
   match (as_int_or_float t1, as_int_or_float t2) with
   | Int, Int ->
       true
@@ -151,6 +152,12 @@ let rec compat lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       is_any_type_llvm lang typ1 || is_any_type_llvm lang typ2
   | _, _ ->
       false
+
+
+(* a value of a qualified type is assigned to a variable of the unqualified type and back, as in C *)
+let compat lang ~assigned ~given =
+  compat_unqualified lang ~assigned:(Typ.strip_qualifiers assigned)
+    ~given:(Typ.strip_qualifiers given)
 
 
 (** a C struct or array argument passed by value is captured as its address, with the aggregate as
@@ -511,6 +518,7 @@ let typeof_field field : Typ.t monad =
 
 let set_ident_type id typ : unit monad =
  fun ({assigned_at_least_twice} as state) ->
+  let typ = Typ.strip_qualifiers typ in
   let otyp = Ident.Map.find_opt id state.idents in
   match otyp with
   | None ->
@@ -762,7 +770,13 @@ and get_typeof_ptr_content exp : (Exp.t * Typ.t) monad =
   match (typ : Typ.t) with Ptr (typ, _) -> ret (exp, typ) | _ -> abort
 
 
+(* the type of [exp] without its qualifiers, which do not change what it is compatible with *)
 and typeof_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
+  let+ exp, typ = typeof_qualified_exp exp in
+  (exp, Typ.strip_qualifiers typ)
+
+
+and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
   let* lang = get_lang in
   match exp with
   | Var id ->
@@ -1073,7 +1087,8 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
   | Store {exp1; typ; exp2; loc} ->
       let* () = set_location loc in
       option_value_map typ
-        ~some:(fun typ ->
+        ~some:(fun qualified_typ ->
+          let typ = Typ.strip_qualifiers qualified_typ in
           let* exp2 =
             typecheck_exp exp2
               ~check:(fun given ->
@@ -1092,7 +1107,7 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
               ~expected:(SuperTypeOf (Typ.mk_ptr cell_typ))
               ~loc
           in
-          Instr.Store {exp1; typ= Some typ; exp2; loc} )
+          Instr.Store {exp1; typ= Some qualified_typ; exp2; loc} )
         ~none:
           (let* exp2, typ = typeof_exp exp2 in
            let+ exp1 =

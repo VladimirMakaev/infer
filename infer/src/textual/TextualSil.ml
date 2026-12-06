@@ -379,6 +379,8 @@ module TypBridge = struct
         Some 16
     | Array (elt, Some length) ->
         Option.map (c_lp64_size elt) ~f:(fun size -> size * length)
+    | Qualified (typ, _) ->
+        c_lp64_size typ
     | Array (_, None) | Struct _ | Void | Null | Fun _ ->
         None
 
@@ -400,17 +402,31 @@ module TypBridge = struct
     else Pk_pointer
 
 
+  (* [attrs]: the attributes of a declaration of [typ], which hold the qualifiers of [typ] itself;
+     those of a type it is made of are written before it, in [typ] *)
   let rec to_sil lang ?(attrs = []) (typ : t) : SilTyp.t =
+    match typ with
+    | Qualified (typ, qualifiers) ->
+        to_sil lang ~attrs:(qualifiers @ attrs) typ
+    | _ ->
+        to_sil_unqualified lang ~attrs typ
+
+
+  and to_sil_unqualified lang ~attrs (typ : t) : SilTyp.t =
     let ptr_attrs = match typ with Ptr (_, a) -> a | _ -> [] in
     let has_rust_ref = List.exists ptr_attrs ~f:Textual.Attr.is_rust_reference in
     let has_rust_const = List.exists ptr_attrs ~f:Textual.Attr.is_rust_const in
     let is_const = List.exists attrs ~f:Textual.Attr.is_const || has_rust_const in
     let is_reference = has_rust_ref in
-    let is_volatile = List.exists attrs ~f:Textual.Attr.is_volatile in
-    let is_restrict = List.exists attrs ~f:Textual.Attr.is_restrict in
+    (* the qualifiers of a pointer itself are also written as its attributes, as in
+       [*.restrict *int] *)
+    let is_volatile = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_volatile in
+    let is_restrict = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_restrict in
     let quals = SilTyp.mk_type_quals ~is_const ~is_reference ~is_volatile ~is_restrict () in
     let desc : SilTyp.desc =
       match typ with
+      | Qualified (typ, _) ->
+          (to_sil lang typ).desc
       | Int ->
           Tint IInt
       | IntKind k ->

@@ -1092,6 +1092,7 @@ module Typ = struct
     | Ptr of t * Attr.t list
     | Struct of TypeName.t
     | Array of t * int option
+    | Qualified of t * Attr.t list
   [@@deriving equal, hash]
 
   and function_prototype = {params_type: t list; return_type: t} [@@deriving equal, hash]
@@ -1167,9 +1168,12 @@ module Typ = struct
         List.iter attributes ~f:(fun attr -> F.fprintf fmt "%a " Attr.pp attr) ;
         F.pp_print_char fmt '*' ;
         pp fmt typ
+    | Qualified (typ, attributes) ->
+        List.iter attributes ~f:(fun attr -> F.fprintf fmt "%a " Attr.pp attr) ;
+        pp fmt typ
     | Struct name ->
         TypeName.pp fmt name
-    | Array ((Ptr _ as t), length) ->
+    | Array (((Ptr _ | Qualified _) as t), length) ->
         F.fprintf fmt "(%a)[%a]" pp t pp_array_length length
     | Array (typ, length) ->
         F.fprintf fmt "%a[%a]" pp typ pp_array_length length
@@ -1192,12 +1196,42 @@ module Typ = struct
 
   let mk_without_attributes typ = {typ; attributes= []}
 
-  let merge_attrs_into_ptr ({typ; attributes} : annotated) =
+  let is_qualifier attr = Attr.is_volatile attr || Attr.is_restrict attr
+
+  let with_attrs attributes typ =
     match (typ, attributes) with
-    | Ptr (inner, existing_attrs), _ :: _ ->
-        Ptr (inner, existing_attrs @ attributes)
-    | _ ->
+    | _, [] ->
         typ
+    | Ptr (inner, existing_attrs), _ ->
+        Ptr (inner, attributes @ existing_attrs)
+    | Qualified (inner, existing_attrs), _ ->
+        Qualified (inner, attributes @ existing_attrs)
+    | _ ->
+        Qualified (typ, attributes)
+
+
+  (* [typ] itself when it has no qualifiers, as most types have none *)
+  let rec strip_qualifiers typ =
+    match typ with
+    | Int | Float | IntKind _ | FloatKind _ | Null | Void | Fun None | Struct _ ->
+        typ
+    | Fun (Some {params_type; return_type}) ->
+        let params_type' = List.map params_type ~f:strip_qualifiers in
+        let return_type' = strip_qualifiers return_type in
+        if
+          phys_equal return_type' return_type
+          && List.for_all2_exn params_type' params_type ~f:phys_equal
+        then typ
+        else Fun (Some {params_type= params_type'; return_type= return_type'})
+    | Ptr (inner, attributes) ->
+        let inner' = strip_qualifiers inner in
+        if phys_equal inner' inner && not (List.exists attributes ~f:is_qualifier) then typ
+        else Ptr (inner', List.filter attributes ~f:(fun attr -> not (is_qualifier attr)))
+    | Array (elt, length) ->
+        let elt' = strip_qualifiers elt in
+        if phys_equal elt' elt then typ else Array (elt', length)
+    | Qualified (inner, _) ->
+        strip_qualifiers inner
 
 
   let any_type_llvm = Struct TypeName.{name= BaseTypeName.swift_any_type_name; args= []}

@@ -1,0 +1,142 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "qualifiers.c" @?
+
+type with_qualified_fields = {count: .volatile int; data: *int;
+                              pointee: *.volatile int}
+
+define write_through(p: *.volatile int, v: int) : void { @[20:1]
+  #node_3: @[20:46]
+      n1:int = load &v @[20:51]
+      n0:*.volatile int = load &p @[20:47]
+      store n0 <- n1:int @[20:46]
+      ret null @[20:46]
+      
+} @[20:54]
+
+define volatile_local(x: int) : int { @[22:1]
+  local `v{860d2d6d302cfee86e3b2e1539e4e0f7}`: .volatile int
+  #node_5: @[23:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`v{860d2d6d302cfee86e3b2e1539e4e0f7}`, <.volatile int>) @[23:3]
+      n1:int = load &x @[23:20]
+      store &`v{860d2d6d302cfee86e3b2e1539e4e0f7}` <- n1:int @[23:3]
+      jmp node_3 @[23:3]
+      
+  #node_3: @[24:3]
+      n0:int = load &`v{860d2d6d302cfee86e3b2e1539e4e0f7}` @[24:10]
+      jmp node_4 @[24:10]
+      
+  #node_4: @[24:3]
+      ret n0 @[24:3]
+      
+} @[25:1]
+
+define volatile_array() : int { @[35:1]
+  local `a{424f0f204ac56c06aaa402d57e7e60e8}`: .volatile (.volatile int)[3]
+  #node_5: @[36:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`a{424f0f204ac56c06aaa402d57e7e60e8}`, <.volatile (.volatile int)[3]>) @[36:3]
+      store &`a{424f0f204ac56c06aaa402d57e7e60e8}`[0] <- 1:int @[36:23]
+      store &`a{424f0f204ac56c06aaa402d57e7e60e8}`[1] <- 2:int @[36:23]
+      store &`a{424f0f204ac56c06aaa402d57e7e60e8}`[2] <- 3:int @[36:23]
+      jmp node_3 @[36:23]
+      
+  #node_3: @[37:3]
+      n0:int = load &`a{424f0f204ac56c06aaa402d57e7e60e8}`[1] @[37:10]
+      jmp node_4 @[37:10]
+      
+  #node_4: @[37:3]
+      ret n0 @[37:3]
+      
+} @[38:1]
+
+define to_volatile_pointer(pp: *.volatile *int) : *.volatile *int { @[33:1]
+  #node_3: @[33:57]
+      n0:*.volatile *int = load &pp @[33:64]
+      jmp node_4 @[33:64]
+      
+  #node_4: @[33:57]
+      ret n0 @[33:57]
+      
+} @[33:68]
+
+define read_through(p: *.volatile int) : int { @[18:1]
+  #node_3: @[18:37]
+      n0:*.volatile int = load &p @[18:45]
+      n1:int = load n0 @[18:44]
+      jmp node_4 @[18:44]
+      
+  #node_4: @[18:37]
+      ret n1 @[18:37]
+      
+} @[18:48]
+
+define read_field(s: *with_qualified_fields) : int { @[42:1]
+  #node_3: @[42:51]
+      n0:*with_qualified_fields = load &s @[42:58]
+      n1:int = load n0.with_qualified_fields.count @[42:58]
+      n2:*with_qualified_fields = load &s @[42:70]
+      n3:*.volatile int = load n2.with_qualified_fields.pointee @[42:70]
+      n4:int = load n3 @[42:69]
+      jmp node_4 @[42:69]
+      
+  #node_4: @[42:51]
+      ret __sil_plusa_int(n1, n4) @[42:51]
+      
+} @[42:82]
+
+define copy(dst: *int, src: *int, n: int) : void { @[27:1]
+  local `i{dbf93bc5bbfd82cf4bdc0b7353071dbc}`: int
+  #node_4: @[28:8]
+      _ = __sil_metadata_variable_lifetime_begins(&`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}`, <int>) @[28:8]
+      store &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` <- 0:int @[28:8]
+      jmp node_3 @[28:8]
+      
+  #node_3: @[28:3]
+      jmp node_6 @[28:3]
+      
+  #node_5: @[28:26]
+      n0:int = load &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` @[28:26]
+      store &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` <- __sil_plusa_int(n0, 1):int @[28:26]
+      jmp node_3 @[28:26]
+      
+  #node_6: @[28:19]
+      n1:int = load &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` @[28:19]
+      n2:int = load &n @[28:23]
+      jmp node_7, node_8 @[28:23]
+      
+  #node_7: @[28:19]
+      prune .for __sil_lt(n1, n2) @[28:19]
+      jmp node_9 @[28:19]
+      
+  #node_8: @[28:19]
+      prune .false .for __sil_lnot(__sil_lt(n1, n2)) @[28:19]
+      ret null @[28:19]
+      
+  #node_9: @[29:5]
+      n5:*int = load &src @[29:14]
+      n6:int = load &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` @[29:18]
+      n7:int = load n5[n6] @[29:14]
+      n3:*int = load &dst @[29:5]
+      n4:int = load &`i{dbf93bc5bbfd82cf4bdc0b7353071dbc}` @[29:9]
+      store n3[n4] <- n7:int @[29:5]
+      jmp node_5 @[29:5]
+      
+} @[31:1]
+
+define cast_to_volatile(p: *int) : int { @[40:1]
+  #node_3: @[40:32]
+      n0:*.volatile int = load &p @[40:55]
+      n1:int = load n0 @[40:39]
+      jmp node_4 @[40:39]
+      
+  #node_4: @[40:32]
+      ret n1 @[40:32]
+      
+} @[40:58]
+

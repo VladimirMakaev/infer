@@ -200,10 +200,20 @@ module TypBridge = struct
           String.equal name attr.name && List.equal String.equal values attr.values )
 
 
+  (* the qualifiers of [typ] itself that are written before each occurrence of a type, as in
+     [*.volatile int]: [.volatile] and [.restrict] *)
+  let qualifiers ({quals} : SilTyp.t) =
+    let flag cond attr = if cond then [attr] else [] in
+    flag (SilTyp.is_volatile quals) Attr.mk_volatile
+    @ flag (SilTyp.is_restrict quals) Attr.mk_restrict
+
+
   (* [prototypes]: write a function type with its prototype, as a template argument needs to name
-     its specialization; elsewhere a function type is written [(fun _ -> _)] *)
+     its specialization; elsewhere a function type is written [(fun _ -> _)]. The qualifiers of
+     [typ] itself are left to the caller: a declaration writes them as its attributes, see
+     [quals_attributes]; those of the types it is made of are written before them. *)
   let rec of_sil ?(prototypes = false) ({desc} : SilTyp.t) =
-    let of_sil = of_sil ~prototypes in
+    let of_sil typ = qualified_of_sil ~prototypes typ in
     match desc with
     | Tint ik -> (
       match ik with
@@ -257,6 +267,10 @@ module TypBridge = struct
         let length = Option.bind length ~f:IntLit.to_int |> Option.filter ~f:(fun n -> n >= 0) in
         Array (of_sil elt, length)
 
+
+  (* the type of an occurrence that is not a declaration, as the type of a load, with its own
+     qualifiers *)
+  and qualified_of_sil ?prototypes typ = Typ.with_attrs (qualifiers typ) (of_sil ?prototypes typ)
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
 
@@ -742,7 +756,7 @@ module ExpBridge = struct
     | Const c ->
         Const (ConstBridge.of_sil c)
     | Cast (typ, e) ->
-        cast (TypBridge.of_sil typ) (of_sil decls tenv e)
+        cast (TypBridge.qualified_of_sil typ) (of_sil decls tenv e)
     | Lvar pvar ->
         let name = VarNameBridge.of_pvar lang pvar in
         ( if SilPvar.is_global pvar then
@@ -785,9 +799,9 @@ module ExpBridge = struct
           | _, Some length ->
               [Option.value nbytes ~default:(Exp.Const Null); of_sil decls tenv length]
         in
-        call_non_virtual ProcDecl.sizeof_name (Typ (TypBridge.of_sil typ) :: args)
+        call_non_virtual ProcDecl.sizeof_name (Typ (TypBridge.qualified_of_sil typ) :: args)
     | Sizeof {typ} ->
-        Typ (TypBridge.of_sil typ)
+        Typ (TypBridge.qualified_of_sil typ)
 end
 
 module InstrBridge = struct
@@ -836,7 +850,7 @@ module InstrBridge = struct
         (* a third argument, 1, marks a C++ structured binding, which Pulse does not treat as
            uninitialized *)
         call "variable_lifetime_begins" (LocationBridge.of_sil loc)
-          ( [Exp.Lvar (VarNameBridge.of_pvar lang pvar); Exp.Typ (TypBridge.of_sil typ)]
+          ( [Exp.Lvar (VarNameBridge.of_pvar lang pvar); Exp.Typ (TypBridge.qualified_of_sil typ)]
           @ if is_cpp_structured_binding then [int_exp 1] else [] )
 
 
@@ -845,12 +859,12 @@ module InstrBridge = struct
     | Load {id; e; typ; loc} ->
         let id = IdentBridge.of_sil id in
         let exp = ExpBridge.of_sil decls tenv e in
-        let typ = Some (TypBridge.of_sil typ) in
+        let typ = Some (TypBridge.qualified_of_sil typ) in
         let loc = LocationBridge.of_sil loc in
         Load {id; exp; typ; loc}
     | Store {e1; typ; e2; loc} ->
         let exp1 = ExpBridge.of_sil decls tenv e1 in
-        let typ = Some (TypBridge.of_sil typ) in
+        let typ = Some (TypBridge.qualified_of_sil typ) in
         let exp2 = ExpBridge.of_sil decls tenv e2 in
         let loc = LocationBridge.of_sil loc in
         Store {exp1; typ; exp2; loc}

@@ -111,6 +111,7 @@
 %type <Attr.t list> annots
 %type <Attr.t> annot
 %type <Typ.t> typ
+%type <Typ.t> unannotated_typ
 %type <Typ.annotated> annotated_typ
 %type <Typ.t> base_typ
 %type <FieldName.t * Typ.annotated> typed_field
@@ -423,7 +424,14 @@ kind_word:
   | INT { "int" }
   | FLOAT { "float" }
 
+(* the attributes written before a type are those of that type: a pointer's own (its kind, its
+   qualifiers), or the qualifiers of a type that is not a pointer, as in [*.volatile int] *)
 typ:
+  | attributes=annots typ=unannotated_typ
+    { Typ.with_attrs attributes typ }
+
+(* a type without the attributes written before it; after the star, the pointee's are read *)
+unannotated_typ:
   | typ=base_typ
     { typ }
   | STAR typ=typ
@@ -470,8 +478,9 @@ annot_value:
     { l }
 
 
+(* the attributes of a declaration, which also hold those of its own type *)
 annotated_typ:
-  | annots=annots typ=typ
+  | annots=annots typ=unannotated_typ
     { {Typ.attributes=annots; typ} }
 
 typed_field:
@@ -518,12 +527,12 @@ const:
 
 instruction:
   | id=LOCAL COLON at=annotated_typ EQ LOAD exp=expression
-    { let typ = Typ.merge_attrs_into_ptr at in
+    { let typ = Typ.with_attrs at.Typ.attributes at.Typ.typ in
       Instr.Load {id= Ident.of_int id; exp; typ=Some typ; loc=location_of_pos $startpos } }
   | id=LOCAL EQ LOAD exp=expression
     { Instr.Load {id= Ident.of_int id; exp; typ=None; loc=location_of_pos $startpos } }
   | STORE exp1=expression ASSIGN exp2=expression COLON at=annotated_typ
-    { let typ = Typ.merge_attrs_into_ptr at in
+    { let typ = Typ.with_attrs at.Typ.attributes at.Typ.typ in
       Instr.Store {exp1; exp2; typ=Some typ; loc=location_of_pos $startpos } }
   | STORE exp1=expression ASSIGN exp2=expression
     { Instr.Store {exp1; exp2; typ=None; loc=location_of_pos $startpos } }
@@ -647,4 +656,4 @@ expression:
         else syntax_error ()
      }
   | LABRACKET at=annotated_typ RABRACKET
-    { Exp.Typ (Typ.merge_attrs_into_ptr at) }
+    { Exp.Typ (Typ.with_attrs at.Typ.attributes at.Typ.typ) }
