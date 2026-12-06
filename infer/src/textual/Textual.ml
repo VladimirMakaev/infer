@@ -730,6 +730,14 @@ module Attr = struct
 
   let is_notnull {name; values} = String.equal name "notnull" && List.is_empty values
 
+  let mk_by_value = mk "by_value"
+
+  let is_by_value {name; values} = String.equal name "by_value" && List.is_empty values
+
+  let mk_const_pointee = mk "const_pointee"
+
+  let is_const_pointee {name; values} = String.equal name "const_pointee" && List.is_empty values
+
   let is_interface {name; values} =
     String.equal name "kind" && List.equal String.equal values ["interface"]
 

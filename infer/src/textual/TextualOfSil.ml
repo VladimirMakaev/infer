@@ -182,6 +182,24 @@ module TypBridge = struct
         [Attr.ptr_nullable]
 
 
+  let is_ptr_kind_attr =
+    let kind_attrs =
+      List.concat_map
+        SilTyp.
+          [ Pk_lvalue_reference
+          ; Pk_rvalue_reference
+          ; Pk_objc_weak
+          ; Pk_objc_unsafe_unretained
+          ; Pk_objc_autoreleasing
+          ; Pk_objc_nonnull_block
+          ; Pk_objc_nullable_block ]
+        ~f:annots_of_ptr_kind
+    in
+    fun ({name; values} : Attr.t) ->
+      List.exists kind_attrs ~f:(fun (attr : Attr.t) ->
+          String.equal name attr.name && List.equal String.equal values attr.values )
+
+
   (* [prototypes]: write a function type with its prototype, as a template argument needs to name
      its specialization; elsewhere a function type is written [(fun _ -> _)] *)
   let rec of_sil ?(prototypes = false) ({desc} : SilTyp.t) =
@@ -1092,6 +1110,86 @@ let with_annotations lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
     {procdecl with result_type= add procdecl.result_type attrs.ret_annots; formals_types}
 
 
+(* the per-formal facts of a C++ procedure that its formal types do not carry: [.by_value] on a
+   formal printed with a reference type that is not one of its [reference_formals] (a class passed by
+   value, which clang passes as a reference to a copy, or a receiver that a call site types as a
+   reference), and [.const_pointee] on one of its [const_formals]. TextualSil derives
+   [reference_formals] from the pointer kinds and [.by_value]. *)
+let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
+  let is_reference_kind (attr : Attr.t) =
+    List.exists [Attr.ptr_lvalue_reference; Attr.ptr_rvalue_reference] ~f:(fun (kind : Attr.t) ->
+        String.equal kind.name attr.name && List.equal String.equal kind.values attr.values )
+  in
+  let is_reference ({typ; attributes} : Typ.annotated) =
+    List.exists attributes ~f:is_reference_kind
+    ||
+    match typ with
+    | Typ.Ptr (_, ptr_attrs) ->
+        List.exists ptr_attrs ~f:is_reference_kind
+    | _ ->
+        false
+  in
+  let with_flags index (annotated : Typ.annotated) =
+    let flags =
+      ( if is_reference annotated && not (List.mem attrs.reference_formals index ~equal:Int.equal)
+        then [Attr.mk_by_value]
+        else [] )
+      @ if List.mem attrs.const_formals index ~equal:Int.equal then [Attr.mk_const_pointee] else []
+    in
+    {annotated with attributes= annotated.attributes @ flags}
+  in
+  if not (Lang.is_c lang) then procdecl
+  else
+    let formals_types =
+      Option.map procdecl.formals_types ~f:(fun formals_types ->
+          if Int.equal (List.length formals_types) (List.length attrs.formals) then
+            List.mapi formals_types ~f:with_flags
+          else formals_types )
+    in
+    {procdecl with formals_types}
+
+
+(* a call site declares its callee with the types of its arguments, whose pointer kinds need not be
+   those of the callee's formals: the argument of a move constructor is an lvalue reference there.
+   A formal that is a reference gets the kind of the procedure's own formal, since TextualSil derives
+   [reference_formals] and the formal types from them; the others keep the call site's type, which
+   is the type of the argument in the native calls (a receiver typed as a reference is then
+   [.by_value], see [with_formal_flags]). *)
+let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
+  let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
+    match (annotated.typ, sil_typ.desc) with
+    | Typ.Ptr (t, ptr_attrs), Tptr (_, ((Pk_lvalue_reference | Pk_rvalue_reference) as kind)) ->
+        let ptr_attrs =
+          List.filter ptr_attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr))
+          @ TypBridge.annots_of_ptr_kind kind
+        in
+        {annotated with typ= Typ.Ptr (t, ptr_attrs)}
+    | _ ->
+        annotated
+  in
+  if not (Lang.is_c lang) then procdecl
+  else
+    let formals_types =
+      Option.map procdecl.formals_types ~f:(fun formals_types ->
+          match List.map2 formals_types attrs.formals ~f:with_kind with
+          | Ok formals_types ->
+              formals_types
+          | Unequal_lengths ->
+              formals_types )
+    in
+    {procdecl with formals_types}
+
+
+let has_formal_flags (attrs : ProcAttributes.t) =
+  (not (List.is_empty attrs.const_formals))
+  || List.exists attrs.formals ~f:(fun (_, (typ : SilTyp.t), _) ->
+      match typ.desc with
+      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          true
+      | _ ->
+          false )
+
+
 let has_annotations (attrs : ProcAttributes.t) =
   List.exists (attrs.ret_annots :: List.map attrs.formals ~f:trd3) ~f:(fun item ->
       List.exists item ~f:(fun ({parameters} : Annot.t) -> List.is_empty parameters) )
@@ -1191,7 +1289,10 @@ module ProcDescBridge = struct
           {procdecl with attributes= procdecl.attributes @ List.map captured ~f:captured_attribute}
     in
     let procdecl =
-      let procdecl = with_annotations lang (P.get_attributes pdesc) procdecl in
+      let procdecl =
+        with_annotations lang (P.get_attributes pdesc) procdecl
+        |> with_formal_flags lang (P.get_attributes pdesc)
+      in
       if (P.get_attributes pdesc).ProcAttributes.is_no_return then
         ProcDeclBridge.with_noreturn procdecl
       else procdecl
@@ -1504,7 +1605,8 @@ module ModuleBridge = struct
       let pname = SilProcdesc.get_proc_name pdesc in
       match procdecl_of_procdesc pdesc with
       | procdecl ->
-          Some (with_annotations lang (SilProcdesc.get_attributes pdesc) procdecl)
+          let attrs = SilProcdesc.get_attributes pdesc in
+          Some (with_annotations lang attrs procdecl |> with_formal_flags lang attrs)
       | exception Unsupported msg ->
           L.debug Capture Medium "Textual conversion: %a is omitted (%s)@\n" SilProcname.pp pname
             msg ;
@@ -1571,10 +1673,14 @@ module ModuleBridge = struct
             | Some _ when ProcDecl.is_c_variadic procdecl ->
                 TextualDecls.declare_proc env (Decl procdecl)
             | Some call_site_decl ->
-                (* the call site's declaration is kept, with the annotations of the procedure *)
+                (* the call site's declaration is kept, with the annotations of the procedure and
+                   the pointer kinds of its formals *)
                 let attrs = SilProcdesc.get_attributes pdesc in
-                if has_annotations attrs then
-                  TextualDecls.declare_proc env (Decl (with_annotations lang attrs call_site_decl)) ) ) ;
+                if Lang.is_c lang || has_annotations attrs || has_formal_flags attrs then
+                  TextualDecls.declare_proc env
+                    (Decl
+                       ( with_formal_kinds lang attrs call_site_decl
+                       |> with_annotations lang attrs |> with_formal_flags lang attrs ) ) ) ) ;
     (* A SIL variable has no type: a C global is declared with the type its procedures give it. The
        clang frontend records the declared type of a global array or struct in the [globals] of each
        procedure that names it (TextualSil rebuilds them from it), and a global is declared, loaded

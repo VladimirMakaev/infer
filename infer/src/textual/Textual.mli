@@ -240,6 +240,19 @@ module Attr : sig
 
   val is_notnull : t -> bool
 
+  val mk_by_value : t
+  (** [.by_value] on a C++ formal of reference type that is not one of the procedure's
+      [reference_formals]: a class passed by value, which the clang frontend passes as a reference
+      to a copy, or a receiver that a call site types as a reference *)
+
+  val is_by_value : t -> bool
+
+  val mk_const_pointee : t
+  (** [.const_pointee] on a C/C++ formal that points to a const value, one of the procedure's
+      [const_formals] *)
+
+  val is_const_pointee : t -> bool
+
   val is_static : t -> bool
 
   val is_weak : t -> bool

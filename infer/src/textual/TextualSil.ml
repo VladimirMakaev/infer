@@ -383,6 +383,23 @@ module TypBridge = struct
         None
 
 
+  (* the C++ reference or ObjC pointer kind that the printer writes as a pointer attribute
+     (TextualOfSil.TypBridge.annots_of_ptr_kind) *)
+  let ptr_kind_of_attrs attrs : SilTyp.ptr_kind =
+    let has (attr : Attr.t) =
+      List.exists attrs ~f:(fun ({name; values} : Attr.t) ->
+          String.equal name attr.name && List.equal String.equal values attr.values )
+    in
+    if has Attr.ptr_lvalue_reference then Pk_lvalue_reference
+    else if has Attr.ptr_rvalue_reference then Pk_rvalue_reference
+    else if has Attr.ptr_objc_weak then Pk_objc_weak
+    else if has Attr.ptr_unsafe_unretained then Pk_objc_unsafe_unretained
+    else if has Attr.ptr_autoreleasing then Pk_objc_autoreleasing
+    else if has Attr.ptr_nonull then Pk_objc_nonnull_block
+    else if has Attr.ptr_nullable then Pk_objc_nullable_block
+    else Pk_pointer
+
+
   let rec to_sil lang ?(attrs = []) (typ : t) : SilTyp.t =
     let ptr_attrs = match typ with Ptr (_, a) -> a | _ -> [] in
     let has_rust_ref = List.exists ptr_attrs ~f:Textual.Attr.is_rust_reference in
@@ -441,8 +458,12 @@ module TypBridge = struct
           let params_type = List.map ~f:(to_sil lang) params_type in
           let return_type = to_sil lang return_type in
           Tfun (Some {params_type; return_type})
-      | Ptr (t, _) ->
-          Tptr (to_sil lang t, Pk_pointer)
+      | Ptr (t, ptr_attrs) ->
+          (* the attributes of an annotated type are those of its outermost pointer *)
+          let kind =
+            if Lang.is_c lang then ptr_kind_of_attrs (ptr_attrs @ attrs) else SilTyp.Pk_pointer
+          in
+          Tptr (to_sil lang t, kind)
       | Struct name ->
           SilTyp.Tstruct (TypeNameBridge.to_sil lang name)
       | Array (t, length) ->
@@ -1646,7 +1667,8 @@ module InstrBridge = struct
               List.map args ~f:(fun arg -> (arg, default_typ))
           | Some formals_types -> (
               let formals_types =
-                List.map formals_types ~f:(fun ({typ} : Typ.annotated) -> TypBridge.to_sil lang typ)
+                List.map formals_types ~f:(fun ({typ; attributes} : Typ.annotated) ->
+                    TypBridge.to_sil lang ~attrs:attributes typ )
               in
               let formals_types =
                 match (variadic_status : TextualDecls.variadic_status) with
@@ -2016,6 +2038,28 @@ module ProcDescBridge = struct
           : ProcAttributes.var_data ) )
 
 
+  (* a C++ formal of reference type is one of [reference_formals] unless it is [.by_value], a class
+     passed by value as a reference to a copy; [.const_pointee] marks [const_formals] *)
+  let formal_flags lang (procdecl : ProcDecl.t) =
+    if not (Lang.is_c lang) then ([], [])
+    else
+      let formals_types = Option.value procdecl.formals_types ~default:[] in
+      let indices ~f =
+        List.filter_mapi formals_types ~f:(fun index annotated ->
+            Option.some_if (f annotated) index )
+      in
+      ( indices ~f:(fun ({typ; attributes} : Typ.annotated) ->
+            (not (List.exists attributes ~f:Attr.is_by_value))
+            &&
+            match (TypBridge.to_sil lang ~attrs:attributes typ).desc with
+            | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+                true
+            | _ ->
+                false )
+      , indices ~f:(fun ({attributes} : Typ.annotated) ->
+            List.exists attributes ~f:Attr.is_const_pointee ) )
+
+
   let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
       ~has_added_return_param (procdecl : ProcDecl.t) =
     let sourcefile = TextualDecls.source_file decls_env in
@@ -2063,8 +2107,11 @@ module ProcDescBridge = struct
       | _ ->
           C_FUNCTION
     in
+    let reference_formals, const_formals = formal_flags lang procdecl in
     { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
       is_defined
+    ; reference_formals
+    ; const_formals
     ; clang_method_kind
     ; is_async
     ; is_abstract
@@ -2117,18 +2164,24 @@ module ProcDescBridge = struct
       ~has_added_return_param procdecl
 
 
-  (* a [declare] that says more about the procedure than a call site can, here that it does not
-     return, gives it a procdesc without a body, as the clang frontend does for the procedures a
-     file calls but does not define *)
+  (* a [declare] that says more about the procedure than a call site can, that it does not return
+     or which of its formals are references or const, gives it a procdesc without a body, as the
+     clang frontend does for the procedures a file calls but does not define; callers' analyses
+     read these facts *)
   let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
-    if List.exists procdecl.attributes ~f:Attr.is_noreturn then
+    let reference_formals, const_formals = formal_flags lang procdecl in
+    if
+      List.exists procdecl.attributes ~f:Attr.is_noreturn
+      || (not (List.is_empty reference_formals))
+      || not (List.is_empty const_formals)
+    then
       let sourcefile = TextualDecls.source_file decls_env in
       let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
       let formals =
         Option.value procdecl.formals_types ~default:[]
-        |> List.mapi ~f:(fun i ({typ} : Typ.annotated) ->
+        |> List.mapi ~f:(fun i ({typ; attributes} : Typ.annotated) ->
             ( Mangled.from_string (Pvar.unnamed_param_prefix ^ Int.to_string i)
-            , TypBridge.to_sil lang typ
+            , TypBridge.to_sil lang ~attrs:attributes typ
             , Annot.Item.empty ) )
       in
       let attributes =
