@@ -1652,9 +1652,12 @@ module ModuleBridge = struct
 
   (* A Java class is declared where one of its fields is accessed, but the analyses also read the
      supertypes of the classes a module only names (instanceof, the collection and resource models)
-     and their methods (dynamic dispatch). Declare every class the module names, and their
-     supertypes, without fields: the accesses declare those, and a Java struct lists the fields it
-     inherits, so a field that hides an inherited one would be declared twice. *)
+     and their methods (dynamic dispatch), and the annotations of a class named only by type
+     ([final], which Pulse reads, [ThreadConfined], ...). Declare every class the module names, by
+     a procedure, an allocation, a type in a procedure or a signature, or the type of a field it
+     declares, and their supertypes, without fields: the accesses declare those, and a Java struct
+     lists the fields it inherits, so a field that hides an inherited one would be declared
+     twice. *)
   let declare_java_classes env tenv cfg =
     let visited = SilTyp.Name.Hash.create 64 in
     let rec declare sil_tname =
@@ -1676,19 +1679,49 @@ module ModuleBridge = struct
             () )
     in
     let declare_class_of pname = Option.iter (SilProcname.get_class_type_name pname) ~f:declare in
+    let rec declare_typ (typ : SilTyp.t) =
+      match typ.desc with
+      | Tstruct name ->
+          declare name
+      | Tptr (t, _) | Tarray {elt= t} ->
+          declare_typ t
+      | _ ->
+          ()
+    in
+    let declare_signature_of (pname : SilProcname.t) =
+      match pname with
+      | Java java_pname ->
+          List.iter (SilProcname.Java.get_parameters java_pname) ~f:declare_typ ;
+          declare_typ (SilProcname.Java.get_return_typ java_pname)
+      | _ ->
+          ()
+    in
+    (* the types of the fields of the classes declared with their fields (where one is accessed) *)
+    TextualDecls.fold_structs env ~init:[] ~f:(fun names tname (struct_ : Struct.t) ->
+        if List.is_empty struct_.fields then names else tname :: names )
+    |> List.iter ~f:(fun tname ->
+        match Tenv.lookup tenv (ExpBridge.typename_to_sil Java tname) with
+        | Some {SilStruct.fields; statics} ->
+            List.iter (fields @ statics) ~f:(fun (field : SilStruct.field) -> declare_typ field.typ)
+        | None ->
+            () ) ;
     Cfg.iter_sorted cfg ~f:(fun pdesc ->
         declare_class_of (SilProcdesc.get_proc_name pdesc) ;
+        declare_signature_of (SilProcdesc.get_proc_name pdesc) ;
+        List.iter (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.typ} -> declare_typ typ) ;
         SilProcdesc.iter_instrs
           (fun _ (instr : Sil.instr) ->
             match instr with
-            | Call (_, Const (Cfun callee), args, _, _) ->
+            | Call ((_, ret_typ), Const (Cfun callee), args, _, _) ->
                 declare_class_of callee ;
-                (* the class allocated, tested or cast to *)
-                List.iter args ~f:(function
-                  | SilExp.Sizeof {typ= {desc= Tstruct name}}, _ ->
-                      declare name
-                  | _ ->
-                      () )
+                declare_signature_of callee ;
+                declare_typ ret_typ ;
+                (* the class allocated, tested or cast to, and the types of the arguments *)
+                List.iter args ~f:(fun (arg, typ) ->
+                    declare_typ typ ;
+                    match (arg : SilExp.t) with Sizeof {typ} -> declare_typ typ | _ -> () )
+            | Load {typ} | Store {typ} ->
+                declare_typ typ
             | _ ->
                 () )
           pdesc )
