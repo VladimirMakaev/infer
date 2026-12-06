@@ -65,6 +65,8 @@ let%test_module "must_be_valid reasons" =
         ( [ ("none", None)
           ; ("BlockCall", Some PulseInvalidation.BlockCall)
           ; ("CppStorageOnly", Some CppStorageOnly)
+          ; ("CppReferenceToStorage", Some CppReferenceToStorage)
+          ; ("CppReferenceToObject", Some CppReferenceToObject)
           ; ("InsertionIntoCollectionKey", Some InsertionIntoCollectionKey)
           ; ("InsertionIntoCollectionValue", Some InsertionIntoCollectionValue)
           ; ("SelfOfNonPODReturnMethod", Some (SelfOfNonPODReturnMethod StdTyp.void))
@@ -79,6 +81,8 @@ let%test_module "must_be_valid reasons" =
         none: true
         BlockCall: true
         CppStorageOnly: true
+        CppReferenceToStorage: true
+        CppReferenceToObject: true
         InsertionIntoCollectionKey: true
         InsertionIntoCollectionValue: true
         SelfOfNonPODReturnMethod: true

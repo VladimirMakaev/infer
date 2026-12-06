@@ -1,0 +1,3117 @@
+["TranslationUnitDecl" , [
+  {
+    "pointer" : 1,
+    "source_range" : [
+      {
+      },
+      {
+      }
+    ]
+  },
+  [
+    ["TypedefDecl" , [
+      {
+        "pointer" : 2,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__int128_t",
+        "qual_name" : [
+          "__int128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 3,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__uint128_t",
+        "qual_name" : [
+          "__uint128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 4,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__NSConstantString",
+        "qual_name" : [
+          "__NSConstantString"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 5,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_ms_va_list",
+        "qual_name" : [
+          "__builtin_ms_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 6,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_va_list",
+        "qual_name" : [
+          "__builtin_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["NamespaceDecl" , [
+      {
+        "pointer" : 7,
+        "source_range" : [
+          {
+            "file" : "tests/unevaluated_operands.cpp",
+            "line" : 7,
+            "column" : 1
+          },
+          {
+            "line" : 9,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "std",
+        "qual_name" : [
+          "std"
+        ]
+      },
+      [
+        ["CXXRecordDecl" , [
+          {
+            "pointer" : 8,
+            "parent_pointer" : 7,
+            "source_range" : [
+              {
+                "line" : 8,
+                "column" : 1
+              },
+              {
+                "column" : 7
+              }
+            ]
+          },
+          {
+            "name" : "type_info",
+            "qual_name" : [
+              "type_info",
+              "std"
+            ]
+          },
+          9,
+          [
+          ],
+          {
+          },
+          "TTK_Class",
+          {
+            "definition_ptr" : 0
+          },
+          {
+          }
+        ]]
+      ],
+      {
+      },
+      {
+      }
+    ]],
+    ["CXXRecordDecl" , [
+      {
+        "pointer" : 10,
+        "parent_pointer" : 1,
+        "source_range" : [
+          {
+            "line" : 11,
+            "column" : 1
+          },
+          {
+            "line" : 13,
+            "column" : 1
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "Polymorphic",
+        "qual_name" : [
+          "Polymorphic"
+        ]
+      },
+      11,
+      [
+        ["CXXRecordDecl" , [
+          {
+            "pointer" : 12,
+            "parent_pointer" : 10,
+            "source_range" : [
+              {
+                "line" : 11,
+                "column" : 1
+              },
+              {
+                "column" : 8
+              }
+            ],
+            "is_implicit" : true,
+            "is_this_declaration_referenced" : true,
+            "access" : "Public"
+          },
+          {
+            "name" : "Polymorphic",
+            "qual_name" : [
+              "Polymorphic",
+              "Polymorphic"
+            ]
+          },
+          11,
+          [
+          ],
+          {
+          },
+          "TTK_Struct",
+          {
+            "definition_ptr" : 0
+          },
+          {
+          }
+        ]],
+        ["CXXDestructorDecl" , [
+          {
+            "pointer" : 13,
+            "parent_pointer" : 10,
+            "source_range" : [
+              {
+                "line" : 12,
+                "column" : 3
+              },
+              {
+                "column" : 27
+              }
+            ],
+            "is_used" : true,
+            "is_this_declaration_referenced" : true,
+            "access" : "Public"
+          },
+          {
+            "name" : "~Polymorphic",
+            "qual_name" : [
+              "~Polymorphic",
+              "Polymorphic"
+            ]
+          },
+          {
+            "type_ptr" : 14
+          },
+          {
+            "mangled_name" : "10142382898116660349",
+            "is_cpp" : true,
+            "decl_ptr_with_body" : 13,
+            "body" : ["CompoundStmt" , [
+              {
+                "pointer" : 15,
+                "source_range" : [
+                  {
+                    "column" : 26
+                  },
+                  {
+                    "column" : 27
+                  }
+                ]
+              },
+              [
+              ]
+            ]]
+          },
+          {
+            "is_virtual" : true
+          }
+        ]],
+        ["CXXMethodDecl" , [
+          {
+            "pointer" : 16,
+            "parent_pointer" : 10,
+            "source_range" : [
+              {
+                "line" : 11,
+                "column" : 8
+              },
+              {
+              }
+            ],
+            "is_implicit" : true,
+            "access" : "Public"
+          },
+          {
+            "name" : "operator=",
+            "qual_name" : [
+              "operator=",
+              "Polymorphic"
+            ]
+          },
+          {
+            "type_ptr" : 17
+          },
+          {
+            "mangled_name" : "3828657400759448106",
+            "is_cpp" : true,
+            "is_inline" : true,
+            "parameters" : [
+              ["ParmVarDecl" , [
+                {
+                  "pointer" : 18,
+                  "parent_pointer" : 16,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                },
+                {
+                  "name" : "",
+                  "qual_name" : [
+                    ""
+                  ]
+                },
+                {
+                  "type_ptr" : 19
+                },
+                {
+                  "parm_index_in_function" : 0
+                }
+              ]]
+            ]
+          },
+          {
+            "is_copy_assignment" : true
+          }
+        ]]
+      ],
+      {
+      },
+      "TTK_Struct",
+      {
+        "definition_ptr" : 10,
+        "is_complete_definition" : true
+      },
+      {
+        "destructor" : {
+          "kind" : "CXXDestructor",
+          "decl_pointer" : 13,
+          "name" : {
+            "name" : "~Polymorphic",
+            "qual_name" : [
+              "~Polymorphic",
+              "Polymorphic"
+            ]
+          },
+          "qual_type" : {
+            "type_ptr" : 14
+          }
+        }
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 20,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 21,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]],
+          ["ReturnsNonNullAttr" , [
+            {
+              "pointer" : 22,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            }
+          ]],
+          ["AllocSizeAttr" , [
+            {
+              "pointer" : 23,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            }
+          ]]
+        ]
+      },
+      {
+        "name" : "operator new",
+        "qual_name" : [
+          "operator new"
+        ]
+      },
+      {
+        "type_ptr" : 24
+      },
+      {
+        "mangled_name" : "5103882463850428890",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 25,
+              "parent_pointer" : 20,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 26
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 27,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 28,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]],
+          ["ReturnsNonNullAttr" , [
+            {
+              "pointer" : 29,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            }
+          ]],
+          ["AllocSizeAttr" , [
+            {
+              "pointer" : 30,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            }
+          ]]
+        ]
+      },
+      {
+        "name" : "operator new[]",
+        "qual_name" : [
+          "operator new[]"
+        ]
+      },
+      {
+        "type_ptr" : 24
+      },
+      {
+        "mangled_name" : "5124988689061404296",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 31,
+              "parent_pointer" : 27,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 26
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 32,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 33,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]]
+        ]
+      },
+      {
+        "name" : "operator delete",
+        "qual_name" : [
+          "operator delete"
+        ]
+      },
+      {
+        "type_ptr" : 34
+      },
+      {
+        "mangled_name" : "9332647001762808742",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 35,
+              "parent_pointer" : 32,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 36
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 37,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "is_used" : true,
+        "is_this_declaration_referenced" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 38,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]]
+        ]
+      },
+      {
+        "name" : "operator delete",
+        "qual_name" : [
+          "operator delete"
+        ]
+      },
+      {
+        "type_ptr" : 39
+      },
+      {
+        "mangled_name" : "4859567291822092785",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 40,
+              "parent_pointer" : 37,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 36
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]],
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 41,
+              "parent_pointer" : 37,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 26
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 42,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 43,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]]
+        ]
+      },
+      {
+        "name" : "operator delete[]",
+        "qual_name" : [
+          "operator delete[]"
+        ]
+      },
+      {
+        "type_ptr" : 34
+      },
+      {
+        "mangled_name" : "12453587667872411061",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 44,
+              "parent_pointer" : 42,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 36
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 45,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true,
+        "attributes" : [
+          ["VisibilityAttr" , [
+            {
+              "pointer" : 46,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ]
+            },
+            "DefaultVisibility"
+          ]]
+        ]
+      },
+      {
+        "name" : "operator delete[]",
+        "qual_name" : [
+          "operator delete[]"
+        ]
+      },
+      {
+        "type_ptr" : 39
+      },
+      {
+        "mangled_name" : "7257393423842453000",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 47,
+              "parent_pointer" : 45,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 36
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]],
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 48,
+              "parent_pointer" : 45,
+              "source_range" : [
+                {
+                },
+                {
+                }
+              ],
+              "is_implicit" : true
+            },
+            {
+              "name" : "",
+              "qual_name" : [
+                ""
+              ]
+            },
+            {
+              "type_ptr" : 26
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ]
+      }
+    ]],
+    ["CXXRecordDecl" , [
+      {
+        "pointer" : 49,
+        "parent_pointer" : 1,
+        "source_range" : [
+          {
+            "line" : 15,
+            "column" : 1
+          },
+          {
+            "column" : 15
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "Plain",
+        "qual_name" : [
+          "Plain"
+        ]
+      },
+      50,
+      [
+        ["CXXRecordDecl" , [
+          {
+            "pointer" : 51,
+            "parent_pointer" : 49,
+            "source_range" : [
+              {
+                "column" : 1
+              },
+              {
+                "column" : 8
+              }
+            ],
+            "is_implicit" : true,
+            "access" : "Public"
+          },
+          {
+            "name" : "Plain",
+            "qual_name" : [
+              "Plain",
+              "Plain"
+            ]
+          },
+          50,
+          [
+          ],
+          {
+          },
+          "TTK_Struct",
+          {
+            "definition_ptr" : 0
+          },
+          {
+          }
+        ]]
+      ],
+      {
+      },
+      "TTK_Struct",
+      {
+        "definition_ptr" : 49,
+        "is_complete_definition" : true
+      },
+      {
+        "is_pod" : true,
+        "is_trivially_copyable" : true
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 52,
+        "source_range" : [
+          {
+            "line" : 17,
+            "column" : 1
+          },
+          {
+            "column" : 12
+          }
+        ],
+        "is_used" : true,
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "opaque",
+        "qual_name" : [
+          "opaque"
+        ]
+      },
+      {
+        "type_ptr" : 53
+      },
+      {
+        "mangled_name" : "6983924291619049409",
+        "is_cpp" : true
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 54,
+        "source_range" : [
+          {
+            "line" : 19,
+            "column" : 1
+          },
+          {
+            "line" : 22,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "builtins",
+        "qual_name" : [
+          "builtins"
+        ]
+      },
+      {
+        "type_ptr" : 55
+      },
+      {
+        "mangled_name" : "5119327083395953579",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 56,
+              "parent_pointer" : 54,
+              "source_range" : [
+                {
+                  "line" : 19,
+                  "column" : 14
+                },
+                {
+                  "column" : 18
+                }
+              ],
+              "is_used" : true,
+              "is_this_declaration_referenced" : true
+            },
+            {
+              "name" : "n",
+              "qual_name" : [
+                "n"
+              ]
+            },
+            {
+              "type_ptr" : 57
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]]
+        ],
+        "decl_ptr_with_body" : 54,
+        "body" : ["CompoundStmt" , [
+          {
+            "pointer" : 58,
+            "source_range" : [
+              {
+                "column" : 21
+              },
+              {
+                "line" : 22,
+                "column" : 1
+              }
+            ]
+          },
+          [
+            ["ReturnStmt" , [
+              {
+                "pointer" : 59,
+                "source_range" : [
+                  {
+                    "line" : 20,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 21,
+                    "column" : 61
+                  }
+                ]
+              },
+              [
+                ["BinaryOperator" , [
+                  {
+                    "pointer" : 60,
+                    "source_range" : [
+                      {
+                        "line" : 20,
+                        "column" : 10
+                      },
+                      {
+                        "line" : 21,
+                        "column" : 61
+                      }
+                    ]
+                  },
+                  [
+                    ["BinaryOperator" , [
+                      {
+                        "pointer" : 61,
+                        "source_range" : [
+                          {
+                            "line" : 20,
+                            "column" : 10
+                          },
+                          {
+                            "line" : 21,
+                            "column" : 32
+                          }
+                        ]
+                      },
+                      [
+                        ["BinaryOperator" , [
+                          {
+                            "pointer" : 62,
+                            "source_range" : [
+                              {
+                                "line" : 20,
+                                "column" : 10
+                              },
+                              {
+                                "column" : 65
+                              }
+                            ]
+                          },
+                          [
+                            ["CallExpr" , [
+                              {
+                                "pointer" : 63,
+                                "source_range" : [
+                                  {
+                                    "column" : 10
+                                  },
+                                  {
+                                    "column" : 32
+                                  }
+                                ]
+                              },
+                              [
+                                ["ImplicitCastExpr" , [
+                                  {
+                                    "pointer" : 64,
+                                    "source_range" : [
+                                      {
+                                        "column" : 10
+                                      },
+                                      {
+                                      }
+                                    ]
+                                  },
+                                  [
+                                    ["DeclRefExpr" , [
+                                      {
+                                        "pointer" : 65,
+                                        "source_range" : [
+                                          {
+                                          },
+                                          {
+                                          }
+                                        ]
+                                      },
+                                      [
+                                      ],
+                                      {
+                                        "qual_type" : {
+                                          "type_ptr" : 66
+                                        }
+                                      },
+                                      {
+                                        "decl_ref" : {
+                                          "kind" : "Function",
+                                          "decl_pointer" : 67,
+                                          "name" : {
+                                            "name" : "__builtin_constant_p",
+                                            "qual_name" : [
+                                              "__builtin_constant_p"
+                                            ]
+                                          },
+                                          "qual_type" : {
+                                            "type_ptr" : 68
+                                          }
+                                        }
+                                      }
+                                    ]]
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 69
+                                    }
+                                  },
+                                  {
+                                    "cast_kind" : "BuiltinFnToFnPtr",
+                                    "base_path" : [
+                                    ]
+                                  },
+                                  false
+                                ]],
+                                ["IntegerLiteral" , [
+                                  {
+                                    "pointer" : 70,
+                                    "source_range" : [
+                                      {
+                                        "column" : 31
+                                      },
+                                      {
+                                      }
+                                    ]
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 57
+                                    }
+                                  },
+                                  {
+                                    "is_signed" : true,
+                                    "bitwidth" : 32,
+                                    "value" : "1"
+                                  }
+                                ]]
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 57
+                                },
+                                "builtin_value" : {
+                                  "is_signed" : true,
+                                  "bitwidth" : 32,
+                                  "value" : "1"
+                                }
+                              }
+                            ]],
+                            ["CallExpr" , [
+                              {
+                                "pointer" : 71,
+                                "source_range" : [
+                                  {
+                                    "column" : 36
+                                  },
+                                  {
+                                    "column" : 65
+                                  }
+                                ]
+                              },
+                              [
+                                ["ImplicitCastExpr" , [
+                                  {
+                                    "pointer" : 72,
+                                    "source_range" : [
+                                      {
+                                        "column" : 36
+                                      },
+                                      {
+                                      }
+                                    ]
+                                  },
+                                  [
+                                    ["DeclRefExpr" , [
+                                      {
+                                        "pointer" : 73,
+                                        "source_range" : [
+                                          {
+                                          },
+                                          {
+                                          }
+                                        ]
+                                      },
+                                      [
+                                      ],
+                                      {
+                                        "qual_type" : {
+                                          "type_ptr" : 66
+                                        }
+                                      },
+                                      {
+                                        "decl_ref" : {
+                                          "kind" : "Function",
+                                          "decl_pointer" : 67,
+                                          "name" : {
+                                            "name" : "__builtin_constant_p",
+                                            "qual_name" : [
+                                              "__builtin_constant_p"
+                                            ]
+                                          },
+                                          "qual_type" : {
+                                            "type_ptr" : 68
+                                          }
+                                        }
+                                      }
+                                    ]]
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 69
+                                    }
+                                  },
+                                  {
+                                    "cast_kind" : "BuiltinFnToFnPtr",
+                                    "base_path" : [
+                                    ]
+                                  },
+                                  false
+                                ]],
+                                ["CallExpr" , [
+                                  {
+                                    "pointer" : 74,
+                                    "source_range" : [
+                                      {
+                                        "column" : 57
+                                      },
+                                      {
+                                        "column" : 64
+                                      }
+                                    ]
+                                  },
+                                  [
+                                    ["ImplicitCastExpr" , [
+                                      {
+                                        "pointer" : 75,
+                                        "source_range" : [
+                                          {
+                                            "column" : 57
+                                          },
+                                          {
+                                          }
+                                        ]
+                                      },
+                                      [
+                                        ["DeclRefExpr" , [
+                                          {
+                                            "pointer" : 76,
+                                            "source_range" : [
+                                              {
+                                              },
+                                              {
+                                              }
+                                            ]
+                                          },
+                                          [
+                                          ],
+                                          {
+                                            "qual_type" : {
+                                              "type_ptr" : 53
+                                            },
+                                            "value_kind" : "LValue"
+                                          },
+                                          {
+                                            "decl_ref" : {
+                                              "kind" : "Function",
+                                              "decl_pointer" : 52,
+                                              "name" : {
+                                                "name" : "opaque",
+                                                "qual_name" : [
+                                                  "opaque"
+                                                ]
+                                              },
+                                              "qual_type" : {
+                                                "type_ptr" : 53
+                                              }
+                                            }
+                                          }
+                                        ]]
+                                      ],
+                                      {
+                                        "qual_type" : {
+                                          "type_ptr" : 77
+                                        }
+                                      },
+                                      {
+                                        "cast_kind" : "FunctionToPointerDecay",
+                                        "base_path" : [
+                                        ]
+                                      },
+                                      false
+                                    ]]
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 57
+                                    }
+                                  }
+                                ]]
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 57
+                                },
+                                "builtin_value" : {
+                                  "is_signed" : true,
+                                  "bitwidth" : 32,
+                                  "value" : "0"
+                                }
+                              }
+                            ]]
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 57
+                            }
+                          },
+                          {
+                            "kind" : "Add"
+                          }
+                        ]],
+                        ["CallExpr" , [
+                          {
+                            "pointer" : 78,
+                            "source_range" : [
+                              {
+                                "line" : 21,
+                                "column" : 10
+                              },
+                              {
+                                "column" : 32
+                              }
+                            ]
+                          },
+                          [
+                            ["ImplicitCastExpr" , [
+                              {
+                                "pointer" : 79,
+                                "source_range" : [
+                                  {
+                                    "column" : 10
+                                  },
+                                  {
+                                  }
+                                ]
+                              },
+                              [
+                                ["DeclRefExpr" , [
+                                  {
+                                    "pointer" : 80,
+                                    "source_range" : [
+                                      {
+                                      },
+                                      {
+                                      }
+                                    ]
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 66
+                                    }
+                                  },
+                                  {
+                                    "decl_ref" : {
+                                      "kind" : "Function",
+                                      "decl_pointer" : 67,
+                                      "name" : {
+                                        "name" : "__builtin_constant_p",
+                                        "qual_name" : [
+                                          "__builtin_constant_p"
+                                        ]
+                                      },
+                                      "qual_type" : {
+                                        "type_ptr" : 68
+                                      }
+                                    }
+                                  }
+                                ]]
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 69
+                                }
+                              },
+                              {
+                                "cast_kind" : "BuiltinFnToFnPtr",
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            ]],
+                            ["ImplicitCastExpr" , [
+                              {
+                                "pointer" : 81,
+                                "source_range" : [
+                                  {
+                                    "column" : 31
+                                  },
+                                  {
+                                  }
+                                ]
+                              },
+                              [
+                                ["DeclRefExpr" , [
+                                  {
+                                    "pointer" : 82,
+                                    "source_range" : [
+                                      {
+                                      },
+                                      {
+                                      }
+                                    ]
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 57
+                                    },
+                                    "value_kind" : "LValue"
+                                  },
+                                  {
+                                    "decl_ref" : {
+                                      "kind" : "ParmVar",
+                                      "decl_pointer" : 56,
+                                      "name" : {
+                                        "name" : "n",
+                                        "qual_name" : [
+                                          "n"
+                                        ]
+                                      },
+                                      "qual_type" : {
+                                        "type_ptr" : 57
+                                      }
+                                    }
+                                  }
+                                ]]
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 57
+                                }
+                              },
+                              {
+                                "cast_kind" : "LValueToRValue",
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            ]]
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 57
+                            }
+                          }
+                        ]]
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 57
+                        }
+                      },
+                      {
+                        "kind" : "Add"
+                      }
+                    ]],
+                    ["CallExpr" , [
+                      {
+                        "pointer" : 83,
+                        "source_range" : [
+                          {
+                            "column" : 36
+                          },
+                          {
+                            "column" : 61
+                          }
+                        ]
+                      },
+                      [
+                        ["ImplicitCastExpr" , [
+                          {
+                            "pointer" : 84,
+                            "source_range" : [
+                              {
+                                "column" : 36
+                              },
+                              {
+                              }
+                            ]
+                          },
+                          [
+                            ["DeclRefExpr" , [
+                              {
+                                "pointer" : 85,
+                                "source_range" : [
+                                  {
+                                  },
+                                  {
+                                  }
+                                ]
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 66
+                                }
+                              },
+                              {
+                                "decl_ref" : {
+                                  "kind" : "Function",
+                                  "decl_pointer" : 86,
+                                  "name" : {
+                                    "name" : "__builtin_classify_type",
+                                    "qual_name" : [
+                                      "__builtin_classify_type"
+                                    ]
+                                  },
+                                  "qual_type" : {
+                                    "type_ptr" : 68
+                                  }
+                                }
+                              }
+                            ]]
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 69
+                            }
+                          },
+                          {
+                            "cast_kind" : "BuiltinFnToFnPtr",
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        ]],
+                        ["DeclRefExpr" , [
+                          {
+                            "pointer" : 87,
+                            "source_range" : [
+                              {
+                                "column" : 60
+                              },
+                              {
+                              }
+                            ]
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 57
+                            },
+                            "value_kind" : "LValue"
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : "ParmVar",
+                              "decl_pointer" : 56,
+                              "name" : {
+                                "name" : "n",
+                                "qual_name" : [
+                                  "n"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 57
+                              }
+                            }
+                          }
+                        ]]
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 57
+                        },
+                        "builtin_value" : {
+                          "is_signed" : true,
+                          "bitwidth" : 32,
+                          "value" : "1"
+                        }
+                      }
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 57
+                    }
+                  },
+                  {
+                    "kind" : "Add"
+                  }
+                ]]
+              ]
+            ]]
+          ]
+        ]]
+      }
+    ]],
+    ["LinkageSpecDecl" , [
+      {
+        "pointer" : 88,
+        "source_range" : [
+          {
+            "line" : 20,
+            "column" : 10
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      [
+        ["FunctionDecl" , [
+          {
+            "pointer" : 67,
+            "source_range" : [
+              {
+              },
+              {
+              }
+            ],
+            "is_implicit" : true,
+            "is_used" : true,
+            "is_this_declaration_referenced" : true,
+            "attributes" : [
+              ["BuiltinAttr" , [
+                {
+                  "pointer" : 89,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]],
+              ["NoThrowAttr" , [
+                {
+                  "pointer" : 90,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]],
+              ["ConstAttr" , [
+                {
+                  "pointer" : 91,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]]
+            ]
+          },
+          {
+            "name" : "__builtin_constant_p",
+            "qual_name" : [
+              "__builtin_constant_p"
+            ]
+          },
+          {
+            "type_ptr" : 68
+          },
+          {
+            "is_cpp" : true,
+            "is_variadic" : true
+          }
+        ]]
+      ],
+      {
+      }
+    ]],
+    ["LinkageSpecDecl" , [
+      {
+        "pointer" : 92,
+        "source_range" : [
+          {
+            "line" : 21,
+            "column" : 36
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      [
+        ["FunctionDecl" , [
+          {
+            "pointer" : 86,
+            "source_range" : [
+              {
+              },
+              {
+              }
+            ],
+            "is_implicit" : true,
+            "is_used" : true,
+            "is_this_declaration_referenced" : true,
+            "attributes" : [
+              ["BuiltinAttr" , [
+                {
+                  "pointer" : 93,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]],
+              ["NoThrowAttr" , [
+                {
+                  "pointer" : 94,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]],
+              ["ConstAttr" , [
+                {
+                  "pointer" : 95,
+                  "source_range" : [
+                    {
+                    },
+                    {
+                    }
+                  ]
+                }
+              ]]
+            ]
+          },
+          {
+            "name" : "__builtin_classify_type",
+            "qual_name" : [
+              "__builtin_classify_type"
+            ]
+          },
+          {
+            "type_ptr" : 68
+          },
+          {
+            "is_cpp" : true,
+            "is_variadic" : true
+          }
+        ]]
+      ],
+      {
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 96,
+        "source_range" : [
+          {
+            "line" : 24,
+            "column" : 1
+          },
+          {
+            "line" : 28,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "typeids",
+        "qual_name" : [
+          "typeids"
+        ]
+      },
+      {
+        "type_ptr" : 97
+      },
+      {
+        "mangled_name" : "5565191650947908244",
+        "is_cpp" : true,
+        "parameters" : [
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 98,
+              "parent_pointer" : 96,
+              "source_range" : [
+                {
+                  "line" : 24,
+                  "column" : 14
+                },
+                {
+                  "column" : 27
+                }
+              ],
+              "is_used" : true,
+              "is_this_declaration_referenced" : true
+            },
+            {
+              "name" : "polymorphic",
+              "qual_name" : [
+                "polymorphic"
+              ]
+            },
+            {
+              "type_ptr" : 99
+            },
+            {
+              "parm_index_in_function" : 0
+            }
+          ]],
+          ["ParmVarDecl" , [
+            {
+              "pointer" : 100,
+              "parent_pointer" : 96,
+              "source_range" : [
+                {
+                  "column" : 40
+                },
+                {
+                  "column" : 47
+                }
+              ],
+              "is_this_declaration_referenced" : true
+            },
+            {
+              "name" : "plain",
+              "qual_name" : [
+                "plain"
+              ]
+            },
+            {
+              "type_ptr" : 101
+            },
+            {
+              "parm_index_in_function" : 1
+            }
+          ]]
+        ],
+        "decl_ptr_with_body" : 96,
+        "body" : ["CompoundStmt" , [
+          {
+            "pointer" : 102,
+            "source_range" : [
+              {
+                "column" : 54
+              },
+              {
+                "line" : 28,
+                "column" : 1
+              }
+            ]
+          },
+          [
+            ["CStyleCastExpr" , [
+              {
+                "pointer" : 103,
+                "source_range" : [
+                  {
+                    "line" : 25,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 27
+                  }
+                ]
+              },
+              [
+                ["CXXTypeidExpr" , [
+                  {
+                    "pointer" : 104,
+                    "source_range" : [
+                      {
+                        "column" : 9
+                      },
+                      {
+                        "column" : 27
+                      }
+                    ]
+                  },
+                  [
+                    ["DeclRefExpr" , [
+                      {
+                        "pointer" : 105,
+                        "source_range" : [
+                          {
+                            "column" : 16
+                          },
+                          {
+                          }
+                        ]
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 106
+                        },
+                        "value_kind" : "LValue"
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : "ParmVar",
+                          "decl_pointer" : 98,
+                          "name" : {
+                            "name" : "polymorphic",
+                            "qual_name" : [
+                              "polymorphic"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 99
+                          }
+                        }
+                      }
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 9,
+                      "is_const" : true
+                    },
+                    "value_kind" : "LValue",
+                    "typeid_is_potentially_evaluated" : true
+                  }
+                ]]
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 107
+                }
+              },
+              {
+                "cast_kind" : "ToVoid",
+                "base_path" : [
+                ]
+              },
+              {
+                "type_ptr" : 107
+              }
+            ]],
+            ["CStyleCastExpr" , [
+              {
+                "pointer" : 108,
+                "source_range" : [
+                  {
+                    "line" : 26,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 21
+                  }
+                ]
+              },
+              [
+                ["CXXTypeidExpr" , [
+                  {
+                    "pointer" : 109,
+                    "source_range" : [
+                      {
+                        "column" : 9
+                      },
+                      {
+                        "column" : 21
+                      }
+                    ]
+                  },
+                  [
+                    ["DeclRefExpr" , [
+                      {
+                        "pointer" : 110,
+                        "source_range" : [
+                          {
+                            "column" : 16
+                          },
+                          {
+                          }
+                        ]
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 111
+                        },
+                        "value_kind" : "LValue"
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : "ParmVar",
+                          "decl_pointer" : 100,
+                          "name" : {
+                            "name" : "plain",
+                            "qual_name" : [
+                              "plain"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 101
+                          }
+                        }
+                      }
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 9,
+                      "is_const" : true
+                    },
+                    "value_kind" : "LValue",
+                    "typeid_is_potentially_evaluated" : false
+                  }
+                ]]
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 107
+                }
+              },
+              {
+                "cast_kind" : "ToVoid",
+                "base_path" : [
+                ]
+              },
+              {
+                "type_ptr" : 107
+              }
+            ]],
+            ["CStyleCastExpr" , [
+              {
+                "pointer" : 112,
+                "source_range" : [
+                  {
+                    "line" : 27,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 19
+                  }
+                ]
+              },
+              [
+                ["CXXTypeidExpr" , [
+                  {
+                    "pointer" : 113,
+                    "source_range" : [
+                      {
+                        "column" : 9
+                      },
+                      {
+                        "column" : 19
+                      }
+                    ]
+                  },
+                  [
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 9,
+                      "is_const" : true
+                    },
+                    "value_kind" : "LValue",
+                    "typeid_is_potentially_evaluated" : false
+                  }
+                ]]
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 107
+                }
+              },
+              {
+                "cast_kind" : "ToVoid",
+                "base_path" : [
+                ]
+              },
+              {
+                "type_ptr" : 107
+              }
+            ]]
+          ]
+        ]]
+      }
+    ]],
+    ["FunctionTemplateDecl" , [
+      {
+        "pointer" : 114,
+        "source_range" : [
+          {
+            "line" : 30,
+            "column" : 1
+          },
+          {
+            "line" : 33,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "dependent_typeid",
+        "qual_name" : [
+          "dependent_typeid"
+        ]
+      },
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 115,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "instancetype",
+        "qual_name" : [
+          "instancetype"
+        ]
+      },
+      116,
+      {
+      }
+    ]]
+  ],
+  {
+  },
+  {
+    "input_path" : "tests/unevaluated_operands.cpp",
+    "input_kind" : "IK_CXX",
+    "integer_type_widths" : {
+      "char_type" : 8,
+      "short_type" : 16,
+      "int_type" : 32,
+      "long_type" : 64,
+      "longlong_type" : 64
+    },
+    "types" : [
+      ["BuiltinType" , [
+        {
+          "pointer" : 107
+        },
+        "Void"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 117
+        },
+        "Bool"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 118
+        },
+        "Char_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 119
+        },
+        "SChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 120
+        },
+        "Short"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 57
+        },
+        "Int"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 121
+        },
+        "Long"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 122
+        },
+        "LongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 123
+        },
+        "UChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 124
+        },
+        "UShort"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 125
+        },
+        "UInt"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 26
+        },
+        "ULong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 126
+        },
+        "ULongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 127
+        },
+        "Float"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 128
+        },
+        "Double"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 129
+        },
+        "LongDouble"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 130
+        },
+        "Float128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 131
+        },
+        "Ibm128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 132
+        },
+        "Float16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 133
+        },
+        "ShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 134
+        },
+        "Accum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 135
+        },
+        "LongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 136
+        },
+        "UShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 137
+        },
+        "UAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 138
+        },
+        "ULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 139
+        },
+        "ShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 140
+        },
+        "Fract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 141
+        },
+        "LongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 142
+        },
+        "UShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 143
+        },
+        "UFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 144
+        },
+        "ULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 145
+        },
+        "SatShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 146
+        },
+        "SatAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 147
+        },
+        "SatLongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 148
+        },
+        "SatUShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 149
+        },
+        "SatUAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 150
+        },
+        "SatULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 151
+        },
+        "SatShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 152
+        },
+        "SatFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 153
+        },
+        "SatLongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 154
+        },
+        "SatUShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 155
+        },
+        "SatUFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 156
+        },
+        "SatULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 157
+        },
+        "Int128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 158
+        },
+        "UInt128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 159
+        },
+        "WChar_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 160
+        },
+        "Char8"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 161
+        },
+        "Char16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 162
+        },
+        "Char32"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 163
+        },
+        "Dependent"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 164
+        },
+        "Overload"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 165
+        },
+        "BoundMember"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 166
+        },
+        "UnresolvedTemplate"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 167
+        },
+        "PseudoObject"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 168
+        },
+        "UnknownAny"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 169
+        },
+        "ARCUnbridgedCast"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 66
+        },
+        "BuiltinFn"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 170
+        },
+        "ObjCId"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 171
+        },
+        "ObjCClass"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 172
+        },
+        "ObjCSel"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 36
+        },
+        {
+          "type_ptr" : 107
+        }
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 173
+        },
+        "NullPtr"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 174
+        },
+        "Half"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 175
+        },
+        "BFloat16"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 176
+        },
+        {
+          "type_ptr" : 118
+        }
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 177
+        },
+        178
+      ]],
+      ["ConstantArrayType" , [
+        {
+          "pointer" : 179
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 177
+          },
+          "stride" : 24
+        },
+        1
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 180
+        },
+        181
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 182
+        },
+        {
+          "type_ptr" : 57,
+          "is_const" : true
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 183
+        },
+        {
+          "type_ptr" : 118,
+          "is_const" : true
+        }
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 9
+        },
+        8
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 11
+        },
+        10
+      ]],
+      ["ElaboratedType" , [
+        {
+          "pointer" : 106,
+          "desugared_type" : 11
+        },
+        {
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 184
+        },
+        {
+          "type_ptr" : 11
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 185
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 186
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 187
+        },
+        {
+          "type_ptr" : 11
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 99
+        },
+        {
+          "type_ptr" : 106
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 188
+        },
+        {
+          "type_ptr" : 11,
+          "is_const" : true
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 19
+        },
+        {
+          "type_ptr" : 106,
+          "is_const" : true
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 189
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 187
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 188
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 17
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 99
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 19
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 14
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 24
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 36
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 26
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 190
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 36
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 34
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 36
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 191
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 36
+            },
+            {
+              "type_ptr" : 26
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 39
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 36
+            },
+            {
+              "type_ptr" : 26
+            }
+          ]
+        }
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 50
+        },
+        49
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 53
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 55
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 57
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 192
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 68
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 57
+          }
+        },
+        {
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 193
+        },
+        {
+          "type_ptr" : 192
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 69
+        },
+        {
+          "type_ptr" : 68
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 77
+        },
+        {
+          "type_ptr" : 53
+        }
+      ]],
+      ["ElaboratedType" , [
+        {
+          "pointer" : 111,
+          "desugared_type" : 50
+        },
+        {
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 194
+        },
+        {
+          "type_ptr" : 50
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 101
+        },
+        {
+          "type_ptr" : 111
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 195
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 187
+            },
+            {
+              "type_ptr" : 194
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 97
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 99
+            },
+            {
+              "type_ptr" : 101
+            }
+          ]
+        }
+      ]],
+      ["TemplateTypeParmType" , [
+        {
+          "pointer" : 196
+        }
+      ]],
+      ["TemplateTypeParmType" , [
+        {
+          "pointer" : 197
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 198
+        },
+        {
+          "type_ptr" : 196
+        }
+      ]],
+      ["LValueReferenceType" , [
+        {
+          "pointer" : 199
+        },
+        {
+          "type_ptr" : 197
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 200
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 198
+            }
+          ]
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 201
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 107
+          }
+        },
+        {
+          "params_type" : [
+            {
+              "type_ptr" : 199
+            }
+          ]
+        }
+      ]],
+      ["ObjCObjectType" , [
+        {
+          "pointer" : 202
+        },
+        {
+          "base_type" : 170
+        }
+      ]],
+      ["ObjCObjectPointerType" , [
+        {
+          "pointer" : 203
+        },
+        {
+          "type_ptr" : 202
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 204,
+          "desugared_type" : 203
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 203
+          },
+          "decl_ptr" : 205
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 116,
+          "desugared_type" : 203
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 204
+          },
+          "decl_ptr" : 115
+        }
+      ]],
+      ["NoneType" , [
+        {
+          "pointer" : 0
+        }
+      ]]
+    ]
+  }
+]]

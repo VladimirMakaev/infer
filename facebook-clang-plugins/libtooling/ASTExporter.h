@@ -3789,6 +3789,8 @@ int ASTExporter<ATDWriter>::ExprTupleSize() {
 //@atd   qual_type : qual_type;
 //@atd   ~value_kind <ocaml default="`RValue"> : value_kind;
 //@atd   ~object_kind <ocaml default="`Ordinary"> : object_kind;
+//@atd   ?builtin_value : integer_literal_info option;
+//@atd   ?typeid_is_potentially_evaluated : bool option;
 //@atd } <ocaml field_prefix="ei_">
 //@atd type value_kind = [ RValue | LValue | XValue ]
 //@atd type object_kind = [ Ordinary | BitField | ObjCProperty | ObjCSubscript |
@@ -3801,7 +3803,26 @@ void ASTExporter<ATDWriter>::VisitExpr(const Expr *Node) {
   bool HasNonDefaultValueKind = VK != VK_PRValue;
   ExprObjectKind OK = Node->getObjectKind();
   bool HasNonDefaultObjectKind = OK != OK_Ordinary;
-  ObjectScope Scope(OF, 1 + HasNonDefaultValueKind + HasNonDefaultObjectKind);
+  // The value of a call to a builtin that does not evaluate its operand, when
+  // clang can compute it: the operand must not be translated as evaluated code.
+  Expr::EvalResult BuiltinValue;
+  bool HasBuiltinValue = false;
+  if (const auto *Call = dyn_cast<CallExpr>(Node)) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (Callee && Callee->getBuiltinID() != 0 && Callee->getIdentifier() &&
+        (Callee->getName() == "__builtin_classify_type" ||
+         Callee->getName() == "__builtin_constant_p") &&
+        !Call->isValueDependent()) {
+      HasBuiltinValue = Call->EvaluateAsInt(BuiltinValue, Context) &&
+                        BuiltinValue.Val.isInt();
+    }
+  }
+  // Only the operand of a potentially evaluated typeid is evaluated.
+  const auto *Typeid = dyn_cast<CXXTypeidExpr>(Node);
+  bool HasTypeidEvaluation = Typeid && !Typeid->isInstantiationDependent();
+  ObjectScope Scope(OF,
+                    1 + HasNonDefaultValueKind + HasNonDefaultObjectKind +
+                        HasBuiltinValue + HasTypeidEvaluation);
 
   OF.emitTag("qual_type");
   dumpQualType(Node->getType());
@@ -3846,6 +3867,15 @@ void ASTExporter<ATDWriter>::VisitExpr(const Expr *Node) {
     default:
       llvm_unreachable("Unknown object_kind is given!");
     }
+  }
+  if (HasBuiltinValue) {
+    OF.emitTag("builtin_value");
+    llvm::APSInt IV = BuiltinValue.Val.getInt();
+    this->emitAPInt(IV.isSigned(), IV);
+  }
+  if (HasTypeidEvaluation) {
+    OF.emitTag("typeid_is_potentially_evaluated");
+    OF.emitBoolean(Typeid->isPotentiallyEvaluated());
   }
 }
 

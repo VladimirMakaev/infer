@@ -1603,16 +1603,23 @@ let check_all_valid path ~source_actuals call_state =
                      ResourceLeak
                        {resource= Awaitable; allocation_trace; location= call_state.call_location}
                  ; astate } ) )
+      | `MustBeValid (_, _, must_be_valid_reason)
+        when path.PathContext.unchecked_reference_bindings
+             && Invalidation.is_reference_binding_reason must_be_valid_reason ->
+          (* the callee binds a reference there, but the call may not run in the build *)
+          Ok astate
       | `MustBeValid (_timestamp, callee_access_trace, must_be_valid_reason) ->
           let access_trace = mk_access_trace callee_access_trace in
           (* a file descriptor passed by the caller, e.g. the constant [STDIN_FILENO], must not be
              checked as a pointer, neither here nor in the callers of the caller. A requirement
              the callee recorded as storage-only has to keep saying so too, or the caller that
-             destroyed the previous occupant -- the one placement new exists for -- fails it. *)
+             destroyed the previous occupant -- the one placement new exists for -- fails it. So
+             does a reference binding's, which the callers of the caller may have to leave out. *)
           let caller_must_be_valid_reason =
             Option.filter must_be_valid_reason ~f:(fun reason ->
                 Invalidation.is_file_descriptor_reason reason
-                || Invalidation.equal_must_be_valid_reason reason CppStorageOnly )
+                || Invalidation.equal_must_be_valid_reason reason CppStorageOnly
+                || Invalidation.is_reference_binding_reason (Some reason) )
           in
           AddressAttributes.check_valid path ?must_be_valid_reason:caller_must_be_valid_reason
             access_trace addr_caller astate

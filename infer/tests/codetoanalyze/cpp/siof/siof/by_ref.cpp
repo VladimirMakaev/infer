@@ -12,3 +12,8 @@ const std::string* init_pointer_by_ref_to_dangerous_global_good = {
     &dangerous_object};
 const std::string init_pointer_by_val_to_dangerous_global_bad =
     dangerous_object;
+
+// binding a reference to the global only takes its address
+const std::string& init_reference_to_dangerous_global_good = dangerous_object;
+const std::string& init_reference_through_address_of_dangerous_global_good =
+    *(&dangerous_object);

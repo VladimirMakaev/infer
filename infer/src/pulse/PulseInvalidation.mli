@@ -156,7 +156,17 @@ type must_be_valid_reason =
           [void *] such as [memcpy]'s destination. Null and freed storage still fail it; an occupant
           destroyed in place does not, because leaving that behind is what placement new, and
           overwriting the storage, are for. *)
+  | CppReferenceToStorage
+      (** a reference is bound to the address: as [CppStorageOnly], only the storage must be there.
+          Kept apart from the other reasons so that the requirement can be left out where the
+          binding may not run in the build, see [Pulse]. *)
+  | CppReferenceToObject
+      (** a reference is bound to the address through a conversion to a virtual base, which reads
+          the object: as an ordinary access, it needs a live one. Kept apart as
+          [CppReferenceToStorage] is. *)
 [@@deriving compare, equal, yojson_of]
+
+val is_reference_binding_reason : must_be_valid_reason option -> bool
 
 val is_file_descriptor_reason : must_be_valid_reason -> bool
 

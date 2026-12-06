@@ -30,6 +30,9 @@ type t =
   ; cf_optional_value_caught: bool
         (** a single matching C++ handler catches bad_optional_access from this optional::value call
         *)
+  ; cf_may_be_unevaluated: bool
+        (** the call is in an operand that the frontend translates without knowing whether it is
+            evaluated: the reference bindings of the callee are not checked here *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

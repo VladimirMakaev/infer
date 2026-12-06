@@ -43,7 +43,17 @@ type trans_state =
             needed for translating [ArrayInitIndexExpr] nodes *)
   ; is_objc_getter_setter_call: bool
   ; is_fst_arg_objc_instance_method_call: bool
-  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option }
+  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
+  ; reference_bound_at: (Location.t * bool) option
+        (** set when the full expression ([ExprWithCleanups]) being translated initializes a
+            reference: its sub-expression is where the reference is bound, so the binding is checked
+            there, before the temporaries of the full expression are destroyed. The location is the
+            initialization, and the flag says whether the full expression is a default member
+            initializer, which is reported there. *)
+  ; operand_may_be_unevaluated: bool
+        (** set in an operand that is translated although the AST does not say whether it is
+            evaluated: the operand of a [typeid] in an AST exported without that information. Its
+            reference bindings are not checked, also in the procedures it calls, as before. *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 

@@ -67,11 +67,11 @@ digraph cfg {
 	
 
 	 "decompose_in_range_for#structured.90f32c26f4dc4909_12" -> "decompose_in_range_for#structured.90f32c26f4dc4909_8" ;
-"decompose_in_range_for#structured.90f32c26f4dc4909_13" [label="13:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp_decomp_n$6:structured_binding::Point const &); [line 37, column 8]\n  n$12=*&__begin1:structured_binding::Point* [line 37, column 27]\n  *&0$?%__sil_tmp_decomp_n$6:structured_binding::Point&=n$12 [line 37, column 8]\n " shape="box"]
+"decompose_in_range_for#structured.90f32c26f4dc4909_13" [label="13:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp_decomp_n$6:structured_binding::Point const &); [line 37, column 8]\n  n$12=*&__begin1:structured_binding::Point* [line 37, column 27]\n  _=*n$12:void [line 37, column 27]\n  *&0$?%__sil_tmp_decomp_n$6:structured_binding::Point&=n$12 [line 37, column 8]\n " shape="box"]
 	
 
 	 "decompose_in_range_for#structured.90f32c26f4dc4909_13" -> "decompose_in_range_for#structured.90f32c26f4dc4909_12" ;
-"decompose_in_range_for#structured.90f32c26f4dc4909_14" [label="14:  DeclStmt \n   VARIABLE_DECLARED(__range1:structured_binding::Point[2*8](&)); [line 37, column 29]\n  n$14=*&a:structured_binding::Point[2*8](&) [line 37, column 29]\n  *&__range1:structured_binding::Point[2*8](&)=n$14 [line 37, column 29]\n " shape="box"]
+"decompose_in_range_for#structured.90f32c26f4dc4909_14" [label="14:  DeclStmt \n   VARIABLE_DECLARED(__range1:structured_binding::Point[2*8](&)); [line 37, column 29]\n  n$15=*&a:structured_binding::Point[2*8](&) [line 37, column 29]\n  *&__range1:structured_binding::Point[2*8](&)=n$15 [line 37, column 29]\n " shape="box"]
 	
 
 	 "decompose_in_range_for#structured.90f32c26f4dc4909_14" -> "decompose_in_range_for#structured.90f32c26f4dc4909_7" ;

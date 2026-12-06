@@ -169,6 +169,17 @@ let instr_is_auxiliary = function
       true
 
 
+type binding_check = BindsStorage | BindsLiveObject
+
+let get_binding_check = function
+  | Load {id; typ= {Typ.desc= Tvoid; quals}} when Ident.is_none id ->
+      Some (if Typ.is_volatile quals then BindsLiveObject else BindsStorage)
+  | Load _ | Store _ | Prune _ | Call _ | Metadata _ ->
+      None
+
+
+let is_binding_check instr = Option.is_some (get_binding_check instr)
+
 let color_wrapper ~f = if Config.print_using_diff then Pp.color_wrapper ~f else f
 
 let pp_exp_typ ~print_types pe pp_typ f (e, t) =

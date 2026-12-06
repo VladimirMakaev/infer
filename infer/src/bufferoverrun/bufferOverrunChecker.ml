@@ -450,6 +450,9 @@ let check_instr :
  fun get_checks_summary get_summary get_formals pname tenv integer_type_widths is_dead_wrap node
      instr mem cond_set ->
   match instr with
+  | _ when Sil.is_binding_check instr ->
+      (* binding a reference reads no memory, so there is no access to check *)
+      cond_set
   | Sil.Load {e= exp; loc= location} ->
       cond_set
       |> check_expr_for_array_access integer_type_widths exp location mem
