@@ -168,6 +168,12 @@ module BackwardNodeTransferFunction (T : TransferFunctions) = struct
     Instrs.foldi ~init:pre instrs ~f
 end
 
+let cutoff_left_out_new_state ~equal_fast ~leq ~is_executable ~kept ~incoming =
+  List.exists incoming ~f:(fun disj ->
+      is_executable disj
+      && not (List.exists kept ~f:(fun kept -> equal_fast disj kept || leq ~lhs:disj ~rhs:kept)) )
+
+
 module DisjunctiveMetadata = struct
   (** information about the analysis of a single procedure with [MakeDisjunctiveTransferFunctions]
   *)
@@ -230,6 +236,20 @@ struct
   let add_dropped_disjuncts dropped non_disj =
     DisjunctiveMetadata.add_dropped_disjuncts (List.length dropped) ;
     T.remember_dropped_disjuncts dropped non_disj
+
+
+  type cutoff = {head: Procdesc.Node.id; kept: T.DisjDomain.t list; incoming: T.DisjDomain.t list}
+
+  let cutoffs = AnalysisGlobalState.make_dls ~init:(fun () -> [])
+
+  (** Remember that the unrolling of the loop at the current node stopped, and with what. Nothing is
+      compared here, as this runs at every cut-off: the lists are the head's states and the ones
+      flowing into it, which the invariant map holds anyway, and whether one of those was new is for
+      the consumers that need to know to work out. *)
+  let record_cutoff ~kept ~incoming =
+    AnalysisState.get_node ()
+    |> Option.iter ~f:(fun node ->
+        DLS.set cutoffs ({head= Procdesc.Node.get_id node; kept; incoming} :: DLS.get cutoffs) )
 
 
   module Domain = struct
@@ -334,6 +354,7 @@ struct
       else if num_iters > max_iter then (
         L.d_printfln "Iteration %d is greater than max iter %d, stopping." num_iters max_iter ;
         DisjunctiveMetadata.incr_interrupted_loops () ;
+        record_cutoff ~kept:(fst prev) ~incoming:(fst next) ;
         prev )
       else
         let into = fst prev in
@@ -969,6 +990,16 @@ struct
     let metadata = DLS.get DisjunctiveMetadata.proc_metadata in
     DisjunctiveMetadata.record_cfg_stats metadata ;
     metadata
+
+
+  type cutoff = DisjunctiveTransferFunctions.cutoff =
+    {head: Procdesc.Node.id; kept: T.DisjDomain.t list; incoming: T.DisjDomain.t list}
+
+  let get_cutoffs () = DLS.get DisjunctiveTransferFunctions.cutoffs
+
+  let cutoff_lost_a_state {kept; incoming} =
+    cutoff_left_out_new_state ~equal_fast:T.DisjDomain.equal_fast ~leq:T.DisjDomain.leq
+      ~is_executable:T.DisjDomain.is_executable ~kept ~incoming
 end
 
 module type MakeExceptional = functor (T : TransferFunctions) -> S with module TransferFunctions = T

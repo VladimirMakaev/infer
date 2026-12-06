@@ -510,10 +510,12 @@ let source_used_after_node node pvar =
 
     Const-ness is what separates the two in practice: [str.length()] passes the copy to a const
     member function, while an assignment operator takes it mutably. *)
+let exp_mentions_var var exp =
+  Exp.program_vars exp |> Sequence.exists ~f:(fun pvar -> Var.equal var (Var.of_pvar pvar))
+
+
 let instr_may_write_var var (instr : Sil.instr) =
-  let mentions_var exp =
-    Exp.program_vars exp |> Sequence.exists ~f:(fun pvar -> Var.equal var (Var.of_pvar pvar))
-  in
+  let mentions_var = exp_mentions_var var in
   match instr with
   | Store {e1} ->
       mentions_var e1
@@ -544,6 +546,31 @@ let instr_may_write_var var (instr : Sil.instr) =
       false
 
 
+(** Does this instruction write [var] for certain, should it run? Only a store into it, or an
+    assignment operator such as [=] or [+=] applied to it, does. Narrower than
+    [instr_may_write_var]: a call that is merely handed the variable mutably, a subscript or a
+    helper taking a non-const reference, is often only reading it. *)
+let instr_writes_var var (instr : Sil.instr) =
+  let is_assignment_operator callee =
+    let name = Procname.get_method callee in
+    (* a free operator has a qualified name, e.g. [std::operator+=] *)
+    let name = Option.value_map (String.rsplit2 name ~on:':') ~default:name ~f:snd in
+    String.is_prefix name ~prefix:"operator"
+    && String.is_suffix name ~suffix:"="
+    && not
+         (List.mem
+            ["operator=="; "operator!="; "operator<="; "operator>="]
+            name ~equal:String.equal )
+  in
+  match instr with
+  | Store {e1} ->
+      exp_mentions_var var e1
+  | Call (_, Const (Cfun callee), (receiver, _) :: _, _, _) ->
+      is_assignment_operator callee && exp_mentions_var var receiver
+  | Call _ | Load _ | Prune _ | Metadata _ ->
+      false
+
+
 (** Is any node the copy's scope can reach one the analysis never explored?
 
     "This copy is never modified" is a claim about every execution that continues past the copy, so
@@ -558,16 +585,17 @@ let instr_may_write_var var (instr : Sil.instr) =
     path and still have left the code that uses the copy unexplored.
 
     A node with no state because the analysis REFUTED it is not a gap, but it is indistinguishable
-    from a dropped one here; separating the two needs the procedure-wide abandoned-state flag, so
-    the caller checks that before consulting this. Dead code needs no such care:
+    from an abandoned one here; [may_be_abandoned] is the caller's answer to where states may have
+    been abandoned, asked last as it is the costly part. Dead code needs no such care:
     [is_node_unexplored] is already false for nodes the control flow cannot reach, so a scope
     containing unreachable code still reports. The walk also stops where the copy's scope does, so
     an unexplored region the copy does not outlive cannot suppress it.
 
-    An unexplored node only counts if it could WRITE the copy. A region that merely reads it cannot
-    be hiding a modification, and the copies worth keeping are mostly of that shape: read once in a
-    loop the analysis gave up on, never assigned. Without this the guard takes them too. *)
-let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
+    An unexplored node only counts if it could WRITE the copy, as [may_write] tells. A region that
+    merely reads it cannot be hiding a modification, and the copies worth keeping are mostly of that
+    shape: read once in a loop the analysis gave up on, never assigned. Without this the guard takes
+    them too. *)
+let scope_has_unexplored_node ~is_node_unexplored ~may_write ~may_be_abandoned ~copied_var node =
   let ends_scope n =
     Procdesc.Node.get_instrs n
     |> Instrs.exists ~f:(function
@@ -576,16 +604,14 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
       | _ ->
           false )
   in
-  let may_write_copy n =
-    Procdesc.Node.get_instrs n |> Instrs.exists ~f:(instr_may_write_var copied_var)
-  in
+  let may_write_copy n = Procdesc.Node.get_instrs n |> Instrs.exists ~f:(may_write copied_var) in
   let rec walk to_visit visited =
     match to_visit with
     | [] ->
         false
     | n :: rest ->
         if Procdesc.NodeSet.mem n visited then walk rest visited
-        else if is_node_unexplored n && may_write_copy n then true
+        else if is_node_unexplored n && may_write_copy n && may_be_abandoned n then true
         else
           let visited = Procdesc.NodeSet.add n visited in
           (* a node that ends the scope is still checked, but nothing after it belongs to the copy *)
@@ -595,41 +621,30 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
-let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
+let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored ~in_cut_off_loop
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
+  (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved that code
+     cannot run, which is a sound gain in precision and must not cost a report -- see
+     [copy_scope_end_infeasible_bad]. Both look alike from one node (no surviving disjunct), so
+     what tells them apart is where states may have been abandoned: anywhere once a disjunct was
+     dropped, otherwise only in a loop whose unrolling was cut off. The latter is a much narrower
+     reason to say nothing, so there only a certain write counts: calls that merely take the copy
+     mutably are mostly reads. [None] when nowhere. *)
+  let abandoned =
+    if PulseNonDisjunctiveDomain.has_dropped_disjuncts non_disj_astate then
+      Some (instr_may_write_var, fun ~copy_node:_ _ -> true)
+    else Option.map in_cut_off_loop ~f:(fun in_cut_off_loop -> (instr_writes_var, in_cut_off_loop))
+  in
   if is_not_implicit_or_copy_ctor_assignment pname then
     PulseNonDisjunctiveDomain.get_copied
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
       non_disj_astate
-    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
-        (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved
-           that code cannot run, which is a sound gain in precision and must not cost a report --
-           see [copy_scope_end_infeasible_bad]. Both look alike from one node (no surviving
-           disjunct), so the procedure-wide flag is what tells them apart. This is the per-copy
-           condition the scope-end gate was missing: that flag says some path was lost somewhere,
-           and the walk below says whether any of it was in this copy's scope. *)
-        (not (PulseNonDisjunctiveDomain.has_dropped_disjuncts non_disj_astate))
-        ||
-        match (copied_into : Attribute.CopiedInto.t) with
-        | IntoIntermediate _ ->
-            (* an intermediate dies with the full expression that creates it, so there is no
-               later statement for an unexplored region to be hiding *)
-            true
-        | IntoVar {copied_var} ->
-            not (scope_has_unexplored_node ~is_node_unexplored ~copied_var node)
-        | IntoField _ ->
-            (* A copy into a field names no variable, so there is nothing to look for in the
-               unexplored code and no scope end to stop at: the guard would degenerate into
-               "this procedure has an unexplored node anywhere after the copy", which suppresses
-               whole files of good reports. Not being able to show the region is dangerous is not
-               evidence that it is. *)
-            true )
     |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
         (not intermediates_only)
         ||
@@ -645,6 +660,26 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
             true
         | (IntoVar _ | IntoField _), _ ->
             false )
+    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
+        match (copied_into : Attribute.CopiedInto.t) with
+        | IntoIntermediate _ ->
+            (* an intermediate dies with the full expression that creates it, so there is no
+               later statement for an unexplored region to be hiding *)
+            true
+        | IntoVar {copied_var} ->
+            (* the per-copy condition: whether any of those places is in this copy's scope *)
+            Option.for_all abandoned ~f:(fun (may_write, may_be_abandoned) ->
+                not
+                  (scope_has_unexplored_node ~is_node_unexplored ~may_write
+                     ~may_be_abandoned:(may_be_abandoned ~copy_node:node)
+                     ~copied_var node ) )
+        | IntoField _ ->
+            (* A copy into a field names no variable, so there is nothing to look for in the
+               unexplored code and no scope end to stop at: the guard would degenerate into
+               "this procedure has an unexplored node anywhere after the copy", which suppresses
+               whole files of good reports. Not being able to show the region is dangerous is not
+               evidence that it is. *)
+            true )
     |> List.iter
          ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
            let copy_name = Format.asprintf "%a" Attribute.CopiedInto.pp copied_into in
@@ -3225,6 +3260,79 @@ let mk_is_node_unexplored proc_desc invariant_map =
       (not (has_continue_program disjs)) && significant_node node
 
 
+(** Could stopping the unrolling of a loop have left out the states that reach [node] while the copy
+    made at [copy_node] is alive?
+
+    A loop is unrolled at most [Config.pulse_widen_threshold] times; the disjuncts of the next
+    iteration are then discarded, not refuted. A node with no state in such a loop may be one that
+    only a later iteration reaches, exactly like a node of a procedure that dropped disjuncts. The
+    interpreter records each cut-off, and one counts only if it left out a state (see
+    [AbstractInterpreter.cutoff_left_out_new_state]): the bound is also hit when the disjuncts
+    converged and only the non-disjunctive state kept changing.
+
+    The loop is the head's component in the weak topological order, so a cut-off in an inner or a
+    sibling loop says nothing about the rest of an enclosing one, and a branch that leaves the loop
+    without going back to its head, such as one ending in [break], is not part of it. The copy must
+    be made outside the loop: scopes nest, so if its scope walk reaches into the loop it is alive
+    across all of it, and the iterations left out act on that same copy. A copy made inside the loop
+    dies before the next iteration starts, and whether a later one makes it again cannot be told
+    from here.
+
+    [None] when no loop was cut off. Otherwise nothing is computed before the first question. The
+    order is the normal control flow's, which [Procdesc] caches once the interpreter has asked for
+    it; the exceptional edges the interpreter also follows only add catch handlers to a loop, and
+    those are then not counted. *)
+let mk_in_cut_off_loop proc_desc cutoffs =
+  if List.is_empty cutoffs then None
+  else
+    let loops_of_node =
+      lazy
+        (let lost_a_state =
+           List.fold cutoffs ~init:Procdesc.IdMap.empty
+             ~f:(fun heads ({DisjunctiveAnalyzer.head} as cutoff) ->
+               let lost = lazy (DisjunctiveAnalyzer.cutoff_lost_a_state cutoff) in
+               Procdesc.IdMap.update head
+                 (fun losts -> Some (lost :: Option.value losts ~default:[]))
+                 heads )
+         in
+         let add node loops nodes =
+           if List.is_empty loops then nodes
+           else Procdesc.IdMap.add (Procdesc.Node.get_id node) loops nodes
+         in
+         let rec visit loops nodes (partition : Procdesc.Node.t WeakTopologicalOrder.Partition.t) =
+           match partition with
+           | Empty ->
+               nodes
+           | Node {node; next} ->
+               visit loops (add node loops nodes) next
+           | Component {head; rest; next} ->
+               let in_loop =
+                 match Procdesc.IdMap.find_opt (Procdesc.Node.get_id head) lost_a_state with
+                 | Some losts ->
+                     (head, lazy (List.exists losts ~f:Lazy.force)) :: loops
+                 | None ->
+                     loops
+               in
+               let nodes = visit in_loop (add head in_loop nodes) rest in
+               visit loops nodes next
+         in
+         visit [] Procdesc.IdMap.empty (Procdesc.get_wto proc_desc) )
+    in
+    Some
+      (fun ~copy_node node ->
+        let loops_of n =
+          Procdesc.IdMap.find_opt (Procdesc.Node.get_id n) (Lazy.force loops_of_node)
+          |> Option.value ~default:[]
+        in
+        let copy_loops = loops_of copy_node in
+        loops_of node
+        |> List.exists ~f:(fun (head, lost) ->
+            (not
+               (List.exists copy_loops ~f:(fun (copy_head, _) ->
+                    Procdesc.Node.equal copy_head head ) ) )
+            && Lazy.force lost ) )
+
+
 let log_number_of_unreachable_nodes proc_desc ~is_node_unexplored =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let node_is_a_return node =
@@ -3305,6 +3413,8 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
+  (* read at once: the interpreter's record is of the procedure it analysed last *)
+  let in_cut_off_loop = mk_in_cut_off_loop proc_desc (DisjunctiveAnalyzer.get_cutoffs ()) in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
@@ -3360,7 +3470,7 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            resolving a callee that never returns -- which only happens when its own unit is in
            the same results directory -- silently deletes the report. *)
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          analysis_data non_disj_astate ;
+          ~in_cut_off_loop analysis_data non_disj_astate ;
         if not has_0_continue_program then
           report_unnecessary_parameter_copies analysis_data non_disj_astate ;
         if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then

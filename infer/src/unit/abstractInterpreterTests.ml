@@ -132,4 +132,26 @@ let tests =
         ; invariant "3" ] ) ]
     |> ExceptionalTestInterpreter.create_tests (fun _summary -> ()) ~initial
   in
-  "analyzer_tests_suite" >::: normal_test_list @ exceptional_test_list
+  let cutoff_test_list =
+    (* disjuncts that can cover each other without being the same: [leq] compares contents and
+       [equal_fast] identity, as for real states *)
+    let disjunct ?(executable = true) value = (ref value, executable) in
+    let left_out_new_state ~kept ~incoming =
+      AbstractInterpreter.cutoff_left_out_new_state ~equal_fast:phys_equal
+        ~leq:(fun ~lhs:(lhs, _) ~rhs:(rhs, _) -> Int.equal !lhs !rhs)
+        ~is_executable:snd ~kept ~incoming
+    in
+    let one = disjunct 1 and two = disjunct 2 in
+    let test name ~kept ~incoming expected =
+      name
+      >:: fun _ ->
+      assert_equal ~printer:Bool.to_string expected (left_out_new_state ~kept ~incoming)
+    in
+    [ test "cutoff_same_states" ~kept:[one; two] ~incoming:[one; two] false
+    ; test "cutoff_covered_equal_state" ~kept:[one; two] ~incoming:[two; disjunct 1] false
+    ; test "cutoff_new_state" ~kept:[one; two] ~incoming:[disjunct 1; disjunct 3] true
+    ; test "cutoff_new_stopped_state" ~kept:[one; two]
+        ~incoming:[disjunct ~executable:false 3]
+        false ]
+  in
+  "analyzer_tests_suite" >::: normal_test_list @ exceptional_test_list @ cutoff_test_list

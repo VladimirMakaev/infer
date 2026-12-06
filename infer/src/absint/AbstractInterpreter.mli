@@ -72,6 +72,17 @@ module MakeRPO : Make
     strongly connected component weak topological order *)
 module MakeWTO : Make
 
+val cutoff_left_out_new_state :
+     equal_fast:('d -> 'd -> bool)
+  -> leq:(lhs:'d -> rhs:'d -> bool)
+  -> is_executable:('d -> bool)
+  -> kept:'d list
+  -> incoming:'d list
+  -> bool
+(** Did stopping the unrolling of a loop leave out a state? Yes when one of the executable disjuncts
+    [incoming] at the head is covered by none of those it [kept], i.e. when widening would have
+    added it. [equal_fast] only short-circuits [leq]. *)
+
 (** used internally to compute various metrics related to [MakeDisjunctive] analyses; this can be
     queried with [get_cfg_metadata] below at the end of the analysis of each procedure *)
 module DisjunctiveMetadata : sig
@@ -99,6 +110,19 @@ module MakeDisjunctive
 
   val get_cfg_metadata : unit -> DisjunctiveMetadata.t
   (** return CFG-wide metadata about the analysis *)
+
+  (** A visit at which the unrolling of a loop stopped at the bound of [DConfig.widen_policy]. *)
+  type cutoff =
+    { head: Procdesc.Node.id  (** the loop head *)
+    ; kept: T.DisjDomain.t list  (** the head's disjuncts, which the analysis went on with *)
+    ; incoming: T.DisjDomain.t list
+          (** the disjuncts flowing into the head at that visit, which were not added *) }
+
+  val get_cutoffs : unit -> cutoff list
+  (** the cut-offs of the procedure analysed last *)
+
+  val cutoff_lost_a_state : cutoff -> bool
+  (** [cutoff_left_out_new_state] with the domain's own comparisons *)
 end
 
 module type TransferFunctions = sig
