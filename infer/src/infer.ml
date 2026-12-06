@@ -16,7 +16,7 @@ module Cmd = InferCommandImplementation
 let setup () =
   ( match Config.command with
   | Analyze ->
-      ResultsDir.assert_results_dir "have you run capture before?"
+      ResultsDir.assert_results_dir "have you run capture before? [w-rsync-B]"
   | Report | ReportDiff | SemDiff ->
       ResultsDir.create_results_dir ()
   | Capture | Compile | Run ->
