@@ -4288,6 +4288,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             , vdi.vdi_init_expr )
       in
       CVar_decl.add_var_to_locals procdesc var_decl typ pvar ;
+      if vdi.vdi_is_only_read_by_constant_evaluation then
+        context.CContext.constants_read_only_by_constant_evaluation :=
+          Mangled.Set.add (Pvar.get_name pvar)
+            !(context.CContext.constants_read_only_by_constant_evaluation) ;
       let trans_state = {trans_state with succ_nodes= next_node} in
       let var_exp_typ = (Exp.Lvar pvar, typ) in
       (* Do not translate the initialization of static locals: to accurately represent the
@@ -6989,10 +6993,26 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 () )
           context.CContext.procdesc ) ;
     let vars_in_discarded_branches = !(context.CContext.vars_in_discarded_branches) in
+    (* Liveness finds a local by its name, and the locals of one macro expansion share a name, so a
+       constant only read by constant evaluation is exempt only when no other local has its name. *)
+    let constants_read_only_by_constant_evaluation =
+      let constants = !(context.CContext.constants_read_only_by_constant_evaluation) in
+      if Mangled.Set.is_empty constants then constants
+      else
+        let _, shared =
+          List.fold attributes.locals ~init:(Mangled.Set.empty, Mangled.Set.empty)
+            ~f:(fun (seen, shared) (local : ProcAttributes.var_data) ->
+              if Mangled.Set.mem local.name seen then (seen, Mangled.Set.add local.name shared)
+              else (Mangled.Set.add local.name seen, shared) )
+        in
+        Mangled.Set.diff constants shared
+    in
     attributes.locals <-
       List.map attributes.locals ~f:(fun (local : ProcAttributes.var_data) ->
-          if Mangled.Set.mem local.name vars_in_discarded_branches then
-            {local with is_declared_unused= true}
+          if
+            Mangled.Set.mem local.name vars_in_discarded_branches
+            || Mangled.Set.mem local.name constants_read_only_by_constant_evaluation
+          then {local with is_declared_unused= true}
           else local ) ;
     (* Atomic builtins can lower to loads/stores and lose their node kind when merged into a
        parent. Only fresh capture evidence can certify an annotated constructor as assertion-only. *)

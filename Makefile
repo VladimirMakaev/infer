@@ -71,6 +71,7 @@ DIRECT_TESTS += \
   c_bufferoverrun \
   c_capture-max-blob-size \
   c_capture-max-blob-size-recapture \
+  c_liveness \
   c_performance \
   c_pulse \
   c_pulse-max-blob-size \

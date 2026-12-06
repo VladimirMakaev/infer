@@ -281,6 +281,443 @@ struct TupleSizeBase {
   }
 };
 
+// Finds the local constants whose value is only ever read by the compiler. A
+// local of integral or enumeration type that is usable in constant expressions
+// (const, not volatile, constant initializer) can be read by a constant
+// expression, and such a read leaves nothing in the program. A local qualifies
+// when every reference to it is a read of its value (an lvalue-to-rvalue
+// conversion) reached from a manifestly constant-evaluated expression through
+// operands that are evaluated whenever that expression is. Clang decides which
+// operand of `?:`, `&&`, `||`, `__builtin_choose_expr` and `_Generic` is
+// evaluated. Unevaluated operands (`sizeof`, `noexcept`, `decltype`, ...),
+// builtin calls, lambdas and any other kind of expression do not read. A
+// template argument reads the value only when clang converted it to an integral
+// template argument of a resolved template.
+//
+// The cost is bounded: an operand decides a branch only if the other side holds
+// a reference to a candidate; a value clang already computed is reused; and
+// clang folds only operands made of literals, references, casts and arithmetic,
+// each at most once, so no user code runs again.
+class ConstantEvaluatedReads
+    : public RecursiveASTVisitor<ConstantEvaluatedReads> {
+ public:
+  explicit ConstantEvaluatedReads(const ASTContext &Context)
+      : Context(Context) {}
+
+  bool shouldVisitImplicitCode() const { return true; }
+
+  bool isOnlyReadByConstantEvaluation(const VarDecl *D) {
+    if (!isCandidate(D)) {
+      return false;
+    }
+    // references to a local can only appear in the body that declares it
+    const Decl *Owner = Decl::castFromDeclContext(D->getDeclContext());
+    Stmt *Body = Owner->getBody();
+    if (!Body) {
+      return false;
+    }
+    if (AnalyzedBodies.insert(Owner).second) {
+      TraverseStmt(Body);
+    }
+    auto Refs = References.find(D);
+    if (Refs == References.end()) {
+      return false;
+    }
+    for (const DeclRefExpr *Ref : Refs->second) {
+      if (!Reads.count(Ref)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (const auto *D = dyn_cast<VarDecl>(E->getDecl())) {
+      if (isCandidate(D)) {
+        References[D].insert(E);
+      }
+    }
+    if (E->hasExplicitTemplateArgs() && !E->isInstantiationDependent()) {
+      markConvertedTemplateArguments(E->template_arguments(),
+                                     convertedTemplateArguments(E->getDecl()));
+    }
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) {
+    if (E->hasExplicitTemplateArgs() && !E->isInstantiationDependent()) {
+      markConvertedTemplateArguments(
+          E->template_arguments(),
+          convertedTemplateArguments(E->getMemberDecl()));
+    }
+    return true;
+  }
+  // A class or alias template specialization keeps its arguments as converted,
+  // so a read shows as an lvalue-to-rvalue conversion in the argument.
+  bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
+    if (!TL.getType()->isInstantiationDependentType()) {
+      for (unsigned I = 0, N = TL.getNumArgs(); I < N; ++I) {
+        const TemplateArgumentLoc &Arg = TL.getArgLoc(I);
+        if (Arg.getArgument().getKind() == TemplateArgument::Expression) {
+          markRoot(Arg.getSourceExpression(), /*ValueIsConverted=*/false);
+        }
+      }
+    }
+    return true;
+  }
+
+  // a body nested in a traversed body has been traversed with it
+  bool VisitLambdaExpr(LambdaExpr *E) {
+    AnalyzedBodies.insert(E->getCallOperator());
+    return true;
+  }
+  bool VisitBlockDecl(BlockDecl *D) {
+    AnalyzedBodies.insert(D);
+    return true;
+  }
+  bool VisitFunctionDecl(FunctionDecl *D) {
+    AnalyzedBodies.insert(D);
+    return true;
+  }
+
+  // the manifestly constant-evaluated expressions
+  bool VisitConstantExpr(ConstantExpr *E) {
+    markRoot(E, /*ValueIsConverted=*/false);
+    return true;
+  }
+  bool VisitStaticAssertDecl(StaticAssertDecl *D) {
+    // a static_assert that compiled holds
+    markRoot(D->getAssertExpr(),
+             /*ValueIsConverted=*/true,
+             D->isFailed() ? std::nullopt : std::optional<bool>(true));
+    return true;
+  }
+  bool VisitConstantArrayTypeLoc(ConstantArrayTypeLoc TL) {
+    markRoot(TL.getSizeExpr());
+    return true;
+  }
+  bool VisitIfStmt(IfStmt *S) {
+    if (S->isConstexpr()) {
+      markRoot(S->getCond());
+    }
+    return true;
+  }
+  bool VisitCaseStmt(CaseStmt *S) {
+    markRoot(S->getLHS());
+    markRoot(S->getRHS());
+    return true;
+  }
+  bool VisitEnumConstantDecl(EnumConstantDecl *D) {
+    markRoot(D->getInitExpr());
+    return true;
+  }
+  bool VisitFieldDecl(FieldDecl *D) {
+    if (D->isBitField()) {
+      markRoot(D->getBitWidth());
+    }
+    return true;
+  }
+  bool VisitAlignedAttr(AlignedAttr *A) {
+    if (A->isAlignmentExpr()) {
+      markRoot(A->getAlignmentExpr());
+    }
+    return true;
+  }
+
+ private:
+  const ASTContext &Context;
+  llvm::DenseSet<const Decl *> AnalyzedBodies;
+  llvm::DenseMap<const VarDecl *, bool> Candidates;
+  llvm::DenseMap<const VarDecl *, llvm::SmallPtrSet<const DeclRefExpr *, 4>>
+      References;
+  llvm::DenseSet<const DeclRefExpr *> Reads;
+  // whether a constant expression already walked selects operands
+  llvm::DenseMap<const ConstantExpr *, bool> WalkedConstants;
+  // HasCandidate | IsCostly, per subexpression of a condition
+  enum : uint8_t { HasCandidate = 1, IsCostly = 2 };
+  llvm::DenseMap<const Stmt *, uint8_t> Traits;
+
+  bool isCandidate(const VarDecl *D) {
+    auto Known = Candidates.find(D);
+    if (Known != Candidates.end()) {
+      return Known->second;
+    }
+    bool IsCandidate = false;
+    if (D->isLocalVarDecl() && D->hasLocalStorage() && !D->isInvalidDecl() &&
+        !D->getDeclContext()->isDependentContext()) {
+      QualType T = D->getType();
+      const Expr *Init = D->getInit();
+      IsCandidate = T.isConstQualified() && !T.isVolatileQualified() &&
+                    T->isIntegralOrEnumerationType() && Init &&
+                    !Init->isValueDependent() &&
+                    D->isUsableInConstantExpressions(Context);
+    }
+    Candidates[D] = IsCandidate;
+    return IsCandidate;
+  }
+
+  // the converted arguments of a specialization of a function or variable
+  // template, chosen by clang
+  static const TemplateArgumentList *convertedTemplateArguments(
+      const ValueDecl *D) {
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
+      return Function->getTemplateSpecializationArgs();
+    }
+    if (const auto *Var = dyn_cast_or_null<VarTemplateSpecializationDecl>(D)) {
+      return &Var->getTemplateArgs();
+    }
+    return nullptr;
+  }
+
+  // A written argument reads its value when clang converted it to an integral
+  // template argument. The written arguments come first, in parameter order,
+  // and a parameter pack takes all the remaining ones.
+  void markConvertedTemplateArguments(ArrayRef<TemplateArgumentLoc> Written,
+                                      const TemplateArgumentList *Converted) {
+    if (!Converted) {
+      return;
+    }
+    unsigned Param = 0, Element = 0;
+    for (const TemplateArgumentLoc &Arg : Written) {
+      if (Param >= Converted->size()) {
+        return;
+      }
+      const TemplateArgument &Parameter = Converted->get(Param);
+      const TemplateArgument *Value = &Parameter;
+      if (Parameter.getKind() == TemplateArgument::Pack) {
+        ArrayRef<TemplateArgument> Elements = Parameter.pack_elements();
+        if (Element >= Elements.size()) {
+          return;
+        }
+        Value = &Elements[Element++];
+      } else {
+        ++Param;
+      }
+      if (Value->getKind() == TemplateArgument::Integral &&
+          Arg.getArgument().getKind() == TemplateArgument::Expression) {
+        markRoot(Arg.getSourceExpression());
+      }
+    }
+  }
+
+  // An array bound, a template argument, a condition, a label, an enumerator,
+  // a bit-field width or an alignment written as a glvalue is converted to its
+  // value, which reads it. [Known]: the truth value of [E], if known.
+  void markRoot(const Expr *E,
+                bool ValueIsConverted = true,
+                std::optional<bool> Known = std::nullopt) {
+    if (E && !E->isValueDependent() && !E->containsErrors()) {
+      markEvaluated(E, ValueIsConverted && E->isGLValue(), Known);
+    }
+  }
+
+  // Whether [E] holds a reference to a candidate, and whether folding it could
+  // cost more than its size: anything but literals, references, casts,
+  // arithmetic and the constant expressions clang already folded.
+  uint8_t traits(const Expr *E) {
+    auto Known = Traits.find(E);
+    if (Known != Traits.end()) {
+      return Known->second;
+    }
+    uint8_t Result = 0;
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+      const auto *D = dyn_cast<VarDecl>(Ref->getDecl());
+      if (D && isCandidate(D)) {
+        Result |= HasCandidate;
+      }
+    } else if (!isa<IntegerLiteral,
+                    CharacterLiteral,
+                    CXXBoolLiteralExpr,
+                    ParenExpr,
+                    CastExpr,
+                    UnaryOperator,
+                    BinaryOperator,
+                    ConstantExpr,
+                    UnaryExprOrTypeTraitExpr,
+                    SubstNonTypeTemplateParmExpr>(E)) {
+      Result |= IsCostly;
+    } else if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+      if (Cast->getCastKind() == CK_UserDefinedConversion ||
+          Cast->getCastKind() == CK_ConstructorConversion) {
+        Result |= IsCostly;
+      }
+    }
+    for (const Stmt *Child : E->children()) {
+      if (const auto *ChildExpr = dyn_cast_or_null<Expr>(Child)) {
+        Result |= traits(ChildExpr);
+      }
+    }
+    Traits[E] = Result;
+    return Result;
+  }
+
+  // Marks the reads of the condition [E], folded from its operands through
+  // `&&`, `||`, `!` and parentheses. Returns its value when known or when it is
+  // needed and cheap to fold: [NeedValue]: the caller needs it; [Known]: the
+  // value of [E], if known.
+  std::optional<bool> markCondition(const Expr *E,
+                                    bool NeedValue,
+                                    std::optional<bool> Known) {
+    E = E->IgnoreParens();
+    if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
+      if (Binary->isLogicalOp()) {
+        bool IsAnd = Binary->getOpcode() == BO_LAnd;
+        if (Known && *Known == IsAnd) {
+          // both operands were evaluated and have this value
+          markCondition(Binary->getLHS(), false, Known);
+          markCondition(Binary->getRHS(), false, Known);
+          return Known;
+        }
+        // the left operand decides whether the right one is evaluated, which
+        // only matters if the right one refers to a candidate
+        bool Decides = traits(Binary->getRHS()) & HasCandidate;
+        std::optional<bool> LHS =
+            markCondition(Binary->getLHS(), NeedValue || Decides, std::nullopt);
+        if (!LHS || *LHS != IsAnd) {
+          // unknown, or short-circuited: the right operand is not evaluated
+          return LHS ? LHS : Known;
+        }
+        return markCondition(Binary->getRHS(), NeedValue, Known);
+      }
+    } else if (const auto *Unary = dyn_cast<UnaryOperator>(E)) {
+      if (Unary->getOpcode() == UO_LNot) {
+        std::optional<bool> Operand =
+            markCondition(Unary->getSubExpr(),
+                          NeedValue,
+                          Known ? std::optional<bool>(!*Known) : std::nullopt);
+        return Operand ? std::optional<bool>(!*Operand) : std::nullopt;
+      }
+    }
+    bool Selects = markEvaluated(E, false, Known);
+    if (Known || !NeedValue || Selects || (traits(E) & IsCostly)) {
+      return Known;
+    }
+    bool Value;
+    if (E->EvaluateAsBooleanCondition(
+            Value, Context, /*InConstantContext=*/true)) {
+      return Value;
+    }
+    return std::nullopt;
+  }
+
+  // Marks the reads of the evaluated expression [E]; [IsRead]: the value of the
+  // glvalue [E] is read; [Known]: the truth value of [E], if known. Returns
+  // whether [E] contains an operator that selects which of its operands are
+  // evaluated.
+  bool markEvaluated(const Expr *E,
+                     bool IsRead,
+                     std::optional<bool> Known = std::nullopt) {
+    if (!E) {
+      return false;
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+      if (IsRead) {
+        Reads.insert(Ref);
+      }
+      return false;
+    }
+    if (const auto *Paren = dyn_cast<ParenExpr>(E)) {
+      return markEvaluated(Paren->getSubExpr(), IsRead, Known);
+    }
+    if (const auto *Constant = dyn_cast<ConstantExpr>(E)) {
+      auto Walked = WalkedConstants.find(Constant);
+      if (Walked != WalkedConstants.end()) {
+        return Walked->second;
+      }
+      // the truth value clang stored for a condition
+      if (Constant->getType()->isBooleanType() &&
+          Constant->getResultStorageKind() != ConstantResultStorageKind::None) {
+        APValue Value = Constant->getAPValueResult();
+        if (Value.isInt()) {
+          Known = Value.getInt().getBoolValue();
+        }
+      }
+      bool Selects = markEvaluated(Constant->getSubExpr(), IsRead, Known);
+      WalkedConstants[Constant] = Selects;
+      return Selects;
+    }
+    if (const auto *Full = dyn_cast<FullExpr>(E)) {
+      return markEvaluated(Full->getSubExpr(), IsRead, Known);
+    }
+    if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+      const Expr *Sub = Cast->getSubExpr();
+      if (Cast->getCastKind() == CK_LValueToRValue) {
+        return markEvaluated(Sub, true);
+      }
+      if (Sub->isPRValue()) {
+        return markEvaluated(Sub, false);
+      }
+      return Cast->isGLValue() && markEvaluated(Sub, IsRead);
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(E)) {
+      switch (Unary->getOpcode()) {
+      case UO_LNot:
+        return markEvaluated(Unary->getSubExpr(),
+                             false,
+                             Known ? std::optional<bool>(!*Known)
+                                   : std::nullopt);
+      case UO_Plus:
+      case UO_Minus:
+      case UO_Not:
+        return markEvaluated(Unary->getSubExpr(), false);
+      default:
+        return false;
+      }
+    }
+    if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
+      if (Binary->isLogicalOp()) {
+        markCondition(Binary, false, Known);
+        return true;
+      }
+      if (Binary->isAssignmentOp() || Binary->isPtrMemOp()) {
+        return false;
+      }
+      bool LHS = markEvaluated(Binary->getLHS(), false);
+      bool RHS =
+          markEvaluated(Binary->getRHS(), Binary->isCommaOp() ? IsRead : false);
+      return LHS || RHS;
+    }
+    if (const auto *Cond = dyn_cast<ConditionalOperator>(E)) {
+      bool Decides = (traits(Cond->getTrueExpr()) & HasCandidate) ||
+                     (traits(Cond->getFalseExpr()) & HasCandidate);
+      if (std::optional<bool> Value =
+              markCondition(Cond->getCond(), Decides, std::nullopt)) {
+        markEvaluated(*Value ? Cond->getTrueExpr() : Cond->getFalseExpr(),
+                      IsRead);
+      }
+      return true;
+    }
+    if (const auto *Choose = dyn_cast<ChooseExpr>(E)) {
+      if (Choose->isConditionDependent()) {
+        return false;
+      }
+      bool Condition = markEvaluated(Choose->getCond(), false);
+      bool Chosen = markEvaluated(Choose->getChosenSubExpr(), IsRead);
+      return Condition || Chosen;
+    }
+    if (const auto *Generic = dyn_cast<GenericSelectionExpr>(E)) {
+      return !Generic->isResultDependent() &&
+             markEvaluated(Generic->getResultExpr(), IsRead);
+    }
+    if (const auto *Call = dyn_cast<CallExpr>(E)) {
+      // a builtin need not evaluate its arguments
+      bool Selects = false;
+      if (!Call->getBuiltinCallee()) {
+        for (const Expr *Arg : Call->arguments()) {
+          Selects |= markEvaluated(Arg, false);
+        }
+      }
+      return Selects;
+    }
+    if (const auto *Subst = dyn_cast<SubstNonTypeTemplateParmExpr>(E)) {
+      return markEvaluated(Subst->getReplacement(), IsRead);
+    }
+    if (const auto *Temp = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      return markEvaluated(Temp->getSubExpr(), false);
+    }
+    return false;
+  }
+};
+
 typedef ATDWriter::JsonWriter<raw_ostream> JsonWriter;
 
 template <class ATDWriter = JsonWriter>
@@ -344,6 +781,8 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
 
   NamePrinter<ATDWriter> NamePrint;
 
+  ConstantEvaluatedReads ConstantReads;
+
  public:
   ASTExporter(raw_ostream &OS,
               ASTContext &Context,
@@ -368,7 +807,8 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
         ExaminedFinalLineStart(~0U),
         ExaminedValid(false),
         FC(0),
-        NamePrint(Context.getSourceManager(), OF) {}
+        NamePrint(Context.getSourceManager(), OF),
+        ConstantReads(Context) {}
 
   void dumpDecl(const Decl *D);
   void dumpStmt(const Stmt *S);
@@ -2030,6 +2470,7 @@ int ASTExporter<ATDWriter>::VarDeclTupleSize() {
 //@atd   ?init_expr : stmt option;
 //@atd   ~is_init_expr_cxx11_constant: bool;
 //@atd   ?parm_index_in_function : int option;
+//@atd   ~is_only_read_by_constant_evaluation : bool;
 //@atd } <ocaml field_prefix="vdi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
@@ -2052,11 +2493,14 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
   const ParmVarDecl *ParmDecl = dyn_cast<ParmVarDecl>(D);
   bool HasParmIndex = (bool)ParmDecl;
   bool isInitExprCXX11ConstantExpr = false;
-  ObjectScope Scope(OF,
-                    IsGlobal + IsExtern + IsStatic + IsStaticLocal +
-                        IsStaticDataMember + IsThreadLocal + IsConstexpr +
-                        IsInitICE + HasInit + HasParmIndex +
-                        isInitExprCXX11ConstantExpr);
+  // a local constant whose every reference is a read by constant evaluation
+  bool IsOnlyReadByConstantEvaluation =
+      ConstantReads.isOnlyReadByConstantEvaluation(D);
+  ObjectScope Scope(
+      OF,
+      IsGlobal + IsExtern + IsStatic + IsStaticLocal + IsStaticDataMember +
+          IsThreadLocal + IsConstexpr + IsInitICE + HasInit + HasParmIndex +
+          isInitExprCXX11ConstantExpr + IsOnlyReadByConstantEvaluation);
 
   OF.emitFlag("is_global", IsGlobal);
   OF.emitFlag("is_extern", IsExtern);
@@ -2075,6 +2519,8 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
     OF.emitTag("parm_index_in_function");
     OF.emitInteger(ParmDecl->getFunctionScopeIndex());
   }
+  OF.emitFlag("is_only_read_by_constant_evaluation",
+              IsOnlyReadByConstantEvaluation);
 }
 
 //@atd #define var_decl_tuple declarator_decl_tuple * var_decl_info

@@ -21,7 +21,7 @@ int instanciateTemplateBad() {
   return 0;
 }
 
-void instanciateTemplateConstOk_FP() {
+void instanciateTemplateConstOk() {
   const int foo = 7;
   X<foo> x;
   x.isZeroBad();

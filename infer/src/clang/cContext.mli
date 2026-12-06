@@ -67,6 +67,9 @@ type t =
   ; globals: GlobalSet.t  (** the global variables recorded in [procdesc] by [add_global] *)
   ; vars_in_discarded_branches: Mangled.Set.t ref
         (** local variables referenced in the discarded, untranslated branch of an [if constexpr] *)
+  ; constants_read_only_by_constant_evaluation: Mangled.Set.t ref
+        (** the translated local constants that clang reports are only ever read by constant
+            evaluation, such as an array bound or a [static_assert], which leaves no read in SIL *)
   ; has_unmodeled_init_list: bool ref
         (** whether the procedure brace-initializes a value of a type that is not modeled, e.g. a
             vector *)
