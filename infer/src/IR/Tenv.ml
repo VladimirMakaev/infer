@@ -623,11 +623,18 @@ let rec is_trivially_copyable tenv {Typ.desc} =
       false
 
 
-(** Whether a value of this type owns nothing outside itself: no field is a pointer or a reference,
-    and no field, base or array element is a class that holds one. Moving such a value can only copy
-    it, so a copy of it has no cheaper alternative. A class whose definition the type environment
-    does not have may own anything, so it is not pointer-free. *)
-let is_pointer_free tenv typ =
+(** Whether a value of this type owns nothing outside itself: no field is a pointer, and no field,
+    base or array element is a class that holds one. Moving such a value can only copy it, so a copy
+    of it has no cheaper alternative. A class the type environment has no definition for may own
+    anything, so it is not pointer-free.
+
+    [skip_reference_members] is for a copy constructor, whose source has the type of the copy. It
+    binds a reference member to the same referent, as the move constructor does, so the member costs
+    an address and is not counted, assuming it neither owns nor counts its referent. A copy
+    assignment cannot rebind a reference, and the class's own [operator=] may assign through it,
+    copying the referent where a move assignment could move it; a converting constructor, such as an
+    optional's from another type, may read through it too. There a reference is a pointer. *)
+let is_pointer_free tenv ~skip_reference_members typ =
   let rec aux visited {Typ.desc} =
     match desc with
     | Tint _ | Tfloat _ | Tvoid ->
@@ -646,7 +653,9 @@ let is_pointer_free tenv typ =
            names in [supers] without recording a struct for it, which is every fixed-size Eigen
            matrix. *)
         Option.exists (lookup tenv name) ~f:(fun {Struct.fields; dummy} ->
-            (not dummy) && List.for_all fields ~f:(fun ({typ} : Struct.field) -> aux visited typ) )
+            (not dummy)
+            && List.for_all fields ~f:(fun ({typ} : Struct.field) ->
+                (skip_reference_members && Typ.is_reference typ) || aux visited typ ) )
   in
   aux Typ.Name.Set.empty typ
 
