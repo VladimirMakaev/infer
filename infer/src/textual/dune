@@ -8,7 +8,7 @@
  (public_name infer.Textuallib)
  (flags
   (:standard -open IStdlib -open IBase -open IR))
- (libraries core zarith IStdlib IBase IR menhirLib sedlex sedlex.ppx)
+ (libraries core zarith IStdlib IBase IR menhirLib sedlex)
  (preprocess
   (pps
    ppx_compare
