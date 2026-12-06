@@ -786,6 +786,119 @@ let mark_written_copy ~address astate astate_n =
               else astate_n ) )
 
 
+(* Whether a reference to an object invalidated this way dangles. The end of a temporary's scope
+   does not count: a reference that binds the temporary directly extends its lifetime, and the
+   scope end does not say whether the binding would be direct; a named variable outlives the copies
+   declared in its scope. Nor do the marks of null values, of end iterators and of positions
+   outside a view, which do not end an object. Only an invalidation of the address of the source
+   itself is seen: a model that marks some other value does not count. *)
+let reference_to_invalidated_dangles (invalidation : Invalidation.t) =
+  match invalidation with
+  | CFree
+  | CppDelete
+  | CppDeleteArray
+  | CppDestructedInPlace
+  | FClose _
+  | OptionalEmpty
+  | StdVector _
+  | StdString _
+  | CppMap _
+  | StdContainer _ ->
+      true
+  | ComparedToNullInThisProcedure _
+  | ConstantDereference _
+  | EndIterator
+  | GoneOutOfScope _
+  | HandedOverToStream _
+  | OutOfBounds _ ->
+      false
+
+
+(* A copy into a variable is reported with the advice to bind a reference to its source instead.
+   Where the instruction reads such a copy after the source was invalidated, e.g. by a [push_back]
+   on the vector holding it, that reference would dangle, so record it. A read is of what a load
+   address or a call argument designates on this path, so a read through a reference or a pointer
+   to the copy, or to one of its fields, counts too. Not reads: storing the address of the copy, the
+   loads into [_] that only keep a variable alive until its destructor, the destructor itself, and
+   an argument that the summary of the callee shows it never accesses. *)
+let mark_copies_read_after_source_invalidated ~callee_ignores_actual (instr : Sil.instr) astate
+    astate_n =
+  let reads =
+    match instr with
+    | Load {id; e} when not (Ident.is_none id) ->
+        [(e, None)]
+    | Call (_, (Const (Cfun callee) | Closure {name= callee}), _, _, _)
+      when Procname.is_destructor callee ->
+        []
+    | Call (_, call_exp, actuals, _, _) ->
+        let callee =
+          match call_exp with
+          | Const (Cfun callee) | Closure {name= callee} ->
+              Some callee
+          | _ ->
+              None
+        in
+        List.mapi actuals ~f:(fun index (actual, _) ->
+            (actual, Option.map callee ~f:(fun callee -> (callee, index))) )
+    | Load _ | Store _ | Prune _ | Metadata _ ->
+        []
+  in
+  if List.is_empty reads || not (NonDisjDomain.has_unmodified_copy_into_var astate_n) then astate_n
+  else
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let source_dangles copy =
+      let open IOption.Let_syntax in
+      (let* source = AddressAttributes.get_source_origin_of_copy copy astate in
+       let+ attrs = AddressAttributes.find_opt `Post source astate in
+       Attributes.get_invalid attrs
+       |> Option.exists ~f:(fun (invalidation, _) -> reference_to_invalidated_dangles invalidation)
+      )
+      |> Option.value ~default:false
+    in
+    (* the copies whose source is gone, each with the addresses of the copy and of its fields *)
+    let dangling =
+      NonDisjDomain.get_unmodified_copy_vars astate_n
+      |> List.filter_map ~f:(fun var ->
+          if not (is_copy_into_local var) then None
+          else
+            Stack.find_opt var astate
+            |> Option.bind ~f:(fun vo ->
+                let copy = ValueOrigin.value vo in
+                if not (source_dangles copy) then None
+                else
+                  let parts =
+                    AbductiveDomain.reachable_addresses_from (Seq.return copy)
+                      ~edge_filter:(function
+                        | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+                      astate `Post
+                    |> AbstractValue.Set.map get_repr
+                  in
+                  Some (var, parts) ) )
+    in
+    if List.is_empty dangling then astate_n
+    else
+      let designated exp =
+        Sequence.append
+          ( Exp.program_vars exp
+          |> Sequence.filter_map ~f:(fun pvar ->
+              Stack.find_opt (Var.of_pvar pvar) astate |> Option.map ~f:ValueOrigin.value ) )
+          ( Exp.free_vars exp
+          |> Sequence.filter_map ~f:(fun id ->
+              PulseOperations.read_id id astate |> Option.map ~f:fst ) )
+        |> Sequence.map ~f:get_repr |> Sequence.to_list
+      in
+      List.fold reads ~init:astate_n ~f:(fun astate_n (exp, call_argument) ->
+          let addresses = designated exp in
+          List.fold dangling ~init:astate_n ~f:(fun astate_n (var, parts) ->
+              if
+                List.exists addresses ~f:(fun address -> AbstractValue.Set.mem address parts)
+                && not
+                     (Option.exists call_argument ~f:(fun (callee, index) ->
+                          callee_ignores_actual callee index ) )
+              then NonDisjDomain.mark_copy_read_after_source_invalidated var astate_n
+              else astate_n ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

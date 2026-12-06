@@ -2854,6 +2854,42 @@ module PulseTransferFunctions = struct
           ([ContinueProgram astate], path, astate_n) )
 
 
+  (* Whether the summary of [callee] shows that no path through it accesses what its argument number
+     [index] points to: the value of that formal has no edge and no validity requirement in any
+     precondition. [false] when there is no summary to tell, e.g. for a model or an unknown call. *)
+  let callee_ignores_actual
+      ({InterproceduralAnalysis.analyze_dependency} : _ InterproceduralAnalysis.t) callee index =
+    match (IRAttributes.load callee, analyze_dependency callee) with
+    | Some {ProcAttributes.formals}, Ok {PulseSummary.main= {pre_post_list= _ :: _ as pre_posts}}
+      -> (
+      match List.nth formals index with
+      | None ->
+          false
+      | Some (name, _, _) ->
+          let formal = Var.of_pvar (Pvar.mk name callee) in
+          List.for_all pre_posts ~f:(fun (exec_state : ExecutionDomain.summary) ->
+              let astate =
+                match exec_state with
+                | ContinueProgram astate | ExceptionRaised astate ->
+                    astate
+                | Stopped exec ->
+                    ExecutionDomain.summary_of_stopped_execution exec
+              in
+              let {BaseDomain.stack; heap; attrs} = AbductiveDomain.Summary.get_pre astate in
+              match UnsafeStack.find_opt formal stack with
+              | None ->
+                  true
+              | Some slot -> (
+                match UnsafeMemory.find_edge_opt (ValueOrigin.value slot) Dereference heap with
+                | None ->
+                    true
+                | Some (value, _) ->
+                    Option.is_none (UnsafeMemory.find_opt value heap)
+                    && Option.is_none (UnsafeAttributes.get_must_be_valid value attrs) ) ) )
+    | _ ->
+        false
+
+
   let exec_instr_with_oom_protection_and_path_update ~limit ((astate, path), astate_n) analysis_data
       cfg_node instr : DisjDomain.t list * NonDisjDomain.t =
     let heap_size = heap_size () in
@@ -2870,6 +2906,15 @@ module PulseTransferFunctions = struct
         raise_notrace AboutToOOM
     | _ ->
         () ) ;
+    let astate_n =
+      match astate with
+      | ContinueProgram astate ->
+          PulseNonDisjunctiveOperations.mark_copies_read_after_source_invalidated
+            ~callee_ignores_actual:(callee_ignores_actual analysis_data)
+            instr astate astate_n
+      | ExceptionRaised _ | Stopped _ ->
+          astate_n
+    in
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in
