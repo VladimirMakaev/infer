@@ -9,11 +9,11 @@
 .source_file = "return_var.c" @?
 
 define select(x: int) : int { @[13:1]
-  #node_4: @[13:28]
+  #node_4 .stmt = "BinaryOperatorStmt", "GT": @[13:28]
       n0:int = load &x @[13:28]
       jmp node_5, node_6 @[13:28]
       
-  #node_3: @[13:28]
+  #node_3 .join: @[13:28]
       jmp node_9 @[13:28]
       
   #node_5: @[13:28]
@@ -24,15 +24,15 @@ define select(x: int) : int { @[13:1]
       prune .false .bexp __sil_lnot(__sil_gt(n0, 0)) @[13:28]
       jmp node_8 @[13:28]
       
-  #node_7: @[13:28]
+  #node_7 .stmt = "ConditionalStmtBranch": @[13:28]
       store &return <- 1:int @[13:28]
       jmp node_3 @[13:28]
       
-  #node_8: @[13:28]
+  #node_8 .stmt = "ConditionalStmtBranch": @[13:28]
       store &return <- 2:int @[13:28]
       jmp node_3 @[13:28]
       
-  #node_9: @[13:21]
+  #node_9 .stmt = "ReturnStmt": @[13:21]
       jmp  @[13:21]
       
 } @[13:43]

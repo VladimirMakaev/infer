@@ -10,22 +10,22 @@
 
 define sum(n: int) : int { @[8:1]
   local `i{86105b97dba85d4c159ac6f3d900c978}`: int, `s{5b686c19c1e61c1c6332ce541cf19f7b}`: int
-  #node_12: @[9:3]
+  #node_12 .stmt = "DeclStmt": @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&`s{5b686c19c1e61c1c6332ce541cf19f7b}`, <int>) @[9:3]
       store &`s{5b686c19c1e61c1c6332ce541cf19f7b}` <- 0:int @[9:3]
       jmp node_11 @[9:3]
       
-  #node_3: @[15:3]
+  #node_3 .stmt = "ReturnStmt": @[15:3]
       n0:int = load &`s{5b686c19c1e61c1c6332ce541cf19f7b}` @[15:10]
       jmp node_4 @[15:10]
       
-  #node_4: @[15:3]
+  #node_4 .stmt = "ReturnStmt": @[15:3]
       ret n0 @[15:3]
       
-  #node_5: @[11:3]
+  #node_5 .join: @[11:3]
       jmp node_6 @[11:3]
       
-  #node_6: @[11:10]
+  #node_6 .stmt = "BinaryOperatorStmt", "LT": @[11:10]
       n1:int = load &`i{86105b97dba85d4c159ac6f3d900c978}` @[11:10]
       n2:int = load &n @[11:14]
       jmp node_7, node_8 @[11:14]
@@ -38,18 +38,18 @@ define sum(n: int) : int { @[8:1]
       prune .false .while __sil_lnot(__sil_lt(n1, n2)) @[11:10]
       jmp node_3 @[11:10]
       
-  #node_9: @[13:5]
+  #node_9 .stmt = "BinaryOperatorStmt", "Assign": @[13:5]
       n3:int = load &`i{86105b97dba85d4c159ac6f3d900c978}` @[13:9]
       store &`i{86105b97dba85d4c159ac6f3d900c978}` <- __sil_plusa_int(n3, 1):int @[13:5]
       jmp node_5 @[13:5]
       
-  #node_10: @[12:5]
+  #node_10 .stmt = "BinaryOperatorStmt", "Assign": @[12:5]
       n4:int = load &`s{5b686c19c1e61c1c6332ce541cf19f7b}` @[12:9]
       n5:int = load &`i{86105b97dba85d4c159ac6f3d900c978}` @[12:13]
       store &`s{5b686c19c1e61c1c6332ce541cf19f7b}` <- __sil_plusa_int(n4, n5):int @[12:5]
       jmp node_9 @[12:5]
       
-  #node_11: @[10:3]
+  #node_11 .stmt = "DeclStmt": @[10:3]
       _ = __sil_metadata_variable_lifetime_begins(&`i{86105b97dba85d4c159ac6f3d900c978}`, <int>) @[10:3]
       store &`i{86105b97dba85d4c159ac6f3d900c978}` <- 0:int @[10:3]
       jmp node_5 @[10:3]

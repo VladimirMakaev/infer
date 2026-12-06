@@ -1282,7 +1282,8 @@ module NodeBridge = struct
     in
     let last_loc = Node.get_last_loc node |> LocationBridge.of_sil in
     let label_loc = Node.get_loc node |> LocationBridge.of_sil in
-    {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc}
+    let attributes = TextualSil.NodeKindAttributes.of_sil (Node.get_kind node) in
+    {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc; attributes}
 end
 
 (* the SIL annotations of a C procedure's result and formals, clang's nullability ([Nonnull],

@@ -10,20 +10,20 @@
 
 define local_vars(a: int) : int { @[10:1]
   local `c{3336a6c05e0ab7890f0cff90e5945d03}`: int, `b{055f8457c3f195e6b9c03ca170dad44b}`: int
-  #node_6: @[11:3]
+  #node_6 .stmt = "DeclStmt": @[11:3]
       _ = __sil_metadata_variable_lifetime_begins(&`b{055f8457c3f195e6b9c03ca170dad44b}`, <int>) @[11:3]
       n2:int = load &a @[11:11]
       store &`b{055f8457c3f195e6b9c03ca170dad44b}` <- __sil_plusa_int(n2, 1):int @[11:3]
       jmp node_5 @[11:3]
       
-  #node_3: @[13:3]
+  #node_3 .stmt = "ReturnStmt": @[13:3]
       n0:int = load &`c{3336a6c05e0ab7890f0cff90e5945d03}` @[13:10]
       jmp node_4 @[13:10]
       
-  #node_4: @[13:3]
+  #node_4 .stmt = "ReturnStmt": @[13:3]
       ret n0 @[13:3]
       
-  #node_5: @[12:3]
+  #node_5 .stmt = "DeclStmt": @[12:3]
       _ = __sil_metadata_variable_lifetime_begins(&`c{3336a6c05e0ab7890f0cff90e5945d03}`, <int>) @[12:3]
       n1:int = load &`b{055f8457c3f195e6b9c03ca170dad44b}` @[12:11]
       store &`c{3336a6c05e0ab7890f0cff90e5945d03}` <- __sil_mult_int(n1, 2):int @[12:3]
@@ -32,12 +32,12 @@ define local_vars(a: int) : int { @[10:1]
 } @[14:1]
 
 define add(x: int, y: int) : int { @[8:1]
-  #node_3: @[8:25]
+  #node_3 .stmt = "ReturnStmt": @[8:25]
       n0:int = load &x @[8:32]
       n1:int = load &y @[8:36]
       jmp node_4 @[8:36]
       
-  #node_4: @[8:25]
+  #node_4 .stmt = "ReturnStmt": @[8:25]
       ret __sil_plusa_int(n0, n1) @[8:25]
       
 } @[8:39]

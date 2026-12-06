@@ -22,38 +22,38 @@ define .plain_name = "Point" .implicit .access = "public" Point.`Point{564036218
 } @[8:8]
 
 define .plain_name = "sum" .access = "public" Point.`sum(14090162625473487274)`(this: *Point) : int { @[11:3]
-  #node_3: @[11:15]
+  #node_3 .stmt = "ReturnStmt": @[11:15]
       n0:*Point = load &this @[11:22]
       n1:int = load n0.Point.x @[11:22]
       n2:*Point = load &this @[11:26]
       n3:int = load n2.Point.y @[11:26]
       jmp node_4 @[11:26]
       
-  #node_4: @[11:15]
+  #node_4 .stmt = "ReturnStmt": @[11:15]
       ret __sil_plusa_int(n1, n3) @[11:15]
       
 } @[11:29]
 
 define .plain_name = "use_method" `use_method{14631690022531332422}`() : int { @[14:1]
   local `p{bcef933a49ab6f1a49016d9df254fa32}`: Point
-  #node_7: @[15:3]
+  #node_7 .stmt = "DeclStmt": @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{bcef933a49ab6f1a49016d9df254fa32}`, <Point>) @[15:3]
       n2 = Point.`Point{5640362180579640987}`(&`p{bcef933a49ab6f1a49016d9df254fa32}`) @[15:9]
       jmp node_6 @[15:9]
       
-  #node_3: @[18:3]
+  #node_3 .stmt = "ReturnStmt": @[18:3]
       n0:Point = load &`p{bcef933a49ab6f1a49016d9df254fa32}` @[18:10]
       n1 = Point.`sum(14090162625473487274)`(&`p{bcef933a49ab6f1a49016d9df254fa32}`) @[18:10]
       jmp node_4 @[18:10]
       
-  #node_4: @[18:3]
+  #node_4 .stmt = "ReturnStmt": @[18:3]
       ret n1 @[18:3]
       
-  #node_5: @[17:3]
+  #node_5 .stmt = "BinaryOperatorStmt", "Assign": @[17:3]
       store &`p{bcef933a49ab6f1a49016d9df254fa32}`.Point.y <- 2:int @[17:3]
       jmp node_3 @[17:3]
       
-  #node_6: @[16:3]
+  #node_6 .stmt = "BinaryOperatorStmt", "Assign": @[16:3]
       store &`p{bcef933a49ab6f1a49016d9df254fa32}`.Point.x <- 1:int @[16:3]
       jmp node_5 @[16:3]
       

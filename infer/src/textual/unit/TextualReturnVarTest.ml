@@ -179,7 +179,7 @@ let%expect_test "a result stored before the join keeps the native CFG" =
     round trip:
       0 start [] -> [1 5]
       1 prune [load; prune; return := 1] -> [2]
-      2 stmt [] -> [3]
+      2 join [] -> [3]
       3 stmt [] -> [4]
       4 exit [] -> []
       5 prune [load; prune; return := 2] -> [2]

@@ -898,7 +898,11 @@ module Node : sig
     ; last: Terminator.t
     ; instrs: Instr.t list
     ; last_loc: Location.t  (** location of last instruction in file *)
-    ; label_loc: Location.t  (** location of label in file *) }
+    ; label_loc: Location.t  (** location of label in file *)
+    ; attributes: Attr.t list
+          (** the kind of a node translated from SIL, after its label, when it is not a method body:
+              [#b3 .join:], [#b4 .stmt = "ConditionalStmtBranch":] (see
+              [TextualSil.NodeKindAttributes]) *) }
   [@@deriving equal]
 
   module Set : Stdlib.Set.S with type elt = t

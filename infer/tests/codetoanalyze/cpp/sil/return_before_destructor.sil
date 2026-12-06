@@ -25,7 +25,7 @@ type Guard = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" {
 p: *int}
 
 define .plain_name = "~Guard" .access = "public" Guard.`~Guard(2123778645303880203)`(this: *Guard) : void { @[15:3]
-  #node_3: @[15:13]
+  #node_3 .stmt = "Destruction", "DestrVirtualBase": @[15:13]
       n0:*Guard = load &this @[15:13]
       n1:Guard = load n0 @[15:13]
       n2 = .injected Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(n0) @[15:13]
@@ -40,7 +40,7 @@ define .plain_name = "__infer_inner_destructor_~Guard" .access = "public" Guard.
 } @[15:13]
 
 define .plain_name = "~Bump" .access = "public" Bump.`~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
-  #node_3: @[20:21]
+  #node_3 .stmt = "Destruction", "DestrVirtualBase": @[20:21]
       n0:*Bump = load &this @[20:21]
       n1:Bump = load n0 @[20:21]
       n2 = .injected Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(n0) @[20:21]
@@ -49,7 +49,7 @@ define .plain_name = "~Bump" .access = "public" Bump.`~Bump(2927478056424275975)
 } @[20:21]
 
 define .plain_name = "__infer_inner_destructor_~Bump" .access = "public" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(this: *Bump) : void { @[20:3]
-  #node_3: @[20:13]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[20:13]
       n2:*Bump = load &this @[20:14]
       n3:*int = load n2.Bump.p @[20:14]
       store n3 <- 7:int @[20:13]
@@ -59,18 +59,18 @@ define .plain_name = "__infer_inner_destructor_~Bump" .access = "public" Bump.`_
 
 define .plain_name = "touch_with_guard" `touch_with_guard{1644299996118656378}`(p: *int) : void { @[28:1]
   local `g{27a224a5713514926eb784e8b62038fd}`: Guard
-  #node_5: @[29:3]
+  #node_5 .stmt = "DeclStmt": @[29:3]
       _ = __sil_metadata_variable_lifetime_begins(&`g{27a224a5713514926eb784e8b62038fd}`, <Guard>) @[29:3]
       n4:*int = load &p @[29:11]
       store &`g{27a224a5713514926eb784e8b62038fd}`.Guard.p <- n4:*int @[29:10]
       jmp node_4 @[29:10]
       
-  #node_3: @[31:1]
+  #node_3 .stmt = "Destruction", "DestrScope": @[31:1]
       n0:Guard = load &`g{27a224a5713514926eb784e8b62038fd}` @[31:1]
       n1 = .injected Guard.`~Guard(2123778645303880203)`(&`g{27a224a5713514926eb784e8b62038fd}`) @[31:1]
       ret null @[31:1]
       
-  #node_4: @[30:3]
+  #node_4 .stmt = "BinaryOperatorStmt", "Assign": @[30:3]
       n3:*int = load &p @[30:4]
       store n3 <- 0:int @[30:3]
       jmp node_3 @[30:3]
@@ -79,27 +79,27 @@ define .plain_name = "touch_with_guard" `touch_with_guard{1644299996118656378}`(
 
 define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p: *int) : int { @[38:1]
   local `g{c819c660220a585c490280c854e82ee9}`: Guard
-  #node_10: @[39:3]
+  #node_10 .stmt = "DeclStmt": @[39:3]
       _ = __sil_metadata_variable_lifetime_begins(&`g{c819c660220a585c490280c854e82ee9}`, <Guard>) @[39:3]
       n9:*int = load &p @[39:11]
       store &`g{c819c660220a585c490280c854e82ee9}`.Guard.p <- n9:*int @[39:10]
       jmp node_6 @[39:10]
       
-  #node_3: @[43:3]
+  #node_3 .stmt = "ReturnStmt": @[43:3]
       n0:*int = load &p @[43:11]
       n1:int = load n0 @[43:10]
       jmp node_4 @[43:10]
       
-  #node_4: @[43:3]
+  #node_4 .stmt = "ReturnStmt": @[43:3]
       store &return <- n1:int @[43:3]
       n2:Guard = load &`g{c819c660220a585c490280c854e82ee9}` @[43:11]
       n3 = .injected Guard.`~Guard(2123778645303880203)`(&`g{c819c660220a585c490280c854e82ee9}`) @[43:11]
       jmp  @[43:11]
       
-  #node_5: @[40:3]
+  #node_5 .join: @[40:3]
       jmp node_3 @[40:3]
       
-  #node_6: @[40:7]
+  #node_6 .stmt = "BinaryOperatorStmt", "EQ": @[40:7]
       n5:*int = load &p @[40:7]
       jmp node_7, node_8 @[40:7]
       
@@ -107,7 +107,7 @@ define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p
       prune __sil_eq(n5, null) @[40:7]
       jmp node_9 @[40:7]
       
-  #node_9: @[41:5]
+  #node_9 .stmt = "ObjCCPPThrow": @[41:5]
       n6 = __infer_objc_cpp_throw(1) @[41:5]
       jmp node_5 @[41:5]
       
@@ -119,16 +119,16 @@ define .plain_name = "throw_or_return" `throw_or_return{16930823010891996810}`(p
 
 define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}`(x: int) : int { @[33:1]
   local `b{31e46cda994acfaa51779a6bf3a18d10}`: Bump
-  #node_5: @[34:3]
+  #node_5 .stmt = "DeclStmt": @[34:3]
       _ = __sil_metadata_variable_lifetime_begins(&`b{31e46cda994acfaa51779a6bf3a18d10}`, <Bump>) @[34:3]
       store &`b{31e46cda994acfaa51779a6bf3a18d10}`.Bump.p <- &x:*int @[34:9]
       jmp node_3 @[34:9]
       
-  #node_3: @[35:3]
+  #node_3 .stmt = "ReturnStmt": @[35:3]
       n0:int = load &x @[35:10]
       jmp node_4 @[35:10]
       
-  #node_4: @[35:3]
+  #node_4 .stmt = "ReturnStmt": @[35:3]
       store &return <- n0:int @[35:3]
       n1:Bump = load &`b{31e46cda994acfaa51779a6bf3a18d10}` @[35:10]
       n2 = .injected Bump.`~Bump(2927478056424275975)`(&`b{31e46cda994acfaa51779a6bf3a18d10}`) @[35:10]
@@ -138,18 +138,18 @@ define .plain_name = "saved_before_bump" `saved_before_bump{7877182269032606095}
 
 define .plain_name = "read_with_guard" `read_with_guard{6266961928683738430}`(p: *int) : int { @[23:1]
   local `g{f82f30466fb3d0397c8662c503cd5007}`: Guard
-  #node_5: @[24:3]
+  #node_5 .stmt = "DeclStmt": @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&`g{f82f30466fb3d0397c8662c503cd5007}`, <Guard>) @[24:3]
       n5:*int = load &p @[24:11]
       store &`g{f82f30466fb3d0397c8662c503cd5007}`.Guard.p <- n5:*int @[24:10]
       jmp node_3 @[24:10]
       
-  #node_3: @[25:3]
+  #node_3 .stmt = "ReturnStmt": @[25:3]
       n0:*int = load &p @[25:11]
       n1:int = load n0 @[25:10]
       jmp node_4 @[25:10]
       
-  #node_4: @[25:3]
+  #node_4 .stmt = "ReturnStmt": @[25:3]
       store &return <- n1:int @[25:3]
       n2:Guard = load &`g{f82f30466fb3d0397c8662c503cd5007}` @[25:11]
       n3 = .injected Guard.`~Guard(2123778645303880203)`(&`g{f82f30466fb3d0397c8662c503cd5007}`) @[25:11]

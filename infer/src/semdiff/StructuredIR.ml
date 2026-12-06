@@ -55,7 +55,8 @@ let mk_node ~label ~instrs ~last =
   ; last
   ; instrs
   ; last_loc= T.Location.Unknown
-  ; label_loc= T.Location.Unknown }
+  ; label_loc= T.Location.Unknown
+  ; attributes= [] }
 
 
 let mk_jump label = T.Terminator.Jump [{label; ssa_args= []}]

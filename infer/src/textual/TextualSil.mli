@@ -37,6 +37,13 @@ module PruneAttributes : sig
       kind of the condition unless it is an [if] *)
 end
 
+module NodeKindAttributes : sig
+  val of_sil : Procdesc.Node.nodekind -> Textual.Attr.t list
+  (** the attributes printed on the label of a SIL node: none for a method body, a prune, the start
+      or the exit node; [.join], [.skip = "reason"], or [.stmt = "Kind"] with the kind's argument as
+      a second value *)
+end
+
 val dump_module : show_location:bool -> filename:string -> Textual.Module.t -> unit
 (** generate a .sil file with name [filename] with all the content of the input module *)
 

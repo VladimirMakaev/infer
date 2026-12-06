@@ -562,7 +562,7 @@ let of_node is_module_body nullify_locals entry
     (* TODO *)
   in
   let ssa_parameters = List.map ssa_parameters ~f:(fun ssa -> (mk_ident ssa, Typ.value)) in
-  {Textual.Node.label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc}
+  {Textual.Node.label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc; attributes= []}
 
 
 let mk_procdesc proc_kind

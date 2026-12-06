@@ -660,7 +660,14 @@ let mk_switch_block from_block_id op_exp (literal, block_id) =
   let last = mk_jump block_id in
   let last_loc = Textual.Location.Unknown in
   let label_loc = Textual.Location.Unknown in
-  ( {Textual.Node.label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc}
+  ( { Textual.Node.label
+    ; ssa_parameters
+    ; exn_succs
+    ; last
+    ; instrs
+    ; last_loc
+    ; label_loc
+    ; attributes= [] }
   , node_call_here
   , prune_exp )
 
@@ -679,7 +686,14 @@ let mk_switch_block_otherwise from_block_id block_id prune_exps =
   let last = mk_jump block_id in
   let last_loc = Textual.Location.Unknown in
   let label_loc = Textual.Location.Unknown in
-  ( {Textual.Node.label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc}
+  ( { Textual.Node.label
+    ; ssa_parameters
+    ; exn_succs
+    ; last
+    ; instrs
+    ; last_loc
+    ; label_loc
+    ; attributes= [] }
   , node_call_here )
 
 
@@ -910,7 +924,15 @@ let mk_node (crate : Charon.UllbcAst.crate) (idx : int) (block : Charon.Generate
     |> Option.map ~f:(fun (s : Charon.Generated_UllbcAst.statement) -> location_from_span s.span)
     |> Option.value ~default:Textual.Location.Unknown
   in
-  [{Textual.Node.label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc}] @ nodes
+  [ { Textual.Node.label
+    ; ssa_parameters
+    ; exn_succs
+    ; last
+    ; instrs
+    ; last_loc
+    ; label_loc
+    ; attributes= [] } ]
+  @ nodes
 
 
 let mk_field_decl crate enclosing_class field_id (field : Charon.Generated_Types.field) =

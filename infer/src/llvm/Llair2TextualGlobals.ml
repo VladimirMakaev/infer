@@ -332,7 +332,8 @@ let to_textual_global ~f_to_textual_loc ~f_to_textual_exp ~module_state sourcefi
               ; last= Textual.Terminator.Ret init_exp
               ; instrs
               ; last_loc= Textual.Location.Unknown
-              ; label_loc= Textual.Location.Unknown }
+              ; label_loc= Textual.Location.Unknown
+              ; attributes= [] }
           in
           let proc_desc =
             Textual.ProcDesc.

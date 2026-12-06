@@ -10,32 +10,32 @@
 
 define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int { @[8:1]
   local `i{a48e49fcb3d79779ed85c55cd4b5eed2}`: int, `s{5b686c19c1e61c1c6332ce541cf19f7b}`: int
-  #node_12: @[9:3]
+  #node_12 .stmt = "DeclStmt": @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&`s{5b686c19c1e61c1c6332ce541cf19f7b}`, <int>) @[9:3]
       store &`s{5b686c19c1e61c1c6332ce541cf19f7b}` <- 0:int @[9:3]
       jmp node_6 @[9:3]
       
-  #node_3: @[13:3]
+  #node_3 .stmt = "ReturnStmt": @[13:3]
       n0:int = load &`s{5b686c19c1e61c1c6332ce541cf19f7b}` @[13:10]
       jmp node_4 @[13:10]
       
-  #node_4: @[13:3]
+  #node_4 .stmt = "ReturnStmt": @[13:3]
       ret n0 @[13:3]
       
-  #node_5: @[10:3]
+  #node_5 .join: @[10:3]
       jmp node_8 @[10:3]
       
-  #node_6: @[10:8]
+  #node_6 .stmt = "DeclStmt": @[10:8]
       _ = __sil_metadata_variable_lifetime_begins(&`i{a48e49fcb3d79779ed85c55cd4b5eed2}`, <int>) @[10:8]
       store &`i{a48e49fcb3d79779ed85c55cd4b5eed2}` <- 0:int @[10:8]
       jmp node_5 @[10:8]
       
-  #node_7: @[10:26]
+  #node_7 .stmt = "UnaryOperator": @[10:26]
       n1:int = load &`i{a48e49fcb3d79779ed85c55cd4b5eed2}` @[10:26]
       store &`i{a48e49fcb3d79779ed85c55cd4b5eed2}` <- __sil_plusa_int(n1, 1):int @[10:26]
       jmp node_5 @[10:26]
       
-  #node_8: @[10:19]
+  #node_8 .stmt = "BinaryOperatorStmt", "LT": @[10:19]
       n2:int = load &`i{a48e49fcb3d79779ed85c55cd4b5eed2}` @[10:19]
       n3:int = load &n @[10:23]
       jmp node_9, node_10 @[10:23]
@@ -48,7 +48,7 @@ define .plain_name = "sum" `sum{6601955514911176907}`(n: int) : int { @[8:1]
       prune .false .for __sil_lnot(__sil_lt(n2, n3)) @[10:19]
       jmp node_3 @[10:19]
       
-  #node_11: @[11:5]
+  #node_11 .stmt = "BinaryOperatorStmt", "Assign": @[11:5]
       n4:int = load &`s{5b686c19c1e61c1c6332ce541cf19f7b}` @[11:9]
       n5:int = load &`i{a48e49fcb3d79779ed85c55cd4b5eed2}` @[11:13]
       store &`s{5b686c19c1e61c1c6332ce541cf19f7b}` <- __sil_plusa_int(n4, n5):int @[11:5]

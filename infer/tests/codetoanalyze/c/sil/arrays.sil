@@ -16,41 +16,41 @@ type zero_length = {n: int; data: int[0]}
 
 define sized() : int { @[23:1]
   local `a{f82f30466fb3d0397c8662c503cd5007}`: int[4]
-  #node_5: @[25:3]
+  #node_5 .stmt = "BinaryOperatorStmt", "Assign": @[25:3]
       store &`a{f82f30466fb3d0397c8662c503cd5007}`[3] <- 0:int @[25:3]
       jmp node_3 @[25:3]
       
-  #node_3: @[26:3]
+  #node_3 .stmt = "ReturnStmt": @[26:3]
       n0:int = load &`a{f82f30466fb3d0397c8662c503cd5007}`[3] @[26:10]
       jmp node_4 @[26:10]
       
-  #node_4: @[26:3]
+  #node_4 .stmt = "ReturnStmt": @[26:3]
       ret n0 @[26:3]
       
 } @[27:1]
 
 define nested(g: *grid) : int { @[29:1]
-  #node_3: @[29:30]
+  #node_3 .stmt = "ReturnStmt": @[29:30]
       n0:*grid = load &g @[29:37]
       n1:int = load n0.grid.cells[1][2] @[29:37]
       n2:*grid = load &g @[29:54]
       n3:int<char> = load n2.grid.name[15] @[29:54]
       jmp node_4 @[29:54]
       
-  #node_4: @[29:30]
+  #node_4 .stmt = "ReturnStmt": @[29:30]
       ret __sil_plusa_int(n1, n3) @[29:30]
       
 } @[29:67]
 
 define members(f: *flexible, z: *zero_length) : int { @[31:1]
-  #node_3: @[32:3]
+  #node_3 .stmt = "ReturnStmt": @[32:3]
       n0:*flexible = load &f @[32:10]
       n1:int = load n0.flexible.data[1] @[32:10]
       n2:*zero_length = load &z @[32:23]
       n3:int = load n2.zero_length.data[1] @[32:23]
       jmp node_4 @[32:23]
       
-  #node_4: @[32:3]
+  #node_4 .stmt = "ReturnStmt": @[32:3]
       ret __sil_plusa_int(n1, n3) @[32:3]
       
 } @[33:1]

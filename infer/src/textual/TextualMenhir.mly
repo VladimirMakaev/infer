@@ -125,7 +125,7 @@
 %type <NodeName.t list> opt_handlers
 %type <Node.t> block
 %type <Terminator.node_call> node_call
-%type <NodeName.t * (Ident.t * Typ.t) list> label
+%type <NodeName.t * (Ident.t * Typ.t) list * Attr.t list> label
 %type <TypeName.t list> extends
 %type <Ident.t * Typ.t> typed_ident
 %type <Textual.Body.t> body
@@ -530,16 +530,17 @@ block:
     {
       let last_loc = location_of_pos $startpos(last) in
       let label_loc = location_of_pos $startpos(lab) in
-      let label, ssa_parameters = lab in
-      Node.{ label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc } }
+      let label, ssa_parameters, attributes = lab in
+      Node.{ label; ssa_parameters; exn_succs; last; instrs; last_loc; label_loc; attributes } }
 
+(* a label, its SSA parameters, and the attributes of a node translated from SIL: [#b3 .join:] *)
 label:
-  | label=LABEL COLON
+  | label=LABEL attributes=annot* COLON
     { let label : NodeName.t = { value=label; loc=location_of_pos $startpos(label)} in
-      label, [] }
-  | label=LABEL LPAREN l=separated_nonempty_list(COMMA, typed_ident) RPAREN COLON
+      label, [], attributes }
+  | label=LABEL LPAREN l=separated_nonempty_list(COMMA, typed_ident) RPAREN attributes=annot* COLON
     { let label : NodeName.t = { value=label; loc=location_of_pos $startpos(label)} in
-      label, l }
+      label, l, attributes }
 
 const:
   | INTEGER

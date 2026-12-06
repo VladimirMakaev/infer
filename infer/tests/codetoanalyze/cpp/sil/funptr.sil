@@ -16,30 +16,30 @@ declare .plain_name = "set_null" `set_null{10766207529517429851}`() : void
 
 define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964}`() : int { @[21:1]
   local `f{f82f30466fb3d0397c8662c503cd5007}`: *(fun _ -> _), `p{860d2d6d302cfee86e3b2e1539e4e0f7}`: *int, `x{db6198ce9307e6f02f2d2a20b49dfdd2}`: int
-  #node_8: @[22:3]
+  #node_8 .stmt = "DeclStmt": @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&`x{db6198ce9307e6f02f2d2a20b49dfdd2}`, <int>) @[22:3]
       store &`x{db6198ce9307e6f02f2d2a20b49dfdd2}` <- 1:int @[22:3]
       jmp node_7 @[22:3]
       
-  #node_3: @[26:3]
+  #node_3 .stmt = "ReturnStmt": @[26:3]
       n0:*int = load &`p{860d2d6d302cfee86e3b2e1539e4e0f7}` @[26:11]
       n1:int = load n0 @[26:10]
       jmp node_4 @[26:10]
       
-  #node_4: @[26:3]
+  #node_4 .stmt = "ReturnStmt": @[26:3]
       ret n1 @[26:3]
       
-  #node_5: @[25:3]
+  #node_5 .stmt = "Call", "n$2": @[25:3]
       n2:*(fun _ -> _) = load &`f{f82f30466fb3d0397c8662c503cd5007}` @[25:5]
       n3 = __call_c_function_ptr(n2, &`p{860d2d6d302cfee86e3b2e1539e4e0f7}`) @[25:3]
       jmp node_3 @[25:3]
       
-  #node_6: @[24:3]
+  #node_6 .stmt = "DeclStmt": @[24:3]
       _ = __sil_metadata_variable_lifetime_begins(&`f{f82f30466fb3d0397c8662c503cd5007}`, <*(fun _ -> _)>) @[24:3]
       store &`f{f82f30466fb3d0397c8662c503cd5007}` <- __sil_cfun("set_null{10766207529517429851}"):*(fun _ -> _) @[24:3]
       jmp node_5 @[24:3]
       
-  #node_7: @[23:3]
+  #node_7 .stmt = "DeclStmt": @[23:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{860d2d6d302cfee86e3b2e1539e4e0f7}`, <*int>) @[23:3]
       store &`p{860d2d6d302cfee86e3b2e1539e4e0f7}` <- &`x{db6198ce9307e6f02f2d2a20b49dfdd2}`:*int @[23:3]
       jmp node_6 @[23:3]
@@ -48,24 +48,24 @@ define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964
 
 define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`() : int { @[14:1]
   local `p{e46ae707f492a4cfd677899d0f2a0a1e}`: *int, `x{bcef933a49ab6f1a49016d9df254fa32}`: int
-  #node_7: @[15:3]
+  #node_7 .stmt = "DeclStmt": @[15:3]
       _ = __sil_metadata_variable_lifetime_begins(&`x{bcef933a49ab6f1a49016d9df254fa32}`, <int>) @[15:3]
       store &`x{bcef933a49ab6f1a49016d9df254fa32}` <- 1:int @[15:3]
       jmp node_6 @[15:3]
       
-  #node_3: @[18:3]
+  #node_3 .stmt = "ReturnStmt": @[18:3]
       n0:*int = load &`p{e46ae707f492a4cfd677899d0f2a0a1e}` @[18:11]
       n1:int = load n0 @[18:10]
       jmp node_4 @[18:10]
       
-  #node_4: @[18:3]
+  #node_4 .stmt = "ReturnStmt": @[18:3]
       ret n1 @[18:3]
       
-  #node_5: @[17:3]
+  #node_5 .stmt = "Call", "_fun_apply": @[17:3]
       n2 = `apply{1119722697702499859}`(__sil_cfun("set_null{10766207529517429851}"), &`p{e46ae707f492a4cfd677899d0f2a0a1e}`) @[17:3]
       jmp node_3 @[17:3]
       
-  #node_6: @[16:3]
+  #node_6 .stmt = "DeclStmt": @[16:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{e46ae707f492a4cfd677899d0f2a0a1e}`, <*int>) @[16:3]
       store &`p{e46ae707f492a4cfd677899d0f2a0a1e}` <- &`x{bcef933a49ab6f1a49016d9df254fa32}`:*int @[16:3]
       jmp node_5 @[16:3]
@@ -73,7 +73,7 @@ define .plain_name = "test_funptr_call" `test_funptr_call{18066735306990725540}`
 } @[19:1]
 
 define .plain_name = "set_null" `set_null{10766207529517429851}`(p: **int) : void { @[8:1]
-  #node_3: @[8:26]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[8:26]
       n0:**int = load &p @[8:27]
       store n0 <- null:*int @[8:26]
       ret null @[8:26]
@@ -87,7 +87,7 @@ define .plain_name = "do_nothing" `do_nothing{16531969749570742189}`(p: **int) :
 } @[10:27]
 
 define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: **int) : void { @[12:1]
-  #node_3: @[12:41]
+  #node_3 .stmt = "Call", "n$0": @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
       n2 = __call_c_function_ptr(n0, n1) @[12:41]

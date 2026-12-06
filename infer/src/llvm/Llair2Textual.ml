@@ -1600,7 +1600,8 @@ and block_to_node_and_succs ~proc_state ~seen_nodes ~metadata_extract_loads (blo
       ; last= terminator
       ; instrs
       ; last_loc
-      ; label_loc= first_loc }
+      ; label_loc= first_loc
+      ; attributes= [] }
   in
   (* We add the nodes here to make sure they always get added even in the case of recursive jumps *)
   (node, typ_opt, Textual.Node.Set.add node succs)

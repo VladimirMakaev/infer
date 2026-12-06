@@ -22,7 +22,7 @@ type `lambda_constexpr_template.cpp:22_HASH` = .annot = "Cpp-Class" {
 }
 
 define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(this: *`lambda_constexpr_template.cpp:22_HASH`, v: int) : void { @[22:11]
-  #node_3: @[22:15]
+  #node_3 .stmt = "Call", "_fun_foo": @[22:15]
       n0:int = load &v @[22:19]
       n1 = `foo{972177164323193218}`(n0) @[22:15]
       ret null @[22:15]
@@ -39,7 +39,7 @@ define .plain_name = "isZero" .access = "public" X<3>.`isZero(169610056566549708
   #node_1: @[12:3]
       jmp node_4, node_5 @[12:3]
       
-  #node_3: @[12:26]
+  #node_3 .join: @[12:26]
       jmp node_8 @[12:26]
       
   #node_4: @[12:26]
@@ -50,49 +50,49 @@ define .plain_name = "isZero" .access = "public" X<3>.`isZero(169610056566549708
       prune .false .bexp __sil_lnot(__sil_eq(3, 0)) @[12:26]
       jmp node_7 @[12:26]
       
-  #node_6: @[12:26]
+  #node_6 .stmt = "ConditionalStmtBranch": @[12:26]
       store &return <- 1:int<bool> @[12:26]
       jmp node_3 @[12:26]
       
-  #node_7: @[12:26]
+  #node_7 .stmt = "ConditionalStmtBranch": @[12:26]
       store &return <- 0:int<bool> @[12:26]
       jmp node_3 @[12:26]
       
-  #node_8: @[12:19]
+  #node_8 .stmt = "ReturnStmt": @[12:19]
       jmp  @[12:19]
       
 } @[12:34]
 
 define .plain_name = "use_template" `use_template{9163833922682070205}`() : int { @[15:1]
   local `x{e46ae707f492a4cfd677899d0f2a0a1e}`: X<3>
-  #node_5: @[16:3]
+  #node_5 .stmt = "DeclStmt": @[16:3]
       _ = __sil_metadata_variable_lifetime_begins(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`, <X<3>>) @[16:3]
       n2 = X<3>.`X{3913387444002231410}`(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`) @[16:8]
       jmp node_3 @[16:8]
       
-  #node_3: @[17:3]
+  #node_3 .stmt = "ReturnStmt": @[17:3]
       n0:X<3> = load &`x{e46ae707f492a4cfd677899d0f2a0a1e}` @[17:10]
       n1 = X<3>.`isZero(16961005656654970803)`(&`x{e46ae707f492a4cfd677899d0f2a0a1e}`) @[17:10]
       jmp node_4 @[17:10]
       
-  #node_4: @[17:3]
+  #node_4 .stmt = "ReturnStmt": @[17:3]
       ret n1 @[17:3]
       
 } @[18:1]
 
 define .plain_name = "use_constexpr_lambda" `use_constexpr_lambda{16568234996990752618}`() : void { @[20:1]
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" `lambda_constexpr_template.cpp:22_HASH`, `x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`: .constexpr .constant int
-  #node_5: @[21:3]
+  #node_5 .stmt = "DeclStmt": @[21:3]
       _ = __sil_metadata_variable_lifetime_begins(&`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}`, <int>) @[21:3]
       store &`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}` <- 10:int @[21:3]
       jmp node_3 @[21:3]
       
-  #node_3: @[22:3]
+  #node_3 .stmt = "DeclStmt": @[22:3]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <`lambda_constexpr_template.cpp:22_HASH`>) @[22:3]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- fun () -> `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`():`lambda_constexpr_template.cpp:22_HASH` @[22:3]
       jmp node_4 @[22:3]
       
-  #node_4: @[22:3]
+  #node_4 .stmt = "CompoundStmt": @[22:3]
       n2:int = load &`x{9a9f57e78fbc1cf2ee43e1c5d26dc3bc}` @[22:25]
       n3 = `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, n2) @[22:3]
       ret null @[22:3]

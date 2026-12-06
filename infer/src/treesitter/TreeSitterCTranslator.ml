@@ -1231,7 +1231,8 @@ let finalize_blocks ctx : Textual.Node.t list =
       ; last
       ; instrs
       ; last_loc= b.last_loc
-      ; label_loc= Textual.Location.Unknown } )
+      ; label_loc= Textual.Location.Unknown
+      ; attributes= [] } )
 
 
 (** Extract parameter info from a declarator, handling nested pointers (e.g. int** pp). Returns

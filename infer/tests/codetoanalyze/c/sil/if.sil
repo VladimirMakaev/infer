@@ -9,15 +9,15 @@
 .source_file = "if.c" @?
 
 define max(x: int, y: int) : int { @[8:1]
-  #node_5: @[9:7]
+  #node_5 .stmt = "BinaryOperatorStmt", "GT": @[9:7]
       n0:int = load &x @[9:7]
       n1:int = load &y @[9:11]
       jmp node_6, node_7 @[9:11]
       
-  #node_3: @[9:3]
+  #node_3 .join: @[9:3]
       jmp node_4 @[9:3]
       
-  #node_4: @[9:3]
+  #node_4 .stmt = "BetweenJoinAndExit": @[9:3]
       jmp  @[9:3]
       
   #node_6: @[9:7]
@@ -28,42 +28,42 @@ define max(x: int, y: int) : int { @[8:1]
       prune .false __sil_lnot(__sil_gt(n0, n1)) @[9:7]
       jmp node_10 @[9:7]
       
-  #node_8: @[10:5]
+  #node_8 .stmt = "ReturnStmt": @[10:5]
       n2:int = load &x @[10:12]
       jmp node_9 @[10:12]
       
-  #node_9: @[10:5]
+  #node_9 .stmt = "ReturnStmt": @[10:5]
       ret n2 @[10:5]
       
-  #node_10: @[12:5]
+  #node_10 .stmt = "ReturnStmt": @[12:5]
       n3:int = load &y @[12:12]
       jmp node_11 @[12:12]
       
-  #node_11: @[12:5]
+  #node_11 .stmt = "ReturnStmt": @[12:5]
       ret n3 @[12:5]
       
 } @[14:1]
 
 define abs(x: int) : int { @[16:1]
-  #node_6: @[17:7]
+  #node_6 .stmt = "BinaryOperatorStmt", "LT": @[17:7]
       n1:int = load &x @[17:7]
       jmp node_7, node_8 @[17:7]
       
-  #node_3: @[20:3]
+  #node_3 .stmt = "ReturnStmt": @[20:3]
       n0:int = load &x @[20:10]
       jmp node_4 @[20:10]
       
-  #node_4: @[20:3]
+  #node_4 .stmt = "ReturnStmt": @[20:3]
       ret n0 @[20:3]
       
-  #node_5: @[17:3]
+  #node_5 .join: @[17:3]
       jmp node_3 @[17:3]
       
   #node_7: @[17:7]
       prune __sil_lt(n1, 0) @[17:7]
       jmp node_9 @[17:7]
       
-  #node_9: @[18:5]
+  #node_9 .stmt = "BinaryOperatorStmt", "Assign": @[18:5]
       n2:int = load &x @[18:10]
       store &x <- __sil_neg(n2):int @[18:5]
       jmp node_5 @[18:5]

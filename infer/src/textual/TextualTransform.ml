@@ -698,7 +698,8 @@ module TransformClosures = struct
       ; last
       ; instrs= List.rev (instr :: instrs)
       ; last_loc= loc
-      ; label_loc= loc }
+      ; label_loc= loc
+      ; attributes= [] }
     in
     let params = this_var :: params in
     let fresh_ident = Some (Ident.next state.fresh_ident) in
@@ -772,14 +773,20 @@ module RemoveIf = struct
             ; last= Jump [{label= next_label; ssa_args= [exp]}]
             ; instrs= []
             ; last_loc= loc
-            ; label_loc= loc }
+            ; label_loc= loc
+            ; attributes= [] }
           in
           let typ =
             Typ.(mk_ptr Void)
             (* TODO find a better type *)
           in
           let next_node : Node.t =
-            {node with label= next_label; ssa_parameters= [(id, typ)]; instrs; label_loc= loc}
+            { node with
+              label= next_label
+            ; ssa_parameters= [(id, typ)]
+            ; instrs
+            ; label_loc= loc
+            ; attributes= [] }
           in
           let then_node = mk_branch_node then_ in
           let else_node = mk_branch_node else_ in
@@ -875,7 +882,8 @@ module RemoveIf = struct
                 ; last= terminator
                 ; instrs
                 ; last_loc= loc
-                ; label_loc= loc } )
+                ; label_loc= loc
+                ; attributes= [] } )
           in
           let targets = List.map extra_nodes ~f:(fun (node : Node.t) -> node.label) in
           (extra_nodes, targets, patch)

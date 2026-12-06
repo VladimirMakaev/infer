@@ -11,7 +11,7 @@
 type point = .annot = "__infer_dense_scalar_layout" {x: int; y: int}
 
 define set_y(p: *point, v: int) : void { @[15:1]
-  #node_3: @[15:38]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[15:38]
       n1:int = load &v @[15:45]
       n0:*point = load &p @[15:38]
       store n0.point.y <- n1:int @[15:38]
@@ -20,12 +20,12 @@ define set_y(p: *point, v: int) : void { @[15:1]
 } @[15:48]
 
 define get_x(p: *point) : int { @[13:1]
-  #node_3: @[13:30]
+  #node_3 .stmt = "ReturnStmt": @[13:30]
       n0:*point = load &p @[13:37]
       n1:int = load n0.point.x @[13:37]
       jmp node_4 @[13:37]
       
-  #node_4: @[13:30]
+  #node_4 .stmt = "ReturnStmt": @[13:30]
       ret n1 @[13:30]
       
 } @[13:43]

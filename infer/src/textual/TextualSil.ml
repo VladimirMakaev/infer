@@ -1425,6 +1425,146 @@ module PruneAttributes = struct
               Error attr )
 end
 
+(* The kind of a SIL node, as attributes of its Textual label, when it is neither the default
+   [Stmt_node MethodBody] nor a kind the Textual syntax already gives: [#b3 .join:],
+   [#b4 .stmt = "ConditionalStmtBranch":], [#b5 .stmt = "Call", "f":],
+   [#b6 .stmt = "Destruction", "DestrScope":], [#b7 .skip = "GotoLabel_out":]. A prune node is
+   known by its prune instructions, and the start, exit and exceptions-sink nodes are not printed. *)
+module NodeKindAttributes = struct
+  module N = SilProcdesc.Node
+
+  let destruction_kinds : (string * N.destruction_kind) list =
+    [ ("DestrBreakStmt", DestrBreakStmt)
+    ; ("DestrContinueStmt", DestrContinueStmt)
+    ; ("DestrFields", DestrFields)
+    ; ("DestrGotoStmt", DestrGotoStmt)
+    ; ("DestrReturnStmt", DestrReturnStmt)
+    ; ("DestrScope", DestrScope)
+    ; ("DestrTemporariesCleanup", DestrTemporariesCleanup)
+    ; ("DestrVirtualBase", DestrVirtualBase) ]
+
+
+  (* the statement kinds without an argument, by their SIL names *)
+  let stmt_kinds : (string * N.stmt_nodekind) list =
+    [ ("AssertionFailure", AssertionFailure)
+    ; ("AtomicCompareExchangeBranch", AtomicCompareExchangeBranch)
+    ; ("AtomicExpr", AtomicExpr)
+    ; ("BetweenJoinAndExit", BetweenJoinAndExit)
+    ; ("BinaryConditionalStmtInit", BinaryConditionalStmtInit)
+    ; ("CallObjCNew", CallObjCNew)
+    ; ("CaseStmt", CaseStmt)
+    ; ("ClassCastException", ClassCastException)
+    ; ("CompoundStmt", CompoundStmt)
+    ; ("ConditionalStmtBranch", ConditionalStmtBranch)
+    ; ("ConstructorInit", ConstructorInit)
+    ; ("CXXDynamicCast", CXXDynamicCast)
+    ; ("CXXNewExpr", CXXNewExpr)
+    ; ("CXXStdInitializerListExpr", CXXStdInitializerListExpr)
+    ; ("CXXTemporaryMarkerSet", CXXTemporaryMarkerSet)
+    ; ("CXXTry", CXXTry)
+    ; ("CXXTypeidExpr", CXXTypeidExpr)
+    ; ("DeclStmt", DeclStmt)
+    ; ("DefineBody", DefineBody)
+    ; ("Erlang", Erlang)
+    ; ("ExceptionHandler", ExceptionHandler)
+    ; ("ExceptionsSink", ExceptionsSink)
+    ; ("ExprWithCleanups", ExprWithCleanups)
+    ; ("FinallyBranch", FinallyBranch)
+    ; ("GCCAsmStmt", GCCAsmStmt)
+    ; ("GenericSelectionExpr", GenericSelectionExpr)
+    ; ("IfStmtBranch", IfStmtBranch)
+    ; ("InitializeDynamicArrayLength", InitializeDynamicArrayLength)
+    ; ("InitListExp", InitListExp)
+    ; ("LoopBody", LoopBody)
+    ; ("LoopIterIncr", LoopIterIncr)
+    ; ("LoopIterInit", LoopIterInit)
+    ; ("MethodBody", MethodBody)
+    ; ("MonitorEnter", MonitorEnter)
+    ; ("MonitorExit", MonitorExit)
+    ; ("ObjCCPPThrow", ObjCCPPThrow)
+    ; ("ObjCIndirectCopyRestoreExpr", ObjCIndirectCopyRestoreExpr)
+    ; ("OutOfBound", OutOfBound)
+    ; ("ReturnStmt", ReturnStmt)
+    ; ("Skip", Skip)
+    ; ("SwitchStmt", SwitchStmt)
+    ; ("ThisNotNull", ThisNotNull)
+    ; ("Throw", Throw)
+    ; ("ThrowNPE", ThrowNPE)
+    ; ("UnaryOperator", UnaryOperator) ]
+
+
+  (* the names of the statement kinds that take a string *)
+  let stmt_kinds_with_string : (string * (string -> N.stmt_nodekind)) list =
+    [ ("BinaryOperatorStmt", fun s -> BinaryOperatorStmt s)
+    ; ("Call", fun s -> Call s)
+    ; ("MessageCall", fun s -> MessageCall s)
+    ; ("Scope", fun s -> Scope s) ]
+
+
+  let join = "join"
+
+  let stmt = "stmt"
+
+  let skip = "skip"
+
+  let mk name values : Attr.t = {name; values; params= []; loc= Location.Unknown}
+
+  let name_of l v ~equal =
+    List.find_map_exn l ~f:(fun (name, v') -> Option.some_if (equal v v') name)
+
+
+  let of_sil (kind : N.nodekind) =
+    match kind with
+    | Start_node | Exit_node | Prune_node _ | Stmt_node MethodBody ->
+        []
+    | Join_node ->
+        [mk join []]
+    | Skip_node reason ->
+        [mk skip [reason]]
+    | Stmt_node (BinaryOperatorStmt s) ->
+        [mk stmt ["BinaryOperatorStmt"; s]]
+    | Stmt_node (Call s) ->
+        [mk stmt ["Call"; s]]
+    | Stmt_node (MessageCall s) ->
+        [mk stmt ["MessageCall"; s]]
+    | Stmt_node (Scope s) ->
+        [mk stmt ["Scope"; s]]
+    | Stmt_node (Destruction d) ->
+        [ mk stmt
+            [ "Destruction"
+            ; name_of destruction_kinds d ~equal:(fun a b ->
+                  N.equal_nodekind (Stmt_node (Destruction a)) (Stmt_node (Destruction b)) ) ] ]
+    | Stmt_node k ->
+        [ mk stmt
+            [name_of stmt_kinds k ~equal:(fun a b -> N.equal_nodekind (Stmt_node a) (Stmt_node b))]
+        ]
+
+
+  (** the kind the attributes of a label name, [None] when they name none, or the attribute that
+      names no kind *)
+  let to_sil (attributes : Attr.t list) =
+    List.fold_result attributes ~init:None ~f:(fun kind (attr : Attr.t) ->
+        let found : N.nodekind option =
+          match (attr.name, attr.values) with
+          | name, [] when String.equal name join ->
+              Some Join_node
+          | name, [reason] when String.equal name skip ->
+              Some (Skip_node reason)
+          | name, [k] when String.equal name stmt ->
+              List.Assoc.find stmt_kinds ~equal:String.equal k
+              |> Option.map ~f:(fun k -> N.Stmt_node k)
+          | name, ["Destruction"; d] when String.equal name stmt ->
+              List.Assoc.find destruction_kinds ~equal:String.equal d
+              |> Option.map ~f:(fun d -> N.Stmt_node (Destruction d))
+          | name, [k; s] when String.equal name stmt ->
+              List.Assoc.find stmt_kinds_with_string ~equal:String.equal k
+              |> Option.map ~f:(fun mk -> N.Stmt_node (mk s))
+          | _ ->
+              None
+        in
+        match (kind, found) with None, Some _ -> Ok found | _ -> Error attr )
+end
+
 module InstrBridge = struct
   open Instr
 
@@ -1983,6 +2123,19 @@ module NodeBridge = struct
           SilProcdesc.Node.Prune_node (branch, if_kind, prune_node_kind)
       | None ->
           SilProcdesc.Node.Stmt_node MethodBody
+    in
+    (* the kind a label names wins over the one its instructions suggest *)
+    let nkind =
+      match NodeKindAttributes.to_sil node.attributes with
+      | Ok (Some kind) ->
+          kind
+      | Ok None ->
+          nkind
+      | Error attr ->
+          textual_transformation_error node.label_loc
+            ( lazy
+              (F.asprintf "attribute %a on the label %a is not a node kind, or a second one" Attr.pp
+                 attr NodeName.pp node.label ) )
     in
     SilProcdesc.create_node ?id pdesc loc nkind instrs
 end

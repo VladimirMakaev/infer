@@ -1169,7 +1169,7 @@ module Attr = struct
     if List.is_empty values then F.fprintf fmt ".%s" name
     else (
       F.fprintf fmt ".%s = %a" name
-        (pp_comma_list (fun fmt value -> F.fprintf fmt "\"%s\"" value))
+        (pp_comma_list (fun fmt value -> F.fprintf fmt "\"%s\"" (String.escaped value)))
         values ;
       if not (List.is_empty params) then F.fprintf fmt "(%a)" (pp_comma_list pp_annot_param) params
       )
@@ -2270,7 +2270,8 @@ module Node = struct
       ; last: Terminator.t
       ; instrs: Instr.t list
       ; last_loc: Location.t
-      ; label_loc: Location.t }
+      ; label_loc: Location.t
+      ; attributes: Attr.t list }
 
     let equal node1 node2 = NodeName.equal node1.label node2.label
 
@@ -2286,12 +2287,14 @@ module Node = struct
 
 
   let pp ?(show_location = false) fmt node =
+    let pp_attributes fmt = List.iter node.attributes ~f:(F.fprintf fmt " %a" Attr.pp) in
     let pp_label_with_ssa_params fmt =
-      if List.is_empty node.ssa_parameters then F.fprintf fmt "#%a:" NodeName.pp node.label
+      if List.is_empty node.ssa_parameters then
+        F.fprintf fmt "#%a%t:" NodeName.pp node.label pp_attributes
       else
         let pp_param fmt (id, typ) = F.fprintf fmt "%a: %a" Ident.pp id Typ.pp typ in
-        F.fprintf fmt "#%a(%a):" NodeName.pp node.label (pp_list_with_comma pp_param)
-          node.ssa_parameters
+        F.fprintf fmt "#%a(%a)%t:" NodeName.pp node.label (pp_list_with_comma pp_param)
+          node.ssa_parameters pp_attributes
     in
     F.fprintf fmt "@\n@[<v 4>%t%a" pp_label_with_ssa_params
       (Location.pp_optional show_location)
@@ -2375,7 +2378,8 @@ module Body = struct
       ; last= Terminator.Ret (Exp.Const Const.Null)
       ; instrs= []
       ; last_loc= loc
-      ; label_loc= loc }
+      ; label_loc= loc
+      ; attributes= [] }
     in
     {nodes= [node]; locals= []}
 end

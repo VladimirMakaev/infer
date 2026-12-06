@@ -590,7 +590,14 @@ let register_local b x typ =
 
 
 let mk_node ~label ~instrs ~last ~loc : Textual.Node.t =
-  {label; ssa_parameters= []; exn_succs= []; last; instrs; last_loc= loc; label_loc= loc}
+  { label
+  ; ssa_parameters= []
+  ; exn_succs= []
+  ; last
+  ; instrs
+  ; last_loc= loc
+  ; label_loc= loc
+  ; attributes= [] }
 
 
 (* An unconditional jump terminator to a single successor label (no SSA arguments, because        *)

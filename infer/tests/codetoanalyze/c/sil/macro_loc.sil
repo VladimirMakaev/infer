@@ -9,19 +9,19 @@
 .source_file = "macro_loc.c" @?
 
 define checked_double(n: int) : int { @[17:1]
-  #node_6: @[18:3@11]
+  #node_6 .stmt = "BinaryOperatorStmt", "LE": @[18:3@11]
       n3:int = load &n @[18:3@11]
       jmp node_7, node_8 @[18:3@11]
       
-  #node_3: @[19:3]
+  #node_3 .stmt = "ReturnStmt": @[19:3]
       n0:int = load &n @[19:10@15]
       n1:int = load &n @[19:10@15]
       jmp node_4 @[19:10@15]
       
-  #node_4: @[19:3]
+  #node_4 .stmt = "ReturnStmt": @[19:3]
       ret __sil_plusa_int(n0, n1) @[19:3]
       
-  #node_5: @[18:3@11]
+  #node_5 .join: @[18:3@11]
       jmp node_3 @[18:3@11]
       
   #node_7: @[18:3@11]
@@ -32,7 +32,7 @@ define checked_double(n: int) : int { @[17:1]
       prune .false __sil_lnot(__sil_le(n3, 0)) @[18:3@11]
       jmp node_5 @[18:3@11]
       
-  #node_9: @[18:3@12]
+  #node_9 .stmt = "ReturnStmt": @[18:3@12]
       ret __sil_neg(1) @[18:3@12]
       
 } @[20:1]

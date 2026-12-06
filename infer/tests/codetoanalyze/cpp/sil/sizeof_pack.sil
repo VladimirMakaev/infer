@@ -12,26 +12,26 @@ declare .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int
 
 define .plain_name = "test_sizeof_pack" `test_sizeof_pack{7562532119513807878}`() : int { @[16:1]
   local `0$?%__sil_tmpSIL_materialize_temp__n$0`: .tmp = "0" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$1`: .tmp = "1" .constant int, `0$?%__sil_tmpSIL_materialize_temp__n$2`: .tmp = "2" .constant int
-  #node_3: @[16:44]
+  #node_3 .stmt = "DeclStmt": @[16:44]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, <int>) @[16:44]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$0` <- 1:int @[16:44]
       jmp node_4 @[16:44]
       
-  #node_4: @[16:47]
+  #node_4 .stmt = "DeclStmt": @[16:47]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$1`, <int>) @[16:47]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$1` <- 2:int @[16:47]
       jmp node_5 @[16:47]
       
-  #node_5: @[16:50]
+  #node_5 .stmt = "DeclStmt": @[16:50]
       _ = __sil_metadata_variable_lifetime_begins(&`0$?%__sil_tmpSIL_materialize_temp__n$2`, <int>) @[16:50]
       store &`0$?%__sil_tmpSIL_materialize_temp__n$2` <- 3:int @[16:50]
       jmp node_6 @[16:50]
       
-  #node_6: @[16:26]
+  #node_6 .stmt = "ReturnStmt": @[16:26]
       n3 = `count_args<int,_int,_int>{3795761207696761655}`(&`0$?%__sil_tmpSIL_materialize_temp__n$0`, &`0$?%__sil_tmpSIL_materialize_temp__n$1`, &`0$?%__sil_tmpSIL_materialize_temp__n$2`) @[16:33]
       jmp node_7 @[16:33]
       
-  #node_7: @[16:26]
+  #node_7 .stmt = "ReturnStmt": @[16:26]
       ret n3 @[16:26]
       
 } @[16:54]
@@ -40,10 +40,10 @@ define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>
   #node_1: @[9:1]
       jmp node_5, node_6 @[9:1]
       
-  #node_3: @[13:3]
+  #node_3 .stmt = "ReturnStmt": @[13:3]
       ret __sil_cast(<int>, 3) @[13:3]
       
-  #node_4: @[10:3]
+  #node_4 .join: @[10:3]
       jmp node_3 @[10:3]
       
   #node_5: @[10:7]
@@ -54,7 +54,7 @@ define .plain_name = "count_args<int,_int,_int>" .template_args = "<int,int,int>
       prune .false __sil_lnot(__sil_eq(3, __sil_cast(<int<unsigned long>>, 0))) @[10:7]
       jmp node_4 @[10:7]
       
-  #node_7: @[11:5]
+  #node_7 .stmt = "ReturnStmt": @[11:5]
       ret __sil_neg(1) @[11:5]
       
 } @[14:1]

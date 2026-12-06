@@ -17,7 +17,7 @@ declare .noreturn roundtrip_fatal(int) : void
 declare roundtrip_log(int) : void
 
 define .noreturn roundtrip_die() : void { @[19:1]
-  #node_3: @[19:54]
+  #node_3 .stmt = "Call", "_fun_roundtrip_fatal": @[19:54]
       n0 = roundtrip_fatal(1) @[19:54]
       ret null @[19:54]
       
@@ -25,17 +25,17 @@ define .noreturn roundtrip_die() : void { @[19:1]
 
 define roundtrip_deref_after_returning_call_bad() : void { @[43:1]
   local `p{155e225c6354ace6f01e375dedf6862a}`: *int
-  #node_5: @[44:3]
+  #node_5 .stmt = "DeclStmt": @[44:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{155e225c6354ace6f01e375dedf6862a}`, <*int>) @[44:3]
       store &`p{155e225c6354ace6f01e375dedf6862a}` <- null:*int @[44:3]
       jmp node_4 @[44:3]
       
-  #node_3: @[46:3]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[46:3]
       n0:*int = load &`p{155e225c6354ace6f01e375dedf6862a}` @[46:4]
       store n0 <- 42:int @[46:3]
       ret null @[46:3]
       
-  #node_4: @[45:3]
+  #node_4 .stmt = "Call", "_fun_roundtrip_log": @[45:3]
       n1 = roundtrip_log(0) @[45:3]
       jmp node_3 @[45:3]
       
@@ -43,17 +43,17 @@ define roundtrip_deref_after_returning_call_bad() : void { @[43:1]
 
 define roundtrip_deref_after_defined_noreturn_ok() : void { @[31:1]
   local `p{18abe768727d2bf1c13bb04c4f17923c}`: *int
-  #node_5: @[32:3]
+  #node_5 .stmt = "DeclStmt": @[32:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{18abe768727d2bf1c13bb04c4f17923c}`, <*int>) @[32:3]
       store &`p{18abe768727d2bf1c13bb04c4f17923c}` <- null:*int @[32:3]
       jmp node_4 @[32:3]
       
-  #node_3: @[34:3]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[34:3]
       n0:*int = load &`p{18abe768727d2bf1c13bb04c4f17923c}` @[34:4]
       store n0 <- 42:int @[34:3]
       ret null @[34:3]
       
-  #node_4: @[33:3]
+  #node_4 .stmt = "Call", "_fun_roundtrip_die": @[33:3]
       n1 = roundtrip_die() @[33:3]
       jmp node_3 @[33:3]
       
@@ -61,17 +61,17 @@ define roundtrip_deref_after_defined_noreturn_ok() : void { @[31:1]
 
 define roundtrip_deref_after_declared_noreturn_ok() : void { @[25:1]
   local `p{df3b359c1b75ab782f68b89feb58dc96}`: *int
-  #node_5: @[26:3]
+  #node_5 .stmt = "DeclStmt": @[26:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{df3b359c1b75ab782f68b89feb58dc96}`, <*int>) @[26:3]
       store &`p{df3b359c1b75ab782f68b89feb58dc96}` <- null:*int @[26:3]
       jmp node_4 @[26:3]
       
-  #node_3: @[28:3]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[28:3]
       n0:*int = load &`p{df3b359c1b75ab782f68b89feb58dc96}` @[28:4]
       store n0 <- 42:int @[28:3]
       ret null @[28:3]
       
-  #node_4: @[27:3]
+  #node_4 .stmt = "Call", "_fun_roundtrip_fatal": @[27:3]
       n1 = roundtrip_fatal(0) @[27:3]
       jmp node_3 @[27:3]
       
@@ -79,24 +79,24 @@ define roundtrip_deref_after_declared_noreturn_ok() : void { @[25:1]
 
 define roundtrip_deref_after_call_to_noreturn_ok() : void { @[37:1]
   local `p{127df189075af4f91473001a4028242c}`: *int
-  #node_5: @[38:3]
+  #node_5 .stmt = "DeclStmt": @[38:3]
       _ = __sil_metadata_variable_lifetime_begins(&`p{127df189075af4f91473001a4028242c}`, <*int>) @[38:3]
       store &`p{127df189075af4f91473001a4028242c}` <- null:*int @[38:3]
       jmp node_4 @[38:3]
       
-  #node_3: @[40:3]
+  #node_3 .stmt = "BinaryOperatorStmt", "Assign": @[40:3]
       n0:*int = load &`p{127df189075af4f91473001a4028242c}` @[40:4]
       store n0 <- 42:int @[40:3]
       ret null @[40:3]
       
-  #node_4: @[39:3]
+  #node_4 .stmt = "Call", "_fun_roundtrip_calls_fatal": @[39:3]
       n1 = roundtrip_calls_fatal() @[39:3]
       jmp node_3 @[39:3]
       
 } @[41:1]
 
 define roundtrip_calls_fatal() : void { @[23:1]
-  #node_3: @[23:36]
+  #node_3 .stmt = "Call", "_fun_roundtrip_fatal": @[23:36]
       n0 = roundtrip_fatal(2) @[23:36]
       ret null @[23:36]
       

@@ -17,35 +17,35 @@ type `lambda_lambda.cpp:14_HASH` = .annot = "Cpp-Class" {__anon_field_0: .lvalue
 type `lambda_lambda.cpp:9_HASH` = .annot = "Cpp-Class" {}
 
 define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(this: *`lambda_lambda.cpp:9_HASH`, x: int) : int { @[9:20]
-  #node_3: @[9:24]
+  #node_3 .stmt = "ReturnStmt": @[9:24]
       n0:int = load &x @[9:31]
       jmp node_4 @[9:31]
       
-  #node_4: @[9:24]
+  #node_4 .stmt = "ReturnStmt": @[9:24]
       ret __sil_plusa_int(n0, 1) @[9:24]
       
 } @[9:38]
 
 define .plain_name = "operator()" .const_member .ret_constexpr .access = "public" .captured = "a,a{0},by_ref,<.lvalue_reference *int>" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(this: *`lambda_lambda.cpp:14_HASH`, x: int) : int { @[14:22]
-  #node_3: @[14:26]
+  #node_3 .stmt = "ReturnStmt": @[14:26]
       n0:int = load &x @[14:33]
       n1:.lvalue_reference *int = load &`a{0}` @[14:37]
       n2:int = load n1 @[14:37]
       jmp node_4 @[14:37]
       
-  #node_4: @[14:26]
+  #node_4 .stmt = "ReturnStmt": @[14:26]
       ret __sil_plusa_int(n0, n2) @[14:26]
       
 } @[14:40]
 
 define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void { @[8:1]
   local `y{86105b97dba85d4c159ac6f3d900c978}`: int, `f{5b686c19c1e61c1c6332ce541cf19f7b}`: `lambda_lambda.cpp:9_HASH`
-  #node_4: @[9:3]
+  #node_4 .stmt = "DeclStmt": @[9:3]
       _ = __sil_metadata_variable_lifetime_begins(&`f{5b686c19c1e61c1c6332ce541cf19f7b}`, <`lambda_lambda.cpp:9_HASH`>) @[9:3]
       store &`f{5b686c19c1e61c1c6332ce541cf19f7b}` <- fun () -> `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`():`lambda_lambda.cpp:9_HASH` @[9:3]
       jmp node_3 @[9:3]
       
-  #node_3: @[10:3]
+  #node_3 .stmt = "DeclStmt": @[10:3]
       _ = __sil_metadata_variable_lifetime_begins(&`y{86105b97dba85d4c159ac6f3d900c978}`, <int>) @[10:3]
       n1 = `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(&`f{5b686c19c1e61c1c6332ce541cf19f7b}`, 42) @[10:11]
       store &`y{86105b97dba85d4c159ac6f3d900c978}` <- n1:int @[10:3]
@@ -55,16 +55,16 @@ define .plain_name = "use_lambda" `use_lambda{7354753757802185704}`() : void { @
 
 define .plain_name = "use_capturing_lambda" `use_capturing_lambda{2630296927306055858}`(a: int) : int { @[13:1]
   local `f{bb8314a20fe22b07d5fc24840997ff7b}`: `lambda_lambda.cpp:14_HASH`
-  #node_5: @[14:3]
+  #node_5 .stmt = "DeclStmt": @[14:3]
       _ = __sil_metadata_variable_lifetime_begins(&`f{bb8314a20fe22b07d5fc24840997ff7b}`, <`lambda_lambda.cpp:14_HASH`>) @[14:3]
       store &`f{bb8314a20fe22b07d5fc24840997ff7b}` <- .captured = "a,a{0},by_ref,<.lvalue_reference *int>"fun () -> `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(&a):`lambda_lambda.cpp:14_HASH` @[14:3]
       jmp node_3 @[14:3]
       
-  #node_3: @[15:3]
+  #node_3 .stmt = "ReturnStmt": @[15:3]
       n1 = `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(&`f{bb8314a20fe22b07d5fc24840997ff7b}`, 10) @[15:10]
       jmp node_4 @[15:10]
       
-  #node_4: @[15:3]
+  #node_4 .stmt = "ReturnStmt": @[15:3]
       ret n1 @[15:3]
       
 } @[16:1]
