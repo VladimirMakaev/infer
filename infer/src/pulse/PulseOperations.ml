@@ -205,6 +205,72 @@ module Closures = struct
             else astate_result )
 
 
+  let is_lambda_class name =
+    match QualifiedCppName.extract_last (Typ.Name.unqualified_name name) with
+    | Some (last, _) ->
+        Procname.is_lambda_name last
+    | None ->
+        false
+
+
+  (** a C++ closure or a function pointer, from the dynamic type that [record_closure] gives them *)
+  let is_callable_value v astate =
+    match PulseArithmetic.get_dynamic_type v astate with
+    | Some {typ= {desc= Tstruct (CFunction _)}} ->
+        true
+    | Some {typ= {desc= Tstruct name}} ->
+        is_lambda_class name
+    | _ ->
+        false
+
+
+  let capture_field {CapturedVar.pvar; typ; capture_mode} =
+    let captured_data =
+      {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
+    in
+    Fieldname.mk_capture_field_in_closure (Pvar.get_name pvar) captured_data
+      ~is_weak:(Typ.is_weak_pointer typ)
+
+
+  (** the class of an object captured by value, to which the frontend gives a reference type *)
+  let captured_object_class {CapturedVar.typ; capture_mode} =
+    match (capture_mode, typ.Typ.desc) with
+    | ByValue, Tptr ({desc= Tstruct name}, Pk_lvalue_reference) ->
+        Some name
+    | _ ->
+        None
+
+
+  (** the variables captured by a C++ closure, from the call operator of its class *)
+  let captured_vars closure astate =
+    let open IOption.Let_syntax in
+    let* tenv = PulseContext.tenv () in
+    let* name =
+      match PulseArithmetic.get_dynamic_type closure astate with
+      | Some {typ= {desc= Tstruct name}} when is_lambda_class name ->
+          Some name
+      | _ ->
+          None
+    in
+    let* {Struct.methods} = Tenv.lookup tenv name in
+    let* call_operator =
+      List.find_map methods ~f:(fun ({name} : Struct.tenv_method) ->
+          Option.some_if (Procname.is_cpp_lambda name) name )
+    in
+    let+ {ProcAttributes.captured} = IRAttributes.load call_operator in
+    captured
+
+
+  (** objects that Pulse represents by the callable at [*obj] *)
+  let callable_holder_matcher =
+    QualifiedCppName.Match.of_fuzzy_qual_names ["std::function"; "folly::Function"]
+
+
+  let is_callable_holder name =
+    is_lambda_class name
+    || QualifiedCppName.Match.match_qualifiers callable_holder_matcher (Typ.Name.qual_name name)
+
+
   let record ({PathContext.timestamp} as path) location pname captured astate =
     let captured_addresses =
       List.filter_map captured
@@ -388,6 +454,105 @@ let write_deref path ?must_be_valid_reason ?volatile_access location ~ref:addr_t
   write_access path ?must_be_valid_reason ?volatile_access location addr_trace_ref Dereference
     addr_trace_obj astate
 
+
+(** Copies of the callables that a C++ lambda captures by value: closures, and the callables of the
+    [std::function] and closure objects it captures. A closure is copied only if Pulse models the
+    copy of each of its captures; otherwise the capture keeps the representation it always had. *)
+module CallableCopy = struct
+  let max_depth = 4
+
+  (** How the copy of a closure holds a capture: a cell that no call writes is shared (a capture by
+      reference, or a scalar or pointer captured by value, which a call reads into its own
+      variable); a [std::function] or closure object captured by value is copied; any other object
+      captured by value is not modelled. *)
+  let capture_kind ({CapturedVar.typ; capture_mode} as captured_var) =
+    match (capture_mode, typ.Typ.desc) with
+    | ByValue, Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) -> (
+      match Closures.captured_object_class captured_var with
+      | Some name when Closures.is_callable_holder name ->
+          `Callable
+      | _ ->
+          `Unmodelled )
+    | _ ->
+        `Shared
+
+
+  (** whether the copy of the closure or function pointer [callable] is modelled, from what the
+      state already holds and without changing it *)
+  let rec is_modelled ~depth callable astate =
+    match PulseArithmetic.get_dynamic_type callable astate with
+    | Some {typ= {desc= Tstruct (CFunction _)}} ->
+        true
+    | _ when depth >= max_depth ->
+        false
+    | _ -> (
+      match Closures.captured_vars callable astate with
+      | None ->
+          false
+      | Some captured ->
+          List.for_all captured ~f:(fun captured_var ->
+              match capture_kind captured_var with
+              | `Shared ->
+                  true
+              | `Unmodelled ->
+                  false
+              | `Callable ->
+                  let open IOption.Let_syntax in
+                  (let* cell, _ =
+                     Memory.find_edge_opt callable
+                       (FieldAccess (Closures.capture_field captured_var))
+                       astate
+                   in
+                   let* holder, _ = Memory.find_edge_opt cell Dereference astate in
+                   let+ captured_callable, _ = Memory.find_edge_opt holder Dereference astate in
+                   Closures.is_callable_value captured_callable astate
+                   && is_modelled ~depth:(depth + 1) captured_callable astate )
+                  |> Option.value ~default:false ) )
+
+
+  (** A copy of a closure whose copy is modelled ([is_modelled]): it shares the cells that no call
+      writes and holds a copy of each [std::function] or closure object captured by value. A closure
+      with no such capture is, like a function pointer, a value that no call changes and its own
+      copy. *)
+  let rec copy_closure path location ~depth ((closure, hist) as callable) astate =
+    let has_callable_capture captured =
+      List.exists captured ~f:(fun captured_var ->
+          match capture_kind captured_var with `Callable -> true | `Shared | `Unmodelled -> false )
+    in
+    match Closures.captured_vars closure astate with
+    | Some captured when has_callable_capture captured ->
+        let copy = (AbstractValue.mk_fresh (), hist) in
+        let astate = PulseArithmetic.copy_type_constraints closure (fst copy) astate in
+        let+ astate =
+          PulseResult.list_fold captured ~init:astate ~f:(fun astate captured_var ->
+              let field : Access.t = FieldAccess (Closures.capture_field captured_var) in
+              let* astate, cell = eval_access path Read location callable field astate in
+              match capture_kind captured_var with
+              | `Shared | `Unmodelled ->
+                  Ok (Memory.add_edge path copy field cell location astate)
+              | `Callable ->
+                  let* astate, holder = eval_access path Read location cell Dereference astate in
+                  let+ astate, holder_copy =
+                    copy_callable_object path location ~depth:(depth + 1) holder astate
+                  in
+                  let cell_copy = (AbstractValue.mk_fresh (), snd cell) in
+                  Memory.add_edge path copy field cell_copy location astate
+                  |> Memory.add_edge path cell_copy Dereference holder_copy location )
+        in
+        (astate, copy)
+    | _ ->
+        Ok (astate, callable)
+
+
+  (** a copy of the [std::function] or closure object at [obj], whose callable has a modelled copy
+  *)
+  and copy_callable_object path location ~depth ((holder, hist) as obj) astate =
+    let* astate, callable = eval_access path Read location obj Dereference astate in
+    let+ astate, callable = copy_closure path location ~depth callable astate in
+    let copy = (AbstractValue.mk_fresh (), hist) in
+    let astate = PulseArithmetic.copy_type_constraints holder (fst copy) astate in
+    (Memory.add_edge path copy Dereference callable location astate, copy)
+end
 
 let struct_name_at_address proc_desc address astate =
   let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
@@ -577,7 +742,8 @@ and record_closure astate (path : PathContext.t) loc procname
         astate
   in
   let** astate = PulseArithmetic.and_positive closure_addr astate in
-  let store_captured_var result (exp, {CapturedVar.pvar= var; typ; capture_mode}) =
+  let store_captured_var result (exp, ({CapturedVar.pvar= var; typ; capture_mode} as captured_var))
+      =
     let captured_data =
       {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
     in
@@ -589,6 +755,51 @@ and record_closure astate (path : PathContext.t) loc procname
     let** astate, rhs_value_origin = eval_to_value_origin path NoAccess loc exp astate in
     let rhs_addr, rhs_history = ValueOrigin.addr_hist rhs_value_origin in
     let astate = conservatively_initialize_args [rhs_addr] astate in
+    let** astate, (rhs_addr, rhs_history) =
+      (* The lambda body reads a variable captured by value as a reference to the closure's own copy.
+         The frontend gives an object captured by value as the contents of a variable of class type,
+         [*&obj], which is the callable of a [std::function] or of a closure object, or as the
+         address of the object that a reference variable designates. Callables are copied when Pulse
+         models their copy; other objects are stored as they are given. *)
+      match Closures.captured_object_class captured_var with
+      | Some name when Procname.is_cpp_lambda procname -> (
+          let in_object callable astate =
+            let copy = (AbstractValue.mk_fresh (), rhs_history) in
+            (Memory.add_edge path copy Dereference callable loc astate, Some copy)
+          in
+          let copy_result =
+            if Closures.is_callable_value rhs_addr astate then
+              if CallableCopy.is_modelled ~depth:0 rhs_addr astate then
+                let+ astate, callable =
+                  CallableCopy.copy_closure path loc ~depth:0 (rhs_addr, rhs_history) astate
+                in
+                in_object callable astate
+              else Ok (astate, None)
+            else if Closures.is_callable_holder name then
+              let* astate, callable =
+                eval_access path Read loc (rhs_addr, rhs_history) Dereference astate
+              in
+              if not (Closures.is_callable_value (fst callable) astate) then
+                (* not known yet: no call goes through it, and specialization may find it later *)
+                Ok (in_object callable astate)
+              else if CallableCopy.is_modelled ~depth:0 (fst callable) astate then
+                let+ astate, callable =
+                  CallableCopy.copy_closure path loc ~depth:0 callable astate
+                in
+                in_object callable astate
+              else Ok (astate, None)
+            else Ok (astate, None)
+          in
+          let=* astate, copy = copy_result in
+          match copy with
+          | None ->
+              Sat (Ok (astate, (rhs_addr, rhs_history)))
+          | Some copy ->
+              let++ astate = PulseArithmetic.and_positive (fst copy) astate in
+              (astate, copy) )
+      | _ ->
+          Sat (Ok (astate, (rhs_addr, rhs_history)))
+    in
     L.d_printfln "Storing %a.%a = %a" AbstractValue.pp closure_addr Fieldname.pp field_name
       AbstractValue.pp rhs_addr ;
     let=+ astate, lhs_addr_hist =
