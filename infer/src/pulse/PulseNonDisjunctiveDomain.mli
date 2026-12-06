@@ -111,6 +111,10 @@ val mark_intermediate_with_moved_source : Var.t -> t -> t
     is moved from after the copy, so moving at the copy would empty the source before the later move
     reads it. *)
 
+val mark_copy_read_after_source_invalidated : Var.t -> t -> t
+(** The copy held by this variable is read after its source was invalidated, so a reference to the
+    source in its place would dangle there: do not advise binding one. *)
+
 val add_field : Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
 
 val add_parameter : Var.t -> parameter_spec_t -> t -> t

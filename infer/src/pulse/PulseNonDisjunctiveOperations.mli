@@ -45,6 +45,11 @@ val mark_written_copy :
 (** Preserve writes to copies or their sources, including writes through aliases, before dropping
     paths. *)
 
+val mark_copies_read_after_source_invalidated :
+  Sil.instr -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+(** Record the copies into variables that the instruction reads after their source was invalidated:
+    a reference to the source in their place would dangle. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 

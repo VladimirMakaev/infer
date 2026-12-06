@@ -2382,476 +2382,487 @@ module PulseTransferFunctions = struct
         (* L.debug Analysis Quiet "exec_instr: ExceptionRaised/ExitProgram \n"; *)
         ([astate], path, astate_n)
     | ContinueProgram astate -> (
-      match instr with
-      | Load {id= lhs_id; e= Lfield _ as rhs_exp; loc} when Language.curr_language_is Python ->
-          (* note: Python frontend only uses load during closure calls, for captured arguments *)
-          let astates =
-            (let++ astate, rhs_addr = PulseOperations.eval path Read loc rhs_exp astate in
-             PulseOperations.write_load_id lhs_id (ValueOrigin.unknown rhs_addr) astate )
-            |> SatUnsat.to_list
-            |> PulseReport.report_results analysis_data path loc
-          in
-          (astates, path, astate_n)
-      | Load {id= lhs_id; e= rhs_exp; loc; typ} ->
-          (* [lhs_id := *rhs_exp] *)
-          let load_non_disj = ref astate_n in
-          let model_opt = PulseLoadInstrModels.dispatch ~load:rhs_exp in
-          let deref_rhs astate =
-            (let** astate, rhs_vo =
-               match model_opt with
-               | None ->
-                   (* no model found: evaluate the expression as normal *)
-                   PulseOperations.eval_deref_to_value_origin path
-                     ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
-                     loc rhs_exp astate
-               | Some model ->
-                   (* we are loading from something modelled; apply the model *)
-                   let++ astate, addr_hist = model {path; location= loc} astate in
-                   (astate, ValueOrigin.unknown addr_hist)
-             in
-             ( match (typ.Typ.desc, rhs_vo) with
-             | ( Tptr ({desc= Tstruct (CppClass _)}, (Pk_lvalue_reference | Pk_rvalue_reference))
-               , ValueOrigin.InMemory {src= src, _; dest= dst, _} ) ->
-                 load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
-             | _ ->
-                 () ) ;
-             and_type_info tenv path loc typ rhs_exp rhs_vo astate
-             >>|| PulseOperations.write_load_id lhs_id rhs_vo )
-            |> SatUnsat.to_list
-            |> PulseReport.report_results analysis_data path loc
-          in
-          let astates, astate_n =
-            (* call the initializer for certain globals to populate their values, unless we already
+        let astate_n =
+          PulseNonDisjunctiveOperations.mark_copies_read_after_source_invalidated instr astate
+            astate_n
+        in
+        match instr with
+        | Load {id= lhs_id; e= Lfield _ as rhs_exp; loc} when Language.curr_language_is Python ->
+            (* note: Python frontend only uses load during closure calls, for captured arguments *)
+            let astates =
+              (let++ astate, rhs_addr = PulseOperations.eval path Read loc rhs_exp astate in
+               PulseOperations.write_load_id lhs_id (ValueOrigin.unknown rhs_addr) astate )
+              |> SatUnsat.to_list
+              |> PulseReport.report_results analysis_data path loc
+            in
+            (astates, path, astate_n)
+        | Load {id= lhs_id; e= rhs_exp; loc; typ} ->
+            (* [lhs_id := *rhs_exp] *)
+            let load_non_disj = ref astate_n in
+            let model_opt = PulseLoadInstrModels.dispatch ~load:rhs_exp in
+            let deref_rhs astate =
+              (let** astate, rhs_vo =
+                 match model_opt with
+                 | None ->
+                     (* no model found: evaluate the expression as normal *)
+                     PulseOperations.eval_deref_to_value_origin path
+                       ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
+                       loc rhs_exp astate
+                 | Some model ->
+                     (* we are loading from something modelled; apply the model *)
+                     let++ astate, addr_hist = model {path; location= loc} astate in
+                     (astate, ValueOrigin.unknown addr_hist)
+               in
+               ( match (typ.Typ.desc, rhs_vo) with
+               | ( Tptr ({desc= Tstruct (CppClass _)}, (Pk_lvalue_reference | Pk_rvalue_reference))
+                 , ValueOrigin.InMemory {src= src, _; dest= dst, _} ) ->
+                   load_non_disj :=
+                     NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
+               | _ ->
+                   () ) ;
+               and_type_info tenv path loc typ rhs_exp rhs_vo astate
+               >>|| PulseOperations.write_load_id lhs_id rhs_vo )
+              |> SatUnsat.to_list
+              |> PulseReport.report_results analysis_data path loc
+            in
+            let astates, astate_n =
+              (* call the initializer for certain globals to populate their values, unless we already
                have a model for it *)
-            if Option.is_some model_opt then ([astate], astate_n)
-            else set_global_astates limit path analysis_data rhs_exp typ loc astate astate_n
-          in
-          let astate_n =
-            match rhs_exp with
-            | Lvar pvar ->
-                NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
-            | _ ->
-                astate_n
-          in
-          load_non_disj := astate_n ;
-          let astates = List.concat_map astates ~f:deref_rhs in
-          let astates, path, non_disj = (astates, path, !load_non_disj) in
-          let astates =
-            let procname = Procdesc.get_proc_name proc_desc in
-            List.concat_map astates ~f:(fun astate ->
-                match astate with
-                | ContinueProgram astate ->
-                    let astates =
-                      [ PulseTaintOperations.load procname tenv path loc ~lhs:(lhs_id, typ)
-                          ~rhs:rhs_exp astate ]
-                    in
-                    PulseReport.report_results analysis_data path loc astates
-                | _ ->
-                    [astate] )
-          in
-          let astates =
-            if Config.pulse_transitive_access_enabled then
-              PulseTransitiveAccessChecker.record_load rhs_exp loc astates
-            else astates
-          in
-          let astates =
-            if Config.is_checker_enabled TreeBorrows then
-              List.map astates ~f:(function
-                | ContinueProgram astate ->
-                    ContinueProgram
-                      (PulseTreeBorrowsOperations.exec_load ~id:lhs_id ~e:rhs_exp ~typ ~loc astate)
-                | other ->
-                    other )
-            else astates
-          in
-          (List.take astates limit, path, non_disj)
-      | Store {e1= lhs_exp; e2= rhs_exp; loc; typ} ->
-          (* [*lhs_exp := rhs_exp] *)
-          let event =
-            match lhs_exp with
-            | Lvar v when Pvar.is_return v ->
-                ValueHistory.Returned (loc, timestamp)
-            | _ ->
-                ValueHistory.Assignment (loc, timestamp)
-          in
-          let astate_n =
-            Exp.program_vars lhs_exp
-            |> Sequence.fold ~init:astate_n ~f:(fun astate_n pvar ->
-                NonDisjDomain.set_store loc timestamp pvar astate_n )
-          in
-          let astates, astate_n =
-            (* globals written to are initialized first too, otherwise a later access would undo the
-               write by running the initializer *)
-            set_global_astates ~access:`AddressStored limit path analysis_data rhs_exp typ loc
-              astate astate_n
-            |> NonDisjDomain.bind
-                 ~f:(set_global_astates ~access:`Written limit path analysis_data lhs_exp typ loc)
-          in
-          let astate_n = NonDisjDomain.set_captured_variables rhs_exp astate_n in
-          let store_non_disj = ref astate_n in
-          let volatile_access = accessed_lvalue_is_volatile tenv typ lhs_exp in
-          let exec_store astate =
-            let** astate, rhs_value_origin =
-              PulseOperations.eval_to_value_origin path NoAccess loc rhs_exp astate
+              if Option.is_some model_opt then ([astate], astate_n)
+              else set_global_astates limit path analysis_data rhs_exp typ loc astate astate_n
             in
-            let rhs_addr, rhs_history = ValueOrigin.addr_hist rhs_value_origin in
-            let** astate, lhs_value_origin =
-              PulseOperations.eval_to_value_origin path ~volatile_access Write loc lhs_exp astate
-            in
-            let lhs_addr = ValueOrigin.value lhs_value_origin in
-            let lhs_addr_hist = ValueOrigin.addr_hist lhs_value_origin in
-            store_non_disj :=
-              PulseNonDisjunctiveOperations.mark_written_copy ~address:lhs_addr astate
-                !store_non_disj ;
-            let is_escape () =
-              match lhs_exp with
+            let astate_n =
+              match rhs_exp with
               | Lvar pvar ->
-                  Pvar.is_global pvar || Pvar.is_return pvar
+                  NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
               | _ ->
-                  let local_roots =
-                    Procdesc.get_locals proc_desc
-                    |> List.concat_map ~f:(fun {ProcAttributes.name; typ} ->
-                        match typ.Typ.desc with
-                        | Tstruct _ | Tarray _ ->
-                            let pvar = Pvar.mk name (Procdesc.get_proc_name proc_desc) in
-                            Stack.find_opt (Var.of_pvar pvar) astate
-                            |> Option.value_map ~default:[] ~f:(fun vo ->
-                                let root = ValueOrigin.value vo in
-                                root
-                                :: ( Memory.find_edge_opt root Dereference astate
-                                   |> Option.to_list |> List.map ~f:fst ) )
-                        | _ ->
-                            [] )
-                  in
-                  let owned =
-                    AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq local_roots)
-                      ~edge_filter:(function
-                        | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                      astate `Post
-                  in
-                  not (AbstractValue.Set.mem lhs_addr owned)
+                  astate_n
             in
-            store_non_disj :=
-              NonDisjDomain.record_closure_store loc timestamp ~rhs_addr ~is_escape astate
-                !store_non_disj ;
-            ( match rhs_exp with
-            | Closure _ ->
-                store_non_disj :=
-                  NonDisjDomain.record_closure_load ~src:rhs_addr ~dst:lhs_addr astate
-                    !store_non_disj
-            | _ ->
-                () ) ;
-            let hist = ValueHistory.sequence event rhs_history in
-            let** astate = and_is_int_if_integer_type typ rhs_addr astate in
-            let** astate =
-              PulseOperations.cleanup_attribute_store proc_desc path loc astate ~lhs_exp ~rhs_exp
+            load_non_disj := astate_n ;
+            let astates = List.concat_map astates ~f:deref_rhs in
+            let astates, path, non_disj = (astates, path, !load_non_disj) in
+            let astates =
+              let procname = Procdesc.get_proc_name proc_desc in
+              List.concat_map astates ~f:(fun astate ->
+                  match astate with
+                  | ContinueProgram astate ->
+                      let astates =
+                        [ PulseTaintOperations.load procname tenv path loc ~lhs:(lhs_id, typ)
+                            ~rhs:rhs_exp astate ]
+                      in
+                      PulseReport.report_results analysis_data path loc astates
+                  | _ ->
+                      [astate] )
             in
-            let=* astate =
-              PulseTaintOperations.store tenv path loc ~lhs:lhs_exp
-                ~rhs:(rhs_exp, rhs_value_origin, typ) astate
+            let astates =
+              if Config.pulse_transitive_access_enabled then
+                PulseTransitiveAccessChecker.record_load rhs_exp loc astates
+              else astates
             in
-            let astate =
-              if
-                Option.is_some
-                  (AbductiveDomain.AddressAttributes.get_valid_returned_from_unknown rhs_addr astate)
-              then AbductiveDomain.apply_unknown_effect hist lhs_addr astate
-              else astate
-            in
-            let+* astate =
-              match lhs_exp with
-              | Lfield ({exp}, fieldname, _) when Language.curr_language_is Python ->
-                  let+* astate, ref = PulseOperations.eval path Read loc exp astate in
-                  PulseOperations.write_field path loc ~ref fieldname ~obj:(rhs_addr, hist) astate
-              | _ when PulseModelsCpp.InitializerList.is_type typ ->
-                  Sat
-                    (PulseModelsCpp.InitializerList.copy_value path loc ~src:(rhs_addr, hist)
-                       ~dst:lhs_addr_hist astate )
-              | _ ->
-                  Sat
-                    (PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ path
-                       ~volatile_access loc ~ref:lhs_value_origin ~obj:(rhs_addr, hist) astate )
-            in
-            let* astate =
-              PulseRetainCycleChecker.check_retain_cycles_store tenv loc (rhs_addr, hist) astate
-            in
-            let astate =
-              if Topl.is_active () then
-                topl_store_step tenv path loc ~lhs:lhs_exp ~rhs:rhs_exp astate
-              else astate
-            in
-            let astate =
+            let astates =
               if Config.is_checker_enabled TreeBorrows then
-                PulseTreeBorrowsOperations.exec_store ~lhs:lhs_exp ~rhs:rhs_exp ~typ ~loc astate
-              else astate
+                List.map astates ~f:(function
+                  | ContinueProgram astate ->
+                      ContinueProgram
+                        (PulseTreeBorrowsOperations.exec_load ~id:lhs_id ~e:rhs_exp ~typ ~loc astate)
+                  | other ->
+                      other )
+              else astates
             in
-            match lhs_exp with
-            | Lvar pvar when Pvar.is_return pvar ->
-                PulseOperations.check_address_escape loc proc_desc path rhs_addr rhs_history astate
-            | _ ->
-                Ok astate
-          in
-          let results =
-            List.concat_map astates ~f:(fun astate -> exec_store astate |> SatUnsat.to_list)
-          in
-          let astates = PulseReport.report_results analysis_data path loc results in
-          (List.take astates limit, path, !store_non_disj)
-      | Call (ret, call_exp, actuals, loc, call_flags) ->
-          let astate_n = check_modified_before_destructor actuals call_exp astate astate_n in
-          let astates, astate_n =
-            List.fold actuals ~init:([astate], astate_n) ~f:(fun (astates, astate_n) (exp, typ) ->
-                NonDisjDomain.bind (astates, astate_n) ~f:(fun astate astate_n ->
-                    set_global_astates limit path analysis_data exp typ loc astate astate_n ) )
-          in
-          let astates = List.take astates limit in
-          (* [astates_before] are the states after we evaluate args but before we apply the callee. This is needed for PulseNonDisjunctiveOperations to determine whether we are copying from something pointed to by [this].  *)
-          CallGlobalForStats.init_before_call () ;
-          let astates, astate_n, astates_before, closure_calls =
-            let astates_before = ref [] in
-            let closure_calls = ref [] in
-            let res, post_astate_n, _ =
-              List.rev astates
-              |> List.fold ~init:([], NonDisjDomain.bottom, 0)
-                   ~f:(fun (astates, post_astate_n, n_disjuncts) astate ->
-                     if n_disjuncts >= limit then
-                       ( astates
-                       , NonDisjDomain.remember_dropped_disjuncts
-                           [(ContinueProgram astate, path)]
-                           astate_n
-                       , n_disjuncts )
-                     else
-                       let disjunct_calls = ref [] in
-                       let new_astates, astate_n =
-                         let ( let<**> ) x f = bind_sat_result astate_n x f in
-                         let<**> astate, call_exp, callee_pname, func_args =
-                           eval_function_call_args path call_exp actuals loc astate
-                         in
-                         let astate_n =
-                           List.fold func_args ~init:astate_n
-                             ~f:(fun astate_n {FuncArg.exp; arg_payload} ->
-                               match exp with
-                               | Closure _ ->
-                                   NonDisjDomain.record_closure_store loc timestamp
-                                     ~rhs_addr:(ValueOrigin.value arg_payload)
-                                     ~is_escape:(fun () -> false)
-                                     astate astate_n
-                               | _ ->
-                                   astate_n )
-                         in
-                         (* stash the intermediate "before" [astate] here because the result monad does
+            (List.take astates limit, path, non_disj)
+        | Store {e1= lhs_exp; e2= rhs_exp; loc; typ} ->
+            (* [*lhs_exp := rhs_exp] *)
+            let event =
+              match lhs_exp with
+              | Lvar v when Pvar.is_return v ->
+                  ValueHistory.Returned (loc, timestamp)
+              | _ ->
+                  ValueHistory.Assignment (loc, timestamp)
+            in
+            let astate_n =
+              Exp.program_vars lhs_exp
+              |> Sequence.fold ~init:astate_n ~f:(fun astate_n pvar ->
+                  NonDisjDomain.set_store loc timestamp pvar astate_n )
+            in
+            let astates, astate_n =
+              (* globals written to are initialized first too, otherwise a later access would undo the
+               write by running the initializer *)
+              set_global_astates ~access:`AddressStored limit path analysis_data rhs_exp typ loc
+                astate astate_n
+              |> NonDisjDomain.bind
+                   ~f:(set_global_astates ~access:`Written limit path analysis_data lhs_exp typ loc)
+            in
+            let astate_n = NonDisjDomain.set_captured_variables rhs_exp astate_n in
+            let store_non_disj = ref astate_n in
+            let volatile_access = accessed_lvalue_is_volatile tenv typ lhs_exp in
+            let exec_store astate =
+              let** astate, rhs_value_origin =
+                PulseOperations.eval_to_value_origin path NoAccess loc rhs_exp astate
+              in
+              let rhs_addr, rhs_history = ValueOrigin.addr_hist rhs_value_origin in
+              let** astate, lhs_value_origin =
+                PulseOperations.eval_to_value_origin path ~volatile_access Write loc lhs_exp astate
+              in
+              let lhs_addr = ValueOrigin.value lhs_value_origin in
+              let lhs_addr_hist = ValueOrigin.addr_hist lhs_value_origin in
+              store_non_disj :=
+                PulseNonDisjunctiveOperations.mark_written_copy ~address:lhs_addr astate
+                  !store_non_disj ;
+              let is_escape () =
+                match lhs_exp with
+                | Lvar pvar ->
+                    Pvar.is_global pvar || Pvar.is_return pvar
+                | _ ->
+                    let local_roots =
+                      Procdesc.get_locals proc_desc
+                      |> List.concat_map ~f:(fun {ProcAttributes.name; typ} ->
+                          match typ.Typ.desc with
+                          | Tstruct _ | Tarray _ ->
+                              let pvar = Pvar.mk name (Procdesc.get_proc_name proc_desc) in
+                              Stack.find_opt (Var.of_pvar pvar) astate
+                              |> Option.value_map ~default:[] ~f:(fun vo ->
+                                  let root = ValueOrigin.value vo in
+                                  root
+                                  :: ( Memory.find_edge_opt root Dereference astate
+                                     |> Option.to_list |> List.map ~f:fst ) )
+                          | _ ->
+                              [] )
+                    in
+                    let owned =
+                      AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq local_roots)
+                        ~edge_filter:(function
+                          | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+                        astate `Post
+                    in
+                    not (AbstractValue.Set.mem lhs_addr owned)
+              in
+              store_non_disj :=
+                NonDisjDomain.record_closure_store loc timestamp ~rhs_addr ~is_escape astate
+                  !store_non_disj ;
+              ( match rhs_exp with
+              | Closure _ ->
+                  store_non_disj :=
+                    NonDisjDomain.record_closure_load ~src:rhs_addr ~dst:lhs_addr astate
+                      !store_non_disj
+              | _ ->
+                  () ) ;
+              let hist = ValueHistory.sequence event rhs_history in
+              let** astate = and_is_int_if_integer_type typ rhs_addr astate in
+              let** astate =
+                PulseOperations.cleanup_attribute_store proc_desc path loc astate ~lhs_exp ~rhs_exp
+              in
+              let=* astate =
+                PulseTaintOperations.store tenv path loc ~lhs:lhs_exp
+                  ~rhs:(rhs_exp, rhs_value_origin, typ) astate
+              in
+              let astate =
+                if
+                  Option.is_some
+                    (AbductiveDomain.AddressAttributes.get_valid_returned_from_unknown rhs_addr
+                       astate )
+                then AbductiveDomain.apply_unknown_effect hist lhs_addr astate
+                else astate
+              in
+              let+* astate =
+                match lhs_exp with
+                | Lfield ({exp}, fieldname, _) when Language.curr_language_is Python ->
+                    let+* astate, ref = PulseOperations.eval path Read loc exp astate in
+                    PulseOperations.write_field path loc ~ref fieldname ~obj:(rhs_addr, hist) astate
+                | _ when PulseModelsCpp.InitializerList.is_type typ ->
+                    Sat
+                      (PulseModelsCpp.InitializerList.copy_value path loc ~src:(rhs_addr, hist)
+                         ~dst:lhs_addr_hist astate )
+                | _ ->
+                    Sat
+                      (PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ
+                         path ~volatile_access loc ~ref:lhs_value_origin ~obj:(rhs_addr, hist)
+                         astate )
+              in
+              let* astate =
+                PulseRetainCycleChecker.check_retain_cycles_store tenv loc (rhs_addr, hist) astate
+              in
+              let astate =
+                if Topl.is_active () then
+                  topl_store_step tenv path loc ~lhs:lhs_exp ~rhs:rhs_exp astate
+                else astate
+              in
+              let astate =
+                if Config.is_checker_enabled TreeBorrows then
+                  PulseTreeBorrowsOperations.exec_store ~lhs:lhs_exp ~rhs:rhs_exp ~typ ~loc astate
+                else astate
+              in
+              match lhs_exp with
+              | Lvar pvar when Pvar.is_return pvar ->
+                  PulseOperations.check_address_escape loc proc_desc path rhs_addr rhs_history
+                    astate
+              | _ ->
+                  Ok astate
+            in
+            let results =
+              List.concat_map astates ~f:(fun astate -> exec_store astate |> SatUnsat.to_list)
+            in
+            let astates = PulseReport.report_results analysis_data path loc results in
+            (List.take astates limit, path, !store_non_disj)
+        | Call (ret, call_exp, actuals, loc, call_flags) ->
+            let astate_n = check_modified_before_destructor actuals call_exp astate astate_n in
+            let astates, astate_n =
+              List.fold actuals ~init:([astate], astate_n) ~f:(fun (astates, astate_n) (exp, typ) ->
+                  NonDisjDomain.bind (astates, astate_n) ~f:(fun astate astate_n ->
+                      set_global_astates limit path analysis_data exp typ loc astate astate_n ) )
+            in
+            let astates = List.take astates limit in
+            (* [astates_before] are the states after we evaluate args but before we apply the callee. This is needed for PulseNonDisjunctiveOperations to determine whether we are copying from something pointed to by [this].  *)
+            CallGlobalForStats.init_before_call () ;
+            let astates, astate_n, astates_before, closure_calls =
+              let astates_before = ref [] in
+              let closure_calls = ref [] in
+              let res, post_astate_n, _ =
+                List.rev astates
+                |> List.fold ~init:([], NonDisjDomain.bottom, 0)
+                     ~f:(fun (astates, post_astate_n, n_disjuncts) astate ->
+                       if n_disjuncts >= limit then
+                         ( astates
+                         , NonDisjDomain.remember_dropped_disjuncts
+                             [(ContinueProgram astate, path)]
+                             astate_n
+                         , n_disjuncts )
+                       else
+                         let disjunct_calls = ref [] in
+                         let new_astates, astate_n =
+                           let ( let<**> ) x f = bind_sat_result astate_n x f in
+                           let<**> astate, call_exp, callee_pname, func_args =
+                             eval_function_call_args path call_exp actuals loc astate
+                           in
+                           let astate_n =
+                             List.fold func_args ~init:astate_n
+                               ~f:(fun astate_n {FuncArg.exp; arg_payload} ->
+                                 match exp with
+                                 | Closure _ ->
+                                     NonDisjDomain.record_closure_store loc timestamp
+                                       ~rhs_addr:(ValueOrigin.value arg_payload)
+                                       ~is_escape:(fun () -> false)
+                                       astate astate_n
+                                 | _ ->
+                                     astate_n )
+                           in
+                           (* stash the intermediate "before" [astate] here because the result monad does
                                   not accept more complicated types than lists of states (we need a pair of the
                                   before astate and the list of results) *)
-                         astates_before := astate :: !astates_before ;
-                         disjunct_calls :=
-                           ( astate
-                           , callee_pname
-                           , List.map func_args ~f:(fun {FuncArg.arg_payload} ->
-                                 ValueOrigin.value arg_payload ) )
-                           :: !disjunct_calls ;
-                         dispatch_call_eval_args (limit - n_disjuncts) analysis_data path ret
-                           call_exp func_args loc call_flags astate astate_n callee_pname
-                       in
-                       let afters = List.filter_map new_astates ~f:PulseResult.ok in
-                       let astate_n =
-                         PulseNonDisjunctiveOperations.mark_modified_copies_eagerly afters astate_n
-                       in
-                       List.iter !disjunct_calls ~f:(fun (before, callee, actuals) ->
-                           closure_calls := (before, callee, actuals, afters) :: !closure_calls ) ;
-                       ( new_astates @ astates
-                       , NonDisjDomain.join post_astate_n astate_n
-                       , List.length new_astates + n_disjuncts ) )
+                           astates_before := astate :: !astates_before ;
+                           disjunct_calls :=
+                             ( astate
+                             , callee_pname
+                             , List.map func_args ~f:(fun {FuncArg.arg_payload} ->
+                                   ValueOrigin.value arg_payload ) )
+                             :: !disjunct_calls ;
+                           dispatch_call_eval_args (limit - n_disjuncts) analysis_data path ret
+                             call_exp func_args loc call_flags astate astate_n callee_pname
+                         in
+                         let afters = List.filter_map new_astates ~f:PulseResult.ok in
+                         let astate_n =
+                           PulseNonDisjunctiveOperations.mark_modified_copies_eagerly afters
+                             astate_n
+                         in
+                         List.iter !disjunct_calls ~f:(fun (before, callee, actuals) ->
+                             closure_calls := (before, callee, actuals, afters) :: !closure_calls ) ;
+                         ( new_astates @ astates
+                         , NonDisjDomain.join post_astate_n astate_n
+                         , List.length new_astates + n_disjuncts ) )
+              in
+              let astates_before = !astates_before in
+              ( PulseReport.report_exec_results analysis_data path loc res
+              , post_astate_n
+              , astates_before
+              , !closure_calls )
             in
-            let astates_before = !astates_before in
-            ( PulseReport.report_exec_results analysis_data path loc res
-            , post_astate_n
-            , astates_before
-            , !closure_calls )
-          in
-          if not (CallGlobalForStats.is_node_not_stuck ()) then (
-            if Config.log_pulse_coverage then add_verbose_never_return_info proc_desc instr loc ;
-            CallGlobalForStats.one_call_is_stuck () ) ;
-          let astates = and_is_int_ret ret astates in
-          let astate_n, astates =
-            let pname = Procdesc.get_proc_name proc_desc in
-            let integer_type_widths = Exe_env.get_integer_type_widths pname in
-            PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path loc
-              ~call_exp ~actuals ~astates_before astates astate_n
-          in
-          let astate_n =
-            List.fold closure_calls ~init:astate_n
-              ~f:(fun astate_n (astate, callee, actuals, afters) ->
-                let unknown_effect addr astate =
-                  AddressAttributes.find_opt `Post addr astate
-                  |> Option.bind ~f:Attributes.get_unknown_effect
-                in
-                let has_new_unknown_effect root =
-                  List.exists afters ~f:(function
-                    | ContinueProgram after ->
-                        let rec check visited addr =
-                          if AbstractValue.Set.mem addr visited then false
-                          else
-                            let visited = AbstractValue.Set.add addr visited in
-                            let changed =
-                              match (unknown_effect addr after, unknown_effect addr astate) with
-                              | Some (call, hist), Some (old_call, old_hist) ->
-                                  let was_havoced =
-                                    match
-                                      ( AddressAttributes.get_written_to addr after
-                                      , AddressAttributes.get_written_to addr astate )
-                                    with
-                                    | Some (written, _), Some (old_written, _) ->
-                                        not (Int.equal (written :> int) (old_written :> int))
-                                    | Some _, None ->
-                                        true
-                                    | None, _ ->
-                                        false
-                                  in
-                                  was_havoced
-                                  || not
-                                       ( CallEvent.equal call old_call
-                                       && ValueHistory.equal hist old_hist )
-                              | Some _, None ->
-                                  true
-                              | None, _ ->
-                                  false
-                            in
-                            changed
-                            || Memory.find_edge_opt addr Dereference after
-                               |> Option.exists ~f:(fun (pointee, _) -> check visited pointee)
-                        in
-                        check AbstractValue.Set.empty root
-                    | _ ->
-                        false )
-                in
-                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
-                  ~has_new_unknown_effect astate astate_n )
-          in
-          let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
-          let astate_n =
-            match (call_exp : Exp.t) with
-            | Const (Cfun callee) when Procname.equal callee BuiltinDecl.__builtin_cxx_co_await ->
-                NonDisjDomain.record_suspension loc timestamp astate_n
-            | _ ->
-                astate_n
-          in
-          let astate_n =
-            List.fold actuals ~init:astate_n ~f:(fun astate_n (exp, _) ->
-                NonDisjDomain.set_captured_variables exp astate_n )
-          in
-          (astates, path, astate_n)
-      | Prune (condition, loc, _is_then_branch, Ik_switch_exhaustive_fallback)
-        when is_satisfiable proc_desc path loc
-               ~condition:(Exp.UnOp (Unop.LNot, condition, None))
-               astate ->
-          (* The switch names every enumerator, so this edge needs a value the enumeration does not
+            if not (CallGlobalForStats.is_node_not_stuck ()) then (
+              if Config.log_pulse_coverage then add_verbose_never_return_info proc_desc instr loc ;
+              CallGlobalForStats.one_call_is_stuck () ) ;
+            let astates = and_is_int_ret ret astates in
+            let astate_n, astates =
+              let pname = Procdesc.get_proc_name proc_desc in
+              let integer_type_widths = Exe_env.get_integer_type_widths pname in
+              PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path
+                loc ~call_exp ~actuals ~astates_before astates astate_n
+            in
+            let astate_n =
+              List.fold closure_calls ~init:astate_n
+                ~f:(fun astate_n (astate, callee, actuals, afters) ->
+                  let unknown_effect addr astate =
+                    AddressAttributes.find_opt `Post addr astate
+                    |> Option.bind ~f:Attributes.get_unknown_effect
+                  in
+                  let has_new_unknown_effect root =
+                    List.exists afters ~f:(function
+                      | ContinueProgram after ->
+                          let rec check visited addr =
+                            if AbstractValue.Set.mem addr visited then false
+                            else
+                              let visited = AbstractValue.Set.add addr visited in
+                              let changed =
+                                match (unknown_effect addr after, unknown_effect addr astate) with
+                                | Some (call, hist), Some (old_call, old_hist) ->
+                                    let was_havoced =
+                                      match
+                                        ( AddressAttributes.get_written_to addr after
+                                        , AddressAttributes.get_written_to addr astate )
+                                      with
+                                      | Some (written, _), Some (old_written, _) ->
+                                          not (Int.equal (written :> int) (old_written :> int))
+                                      | Some _, None ->
+                                          true
+                                      | None, _ ->
+                                          false
+                                    in
+                                    was_havoced
+                                    || not
+                                         ( CallEvent.equal call old_call
+                                         && ValueHistory.equal hist old_hist )
+                                | Some _, None ->
+                                    true
+                                | None, _ ->
+                                    false
+                              in
+                              changed
+                              || Memory.find_edge_opt addr Dereference after
+                                 |> Option.exists ~f:(fun (pointee, _) -> check visited pointee)
+                          in
+                          check AbstractValue.Set.empty root
+                      | _ ->
+                          false )
+                  in
+                  NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
+                    ~has_new_unknown_effect astate astate_n )
+            in
+            let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
+            let astate_n =
+              match (call_exp : Exp.t) with
+              | Const (Cfun callee) when Procname.equal callee BuiltinDecl.__builtin_cxx_co_await ->
+                  NonDisjDomain.record_suspension loc timestamp astate_n
+              | _ ->
+                  astate_n
+            in
+            let astate_n =
+              List.fold actuals ~init:astate_n ~f:(fun astate_n (exp, _) ->
+                  NonDisjDomain.set_captured_variables exp astate_n )
+            in
+            (astates, path, astate_n)
+        | Prune (condition, loc, _is_then_branch, Ik_switch_exhaustive_fallback)
+          when is_satisfiable proc_desc path loc
+                 ~condition:(Exp.UnOp (Unop.LNot, condition, None))
+                 astate ->
+            (* The switch names every enumerator, so this edge needs a value the enumeration does not
              name. Such a value is legal, but nothing here shows the program produces one, and
              inventing one makes every variable the switch assigns look untouched. Keep the edge
              only once the scrutinee is known to match no enumerator. *)
-          ([], path, astate_n)
-      | Prune (condition, loc, _is_then_branch, _if_kind) ->
-          let results =
-            let<*> astate = check_config_usage analysis_data loc condition astate in
-            PulseOperations.prune proc_desc path loc ~condition astate
-            |> List.concat_map ~f:(fun prune_result ->
-                let<++> astate, _ = prune_result in
-                astate )
-          in
-          let astates = PulseReport.report_exec_results analysis_data path loc results in
-          (List.take astates limit, path, astate_n)
-      | Metadata (ExitScope (vars, location)) ->
-          let exec_states, non_disj =
-            exit_scope limit vars location path astate astate_n analysis_data
-          in
-          (exec_states, path, non_disj)
-      | Metadata (VariableLifetimeBegins {pvar; typ; loc; is_cpp_structured_binding})
-        when not (Pvar.is_global pvar) ->
-          let set_uninitialized = (not is_cpp_structured_binding) && not (Typ.is_folly_coro typ) in
-          ( [ PulseOperations.realloc_pvar tenv path ~set_uninitialized pvar typ loc astate
-              |> ExecutionDomain.continue ]
-          , path
-          , astate_n )
-      | Metadata (VariableLifetimeBegins {pvar; loc})
-        when Option.exists (Pvar.get_initializer_pname pvar)
-               ~f:(Procname.equal (Procdesc.get_proc_name proc_desc)) ->
-          (* we are analyzing the initializer of the global [pvar]: the attribute ends up in its
-             summary so that callers do not inline it again, see [set_global_astates] *)
-          let astate, (addr, _) = PulseOperations.eval_var path loc pvar astate in
-          ( [ContinueProgram (AddressAttributes.add_one addr GlobalInitializerCalled astate)]
-          , path
-          , astate_n )
-      | Metadata (LoopEntry {header_id}) ->
-          let id = Procdesc.Node.unsafe_int_to_id header_id in
-          let astate = AbductiveDomain.init_loop_header_info id astate in
-          if
-            Config.pulse_eternal
-            && AbductiveDomain.get_loop_invariant_under_inference id astate |> Option.is_none
-          then (
-            L.debug Analysis Quiet
-              "[LOOP INVARIANT]     loop entry at node %a - starting abstract execution@\n"
-              Procdesc.Node.pp_id id ;
-            AnalysisState.set_active_loop id ;
-            let abstracted_astate =
-              PulseEternal.abstract astate
-              |> AbductiveDomain.add_loop_invariant_under_inference ~entry:(Some astate) id
+            ([], path, astate_n)
+        | Prune (condition, loc, _is_then_branch, _if_kind) ->
+            let results =
+              let<*> astate = check_config_usage analysis_data loc condition astate in
+              PulseOperations.prune proc_desc path loc ~condition astate
+              |> List.concat_map ~f:(fun prune_result ->
+                  let<++> astate, _ = prune_result in
+                  astate )
             in
-            ([ContinueProgram astate; ContinueProgram abstracted_astate], path, astate_n) )
-          else ([ContinueProgram astate], path, astate_n)
-      | Metadata (LoopExit {header_id}) ->
-          let id = Procdesc.Node.unsafe_int_to_id header_id in
-          let astate = AbductiveDomain.remove_loop_header_info id astate in
-          if
-            Config.pulse_eternal
-            && AbductiveDomain.get_loop_invariant_under_inference id astate |> Option.is_some
-          then (
-            L.debug Analysis Quiet
-              "[LOOP INVARIANT]     exiting loop %a at node %a - removing abstract execution@\n"
-              Procdesc.Node.pp_id id Procdesc.Node.pp_id (Procdesc.Node.get_id cfg_node) ;
-            ([], path, astate_n) )
-          else ([ContinueProgram astate], path, astate_n)
-      | Metadata (LoopBackEdge {header_id}) ->
-          let id = Procdesc.Node.unsafe_int_to_id header_id in
-          if Config.pulse_eternal then
-            match AbductiveDomain.get_loop_invariant_under_inference id astate with
-            | Some {previous_astate_at_header; astate_entry= Some astate_entry}
-              when List.exists previous_astate_at_header ~f:(fun astate_at_loop_head ->
-                       AbstractValue.throwaway_context
-                       @@ fun () -> PulseEternal.implies astate (astate_entry, astate_at_loop_head) )
-              ->
-                let location = Procdesc.Node.get_loc cfg_node in
-                (* typically we get back only one [AbortProgram] state but it could also be zero if we
+            let astates = PulseReport.report_exec_results analysis_data path loc results in
+            (List.take astates limit, path, astate_n)
+        | Metadata (ExitScope (vars, location)) ->
+            let exec_states, non_disj =
+              exit_scope limit vars location path astate astate_n analysis_data
+            in
+            (exec_states, path, non_disj)
+        | Metadata (VariableLifetimeBegins {pvar; typ; loc; is_cpp_structured_binding})
+          when not (Pvar.is_global pvar) ->
+            let set_uninitialized =
+              (not is_cpp_structured_binding) && not (Typ.is_folly_coro typ)
+            in
+            ( [ PulseOperations.realloc_pvar tenv path ~set_uninitialized pvar typ loc astate
+                |> ExecutionDomain.continue ]
+            , path
+            , astate_n )
+        | Metadata (VariableLifetimeBegins {pvar; loc})
+          when Option.exists (Pvar.get_initializer_pname pvar)
+                 ~f:(Procname.equal (Procdesc.get_proc_name proc_desc)) ->
+            (* we are analyzing the initializer of the global [pvar]: the attribute ends up in its
+             summary so that callers do not inline it again, see [set_global_astates] *)
+            let astate, (addr, _) = PulseOperations.eval_var path loc pvar astate in
+            ( [ContinueProgram (AddressAttributes.add_one addr GlobalInitializerCalled astate)]
+            , path
+            , astate_n )
+        | Metadata (LoopEntry {header_id}) ->
+            let id = Procdesc.Node.unsafe_int_to_id header_id in
+            let astate = AbductiveDomain.init_loop_header_info id astate in
+            if
+              Config.pulse_eternal
+              && AbductiveDomain.get_loop_invariant_under_inference id astate |> Option.is_none
+            then (
+              L.debug Analysis Quiet
+                "[LOOP INVARIANT]     loop entry at node %a - starting abstract execution@\n"
+                Procdesc.Node.pp_id id ;
+              AnalysisState.set_active_loop id ;
+              let abstracted_astate =
+                PulseEternal.abstract astate
+                |> AbductiveDomain.add_loop_invariant_under_inference ~entry:(Some astate) id
+              in
+              ([ContinueProgram astate; ContinueProgram abstracted_astate], path, astate_n) )
+            else ([ContinueProgram astate], path, astate_n)
+        | Metadata (LoopExit {header_id}) ->
+            let id = Procdesc.Node.unsafe_int_to_id header_id in
+            let astate = AbductiveDomain.remove_loop_header_info id astate in
+            if
+              Config.pulse_eternal
+              && AbductiveDomain.get_loop_invariant_under_inference id astate |> Option.is_some
+            then (
+              L.debug Analysis Quiet
+                "[LOOP INVARIANT]     exiting loop %a at node %a - removing abstract execution@\n"
+                Procdesc.Node.pp_id id Procdesc.Node.pp_id (Procdesc.Node.get_id cfg_node) ;
+              ([], path, astate_n) )
+            else ([ContinueProgram astate], path, astate_n)
+        | Metadata (LoopBackEdge {header_id}) ->
+            let id = Procdesc.Node.unsafe_int_to_id header_id in
+            if Config.pulse_eternal then
+              match AbductiveDomain.get_loop_invariant_under_inference id astate with
+              | Some {previous_astate_at_header; astate_entry= Some astate_entry}
+                when List.exists previous_astate_at_header ~f:(fun astate_at_loop_head ->
+                         AbstractValue.throwaway_context
+                         @@ fun () -> PulseEternal.implies astate (astate_entry, astate_at_loop_head) )
+                ->
+                  let location = Procdesc.Node.get_loc cfg_node in
+                  (* typically we get back only one [AbortProgram] state but it could also be zero if we
                  discover the summary is UNSAT *)
+                  let exec_states =
+                    AccessResult.of_result path
+                      (Error (ReportableError {astate; diagnostic= InfiniteLoopError {location}}))
+                    |> PulseReport.report_result analysis_data path location
+                  in
+                  (exec_states, path, astate_n)
+              | _ ->
+                  ([ContinueProgram astate], path, astate_n)
+            else
+              let timestamp = path.PathContext.timestamp in
+              let astate = AbductiveDomain.push_loop_header_info id timestamp astate in
+              let {AbductiveDomain.loop_header_info} = astate in
+              if PulseLoopHeaderInfo.has_previous_iteration_same_path_stamp id loop_header_info then
+                let location = Procdesc.Node.get_loc cfg_node in
+                (* typically we get back only one [AbortProgram] state but it could also be zero if
+               we discover the summary is UNSAT *)
                 let exec_states =
                   AccessResult.of_result path
                     (Error (ReportableError {astate; diagnostic= InfiniteLoopError {location}}))
                   |> PulseReport.report_result analysis_data path location
                 in
                 (exec_states, path, astate_n)
-            | _ ->
-                ([ContinueProgram astate], path, astate_n)
-          else
-            let timestamp = path.PathContext.timestamp in
-            let astate = AbductiveDomain.push_loop_header_info id timestamp astate in
-            let {AbductiveDomain.loop_header_info} = astate in
-            if PulseLoopHeaderInfo.has_previous_iteration_same_path_stamp id loop_header_info then
-              let location = Procdesc.Node.get_loc cfg_node in
-              (* typically we get back only one [AbortProgram] state but it could also be zero if
-               we discover the summary is UNSAT *)
-              let exec_states =
-                AccessResult.of_result path
-                  (Error (ReportableError {astate; diagnostic= InfiniteLoopError {location}}))
-                |> PulseReport.report_result analysis_data path location
-              in
-              (exec_states, path, astate_n)
-            else ([ContinueProgram astate], path, astate_n)
-      | Metadata
-          ( Abstract _
-          | CatchEntry _
-          | Nullify _
-          | Skip
-          | TryEntry _
-          | TryExit _
-          | UnevaluatedMention _
-          | VariableLifetimeBegins _ ) ->
-          ([ContinueProgram astate], path, astate_n) )
+              else ([ContinueProgram astate], path, astate_n)
+        | Metadata
+            ( Abstract _
+            | CatchEntry _
+            | Nullify _
+            | Skip
+            | TryEntry _
+            | TryExit _
+            | UnevaluatedMention _
+            | VariableLifetimeBegins _ ) ->
+            ([ContinueProgram astate], path, astate_n) )
 
 
   let exec_instr_with_oom_protection_and_path_update ~limit ((astate, path), astate_n) analysis_data

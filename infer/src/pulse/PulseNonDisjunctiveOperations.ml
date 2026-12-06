@@ -786,6 +786,48 @@ let mark_written_copy ~address astate astate_n =
               else astate_n ) )
 
 
+(* A copy into a variable is reported with the advice to bind a reference to its source instead.
+   Where the instruction reads such a copy after the source was invalidated, e.g. by a [push_back]
+   on the vector holding it, that reference would dangle, so record it. Not reads: the loads into
+   [_] that only keep a variable alive until its destructor, the destructor itself, and the
+   constructor of the variable, which runs before the copy exists. *)
+let mark_copies_read_after_source_invalidated (instr : Sil.instr) astate astate_n =
+  let read_exps =
+    match instr with
+    | Load {id; e} ->
+        if Ident.is_none id then [] else [e]
+    | Store {e2} ->
+        [e2]
+    | Prune (condition, _, _, _) ->
+        [condition]
+    | Call (_, (Const (Cfun callee) | Closure {name= callee}), _, _, _)
+      when Procname.is_destructor callee ->
+        []
+    | Call (_, (Const (Cfun callee) | Closure {name= callee}), _ :: actuals, _, _)
+      when Procname.is_constructor callee ->
+        List.map actuals ~f:fst
+    | Call (_, _, actuals, _, _) ->
+        List.map actuals ~f:fst
+    | Metadata _ ->
+        []
+  in
+  let is_source_invalid var =
+    let open IOption.Let_syntax in
+    (let* copy = Stack.find_opt var astate in
+     let* source = AddressAttributes.get_source_origin_of_copy (ValueOrigin.value copy) astate in
+     let+ attrs = AddressAttributes.find_opt `Post source astate in
+     Option.is_some (Attributes.get_invalid attrs) )
+    |> Option.value ~default:false
+  in
+  List.fold read_exps ~init:astate_n ~f:(fun astate_n exp ->
+      Exp.program_vars exp
+      |> Sequence.fold ~init:astate_n ~f:(fun astate_n pvar ->
+          let var = Var.of_pvar pvar in
+          if is_copy_into_local var && is_source_invalid var then
+            NonDisjDomain.mark_copy_read_after_source_invalidated var astate_n
+          else astate_n ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

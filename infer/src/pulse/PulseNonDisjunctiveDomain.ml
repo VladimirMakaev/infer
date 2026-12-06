@@ -192,6 +192,10 @@ module ReachedEnd = AbstractDomain.FiniteSet (CopyVar)
 (** the intermediates whose source is used by another argument of the call they are passed to *)
 module SharedIntermediates = AbstractDomain.FiniteSet (Var)
 
+(** the variables whose copy is read after its source was invalidated on some path, e.g. by a call
+    that reallocates the vector the source is an element of *)
+module ReadAfterSourceInvalidated = AbstractDomain.FiniteSet (Var)
+
 module Locked = AbstractDomain.BooleanOr
 module TrackedLoc = AbstractDomain.FiniteMultiMap (Location) (Timestamp)
 
@@ -329,6 +333,7 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
+    ; read_after_source_invalidated: ReadAfterSourceInvalidated.t
     ; suspensions: TrackedLoc.t }
   [@@deriving abstract_domain]
 
@@ -346,17 +351,20 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; read_after_source_invalidated
       ; suspensions } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
-       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[read after source \
+       invalidated: %a@],@ @[closure captures: %a@],@ @[escaped sources: %a@],@ @[escaped copies: \
+       %a@],@ @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
-      intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      intermediates_with_moved_source ReadAfterSourceInvalidated.pp read_after_source_invalidated
+      ClosureCaptures.pp closure_captures CapturedSources.pp escaped_sources EscapedCopies.pp
+      escaped_copies TrackedLoc.pp suspensions
 
 
   let bottom =
@@ -374,6 +382,7 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
+    ; read_after_source_invalidated= ReadAfterSourceInvalidated.empty
     ; suspensions= TrackedLoc.bottom }
 
 
@@ -392,11 +401,13 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; read_after_source_invalidated
       ; suspensions } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
+    && ReadAfterSourceInvalidated.is_bottom read_after_source_invalidated
     && ParameterMap.is_bottom parameter_map
     && DestructorChecked.is_bottom destructor_checked
     && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
@@ -560,6 +571,7 @@ module IntraDomElt = struct
         ; reached_end
         ; shared_intermediates
         ; intermediates_with_moved_source
+        ; read_after_source_invalidated
         ; suspensions } as astate_n ) =
     let modified =
       CopyMap.fold
@@ -667,6 +679,18 @@ module IntraDomElt = struct
                source the frame owns cannot change under it, and a copy that is not read after the
                suspension could have been a reference after all. *)
             acc
+        | IntoVar {copied_var}, Copied {node; from}
+          when ReadAfterSourceInvalidated.mem copied_var read_after_source_invalidated
+               && not
+                    (PulseDiagnostic.unnecessary_copy_remedy_is_a_move ~from ~copied_into
+                       ~in_conditional_arm:
+                         (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
+                            (Stmt_node ConditionalStmtBranch) ) ) ->
+            (* The advice is to bind a reference to the source, but the copy is read after the
+               source was invalidated, e.g. after a [push_back] on the vector holding it, so that
+               reference would dangle. Moving from the source stays valid, hence the remedy check;
+               and a copy whose last read precedes the invalidation keeps its report. *)
+            acc
         | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
             (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
         | _, Modified _ ->
@@ -767,6 +791,12 @@ module IntraDomElt = struct
     { astate_n with
       intermediates_with_moved_source=
         SharedIntermediates.add copied_var astate_n.intermediates_with_moved_source }
+
+
+  let mark_copy_read_after_source_invalidated copied_var astate_n =
+    { astate_n with
+      read_after_source_invalidated=
+        ReadAfterSourceInvalidated.add copied_var astate_n.read_after_source_invalidated }
 
 
   let add_field copied_field ~source_addr_opt res astate_n =
@@ -1074,6 +1104,10 @@ module IntraDom = struct
     map (IntraDomElt.mark_intermediate_with_moved_source copied_var)
 
 
+  let mark_copy_read_after_source_invalidated copied_var =
+    map (IntraDomElt.mark_copy_read_after_source_invalidated copied_var)
+
+
   let record_suspension loc timestamp = map (IntraDomElt.record_suspension loc timestamp)
 
   let add_field copied_field ~source_addr_opt res =
@@ -1311,6 +1345,10 @@ let mark_intermediates_with_shared_source actuals astate =
 
 let mark_intermediate_with_moved_source copied_var =
   map_intra (IntraDom.mark_intermediate_with_moved_source copied_var)
+
+
+let mark_copy_read_after_source_invalidated copied_var =
+  map_intra (IntraDom.mark_copy_read_after_source_invalidated copied_var)
 
 
 let record_suspension loc timestamp = map_intra (IntraDom.record_suspension loc timestamp)
