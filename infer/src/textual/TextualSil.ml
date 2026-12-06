@@ -2211,6 +2211,32 @@ module ProcDescBridge = struct
             List.exists attributes ~f:Attr.is_const_pointee ) )
 
 
+  (* as in the clang frontend: an instance method has [this] as an extra first formal, which is
+     not one of its procname's parameters *)
+  let is_cpp_instance_method (sil_procname : SilProcname.t) (procdecl : ProcDecl.t) =
+    match sil_procname with
+    | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _; parameters} ->
+        Int.equal
+          (Option.value_map procdecl.formals_types ~default:0 ~f:List.length)
+          (List.length parameters + 1)
+    | _ ->
+        false
+
+
+  (* the names of the formals of a procedure without a body: a declaration names none, but the
+     receiver of a C++ instance method is [this], as clang names it; the thread-safety capabilities
+     of a declared method name its fields from it ([AcquireCapability("mu")] is [this->mu]) *)
+  let declared_formal_names lang decls_env (procdecl : ProcDecl.t) ~unnamed =
+    let is_instance_method =
+      Lang.is_c lang
+      &&
+      let sourcefile = TextualDecls.source_file decls_env in
+      is_cpp_instance_method (ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl) procdecl
+    in
+    List.mapi (Option.value procdecl.formals_types ~default:[]) ~f:(fun i _ ->
+        if Int.equal i 0 && is_instance_method then "this" else unnamed i )
+
+
   let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
       ~has_added_return_param (procdecl : ProcDecl.t) =
     let sourcefile = TextualDecls.source_file decls_env in
@@ -2245,17 +2271,10 @@ module ProcDescBridge = struct
           List.findi formals_types ~f:(fun _ typ -> Typ.is_annotated typ ~f:Attr.is_variadic)
           |> Option.map ~f:fst )
     in
-    (* as in the clang frontend: an instance method has [this] as an extra first formal, which is
-       not one of its procname's parameters *)
     let clang_method_kind : ClangMethodKind.t =
       match sil_procname with
-      | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _; parameters} ->
-          if
-            Int.equal
-              (Option.value_map procdecl.formals_types ~default:0 ~f:List.length)
-              (List.length parameters + 1)
-          then CPP_INSTANCE
-          else CPP_CLASS
+      | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} ->
+          if is_cpp_instance_method sil_procname procdecl then CPP_INSTANCE else CPP_CLASS
       | _ ->
           C_FUNCTION
     in
@@ -2349,12 +2368,14 @@ module ProcDescBridge = struct
     then
       let sourcefile = TextualDecls.source_file decls_env in
       let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
+      let names =
+        declared_formal_names lang decls_env procdecl ~unnamed:(fun i ->
+            Pvar.unnamed_param_prefix ^ Int.to_string i )
+      in
       let formals =
-        Option.value procdecl.formals_types ~default:[]
-        |> List.mapi ~f:(fun i ({typ; attributes} : Typ.annotated) ->
-            ( Mangled.from_string (Pvar.unnamed_param_prefix ^ Int.to_string i)
-            , TypBridge.to_sil lang ~attrs:attributes typ
-            , Annot.Item.empty ) )
+        List.map2_exn names (Option.value procdecl.formals_types ~default:[])
+          ~f:(fun name ({typ; attributes} : Typ.annotated) ->
+            (Mangled.from_string name, TypBridge.to_sil lang ~attrs:attributes typ, Annot.Item.empty) )
       in
       let attributes =
         attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
@@ -2491,7 +2512,8 @@ module ProcDescBridge = struct
              List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
     then
       let params =
-        List.mapi formals_types ~f:(fun i _ -> VarName.of_string (F.sprintf "__arg%d" i))
+        declared_formal_names lang decls_env procdecl ~unnamed:(F.sprintf "__arg%d")
+        |> List.map ~f:VarName.of_string
       in
       let start = NodeName.of_string "entry" in
       external_to_sil lang decls_env cfgs
