@@ -72,7 +72,7 @@ void structured_binding_bad(Arr x) {
 
   int y = 0;
   auto tuple = std::tie(x, y); // Create a tuple-like object using std::tie
-  auto [first, second] = tuple;
+  auto [first, second] = tuple; // copies two references: cheap, not reported
   auto c = first; // copy
 }
 
