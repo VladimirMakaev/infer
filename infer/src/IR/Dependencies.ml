@@ -15,7 +15,8 @@ type complete =
   { summary_loads: Procname.t list
   ; recursion_edges: Procname.Set.t
   ; other_proc_names: Procname.t list
-  ; used_tenv_sources: SourceFile.t list }
+  ; used_tenv_sources: SourceFile.t list
+  ; methods_of_classes: Typ.Name.t list }
 
 type t = Partial | Complete of complete
 
@@ -23,7 +24,8 @@ type partial =
   { partial_summary_loads: Procname.HashSet.t
   ; partial_recursion_edges: Procname.HashSet.t
   ; partial_other_proc_names: Procname.HashSet.t
-  ; partial_used_tenv_sources: SourceFile.HashSet.t }
+  ; partial_used_tenv_sources: SourceFile.HashSet.t
+  ; mutable partial_methods_of_classes: Typ.Name.Set.t }
 
 let deps_in_progress : partial Procname.Hash.t DLS.key =
   DLS.new_key (fun () -> Procname.Hash.create 0)
@@ -34,7 +36,8 @@ let reset pname =
     { partial_summary_loads= Procname.HashSet.create 0
     ; partial_recursion_edges= Procname.HashSet.create 0
     ; partial_other_proc_names= Procname.HashSet.create 0
-    ; partial_used_tenv_sources= SourceFile.HashSet.create 0 }
+    ; partial_used_tenv_sources= SourceFile.HashSet.create 0
+    ; partial_methods_of_classes= Typ.Name.Set.empty }
   in
   Procname.Hash.replace (DLS.get deps_in_progress) pname partial ;
   Partial
@@ -46,7 +49,8 @@ let freeze pname deps =
       let { partial_summary_loads
           ; partial_recursion_edges
           ; partial_other_proc_names
-          ; partial_used_tenv_sources } =
+          ; partial_used_tenv_sources
+          ; partial_methods_of_classes } =
         Procname.Hash.find (DLS.get deps_in_progress) pname
       in
       (* make sets pairwise disjoint to save space in summaries, in case we first added a procedure
@@ -64,7 +68,8 @@ let freeze pname deps =
       in
       let other_proc_names = Iter.to_list (Procname.HashSet.iter partial_other_proc_names) in
       let used_tenv_sources = Iter.to_list (SourceFile.HashSet.iter partial_used_tenv_sources) in
-      {summary_loads; recursion_edges; other_proc_names; used_tenv_sources}
+      let methods_of_classes = Typ.Name.Set.elements partial_methods_of_classes in
+      {summary_loads; recursion_edges; other_proc_names; used_tenv_sources; methods_of_classes}
   | Complete c ->
       c
 
@@ -111,6 +116,14 @@ let record_srcfile_dep src_file =
       SourceFile.HashSet.add src_file partial_used_tenv_sources )
 
 
+let record_methods_of_class_dep class_name =
+  DLS.get currently_under_analysis
+  |> Option.bind ~f:(Procname.Hash.find_opt (DLS.get deps_in_progress))
+  |> Option.iter ~f:(fun partial ->
+      partial.partial_methods_of_classes <-
+        Typ.Name.Set.add class_name partial.partial_methods_of_classes )
+
+
 let clear () =
   Procname.Hash.clear (DLS.get deps_in_progress) ;
   DLS.set currently_under_analysis None
@@ -119,16 +132,18 @@ let clear () =
 let pp fmt = function
   | Partial ->
       F.pp_print_string fmt "Partial"
-  | ((Complete {summary_loads; recursion_edges; other_proc_names; used_tenv_sources})
+  | ((Complete
+        {summary_loads; recursion_edges; other_proc_names; used_tenv_sources; methods_of_classes} )
      [@warning "+missing-record-field-pattern"] ) ->
       F.fprintf fmt
         "summary_loads= @[<hv>%a@]@\n\
          recursion_edges= @[<hv>%a@]@\n\
          other_proc_names= @[<hv>%a@]@\n\
-         type environments from sources= @[<hv>%a@]@\n"
+         type environments from sources= @[<hv>%a@]@\n\
+         methods of classes= @[<hv>%a@]@\n"
         (Pp.seq ~sep:", " Procname.pp) summary_loads Procname.Set.pp recursion_edges
         (Pp.seq ~sep:", " Procname.pp) other_proc_names (Pp.seq ~sep:", " SourceFile.pp)
-        used_tenv_sources
+        used_tenv_sources (Pp.seq ~sep:", " Typ.Name.pp) methods_of_classes
 
 
 module MergeMake (S : sig
@@ -176,6 +191,7 @@ end
 
 module ProcnamesMerge = MergeMake (Procname.Set)
 module SourceFilesMerge = MergeMake (SourceFile.Set)
+module ClassesMerge = MergeMake (Typ.Name.Set)
 
 let merge x y =
   let merged_is_same_to_x = ref true in
@@ -196,6 +212,10 @@ let merge x y =
     SourceFilesMerge.merge_list merged_is_same_to_x merged_is_same_to_y x.used_tenv_sources
       y.used_tenv_sources
   in
+  let methods_of_classes =
+    ClassesMerge.merge_list merged_is_same_to_x merged_is_same_to_y x.methods_of_classes
+      y.methods_of_classes
+  in
   if !merged_is_same_to_x then x
   else if !merged_is_same_to_y then y
-  else {summary_loads; recursion_edges; other_proc_names; used_tenv_sources}
+  else {summary_loads; recursion_edges; other_proc_names; used_tenv_sources; methods_of_classes}

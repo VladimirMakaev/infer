@@ -58,6 +58,7 @@ BUILD_SYSTEMS_TESTS += \
   incremental_analysis_change_locals \
   incremental_analysis_change_procedure \
   incremental_analysis_change_tenv \
+  incremental_analysis_cpp_overrides \
   incremental_analysis_file_level_change \
   incremental_analysis_invalidate_only \
   incremental_analysis_remove_file \

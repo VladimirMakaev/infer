@@ -62,6 +62,8 @@ let lookup tenv name : Struct.t option =
   result
 
 
+let find_exact tenv name = TypenameHash.find_opt tenv name
+
 let compare_fields ({name= name1} : Struct.field) ({name= name2} : Struct.field) =
   Fieldname.compare name1 name2
 

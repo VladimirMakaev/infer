@@ -12,6 +12,7 @@ module L = Logging
 let build ~changed_files =
   let graph = CallGraph.(create default_initial_capacity) in
   let tenv_deps = SourceFile.Hash.create 0 in
+  let methods_of_classes_deps = Typ.Name.Hash.create 0 in
   (* set up a hashtable of procedures in changed files at the current version upfront, to avoid
      querying SQLite repeatedly for [SourceFiles.proc_names_of_source] *)
   let procs_in_changed_files : Procname.Set.t SourceFile.Hash.t =
@@ -24,9 +25,12 @@ let build ~changed_files =
     hashtbl
   in
   let deleted_procs = ref [] in
-  (* First, build a reverse analysis callgraph [graph] and tenv dependency map [tenv_deps]. *)
+  (* First, build a reverse analysis callgraph [graph] and the maps [tenv_deps] and
+     [methods_of_classes_deps] from tenvs and classes to the summaries depending on them. *)
   Summary.OnDisk.iter_metadata ~f:(fun {Summary.SummaryMetadata.proc_name; dependencies} ->
-      let {Dependencies.summary_loads; other_proc_names; used_tenv_sources} = dependencies in
+      let {Dependencies.summary_loads; other_proc_names; used_tenv_sources; methods_of_classes} =
+        dependencies
+      in
       let is_deleted_proc =
         match Attributes.load proc_name with
         | None ->
@@ -48,10 +52,24 @@ let build ~changed_files =
               Procname.HashSet.add proc_name deps
           | None ->
               Procname.HashSet.singleton proc_name |> SourceFile.Hash.add tenv_deps src_file ) ;
+      List.iter methods_of_classes ~f:(fun class_name ->
+          match Typ.Name.Hash.find_opt methods_of_classes_deps class_name with
+          | Some deps ->
+              Procname.HashSet.add proc_name deps
+          | None ->
+              Procname.HashSet.singleton proc_name
+              |> Typ.Name.Hash.add methods_of_classes_deps class_name ) ;
       (* Ensure proc_name is part of the graph if it has not been referenced yet *)
       if not (CallGraph.mem_procname graph proc_name) then CallGraph.create_node graph proc_name [] ) ;
   (* Then, flag in [graph] any procedure with a summary depending (transitively) on either (1) a
-     deleted procedure, (2) the tenv of a changed file or (3) the summary of a changed procedure. *)
+     deleted procedure, (2) the tenv of a changed file, (3) the summary of a changed procedure or (4)
+     the methods of the class of a changed procedure. *)
+  let flag_changed_proc pname =
+    CallGraph.flag_reachable graph pname ;
+    Procname.get_class_type_name pname
+    |> Option.bind ~f:(Typ.Name.Hash.find_opt methods_of_classes_deps)
+    |> Option.iter ~f:(fun deps -> Procname.HashSet.iter deps (CallGraph.flag_reachable graph))
+  in
   List.iter !deleted_procs ~f:(CallGraph.flag_reachable graph) ;
   SourceFile.Set.iter
     (fun sf ->
@@ -62,9 +80,9 @@ let build ~changed_files =
       |> Procname.Set.iter (fun pname ->
           match Attributes.load pname with
           | None ->
-              CallGraph.flag_reachable graph pname
+              flag_changed_proc pname
           | Some attrs ->
-              if attrs.changed then CallGraph.flag_reachable graph pname ) )
+              if attrs.changed then flag_changed_proc pname ) )
     changed_files ;
   graph
 
