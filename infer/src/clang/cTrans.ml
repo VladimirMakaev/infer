@@ -2214,13 +2214,18 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let is_trivial_constructor =
       (* value-initialization does not run a trivial default constructor, and clang does not define
          it when nothing else uses it: calling it would be an unknown call *)
-      xcei_requires_zero_initialization
+      ( xcei_requires_zero_initialization
       &&
       match CAst_utils.get_decl decl_ref.Clang_ast_t.dr_decl_pointer with
       | Some (CXXConstructorDecl (_, _, _, {fdi_body= None; fdi_decl_ptr_with_body= None}, _)) ->
           true
       | _ ->
-          false
+          false )
+      (* In C++, [va_list ap;] default-constructs the record clang declares itself for [va_list].
+         That constructor is implicit and trivial and clang exports no declaration for it, so
+         calling it would be an unknown call too. *)
+      || List.is_empty params_stmt
+         && CAst_utils.is_builtin_va_list_record_type ei.Clang_ast_t.ei_qual_type.qt_type_ptr
     in
     let field_init_instrs =
       if xcei_requires_zero_initialization then
