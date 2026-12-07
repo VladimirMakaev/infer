@@ -15,7 +15,7 @@ digraph cfg {
 	
 
 	 "main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_4" -> "main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_3" ;
-"main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_5" [label="5:  BinaryOperatorStmt: Assign \n   n$1=_fun_bar::value() [line 54, column 7]\n  *&i:int=n$1 [line 54, column 3]\n " shape="box"]
+"main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_5" [label="5:  BinaryOperatorStmt: Assign \n   n$1=_fun_bar::value() [line 54, column 7]\n  *&i:int=(int)(double)n$1 [line 54, column 3]\n " shape="box"]
 	
 
 	 "main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_5" -> "main#7d6f5e0b82a4e9c983ebd8887c1d.ccefd4ebef3a95a6_4" ;

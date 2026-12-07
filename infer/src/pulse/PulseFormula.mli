@@ -97,6 +97,10 @@ type operand =
 
 val pp_operand : F.formatter -> operand -> unit
 
+val conversion_function_symbol : FloatConversion.t -> function_symbol
+(** the function symbol of a conversion, which is not evaluated (see {!ConversionBounds} in the
+    implementation for the bounds of its results) *)
+
 (** {3 Build formulas} *)
 
 (** some operations will return a set of new facts discovered that are relevant to communicate to
@@ -170,6 +174,16 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
 val as_constant_q : t -> Var.t -> Q.t option
 
 val as_constant_string : t -> Var.t -> string option
+
+val equated_by_conditions : t -> Var.t -> Q.t option
+(** a constant that the conditions of the path, the comparisons of the program, equate the variable
+    with *)
+
+val and_conversion_bounds :
+  operand:Var.t -> FloatConversion.t -> Var.t -> t -> (t * new_eqs) SatUnsat.t
+(** [and_conversion_bounds ~operand conversion result phi] bounds [result], [conversion] of
+    [operand], by the conditions of the path on [operand]. The comparisons of the program on
+    [operand] made later bound [result] too (see [prune_binop]). *)
 
 val is_known_non_pointer : t -> Var.t -> bool
 

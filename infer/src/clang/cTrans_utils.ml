@@ -620,6 +620,83 @@ let is_lossy_integral_cast integer_type_widths typ cast_typ =
       false
 
 
+(** like [int_constant_value], for a constant that may be a floating one *)
+let rec rational_constant_value ~wrap (exp : Exp.t) =
+  match (int_constant_value ~wrap exp, exp) with
+  | Some value, _ ->
+      Some (Q.of_bigint value)
+  | None, Const (Cfloat f) ->
+      Option.some_if (Float.is_finite f) (Q.of_float f)
+  | None, UnOp (Neg, exp, _) ->
+      rational_constant_value ~wrap exp |> Option.map ~f:Q.neg
+  | None, _ ->
+      None
+
+
+(** whether [exp], a constant, keeps its value when converted to [fkind] *)
+let is_exact_constant integer_type_widths fkind exp =
+  Option.exists (rational_constant_value ~wrap:(Some integer_type_widths) exp) ~f:(fun value ->
+      Option.exists (FloatConversion.roundings fkind value) ~f:(fun (down, _) ->
+          Q.equal down value
+          && Option.exists (rational_constant_value ~wrap:None exp) ~f:(Q.equal value) ) )
+
+
+(** [exp] of type [typ] converted to [cast_typ] by [cast_kind], a conversion between arithmetic
+    types that involves [float] or [double]; the format of [long double] is not known, so its
+    conversions stay as they were. The rounding mode is not known either, so only exact conversions
+    of constants are done here: a constant that keeps its value, the truncation of a floating
+    constant in range, and the conversion of a constant to [bool]. Any other operand of a conversion
+    that can change it gets an [Exp.Cast], which Pulse evaluates. The source type of a conversion
+    between an integer type and a floating type is kept as an inner cast, [(int)((double)e)] and
+    [(float)((int)e)], the identity on its operand: it tells a conversion from a floating type from
+    an integral conversion, and shows an integer operand. *)
+let floating_conversion integer_type_widths cast_kind ((exp, typ) : Exp.t * Typ.t) (cast_typ : Typ.t)
+    =
+  match (cast_kind, typ.desc, cast_typ.desc) with
+  | `FloatingToBoolean, _, _ -> (
+    match rational_constant_value ~wrap:(Some integer_type_widths) exp with
+    | Some value ->
+        Exp.bool (not (Q.equal value Q.zero))
+    | None ->
+        Exp.Cast (cast_typ, exp) )
+  | `FloatingToIntegral, Tfloat (FFloat | FDouble), Tint ikind -> (
+      let lower, upper = IntegerWidths.range_of_ikind integer_type_widths ikind in
+      let truncated =
+        let open IOption.Let_syntax in
+        let* value = rational_constant_value ~wrap:(Some integer_type_widths) exp in
+        let truncated = Q.of_bigint (Z.div (Q.num value) (Q.den value)) in
+        Option.some_if
+          Q.(geq truncated (of_bigint lower) && leq truncated (of_bigint upper))
+          truncated
+      in
+      match truncated with
+      | Some truncated ->
+          Exp.Const (Cint (IntLit.of_big_int (Q.num truncated)))
+      | None ->
+          Exp.Cast (cast_typ, Exp.Cast (typ, exp)) )
+  | `IntegralToFloating, Tint ikind, Tfloat ((FFloat | FDouble) as fkind) ->
+      if
+        FloatConversion.is_exact integer_type_widths ikind fkind
+        || is_exact_constant integer_type_widths fkind exp
+      then exp
+      else Exp.Cast (cast_typ, Exp.Cast (typ, exp))
+  | `FloatingCast, Tfloat ((FFloat | FDouble) as from), Tfloat ((FFloat | FDouble) as fkind) ->
+      if FloatConversion.is_widening from fkind || is_exact_constant integer_type_widths fkind exp
+      then exp
+      else Exp.Cast (cast_typ, exp)
+  | _ ->
+      exp
+
+
+let is_arithmetic_conversion (cast_kind : Clang_ast_t.cast_kind) =
+  match cast_kind with
+  | `IntegralCast | `FloatingToBoolean | `FloatingToIntegral | `IntegralToFloating | `FloatingCast
+    ->
+      true
+  | _ ->
+      false
+
+
 let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
     ((exp, typ) as exp_typ) cast_typ sil_loc =
   match cast_kind with
@@ -636,6 +713,8 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
   | `BitCast | `IntegralCast | `IntegralToBoolean ->
       (* This is treated as a nop by returning the same expressions exps*)
       ([], (exp, cast_typ))
+  | (`FloatingToBoolean | `FloatingToIntegral | `IntegralToFloating | `FloatingCast) as cast_kind ->
+      ([], (floating_conversion integer_type_widths cast_kind exp_typ cast_typ, cast_typ))
   (* [LValueToRValueBitCast] is [__builtin_bit_cast] applied to an lvalue: it reads the object
      representation of the operand and reinterprets it as the target type. The reinterpretation
      itself is below SIL's level of detail and is treated as a nop, as [BitCast] is, but the READ

@@ -200,7 +200,7 @@ digraph cfg {
 	
 
 	 "float_init_number#constructor_new.b1d13528d0a983c1_3" -> "float_init_number#constructor_new.b1d13528d0a983c1_4" ;
-"float_init_number#constructor_new.b1d13528d0a983c1_4" [label="4:  Return Stmt \n   *&return:float=(1 /. (n$1 - 5.4)) [line 44, column 3]\n " shape="box"]
+"float_init_number#constructor_new.b1d13528d0a983c1_4" [label="4:  Return Stmt \n   *&return:float=(float)(1 /. (n$1 - 5.4)) [line 44, column 3]\n " shape="box"]
 	
 
 	 "float_init_number#constructor_new.b1d13528d0a983c1_4" -> "float_init_number#constructor_new.b1d13528d0a983c1_2" ;
@@ -208,7 +208,7 @@ digraph cfg {
 	
 
 	 "float_init_number#constructor_new.b1d13528d0a983c1_5" -> "float_init_number#constructor_new.b1d13528d0a983c1_6" ;
-"float_init_number#constructor_new.b1d13528d0a983c1_6" [label="6:  CXXNewExpr \n   *n$2:float=5.4 [line 43, column 15]\n " shape="box"]
+"float_init_number#constructor_new.b1d13528d0a983c1_6" [label="6:  CXXNewExpr \n   *n$2:float=(float)5.4 [line 43, column 15]\n " shape="box"]
 	
 
 	 "float_init_number#constructor_new.b1d13528d0a983c1_6" -> "float_init_number#constructor_new.b1d13528d0a983c1_8" ;

@@ -60,6 +60,15 @@ val eval_binop_absval :
 (** [eval_binop_absval ret binop lhs rhs astate] is
     [eval_binop ret binop (AbstractValueOperand lhs) (AbstractValueOperand rhs) astate] *)
 
+val eval_function_application :
+     AbstractValue.t
+  -> PulseFormula.function_symbol
+  -> AbstractValue.t list
+  -> AbductiveDomain.t
+  -> (AbductiveDomain.t * AbstractValue.t) AccessResult.t SatUnsat.t
+(** [eval_function_application ret f actuals astate]: [ret = f(actuals)], returning the
+    representative of [ret], which is that of an equal application when there is one *)
+
 val eval_unop :
      AbstractValue.t
   -> Unop.t
@@ -117,6 +126,18 @@ val is_manifest : AbductiveDomain.Summary.t -> bool
 
 val and_is_int :
   AbstractValue.t -> Typ.ikind -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+
+val and_less_equal :
+  operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+
+val equated_by_conditions : AbductiveDomain.t -> AbstractValue.t -> Q.t option
+
+val and_conversion_bounds :
+     operand:AbstractValue.t
+  -> FloatConversion.t
+  -> AbstractValue.t
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t AccessResult.t SatUnsat.t
 
 val and_equal_instanceof :
      AbstractValue.t

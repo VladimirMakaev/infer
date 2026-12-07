@@ -324,6 +324,157 @@ let and_equal_string_concat v x y formula =
     formula ~add_term:false
 
 
+(** Bounds of the results of conversions (see {!FloatConversion}): every conversion is
+    non-decreasing, so a bound of its operand gives one of its result. The bounds come from the
+    comparisons of the program on the operand, which hold of its value at run time, in the rational
+    domain: Pulse reads a strict comparison as one between integers, which a floating value is not,
+    and its own value of a floating operand need not be the value at run time. *)
+module ConversionBounds = struct
+  type bound = Lower of {c: Q.t; strict: bool} | Upper of {c: Q.t; strict: bool} | Equal of Q.t
+
+  (** the variable [x] and the bound of [x] that [atom] gives when it compares [x] alone with a
+      constant *)
+  let bound_of_atom (atom : Atom.t) =
+    let open IOption.Let_syntax in
+    let as_linear (t : Term.t) =
+      match t with
+      | Term.Const c ->
+          Some (LinArith.of_q c)
+      | Term.Var x ->
+          Some (LinArith.of_var x)
+      | Term.Linear l ->
+          Some l
+      | _ ->
+          None
+    in
+    let* t1, t2, kind =
+      match atom with
+      | LessEqual (t1, t2) ->
+          Some (t1, t2, `Less false)
+      | LessThan (t1, t2) ->
+          Some (t1, t2, `Less true)
+      | Equal (t1, t2) ->
+          Some (t1, t2, `Equal)
+      | NotEqual _ ->
+          None
+    in
+    let* l1 = as_linear t1 in
+    let* l2 = as_linear t2 in
+    (* [atom] is [l op 0] *)
+    let l = LinArith.subtract l1 l2 in
+    let* x, a =
+      match LinArith.fold l ~init:[] ~f:(fun acc x_a -> x_a :: acc) with
+      | [x_a] ->
+          Some x_a
+      | _ ->
+          None
+    in
+    let c = Q.(neg (LinArith.get_constant_part l) / a) in
+    match kind with
+    | `Equal ->
+        Some (x, Equal c)
+    | `Less strict ->
+        if Q.(a > zero) then (* [x <= c] *) Some (x, Upper {c; strict})
+        else (* [x >= c] *) Some (x, Lower {c; strict})
+
+
+  (** the conversions of [v] and their results: the applications [conversion(v, ...)] of [term_eqs],
+      where they are in normal form, which can express [v] in terms of other variables *)
+  let results_of phi v =
+    let operand =
+      Term.subst_variables (Term.Var v) ~f:(fun v ->
+          let v = (Formula.get_repr phi v :> Var.t) in
+          match Var.Map.find_opt v phi.Formula.linear_eqs with
+          | None ->
+              Term.VarSubst v
+          | Some l -> (
+            match LinArith.get_as_const l with None -> Term.LinSubst l | Some q -> Term.QSubst q ) )
+      |> Term.simplify_linear
+    in
+    match
+      Term.fold_variables operand ~init:None ~f:(fun first x -> Option.first_some first (Some x))
+    with
+    | None ->
+        []
+    | Some x ->
+        Formula.fold_term_eqs_mentioning phi x ~init:[] ~f:(fun results t result ->
+            match (t : Term.t) with
+            | FunctionApplication {f= Procname proc_name; actuals= actual :: _}
+              when Term.equal actual operand ->
+                Option.value_map (Term.conversion_of_symbol proc_name) ~default:results
+                  ~f:(fun conversion -> (conversion, result) :: results )
+            | _ ->
+                results )
+
+
+  (** add to [result] the bound that [conversion] gives of a bound of its operand, and to the
+      results of the conversions of [result] in turn, up to [fuel] times *)
+  let rec and_result_bound ~fuel conversion result bound formula_new_eqs =
+    let and_bound bound_of_c mk_atom mk_bound c ((formula, new_eqs) as formula_new_eqs) =
+      match bound_of_c c with
+      | None ->
+          Sat formula_new_eqs
+      | Some c' ->
+          let* formula, new_eqs' = and_atom (mk_atom c') formula ~add_term:false in
+          transfer ~fuel result (mk_bound c') (formula, RevList.append new_eqs new_eqs')
+    in
+    let lower ~strict =
+      and_bound
+        (FloatConversion.bound_above conversion ~strict)
+        (fun c' -> Atom.LessEqual (Term.Const c', Term.Var result))
+        (fun c' -> Lower {c= c'; strict= false})
+    and upper ~strict =
+      and_bound
+        (FloatConversion.bound_below conversion ~strict)
+        (fun c' -> Atom.LessEqual (Term.Var result, Term.Const c'))
+        (fun c' -> Upper {c= c'; strict= false})
+    in
+    match bound with
+    | Lower {c; strict} ->
+        lower ~strict c formula_new_eqs
+    | Upper {c; strict} ->
+        upper ~strict c formula_new_eqs
+    | Equal c ->
+        lower ~strict:false c formula_new_eqs >>= upper ~strict:false c
+
+
+  and transfer ~fuel v bound formula_new_eqs =
+    if fuel <= 0 then Sat formula_new_eqs
+    else
+      let formula, _ = formula_new_eqs in
+      SatUnsat.list_fold (results_of formula.phi v) ~init:formula_new_eqs
+        ~f:(fun formula_new_eqs (conversion, result) ->
+          and_result_bound ~fuel:(fuel - 1) conversion result bound formula_new_eqs )
+
+
+  (** the conversion results that a comparison [atoms] of the program bounds, found before the
+      comparison makes its operand a constant *)
+  let bounds_of_comparison phi atoms =
+    List.concat_map atoms ~f:(fun atom ->
+        match bound_of_atom atom with
+        | Some (v, bound) ->
+            List.map (results_of phi v) ~f:(fun (conversion, result) -> (conversion, result, bound))
+        | None ->
+            [] )
+
+
+  (** the bounds that the conditions of the path on [operand] give of [result], [conversion] of
+      [operand] *)
+  let and_bounds ~operand conversion result formula =
+    Atom.Map.fold
+      (fun atom _depth acc ->
+        let* formula_new_eqs = acc in
+        let phi = (fst formula_new_eqs).phi in
+        let repr x = (Formula.get_repr phi x :> Var.t) in
+        match bound_of_atom atom with
+        | Some (x, bound) when Var.equal (repr x) (repr operand) ->
+            and_result_bound ~fuel:1 conversion result bound formula_new_eqs
+        | _ ->
+            Sat formula_new_eqs )
+      formula.conditions
+      (Sat (formula, RevList.empty))
+end
+
 let prune_atom ~depth atom (formula, new_eqs) ~add_term =
   (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
   Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula ;
@@ -374,8 +525,13 @@ let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y f
      important to do [prune_atoms] *first* otherwise it might become trivial. For instance adding [x
      = 4] would prune [4 = 4] and so not add anything to [formula.conditions] instead of adding [x =
      4]. *)
+  let conversion_bounds = ConversionBounds.bounds_of_comparison formula.phi atoms in
   prune_atoms ~depth atoms (formula, RevList.empty)
   >>= Intervals.and_binop ~negated bop x y ~need_atom
+  >>= fun formula_new_eqs ->
+  SatUnsat.list_fold conversion_bounds ~init:formula_new_eqs
+    ~f:(fun formula_new_eqs (conversion, result, bound) ->
+      ConversionBounds.and_result_bound ~fuel:2 conversion result bound formula_new_eqs )
 
 
 let is_known_zero formula v =
@@ -1244,6 +1400,22 @@ let as_constant_q formula v =
   |> Option.bind ~f:LinArith.get_as_const
 
 
+let and_conversion_bounds ~operand conversion result formula =
+  ConversionBounds.and_bounds ~operand conversion result formula
+
+
+let equated_by_conditions formula v =
+  let repr x = (Formula.get_repr formula.phi x :> Var.t) in
+  Atom.Map.fold
+    (fun atom _depth found ->
+      match (found, ConversionBounds.bound_of_atom atom) with
+      | None, Some (x, ConversionBounds.Equal c) when Var.equal (repr x) (repr v) ->
+          Some c
+      | _ ->
+          found )
+    formula.conditions None
+
+
 let as_constant_string formula v =
   match Var.Map.find_opt (get_var_repr formula v) formula.phi.const_eqs with
   | Some (String s) ->
@@ -1509,3 +1681,5 @@ type operand = Term.operand =
 [@@deriving compare, equal]
 
 let pp_operand = Term.pp_operand
+
+let conversion_function_symbol = Term.conversion_function_symbol

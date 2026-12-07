@@ -141,6 +141,10 @@ val get_term_eq : t -> Term.t -> Var.t option
 
 val term_eqs_fold : (Term.t -> Var.t -> 'acc -> 'acc) -> t -> 'acc -> 'acc
 
+val fold_term_eqs_mentioning :
+  t -> Var.t -> init:'acc -> f:('acc -> Term.t -> Var.t -> 'acc) -> 'acc
+(** fold over the bindings [t = y] of [term_eqs] whose term [t] mentions the variable *)
+
 val term_eqs_iter : (Term.t -> Var.t -> unit) -> t -> unit
 
 val term_eqs_exists : (Term.t -> Var.t -> bool) -> t -> bool

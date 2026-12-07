@@ -77,6 +77,11 @@ let eval_binop_absval ret binop lhs rhs astate =
   eval_binop ret binop (AbstractValueOperand lhs) (AbstractValueOperand rhs) astate
 
 
+let eval_function_application ret f actuals astate =
+  map_path_condition_with_ret astate ret ~f:(fun phi ->
+      Formula.and_equal (AbstractValueOperand ret) (FunctionApplicationOperand {f; actuals}) phi )
+
+
 let eval_unop ret unop v astate =
   map_path_condition_with_ret astate ret ~f:(fun phi ->
       Formula.and_equal_unop ret unop (AbstractValueOperand v) phi )
@@ -134,6 +139,19 @@ let is_manifest summary =
 
 let and_is_int v ikind astate =
   map_path_condition astate ~f:(fun phi -> Formula.and_is_int v ikind phi)
+
+
+let and_less_equal lhs rhs astate =
+  map_path_condition astate ~f:(fun phi -> Formula.and_less_equal lhs rhs phi)
+
+
+let equated_by_conditions astate v =
+  Formula.equated_by_conditions astate.AbductiveDomain.path_condition v
+
+
+let and_conversion_bounds ~operand conversion result astate =
+  map_path_condition astate ~f:(fun phi ->
+      Formula.and_conversion_bounds ~operand conversion result phi )
 
 
 let and_equal_instanceof v1 v2 t ?(nullable = false) astate =

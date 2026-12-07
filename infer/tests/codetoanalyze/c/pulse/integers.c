@@ -30,7 +30,7 @@ void even_cannot_be_odd_float_conv_ok() {
   }
 }
 
-void FN_even_can_be_even_float_conv_bad() {
+void even_can_be_even_float_conv_bad() {
   int x = random();
   if (x + x == (int)6.5) {
     int* p = NULL;
@@ -38,10 +38,10 @@ void FN_even_can_be_even_float_conv_bad() {
   }
 }
 
-void FN_int_conversions_feasible_bad() {
+void int_conversions_feasible_bad() {
   int x = random();
   int y = 3 / 2;
-  int z = (int)1.234; // SIL ignores the cast so we get a contradiction here
+  int z = (int)1.234;
   int w = x / 2;
   if (w == 5 && x == 10 && y == 1 && z == 1) {
     int* p = NULL;

@@ -119,6 +119,10 @@ val dereference_value_from_result :
 (** Given a [trans_result], create a temporary variable with dereferenced value of an expression
     assigned to it *)
 
+val is_arithmetic_conversion : Clang_ast_t.cast_kind -> bool
+(** whether [cast_operation] converts the value of the operand, which it needs read with its own
+    type *)
+
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
   -> IntegerWidths.t

@@ -27,6 +27,29 @@ let pp_function_symbol fmt = function
       Procname.pp_without_templates fmt proc_name
 
 
+(** the conversions of {!FloatConversion} as function symbols, which are not evaluated: the rounding
+    mode is not known, and the value that Pulse computes of a floating operand need not be its value
+    at run time. A truncation of a constant is the constant, as before conversions were kept. Their
+    names are not identifiers of C or C++, so they are not the names of procedures. *)
+let conversion_symbols =
+  List.map
+    [ (FloatConversion.ToIntegral, "infer:to_integral")
+    ; (FloatConversion.ToFloating Typ.FFloat, "infer:to_float")
+    ; (FloatConversion.ToFloating Typ.FDouble, "infer:to_double") ]
+    ~f:(fun (conversion, name) -> (conversion, Procname.from_string_c_fun name))
+
+
+let conversion_of_symbol =
+  let table = Procname.Hash.create (List.length conversion_symbols) in
+  List.iter conversion_symbols ~f:(fun (conversion, proc_name) ->
+      Procname.Hash.replace table proc_name conversion ) ;
+  fun proc_name -> Procname.Hash.find_opt table proc_name
+
+
+let conversion_function_symbol conversion : function_symbol =
+  Procname (List.Assoc.find_exn conversion_symbols ~equal:FloatConversion.equal conversion)
+
+
 type operand =
   | AbstractValueOperand of Var.t
   | ConstOperand of Const.t
@@ -665,6 +688,10 @@ let eval_const_shallow_ t0 =
   let or_raise = function Some q -> q | None -> raise_notrace LinArith.NotRepresentable in
   let eval_const_shallow_or_raise t0 =
     match t0 with
+    | FunctionApplication {f= Procname proc_name; actuals= [(Const _ as constant)]}
+      when Option.exists (conversion_of_symbol proc_name)
+             ~f:(FloatConversion.equal FloatConversion.ToIntegral) ->
+        constant
     | Const _ | Var _ | IsInstanceOf _ | String _ | Procname _ | FunctionApplication _ | Opaque _ ->
         t0
     | Linear l ->

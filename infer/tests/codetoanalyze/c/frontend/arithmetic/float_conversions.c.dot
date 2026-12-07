@@ -1,0 +1,81 @@
+/* @generated */
+digraph cfg {
+"constants.93fb40ec02c00812_1" [label="1: Start constants\nFormals: \nLocals:  b:_Bool narrowed:float exact:float rounded:float out_of_range:int truncated:int \n  " color=yellow style=filled]
+	
+
+	 "constants.93fb40ec02c00812_1" -> "constants.93fb40ec02c00812_8" ;
+"constants.93fb40ec02c00812_2" [label="2: Exit constants \n  " color=yellow style=filled]
+	
+
+"constants.93fb40ec02c00812_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(b:_Bool); [line 14, column 3]\n  *&b:_Bool=1 [line 14, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_3" -> "constants.93fb40ec02c00812_2" ;
+"constants.93fb40ec02c00812_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(narrowed:float); [line 13, column 3]\n  *&narrowed:float=(float)0.1 [line 13, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_4" -> "constants.93fb40ec02c00812_3" ;
+"constants.93fb40ec02c00812_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(exact:float); [line 12, column 3]\n  *&exact:float=16777216 [line 12, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_5" -> "constants.93fb40ec02c00812_4" ;
+"constants.93fb40ec02c00812_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(rounded:float); [line 11, column 3]\n  *&rounded:float=(float)(int)16777217 [line 11, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_6" -> "constants.93fb40ec02c00812_5" ;
+"constants.93fb40ec02c00812_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(out_of_range:int); [line 10, column 3]\n  *&out_of_range:int=(int)(double)1e+30 [line 10, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_7" -> "constants.93fb40ec02c00812_6" ;
+"constants.93fb40ec02c00812_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(truncated:int); [line 9, column 3]\n  *&truncated:int=-2 [line 9, column 3]\n " shape="box"]
+	
+
+	 "constants.93fb40ec02c00812_8" -> "constants.93fb40ec02c00812_7" ;
+"conversions.2cf788b632004c07_1" [label="1: Start conversions\nFormals:  i:int l:long s:short f:float d:double\nLocals:  twice:int b:_Bool widened:double narrowed:float exact_int:double exact_short:float rounded_long:double rounded:float explicit_truncated:int truncated:int \n  " color=yellow style=filled]
+	
+
+	 "conversions.2cf788b632004c07_1" -> "conversions.2cf788b632004c07_12" ;
+"conversions.2cf788b632004c07_2" [label="2: Exit conversions \n  " color=yellow style=filled]
+	
+
+"conversions.2cf788b632004c07_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(twice:int); [line 27, column 3]\n  n$0=*&i:int [line 27, column 27]\n  *&twice:int=(int)(float)(float)(int)n$0 [line 27, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_3" -> "conversions.2cf788b632004c07_2" ;
+"conversions.2cf788b632004c07_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(b:_Bool); [line 26, column 3]\n  n$1=*&d:double [line 26, column 13]\n  *&b:_Bool=(_Bool)n$1 [line 26, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_4" -> "conversions.2cf788b632004c07_3" ;
+"conversions.2cf788b632004c07_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(widened:double); [line 25, column 3]\n  n$2=*&f:float [line 25, column 20]\n  *&widened:double=n$2 [line 25, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_5" -> "conversions.2cf788b632004c07_4" ;
+"conversions.2cf788b632004c07_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(narrowed:float); [line 24, column 3]\n  n$3=*&d:double [line 24, column 20]\n  *&narrowed:float=(float)n$3 [line 24, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_6" -> "conversions.2cf788b632004c07_5" ;
+"conversions.2cf788b632004c07_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(exact_int:double); [line 23, column 3]\n  n$4=*&i:int [line 23, column 22]\n  *&exact_int:double=n$4 [line 23, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_7" -> "conversions.2cf788b632004c07_6" ;
+"conversions.2cf788b632004c07_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(exact_short:float); [line 22, column 3]\n  n$5=*&s:short [line 22, column 23]\n  *&exact_short:float=n$5 [line 22, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_8" -> "conversions.2cf788b632004c07_7" ;
+"conversions.2cf788b632004c07_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(rounded_long:double); [line 21, column 3]\n  n$6=*&l:long [line 21, column 25]\n  *&rounded_long:double=(double)(long)n$6 [line 21, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_9" -> "conversions.2cf788b632004c07_8" ;
+"conversions.2cf788b632004c07_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(rounded:float); [line 20, column 3]\n  n$7=*&i:int [line 20, column 19]\n  *&rounded:float=(float)(int)n$7 [line 20, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_10" -> "conversions.2cf788b632004c07_9" ;
+"conversions.2cf788b632004c07_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(explicit_truncated:int); [line 19, column 3]\n  n$8=*&f:float [line 19, column 33]\n  *&explicit_truncated:int=(int)(float)n$8 [line 19, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_11" -> "conversions.2cf788b632004c07_10" ;
+"conversions.2cf788b632004c07_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(truncated:int); [line 18, column 3]\n  n$9=*&d:double [line 18, column 19]\n  *&truncated:int=(int)(double)n$9 [line 18, column 3]\n " shape="box"]
+	
+
+	 "conversions.2cf788b632004c07_12" -> "conversions.2cf788b632004c07_11" ;
+}

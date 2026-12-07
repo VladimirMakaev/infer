@@ -241,6 +241,9 @@ module Unsafe : sig
 
   val term_eqs_iter : (Term.t -> Var.t -> unit) -> t -> unit
 
+  val fold_term_eqs_mentioning :
+    t -> Var.t -> init:'acc -> f:('acc -> Term.t -> Var.t -> 'acc) -> 'acc
+
   val term_eqs_exists : (Term.t -> Var.t -> bool) -> t -> bool
 
   val term_eqs_filter : (Term.t -> Var.t -> bool) -> t -> Term.VarMap.t_
@@ -423,6 +426,21 @@ end = struct
 
 
   let term_eqs_iter f phi = Term.VarMap.iter (fun t x -> f t (get_repr_as_var phi x)) phi.term_eqs
+
+  let fold_term_eqs_mentioning phi x ~init ~f =
+    match Var.Map.find_opt x phi.term_eqs_occurrences with
+    | None ->
+        init
+    | Some terms ->
+        TermDomainOrRange.Set.fold
+          (fun (t, domain_or_range) acc ->
+            match (domain_or_range : TermDomainOrRange.domain_or_range) with
+            | Range ->
+                acc
+            | Domain | DomainAndRange ->
+                Option.value_map (get_term_eq phi t) ~default:acc ~f:(fun y -> f acc t y) )
+          terms init
+
 
   let term_eqs_exists f phi =
     Term.VarMap.exists (fun t x -> f t (get_repr_as_var phi x)) phi.term_eqs

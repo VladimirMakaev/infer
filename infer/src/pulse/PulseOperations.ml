@@ -542,6 +542,128 @@ let eval_integral_cast typ value_origin astate =
           (astate, value_origin) )
 
 
+(** the conversion that the clang frontend translates as [Cast (typ, exp)], and its operand: a
+    conversion to [bool], one that involves [float] or [double], or an integral one. The frontend
+    keeps the source type of a conversion between an integer type and a floating type as an inner
+    cast, the identity on its operand: [Cast (int, Cast (double, e))] truncates [e], and in
+    [Cast (float, Cast (int, e))] the operand of the conversion is an integer. *)
+let conversion_of_cast (typ : Typ.t) (exp : Exp.t) =
+  if not (Language.curr_language_is Clang) then (`Integral, exp)
+  else
+    match (typ.desc, exp) with
+    | Tint IBool, _ ->
+        (`ToBool, exp)
+    | Tint _, Cast ({desc= Tfloat _}, exp') ->
+        (`Floating FloatConversion.ToIntegral, exp')
+    | Tfloat ((FFloat | FDouble) as fkind), _ ->
+        (`Floating (FloatConversion.ToFloating fkind), exp)
+    | _ ->
+        (`Integral, exp)
+
+
+(** whether the value of [exp] is an integer the program computes exactly: an integer constant or
+    the result of an integral cast *)
+let is_integral_operand (exp : Exp.t) =
+  match exp with Const (Cint _) | Cast ({desc= Tint _}, _) -> true | _ -> false
+
+
+(** the converted value [v'] keeps the taint of the operand [v] unless it is zero, as taint
+    propagates elsewhere *)
+let propagate_taint_to_converted ~operand:(v, history) v' astate =
+  if PulseArithmetic.is_known_zero astate v' then astate
+  else AddressAttributes.add_one v' (PropagateTaintFrom (InternalModel, [{v; history}])) astate
+
+
+(** [value_origin], the value of [operand], converted by [conversion]. The rounding mode is not
+    known, and the value that Pulse computes of a floating operand, with exact rationals, need not
+    be its value at run time, so the result is:
+
+    - for an operand of known value: the truncation of a value that the comparisons of the program
+      give, the rounding below or above of an integer that [operand] shows is computed exactly, and
+      otherwise the operand itself, as before conversions were kept;
+    - for an operand of unknown value, a fresh value, bounded by the comparisons of the program on
+      the operand. A rounding gives a fresh value at each conversion, which may happen in another
+      rounding mode; a truncation is a function of its operand, so equal operands give equal
+      truncations, and it is the operand once that is a constant.
+
+    Nothing is assumed of the operand. *)
+let eval_floating_conversion conversion operand value_origin astate =
+  let v, hist = ValueOrigin.addr_hist value_origin in
+  let constant q = PulseArithmetic.ConstOperand (Const.Cint (IntLit.of_big_int (Q.num q))) in
+  let with_taint result =
+    let++ astate, v' = result in
+    (propagate_taint_to_converted ~operand:(v, hist) v' astate, ValueOrigin.Unknown (v', hist))
+  in
+  match ((conversion : FloatConversion.t), PulseArithmetic.as_constant_q astate v) with
+  | ToIntegral, Some q when not (Z.equal (Q.den q) Z.one) -> (
+    match PulseArithmetic.equated_by_conditions astate v with
+    | Some c when Q.equal c q ->
+        let v' = AbstractValue.mk_fresh () in
+        let truncated = IntLit.of_big_int (Z.div (Q.num q) (Q.den q)) in
+        with_taint
+          (let++ astate = PulseArithmetic.and_eq_int v' truncated astate in
+           (astate, v') )
+    | _ ->
+        Sat (Ok (astate, value_origin)) )
+  | ToFloating fkind, Some q -> (
+    match FloatConversion.roundings fkind q with
+    | Some (down, up) when (not (Q.equal down up)) && is_integral_operand operand ->
+        (* [down + (up - down) * b] for [b] equal to 0 or 1 *)
+        let b = AbstractValue.mk_fresh () in
+        with_taint
+          (let** astate = PulseArithmetic.and_nonnegative b astate in
+           let** astate =
+             PulseArithmetic.and_less_equal (AbstractValueOperand b)
+               (ConstOperand (Const.Cint IntLit.one)) astate
+           in
+           let** astate = PulseArithmetic.and_is_int b IInt astate in
+           let** astate, scaled =
+             PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (Binop.Mult None)
+               (AbstractValueOperand b)
+               (constant (Q.sub up down))
+               astate
+           in
+           PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (Binop.PlusA None) (constant down)
+             (AbstractValueOperand scaled) astate )
+    | _ ->
+        Sat (Ok (astate, value_origin)) )
+  | ToIntegral, Some _ ->
+      Sat (Ok (astate, value_origin))
+  | (ToIntegral | ToFloating _), None ->
+      let actuals =
+        match conversion with
+        | FloatConversion.ToIntegral ->
+            [v]
+        | FloatConversion.ToFloating _ ->
+            [v; AbstractValue.mk_fresh ()]
+      in
+      with_taint
+        (let** astate, v' =
+           PulseArithmetic.eval_function_application (AbstractValue.mk_fresh ())
+             (Formula.conversion_function_symbol conversion)
+             actuals astate
+         in
+         let++ astate = PulseArithmetic.and_conversion_bounds ~operand:v conversion v' astate in
+         (astate, v') )
+
+
+(** [value_origin] converted to [bool]: itself when it is known to be 0 or 1, else a value equal to
+    whether it is non-zero *)
+let eval_to_bool value_origin astate =
+  let v, hist = ValueOrigin.addr_hist value_origin in
+  let is_unchanged =
+    PulseArithmetic.as_constant_q astate v
+    |> Option.exists ~f:(fun q -> Q.equal q Q.zero || Q.equal q Q.one)
+  in
+  if is_unchanged then Sat (Ok (astate, value_origin))
+  else
+    let++ astate, b =
+      PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Binop.Ne (AbstractValueOperand v)
+        (ConstOperand (Const.Cint IntLit.zero)) astate
+    in
+    (propagate_taint_to_converted ~operand:(v, hist) b astate, ValueOrigin.Unknown (b, hist))
+
+
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
     (t * (AbstractValue.t * ValueHistory.t)) PulseOperationResult.t =
   let++ astate, value_origin =
@@ -671,11 +793,18 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       (* function pointers are represented as closures with no captured variables *)
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
-  | Cast (typ, exp') ->
-      let++ astate, value_origin =
+  | Cast (typ, exp') -> (
+      let conversion, exp' = conversion_of_cast typ exp' in
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
-      eval_integral_cast typ value_origin astate
+      match conversion with
+      | `ToBool ->
+          eval_to_bool value_origin astate
+      | `Floating conversion ->
+          eval_floating_conversion conversion exp' value_origin astate
+      | `Integral ->
+          Sat (Ok (eval_integral_cast typ value_origin astate)) )
   | Const (Cint i) ->
       Sat (Ok (constant_address path location i (PulseArithmetic.absval_of_int astate i)))
   | Const (Cstr s) ->
@@ -727,7 +856,11 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
 
 let eval_to_operand path location exp astate =
   match (exp : Exp.t) with
-  | Const c | Cast (_, Const c) ->
+  | Const c ->
+      Sat (Ok (astate, `Constant c))
+  | Cast (typ, (Const c as operand))
+    when match conversion_of_cast typ operand with `Integral, _ -> true | _ -> false ->
+      (* the frontend converts the integer constants that an integral conversion changes *)
       Sat (Ok (astate, `Constant c))
   | exp ->
       let++ astate, value_origin = eval_to_value_origin path Read location exp astate in
@@ -782,6 +915,9 @@ let unsigned_comparison_cases condition : Exp.t list list =
   in
   let unsigned_cast (exp : Exp.t) =
     match exp with
+    | Cast ({desc= Tint _}, Cast ({desc= Tfloat _}, _)) ->
+        (* a floating value converted to an integer type, see [conversion_of_cast] *)
+        None
     | Cast (({desc= Tint ikind} as typ), x) when Typ.ikind_is_unsigned ikind ->
         let open IOption.Let_syntax in
         let* _, upper = integral_cast_range typ in
