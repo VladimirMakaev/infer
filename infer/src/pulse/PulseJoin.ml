@@ -496,6 +496,21 @@ let join_abductive astate_lhs astate_rhs =
     astate_lhs.AbductiveDomain.unknown_values || astate_rhs.AbductiveDomain.unknown_values
   in
   AbductiveDomain.mk_join_state
+  (* A heap join may rename references not represented in the view relation. Preserve exact
+       agreement; otherwise forget read caches and retain a conservative unknown write effect. *)
+    ~pre_storage_views:
+      (let lhs = AbductiveDomain.get_storage_views astate_lhs `Pre in
+       let rhs = AbductiveDomain.get_storage_views astate_rhs `Pre in
+       if PulseStorageView.equal lhs rhs then lhs else PulseStorageView.empty )
+    ~post_storage_views:
+      (let lhs = AbductiveDomain.get_storage_views astate_lhs `Post in
+       let rhs = AbductiveDomain.get_storage_views astate_rhs `Post in
+       ( if PulseStorageView.equal lhs rhs then lhs
+         else if PulseStorageView.has_effects lhs || PulseStorageView.has_effects rhs then
+           PulseStorageView.havoc_all PulseStorageView.empty
+         else PulseStorageView.empty )
+       |> PulseStorageView.keep_unrecorded_writes ~from:lhs
+       |> PulseStorageView.keep_unrecorded_writes ~from:rhs )
     ~pre:(stack_pre_join, heap_pre_join, attrs_pre_join)
     ~post:(stack_post_join, heap_post_join, attrs_post_join)
     formula (* TODO: almost everything past this *) Decompiler.empty

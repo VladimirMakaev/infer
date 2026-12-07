@@ -9,8 +9,16 @@ open! IStd
 open PulseBasicInterface
 module F = Format
 
-type t = {heap: PulseBaseMemory.t; stack: PulseBaseStack.t; attrs: PulseBaseAddressAttributes.t}
+type t =
+  { heap: PulseBaseMemory.t
+  ; stack: PulseBaseStack.t
+  ; attrs: PulseBaseAddressAttributes.t
+  ; storage_views: PulseStorageView.t }
 [@@deriving compare, equal, yojson_of]
+
+val upgrade_legacy_layout : t -> t
+(** A state read from a payload written before [storage_views] existed, with empty views. Other
+    states are returned unchanged. *)
 
 type cell = PulseBaseMemory.Edges.t * Attributes.t
 

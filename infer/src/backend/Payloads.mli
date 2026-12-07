@@ -60,4 +60,8 @@ module SQLite : sig
   val deserialize_payload_opt : Sqlite3.Data.t -> 'a SafeLazy.t option
   (** use to deserialize the data from one column for a particular payload id; callers are
       responsible for casting the result to the appropriate [payload option SafeLazy.t] type *)
+
+  val deserialize_pulse_payload_opt : Sqlite3.Data.t -> PulseSummary.t SafeLazy.t option
+  (** like [deserialize_payload_opt] for the Pulse column: a payload written before Pulse states
+      carried storage views is read with empty views *)
 end

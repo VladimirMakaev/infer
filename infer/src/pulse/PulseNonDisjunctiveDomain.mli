@@ -79,6 +79,9 @@ module Summary : sig
 
   val get_pre_post : t -> AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
 
+  val upgrade_legacy_layout : t -> t
+  (** see {!AbductiveDomain.Summary.upgrade_legacy_layout} *)
+
   val set_move_operation_copies : bool -> t -> t
 
   val move_operation_copies : t -> bool

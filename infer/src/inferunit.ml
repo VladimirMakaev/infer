@@ -43,6 +43,7 @@ let () =
         ; LivenessTests.tests
         ; ProcCfgTests.tests
         ; PulseFormulaOpaqueTests.tests
+        ; PulseStorageViewTests.tests
         ; RestartSchedulerTests.tests
         ; SchedulerTests.tests
         ; SeverityTests.tests

@@ -73,6 +73,9 @@ val summary_of_stopped_execution : stopped_execution -> AbductiveDomain.Summary.
 
 type summary = AbductiveDomain.Summary.t base_t [@@deriving compare, equal, yojson_of]
 
+val upgrade_legacy_layout : summary -> summary
+(** see {!AbductiveDomain.Summary.upgrade_legacy_layout} *)
+
 val pp_summary : Pp.print_kind -> F.formatter -> summary -> unit
 
 val to_name : 'a base_t -> string

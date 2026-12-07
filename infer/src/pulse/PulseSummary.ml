@@ -33,6 +33,29 @@ type t =
   ; specialized: summary Specialization.Pulse.Map.t
   ; failed: string Specialization.Pulse.Map.t }
 
+let upgrade_legacy_summary ({pre_post_list; non_disj} as summary) =
+  let pre_post_list' =
+    IList.map_changed ~equal:phys_equal ~f:ExecutionDomain.upgrade_legacy_layout pre_post_list
+  in
+  let non_disj' = NonDisjDomain.Summary.upgrade_legacy_layout non_disj in
+  if phys_equal pre_post_list pre_post_list' && phys_equal non_disj non_disj' then summary
+  else {summary with pre_post_list= pre_post_list'; non_disj= non_disj'}
+
+
+let upgrade_legacy_layout ({main; specialized} as summaries) =
+  let main' = upgrade_legacy_summary main in
+  let specialized' =
+    if
+      Specialization.Pulse.Map.for_all
+        (fun _ summary -> phys_equal summary (upgrade_legacy_summary summary))
+        specialized
+    then specialized
+    else Specialization.Pulse.Map.map upgrade_legacy_summary specialized
+  in
+  if phys_equal main main' && phys_equal specialized specialized' then summaries
+  else {summaries with main= main'; specialized= specialized'}
+
+
 let yojson_of_t {main; specialized} =
   `Assoc
     [ ("main", [%yojson_of: summary] main)

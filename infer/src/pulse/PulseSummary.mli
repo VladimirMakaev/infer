@@ -87,6 +87,10 @@ val is_failed : Specialization.Pulse.t -> t -> bool
     earlier runs, e.g. before an [--incremental-analysis] run, are ignored so that the
     specialization is analyzed again *)
 
+val upgrade_legacy_layout : t -> t
+(** A payload stored before Pulse states carried storage views, with empty views. Other payloads are
+    returned unchanged. Apply it to every payload read back from the database. *)
+
 val merge : t -> t -> t
 (** Merge specialized summaries. Specialized summaries take precedence over failures, and failures
     recorded by earlier runs are dropped. *)

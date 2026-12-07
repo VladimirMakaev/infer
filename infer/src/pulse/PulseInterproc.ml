@@ -867,6 +867,183 @@ let materialize_pre_for_globals path call_state =
         ~addr_hist_caller path call_state )
 
 
+(** [None] when ambiguous or cyclic pointer bindings establish no physical coordinate for [cell]:
+    such a cell must neither reuse nor populate a cache, and a write to it may overlap anything *)
+let storage_cell_in_views (cell : PulseStorageView.cell) views =
+  PulseStorageView.resolve_root ~pointer:cell.location.base views
+  |> Option.map ~f:(fun (location : PulseStorageView.location) ->
+      { cell with
+        PulseStorageView.location=
+          { base= location.base
+          ; byte_offset= PulseStorageView.Offset.add location.byte_offset cell.location.byte_offset
+          } } )
+
+
+let caller_storage_cell call_state cell =
+  let state = ref call_state in
+  let get_repr value =
+    let next, (value, _) =
+      call_state_subst_find_or_new !state value ~default_hist_caller:ValueHistory.epoch
+    in
+    state := next ;
+    Formula.get_var_repr next.astate.path_condition value
+  in
+  let as_int value =
+    Formula.as_constant_q !state.astate.path_condition value
+    |> Option.bind ~f:(fun q ->
+        if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+  in
+  let cell = PulseStorageView.normalize_cell ~get_repr ~as_int cell in
+  let cell_opt =
+    storage_cell_in_views cell (AbductiveDomain.get_storage_views !state.astate `Post)
+  in
+  (!state, cell_opt)
+
+
+let normalize_caller_views call_state pre_or_post =
+  let formula = call_state.astate.path_condition in
+  let as_int v =
+    Formula.as_constant_q formula v
+    |> Option.bind ~f:(fun q ->
+        if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+  in
+  PulseStorageView.normalize
+    (AbductiveDomain.get_storage_views call_state.astate pre_or_post)
+    ~get_repr:(Formula.get_var_repr formula) ~as_int
+
+
+let storage_cell_variables (cell : PulseStorageView.cell) =
+  let variables =
+    PulseStorageView.Offset.fold_variables cell.location.byte_offset
+      ~init:(AbstractValue.Set.singleton cell.location.base) ~f:(fun refs v ->
+        AbstractValue.Set.add v refs )
+  in
+  match cell.width with Known _ -> variables | Symbolic v -> AbstractValue.Set.add v variables
+
+
+let storage_pre_dependency_order call_state views =
+  let cells =
+    PulseStorageView.fold_cells views ~init:[] ~f:(fun cells cell value ->
+        Option.fold value ~init:cells ~f:(fun cells value -> (cell, value) :: cells) )
+    |> List.rev
+  in
+  let producers =
+    List.foldi cells ~init:AbstractValue.Map.empty ~f:(fun i producers (_, (value, _)) ->
+        let old = Option.value (AbstractValue.Map.find_opt value producers) ~default:[] in
+        AbstractValue.Map.add value (i :: old) producers )
+  in
+  let nodes =
+    List.mapi cells ~f:(fun i (cell, value) ->
+        let dependencies =
+          AbstractValue.Set.fold
+            (fun v deps -> Option.value (AbstractValue.Map.find_opt v producers) ~default:[] @ deps)
+            (storage_cell_variables cell) []
+        in
+        (i, cell, value, dependencies) )
+  in
+  let done_ = Array.create ~len:(List.length nodes) false in
+  let rec order remaining ordered =
+    let ready, blocked =
+      List.partition_tf remaining ~f:(fun (_, _, _, dependencies) ->
+          List.for_all dependencies ~f:(Array.get done_) )
+    in
+    match (ready, blocked) with
+    | [], [] ->
+        List.rev ordered
+    | [], _ ->
+        (* A cyclic component cannot choose a producer first. Coordinates already fixed by an
+           input mapping can still be looked up; otherwise use fresh unknown reads. *)
+        List.rev ordered
+        @ List.map blocked ~f:(fun (_, cell, value, _) ->
+            let reuse_cache =
+              AbstractValue.Set.for_all
+                (fun v -> Option.is_some (to_caller_value call_state v))
+                (storage_cell_variables cell)
+            in
+            (cell, Some value, reuse_cache) )
+    | _ ->
+        let ordered =
+          List.fold ready ~init:ordered ~f:(fun ordered (i, cell, value, _) ->
+              Array.set done_ i true ;
+              (cell, Some value, true) :: ordered )
+        in
+        order blocked ordered
+  in
+  order nodes []
+
+
+let materialize_storage_pre call_state =
+  let views = call_state.callee_pre.BaseDomain.storage_views in
+  if PulseStorageView.is_empty views then Ok call_state
+  else
+    List.fold (storage_pre_dependency_order call_state views) ~init:(Ok call_state)
+      ~f:(fun result (source_cell, contents, reuse_cache) ->
+        let* call_state = result in
+        match contents with
+        | None ->
+            Ok call_state
+        | Some (source_value, source_history) ->
+            let call_state, cell_opt = caller_storage_cell call_state source_cell in
+            let post = normalize_caller_views call_state `Post in
+            let pre = normalize_caller_views call_state `Pre in
+            (* the caller's PRE describes these bytes only if nothing since entry may have written
+               them; an unresolved coordinate identifies no bytes at all *)
+            let pre_is_current =
+              Option.exists cell_opt ~f:(fun cell -> PulseStorageView.untouched cell post)
+            in
+            let existing =
+              match cell_opt with
+              | Some cell when reuse_cache ->
+                  if PulseStorageView.has_cell cell post then PulseStorageView.find cell post
+                  else if pre_is_current then PulseStorageView.find cell pre
+                  else None
+              | _ ->
+                  None
+            in
+            let call_state, value_history =
+              match existing with
+              | Some value_history ->
+                  (call_state, value_history)
+              | None ->
+                  call_state_subst_find_or_new call_state source_value
+                    ~default_hist_caller:ValueHistory.epoch
+            in
+            let* call_state =
+              and_aliasing_arith ~addr_callee:source_value ~addr_caller0:(fst value_history)
+                call_state
+            in
+            let subst = add_to_caller_subst source_value value_history call_state.subst in
+            let hist_map =
+              Option.fold (ValueHistory.get_cell_ids source_history) ~init:call_state.hist_map
+                ~f:(fun map ids ->
+                  CellId.Set.fold (fun id map -> CellId.Map.add id (snd value_history) map) ids map )
+            in
+            let astate =
+              match cell_opt with
+              | None ->
+                  call_state.astate
+              | Some cell ->
+                  let post_has_cell = PulseStorageView.has_cell cell post in
+                  let post = PulseStorageView.cache_read cell value_history post in
+                  let source_is_new_local =
+                    AbductiveDomain.is_storage_address_of_local call_state.astate cell.location.base
+                    || Option.is_some
+                         (AddressAttributes.get_allocation_attr cell.location.base call_state.astate)
+                       && not
+                            (UnsafeMemory.mem cell.location.base
+                               (call_state.astate.pre :> BaseDomain.t).heap )
+                  in
+                  let pre =
+                    if post_has_cell || source_is_new_local || not pre_is_current then pre
+                    else PulseStorageView.cache_read cell value_history pre
+                  in
+                  call_state.astate
+                  |> AbductiveDomain.set_storage_views `Pre pre
+                  |> AbductiveDomain.set_storage_views `Post post
+            in
+            Ok {call_state with astate; subst; hist_map} )
+
+
 let conjoin_callee_arith callee_path_condition call_state =
   L.d_printfln "applying callee path condition: (%a)[%a]" Formula.pp callee_path_condition
     pp_to_caller_subst call_state.subst ;
@@ -1014,7 +1191,7 @@ let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals c
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
-    >>= materialize_pre_for_globals path
+    >>= materialize_pre_for_globals path >>= materialize_storage_pre
     >>=
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
@@ -1105,7 +1282,10 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
   in
   { call_state with
     subst
-  ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
+  ; astate=
+      call_state.astate
+      |> AbductiveDomain.havoc_storage_views addr_caller
+      |> AbductiveDomain.set_post_edges addr_caller edges_post_caller }
 
 
 let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
@@ -1469,6 +1649,79 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+let apply_storage_post path call_state =
+  let source = call_state.callee_post.BaseDomain.storage_views in
+  if PulseStorageView.is_empty source then
+    let post = AbductiveDomain.get_storage_views call_state.astate `Post in
+    let astate =
+      AbductiveDomain.set_storage_views `Post
+        (PulseStorageView.absorb_unrecorded_writes ~from:source post)
+        call_state.astate
+    in
+    {call_state with astate}
+  else
+    let state = ref call_state in
+    let f value =
+      let next, (value, _) =
+        call_state_subst_find_or_new !state value ~default_hist_caller:ValueHistory.epoch
+      in
+      state := next ;
+      Formula.get_var_repr next.astate.path_condition value
+    in
+    let f_history history =
+      let caller_history =
+        ValueHistory.get_cell_ids history
+        |> Option.bind ~f:(ValueHistory.of_cell_ids_in_map !state.hist_map)
+        |> Option.value ~default:ValueHistory.epoch
+      in
+      ValueHistory.sequence
+        (Call
+           { f= Call !state.callee_proc_name
+           ; location= !state.call_location
+           ; in_call= history
+           ; timestamp= path.PathContext.timestamp } )
+        caller_history
+    in
+    let translated = PulseStorageView.map ~f ~f_history source in
+    let post =
+      normalize_caller_views !state `Post |> PulseStorageView.absorb_unrecorded_writes ~from:source
+    in
+    let post = PulseStorageView.overlay_bindings ~from:translated post in
+    let post =
+      if PulseStorageView.is_all_havocked translated then PulseStorageView.havoc_all post else post
+    in
+    let post =
+      PulseStorageView.fold_havocked translated ~init:post ~f:(fun post base ->
+          PulseStorageView.havoc base post )
+    in
+    let post =
+      PulseStorageView.fold_writes translated ~init:post ~f:(fun post cell value ->
+          match (storage_cell_in_views cell post, value) with
+          | None, _ ->
+              PulseStorageView.havoc_all post
+          | Some cell, Some value ->
+              PulseStorageView.write cell value post
+          | Some cell, None ->
+              PulseStorageView.forget_write cell post )
+    in
+    let post =
+      PulseStorageView.fold_cells translated ~init:post ~f:(fun post cell value ->
+          match (storage_cell_in_views cell post, value) with
+          | Some cell, Some value ->
+              PulseStorageView.cache_read cell value post
+          | None, _ | _, None ->
+              post )
+    in
+    (* Retain returned/derived pointer bindings as well as the translated cell effects, and the
+       callee's writes that its relation could not describe. *)
+    let post =
+      PulseStorageView.overlay_bindings ~from:translated post
+      |> PulseStorageView.keep_unrecorded_writes ~from:translated
+    in
+    let astate = AbductiveDomain.set_storage_views `Post post !state.astate in
+    {!state with astate}
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
@@ -1477,6 +1730,7 @@ let apply_post analysis_data path call_state =
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
+    >>| apply_storage_post path
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data
