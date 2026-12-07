@@ -229,11 +229,41 @@ let load_class_as_reference lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       false
 
 
+let rec is_closure_class (typ : Typ.t) =
+  match typ with
+  | Struct {name= {value}} ->
+      Procname.is_lambda_name value
+  | Qualified (typ, _) ->
+      is_closure_class typ
+  | _ ->
+      false
+
+
+(** The clang frontend replaces a call that copies or moves a C++ closure, and a call that builds a
+    [std::function] from one, by a load of the closure and a store of it, each typed with the type
+    of the argument it replaces (CppLambdaCalls.swap_copy_ctor_lambda_calls). That is the type of
+    the address, not of the value at it: [std::function<void()> f = lambda] is
+    [n = load &tmp : lambda; store &f <- n : *std::function<void()>], and [f_(std::move(g))] in a
+    constructor is [n = load g : *lambda; store &this->f_ <- n : *lambda], or
+    [n = load g : *.constant lambda] when [g] is a const reference. So in C++ a closure, or a
+    reference to one, is loaded from and stored to an address of the type the load or store is
+    given. *)
+let load_closure_at_address_type lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  Textual.Lang.is_c lang
+  && (match t1 with Ptr (closure, _) -> is_closure_class closure | _ -> false)
+  && compat lang ~assigned:t1 ~given:t2
+
+
+let is_closure_value (typ : Typ.t) =
+  match typ with Ptr (closure, _) -> is_closure_class closure | typ -> is_closure_class typ
+
+
 let check_load_address lang typ given =
   compat lang ~assigned:(Typ.mk_ptr typ) ~given
   || load_pointer_as_pointer lang ~loaded:typ ~given
   || load_pointer_from_scalar lang ~loaded:typ ~given
   || load_class_as_reference lang ~loaded:typ ~given
+  || load_closure_at_address_type lang ~loaded:typ ~given
 
 
 (** clang gives a sizeof the type it measures as its own type, and SIL keeps that type where the
@@ -591,6 +621,11 @@ let set_ident_type id typ : unit monad =
         (Abort, {state with assigned_at_least_twice})
 
 
+(* the type an ident was given, if it was, without reporting it as read *)
+let peek_ident_type id : Typ.t option monad =
+ fun state -> (Value (Ident.Map.find_opt id state.idents |> Option.map ~f:fst), state)
+
+
 let dfs_push (label : NodeName.t) : unit monad =
  fun state -> (Value (), {state with dfs_stack= label :: state.dfs_stack})
 
@@ -747,6 +782,23 @@ let is_c_string_literal_for_struct lang ~(assigned : Typ.t) (exp : Exp.t) =
   && match assigned with Ptr (Struct _, _) -> true | _ -> false
 
 
+(** C++ passes a class by value as a reference to a copy: the formal is a [.by_value] reference to
+    the class, and a call passes the address of the copy. A value of the class itself, which a
+    builtin returns or a conditional expression yields, is passed as it is:
+    [l = __infer_initializer_list(&a); size(l)] with
+    [size(l: .by_value .lvalue_reference *std::initializer_list<int>)]. SIL passes that value where
+    the formal is the reference. *)
+let class_value_for_by_value_formal lang ~(formal : Typ.annotated) ~(given : Typ.t) =
+  Textual.Lang.is_c lang
+  && List.exists formal.attributes ~f:Attr.is_by_value
+  &&
+  match (formal.typ, given) with
+  | Ptr ((Struct _ as class_typ), _), Struct _ ->
+      compat lang ~assigned:class_typ ~given
+  | _ ->
+      false
+
+
 let skip_type_verification lang proc =
   QualifiedProcName.contains_wildcard proc
   || QualifiedProcName.is_python_builtin proc
@@ -761,10 +813,7 @@ let rec typeof_procname (procsig : ProcSig.t) args nb_generics state =
   (* first attempt where the arity takes into account the generics args *)
   match TextualDecls.get_procdecl state.decls procsig nb_args with
   | Some (variadic_status, generics_status, procdecl) -> (
-      let formals_types =
-        procdecl.formals_types
-        |> Option.map ~f:(fun formals_types -> List.map formals_types ~f:(fun {Typ.typ} -> typ))
-      in
+      let formals_types = procdecl.formals_types in
       match generics_status with
       | NotReified when nb_generics > 0 ->
           (* we found an implementation but we should not have used this arity *)
@@ -792,7 +841,15 @@ let rec typeof_procname (procsig : ProcSig.t) args nb_generics state =
       let args = List.take args (nb_args - nb_generics) in
       typeof_procname procsig args 0 state
   | None ->
-      typeof_reserved_proc procsig args state
+      (let+ result_type, formals_types, variadic_status, procsig, args =
+         typeof_reserved_proc procsig args
+       in
+       ( result_type
+       , Option.map formals_types ~f:(List.map ~f:Typ.mk_without_attributes)
+       , variadic_status
+       , procsig
+       , args ) )
+        state
 
 
 (* In all the typecheck/typeof function below, when typechecking/type-computation succeeds
@@ -953,20 +1010,27 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
                   (* we may have too much arguments, and we then complete formal_args *)
                   let n = List.length formals_types - 1 in
                   List.take formals_types n
-                  @ List.init (List.length args - n) ~f:(fun _ -> variadic_typ)
+                  @ List.init
+                      (List.length args - n)
+                      ~f:(fun _ -> Typ.mk_without_attributes variadic_typ)
               | CVariadic ->
                   (* C varargs: an extra argument has the type it is given *)
                   let n = List.length formals_types in
                   let pos = TextualDecls.c_vararg_position decls procsig n in
-                  let extras = List.sub args ~pos ~len:(List.length args - n) |> List.map ~f:snd in
+                  let extras =
+                    List.sub args ~pos ~len:(List.length args - n)
+                    |> List.map ~f:(fun (_, typ) -> Typ.mk_without_attributes typ)
+                  in
                   List.take formals_types pos @ extras @ List.drop formals_types pos
             in
-            mapM2 loc args formals_types ~f:(fun (exp, _typ) assigned ->
+            mapM2 loc args formals_types ~f:(fun (exp, _typ) (formal : Typ.annotated) ->
+                let assigned = formal.typ in
                 let+ exp =
                   typecheck_exp exp
                     ~check:(fun given ->
                       compat lang ~assigned ~given
                       || aggregate_by_address lang ~assigned ~given
+                      || class_value_for_by_value_formal lang ~formal ~given
                       || is_c_arithmetic_call lang exp
                       || is_c_string_literal_for_struct lang ~assigned exp
                       || sizeof_value lang exp ~given )
@@ -1213,12 +1277,21 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
       option_value_map typ
         ~some:(fun qualified_typ ->
           let typ = Typ.strip_qualifiers qualified_typ in
+          (* a closure stored at the type of its destination's address (load_closure_at_address_type) *)
+          let* closure_store =
+            match (exp2, typ) with
+            | Var id, Ptr _ when Textual.Lang.is_c lang ->
+                let+ stored = peek_ident_type id in
+                Option.exists stored ~f:is_closure_value
+            | _ ->
+                ret false
+          in
           let* exp2 =
             typecheck_exp exp2
               ~check:(fun given ->
                 compat lang ~assigned:typ ~given
                 || aggregate_by_address lang ~assigned:typ ~given
-                || is_c_arithmetic_call lang exp2
+                || closure_store || is_c_arithmetic_call lang exp2
                 || is_c_string_literal_for_struct lang ~assigned:typ exp2
                 || sizeof_value lang exp2 ~given )
               ~expected:(SubTypeOf typ) ~loc
@@ -1229,6 +1302,7 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
             typecheck_exp exp1
               ~check:(fun assigned ->
                 compat lang ~assigned ~given:(Typ.mk_ptr cell_typ)
+                || (closure_store && compat lang ~assigned ~given:typ)
                 || store_scalar_into_reference lang ~address:assigned ~stored:cell_typ )
               ~expected:(SuperTypeOf (Typ.mk_ptr cell_typ))
               ~loc
