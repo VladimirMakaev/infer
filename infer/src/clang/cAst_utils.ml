@@ -259,6 +259,23 @@ let get_decl_from_typ_ptr typ_ptr =
       None
 
 
+let is_builtin_va_list_record_type type_ptr =
+  let rec record_decl_ptr type_ptr =
+    match get_desugared_type type_ptr with
+    | Some (RecordType (_, decl_ptr)) ->
+        Some decl_ptr
+    | Some (ConstantArrayType (_, {arti_element_type}, _)) ->
+        record_decl_ptr arti_element_type.qt_type_ptr
+    | _ ->
+        None
+  in
+  match (!ClangPointers.builtin_va_list_type, record_decl_ptr type_ptr) with
+  | Some va_list_type, Some decl_ptr ->
+      Option.exists (record_decl_ptr va_list_type) ~f:(Int.equal decl_ptr)
+  | _ ->
+      false
+
+
 let sil_annot_of_type_aux ~c_function {Clang_ast_t.qt_type_ptr} =
   let mk_annot annot_name_opt =
     match annot_name_opt with
