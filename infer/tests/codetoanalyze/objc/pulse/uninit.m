@@ -121,6 +121,12 @@ dispatch_queue_t queue;
   return s.x;
 }
 
++ (int)assign_getter_c_struct_ok:(Uninit*)obj {
+  struct my_struct s;
+  s = obj.s; // getter is called
+  return s.x;
+}
+
 - (int)call_getter_c_struct_ok {
   Uninit* obj = [Uninit new];
   struct my_struct s;
