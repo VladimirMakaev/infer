@@ -499,15 +499,26 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
 
   (* Constant globals with an integer constant initializer declared in headers that are not
      translated, eg [npos]-style static data members of library classes, still get an initializer
-     when the translated code uses them, so that Pulse knows their value. *)
+     when the translated code uses them, so that Pulse knows their value. Clang's integer constant
+     expressions leave out scoped enumerations, eg the [std::memory_order] constants of C++20, so
+     a [constexpr] constant of an enumeration type also gets its initializer when that initializer
+     names an enumerator: the constant then has the enumerator's value, as everywhere else in the
+     translation. Other initializers are left out, as clang may evaluate them differently from
+     their translation, eg an [if consteval] or a conversion to the underlying type. Such a constant
+     may have internal linkage, which the AST does not tell, so the initializer of one outside a
+     class is named after the translation unit, see [CVar_decl.mk_sil_global_var]. *)
   let translate_used_integral_constant trans_unit_ctx tenv cfg decl_trans_context
       (dec : Clang_ast_t.decl) =
+    let is_constant_initializer {Clang_ast_t.qt_is_const} (vdi : Clang_ast_t.var_decl_info) =
+      (vdi.vdi_is_init_ice && (qt_is_const || vdi.vdi_is_constexpr))
+      || CAst_utils.is_enumerator_constant vdi
+    in
     match (decl_trans_context, dec) with
     | ( `Translation
       , ( VarDecl (decl_info, named_decl_info, qt, vdi)
         | VarTemplateSpecializationDecl (_, decl_info, named_decl_info, qt, vdi) ) )
-      when vdi.vdi_is_global && vdi.vdi_is_init_ice && Option.is_some vdi.vdi_init_expr
-           && (qt.Clang_ast_t.qt_is_const || vdi.vdi_is_constexpr) ->
+      when vdi.vdi_is_global && Option.is_some vdi.vdi_init_expr && is_constant_initializer qt vdi
+      ->
         translate_global_initializer trans_unit_ctx tenv cfg dec decl_info named_decl_info qt vdi
     | _ ->
         ()

@@ -259,6 +259,21 @@ let get_decl_from_typ_ptr typ_ptr =
       None
 
 
+let is_enumerator_constant (vdi : Clang_ast_t.var_decl_info) =
+  let rec is_enumerator (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {dr_kind= `EnumConstant}}) ->
+        true
+    | `ParenExpr (_, [stmt], _) | `ImplicitCastExpr (_, [stmt], _, {cei_cast_kind= `NoOp}, _) ->
+        is_enumerator stmt
+    | _ ->
+        false
+  in
+  vdi.vdi_is_global && vdi.vdi_is_constexpr && (not vdi.vdi_is_static_local)
+  && (not vdi.vdi_is_init_ice)
+  && Option.exists vdi.vdi_init_expr ~f:is_enumerator
+
+
 let sil_annot_of_type_aux ~c_function {Clang_ast_t.qt_type_ptr} =
   let mk_annot annot_name_opt =
     match annot_name_opt with
