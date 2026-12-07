@@ -48,6 +48,14 @@ let and_positive v astate =
       Formula.and_less_than literal_zero (AbstractValueOperand v) phi )
 
 
+let and_less_equal op1 op2 astate =
+  map_path_condition astate ~f:(fun phi -> Formula.and_less_equal op1 op2 phi)
+
+
+let and_less_than op1 op2 astate =
+  map_path_condition astate ~f:(fun phi -> Formula.and_less_than op1 op2 phi)
+
+
 let and_eq_const v c astate =
   map_path_condition astate ~f:(fun phi ->
       Formula.and_equal (AbstractValueOperand v) (ConstOperand c) phi )

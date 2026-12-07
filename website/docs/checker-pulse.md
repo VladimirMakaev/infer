@@ -111,6 +111,20 @@ $ infer debug --procedures --procedures-filter 'false_negative' --procedures-sum
     skipped_calls={ unknown -> call to skipped function occurs here }
 ```
 
+Pulse also assumes that an unknown function called again with the same arguments returns the same value, unless the call may modify memory through its arguments: by default (`--pulse-havoc-arguments`), Pulse heuristically assumes that a call modifies the memory reachable from its arguments that are pointers to non-`const`. C library functions whose calls may return different values, such as `rand()`, `getchar()` and `clock()`, are exceptions: each of their calls gets its own unknown result, which may or may not equal the result of another call. For other functions, `--pulse-model-skip-pattern` drops the assumption in the same way. Conversely, `--pulse-model-unknown-pure` enforces it, even for calls that Pulse assumes modify memory through their arguments. A function matching both options is treated as skipped, and functions with a built-in Pulse model keep their model.
+
+```c
+int read_sensor(void); // unknown function
+
+void false_negative_same_value() {
+  if (read_sensor() != read_sensor()) {
+    int* p = NULL;
+    *p = 42; // not reported: both calls are assumed to return the same value,
+             // unless Infer is run with --pulse-model-skip-pattern read_sensor
+  }
+}
+```
+
 ## Pulse x Nullsafe
 
 Nullsafe is a type checker for `@Nullable` annotations for Java. Classes following the Nullsafe discipline are annotated with `@Nullsafe`.

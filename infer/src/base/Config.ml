@@ -2689,19 +2689,33 @@ and pulse_model_returns_copy_pattern =
 and pulse_model_skip_pattern =
   CLOpt.mk_string_opt ~long:"pulse-model-skip-pattern"
     ~in_help:InferCommand.[(Analyze, manual_pulse)]
-    "Regex of methods that should be modelled as \"skip\" in Pulse"
+    "Regex of methods that should be modelled as \"skip\" in Pulse: their calls are treated as \
+     calls to unknown functions, even when their code is available, except that each call gets its \
+     own unknown result, which may or may not equal the result of another call. By default, Pulse \
+     assumes that an unknown function called again with the same arguments returns the same \
+     result, unless the call may modify memory through its arguments: with \
+     $(b,--pulse-havoc-arguments), Pulse heuristically assumes that a call modifies the memory \
+     reachable from its arguments that are pointers to non-const. This option takes precedence \
+     over $(b,--pulse-model-unknown-pure). Methods with a built-in Pulse model keep their model."
 
 
 and pulse_model_skip_pattern_list =
   CLOpt.mk_string_list ~long:"pulse-model-skip-pattern-list"
     ~in_help:InferCommand.[(Analyze, manual_pulse)]
-    "Regex of methods that should be modelled as \"skip\" in Pulse"
+    "Regexes of methods that should be modelled as \"skip\" in Pulse, as with \
+     $(b,--pulse-model-skip-pattern)"
 
 
 and pulse_model_unknown_pure =
   CLOpt.mk_string_list ~long:"pulse-model-unknown-pure"
     ~in_help:InferCommand.[(Analyze, manual_pulse)]
-    "Regex of methods that should be modelled as unknown pure in Pulse"
+    "Regex of methods that should be modelled as unknown pure in Pulse: their calls are treated as \
+     calls to unknown functions, even when their code is available, that return the same result \
+     whenever they are called again with the same arguments. This holds for the C library \
+     functions whose calls Pulse otherwise assumes may return different results, such as \
+     $(b,rand), and for calls that Pulse assumes modify memory through their arguments: the \
+     $(b,--pulse-havoc-arguments) heuristic still applies to them. Methods matching \
+     $(b,--pulse-model-skip-pattern) or with a built-in Pulse model keep that behaviour."
 
 
 and pulse_model_unreachable =

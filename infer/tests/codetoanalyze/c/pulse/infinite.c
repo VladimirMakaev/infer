@@ -647,11 +647,11 @@ void FN_loop_non_terminating_harris10_bad(int x, int d, int z) {
 /*** Chen et al. TACAS 2014 */
 // TNT proves non-termination with non determinism
 /* Pulse-inf: works good (also flag the bug) */
-/* TO me: there is no bug here! problem in chen14 paper - the nondet() should
- * eventually make it break */
+/* with nondet() returning rand(), which is never negative, the loop never
+ * exits once i >= 0 */
 // #include <stdlib.h>
 // int nondet() { return (rand()); }
-void FN_nondet_nonterminate_chen14_bad(int k, int i) {
+void nondet_nonterminate_chen14_bad(int k, int i) {
   if (k >= 0)
     ;
   else

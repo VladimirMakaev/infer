@@ -310,6 +310,46 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
   ()
 
 
+(** C library functions that take no argument but read some state each call moves on (a
+    pseudo-random sequence, the standard input, the processor clock), so two calls may return
+    different values, with the bounds that the C and POSIX standards give to their results. The
+    library functions of this kind that take a pointer they write through ([rand_r], [gettimeofday],
+    ...) are already not assumed pure, see [should_havoc] below. Only the C symbols match: a C++
+    function of the same name has a mangled name, and a variadic function or one with parameters is
+    not the library function. [drand48] is left out: Pulse reads [x < c] as [x <= c - 1], so
+    bounding its result by 0 and 1 would make [drand48() < 0.5] look infeasible. *)
+let nondeterministic_result_bounds =
+  let two_to_the_31 = 2147483648L in
+  let bounds_of_name = function
+    | "clock" ->
+        Some []
+    | "getchar" | "getchar_unlocked" ->
+        (* a character read as an [unsigned char], or the negative [EOF] *)
+        Some [`AtMost 255L]
+    | "lrand48" ->
+        Some [`AtLeast 0L; `Below two_to_the_31]
+    | "mrand48" ->
+        Some [`AtLeast (Int64.neg two_to_the_31); `Below two_to_the_31]
+    | "rand" ->
+        Some [`AtLeast 0L]
+    | _ ->
+        None
+  in
+  fun ~actuals ~callee_attrs (callee_pname : Procname.t) ->
+    match (actuals, callee_pname) with
+    | [], C {c_name; c_mangled} -> (
+      match QualifiedCppName.to_list c_name with
+      | [name] when Option.for_all c_mangled ~f:(String.equal name) ->
+          Option.filter (bounds_of_name name) ~f:(fun _ ->
+              not
+                (Option.exists (Lazy.force callee_attrs) ~f:(fun (attrs : ProcAttributes.t) ->
+                     attrs.is_clang_variadic || not (List.is_empty attrs.formals) ) ) )
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
     ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
   let hist =
@@ -324,8 +364,11 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let astate = AbductiveDomain.declare_unknown_values astate in
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
-  let is_pure = ref true in
   let callee_attrs = lazy (Option.bind callee_pname_opt ~f:IRAttributes.load) in
+  let nondeterministic_result_bounds =
+    Option.bind callee_pname_opt ~f:(nondeterministic_result_bounds ~actuals ~callee_attrs)
+  in
+  let is_pure = ref (Option.is_none nondeterministic_result_bounds) in
   let should_havoc ~index actual_typ formal_typ_opt =
     match actual_typ.Typ.desc with
     | _ when not Config.pulse_havoc_arguments ->
@@ -497,6 +540,21 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | _ ->
         astate
   in
+  let bound_nondeterministic_result result =
+    (* facts about the result, not conditions of the path: they do not make issues latent *)
+    let ret = PulseArithmetic.AbstractValueOperand ret_val in
+    let const i = PulseArithmetic.ConstOperand (Cint (IntLit.of_int64 i)) in
+    List.fold (Option.value nondeterministic_result_bounds ~default:[]) ~init:result
+      ~f:(fun result bound ->
+        let** astate = result in
+        match bound with
+        | `AtLeast i ->
+            PulseArithmetic.and_less_equal (const i) ret astate
+        | `AtMost i ->
+            PulseArithmetic.and_less_equal ret (const i) astate
+        | `Below i ->
+            PulseArithmetic.and_less_than ret (const i) astate )
+  in
   let havoc_actuals_without_typ_info astate =
     List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
         havoc_actual_if_ptr ~index actual_typ None astate )
@@ -579,7 +637,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           | Ok (_, result) ->
               result ) )
     |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
-    |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+    |> forget_file_descriptors_owned_by_callee |> add_skipped_proc |> bound_nondeterministic_result
   in
   ( match reason with
   | SkippedUnknownCall _ ->
