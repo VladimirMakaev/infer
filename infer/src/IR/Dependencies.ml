@@ -57,13 +57,25 @@ let freeze pname deps =
       Procname.HashSet.remove_all
         (Iter.append iter_partial_recursion_edges iter_partial_summary_loads)
         partial_other_proc_names ;
-      (* now freeze them *)
-      let summary_loads = Iter.to_list iter_partial_summary_loads in
+      (* now freeze them, sorted: they are sets, and a hash set's iteration order depends on its
+         history and on the hashes of its elements, which for a source file include the absolute
+         path of the install its headers come from. The replay schedule numbers its nodes in the
+         order of [summary_loads] ([AnalysisDependencyGraph.from_summaries]), so the sort also
+         makes that schedule the same from one run to the next. *)
+      let summary_loads =
+        Iter.to_list iter_partial_summary_loads |> List.sort ~compare:Procname.compare
+      in
       let recursion_edges =
         Iter.to_set (module Procname.Set) (Procname.HashSet.iter partial_recursion_edges)
       in
-      let other_proc_names = Iter.to_list (Procname.HashSet.iter partial_other_proc_names) in
-      let used_tenv_sources = Iter.to_list (SourceFile.HashSet.iter partial_used_tenv_sources) in
+      let other_proc_names =
+        Iter.to_list (Procname.HashSet.iter partial_other_proc_names)
+        |> List.sort ~compare:Procname.compare
+      in
+      let used_tenv_sources =
+        Iter.to_list (SourceFile.HashSet.iter partial_used_tenv_sources)
+        |> List.sort ~compare:SourceFile.compare
+      in
       {summary_loads; recursion_edges; other_proc_names; used_tenv_sources}
   | Complete c ->
       c
