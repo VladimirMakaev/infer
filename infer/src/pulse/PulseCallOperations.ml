@@ -1156,33 +1156,57 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
 (** The clang frontend records the parameters of C functions and C++ methods that must not be null
     as [Nonnull] or [NonnullParameter] annotations. When the callee has no implementation these
     annotations are all we know about its requirements. *)
+let check_nonnull_args path call_loc callee_pname ~formals ~is_clang_variadic ~actuals astate =
+  let actuals = if is_clang_variadic then List.take actuals (List.length formals) else actuals in
+  match List.zip formals actuals with
+  | Ok formals_actuals ->
+      PulseResult.list_foldi formals_actuals ~init:astate
+        ~f:(fun index astate ((_, _, annot), (addr_hist, _)) ->
+          if
+            Annotations.ia_is_nonnull annot
+            || Annotations.ia_ends_with annot Annotations.nonnull_parameter
+          then
+            PulseOperations.check_non_null path call_loc (CallEvent.Call callee_pname) (index + 1)
+              addr_hist astate
+          else Ok astate )
+  | Unequal_lengths ->
+      Ok astate
+
+
+let checks_nonnull_args callee_pname =
+  Config.pulse_nullability_annotations && Language.curr_language_is Clang
+  && Procname.is_clang callee_pname
+  && not (Procname.is_objc_method callee_pname)
+
+
 let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals astate =
-  if
-    Config.pulse_nullability_annotations && Language.curr_language_is Clang
-    && Procname.is_clang callee_pname
-    && not (Procname.is_objc_method callee_pname)
-  then
+  if checks_nonnull_args callee_pname then
     match IRAttributes.load callee_pname with
-    | Some {ProcAttributes.formals; is_clang_variadic; is_defined= false} -> (
-        let actuals =
-          if is_clang_variadic then List.take actuals (List.length formals) else actuals
-        in
-        match List.zip formals actuals with
-        | Ok formals_actuals ->
-            PulseResult.list_foldi formals_actuals ~init:astate
-              ~f:(fun index astate ((_, _, annot), (addr_hist, _)) ->
-                if
-                  Annotations.ia_is_nonnull annot
-                  || Annotations.ia_ends_with annot Annotations.nonnull_parameter
-                then
-                  PulseOperations.check_non_null path call_loc (CallEvent.Call callee_pname)
-                    (index + 1) addr_hist astate
-                else Ok astate )
-        | Unequal_lengths ->
-            Ok astate )
+    | Some {ProcAttributes.formals; is_clang_variadic; is_defined= false} ->
+        check_nonnull_args path call_loc callee_pname ~formals ~is_clang_variadic ~actuals astate
     | _ ->
         Ok astate
   else Ok astate
+
+
+(** The allocator constructors of [Config.allow_listed_cpp_allocator_constructors] are translated
+    where an unknown call would be made otherwise. Their declared arguments are checked as they
+    would be for the unknown call, whatever their form and wherever their body comes from. *)
+let check_nonnull_args_of_allocator_constructor =
+  let allocator_constructors =
+    QualifiedCppName.Match.of_fuzzy_qual_names Config.allow_listed_cpp_allocator_constructors
+  in
+  fun path call_loc callee_pname (attrs : ProcAttributes.t) ~actuals astate ->
+    if
+      attrs.is_defined
+      && Procname.is_constructor callee_pname
+      && checks_nonnull_args callee_pname
+      && QualifiedCppName.Match.match_qualifiers allocator_constructors
+           (Procname.get_qualifiers callee_pname)
+    then
+      check_nonnull_args path call_loc callee_pname ~formals:attrs.formals
+        ~is_clang_variadic:attrs.is_clang_variadic ~actuals astate
+    else Ok astate
 
 
 let call_aux_unknown ?(summary_fields = []) ~cause limit
@@ -1516,6 +1540,12 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         (results, non_disj, None)
     | Some attrs ->
         let results, (non_disj, contradiction) =
+          let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
+          let<**> astate =
+            Sat
+              (check_nonnull_args_of_allocator_constructor path call_loc callee_pname attrs ~actuals
+                 astate )
+          in
           call_aux disjunct_limit analysis_data path call_loc callee_pname ret actuals call_kind
             call_flags attrs exec_states non_disj_callee astate non_disj_caller ~tb_arg_exps
         in

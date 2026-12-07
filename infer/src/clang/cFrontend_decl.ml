@@ -359,6 +359,49 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
           false
 
 
+  (** The constructors of [Config.allow_listed_cpp_allocator_constructors] in their standard forms
+      only: the default constructor, and the copy or converting constructor from a [const], not
+      [volatile], reference to the same class template, neither of them variadic. Another form, such
+      as one taking a pointer whose [nonnull] contract only the unknown call checks, is not
+      translated. *)
+  let is_standard_allocator_constructor =
+    let constructor_matcher =
+      QualifiedCppName.Match.of_fuzzy_qual_names Config.allow_listed_cpp_allocator_constructors
+    in
+    let without_template_args qual_name =
+      List.map (QualifiedCppName.to_list qual_name) ~f:(fun component ->
+          String.lsplit2 component ~on:'<' |> Option.value_map ~default:component ~f:fst )
+    in
+    fun qual_name (function_decl_info : Clang_ast_t.function_decl_info) ->
+      QualifiedCppName.Match.match_qualifiers constructor_matcher qual_name
+      && (not function_decl_info.fdi_is_variadic)
+      &&
+      match function_decl_info.fdi_parameters with
+      | [] ->
+          true
+      | [ParmVarDecl (_, _, {qt_type_ptr}, _)] -> (
+        match
+          (CAst_utils.get_desugared_type qt_type_ptr, QualifiedCppName.extract_last qual_name)
+        with
+        | ( Some (LValueReferenceType (_, ({qt_is_const= true; qt_is_volatile= false} as source)))
+          , Some (_, class_qual_name) ) -> (
+          match
+            Option.bind
+              (CAst_utils.get_decl_from_typ_ptr source.qt_type_ptr)
+              ~f:Clang_ast_proj.get_named_decl_tuple
+          with
+          | Some (_, source_name_info) ->
+              List.equal String.equal
+                (without_template_args (CAst_utils.get_qualified_name source_name_info))
+                (without_template_args class_qual_name)
+          | None ->
+              false )
+        | _ ->
+            false )
+      | _ ->
+          false
+
+
   let never_translate_decl (dec : Clang_ast_t.decl) =
     match dec with
     | FunctionDecl (_, name_info, _, _)
@@ -379,9 +422,12 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
     let source_range = info.Clang_ast_t.di_source_range in
     let translate_when_used =
       match dec with
+      | CXXConstructorDecl (_, name_info, _, function_decl_info, _) ->
+          let qual_name = CAst_utils.get_qualified_name name_info in
+          is_allow_listed_cpp_method qual_name
+          || is_standard_allocator_constructor qual_name function_decl_info
       | FunctionDecl (_, name_info, _, _)
       | CXXMethodDecl (_, name_info, _, _, _)
-      | CXXConstructorDecl (_, name_info, _, _, _)
       | CXXConversionDecl (_, name_info, _, _, _)
       | CXXDestructorDecl (_, name_info, _, _, _) ->
           is_allow_listed_cpp_method (CAst_utils.get_qualified_name name_info)

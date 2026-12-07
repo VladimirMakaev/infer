@@ -12,6 +12,7 @@ INFER_OPTIONS = \
   --pulse-report-issues-for-tests --no-pulse-force-continue \
   --pulse-model-return-nullable dangerous --pulse-nullability-annotations \
   --pulse-skip-procedures skip_procedures:: \
+  --skip-translation-headers 'codetoanalyze/cpp/pulse/std_allocator_vendor/.*' \
   --report-suppress-errors SENSITIVE_DATA_FLOW --report-suppress-errors DATA_FLOW_TO_SINK
 INFERPRINT_OPTIONS = \
   --issues-tests-fields file,procedure,line_offset,bug_type,bucket,severity,bug_trace,taint_extra,transitive_callees_extra,autofix \

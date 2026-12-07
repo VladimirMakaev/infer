@@ -49,6 +49,9 @@ val allow_listed_cpp_classes : string list
 
 val allow_listed_cpp_methods : string list
 
+val allow_listed_cpp_allocator_constructors : string list
+(** constructors translated where they are used, in their standard forms only *)
+
 val anonymous_block_prefix : string
 
 val bin_dir : string

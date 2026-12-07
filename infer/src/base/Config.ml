@@ -194,6 +194,18 @@ let sarif_source_root = "%srcroot%"
 
 (* Allow lists for C++ library functions *)
 
+(* The constructors of the standard allocator construct nothing, but without their bodies each call
+   is an unknown constructor, which havocs the constructed object and makes the state opaque. These,
+   and those of its empty base in libstdc++ and libc++, are translated where they are used, but only
+   in the standard forms: see [CFrontend_decl]. A constructor declared without a body, or of another
+   form, stays unknown. *)
+let allow_listed_cpp_allocator_constructors =
+  [ "std::allocator::allocator"
+  ; "__gnu_cxx::new_allocator::new_allocator"
+  ; "std::__new_allocator::__new_allocator"
+  ; "std::__non_trivial_if::__non_trivial_if" ]
+
+
 let std_allow_listed_cpp_methods =
   [ "std::back_inserter"
   ; "std::exchange"
