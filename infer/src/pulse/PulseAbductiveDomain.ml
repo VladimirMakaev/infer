@@ -40,10 +40,13 @@ module type BaseDomainSig_ = sig
        ?stack:PulseBaseStack.t
     -> ?heap:PulseBaseMemory.t
     -> ?attrs:PulseBaseAddressAttributes.t
+    -> ?storage_views:PulseStorageView.t
     -> t
     -> t
 
   val subst_var : for_summary:bool -> AbstractValue.t * AbstractValue.t -> t -> t SatUnsat.t
+
+  val upgrade_legacy_layout : t -> t
 
   val pp : F.formatter -> t -> unit
 end
@@ -51,23 +54,28 @@ end
 (* just to expose record field names without having to type
    [BaseDomain.heap] *)
 type base_domain = BaseDomain.t =
-  {heap: PulseBaseMemory.t; stack: PulseBaseStack.t; attrs: PulseBaseAddressAttributes.t}
+  { heap: PulseBaseMemory.t
+  ; stack: PulseBaseStack.t
+  ; attrs: PulseBaseAddressAttributes.t
+  ; storage_views: PulseStorageView.t }
 
 (** represents the post abstract state at each program point *)
 module PostDomain : BaseDomainSig_ = struct
   include BaseDomain
 
-  let update ?stack ?heap ?attrs foot =
-    let new_stack, new_heap, new_attrs =
+  let update ?stack ?heap ?attrs ?storage_views foot =
+    let new_stack, new_heap, new_attrs, new_storage_views =
       ( Option.value ~default:foot.stack stack
       , Option.value ~default:foot.heap heap
-      , Option.value ~default:foot.attrs attrs )
+      , Option.value ~default:foot.attrs attrs
+      , Option.value ~default:foot.storage_views storage_views )
     in
     if
       phys_equal new_stack foot.stack && phys_equal new_heap foot.heap
       && phys_equal new_attrs foot.attrs
+      && phys_equal new_storage_views foot.storage_views
     then foot
-    else {stack= new_stack; heap= new_heap; attrs= new_attrs}
+    else {stack= new_stack; heap= new_heap; attrs= new_attrs; storage_views= new_storage_views}
 end
 
 (* NOTE: [PreDomain] and [Domain] theoretically differ in that [PreDomain] should be the inverted lattice of [Domain], but since we never actually join states or check implication the two collapse into one (though we still want to be careful not to mix them up so give them different types). *)
@@ -151,6 +159,34 @@ let get_tree_borrows {tree_borrows} = tree_borrows
 let set_tree_borrows tree_borrows astate = {astate with tree_borrows}
 
 let set_path_condition path_condition astate = {astate with path_condition}
+
+let get_storage_views astate pre_or_post =
+  let views =
+    match pre_or_post with
+    | `Pre ->
+        (astate.pre :> BaseDomain.t).storage_views
+    | `Post ->
+        (astate.post :> BaseDomain.t).storage_views
+  in
+  if PulseStorageView.is_empty views then views
+  else
+    let as_int value =
+      Formula.as_constant_q astate.path_condition value
+      |> Option.bind ~f:(fun q ->
+          if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+    in
+    PulseStorageView.normalize ~get_repr:(Formula.get_var_repr astate.path_condition) ~as_int views
+
+
+let set_storage_views pre_or_post storage_views astate =
+  match pre_or_post with
+  | `Pre ->
+      let pre = PreDomain.update ~storage_views astate.pre in
+      if phys_equal pre astate.pre then astate else {astate with pre}
+  | `Post ->
+      let post = PostDomain.update ~storage_views astate.post in
+      if phys_equal post astate.post then astate else {astate with post}
+
 
 let forget_function_applications_equal_to v astate =
   set_path_condition (Formula.forget_function_applications_equal_to v astate.path_condition) astate
@@ -1457,6 +1493,14 @@ module Internal = struct
     in
     let open SatUnsat.Import in
     let get_var_repr v = Formula.get_var_repr astate.path_condition v in
+    let as_int v =
+      Formula.as_constant_q astate.path_condition v
+      |> Option.bind ~f:(fun q ->
+          if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+    in
+    let normalize_views domain =
+      PulseStorageView.normalize domain.BaseDomain.storage_views ~get_repr:get_var_repr ~as_int
+    in
     let canonicalize_pre (pre : PreDomain.t) =
       (* (ab)use canonicalization to filter out empty edges in the heap and detect aliasing
          contradictions *)
@@ -1466,7 +1510,9 @@ module Internal = struct
         PulseBaseAddressAttributes.make_suitable_for_pre_summary (pre :> BaseDomain.t).attrs
       in
       let attrs' = remove_taint_attrs_from_opaque_files attrs' location in
-      PreDomain.update ~stack:stack' ~heap:heap' ~attrs:attrs' pre
+      PreDomain.update ~stack:stack' ~heap:heap' ~attrs:attrs'
+        ~storage_views:(normalize_views (pre :> BaseDomain.t))
+        pre
     in
     let canonicalize_post (post : PostDomain.t) =
       let* stack' = RawStack.canonicalize ~get_var_repr (post :> BaseDomain.t).stack in
@@ -1476,7 +1522,9 @@ module Internal = struct
         PulseBaseAddressAttributes.canonicalize_post ~get_var_repr (post :> BaseDomain.t).attrs
       in
       let attrs' = remove_taint_attrs_from_opaque_files attrs' location in
-      PostDomain.update ~stack:stack' ~heap:heap' ~attrs:attrs' post
+      PostDomain.update ~stack:stack' ~heap:heap' ~attrs:attrs'
+        ~storage_views:(normalize_views (post :> BaseDomain.t))
+        post
     in
     let* pre = canonicalize_pre astate.pre in
     let+ post = canonicalize_post astate.post in
@@ -1648,6 +1696,7 @@ module Internal = struct
     val fold :
          var_filter:(Var.t -> bool)
       -> ?edge_filter:(SafeMemory.Access.t -> bool)
+      -> ?include_storage_views:bool
       -> init:'accum
       -> f:
            (   Var.t
@@ -1668,6 +1717,7 @@ module Internal = struct
 
     val fold_from_addresses :
          ?edge_filter:(SafeMemory.Access.t -> bool)
+      -> ?include_storage_views:bool
       -> already_visited:CanonValue.Set.t
       -> init:'accum
       -> f:('accum -> CanonValue.t -> RawMemory.Access.t list -> ('accum, 'final) Continue_or_stop.t)
@@ -1689,7 +1739,7 @@ module Internal = struct
         `NotAlreadyVisited visited
 
 
-    let rec visit_address ~edge_filter address ~f ~f_revisit rev_accesses astate heap
+    let rec visit_address ~edge_filter ~storage_views address ~f ~f_revisit rev_accesses astate heap
         (visited, accum) =
       match visit address visited with
       | `AlreadyVisited ->
@@ -1702,43 +1752,70 @@ module Internal = struct
         match
           f accum address (rev_accesses : BaseMemory.Access.t list :> RawMemory.Access.t list)
         with
-        | Continue accum ->
+        | Continue accum -> (
             let visited_accum = (visited, accum) in
             let finish visited_accum = Continue visited_accum in
-            Container.fold_until ~fold:(SafeBaseMemory.fold_edges astate address)
-              heap ~init:visited_accum ~finish ~f:(fun visited_accum (access, (address, _trace)) ->
-                if edge_filter access then
+            let rec visit_references references visited_accum =
+              match references with
+              | [] ->
+                  Continue visited_accum
+              | raw_address :: rest -> (
+                  let address = CanonValue.canon' astate raw_address in
                   match
-                    visit_access ~edge_filter ~f ~f_revisit access astate heap visited_accum
+                    visit_address ~edge_filter ~storage_views address ~f ~f_revisit [] astate heap
+                      visited_accum
                   with
-                  | Stop fin ->
-                      Stop (Stop fin)
-                  | Continue visited_accum -> (
-                    match
-                      visit_address ~edge_filter address ~f ~f_revisit (access :: rev_accesses)
-                        astate heap visited_accum
-                    with
-                    | Continue _ as cont ->
-                        cont
-                    | Stop fin ->
-                        Stop (Stop fin) )
-                else Continue visited_accum )
+                  | Stop _ as stop ->
+                      stop
+                  | Continue visited_accum ->
+                      visit_references rest visited_accum )
+            in
+            let references =
+              if PulseStorageView.is_empty storage_views then []
+              else
+                PulseStorageView.references_from (downcast address) storage_views
+                |> AbstractValue.Set.elements
+            in
+            match visit_references references visited_accum with
+            | Stop _ as stop ->
+                stop
+            | Continue visited_accum ->
+                Container.fold_until ~fold:(SafeBaseMemory.fold_edges astate address)
+                  heap ~init:visited_accum ~finish
+                  ~f:(fun visited_accum (access, (address, _trace)) ->
+                    if edge_filter access then
+                      match
+                        visit_access ~edge_filter ~storage_views ~f ~f_revisit access astate heap
+                          visited_accum
+                      with
+                      | Stop fin ->
+                          Stop (Stop fin)
+                      | Continue visited_accum -> (
+                        match
+                          visit_address ~edge_filter ~storage_views address ~f ~f_revisit
+                            (access :: rev_accesses) astate heap visited_accum
+                        with
+                        | Continue _ as cont ->
+                            cont
+                        | Stop fin ->
+                            Stop (Stop fin) )
+                    else Continue visited_accum ) )
         | Stop fin ->
             Stop (visited, fin) )
 
 
-    and visit_access ~edge_filter ~f ~f_revisit (access : SafeMemory.Access.t) astate heap
-        visited_accum =
+    and visit_access ~edge_filter ~storage_views ~f ~f_revisit (access : SafeMemory.Access.t) astate
+        heap visited_accum =
       match access with
       | ArrayAccess (_, addr) ->
-          visit_address ~edge_filter addr ~f ~f_revisit [] astate heap visited_accum
+          visit_address ~edge_filter ~storage_views addr ~f ~f_revisit [] astate heap visited_accum
       | FieldAccess _ | Dereference ->
           Continue visited_accum
 
 
-    let visit_address_from_var ~edge_filter (orig_var, vo) ~f ~f_revisit rev_accesses astate heap
-        visited_accum =
-      visit_address ~edge_filter (ValueOrigin.value vo) ~f:(f orig_var)
+    let visit_address_from_var ~edge_filter ~storage_views (orig_var, vo) ~f ~f_revisit rev_accesses
+        astate heap visited_accum =
+      visit_address ~edge_filter ~storage_views (ValueOrigin.value vo) ~f:(f orig_var)
         ~f_revisit:(f_revisit orig_var) rev_accesses astate heap visited_accum
 
 
@@ -1759,36 +1836,49 @@ module Internal = struct
           (astate.post :> base_domain).heap
 
 
-    let fold ~var_filter ?(edge_filter = fun _ -> true) ~init ~f
+    let pre_or_post_views = get_storage_views
+
+    let fold ~var_filter ?(edge_filter = fun _ -> true) ?(include_storage_views = false) ~init ~f
         ?(f_revisit = fun _ accum _ _ -> accum) ~finish astate pre_or_post =
       fold_common astate astate
         (pre_or_post_heap astate pre_or_post)
         ~fold:(IContainer.fold_of_pervasives_map_fold (SafeStack.fold pre_or_post))
         ~filter:(fun (var, _) -> var_filter var)
-        ~visit:(visit_address_from_var ~edge_filter)
+        ~visit:
+          (visit_address_from_var ~edge_filter
+             ~storage_views:
+               ( if include_storage_views then pre_or_post_views astate pre_or_post
+                 else PulseStorageView.empty ) )
         ~already_visited:CanonValue.Set.empty ~init ~f ~f_revisit ~finish
 
 
-    let fold_from_addresses ?(edge_filter = fun _ -> true) ~already_visited ~init ~f
-        ?(f_revisit = fun accum _ _ -> accum) ~finish from astate pre_or_post =
+    let fold_from_addresses ?(edge_filter = fun _ -> true) ?(include_storage_views = false)
+        ~already_visited ~init ~f ?(f_revisit = fun accum _ _ -> accum) ~finish from astate
+        pre_or_post =
       let seq_fold seq ~init ~f = Seq.fold_left f init seq in
       fold_common from astate
         (pre_or_post_heap astate pre_or_post)
         ~fold:seq_fold
         ~filter:(fun _ -> true)
-        ~visit:(visit_address ~edge_filter) ~already_visited ~init ~f ~f_revisit ~finish
+        ~visit:
+          (visit_address ~edge_filter
+             ~storage_views:
+               ( if include_storage_views then pre_or_post_views astate pre_or_post
+                 else PulseStorageView.empty ) )
+        ~already_visited ~init ~f ~f_revisit ~finish
   end
 
-  let reachable_addresses ?(var_filter = fun _ -> true) ?edge_filter astate pre_or_post =
-    GraphVisit.fold astate pre_or_post ~var_filter ?edge_filter ~init:() ~finish:Fn.id
-      ~f:(fun _ () _ _ -> Continue () )
+  let reachable_addresses ?(var_filter = fun _ -> true) ?edge_filter ?include_storage_views astate
+      pre_or_post =
+    GraphVisit.fold astate pre_or_post ~var_filter ?edge_filter ?include_storage_views ~init:()
+      ~finish:Fn.id ~f:(fun _ () _ _ -> Continue () )
     |> fst
 
 
-  let reachable_addresses_from ?(already_visited = CanonValue.Set.empty) ?edge_filter addresses
-      astate pre_or_post =
-    GraphVisit.fold_from_addresses ?edge_filter addresses astate pre_or_post ~init:()
-      ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
+  let reachable_addresses_from ?(already_visited = CanonValue.Set.empty) ?edge_filter
+      ?include_storage_views addresses astate pre_or_post =
+    GraphVisit.fold_from_addresses ?edge_filter ?include_storage_views addresses astate pre_or_post
+      ~init:() ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
     |> fst
 end
 
@@ -1835,11 +1925,17 @@ let empty =
   ; skipped_calls= SkippedCalls.empty }
 
 
-let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_post, attrs_post)
-    path_condition decompiler ~need_dynamic_type_specialization topl transitive_info recursive_calls
-    loop_header_info ~unknown_values skipped_calls =
-  { pre= PreDomain.update empty.pre ~stack:stack_pre ~heap:heap_pre ~attrs:attrs_pre
-  ; post= PostDomain.update empty.post ~stack:stack_post ~heap:heap_post ~attrs:attrs_post
+let mk_join_state ?(pre_storage_views = PulseStorageView.empty)
+    ?(post_storage_views = PulseStorageView.empty) ~pre:(stack_pre, heap_pre, attrs_pre)
+    ~post:(stack_post, heap_post, attrs_post) path_condition decompiler
+    ~need_dynamic_type_specialization topl transitive_info recursive_calls loop_header_info
+    ~unknown_values skipped_calls =
+  { pre=
+      PreDomain.update empty.pre ~stack:stack_pre ~heap:heap_pre ~attrs:attrs_pre
+        ~storage_views:pre_storage_views
+  ; post=
+      PostDomain.update empty.post ~stack:stack_post ~heap:heap_post ~attrs:attrs_post
+        ~storage_views:post_storage_views
   ; path_condition
   ; decompiler
   ; need_dynamic_type_specialization
@@ -2273,6 +2369,10 @@ let leq ~lhs ~rhs =
   phys_equal lhs rhs
   || SkippedCalls.leq ~lhs:lhs.skipped_calls ~rhs:rhs.skipped_calls
      && Formula.equal lhs.path_condition rhs.path_condition
+     (* A heap-only isograph is not evidence that logical view caches agree. Decline rather
+        than silently equate different metadata states; empty legacy states retain the old path. *)
+     && PulseStorageView.equal (get_storage_views lhs `Pre) (get_storage_views rhs `Pre)
+     && PulseStorageView.equal (get_storage_views lhs `Post) (get_storage_views rhs `Post)
      &&
      match
        GraphComparison.isograph_map GraphComparison.empty_mapping ~astate_lhs:lhs
@@ -2516,7 +2616,7 @@ let get_all_addrs_marked_as_always_reachable {post} =
     (post :> BaseDomain.t).attrs Seq.empty
 
 
-let filter_pre_addr ~f (foot : PreDomain.t) =
+let filter_pre_addr ~astate ~f (foot : PreDomain.t) =
   let heap' =
     BaseMemory.filter
       (fun address edges -> (not (RawMemory.Edges.is_empty edges)) && f address)
@@ -2527,10 +2627,15 @@ let filter_pre_addr ~f (foot : PreDomain.t) =
       (fun address attrs -> (not (Attributes.is_empty attrs)) && f address)
       (foot :> BaseDomain.t).attrs
   in
-  PreDomain.update ~heap:heap' ~attrs:attrs' foot
+  let storage_views =
+    PulseStorageView.filter
+      ~is_live:(fun value -> f (CanonValue.canon' astate value))
+      (foot :> BaseDomain.t).storage_views
+  in
+  PreDomain.update ~heap:heap' ~attrs:attrs' ~storage_views foot
 
 
-let filter_post_addr_with_discarded_addrs ~heap_only ~f (foot : PostDomain.t) =
+let filter_post_addr_with_discarded_addrs ~astate ~heap_only ~f (foot : PostDomain.t) =
   let heap' =
     BaseMemory.filter
       (fun address edges -> (not (RawMemory.Edges.is_empty edges)) && f address)
@@ -2540,21 +2645,29 @@ let filter_post_addr_with_discarded_addrs ~heap_only ~f (foot : PostDomain.t) =
     if heap_only then ((foot :> BaseDomain.t).attrs, [])
     else BaseAddressAttributes.filter_with_discarded_addrs f (foot :> BaseDomain.t).attrs
   in
-  (PostDomain.update ~heap:heap' ~attrs:attrs' foot, discarded_addresses)
+  let storage_views =
+    PulseStorageView.filter
+      ~is_live:(fun value -> f (CanonValue.canon' astate value))
+      (foot :> BaseDomain.t).storage_views
+  in
+  (PostDomain.update ~heap:heap' ~attrs:attrs' ~storage_views foot, discarded_addresses)
 
 
 let get_reachable astate =
-  let pre_addresses = reachable_addresses astate `Pre in
-  let post_addresses = reachable_addresses astate `Post in
+  (* Metadata is part of the summary vocabulary, but not an ordinary heap path. Traversals for
+     unknown effects, ownership and heap-path specialization must not visit offset/width scalars. *)
+  let pre_addresses = reachable_addresses ~include_storage_views:true astate `Pre in
+  let post_addresses = reachable_addresses ~include_storage_views:true astate `Post in
   let post_addresses =
     (* Also include post addresses reachable from pre addresses *)
-    reachable_addresses_from
+    reachable_addresses_from ~include_storage_views:true
       (CanonValue.Set.to_seq pre_addresses)
       astate `Post ~already_visited:post_addresses
   in
   let always_reachable_addresses = get_all_addrs_marked_as_always_reachable astate in
   let always_reachable_trans_closure =
-    reachable_addresses_from always_reachable_addresses astate `Post ~already_visited:post_addresses
+    reachable_addresses_from ~include_storage_views:true always_reachable_addresses astate `Post
+      ~already_visited:post_addresses
   in
   (pre_addresses, post_addresses, always_reachable_trans_closure)
 
@@ -2567,10 +2680,12 @@ let topl_view {pre; post; path_condition} =
 
 let discard_unreachable_ ~for_summary ({pre; post} as astate) =
   let pre_addresses, post_addresses, always_reachable_trans_closure = get_reachable astate in
-  let pre_new = filter_pre_addr ~f:(fun address -> CanonValue.Set.mem address pre_addresses) pre in
+  let pre_new =
+    filter_pre_addr ~astate ~f:(fun address -> CanonValue.Set.mem address pre_addresses) pre
+  in
   let post_new, dead_addresses =
     (* keep attributes of dead addresses unless we are creating a summary *)
-    filter_post_addr_with_discarded_addrs ~heap_only:(not for_summary)
+    filter_post_addr_with_discarded_addrs ~astate ~heap_only:(not for_summary)
       ~f:(fun address ->
         CanonValue.Set.mem address pre_addresses
         || CanonValue.Set.mem address post_addresses
@@ -2586,11 +2701,16 @@ let discard_unreachable_ ~for_summary ({pre; post} as astate) =
 
 
 let pre_cell_values (pre : PreDomain.t) =
-  RawMemory.fold
-    (fun _addr edges values ->
-      RawMemory.Edges.fold edges ~init:values ~f:(fun values (_access, (value, _history)) ->
-          value :: values ) )
-    (pre :> BaseDomain.t).heap []
+  let values =
+    RawMemory.fold
+      (fun _addr edges values ->
+        RawMemory.Edges.fold edges ~init:values ~f:(fun values (_access, (value, _history)) ->
+            value :: values ) )
+      (pre :> BaseDomain.t).heap []
+  in
+  PulseStorageView.fold_cells (pre :> BaseDomain.t).storage_views ~init:values
+    ~f:(fun values _ value ->
+      Option.fold value ~init:values ~f:(fun values (value, _) -> value :: values) )
 
 
 (* After canonicalization, cells of the pre heap that are equal to the same constant hold the same
@@ -2887,10 +3007,41 @@ let set_post_cell {PathContext.timestamp} (addr, history) (edges, attr_set) loca
       |> BaseAddressAttributes.add addr attr_set )
 
 
+let rec upgrade_legacy_layout astate =
+  let pre = PreDomain.upgrade_legacy_layout astate.pre in
+  let post = PostDomain.upgrade_legacy_layout astate.post in
+  let loop_invariant_under_inference =
+    match astate.loop_invariant_under_inference with
+    | None ->
+        None
+    | Some ({previous_astate_at_header; astate_entry} as info) ->
+        let previous_astate_at_header' =
+          IList.map_changed ~equal:phys_equal ~f:upgrade_legacy_layout previous_astate_at_header
+        in
+        let astate_entry' = Option.map astate_entry ~f:upgrade_legacy_layout in
+        if
+          phys_equal previous_astate_at_header previous_astate_at_header'
+          && Option.equal phys_equal astate_entry astate_entry'
+        then astate.loop_invariant_under_inference
+        else
+          Some
+            { info with
+              previous_astate_at_header= previous_astate_at_header'
+            ; astate_entry= astate_entry' }
+  in
+  if
+    phys_equal pre astate.pre && phys_equal post astate.post
+    && phys_equal loop_invariant_under_inference astate.loop_invariant_under_inference
+  then astate
+  else {astate with pre; post; loop_invariant_under_inference}
+
+
 module Summary = struct
   type summary = t [@@deriving compare, equal, yojson_of]
 
   type t = summary [@@deriving compare, equal, yojson_of]
+
+  let upgrade_legacy_layout = upgrade_legacy_layout
 
   let yojson_of_t summary =
     if Config.dump_json_specialized_call_graph then
@@ -3085,7 +3236,12 @@ module Summary = struct
     let visit_edge seen (_access, (addr, _history)) = visit_addr seen addr in
     let visit_binding _addr edges seen = RawMemory.Edges.fold edges ~init:seen ~f:visit_edge in
     try
-      RawMemory.fold visit_binding (astate.pre :> BaseDomain.t).heap AbstractValue.Set.empty
+      let seen =
+        RawMemory.fold visit_binding (astate.pre :> BaseDomain.t).heap AbstractValue.Set.empty
+      in
+      PulseStorageView.fold_cells (astate.pre :> BaseDomain.t).storage_views ~init:seen
+        ~f:(fun seen _ value ->
+          Option.fold value ~init:seen ~f:(fun seen (value, _) -> visit_addr seen value) )
       |> ignore ;
       false
     with AssumptionDetected -> true
@@ -3196,6 +3352,121 @@ let cannot_be_equal_to_local_address astate v1 v2 =
   && (is_address_of_local astate v1 || is_address_of_local astate v2)
 
 
+let local_storage_root astate address =
+  let address = CanonValue.canon' astate address in
+  let contains root =
+    let rec visit seen current =
+      CanonValue.equal address current
+      || (not (CanonValue.Set.mem current seen))
+         &&
+         let seen = CanonValue.Set.add current seen in
+         SafeMemory.fold_edges `Post current astate ~init:false
+           ~f:(fun found (access, (child, _)) ->
+             found
+             ||
+             match access with
+             | Dereference ->
+                 false
+             | FieldAccess field
+               when Typ.Name.equal (Fieldname.get_class_name field) pulse_model_type ->
+                 false
+             | FieldAccess _ | ArrayAccess _ ->
+                 visit seen child )
+    in
+    (* Array-index variables are formula dependencies, not subobject addresses. Model fields can
+       hold pointer payloads directly, so neither belongs in this physical containment proof. *)
+    visit CanonValue.Set.empty root
+  in
+  let roots =
+    SafeStack.fold `Post
+      (fun var origin roots ->
+        let root = ValueOrigin.value origin in
+        if Var.is_pvar var && (Var.is_return var || is_local var astate) && contains root then
+          CanonValue.Set.add root roots
+        else roots )
+      astate CanonValue.Set.empty
+  in
+  if Int.equal (CanonValue.Set.cardinal roots) 1 then Some (downcast (CanonValue.Set.choose roots))
+  else None
+
+
+let is_storage_address_of_local astate address = Option.is_some (local_storage_root astate address)
+
+let havoc_storage_views address astate =
+  let views = get_storage_views astate `Post in
+  if PulseStorageView.is_empty views then
+    (* nothing to invalidate, but a later view must not take these bytes for entry contents; this
+       allocates only on a path's first write and leaves the relation empty for every observer *)
+    set_storage_views `Post (PulseStorageView.note_unrecorded_write views) astate
+  else
+    let canonical = Formula.get_var_repr astate.path_condition in
+    let address = canonical address in
+    match PulseStorageView.resolve_root ~pointer:address views with
+    | None ->
+        (* ambiguous or cyclic bindings: the write may reach any storage *)
+        set_storage_views `Post (PulseStorageView.havoc_all views) astate
+    | Some (location : PulseStorageView.location) ->
+        let base = canonical location.base in
+        let pre_roots =
+          PulseStorageView.fold_cells (get_storage_views astate `Pre) ~init:AbstractValue.Set.empty
+            ~f:(fun roots (cell : PulseStorageView.cell) _ ->
+              AbstractValue.Set.add (canonical cell.location.base) roots )
+        in
+        let local_roots = ref AbstractValue.Map.empty in
+        let local_root v =
+          match AbstractValue.Map.find_opt v !local_roots with
+          | Some root ->
+              root
+          | None ->
+              let root = local_storage_root astate v in
+              local_roots := AbstractValue.Map.add v root !local_roots ;
+              root
+        in
+        let may_alias x y =
+          let x, y = (canonical x, canonical y) in
+          AbstractValue.equal x y
+          ||
+          match (local_root x, local_root y) with
+          | Some x, Some y ->
+              AbstractValue.equal x y
+          | Some _, None ->
+              not (AbstractValue.Set.mem y pre_roots)
+          | None, Some _ ->
+              not (AbstractValue.Set.mem x pre_roots)
+          | None, None ->
+              true
+        in
+        set_storage_views `Post (PulseStorageView.havoc ~may_alias base views) astate
+
+
+(* Keep the ordinary heap transformations above independent of view metadata. These public
+   entry points also invalidate the byte cache, without visiting offset/width scalars as heap. *)
+let apply_unknown_effect_to_heap = apply_unknown_effect
+
+let apply_unknown_effect ?havoc_filter history address astate =
+  apply_unknown_effect_to_heap ?havoc_filter history address astate |> havoc_storage_views address
+
+
+let overwrite_heap_contents = overwrite_contents
+
+let set_post_edges_of_heap = set_post_edges
+
+let set_post_edges addr edges astate =
+  if RawMemory.Edges.is_empty edges then astate
+  else set_post_edges_of_heap addr edges astate |> havoc_storage_views addr
+
+
+let set_post_cell_of_heap = set_post_cell
+
+let set_post_cell path ((addr, _) as addr_hist) cell location astate =
+  set_post_cell_of_heap path addr_hist cell location astate |> havoc_storage_views addr
+
+
+let overwrite_contents ?havoc_filter ?keep_allocations_within history address astate =
+  overwrite_heap_contents ?havoc_filter ?keep_allocations_within history address astate
+  |> havoc_storage_views address
+
+
 let is_allocated_this_pointer proc_attrs astate address =
   let open IOption.Let_syntax in
   let address = CanonValue.canon' astate address in
@@ -3294,6 +3565,7 @@ module Memory = struct
       (CanonValue.canon_fst' astate orig_addr_hist)
       (CanonValue.canon_access astate access)
       dest_addr_hist location astate
+    |> havoc_storage_views (fst orig_addr_hist)
 
 
   let eval_edge addr_hist access astate =
@@ -3419,6 +3691,7 @@ module AddressAttributes = struct
 
 
   let invalidate addr_hist invalidation location astate =
+    let astate = havoc_storage_views (fst addr_hist) astate in
     let astate =
       if Invalidation.releases_resource invalidation then
         forget_function_applications_equal_to (fst addr_hist) astate

@@ -96,7 +96,9 @@ val are_same_values_as_pre_formals :
   Procdesc.t -> (AbstractValue.t * ValueHistory.t) list -> t -> bool
 
 val mk_join_state :
-     pre:PulseBaseStack.t * PulseBaseMemory.t * PulseBaseAddressAttributes.t
+     ?pre_storage_views:PulseStorageView.t
+  -> ?post_storage_views:PulseStorageView.t
+  -> pre:PulseBaseStack.t * PulseBaseMemory.t * PulseBaseAddressAttributes.t
   -> post:PulseBaseStack.t * PulseBaseMemory.t * PulseBaseAddressAttributes.t
   -> Formula.t
   -> Decompiler.t
@@ -483,6 +485,18 @@ val declare_unknown_values : t -> t
 
 val set_path_condition : Formula.t -> t -> t
 
+val get_storage_views : t -> [`Pre | `Post] -> PulseStorageView.t
+
+val set_storage_views : [`Pre | `Post] -> PulseStorageView.t -> t -> t
+(** Logical byte storage has no ordinary heap allocation. These setters do not prove program pointer
+    validity or activate pointer-arithmetic PRE attachment. *)
+
+val havoc_storage_views : AbstractValue.t -> t -> t
+(** Forget cached views whose storage may alias an untyped write or ended lifetime. *)
+
+val is_storage_address_of_local : t -> AbstractValue.t -> bool
+(** Includes native field/array subobjects of a local slot, without following pointer loads. *)
+
 val forget_function_applications_equal_to : AbstractValue.t -> t -> t
 (** unknown functions are assumed to return the same value when called with the same arguments; once
     the caller releases the value, eg by freeing it or closing it, later calls can return it again
@@ -570,6 +584,10 @@ module Summary : sig
   (** private type to make sure {!of_post} is always called when creating summaries and that it is
       not called twice *)
   type summary = private t [@@deriving compare, equal, yojson_of]
+
+  val upgrade_legacy_layout : summary -> summary
+  (** A summary read from a payload written before storage views existed, with empty views. Other
+      summaries are returned unchanged. *)
 
   val add_need_dynamic_type_specialization : AbstractValue.t -> summary -> summary
 
