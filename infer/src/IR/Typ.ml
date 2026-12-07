@@ -454,6 +454,10 @@ let mk_type_quals ?default ?is_const ?is_reference ?is_restrict ?is_volatile () 
   mk_aux ?default ?is_const ?is_reference ?is_restrict ?is_volatile ()
 
 
+let mk_type_quals_exhaustive ~is_const ~is_reference ~is_restrict ~is_volatile () =
+  {is_const; is_reference; is_restrict; is_volatile}
+
+
 let is_reference_on_source {is_reference} = is_reference
 
 let is_weak_pointer t =

@@ -955,6 +955,41 @@ let all =
     ; cite= "WeakTopologicalOrder.ml" } ]
 
 
+(** IR and IBase functions with optional arguments that TextualSil applies, each with why the
+    optional arguments cannot silently default a member it should carry. A constructor of a SIL
+    record has an [_exhaustive] version with every argument required, or the reader builds the
+    record itself. *)
+let optional_argument_functions : (string * string) list =
+  [ ( "Fieldname.make"
+    , "its optional arguments are Swift and Objective-C capture facts (Not_applicable); a field's \
+       class and name are required" )
+  ; ("HackClassName.make", "Hack only (Not_applicable)")
+  ; ("SwiftClassName.of_string", "Swift only (Not_applicable)")
+  ; ( "Procdesc.create_node"
+    , "[?id] gives a node the id it has in another capture; the reader numbers nodes as the export \
+       does. A node's members are covered by Procdesc.Node.View" )
+  ; ( "Procname.C.c"
+    , "[?mangled] is given whenever the Textual name carries one; the template arguments are \
+       required" )
+  ; ( "Pvar.mk"
+    , "[?is_syntactic] is true for every variable of the source, the only ones a module names \
+       (Pvar.t.pv_is_syntactic is Derived)" )
+  ; ( "Tenv.mk_struct"
+    , "the reader passes a complete Struct.t literal as [~default], and the class info and source \
+       file that are taken from their own arguments" )
+  ; ( "Typ.mk"
+    , "a Typ.t has two fields, its descriptor (required) and its qualifiers, which the reader \
+       gives when a type has qualifier attributes (Typ.mk_type_quals_exhaustive)" )
+  ; ( "Typ.mk_array"
+    , "an array's length is printed and given back; its stride is recomputed (Typ.desc.Tarray \
+       stride is Derived)" )
+  ; ("Typ.mk_ptr", "the pointer kind is printed as attributes and given back whenever it is not [*]")
+  ; ("SourceFile.create", "builds a path, not a SIL record: [?check_abs_path] is a check")
+  ; ("SourceFile.to_string", "not a constructor")
+  ; ("Utils.flatten_path", "not a constructor")
+  ; ("Utils.with_file_out", "not a constructor") ]
+
+
 let mem ~typ ~member =
   List.exists all ~f:(fun e ->
       String.equal e.typ typ && (String.equal e.member member || String.equal e.member "*") )

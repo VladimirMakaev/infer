@@ -448,7 +448,9 @@ module TypBridge = struct
        [*.restrict *int] *)
     let is_volatile = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_volatile in
     let is_restrict = List.exists (attrs @ ptr_attrs) ~f:Textual.Attr.is_restrict in
-    let quals = SilTyp.mk_type_quals ~is_const ~is_reference ~is_volatile ~is_restrict () in
+    let quals =
+      SilTyp.mk_type_quals_exhaustive ~is_const ~is_reference ~is_volatile ~is_restrict ()
+    in
     let desc : SilTyp.desc =
       match typ with
       | Qualified (typ, _) ->
@@ -656,12 +658,13 @@ module GlobalBridge = struct
       | _ ->
           mangled
     in
-    SilPvar.mk_global ~template_args ~is_constexpr:(has Attr.Constexpr) ~is_ice:(has Attr.Ice)
+    SilPvar.mk_global_exhaustive ~template_args ~is_constexpr:(has Attr.Constexpr)
+      ~is_ice:(has Attr.Ice)
       ~is_pod:(not (has Attr.Not_pod))
       ~is_static_local:(has Attr.Static_local) ~is_static_global:(has Attr.Static_global)
       ~is_constant_array:(has Attr.Constant_array) ~is_const:(has Attr.Const)
       ~is_volatile:(has Attr.Volatile) ~is_weak:(has Attr.Weak)
-      ~is_thread_local:(has Attr.Thread_local) ?translation_unit mangled
+      ~is_thread_local:(has Attr.Thread_local) ~translation_unit mangled
 end
 
 (* The SIL name of a C global initializer [__infer_globals_initializer_g] is
@@ -674,6 +677,9 @@ let c_global_initializer_procname decls_env name =
   let* global = TextualDecls.get_global decls_env (VarName.of_string global_name) in
   SilPvar.get_initializer_pname (GlobalBridge.to_sil ~lang:C global)
 
+
+(* a method of a class in the type environment, with every field named *)
+let tenv_method ?llvm_offset name : SilStruct.tenv_method = {name; llvm_offset}
 
 module ProcDeclBridge = struct
   open ProcDecl
@@ -909,7 +915,7 @@ module ProcDeclBridge = struct
     let method_name = t.qualified_name.name.ProcName.value in
     match (lang : Lang.t) with
     | Java when Option.is_some (java_builtin t) ->
-        Option.value_exn (java_builtin t) |> SilStruct.mk_tenv_method
+        Option.value_exn (java_builtin t) |> tenv_method
     | Java ->
         let class_name =
           TypeNameBridge.to_sil lang
@@ -950,25 +956,22 @@ module ProcDeclBridge = struct
           if String.equal method_name SilProcname.Java.constructor_method_name then None
           else return_type
         in
-        SilProcname.make_java ~class_name ~return_type ~method_name ~parameters ~kind
-        |> SilStruct.mk_tenv_method
+        SilProcname.make_java ~class_name ~return_type ~method_name ~parameters ~kind |> tenv_method
     | Hack ->
         let class_name = hack_class_name_to_sil t.qualified_name.enclosing_class in
         let arity = Option.map t.formals_types ~f:List.length in
-        SilProcname.make_hack ~class_name ~function_name:method_name ~arity
-        |> SilStruct.mk_tenv_method
+        SilProcname.make_hack ~class_name ~function_name:method_name ~arity |> tenv_method
     | Python -> (
       match python_class_name_to_sil t.qualified_name.enclosing_class with
       | `Regular module_name ->
-          SilProcname.make_python ~module_name ~function_name:method_name
-          |> SilStruct.mk_tenv_method
+          SilProcname.make_python ~module_name ~function_name:method_name |> tenv_method
       | `Builtin ->
           let builtin =
             PythonProcname.builtin_from_string method_name
             |> Option.value_or_thunk ~default:(fun () ->
                 L.die InternalError "unknown python builtin name %s" method_name )
           in
-          SilProcname.make_python_builtin builtin |> SilStruct.mk_tenv_method )
+          SilProcname.make_python_builtin builtin |> tenv_method )
     | C ->
         let name = t.qualified_name.name.value in
         let procname =
@@ -993,10 +996,9 @@ module ProcDeclBridge = struct
         in
         Option.value_or_thunk procname ~default:(fun () ->
             SilProcname.C (SilProcname.C.from_string name) )
-        |> SilStruct.mk_tenv_method
+        |> tenv_method
     | Rust ->
-        SilProcname.Rust (SilProcname.C.from_string t.qualified_name.name.value)
-        |> SilStruct.mk_tenv_method
+        SilProcname.Rust (SilProcname.C.from_string t.qualified_name.name.value) |> tenv_method
     | Swift -> (
         let plain_name = List.find_map ~f:Attr.get_plain_name t.attributes in
         let llvm_offset = List.find_map ~f:Attr.get_method_offset t.attributes in
@@ -1020,19 +1022,19 @@ module ProcDeclBridge = struct
               if Lang.is_swift lang then SilProcname.Swift (SwiftProcname.mk_function mangled)
               else SilProcname.C (SilProcname.C.from_string (Mangled.to_string mangled))
             in
-            SilStruct.mk_tenv_method ?llvm_offset procname
+            tenv_method ?llvm_offset procname
         | Enclosing _ -> (
           match swift_objc_class_name_to_sil lang t.qualified_name.enclosing_class with
           | Some (`Regular class_name) when Lang.is_swift lang ->
               SilProcname.Swift (SwiftProcname.mk_class_method class_name mangled)
-              |> SilStruct.mk_tenv_method ?llvm_offset
+              |> tenv_method ?llvm_offset
           | Some (`Regular class_name) ->
               (* Objective-C case *)
               let name = Mangled.to_string mangled in
               let objc_method_kind = get_method_kind t.qualified_name in
               SilProcname.ObjC_Cpp
                 (SilProcname.ObjC_Cpp.make class_name name objc_method_kind SilTyp.NoTemplate [])
-              |> SilStruct.mk_tenv_method ?llvm_offset
+              |> tenv_method ?llvm_offset
           | Some `Builtin ->
               let builtin =
                 SwiftProcname.builtin_from_string method_name
@@ -1041,8 +1043,7 @@ module ProcDeclBridge = struct
                       method_name Textual.SourceFile.pp sourcefile ;
                     SwiftProcname.NonDet )
               in
-              SilProcname.Swift (SwiftProcname.mk_builtin builtin)
-              |> SilStruct.mk_tenv_method ?llvm_offset
+              SilProcname.Swift (SwiftProcname.mk_builtin builtin) |> tenv_method ?llvm_offset
           | None ->
               L.die InternalError "unexpected case" ) )
     | ObjectiveC ->
@@ -1213,9 +1214,10 @@ module StructBridge = struct
                 else None )
             @ annotations_of lang attributes
           in
-          SilStruct.mk_field ~annot
-            (FieldDeclBridge.to_sil lang fdecl)
-            (TypBridge.to_sil lang ~attrs:attributes typ) )
+          { SilStruct.name= FieldDeclBridge.to_sil lang fdecl
+          ; typ= TypBridge.to_sil lang ~attrs:attributes typ
+          ; annot
+          ; objc_property_attributes= TextualNotCarried.kept [] } )
     in
     let annots =
       List.filter_map attributes ~f:(fun attr ->
@@ -1892,8 +1894,12 @@ module InstrBridge = struct
                    && (not (SilTyp.is_const formal_class.quals))
                    && SilTyp.equal own_class
                         { formal_class with
-                          quals= SilTyp.mk_type_quals ~default:formal_class.quals ~is_const:true ()
-                        } ->
+                          quals=
+                            (let q = formal_class.quals in
+                             SilTyp.mk_type_quals_exhaustive ~is_const:true
+                               ~is_reference:(SilTyp.is_reference_on_source q)
+                               ~is_restrict:(SilTyp.is_restrict q)
+                               ~is_volatile:(SilTyp.is_volatile q) () ) } ->
                 own_typ
             | _ ->
                 formal_typ )

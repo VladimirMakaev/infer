@@ -138,6 +138,24 @@ val mk_global :
   -> t
 (** create a global variable with the given name *)
 
+val mk_global_exhaustive :
+     is_constexpr:bool
+  -> is_ice:bool
+  -> is_pod:bool
+  -> is_static_local:bool
+  -> is_static_global:bool
+  -> is_constant_array:bool
+  -> is_const:bool
+  -> is_volatile:bool
+  -> is_weak:bool
+  -> is_thread_local:bool
+  -> translation_unit:SourceFile.t option
+  -> template_args:Typ.template_spec_info
+  -> Mangled.t
+  -> t
+(** [mk_global] with every fact of the global given: a fact added to globals later is a new
+    argument, which every caller must then give *)
+
 val mk_tmp : string -> Procname.t -> t
 (** create a fresh temporary variable local to procedure [pname]. for use in the frontends only! *)
 

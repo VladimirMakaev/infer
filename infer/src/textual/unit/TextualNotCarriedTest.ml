@@ -10,8 +10,10 @@
    dune builds for the [check] alias this test depends on), so the list cannot drift from the code:
 
    - every listed member exists in IR or IBase;
-   - the read side builds no SIL record as [{X.default with ...}], and a field it leaves to its
-     default through [TextualNotCarried.kept] is listed;
+   - the read side builds no SIL record as [{X.default with ...}], a field it leaves to its
+     default through [TextualNotCarried.kept] is listed, and an IR function with optional
+     arguments it applies (a constructor that would default a new member silently) has a reason
+     in TextualNotCarried;
    - the print side has no match case that is a catch-all on a SIL variant (TextualOfSil also
      makes warning 4 fatal; a match that turns it off locally names every outer constructor);
    - a field the print side (TextualOfSil and TextualSilCoverage, which takes every exposed SIL
@@ -113,6 +115,8 @@ type facts =
   ; mutable from_default: string list
         (** SIL record types the read side builds as [{X.default with ...}], which hides the fields
             it leaves to the default *)
+  ; mutable optional_calls: string list
+        (** IR and IBase functions with optional arguments the read side applies *)
   ; mutable underscore: (string * string) list  (** (type, field) bound to [_] on print *)
   ; mutable catch_alls: (string * string) list
         (** (type, location) of a match case on the print side whose whole pattern is [_] or a
@@ -127,7 +131,26 @@ let collect file facts ~read_side =
   | Some s ->
       let aliases = aliases_of s in
       let name ty = Option.bind (path_of_type ty) ~f:(sil_name ~aliases) in
+      let rec has_optional ty =
+        match C.Types.get_desc ty with
+        | C.Types.Tarrow (Optional _, _, _, _) ->
+            true
+        | C.Types.Tarrow (_, _, rest, _) ->
+            has_optional rest
+        | _ ->
+            false
+      in
       let expr sub (e : T.expression) =
+        ( match e.exp_desc with
+        | Texp_apply ({exp_desc= Texp_ident (p, _, vd)}, _)
+          when read_side && has_optional vd.val_type -> (
+          match sil_name ~aliases p with
+          | Some fn when not (List.mem facts.optional_calls fn ~equal:String.equal) ->
+              facts.optional_calls <- fn :: facts.optional_calls
+          | _ ->
+              () )
+        | _ ->
+            () ) ;
         ( match e.exp_desc with
         | Texp_record {fields; extended_expression} when read_side ->
             let from_default =
@@ -277,10 +300,22 @@ let report title l =
 
 let check () =
   let read =
-    {defaulted= []; built= []; from_default= []; underscore= []; catch_alls= []; taken_apart= []}
+    { defaulted= []
+    ; built= []
+    ; from_default= []
+    ; optional_calls= []
+    ; underscore= []
+    ; catch_alls= []
+    ; taken_apart= [] }
   in
   let print =
-    {defaulted= []; built= []; from_default= []; underscore= []; catch_alls= []; taken_apart= []}
+    { defaulted= []
+    ; built= []
+    ; from_default= []
+    ; optional_calls= []
+    ; underscore= []
+    ; catch_alls= []
+    ; taken_apart= [] }
   in
   collect (cmt ".." "Textuallib" "TextualSil") read ~read_side:true ;
   collect (cmt ".." "Textuallib" "TextualOfSil") print ~read_side:false ;
@@ -300,6 +335,17 @@ let check () =
       else String.concat ~sep:", " (List.sort read.from_default ~compare:String.compare) ) ;
   report "read side: left to the default but not listed"
     (List.filter read.defaulted ~f:(fun tf -> not (listed tf))) ;
+  F.printf "read side: IR functions with optional arguments it applies, without a reason:%s@\n"
+    ( match
+        List.filter read.optional_calls ~f:(fun fn ->
+            not
+              (List.Assoc.mem TextualNotCarried.optional_argument_functions fn ~equal:String.equal) )
+        |> List.sort ~compare:String.compare
+      with
+    | [] ->
+        " none"
+    | fns ->
+        String.concat (List.map fns ~f:(fun fn -> "\n  " ^ fn)) ) ;
   report "print side: catch-all cases on SIL variants"
     (List.filter print.catch_alls ~f:(fun (typ, _) -> Hash_set.mem variant_types typ)) ;
   report "print side: bound to _ but not listed"
@@ -336,10 +382,11 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
     listed members that IR and IBase do not declare: none
     read side: records built from a default: none
     read side: left to the default but not listed: none
+    read side: IR functions with optional arguments it applies, without a reason: none
     print side: catch-all cases on SIL variants: none
     print side: bound to _ but not listed: none
     read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none
-    read side builds 32 SIL record types, leaves 18 fields to a default
+    read side builds 34 SIL record types, leaves 19 fields to a default
     print side takes apart 48 SIL record types
     |}]

@@ -284,10 +284,9 @@ let mk_callee (name : Mangled.t) (proc_name : Procname.t) : t =
 
 
 (** create a global variable with the given name *)
-let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_static_local = false)
-    ?(is_static_global = false) ?(is_constant_array = false) ?(is_const = false)
-    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false) ?translation_unit
-    ?(template_args = Typ.NoTemplate) (name : Mangled.t) : t =
+let mk_global_exhaustive ~is_constexpr ~is_ice ~is_pod ~is_static_local ~is_static_global
+    ~is_constant_array ~is_const ~is_volatile ~is_weak ~is_thread_local ~translation_unit
+    ~template_args (name : Mangled.t) : t =
   { pv_hash= name_hash name
   ; pv_name= name
   ; pv_tmp_id= None
@@ -306,6 +305,15 @@ let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_st
         ; is_volatile
         ; is_weak
         ; is_thread_local } }
+
+
+let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_static_local = false)
+    ?(is_static_global = false) ?(is_constant_array = false) ?(is_const = false)
+    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false) ?translation_unit
+    ?(template_args = Typ.NoTemplate) name =
+  mk_global_exhaustive ~is_constexpr ~is_ice ~is_pod ~is_static_local ~is_static_global
+    ~is_constant_array ~is_const ~is_volatile ~is_weak ~is_thread_local ~translation_unit
+    ~template_args name
 
 
 (** create a fresh temporary variable local to procedure [pname]. for use in the frontends only! *)

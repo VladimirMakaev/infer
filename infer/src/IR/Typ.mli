@@ -64,6 +64,11 @@ val mk_type_quals :
   -> unit
   -> type_quals
 
+val mk_type_quals_exhaustive :
+  is_const:bool -> is_reference:bool -> is_restrict:bool -> is_volatile:bool -> unit -> type_quals
+(** [mk_type_quals] with every qualifier given: a qualifier added later is a new argument, which
+    every caller must then give *)
+
 val is_const : type_quals -> bool
 
 val is_reference_on_source : type_quals -> bool
