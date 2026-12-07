@@ -62,4 +62,48 @@ int null_through_formal_bad() {
   return deref(p);
 }
 
+// the list is ended in the function that started it, as C++ requires, and the
+// pointer read with [va_arg] is passed as an [int*]
+int* first_pointer(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  int* p = va_arg(args, int*);
+  va_end(args);
+  return p;
+}
+
+int va_end_explicit_null_bad() {
+  return *first_pointer(1, static_cast<int*>(nullptr));
+}
+
+int va_end_explicit_ok() {
+  int x = 0;
+  return *first_pointer(1, &x);
+}
+
+// compatibility coverage, not a portable program: ending the list in the
+// destructor of a guard leaves the same-function rule of C, which C++ keeps,
+// but it is a common way to write the cleanup; only the ordinary end of the
+// scope is exercised here
+struct VaListEnd {
+  va_list& args;
+  ~VaListEnd() { va_end(args); }
+};
+
+int* first_pointer_ended_by_destructor(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  VaListEnd end{args};
+  return va_arg(args, int*);
+}
+
+int va_end_in_destructor_null_bad() {
+  return *first_pointer_ended_by_destructor(1, static_cast<int*>(nullptr));
+}
+
+int va_end_in_destructor_ok() {
+  int x = 0;
+  return *first_pointer_ended_by_destructor(1, &x);
+}
+
 } // namespace variadic_return_param

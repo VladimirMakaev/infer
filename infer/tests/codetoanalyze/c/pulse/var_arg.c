@@ -293,3 +293,179 @@ void va_list_out_param_untouched_bad() {
   va_ignore_ptr_with_list(1, &v);
   free(v);
 }
+
+// [va_end] is given the address of the [va_list] and nothing else, so it can
+// only end that [va_list]: it does not own the storage of the [va_list], and
+// the storage must still be valid when it is called. Outside the two known
+// limitations at the end, every [va_start] or [va_copy] below is ended in the
+// same function, as C requires, and every pointer read with [va_arg] is passed
+// as an [int*].
+
+void va_end_through_alias_ok(int n, ...) {
+  va_list args;
+  va_list* list = &args;
+  va_start(*list, n);
+  va_end(*list);
+}
+
+void va_end_null_list_bad(int n, ...) {
+  va_list args;
+  va_list* list = NULL;
+  va_start(args, n);
+  va_end(*list);
+  va_end(args);
+}
+
+void va_end_heap_list_ok(int n, ...) {
+  va_list* args = (va_list*)malloc(sizeof(va_list));
+  if (!args) {
+    return;
+  }
+  va_start(*args, n);
+  va_end(*args);
+  free(args);
+}
+
+void va_end_heap_list_leak_bad(int n, ...) {
+  va_list* args = (va_list*)malloc(sizeof(va_list));
+  if (!args) {
+    return;
+  }
+  va_start(*args, n);
+  va_end(*args);
+}
+
+void va_end_freed_list_bad(int n, ...) {
+  va_list* args = (va_list*)malloc(sizeof(va_list));
+  if (!args) {
+    return;
+  }
+  va_start(*args, n);
+  free(args);
+  va_end(*args);
+}
+
+struct va_holder {
+  int* data;
+  va_list args;
+};
+
+void va_end_member_list(struct va_holder* h, int n, ...) {
+  va_start(h->args, n);
+  va_end(h->args);
+}
+
+// the field next to the [va_list] keeps its value
+void va_end_keeps_sibling_field_ok() {
+  int x = 0;
+  struct va_holder h;
+  h.data = &x;
+  va_end_member_list(&h, 1, 2);
+  *h.data = 1;
+}
+
+// true positive control: the null pointer next to the [va_list] stays null
+void va_end_keeps_null_sibling_field_bad() {
+  struct va_holder h;
+  h.data = NULL;
+  va_end_member_list(&h, 1, 2);
+  *h.data = 1;
+}
+
+// ending a copy leaves the original where it was, and the other way round
+void va_end_copy_then_set_int_ptr(int n, ...) {
+  va_list args, copy;
+  va_start(args, n);
+  va_copy(copy, args);
+  va_end(copy);
+  int* p = va_arg(args, int*);
+  *p = 42;
+  va_end(args);
+}
+
+void va_end_copy_then_write_null_bad() {
+  va_end_copy_then_set_int_ptr(1, (int*)NULL);
+}
+
+void va_end_copy_then_write_ok() {
+  int x;
+  va_end_copy_then_set_int_ptr(1, &x);
+}
+
+void va_end_original_then_set_int_ptr(int n, ...) {
+  va_list args, copy;
+  va_start(args, n);
+  va_copy(copy, args);
+  va_end(args);
+  int* p = va_arg(copy, int*);
+  *p = 42;
+  va_end(copy);
+}
+
+void va_end_original_then_write_null_bad() {
+  va_end_original_then_set_int_ptr(1, (int*)NULL);
+}
+
+// a helper that copies the list and ends its own copy leaves the list of its
+// caller where it was
+int* va_first_int_ptr_of_copy(va_list* args) {
+  va_list copy;
+  va_copy(copy, *args);
+  int* p = va_arg(copy, int*);
+  va_end(copy);
+  return p;
+}
+
+void va_copy_in_helper_then_set_int_ptr(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  va_first_int_ptr_of_copy(&args);
+  int* p = va_arg(args, int*);
+  *p = 42;
+  va_end(args);
+}
+
+void va_copy_in_helper_then_write_null_bad() {
+  va_copy_in_helper_then_set_int_ptr(1, (int*)NULL);
+}
+
+void va_copy_in_helper_then_write_ok() {
+  int x;
+  va_copy_in_helper_then_set_int_ptr(1, &x);
+}
+
+// starting the [va_list] again after [va_end] reads from the first argument
+void va_restart_then_set_int_ptr(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  va_end(args);
+  va_start(args, n);
+  int* p = va_arg(args, int*);
+  *p = 42;
+  va_end(args);
+}
+
+void va_restart_then_write_null_bad() {
+  va_restart_then_set_int_ptr(1, (int*)NULL);
+}
+
+void va_arg_after_end_set_int_ptr(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  va_end(args);
+  int* p = va_arg(args, int*);
+  *p = 42;
+}
+
+// known limitation: reading a [va_list] after [va_end] is undefined behaviour,
+// which is not reported; the value read is unknown rather than the first
+// argument
+void FN_va_arg_after_end_bad() { va_arg_after_end_set_int_ptr(1, (int*)NULL); }
+
+// known limitation: ending the same [va_list] twice is not reported either
+void FN_va_end_twice_bad(int n, ...) {
+  va_list args;
+  va_start(args, n);
+  va_end(args);
+  va_end(args);
+}
