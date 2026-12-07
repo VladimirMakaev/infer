@@ -57,6 +57,10 @@ val get_decl_from_typ_ptr : Clang_ast_t.type_ptr -> Clang_ast_t.decl option
 (** returns declaration of the type for certain types (RecordType, ObjCInterfaceType and None for
     others *)
 
+val is_enumerator_constant : Clang_ast_t.var_decl_info -> bool
+(** a [constexpr] global, other than a static local, that is not an integer constant expression for
+    clang, eg of a scoped enumeration, and whose initializer names an enumerator *)
+
 type qual_type_to_sil_type = Tenv.t -> Clang_ast_t.qual_type -> Typ.t
 
 type procname_from_decl =

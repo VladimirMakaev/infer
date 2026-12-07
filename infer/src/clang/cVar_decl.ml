@@ -38,6 +38,18 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
        *)
     && (not var_decl_info.Clang_ast_t.vdi_is_static_data_member)
     && var_decl_info.Clang_ast_t.vdi_is_static
+    (* a [constexpr] constant defined in a header that is not translated may have internal linkage
+       without being [static], and the AST does not tell: when its initializer names an enumerator,
+       every translation unit that uses it has its own definition, whose value is the same in all of
+       them when the linkage is external, see [CFrontend_decl.translate_used_integral_constant]. The
+       definitions that are translated, those of the main source file included, keep their shared
+       name, which the other translation units reach through an [extern] or an in-class
+       declaration. *)
+    || CAst_utils.is_enumerator_constant var_decl_info
+       && (not var_decl_info.Clang_ast_t.vdi_is_static_data_member)
+       && not
+            (CLocation.should_translate_lib source_file decl_info.Clang_ast_t.di_source_range
+               `Translation ~translate_when_used:false )
   in
   let is_const = qt.Clang_ast_t.qt_is_const in
   let is_volatile = qt.Clang_ast_t.qt_is_volatile in
