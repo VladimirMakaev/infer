@@ -36,7 +36,10 @@ module ClassInfo : sig
         { is_trivially_copyable: bool
         ; has_no_move_operations: bool
               (** the class declares a destructor or a copy operation and no move operation, so
-                  moving an object of the class copies it *) }  (** class kind in C++ *)
+                  moving an object of the class copies it *)
+        ; is_pod: bool
+              (** the class is a POD class: a trivial class, so in particular its default
+                  constructor is trivial, and a standard-layout class *) }  (** class kind in C++ *)
     | JavaClassInfo of
         { kind: java_class_kind  (** class kind in Java *)
         ; loc: Location.t option
