@@ -57,6 +57,11 @@ val get_decl_from_typ_ptr : Clang_ast_t.type_ptr -> Clang_ast_t.decl option
 (** returns declaration of the type for certain types (RecordType, ObjCInterfaceType and None for
     others *)
 
+val is_builtin_va_list_record_type : Clang_ast_t.type_ptr -> bool
+(** whether the type is, or is an array of, the record that clang declares itself behind
+    [__builtin_va_list] on the target ([__va_list_tag] on x86-64, [std::__va_list] on AArch64),
+    identified by its declaration rather than by its name *)
+
 type qual_type_to_sil_type = Tenv.t -> Clang_ast_t.qual_type -> Typ.t
 
 type procname_from_decl =
