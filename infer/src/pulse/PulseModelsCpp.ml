@@ -4152,6 +4152,81 @@ module Span = struct
       set_view result ~array ~size:(if to_the_end then remaining else count)
 end
 
+(** [std::array<T, N>] is an aggregate whose only member is its inline storage of type [T[N]]
+    ([_M_elems] in libstdc++, [__elems_] in libc++), so all its constructors are implicit. When the
+    headers of the standard library are not translated they are unknown calls, and the call made by
+    a default-initialization havocs the storage and forgets what is known about strings: the zeros
+    that a value-initialization writes just before that call are lost, and so is [s == s]. *)
+module StdArray = struct
+  let is_std_array (name : Typ.Name.t) =
+    match name with
+    | CppClass {name} -> (
+      match QualifiedCppName.to_rev_list name with
+      | [last; "std"] ->
+          String.equal
+            (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
+            "array"
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  (** the element type [T] of [std::array<T, N>] when [N > 0], the class is laid out as one field of
+      type [T[N]] and the frontend recorded that it is a POD class, whose default constructor is
+      trivial; the storage of [std::array<T, 0>] is library-specific, and a specialization may run
+      initializers *)
+  let element_type tenv (name : Typ.Name.t) =
+    match name with
+    | CppClass {template_spec_info= Template {args= [TType elt; TInt length]}}
+      when is_std_array name && Int64.(length > zero) -> (
+      match Tenv.lookup tenv name with
+      | Some
+          { fields= [{typ= {desc= Tarray {elt= storage_elt; length= Some storage_length}}}]
+          ; supers= []
+          ; class_info= CppClassInfo {is_pod= true} }
+        when Typ.equal_ignore_quals elt storage_elt
+             && IntLit.eq storage_length (IntLit.of_int64 length) ->
+          Some elt
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (** whether the default constructor of [typ] is trivial; known for scalars, arrays of them and the
+      [std::array]s above *)
+  let rec has_trivial_default_constructor tenv (typ : Typ.t) =
+    match typ.desc with
+    | Tint _ | Tfloat _ | Tptr _ ->
+        true
+    | Tarray {elt; length= Some _} ->
+        has_trivial_default_constructor tenv elt
+    | Tstruct name ->
+        Option.exists (element_type tenv name) ~f:(has_trivial_default_constructor tenv)
+    | _ ->
+        false
+
+
+  (** whether [callee] is the default constructor of a POD [std::array<T, N>], for [N > 0] and a
+      scalar [T], and has no body: that constructor is trivial, so calling it does nothing *)
+  let is_untranslated_trivial_default_constructor tenv callee =
+    Option.exists (Procname.get_class_type_name callee) ~f:is_std_array
+    && Procname.is_constructor callee
+    && Option.exists (IRAttributes.load callee) ~f:(fun (attrs : ProcAttributes.t) ->
+        (not attrs.is_defined) && Int.equal (List.length attrs.formals) 1 )
+    && Option.exists
+         (Procname.get_class_type_name callee |> Option.bind ~f:(element_type tenv))
+         ~f:(has_trivial_default_constructor tenv)
+end
+
+let state_preserving_matchers : matcher list =
+  let open ProcnameDispatcher.Call in
+  [ -"std"
+    &::+ (fun (tenv, callee) _ -> StdArray.is_untranslated_trivial_default_constructor tenv callee)
+    &:: "array" <>$ any_arg $--> Basic.skip |> with_non_disj ]
+
+
 module GenericMapCollection = struct
   let pair_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_pair"
 

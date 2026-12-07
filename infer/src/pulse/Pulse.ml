@@ -1244,7 +1244,7 @@ module PulseTransferFunctions = struct
 
 
   type model_search_result =
-    | OCamlModel of PulseModelsImport.model * Procname.t
+    | OCamlModel of PulseModelsImport.model * Procname.t * PulseModels.effects
     | InvalidSpecializedCall of Typ.Name.t
     | NoModel
 
@@ -1663,11 +1663,11 @@ module PulseTransferFunctions = struct
           match PulseModels.dispatch_builtins callee_pname func_args with
           | Some monadic_dsl ->
               let model = PulseModelsDSL.Syntax.start_model monadic_dsl in
-              OCamlModel (model, callee_pname)
+              OCamlModel (model, callee_pname, PulseModels.Opaque)
           | None ->
-              PulseModels.dispatch tenv callee_pname func_args
-              |> Option.value_map ~default:NoModel ~f:(fun model ->
-                  OCamlModel (model, callee_pname) ) ) )
+              PulseModels.dispatch_with_effects tenv callee_pname func_args
+              |> Option.value_map ~default:NoModel ~f:(fun (model, effects) ->
+                  OCamlModel (model, callee_pname, effects) ) ) )
       | None ->
           (* unresolved function pointer, etc.: skip *)
           NoModel
@@ -1682,20 +1682,25 @@ module PulseTransferFunctions = struct
     (* do interprocedural call then destroy objects going out of scope *)
     let exec_states_res, non_disj, call_was_unknown =
       match model_search_result with
-      | OCamlModel (model, callee_procname) ->
+      | OCamlModel (model, callee_procname, effects) ->
           L.d_printfln "Found ocaml model for call@\n" ;
           let astate =
-            if
-              Language.curr_language_is Clang
-              && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname)
-            then AbductiveDomain.declare_unknown_values astate
-            else astate
-          in
-          let astate =
-            let arg_values =
-              List.map func_args ~f:(fun {FuncArg.arg_payload= value} -> ValueOrigin.value value)
-            in
-            PulseOperations.conservatively_initialize_args arg_values astate
+            match effects with
+            | PulseModels.StatePreserving ->
+                astate
+            | PulseModels.Opaque ->
+                let astate =
+                  if
+                    Language.curr_language_is Clang
+                    && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname)
+                  then AbductiveDomain.declare_unknown_values astate
+                  else astate
+                in
+                let arg_values =
+                  List.map func_args ~f:(fun {FuncArg.arg_payload= value} ->
+                      ValueOrigin.value value )
+                in
+                PulseOperations.conservatively_initialize_args arg_values astate
           in
           let astates, non_disj =
             model
