@@ -145,3 +145,117 @@ let%expect_test "a C++ class reads back with its methods in clang's order" =
     -- read back
     Node methods: Node::Node, Node::~Node, Node::get
     |}]
+
+
+(* [struct Map { Map& operator=(const Map&); iterator begin(); template <class K> void emplace(K); }]:
+   clang lists [operator=] then [begin], and not [emplace<int>], the instantiated template member a
+   call names. Ordered by clang's list when both members are in it and by name otherwise, the three
+   are cyclic: [operator=] before [begin] by the list, [begin] before [emplace<int>] and
+   [emplace<int>] before [operator=] by name, so a sort follows the order it was given them in.
+   Within a class the listed members come first, in clang's order, then the others by name, whatever
+   the order the declarations were collected in. *)
+let%expect_test "a class's declarations come out in one order whatever order they are collected in"
+    =
+  let open Textual in
+  let decl enclosing_class name =
+    { ProcDecl.qualified_name=
+        QualifiedProcName.make_qualified_proc_name enclosing_class (ProcName.of_string name)
+    ; formals_types= Some []
+    ; result_type= Typ.mk_without_attributes Void
+    ; attributes= [] }
+  in
+  let map = QualifiedProcName.Enclosing (TypeName.of_string "Map") in
+  let assign = decl map "operator=" in
+  let begin_ = decl map "begin" in
+  let emplace = decl map "emplace<int>" in
+  let clear = decl map "clear" in
+  let user = decl TopLevel "user" in
+  let other = decl (QualifiedProcName.Enclosing (TypeName.of_string "Aux")) "zap" in
+  let index_of (p : ProcDecl.t) =
+    List.findi [assign; begin_] ~f:(fun _ (q : ProcDecl.t) ->
+        QualifiedProcName.equal p.qualified_name q.qualified_name )
+    |> Option.map ~f:fst
+  in
+  let name (p : ProcDecl.t) = F.asprintf "%a" QualifiedProcName.pp p.qualified_name in
+  let rec permutations = function
+    | [] ->
+        [[]]
+    | l ->
+        List.concat_mapi l ~f:(fun i x ->
+            List.filteri l ~f:(fun j _ -> j <> i) |> permutations |> List.map ~f:(List.cons x) )
+  in
+  let orders =
+    permutations [assign; begin_; emplace; clear; user; other]
+    |> List.map ~f:(fun l ->
+        List.sort l ~compare:(TextualOfSil.compare_declarations ~index_of) |> List.map ~f:name )
+    |> List.dedup_and_sort ~compare:(List.compare String.compare)
+  in
+  F.printf "%d order(s) over 720 input orders@\n" (List.length orders) ;
+  List.iter orders ~f:(fun order -> F.printf "%s@\n" (String.concat ~sep:", " order)) ;
+  [%expect
+    {|
+    1 order(s) over 720 input orders
+    user, Aux.zap, Map.operator=, Map.begin, Map.clear, Map.emplace<int>
+    |}]
+
+
+(* the same class through a module: [user] calls the three members, none defined; the class reads
+   back with clang's two members first, in clang's order, and the template member after them *)
+let%expect_test "a class with an unlisted template member reads back with clang's members first" =
+  let map =
+    Typ.Name.Cpp.from_qual_name NoTemplate ~is_union:false (QualifiedCppName.of_list ["Map"])
+  in
+  let map_ptr = Typ.mk_ptr (Typ.mk_struct map) in
+  let meth name id =
+    Procname.ObjC_Cpp (Procname.ObjC_Cpp.make map name (CPPMethod (Some id)) NoTemplate [])
+  in
+  let assign = meth "operator=" "7" in
+  let begin_ = meth "begin" "8" in
+  let emplace = meth "emplace<int>" "9" in
+  let tenv = Tenv.create () in
+  Tenv.mk_struct tenv ~source_file:sourcefile
+    ~methods:(List.map [assign; begin_] ~f:Struct.mk_tenv_method)
+    map
+  |> ignore ;
+  let cfg = Cfg.create () in
+  List.iter [assign; begin_; emplace] ~f:(fun pname ->
+      add_proc cfg pname ~formals:[("this", map_ptr)] [] ) ;
+  let n = Ident.create Ident.knormal 0 in
+  let call i callee =
+    Sil.Call
+      ( (Ident.create Ident.knormal i, StdTyp.void)
+      , Exp.Const (Cfun callee)
+      , [(Exp.Var n, map_ptr)]
+      , loc
+      , CallFlags.default )
+  in
+  add_proc cfg user ~defined:true ~kind:ClangMethodKind.C_FUNCTION
+    ~formals:[("x", map_ptr)]
+    [ Sil.Load {id= n; e= Exp.Lvar (Pvar.mk (Mangled.from_string "x") user); typ= map_ptr; loc}
+    ; call 1 emplace
+    ; call 2 begin_
+    ; call 3 assign ] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~sil_source_file:sourcefile ~filename:"order.sil" tenv cfg
+    |> Option.value_exn
+  in
+  let textual_file = Textual.SourceFile.create "order.sil" in
+  ( match
+      let open IResult.Let_syntax in
+      let* module_ = TextualParser.parse_string textual_file text in
+      let* module_ =
+        TextualParser.TextualFile.verify textual_file module_ |> Result.map_error ~f:snd
+      in
+      TextualParser.TextualFile.textual_to_sil textual_file module_ |> Result.map_error ~f:snd
+    with
+  | Error errs ->
+      List.iter errs ~f:(fun err ->
+          F.printf "%s@\n" (String.strip (TextualParser.error_to_string textual_file err)) )
+  | Ok ({tenv}, _) -> (
+    match Tenv.lookup tenv map with
+    | Some {methods} ->
+        F.printf "Map methods: %a@\n" (Pp.seq ~sep:", " Procname.pp)
+          (List.map methods ~f:Struct.name_of_tenv_method)
+    | None ->
+        F.printf "Map not read back@\n" ) ) ;
+  [%expect {| Map methods: Map::operator=, Map::begin, Map::emplace<int> |}]

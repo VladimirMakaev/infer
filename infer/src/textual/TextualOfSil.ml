@@ -2310,6 +2310,31 @@ module ProcDescBridge = struct
           ~f:(fun () -> of_sil_with_formal_names decls tenv pdesc ) )
 end
 
+(* The order a module declares its procedures in: by class, and within a class first the members
+   its tenv entry lists, in that order ([index_of], the order clang lists them), then the others
+   (template members a call instantiates, which clang does not list) by name. This is a total order,
+   so the declarations come out the same whatever order they were collected in. *)
+let compare_declarations ~index_of (a : ProcDecl.t) (b : ProcDecl.t) =
+  let by_name () = QualifiedProcName.compare a.qualified_name b.qualified_name in
+  match
+    QualifiedProcName.compare_enclosing_class a.qualified_name.enclosing_class
+      b.qualified_name.enclosing_class
+  with
+  | 0 -> (
+    match (index_of a, index_of b) with
+    | Some i, Some j ->
+        let c = Int.compare i j in
+        if c <> 0 then c else by_name ()
+    | Some _, None ->
+        -1
+    | None, Some _ ->
+        1
+    | None, None ->
+        by_name () )
+  | c ->
+      c
+
+
 module ModuleBridge = struct
   open Module
 
@@ -3118,15 +3143,7 @@ module ModuleBridge = struct
                 acc )
     in
     let index_of (procdecl : ProcDecl.t) = IString.Map.find_opt (name_of procdecl) native_index in
-    let compare_procdecls (a : ProcDecl.t) (b : ProcDecl.t) =
-      match (index_of a, index_of b) with
-      | Some i, Some j
-        when QualifiedProcName.equal_enclosing_class a.qualified_name.enclosing_class
-               b.qualified_name.enclosing_class ->
-          Int.compare i j
-      | _ ->
-          QualifiedProcName.compare a.qualified_name b.qualified_name
-    in
+    let compare_procdecls = compare_declarations ~index_of in
     ( if not (IString.Map.is_empty native_index) then
         let declared = TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc p -> p :: acc) in
         let declared_names =

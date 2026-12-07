@@ -10,13 +10,13 @@
 
 declare __infer_objc_cpp_throw(int) : void
 
-declare .plain_name = "__infer_inner_destructor_~Bump" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(*Bump) : void
-
 declare .plain_name = "~Bump" Bump.`~Bump(2927478056424275975)`(*Bump) : void
 
-declare .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(*Guard) : void
+declare .plain_name = "__infer_inner_destructor_~Bump" Bump.`__infer_inner_destructor_~Bump(2927478056424275975)`(*Bump) : void
 
 declare .plain_name = "~Guard" Guard.`~Guard(2123778645303880203)`(*Guard) : void
+
+declare .plain_name = "__infer_inner_destructor_~Guard" Guard.`__infer_inner_destructor_~Guard(2123778645303880203)`(*Guard) : void
 
 type Bump = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" .no_move_operations {
 p: *int}

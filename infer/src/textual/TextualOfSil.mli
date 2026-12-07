@@ -33,6 +33,12 @@ val to_string :
     [load_attributes] gives the stored attributes of a procedure the module does not have, such as
     an overridden method of a supertype (default: none) *)
 
+val compare_declarations :
+  index_of:(Textual.ProcDecl.t -> int option) -> Textual.ProcDecl.t -> Textual.ProcDecl.t -> int
+(** the order a module declares its procedures in: by class, and within a class first the members
+    its tenv entry lists, in that order ([index_of]), then the others by name. A total order.
+    Exposed for tests. *)
+
 val is_conversion_error : exn -> bool
 (** the exceptions the conversion recovers from: errors raised on input it cannot handle.
     Interrupts, timeouts, resource exhaustion and exits are not among them and stop infer. Exposed
