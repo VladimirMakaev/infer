@@ -24,11 +24,14 @@ val record_bodiless_method : ProcAttributes.t -> unit
 val to_string :
      lang:Textual.Lang.t
   -> ?sil_source_file:SourceFile.t
+  -> ?load_attributes:(Procname.t -> ProcAttributes.t option)
   -> filename:string
   -> Tenv.t
   -> Cfg.t
   -> string option
-(** return textual SIL as a string, or [None] if the conversion failed (the failure is logged) *)
+(** return textual SIL as a string, or [None] if the conversion failed (the failure is logged).
+    [load_attributes] gives the stored attributes of a procedure the module does not have, such as
+    an overridden method of a supertype (default: none) *)
 
 val is_conversion_error : exn -> bool
 (** the exceptions the conversion recovers from: errors raised on input it cannot handle.

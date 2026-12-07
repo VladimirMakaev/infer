@@ -767,6 +767,8 @@ module Attr = struct
 
   let mk_trait = {name= "kind"; values= ["trait"]; params= []; loc= Location.Unknown}
 
+  let mk_member = mk "member"
+
   let mk_union = {name= "kind"; values= ["union"]; params= []; loc= Location.Unknown}
 
   let mk_trivially_copyable = mk "trivially_copyable"
@@ -845,6 +847,8 @@ module Attr = struct
 
 
   let is_trait {name; values} = String.equal name "kind" && List.equal String.equal values ["trait"]
+
+  let is_member {name; values} = String.equal name "member" && List.is_empty values
 
   let is_union {name; values} = String.equal name "kind" && List.equal String.equal values ["union"]
 

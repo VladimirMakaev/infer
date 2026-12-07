@@ -1171,15 +1171,17 @@ module StructBridge = struct
        member of its class too (the clang frontend lists the class's declared methods, defined or
        not): a constructor the module only declares is what the Pulse models look up. The
        destructor the clang frontend adds for the members ([__infer_inner_destructor_]) is not one
-       of the class's methods. Other languages keep the defined procedures only: there a
-       declaration may name its callee by the class of the receiver, not by the class that has the
-       method. *)
+       of the class's methods. Other languages keep the defined procedures, and in Java the
+       declarations that say they are methods of their class ([.member]): a declaration may name
+       its callee by the class of the receiver, not by the class that has the method. *)
     let methods =
       List.filter_map proc_entries ~f:(fun proc_entry ->
           match (proc_entry : TextualDecls.ProcEntry.t) with
           | Desc proc ->
               Some proc.procdecl
-          | Decl procdecl when Lang.is_c lang ->
+          | Decl procdecl
+            when Lang.is_c lang
+                 || (Lang.equal lang Java && List.exists procdecl.attributes ~f:Attr.is_member) ->
               Some procdecl
           | Decl _ ->
               None )

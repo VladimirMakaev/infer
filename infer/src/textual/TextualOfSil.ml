@@ -2117,7 +2117,7 @@ module ModuleBridge = struct
     {pdesc with nodes}
 
 
-  let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
+  let of_sil ?sil_source_file ?(load_attributes = fun _ -> None) ~sourcefile ~lang tenv cfg =
     LocationBridge.macro_files := [] ;
     let bodiless = List.rev !bodiless_members in
     bodiless_members := [] ;
@@ -2183,6 +2183,115 @@ module ModuleBridge = struct
     in
     let name_of (procdecl : ProcDecl.t) =
       Format.asprintf "%a" QualifiedProcName.pp procdecl.qualified_name
+    in
+    (* see its call below *)
+    let declare_java_overridden_members ~load_attributes =
+      let known =
+        TextualDecls.fold_procdecls env
+          ~init:
+            (List.fold decls ~init:IString.Map.empty ~f:(fun known decl ->
+                 match decl with
+                 | Proc (pdesc : ProcDesc.t) ->
+                     IString.Map.add (name_of pdesc.procdecl) `Member known
+                 | _ ->
+                     known ) )
+          ~f:(fun known procdecl ->
+            if IString.Map.mem (name_of procdecl) known then known
+            else IString.Map.add (name_of procdecl) (`Declared procdecl) known )
+        |> ref
+      in
+      let as_member (procdecl : ProcDecl.t) =
+        known := IString.Map.add (name_of procdecl) `Member !known ;
+        TextualDecls.declare_proc env
+          (Decl {procdecl with attributes= Attr.mk_member :: procdecl.attributes})
+      in
+      (* the attributes of a method: its procdesc in the module (an abstract method has one), the
+         stored ones, or those its name gives *)
+      let attributes_of (pname : SilProcname.t) =
+        match SilProcname.Hash.find_opt cfg pname with
+        | Some pdesc ->
+            SilProcdesc.get_attributes pdesc
+        | None -> (
+          match load_attributes pname with
+          | Some attrs ->
+              attrs
+          | None ->
+              let ret_type =
+                match pname with
+                | Java j ->
+                    SilProcname.Java.get_return_typ j
+                | _ ->
+                    SilTyp.mk SilTyp.Tvoid
+              in
+              let file = Option.value sil_source_file ~default:(SilSourceFile.invalid __FILE__) in
+              {(ProcAttributes.default file pname) with ret_type} )
+      in
+      let scratch = Cfg.create () in
+      let declare_member pname =
+        if not (SilProcname.Hash.mem scratch pname) then
+          let pdesc = Cfg.create_proc_desc scratch (attributes_of pname) in
+          Option.iter (declaration_of pdesc) ~f:(fun (procdecl : ProcDecl.t) ->
+              match IString.Map.find_opt (name_of procdecl) !known with
+              | Some `Member ->
+                  ()
+              | Some (`Declared declared) ->
+                  as_member declared
+              | None ->
+                  as_member procdecl )
+      in
+      let same_signature (a : SilProcname.Java.t) (b : SilProcname.Java.t) =
+        String.equal (SilProcname.Java.get_method a) (SilProcname.Java.get_method b)
+        && List.equal SilTyp.equal
+             (SilProcname.Java.get_parameters a)
+             (SilProcname.Java.get_parameters b)
+      in
+      let rec supertypes visited name =
+        match Tenv.lookup tenv name with
+        | Some {SilStruct.supers} ->
+            List.fold supers ~init:visited ~f:(fun visited super ->
+                if List.mem visited super ~equal:SilTyp.Name.equal then visited
+                else supertypes (super :: visited) super )
+        | None ->
+            visited
+      in
+      let methods_of name ~f =
+        match Tenv.lookup tenv name with
+        | Some {SilStruct.methods} ->
+            List.iter methods ~f:(fun meth ->
+                match SilStruct.name_of_tenv_method meth with
+                | Java m as pname ->
+                    f m pname
+                | _ ->
+                    () )
+        | None ->
+            ()
+      in
+      (* the methods of the supertypes that the module's defined methods override *)
+      let members = ref [] in
+      Cfg.iter_sorted cfg ~f:(fun pdesc ->
+          match SilProcdesc.get_proc_name pdesc with
+          | Java jpname
+            when SilProcdesc.is_defined pdesc
+                 && not
+                      ( SilProcname.Java.is_constructor jpname
+                      || SilProcname.Java.is_class_initializer jpname ) ->
+              let cls = SilProcname.Java.get_class_type_name jpname in
+              List.iter (supertypes [cls] cls) ~f:(fun super ->
+                  if not (SilTyp.Name.equal super cls) then
+                    methods_of super ~f:(fun m pname ->
+                        if same_signature jpname m then (
+                          members := m :: !members ;
+                          declare_member pname ) ) )
+          | _ ->
+              () ) ;
+      (* the methods of the classes the module declares that have a member's signature *)
+      let members = !members in
+      if not (List.is_empty members) then
+        TextualDecls.fold_structs env ~init:[] ~f:(fun acc tname _ -> tname :: acc)
+        |> List.iter ~f:(fun tname ->
+            methods_of (ExpBridge.typename_to_sil Java tname) ~f:(fun m pname ->
+                if List.exists members ~f:(fun member -> same_signature member m) then
+                  declare_member pname ) )
     in
     (* a call site declares its callee with the types of its arguments: a callee called with
        several numbers of arguments is declared with unknown formals instead, which accept every
@@ -2299,6 +2408,14 @@ module ModuleBridge = struct
               () )
         typs ) ;
     if Lang.equal lang Java then declare_java_classes env tenv cfg ;
+    (* A Java declaration is a method of its class only when it says so ([.member]): a call site
+       names its callee by the class of the receiver, which need not have the method. The analyses
+       look a method's overridden methods up in its supertypes (the annotations of an abstract or
+       interface method, an Android lifecycle callback, a [@UiThread] interface), so the supertype
+       methods a defined method overrides are declared as members, from their attributes. A class
+       the module declares lists its own method of a member's signature too, as natively: a call
+       on that class would otherwise resolve to the supertype's member. *)
+    if Lang.equal lang Java then declare_java_overridden_members ~load_attributes ;
     if Lang.is_c lang then declare_c_structs_named_by_type env tenv cfg ;
     (* Enumerate all structs from the Tenv that haven't been declared yet
        (some structs are only referenced by type but never accessed via Lfield).
@@ -2574,10 +2691,12 @@ let is_conversion_error = function Unsupported _ -> true | exn -> Textual.is_err
 
 (** A conversion error must not escape: the caller is a frontend capturing the program, and the
     Textual copy is a by-product of that capture. *)
-let to_string_opt ~lang ?sil_source_file ~show_location ~filename tenv cfg =
+let to_string_opt ~lang ?sil_source_file ?load_attributes ~show_location ~filename tenv cfg =
   try
     let sourcefile = SourceFile.create ~check_abs_path:false filename in
-    let module_ = ModuleBridge.of_sil ?sil_source_file ~sourcefile ~lang tenv cfg in
+    let module_ =
+      ModuleBridge.of_sil ?sil_source_file ?load_attributes ~sourcefile ~lang tenv cfg
+    in
     Some (F.asprintf "%t%a" pp_copyright (Module.pp ~show_location) module_)
   with exn when is_conversion_error exn ->
     L.internal_error "Textual conversion of %s failed, no textual is stored for it: %s@\n" filename
@@ -2597,5 +2716,5 @@ let from_c source_file filename tenv cfg =
   from_sil ~lang:C ~sil_source_file:source_file ~show_location:true ~filename tenv cfg
 
 
-let to_string ~lang ?sil_source_file ~filename tenv cfg =
-  to_string_opt ~lang ?sil_source_file ~show_location:true ~filename tenv cfg
+let to_string ~lang ?sil_source_file ?load_attributes ~filename tenv cfg =
+  to_string_opt ~lang ?sil_source_file ?load_attributes ~show_location:true ~filename tenv cfg

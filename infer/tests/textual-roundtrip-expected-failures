@@ -56,8 +56,6 @@ cpp/siof F1 F4 F5 F12 T17 F3: 14/14 files rejected (F1 7, F4 3, F5 2, F12 1, T17
 cpp/starvation F17 F4: the textual capture aborts (Internal Error: Creating two procdescs for the same procname.)
 cpp/starvation-20 F4 F3: 3/3 files rejected (F4 3); issues and summaries name the .sil file
 cpp/starvation-dedup F4 F5 F3: 8/9 files rejected (F4 8); issues and summaries name the .sil file
-java/annotreach/basic O6: --store-textual kills the native capture (Exp Exn translation not supported)
-java/annotreach/nosuperclass F8 F3: issues and summaries name the .sil file
 java/bufferoverrun O6: --store-textual kills the native capture (Cclass constant is not supported yet)
 java/config-gating T17 F3: 2/2 files rejected (T17 2); issues and summaries name the .sil file
 java/dependencies F8 F3: issues and summaries name the .sil file
