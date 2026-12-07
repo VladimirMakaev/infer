@@ -253,7 +253,6 @@ define f() : int {
     Textual: Transformation Error: unknown attribute .bogus on a call in flags.sil at line 8, column 6
 
     f: defined=false added_return_param=false calls:
-    g: defined=false added_return_param=false calls:
     |}]
 
 

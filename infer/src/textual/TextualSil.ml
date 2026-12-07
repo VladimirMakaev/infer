@@ -2750,8 +2750,9 @@ module ProcDescBridge = struct
      module the facts clang records on a C++ procedure) gives it a procdesc without a body, as the
      clang frontend does for the procedures a file calls but does not define; callers' analyses read
      these facts. In a C module so does every other declaration, as clang records every callee, except
-     one naming a SIL builtin, which has no procdesc natively. *)
-  let declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
+     one naming a SIL builtin, which has no procdesc natively. With [attributes_only], one that no
+     procedure of the module calls goes there instead (see [ModuleBridge.to_sil]). *)
+  let declaration_to_sil ~called ?attributes_only lang decls_env cfgs (procdecl : ProcDecl.t) =
     let reference_formals, const_formals = formal_flags lang procdecl in
     let has_facts () =
       Lang.is_c lang
@@ -2783,10 +2784,20 @@ module ProcDescBridge = struct
         attributes_of_procdecl lang decls_env ~is_defined:false ~definition_loc ~formals ~locals:[]
           ~has_added_return_param procdecl
       in
+      let proc_name = attributes.ProcAttributes.proc_name in
+      let is_known cfg = Procname.Hash.mem cfg proc_name in
       if
-        (not (Procname.Hash.mem cfgs attributes.ProcAttributes.proc_name))
-        && (says_more || not (BuiltinDecl.is_declared attributes.ProcAttributes.proc_name))
-      then Cfg.create_proc_desc cfgs attributes |> ignore
+        (not (is_known cfgs || Option.exists attributes_only ~f:is_known))
+        && (says_more || not (BuiltinDecl.is_declared proc_name))
+      then
+        let cfg =
+          match attributes_only with
+          | Some attributes_only when not (Procname.HashSet.mem called proc_name) ->
+              attributes_only
+          | _ ->
+              cfgs
+        in
+        Cfg.create_proc_desc cfg attributes |> ignore
 
 
   (* a procedure that is captured as a declaration: its signature, with no body, like the external
@@ -3198,7 +3209,27 @@ module ModuleBridge = struct
           raise (TextualTransformError [{loc; msg= lazy msg}])
 
 
-  let to_sil ?(locate_proc_errors = false) ~external_procs lang module_ decls_env =
+  (* the procedures the procedures of [cfgs] call, directly or as closures *)
+  let callees cfgs =
+    let called = Procname.HashSet.create 64 in
+    Procname.Hash.iter
+      (fun _ pdesc ->
+        SilProcdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            ( match instr with
+            | Call (_, SilExp.Const (SilConst.Cfun callee), _, _, _) ->
+                Procname.HashSet.add callee called
+            | _ ->
+                () ) ;
+            List.iter (Sil.exps_of_instr instr) ~f:(fun exp ->
+                Sequence.iter (SilExp.closures exp) ~f:(fun ({name} : SilExp.closure) ->
+                    Procname.HashSet.add name called ) ) )
+          pdesc )
+      cfgs ;
+    called
+
+
+  let to_sil ?(locate_proc_errors = false) ?attributes_only ~external_procs lang module_ decls_env =
     let all_proc_entries, types_used_as_enclosing_but_not_defined =
       TextualDecls.get_proc_entries_by_enclosing_class decls_env
     in
@@ -3249,11 +3280,18 @@ module ModuleBridge = struct
       Stdlib.List.to_seq external_procs
       |> seq_fallible_iter ~errors ~f:(ProcDescBridge.external_to_sil lang decls_env cfgs)
     in
+    (* The order a file's procedures are analysed in is the order the cfg's hash table lists them
+       (Cfg.get_all_defined_proc_names), which depends on how many procedures the table holds. The
+       clang frontend gives a procdesc to the procedures a file calls, and stores the attributes of
+       the other methods it declares only. A declaration no procedure of the module calls goes to
+       [attributes_only] in a C module, so that declaring it does not reorder the analysis. *)
+    let attributes_only = Option.filter attributes_only ~f:(fun _ -> Lang.is_c lang) in
+    let called = callees cfgs in
     let errors =
       Stdlib.List.to_seq module_.decls
       |> seq_fallible_iter ~errors ~f:(function
         | Module.Procdecl procdecl ->
-            ProcDescBridge.declaration_to_sil lang decls_env cfgs procdecl
+            ProcDescBridge.declaration_to_sil ~called ?attributes_only lang decls_env cfgs procdecl
         | _ ->
             () )
     in
@@ -3342,13 +3380,16 @@ let unions lang (module_ : Module.t) =
   else IString.Set.empty
 
 
-let module_to_sil ?locate_proc_errors ?(external_procs = []) lang (module_ : Module.t) decls_env =
+let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) lang
+    (module_ : Module.t) decls_env =
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
   TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
   TypeNameBridge.unions := unions lang module_ ;
   let result =
     Exn.protect
-      ~f:(fun () -> ModuleBridge.to_sil ?locate_proc_errors ~external_procs lang module_ decls_env)
+      ~f:(fun () ->
+        ModuleBridge.to_sil ?locate_proc_errors ?attributes_only ~external_procs lang module_
+          decls_env )
       ~finally:(fun () ->
         TypeNameBridge.cpp_module := false ;
         TypeNameBridge.specialization_mangled := TypeName.Map.empty ;

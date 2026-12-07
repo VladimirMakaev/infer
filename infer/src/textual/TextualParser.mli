@@ -41,16 +41,21 @@ module TextualFile : sig
 
   val textual_to_sil :
        ?locate_proc_errors:bool
+    -> ?attributes_only:Cfg.t
     -> ?external_procs:Textual.ProcDesc.t list
     -> Textual.SourceFile.t
     -> Textual.Module.t
     -> (sil * Textual.Module.t, Textual.SourceFile.t * error list) result
   (** The [external_procs] are captured as declarations: their signatures, with no body. With
-      [locate_proc_errors], an internal error in one procedure is located at that procedure (see
+      [locate_proc_errors], an internal error in one procedure is located at that procedure, and
+      [attributes_only] receives the declarations the module does not call (see
       {!TextualSil.module_to_sil}). *)
 
   type translated =
     { sil: sil
+    ; attributes_only: Cfg.t
+          (** the C declarations no procedure of the module calls, as procdescs without a body:
+              their attributes are stored, out of the cfg (see [TextualSil.module_to_sil]) *)
     ; textual_module: Textual.Module.t
           (** the module as verified, before the transformations that prepare its conversion to SIL:
               what [--store-textual] stores *)
@@ -72,6 +77,7 @@ module TextualFile : sig
 
   val capture :
        ?textual_module:Textual.Module.t
+    -> ?attributes_only:Cfg.t
     -> ?integer_widths:IntegerWidths.t
     -> use_global_tenv:bool
     -> sil
@@ -79,7 +85,8 @@ module TextualFile : sig
   (** Store the captured CFG and tenv in capture.db. When [textual_module] is provided and
       [--store-textual] is set, the module is pretty-printed and stored in capture.db for later
       export with [infer debug --export-textual]. [integer_widths] are recorded for the source file
-      (default: none, and the analyses then take Java's). *)
+      (default: none, and the analyses then take Java's). The procedures of [attributes_only] are
+      stored after the file, as attributes only. *)
 
   val line_map : t -> LineMap.t option [@@warning "-unused-value-declaration"]
 end

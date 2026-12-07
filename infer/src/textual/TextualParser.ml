@@ -242,13 +242,14 @@ module TextualFile = struct
         Ok lang
 
 
-  let textual_to_sil ?locate_proc_errors ?external_procs sourcefile module_ =
+  let textual_to_sil ?locate_proc_errors ?attributes_only ?external_procs sourcefile module_ =
     let translate () =
       let open IResult.Let_syntax in
       let* lang = lang sourcefile module_ |> Result.map_error ~f:snd in
       let module_, decls_env = TextualTransform.run_exn lang module_ in
       let* cfg, tenv =
-        TextualSil.module_to_sil ?locate_proc_errors ?external_procs lang module_ decls_env
+        TextualSil.module_to_sil ?locate_proc_errors ?attributes_only ?external_procs lang module_
+          decls_env
         |> Result.map_error ~f:(fun errors -> [TransformError errors])
       in
       Ok ({sourcefile; cfg; tenv}, module_)
@@ -289,6 +290,7 @@ module TextualFile = struct
 
   type translated =
     { sil: sil
+    ; attributes_only: Cfg.t
     ; textual_module: Textual.Module.t
     ; declared: (Textual.ProcDesc.t * error list) list
           (** the procedures captured as declarations, each with the errors found in it *) }
@@ -300,10 +302,12 @@ module TextualFile = struct
     let open IResult.Let_syntax in
     let rec loop module_ declared =
       let external_procs = List.map declared ~f:fst in
+      let attributes_only = Cfg.create () in
       let result =
         let* verified = verify sourcefile module_ in
         let+ sil, _transformed =
-          textual_to_sil ~locate_proc_errors:true ~external_procs sourcefile verified
+          textual_to_sil ~locate_proc_errors:true ~attributes_only ~external_procs sourcefile
+            verified
         in
         (sil, verified)
       in
@@ -312,7 +316,7 @@ module TextualFile = struct
           (* the module as verified, before the transformations that only prepare its conversion
              to SIL: [out_of_ssa], for one, uses variables it does not declare, so the transformed
              module is not Textual that can be read back *)
-          Ok {sil; textual_module= verified; declared= List.rev declared}
+          Ok {sil; attributes_only; textual_module= verified; declared= List.rev declared}
       | Error (_, errs) -> (
           let located =
             List.concat_map errs ~f:split_error
@@ -345,7 +349,8 @@ module TextualFile = struct
     not (Option.exists (Textual.Module.lang_opt module_) ~f:Textual.Lang.is_c)
 
 
-  let capture ?textual_module ?integer_widths ~use_global_tenv {sourcefile; cfg; tenv} =
+  let capture ?textual_module ?attributes_only ?integer_widths ~use_global_tenv
+      {sourcefile; cfg; tenv} =
     let sourcefile = Textual.SourceFile.file sourcefile in
     DB.Results_dir.init sourcefile ;
     let per_file_tenv = if use_global_tenv then Tenv.Global else Tenv.FileLocal tenv in
@@ -356,6 +361,8 @@ module TextualFile = struct
       else None
     in
     SourceFiles.add ?textual sourcefile cfg per_file_tenv integer_widths ;
+    (* the attributes of the declarations the module does not call, out of the file's procedures *)
+    Option.iter attributes_only ~f:(Cfg.store sourcefile) ;
     if Config.debug_mode then Tenv.store_debug_file_for_source sourcefile tenv ;
     if
       Config.debug_mode || Config.testing_mode || Config.frontend_tests
@@ -385,7 +392,7 @@ module TextualFrontend = struct
       | Error (sourcefile, errs) ->
           incr rejected ;
           List.iter errs ~f:(fun error -> L.external_error "%a" (pp_error sourcefile) error)
-      | Ok {sil; textual_module; declared= declared_procs} ->
+      | Ok {sil; attributes_only; textual_module; declared= declared_procs} ->
           List.iter declared_procs ~f:(fun ((pdesc : Textual.ProcDesc.t), errs) ->
               incr declared ;
               List.iter errs ~f:(fun error -> L.external_error "%a" (pp_error sil.sourcefile) error) ;
@@ -403,7 +410,7 @@ module TextualFrontend = struct
                 None
           in
           let use_global_tenv = TextualFile.uses_global_tenv textual_module in
-          TextualFile.capture ~textual_module ?integer_widths ~use_global_tenv sil ;
+          TextualFile.capture ~textual_module ~attributes_only ?integer_widths ~use_global_tenv sil ;
           if use_global_tenv then (
             uses_global_tenv := true ;
             Tenv.merge ~src:sil.tenv ~dst:global_tenv )

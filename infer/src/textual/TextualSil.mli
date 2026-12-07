@@ -19,6 +19,7 @@ val call_arg_types : TextualDecls.t -> Textual.ProcDesc.t -> Textual.Exp.t -> Ty
 
 val module_to_sil :
      ?locate_proc_errors:bool
+  -> ?attributes_only:Cfg.t
   -> ?external_procs:Textual.ProcDesc.t list
   -> Textual.Lang.t
   -> Textual.Module.t
@@ -29,7 +30,9 @@ val module_to_sil :
     element of the returned tuple. The [external_procs] are captured as declarations: their
     signatures, with no body. With [locate_proc_errors] (default [false]), an internal error while
     translating a procedure is returned as a transformation error located at that procedure instead
-    of being raised. *)
+    of being raised. With [attributes_only], a C declaration that no procedure of the module calls
+    gets its procdesc without a body there instead of in the returned cfg: storing it stores its
+    attributes only, and it does not change the order the cfg lists the module's procedures in. *)
 
 module CallFlagAttributes : sig
   val of_sil : CallFlags.t -> Textual.Attr.t list
