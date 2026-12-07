@@ -8,8 +8,10 @@
 (* The clang frontend stores the attributes of a C++ method without a body (an implicit destructor,
    an unused move constructor) without a procdesc, so the cfg a module is printed from does not have
    it. The analyses find a class's destructor from the class and read its attributes ([delete] skips
-   it as an unknown call, [push_back] checks that the element's is implicit). A module declares the
-   bodiless destructors of the classes it declares, and only those. *)
+   it as an unknown call, [push_back] checks that the element's is implicit), and its constructors
+   ([make_shared] resolves the one it calls among them, [push_back] checks that the element's copy
+   and move constructors are implicit). A module declares the bodiless destructors and constructors
+   of the classes it declares, and no other bodiless method. *)
 
 open! IStd
 module F = Format
@@ -79,8 +81,9 @@ let add_user cfg =
   Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[]
 
 
-let%expect_test "the bodiless destructor of a declared class is declared, its other methods are not"
-    =
+let%expect_test
+    "the bodiless destructor and constructor of a declared class are declared, its \
+     other                  methods are not" =
   let tenv = Tenv.create () in
   Tenv.mk_struct tenv ~source_file:sourcefile
     ~methods:(List.map [move_ctor; dtor; other] ~f:Struct.mk_tenv_method)
@@ -121,7 +124,9 @@ let%expect_test "the bodiless destructor of a declared class is declared, its ot
       | None ->
           F.printf "S not read back@\n" ) ;
       F.printf "destructor found: %a@\n" (Pp.option Procname.pp) (Tenv.find_cpp_destructor tenv s) ;
-      List.iter [dtor; move_ctor] ~f:(fun pname ->
+      let constructors = Tenv.find_cpp_constructor tenv s in
+      F.printf "constructors found: %a@\n" (Pp.seq ~sep:", " Procname.pp) constructors ;
+      List.iter (dtor :: constructors) ~f:(fun pname ->
           Option.iter (Procname.Hash.find_opt cfg pname) ~f:(fun pdesc ->
               let attrs = Procdesc.get_attributes pdesc in
               F.printf "  %a: defined=%b implicit=%b move_ctor=%b@\n" Procname.pp pname
@@ -130,9 +135,12 @@ let%expect_test "the bodiless destructor of a declared class is declared, its ot
     {|
     -- written
     declare __delete(...) : void
+    declare .plain_name = "S" .move_ctor S.`S{2}`(this: *S, other: .by_value .rvalue_reference *S) : void
     declare .plain_name = "~S" .implicit S.`~S(1)`(this: *S) : void
     -- read back
-    S methods: S::~S
+    S methods: S::S, S::~S
     destructor found: [Some S::~S]
+    constructors found: S::S
       S::~S: defined=false implicit=true move_ctor=false
+      S::S: defined=false implicit=false move_ctor=true
     |}]

@@ -12,6 +12,10 @@ declare .plain_name = "sum" Point.`sum(14090162625473487274)`(.reference .lvalue
 
 declare .plain_name = "Point" Point.`Point{5640362180579640987}`(*Point) : void
 
+declare .plain_name = "Point" .implicit .copy_ctor .ret_constexpr .access = "public" Point.`Point{1357991916335396894}`(this: *Point, __param_0: .reference .const_pointee .lvalue_reference *.constant Point) : void
+
+declare .plain_name = "Point" .implicit .move_ctor .ret_constexpr .access = "public" Point.`Point{17028190307571320546}`(this: *Point, __param_0: .reference .rvalue_reference *Point) : void
+
 type Point = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" .trivially_copyable {
 x: int; y: int}
 

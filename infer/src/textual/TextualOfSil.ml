@@ -25,22 +25,29 @@ open Textual
     Textual must never abort the capture that requested it. *)
 exception Unsupported of string
 
-(* The destructors of C++ classes that the clang frontend stores as attributes only, without a
-   procdesc, so that the cfg TextualOfSil prints never has them: an implicit destructor, or one the
-   file declares but does not define. The analyses find a class's destructor from the class
-   (Tenv.find_cpp_destructor: [delete] skips it as an unknown call, [push_back] checks that the
-   element's is implicit), so a module declares those of the classes it declares. The other bodiless
-   methods are left out: declaring every one of them more than doubles the size of some exports, and
-   the copy and move constructor flags the analyses would read on the constructors are not applied
-   when read back. *)
-let bodiless_destructors : ProcAttributes.t list ref = ref []
+(* The destructors and constructors of C++ classes that the clang frontend stores as attributes
+   only, without a procdesc, so that the cfg TextualOfSil prints never has them: an implicit one, or
+   one the file declares but does not define. The analyses find them from the class: a class's
+   destructor (Tenv.find_cpp_destructor: [delete] skips it as an unknown call, [push_back] checks
+   that the element's is implicit) and its constructors (Tenv.find_cpp_constructor: [make_shared]
+   and a container's element construction resolve the constructor they call among them, and
+   [push_back] checks that the element's copy and move constructors are implicit). So a module
+   declares those of the classes it declares. The other bodiless methods are left out: declaring
+   every one of them more than doubles the size of some exports. *)
+let bodiless_members : ProcAttributes.t list ref = ref []
 
 let record_bodiless_method (attrs : ProcAttributes.t) =
+  let is_recorded (objc_cpp : SilProcname.ObjC_Cpp.t) =
+    match objc_cpp.kind with
+    | CPPConstructor _ ->
+        true
+    | CPPMethod _ | CPPDestructor _ | ObjCClassMethod | ObjCInstanceMethod ->
+        SilProcname.ObjC_Cpp.is_destructor objc_cpp
+        && not (SilProcname.ObjC_Cpp.is_inner_destructor objc_cpp)
+  in
   match attrs.proc_name with
-  | ObjC_Cpp objc_cpp
-    when SilProcname.ObjC_Cpp.is_destructor objc_cpp
-         && not (SilProcname.ObjC_Cpp.is_inner_destructor objc_cpp) ->
-      bodiless_destructors := attrs :: !bodiless_destructors
+  | ObjC_Cpp objc_cpp when is_recorded objc_cpp ->
+      bodiless_members := attrs :: !bodiless_members
   | _ ->
       ()
 
@@ -2106,8 +2113,8 @@ module ModuleBridge = struct
 
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
     LocationBridge.macro_files := [] ;
-    let bodiless = List.rev !bodiless_destructors in
-    bodiless_destructors := [] ;
+    let bodiless = List.rev !bodiless_members in
+    bodiless_members := [] ;
     let env = TextualDecls.init sourcefile lang in
     let origin =
       match sil_source_file with
@@ -2304,8 +2311,8 @@ module ModuleBridge = struct
             | exception Unsupported msg ->
                 L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"
                   SilTyp.Name.pp sil_tname msg ) ;
-    (* the bodiless destructor of a class the module declares and its tenv entry lists (see
-       [bodiless_destructors]), unless the module already declares or defines it *)
+    (* the bodiless destructors and constructors of a class the module declares and its tenv entry
+       lists (see [bodiless_members]), unless the module already declares or defines them *)
     ( if Lang.is_c lang && not (List.is_empty bodiless) then
         let known =
           TextualDecls.fold_procdecls env

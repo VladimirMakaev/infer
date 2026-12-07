@@ -14,6 +14,10 @@ declare .plain_name = "isZero" X<3>.`isZero(16961005656654970803)`(.reference .l
 
 declare .plain_name = "X" X<3>.`X{3913387444002231410}`(*X<3>) : void
 
+declare .plain_name = "X" .implicit .copy_ctor .ret_constexpr .access = "public" X<3>.`X{9808944416422731601}`(this: *X<3>, __param_0: .reference .const_pointee .lvalue_reference *.constant X<3>) : void
+
+declare .plain_name = "X" .implicit .move_ctor .ret_constexpr .access = "public" X<3>.`X{16607661251552060115}`(this: *X<3>, __param_0: .reference .rvalue_reference *X<3>) : void
+
 declare .plain_name = "operator()" `lambda_constexpr_template.cpp:22_HASH`.`operator()(4774738902157560701)`(.reference .lvalue_reference *`lambda_constexpr_template.cpp:22_HASH`, int) : void
 
 declare .plain_name = "lambda_constexpr_template.cpp:22_HASH" .implicit .access = "public" `lambda_constexpr_template.cpp:22_HASH`.`lambda_constexpr_template::cpp:22_HASH(12433473080011166210)`(this: *`lambda_constexpr_template.cpp:22_HASH`) : void
