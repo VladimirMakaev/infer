@@ -206,10 +206,34 @@ let store_scalar_into_reference lang ~address:(t1 : Typ.t) ~stored:(t2 : Typ.t) 
       false
 
 
+(* a C++ reference, written as a pointer attribute: [.lvalue_reference *T] *)
+let is_cpp_reference attributes =
+  List.exists attributes ~f:(fun {Attr.name} ->
+      String.equal name (Attr.name Attr.ptr_lvalue_reference)
+      || String.equal name (Attr.name Attr.ptr_rvalue_reference) )
+
+
+(** a C++ lambda's by-value init-capture of a class, [[self = shared_from_this()]], is a variable of
+    the class in the enclosing procedure, and clang reads it at a reference to its class to capture
+    it: [load &self : .lvalue_reference *T] with [self: T]. So in C++ a cell of a class, at a plain
+    address, may be read at a reference to that same class. Through a reference to the class, a load
+    is of the class, not of a reference to it. *)
+let load_class_as_reference lang ~loaded:(t1 : Typ.t) ~given:(t2 : Typ.t) =
+  Textual.Lang.is_c lang
+  &&
+  match (t1, t2) with
+  | Ptr (Struct referenced, attributes), Ptr (Struct cell, cell_attributes)
+    when is_cpp_reference attributes && not (is_cpp_reference cell_attributes) ->
+      TypeName.equal referenced cell
+  | _ ->
+      false
+
+
 let check_load_address lang typ given =
   compat lang ~assigned:(Typ.mk_ptr typ) ~given
   || load_pointer_as_pointer lang ~loaded:typ ~given
   || load_pointer_from_scalar lang ~loaded:typ ~given
+  || load_class_as_reference lang ~loaded:typ ~given
 
 
 (** clang gives a sizeof the type it measures as its own type, and SIL keeps that type where the
@@ -1407,19 +1431,36 @@ let rec typecheck_procdesc ~restore_ssa_fuel decls globals_types (pdesc : ProcDe
             | _ ->
                 acc ) )
   in
-  let vars_with_locals =
-    List.fold (pdesc.procdecl.attributes @ closure_attributes) ~init:vars_with_locals
-      ~f:(fun map attr ->
-        match Attr.get_captured attr with
-        | Some (plain, mangled, _, typ) -> (
-            let name = VarName.of_string (if String.is_empty mangled then plain else mangled) in
-            match TextualSil.parse_template_args typ with
-            | Some [Type {typ}] when not (VarName.Map.mem name map) ->
-                VarName.Map.add name typ map
-            | _ ->
-                map )
-        | None ->
+  (* The type of a [.captured] attribute is the type of the captured value. In the lambda's
+     [operator()] that is the type of the variable it names. In the procedure that builds the
+     closure, a variable it does not declare is an init-capture of its own, [[self = f()]]: clang
+     captures a class by value at a reference to it ([.lvalue_reference *T], see
+     [load_class_as_reference]), while the variable holds the class itself. *)
+  let add_captured ~in_closure map attr =
+    match Attr.get_captured attr with
+    | Some (plain, mangled, by_ref, typ) -> (
+        let name = VarName.of_string (if String.is_empty mangled then plain else mangled) in
+        match TextualSil.parse_template_args typ with
+        | Some [Type {typ; attributes}] when not (VarName.Map.mem name map) ->
+            let typ =
+              match typ with
+              | Ptr ((Struct _ as pointee), ptr_attributes)
+                when in_closure && (not by_ref) && is_cpp_reference (attributes @ ptr_attributes) ->
+                  pointee
+              | _ ->
+                  typ
+            in
+            VarName.Map.add name typ map
+        | _ ->
             map )
+    | None ->
+        map
+  in
+  let vars_with_locals =
+    List.fold pdesc.procdecl.attributes ~init:vars_with_locals ~f:(add_captured ~in_closure:false)
+  in
+  let vars_with_locals =
+    List.fold closure_attributes ~init:vars_with_locals ~f:(add_captured ~in_closure:true)
   in
   (* a C/C++ local named after its declaration ([x{crc}]) that the procedure reads without declaring
      it: a C++ lambda's body reads a constexpr local of its enclosing function without capturing it,
