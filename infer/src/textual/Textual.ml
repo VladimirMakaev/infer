@@ -1494,6 +1494,10 @@ module Ident : sig
 
   val to_int : t -> int
 
+  val discarded : t
+
+  val is_discarded : t -> bool
+
   val pp : F.formatter -> t -> unit
 
   module Map : Stdlib.Map.S with type key = t
@@ -1517,7 +1521,12 @@ end = struct
 
   let to_int id = id
 
-  let pp fmt id = F.fprintf fmt "n%d" id
+  (* the identifier of a load whose value is discarded, written [_] *)
+  let discarded = -1
+
+  let is_discarded id = Int.equal id discarded
+
+  let pp fmt id = if is_discarded id then F.pp_print_char fmt '_' else F.fprintf fmt "n%d" id
 
   module Map = IInt.Map
   module Set = IInt.Set
@@ -2530,6 +2539,9 @@ module SsaVerification = struct
     in
     let collect_defs_in_instr seen (instr : Instr.t) =
       match instr with
+      | Load {id; loc} when Ident.is_discarded id ->
+          ignore loc ;
+          seen
       | Load {id; loc} | Let {id= Some id; loc} ->
           collect seen id loc
       | Let _ | Store _ | Prune _ ->

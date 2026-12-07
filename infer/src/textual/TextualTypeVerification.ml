@@ -549,19 +549,22 @@ let typeof_field field : Typ.t monad =
 
 let set_ident_type id typ : unit monad =
  fun ({assigned_at_least_twice} as state) ->
-  let typ = Typ.strip_qualifiers typ in
-  let otyp = Ident.Map.find_opt id state.idents in
-  match otyp with
-  | None ->
-      (Value (), {state with idents= Ident.Map.add id (typ, state.loc) state.idents})
-  | Some (typ0, loc0) ->
-      let loc = state.loc in
-      let assigned_at_least_twice =
-        Ident.Map.update id
-          (function None -> Some [(typ0, loc0); (typ, loc)] | Some l -> Some ((typ, loc) :: l))
-          assigned_at_least_twice
-      in
-      (Abort, {state with assigned_at_least_twice})
+  (* a discarded load names no value *)
+  if Ident.is_discarded id then (Value (), state)
+  else
+    let typ = Typ.strip_qualifiers typ in
+    let otyp = Ident.Map.find_opt id state.idents in
+    match otyp with
+    | None ->
+        (Value (), {state with idents= Ident.Map.add id (typ, state.loc) state.idents})
+    | Some (typ0, loc0) ->
+        let loc = state.loc in
+        let assigned_at_least_twice =
+          Ident.Map.update id
+            (function None -> Some [(typ0, loc0); (typ, loc)] | Some l -> Some ((typ, loc) :: l))
+            assigned_at_least_twice
+        in
+        (Abort, {state with assigned_at_least_twice})
 
 
 let dfs_push (label : NodeName.t) : unit monad =

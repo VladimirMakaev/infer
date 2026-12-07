@@ -665,6 +665,13 @@ module Ident : sig
 
   val to_int : t -> int
 
+  val discarded : t
+  (** the identifier of a load whose value is discarded, written [_] ([_:*T = load &x]): the
+      dereference a frontend makes to check that a pointer is not null, not a use of the value. Any
+      number of loads may have it. *)
+
+  val is_discarded : t -> bool
+
   val next : t -> t
 
   val fresh : Set.t -> t

@@ -5,14 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  *)
 
-(* The clang frontend loads into the dummy identifier [_] a value it discards, such as the object a
-   destructor injected at the end of a scope is called on: [_=*&guard]. The analyses skip such a
-   load (Starvation, Pulse, BufferOverrun, liveness, ...), but Textual names every loaded
-   identifier. A C load of a struct-typed variable whose identifier no instruction reads is read
-   back as a discarded load; any other load keeps its identifier, read or not, as clang makes
-   those. The Java frontend dereferences the receiver of a virtual call, and the array of a length
-   or an element, the same way, and Cost does not count such a load: a Java load of an object or
-   array type from an identifier that no instruction reads is read back as discarded. *)
+(* A frontend dereferences a pointer it is about to use, to check that it is not null, and loads
+   the value into the dummy identifier, [_=*e]: clang for the object a destructor injected at the
+   end of a scope is called on, Java for the receiver of a virtual call or the array of a length.
+   The analyses skip such a load. Textual writes it [_ = load e] and reads it back into the dummy
+   identifier; any other load keeps its identifier, read or not. *)
 
 open! IStd
 module F = Format
@@ -52,8 +49,7 @@ let print_loads text =
             pdesc )
 
 
-let%expect_test
-    "an unread load of a struct variable is read back as discarded, other loads are kept" =
+let%expect_test "a discarded load is read back into the dummy identifier, other loads are kept" =
   print_loads
     {|
 .source_language = "C"
@@ -61,43 +57,27 @@ let%expect_test
 type Guard = {m: int}
 
 define f(this: *Guard) : void {
-  local guard: Guard, read: Guard, copy: Guard, k: int
+  local guard: Guard, unread: Guard, k: int
   #entry:
-      n0:Guard = load &guard
-      n1:int = load &k
-      n2:*Guard = load &this
-      n3:Guard = load &read
-      store &copy <- n3:Guard
+      _:Guard = load &guard
+      n1:Guard = load &unread
+      n2:int = load &k
+      n3:*Guard = load &this
+      _:Guard = load n3
       ret null
 }
 |} ;
   [%expect
     {|
     load of guard: discarded
+    load of unread: kept
     load of k: kept
     load of this: kept
-    load of read: kept
+    load through an identifier, at type Guard: discarded
     |}]
 
 
-let%expect_test "outside C, an unread load of a struct variable is kept" =
-  print_loads
-    {|
-.source_language = "hack"
-
-type Guard = {m: int}
-
-define f() : void {
-  local guard: Guard
-  #entry:
-      n0:Guard = load &guard
-      ret null
-}
-|} ;
-  [%expect {| load of guard: kept |}]
-
-
-let%expect_test "an unread Java load of an object or array is read back as discarded" =
+let%expect_test "a Java dereference is a discarded load, an unread load is not" =
   print_loads
     {|
 .source_language = "java"
@@ -106,48 +86,69 @@ type C = {f: int}
 
 declare C.m(*C) : void
 
-declare __get_array_length(*int[]) : int
-
-define C.g(this: *C, a: *int[]) : int {
-  local copy: C
+define C.g(this: *C) : void {
   #entry:
       n0:*C = load &this
-      n1:C = load n0
+      _:C = load n0
       n2 = n0.C.m()
-      n3:*int[] = load &a
-      n4:int[] = load n3
-      n5 = __get_array_length(n3)
-      n6:C = load n0
-      store &copy <- n6:C
-      n7:int = load n0.C.f
-      ret n5
+      n3:C = load n0
+      ret null
 }
 |} ;
   [%expect
     {|
     load of this: kept
     load through an identifier, at type C: discarded
-    load of a: kept
-    load through an identifier, at type int[_*_]: discarded
     load through an identifier, at type C: kept
     |}]
 
 
-let%expect_test "in C, an unread load through an identifier is kept" =
-  print_loads
+(* [void f(S* p) { _=*p; n$1=*p; }]: the dummy load is written [_ = load] and read back as one;
+   the unread named load keeps its identifier *)
+let%expect_test "a dummy load round-trips" =
+  let sourcefile = SourceFile.invalid __FILE__ in
+  let loc = Location.dummy in
+  let s = Typ.Name.C.from_string "S" in
+  let tenv = Tenv.create () in
+  Tenv.mk_struct tenv ~fields:[Struct.mk_field (Fieldname.make s "m") StdTyp.int] s |> ignore ;
+  let cfg = Cfg.create () in
+  let f = Procname.from_string_c_fun "f" in
+  let p_typ = Typ.mk_ptr (Typ.mk_struct s) in
+  let pdesc =
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile f) with
+        is_defined= true
+      ; formals= [(Mangled.from_string "p", p_typ, Annot.Item.empty)]
+      ; ret_type= StdTyp.void }
+  in
+  let p = Ident.create Ident.knormal 0 in
+  let instrs =
+    [ Sil.Load {id= p; e= Exp.Lvar (Pvar.mk (Mangled.from_string "p") f); typ= p_typ; loc}
+    ; Sil.Load {id= Ident.create_none (); e= Exp.Var p; typ= Typ.mk_struct s; loc}
+    ; Sil.Load {id= Ident.create Ident.knormal 1; e= Exp.Var p; typ= Typ.mk_struct s; loc} ]
+  in
+  let node kind instrs = Procdesc.create_node pdesc loc kind instrs in
+  let start = node Start_node [] in
+  let body = node (Stmt_node MethodBody) instrs in
+  let exit = node Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"discarded_load.sil" tenv cfg |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(fun line -> String.is_substring line ~substring:"= load")
+  |> List.iter ~f:(fun line -> print_endline (String.strip line)) ;
+  print_loads text ;
+  [%expect
     {|
-.source_language = "C"
-
-type S = {m: int}
-
-define f(p: *S) : void {
-  #entry:
-      n0:*S = load &p
-      n1:S = load n0
-      ret null
-}
-|} ;
-  [%expect {|
+    n0:*S = load &p @?
+    _:S = load n0 @?
+    n1:S = load n0 @?
     load of p: kept
+    load through an identifier, at type S: discarded
     load through an identifier, at type S: kept
     |}]

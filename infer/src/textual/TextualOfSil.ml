@@ -1056,7 +1056,9 @@ module InstrBridge = struct
   let of_sil_without_call_flags decls tenv (i : Sil.instr) =
     match i with
     | Load {id; e; typ; loc} ->
-        let id = IdentBridge.of_sil id in
+        (* a load into the none identifier ([_=*e]): the frontend dereferences [e] to check that it
+           is not null and discards the value *)
+        let id = if SilIdent.is_none id then Ident.discarded else IdentBridge.of_sil id in
         let exp = ExpBridge.of_sil decls tenv e in
         let typ = Some (TypBridge.qualified_of_sil typ) in
         let loc = LocationBridge.of_sil loc in
@@ -1318,7 +1320,9 @@ module SingleAssignment = struct
     List.iter instrs ~f:(fun (node, instrs) ->
         Array.map instrs ~f:(fun instr ->
             match assigned instr with
-            | Some id when SilIdent.is_normal id && SilIdent.Set.mem id !seen ->
+            | Some id
+              when SilIdent.is_normal id && (not (SilIdent.is_none id)) && SilIdent.Set.mem id !seen
+              ->
                 incr next_stamp ;
                 Some (id, SilIdent.create SilIdent.knormal !next_stamp)
             | Some id ->

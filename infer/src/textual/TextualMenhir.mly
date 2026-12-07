@@ -590,6 +590,12 @@ instruction:
       Instr.Load {id= Ident.of_int id; exp; typ=Some typ; loc=location_of_pos $startpos } }
   | id=LOCAL EQ LOAD exp=expression
     { Instr.Load {id= Ident.of_int id; exp; typ=None; loc=location_of_pos $startpos } }
+  (* [_ = load e]: the value is discarded, the dereference only checks that [e] is not null *)
+  | WILDCARD COLON at=annotated_typ EQ LOAD exp=expression
+    { let typ = Typ.with_attrs at.Typ.attributes at.Typ.typ in
+      Instr.Load {id= Ident.discarded; exp; typ=Some typ; loc=location_of_pos $startpos } }
+  | WILDCARD EQ LOAD exp=expression
+    { Instr.Load {id= Ident.discarded; exp; typ=None; loc=location_of_pos $startpos } }
   | STORE exp1=expression ASSIGN exp2=expression COLON at=annotated_typ
     { let typ = Typ.with_attrs at.Typ.attributes at.Typ.typ in
       Instr.Store {exp1; exp2; typ=Some typ; loc=location_of_pos $startpos } }

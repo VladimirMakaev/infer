@@ -46,7 +46,7 @@ define .plain_name = "use_method" `use_method{14631690022531332422}`() : int { @
       jmp node_6 @[15:9]
       
   #node_3 .stmt = "ReturnStmt": @[18:3]
-      n0:Point = load &`p{bcef933a49ab6f1a49016d9df254fa32}` @[18:10]
+      _:Point = load &`p{bcef933a49ab6f1a49016d9df254fa32}` @[18:10]
       n1 = Point.`sum(14090162625473487274)`(&`p{bcef933a49ab6f1a49016d9df254fa32}`) @[18:10]
       jmp node_4 @[18:10]
       
