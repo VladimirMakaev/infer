@@ -63,6 +63,10 @@ module ModeledField : sig
 
   val vector_search_index : Fieldname.t
 
+  val container_size_valid : Fieldname.t
+  (** Whether a container's modelled size can be trusted to say it is empty: model-only metadata
+      that does not change the container *)
+
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 
@@ -329,6 +333,18 @@ val allocate : Attribute.allocator -> Location.t -> AbstractValue.t -> t -> t
 val is_allocated : AbstractValue.t -> t -> bool
 
 val get_unawaited_awaitable : AbstractValue.t -> t -> Trace.t option
+
+val untrust_container_sizes_reachable_from :
+     PathContext.t
+  -> Location.t
+  -> ?reachable:AbstractValue.Set.t
+  -> including_self:bool
+  -> AbstractValue.t * ValueHistory.t
+  -> t
+  -> t
+(** mark not exact the size of every container reachable from the address, the address itself only
+    if [including_self], whose size the state tracks; [reachable] is what the address reaches, when
+    already computed *)
 
 val java_resource_release : recursive:bool -> AbstractValue.t -> t -> t
 (** releases the resource of the argument, and recursively calls itself on the delegated resource if

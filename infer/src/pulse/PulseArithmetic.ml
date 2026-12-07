@@ -43,6 +43,10 @@ let and_nonnegative v astate =
       Formula.and_less_equal literal_zero (AbstractValueOperand v) phi )
 
 
+let and_less_equal lhs rhs astate =
+  map_path_condition astate ~f:(fun phi -> Formula.and_less_equal lhs rhs phi)
+
+
 let and_positive v astate =
   map_path_condition astate ~f:(fun phi ->
       Formula.and_less_than literal_zero (AbstractValueOperand v) phi )

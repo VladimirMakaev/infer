@@ -34,6 +34,35 @@ let node_field = Fieldname.make PulseOperations.pulse_model_type "__infer_node"
 
 let token_field = Fieldname.make PulseOperations.pulse_model_type "__infer_iterators_token"
 
+(* Whether the model's [Collection.size_field] can be trusted to say that the container is empty:
+   1 when the models that last changed the container all kept the size exact ([clear()], the default
+   constructor, insertions and removals), 0 once anything else may have changed its elements, as a
+   member function or a [std] function without a model may, e.g. [splice], [swap], [merge] or a move
+   assignment (see [forget_size_validity]). Nothing else is known otherwise, e.g. for a container of
+   the precondition. *)
+let size_valid_field = PulseOperations.ModeledField.container_size_valid
+
+(* An iterator obtained from a container over one of its elements records, in a fresh snapshot
+   record, that element, the size the container had and the validity of that size. The element exists
+   only if the size was positive, which is assumed, when the size was valid, on the branch where the
+   iterator, still naming that same element, compares unequal to [end()] (see
+   [Iterator.operator_compare]). Any other way of making the iterator name an element replaces the
+   record, and copying the iterator copies it, so the record always describes the acquisition the
+   iterator currently comes from. *)
+let snapshot_field = Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot"
+
+let snapshot_node_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot_node"
+
+
+let snapshot_size_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot_size"
+
+
+let snapshot_valid_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_iterator_snapshot_valid"
+
+
 let desc class_name name = Printf.sprintf "std::%s::%s()" class_name name
 
 let has_token (container : Invalidation.std_container) =
@@ -129,18 +158,46 @@ let set_size_positive path location event container astate =
   PulseArithmetic.and_positive size astate
 
 
-let make_iterator ~has_token path location event container iter elem astate =
+let write_size_validity path location event container ~valid astate =
+  let astate, value =
+    PulseArithmetic.absval_of_int astate (if valid then IntLit.one else IntLit.zero)
+  in
+  store_field path location event container size_valid_field (value, Hist.single_event event) astate
+
+
+(** [snapshot] is the snapshot record of [iter], if any: a fresh value otherwise, as what [iter]
+    named before says nothing about [elem] *)
+let make_iterator ?snapshot ~has_token path location event container iter elem astate =
   let* astate, arr = Collection.eval path Read location container astate in
   let* astate = store_field path location event iter Collection.field arr astate in
   let* astate = store_field path location event iter node_field elem astate in
+  let snapshot =
+    match snapshot with
+    | Some record ->
+        record
+    | None ->
+        (AbstractValue.mk_fresh (), Hist.single_event event)
+  in
+  let* astate = store_field path location event iter snapshot_field snapshot astate in
   if has_token then
     let* astate, token = load_field path location container token_field astate in
     store_field path location event iter token_field token astate
   else Ok astate
 
 
+(** the value stored in [field] of [obj], without materializing one when there is none *)
+let find_field obj field astate =
+  Memory.find_edge_opt (fst obj) (FieldAccess field) astate
+  |> Option.bind ~f:(fun cell -> Memory.find_edge_opt (fst cell) Dereference astate)
+
+
+(** the snapshot record is copied even when [src] has none here, as for a parameter, so that the
+    summary of an assignment carries the caller's record over instead of leaving [dst] its old one
+*)
 let copy_iterator ~has_token path location event ~src ~dst astate =
-  let fields = Collection.field :: node_field :: (if has_token then [token_field] else []) in
+  let fields =
+    Collection.field :: node_field :: snapshot_field :: (if has_token then [token_field] else [])
+  in
   PulseResult.list_fold fields ~init:astate ~f:(fun astate field ->
       let* astate, value = load_field path location src field astate in
       store_field path location event dst field value astate )
@@ -250,11 +307,58 @@ module Iterator = struct
     astate
 
 
+  (** An iterator obtained from an empty container is its past-the-end iterator, which insertions
+      and [clear()] leave in place. So while an iterator still names the element of its snapshot,
+      finding it unequal to the past-the-end value of the same backing array means that the
+      container was not empty when the iterator was obtained: the size in the snapshot is positive
+      if it was valid then, i.e. at least the snapshot's validity, 0 or 1. Applied in a caller whose
+      container is known to be empty, for instance just cleared, a summary path that went through
+      such a branch, typically into the body of a loop over the container, is then infeasible rather
+      than producing an element the container cannot hold. *)
   let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let<*> astate, (elem_lhs, _) = load_field path location iter_lhs node_field astate in
     let<*> astate, (elem_rhs, _) = load_field path location iter_rhs node_field astate in
-    Collection.Iterator.compare_values comparison ~desc elem_lhs elem_rhs model_data astate
+    (* the size and validity of the snapshot of [iter] when [iter] still names the element of its
+       snapshot and [other] is the past-the-end iterator of the same backing array *)
+    let snapshot_against_end iter elem other other_elem =
+      let field_value obj field = Option.map (find_field obj field astate) ~f:fst in
+      let has_value obj field v =
+        Option.exists (field_value obj field) ~f:(AbstractValue.equal v)
+      in
+      if
+        AddressAttributes.is_end_of_collection other_elem astate
+        && Option.exists (field_value iter Collection.field) ~f:(has_value other Collection.field)
+      then
+        Option.bind (find_field iter snapshot_field astate) ~f:(fun record ->
+            if has_value record snapshot_node_field elem then
+              Option.both
+                (field_value record snapshot_size_field)
+                (field_value record snapshot_valid_field)
+            else None )
+      else None
+    in
+    let on_not_equal =
+      match
+        Option.first_some
+          (snapshot_against_end iter_lhs elem_lhs iter_rhs elem_rhs)
+          (snapshot_against_end iter_rhs elem_rhs iter_lhs elem_lhs)
+      with
+      | Some (size, valid) ->
+          (* [valid <= valid * size]: an exact size is at least 1, an inexact one stays free, even
+             below 0 as an erase from a stale size of 0 leaves it *)
+          fun astate ->
+            let** astate, product =
+              PulseArithmetic.eval_binop_absval (AbstractValue.mk_fresh ()) (Mult None) valid size
+                astate
+            in
+            PulseArithmetic.and_less_equal (AbstractValueOperand valid)
+              (AbstractValueOperand product) astate
+      | None ->
+          fun astate -> Sat (Ok astate)
+    in
+    Collection.Iterator.compare_values ~on_not_equal comparison ~desc elem_lhs elem_rhs model_data
+      astate
 end
 
 (* The containers whose elements have positions. Only for these does naming a cell mean anything:
@@ -299,20 +403,33 @@ let index_of_end which path location this astate =
       (astate, index)
 
 
+(** a fresh snapshot record of the element [elem] of [container], its [size] and the validity of
+    that size *)
+let new_snapshot path location event container elem size astate =
+  let* astate, valid = load_field path location container size_valid_field astate in
+  let record = (AbstractValue.mk_fresh (), Hist.single_event event) in
+  let* astate = store_field path location event record snapshot_node_field elem astate in
+  let* astate = store_field path location event record snapshot_size_field size astate in
+  let+ astate = store_field path location event record snapshot_valid_field valid astate in
+  (astate, record)
+
+
 (** make [iter] an iterator into [container], over the past-the-end value if the container is known
     to be empty and over the cell named by [which] otherwise. [begin()] names the cell at [0], the
     same one [front()] names, so a reference taken through it and the pop that removes the front
     meet on one address; an iterator with no positional meaning, such as the one [find()] returns,
-    keeps naming a fresh cell. *)
+    keeps naming a fresh cell. An iterator over an element also takes a snapshot of that element and
+    of the size of the container, see [snapshot_node_field]. *)
 let bind_iterator ~which ~has_token path location event container iter astate =
-  let=* astate, (size, _) = Collection.to_internal_size_deref path Read location container astate in
-  let** astate, elem =
-    if PulseArithmetic.is_known_zero astate size then eval_end path location container astate
-    else
-      let** astate, index = index_of_end which path location container astate in
-      Sat (Collection.element path location container index astate)
-  in
-  Sat (make_iterator ~has_token path location event container iter elem astate)
+  let=* astate, size = Collection.to_internal_size_deref path Read location container astate in
+  if PulseArithmetic.is_known_zero astate (fst size) then
+    let** astate, end_value = eval_end path location container astate in
+    Sat (make_iterator ~has_token path location event container iter end_value astate)
+  else
+    let** astate, index = index_of_end which path location container astate in
+    let=* astate, elem = Collection.element path location container index astate in
+    let=* astate, snapshot = new_snapshot path location event container elem size astate in
+    Sat (make_iterator ~snapshot ~has_token path location event container iter elem astate)
 
 
 let begin_or_find ~which this iter container ~desc : model_no_non_disj =
@@ -395,7 +512,13 @@ let clear this container ~desc : model_no_non_disj =
         (Hist.single_call path location desc)
         astate
     in
-    Collection.assign_size_constant path location this ~constant:IntLit.zero ~desc astate
+    let** astate =
+      Collection.assign_size_constant path location this ~constant:IntLit.zero ~desc astate
+    in
+    Sat
+      (write_size_validity path location
+         (Hist.call_event path location desc)
+         this ~valid:true astate )
   in
   astate
 
@@ -546,6 +669,187 @@ let is_map_like : Invalidation.std_container -> bool = function
    appends to some names *)
 let strip_template_args name = String.lsplit2 name ~on:'<' |> Option.value_map ~f:fst ~default:name
 
+(** {2 Code the program wrote that a model skips}
+
+    A model of an operation of a [std] class does not run the comparator or the hasher it calls, nor
+    the constructors and destructors of the elements, and any of these can be code the program
+    wrote. That code can change any container it reaches: one a comparator points to, one an element
+    was built from or holds, one passed to the operation. The size of such a container is then not
+    exact. Which containers are reached is decided as for an unknown call: what the arguments of the
+    operation reach, its object included but not the object itself, whose size the model maintains,
+    and a caller redoes the same on what it reaches from these values
+    ([Attribute.ReachedBySkippedCode]). Code reached only through a global is not followed, as for
+    an unknown call. *)
+
+(** whether a key of type [typ] is compared and hashed by [std::less], [std::hash] and the like
+    without running code the program wrote *)
+let is_plain_operand (typ : Typ.t) =
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ ->
+      true
+  | Tstruct (CppClass {name}) -> (
+    match (QualifiedCppName.to_list name, QualifiedCppName.extract_last name) with
+    | "std" :: _, Some (last, _) ->
+        String.equal (strip_template_args last) "basic_string"
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+let type_args (template_spec_info : Typ.template_spec_info) =
+  match template_spec_info with
+  | Template {args} ->
+      List.filter_map args ~f:(function Typ.TType typ -> Some typ | _ -> None)
+  | NoTemplate ->
+      []
+
+
+(** whether constructing, copying, destroying or calling a value of [typ], or comparing or hashing
+    it through the standard function objects, can run code the program wrote: a constructor,
+    destructor, assignment or call operator it declares, or one of a part of it *)
+let rec type_runs_user_code tenv ~visited (typ : Typ.t) =
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tvoid | Tfun _ | Tptr _ ->
+      false
+  | Tarray {elt} ->
+      type_runs_user_code tenv ~visited elt
+  | TVar _ ->
+      true
+  | Tstruct name ->
+      class_runs_user_code tenv ~visited name
+
+
+and class_runs_user_code tenv ~visited (name : Typ.Name.t) =
+  if Typ.Name.Set.mem name visited then false
+  else
+    let visited = Typ.Name.Set.add name visited in
+    let std_last =
+      match name with
+      | CppClass {name= qualified} -> (
+        match (QualifiedCppName.to_list qualified, QualifiedCppName.extract_last qualified) with
+        | "std" :: _, Some (last, _) ->
+            Some (strip_template_args last)
+        | _ ->
+            None )
+      | _ ->
+          None
+    in
+    match (std_last, name) with
+    | Some last, CppClass {template_spec_info} -> (
+        let args = type_args template_spec_info in
+        match last with
+        | "allocator" | "basic_string" | "char_traits" ->
+            false
+        | "equal_to" | "greater" | "greater_equal" | "hash" | "less" | "less_equal" | "not_equal_to"
+          ->
+            (* [std::less<>] compares whatever it is given *)
+            List.is_empty args || not (List.for_all args ~f:is_plain_operand)
+        | "any" | "function" | "move_only_function" | "packaged_task" ->
+            true
+        | _ ->
+            List.exists args ~f:(type_runs_user_code tenv ~visited) )
+    | _ -> (
+      match Tenv.lookup tenv name with
+      | None ->
+          true
+      | Some {Struct.fields; supers; methods} ->
+          let is_user_written callee =
+            Option.value_map (IRAttributes.load callee) ~default:true
+              ~f:(fun {ProcAttributes.is_cpp_implicit} -> not is_cpp_implicit )
+          in
+          List.exists methods ~f:(fun {Struct.name= callee} ->
+              ( Procname.is_constructor callee || Procname.is_destructor callee
+              || Procname.is_cpp_assignment_operator callee
+              || Procname.is_cpp_call_operator callee )
+              && is_user_written callee )
+          || List.exists supers ~f:(class_runs_user_code tenv ~visited)
+          || List.exists fields ~f:(fun ({typ} : Struct.field) ->
+              type_runs_user_code tenv ~visited typ ) )
+
+
+let user_code_cache : bool Typ.Name.Hash.t = Typ.Name.Hash.create 64
+
+let runs_user_code tenv (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct name -> (
+    match Typ.Name.Hash.find_opt user_code_cache name with
+    | Some runs ->
+        runs
+    | None ->
+        let runs = class_runs_user_code tenv ~visited:Typ.Name.Set.empty name in
+        Typ.Name.Hash.replace user_code_cache name runs ;
+        runs )
+  | _ ->
+      type_runs_user_code tenv ~visited:Typ.Name.Set.empty typ
+
+
+(* the members that run nothing of the elements, the comparator or the hasher *)
+let accessors =
+  [ "back"
+  ; "begin"
+  ; "bucket_count"
+  ; "capacity"
+  ; "cbegin"
+  ; "cend"
+  ; "crbegin"
+  ; "crend"
+  ; "data"
+  ; "empty"
+  ; "end"
+  ; "front"
+  ; "get"
+  ; "get_allocator"
+  ; "get_deleter"
+  ; "has_value"
+  ; "hash_function"
+  ; "key_comp"
+  ; "key_eq"
+  ; "load_factor"
+  ; "max_size"
+  ; "operator*"
+  ; "operator->"
+  ; "operator_bool"
+  ; "owner_before"
+  ; "rbegin"
+  ; "rend"
+  ; "size"
+  ; "top"
+  ; "unique"
+  ; "use_count"
+  ; "value"
+  ; "value_comp" ]
+
+
+(* the classes whose [at] and [operator[]] index a position rather than look up a key *)
+let positional_classes = ["array"; "basic_string"; "deque"; "vector"]
+
+(* the smart pointers, whose models run the destructor of what they release *)
+let destroying_owners = ["shared_ptr"; "unique_ptr"; "weak_ptr"]
+
+(** whether the model of [callee] may skip code the program wrote: a member of a [std] class
+    template instantiated with a type whose code can run, other than an accessor, a member of an
+    iterator or one of a smart pointer *)
+let skips_user_code tenv callee =
+  match Procname.get_class_type_name callee with
+  | Some (CppClass {name; template_spec_info}) -> (
+    match (QualifiedCppName.to_list name, QualifiedCppName.extract_last name) with
+    | "std" :: _, Some (last, _) ->
+        let class_name = strip_template_args last in
+        let method_name = Procname.get_method callee in
+        (not (String.is_substring class_name ~substring:"iter"))
+        && (not (List.mem destroying_owners class_name ~equal:String.equal))
+        && (not (List.mem accessors method_name ~equal:String.equal))
+        && (not
+              ( List.mem positional_classes class_name ~equal:String.equal
+              && List.mem ["at"; "operator[]"] method_name ~equal:String.equal ) )
+        && List.exists (type_args template_spec_info) ~f:(runs_user_code tenv)
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
 let is_iterator name =
   let name = strip_template_args name in
   List.mem iterators name ~equal:String.equal || List.mem detail_iterators name ~equal:String.equal
@@ -667,40 +971,6 @@ let reverse_begin_or_end ~over_end this ret container ~desc : model_no_non_disj 
           let** astate, end_value = eval_end path location this astate in
           Sat (make_iterator ~has_token path location event this iter end_value astate)
         else bind_iterator ~which:Unspecified ~has_token path location event this iter astate
-  in
-  astate
-
-
-(** insertions into a [std::deque] invalidate all its iterators; references to its elements are not
-    invalidated, which is only right for insertions at either end *)
-let deque_insertion deque_f ~ret ~desc this args : model_no_non_disj =
- fun {path; location; ret= ret_id, _} astate ->
-  let event = Hist.call_event path location desc in
-  let<++> astate =
-    let astate =
-      PulseOperations.invalidate_deref_access path location
-        (StdContainer (Deque, deque_f))
-        this (FieldAccess token_field) astate
-    in
-    let=* astate =
-      PulseOperations.havoc_deref_field path location this token_field (Hist.single_event event)
-        astate
-    in
-    let** astate = set_size_positive path location event this astate in
-    match ret with
-    | `Reference ->
-        let=+ astate, (elem, hist) = fresh_element path location this astate in
-        Ok (PulseOperations.write_id ret_id (elem, Hist.add_event event hist) astate)
-    | `Iterator -> (
-      match returned_iterator path location event (List.last args) astate with
-      | Some result ->
-          let=* astate, ret_iter = result in
-          let=* astate, elem = fresh_element path location this astate in
-          Sat (make_iterator ~has_token:true path location event this ret_iter elem astate)
-      | None ->
-          Sat (Ok astate) )
-    | `Nothing ->
-        Sat (Ok astate)
   in
   astate
 
@@ -847,9 +1117,8 @@ let inserted_owners path location args astate =
 (** what an insertion stores stays reachable from the container. Each owner gets an element of its
     own rather than sharing one: the model only has to keep them reachable, and the halves of a map
     entry are separate owners. *)
-let write_inserted_into path location this elem args astate =
-  let* astate, inserted = inserted_owners path location args astate in
-  match inserted with
+let write_owners_into path location this elem owners astate =
+  match owners with
   | [] ->
       Ok astate
   | first :: rest ->
@@ -857,6 +1126,69 @@ let write_inserted_into path location this elem args astate =
       PulseResult.list_fold rest ~init:astate ~f:(fun astate v ->
           let* astate, elem = fresh_element path location this astate in
           PulseOperations.write_deref path location ~ref:elem ~obj:v astate )
+
+
+let write_inserted_into path location this elem args astate =
+  let* astate, inserted = inserted_owners path location args astate in
+  write_owners_into path location this elem inserted astate
+
+
+let element_runs_user_code tenv callee_procname =
+  List.exists (element_component_types Deque callee_procname) ~f:(runs_user_code tenv)
+
+
+(** An element built by code the program wrote can keep what it was built from, and its destructor
+    can reach that later, e.g. from [clear()]: keep it reachable from the deque then, as a
+    node-based container does for what it stores (see [untrust_reached_by_skipped_code]). *)
+let keep_constructor_args tenv callee_procname path location this elem args astate =
+  if not (element_runs_user_code tenv callee_procname) then Ok astate
+  else
+    let* astate, owners =
+      PulseResult.list_fold args ~init:(astate, []) ~f:(fun (astate, owners) arg ->
+          let+ astate, more = inserted_owners_of_arg path location arg astate in
+          (astate, owners @ more) )
+    in
+    write_owners_into path location this elem owners astate
+
+
+(** insertions into a [std::deque] invalidate all its iterators; references to its elements are not
+    invalidated, which is only right for insertions at either end *)
+let deque_insertion deque_f ~ret ~desc this args : model_no_non_disj =
+ fun {path; location; ret= ret_id, _; callee_procname; analysis_data= {tenv}} astate ->
+  let event = Hist.call_event path location desc in
+  let keep = keep_constructor_args tenv callee_procname path location this in
+  let<++> astate =
+    let astate =
+      PulseOperations.invalidate_deref_access path location
+        (StdContainer (Deque, deque_f))
+        this (FieldAccess token_field) astate
+    in
+    let=* astate =
+      PulseOperations.havoc_deref_field path location this token_field (Hist.single_event event)
+        astate
+    in
+    let** astate = set_size_positive path location event this astate in
+    match ret with
+    | `Reference ->
+        let=* astate, (elem, hist) = fresh_element path location this astate in
+        let=+ astate = keep (elem, hist) args astate in
+        Ok (PulseOperations.write_id ret_id (elem, Hist.add_event event hist) astate)
+    | `Iterator -> (
+      match returned_iterator path location event (List.last args) astate with
+      | Some result ->
+          let=* astate, ret_iter = result in
+          let=* astate, elem = fresh_element path location this astate in
+          let=* astate = keep elem (List.drop_last_exn args) astate in
+          Sat (make_iterator ~has_token:true path location event this ret_iter elem astate)
+      | None ->
+          Sat (Ok astate) )
+    | `Nothing ->
+        if not (element_runs_user_code tenv callee_procname) then Sat (Ok astate)
+        else
+          let=* astate, elem = fresh_element path location this astate in
+          Sat (keep elem args astate)
+  in
+  astate
 
 
 (** insertions into a node-based container invalidate nothing; one that returns an iterator inserts
@@ -1330,6 +1662,204 @@ module OrderedMap = struct
     clear this Map ~desc:"std::map::clear()" model_data astate
 end
 
+let is_modelled_container_name name =
+  List.exists containers ~f:(fun (container, _) ->
+      String.is_prefix name ~prefix:container
+      && ( Int.equal (String.length name) (String.length container)
+         || Char.equal name.[String.length container] '<' ) )
+
+
+(** whether [typ] is a non-const pointer or reference to one of [containers]; allocates nothing
+    unless it names a class whose last component is one of them *)
+let is_mutable_container_pointer (typ : Typ.t) =
+  match typ.desc with
+  | Tptr ({desc= Tstruct (CppClass {name}); quals}, _) when not (Typ.is_const quals) -> (
+    match QualifiedCppName.extract_last name with
+    | Some (last, _) when is_modelled_container_name last -> (
+      match QualifiedCppName.to_list name with "std" :: _ -> true | _ -> false )
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(** A call that no model handles can change a container it receives: a member function of one of
+    [containers], or any function of namespace [std], taking the container by non-const pointer or
+    reference, e.g. [splice], [swap], [merge], a move assignment, [std::swap] or the insertion
+    iterators. A translated body maintains the real fields of the container, not the model's size,
+    so the size stops being valid for every such container argument. An unknown call already havocs
+    the validity with the other fields of its arguments. *)
+let forget_size_validity path location callee_pname (actuals : ValueOrigin.t FuncArg.t list) astate
+    =
+  if
+    (not (List.exists actuals ~f:(fun {FuncArg.typ} -> is_mutable_container_pointer typ)))
+    (* casts, which change nothing *)
+    || Procname.is_std_move callee_pname
+    || Procname.is_std_forward callee_pname
+    || not
+         ( match QualifiedCppName.to_list (Procname.get_qualifiers callee_pname) with
+         | "std" :: _ ->
+             true
+         | _ ->
+             false )
+  then astate
+  else
+    (* as for an unknown call, the callee's own parameter types say what it may change: the
+       argument's type can lack the [const] of the parameter it binds to *)
+    let attributes = IRAttributes.load callee_pname in
+    let may_change index =
+      match attributes with
+      | None ->
+          true
+      | Some {ProcAttributes.formals; is_cpp_const_member_fun} -> (
+          (not (Int.equal index 0 && is_cpp_const_member_fun))
+          &&
+          match List.nth formals index with
+          | Some (_, formal_typ, _) ->
+              not (Typ.is_ptr_to_const formal_typ)
+          | None ->
+              true )
+    in
+    let event = Hist.call_event path location (Procname.to_simplified_string callee_pname) in
+    List.foldi actuals ~init:astate ~f:(fun index astate {FuncArg.arg_payload; typ} ->
+        if not (is_mutable_container_pointer typ && may_change index) then astate
+        else
+          let container = ValueOrigin.addr_hist arg_payload in
+          match write_size_validity path location event container ~valid:false astate with
+          | Ok astate ->
+              astate
+          | Recoverable _ | FatalError _ ->
+              (* the call itself reports an invalid container *)
+              astate )
+
+
+(** A container built without a model, from a comparator, a hasher or an element to copy, keeps that
+    state, and its comparator or the destructors of its elements reach what that state reaches
+    whenever a model later skips them. Keep a copy of each such argument reachable from the
+    container after the call, so that [untrust_reached_by_skipped_code] finds what it reaches. *)
+let keep_constructor_state tenv path location callee (actuals : ValueOrigin.t FuncArg.t list) astate
+    =
+  match (Procname.get_class_type_name callee, actuals) with
+  | Some (CppClass {name}), this :: (_ :: _ as args)
+    when Procname.is_constructor callee
+         &&
+         match (QualifiedCppName.to_list name, QualifiedCppName.extract_last name) with
+         | "std" :: _, Some (last, _) ->
+             Option.is_some (container_of_name last)
+         | _ ->
+             false ->
+      let this = ValueOrigin.addr_hist this.FuncArg.arg_payload in
+      List.foldi args ~init:astate ~f:(fun index astate {FuncArg.arg_payload; typ} ->
+          match typ.desc with
+          | Tptr (pointee, _) when runs_user_code tenv pointee -> (
+            match
+              PulseOperations.shallow_copy path location (ValueOrigin.addr_hist arg_payload) astate
+            with
+            | Ok (astate, copy) ->
+                let field =
+                  Fieldname.make PulseOperations.pulse_model_type
+                    (Printf.sprintf "__infer_callback_state_%d" index)
+                in
+                Memory.add_edge path this (FieldAccess field) copy location astate
+            | Recoverable _ | FatalError _ ->
+                astate )
+          | _ ->
+              astate )
+  | _ ->
+      astate
+
+
+(** Before the model of [callee] runs: mark not exact the containers that code the program wrote,
+    skipped by the model, may reach from the arguments [actuals], the object itself excepted, and
+    record on these values that a caller has to do the same (see above). *)
+let untrust_reached_by_skipped_code tenv path location callee
+    (actuals : ValueOrigin.t FuncArg.t list) astate =
+  if not (skips_user_code tenv callee) then astate
+  else
+    let astate0 = astate in
+    let pre_values =
+      lazy
+        (let roots =
+           AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+             (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+             astate0 Seq.empty
+         in
+         AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
+    in
+    let is_value astate v =
+      Option.is_none (PulseArithmetic.as_constant_q astate v)
+      && not (Formula.is_known_non_pointer astate.AbductiveDomain.path_condition v)
+    in
+    (* a caller applies the attribute of [root] before the edges added below it here, so it does
+       not reach through them: also mark the values of the precondition at their ends, as an
+       unknown call does for its effects *)
+    let mark_values_linked_below root reachable astate =
+      let reachable_in_pre =
+        AbductiveDomain.reachable_addresses_from (Seq.return root) astate0 `Pre
+      in
+      let is_pre_edge src access dest =
+        AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
+          ~f:(fun (access', (dest', _)) ->
+            Access.equal access access' && AbstractValue.equal dest dest' )
+      in
+      AbstractValue.Set.fold
+        (fun src astate ->
+          AbductiveDomain.Memory.fold_edges src astate0 ~init:astate
+            ~f:(fun astate (access, (dest, _)) ->
+              if
+                AbstractValue.Set.mem dest reachable_in_pre
+                || (not (AbstractValue.Set.mem dest (Lazy.force pre_values)))
+                || is_pre_edge src access dest
+                || not (is_value astate dest)
+              then astate
+              else AddressAttributes.add_one dest (Attribute.ReachedBySkippedCode true) astate ) )
+        reachable astate
+    in
+    let untrust ~including_self ((root, _) as root_hist) astate =
+      if not (is_value astate root) then astate
+      else
+        let reachable = AbductiveDomain.reachable_addresses_from (Seq.return root) astate0 `Post in
+        PulseOperations.untrust_container_sizes_reachable_from path location ~reachable
+          ~including_self root_hist astate
+        |> AddressAttributes.add_one root (Attribute.ReachedBySkippedCode including_self)
+        |> mark_values_linked_below root reachable
+    in
+    let has_this =
+      match IRAttributes.load callee with
+      | Some attributes ->
+          Option.is_some (ProcAttributes.get_this attributes)
+      | None -> (
+        match (callee : Procname.t) with
+        | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} ->
+            true
+        | _ ->
+            false )
+    in
+    let this, args =
+      match actuals with this :: args when has_this -> (Some this, args) | _ -> (None, actuals)
+    in
+    let astate =
+      Option.value_map this ~default:astate ~f:(fun {FuncArg.arg_payload} ->
+          untrust ~including_self:false (ValueOrigin.addr_hist arg_payload) astate )
+    in
+    let event = Hist.call_event path location (Procname.to_simplified_string callee) in
+    List.fold args ~init:astate ~f:(fun astate {FuncArg.arg_payload; typ} ->
+        match typ.desc with
+        | Tptr _ | Tstruct _ -> (
+            let arg = ValueOrigin.addr_hist arg_payload in
+            let astate = untrust ~including_self:true arg astate in
+            (* a container passed itself is reached even before its size is tracked here *)
+            if not (is_mutable_container_pointer typ) then astate
+            else
+              match write_size_validity path location event arg ~valid:false astate with
+              | Ok astate ->
+                  astate
+              | Recoverable _ | FatalError _ ->
+                  astate )
+        | _ ->
+            astate )
+
+
 (** a constructor whose body is translated, eg from headers under the project root, runs instead of
     the model: the other translated methods read the fields that it sets. The size is then unknown,
     as these methods do not maintain it. *)
@@ -1344,7 +1874,7 @@ let is_move_constructor callee_procname =
     without emptying the source, destroying the moved-from container invalidates the elements the
     destination now owns. *)
 let move_constructor ~desc this other : model_no_non_disj =
- fun {path; location} astate ->
+ fun {path; location; callee_procname} astate ->
   let<*> astate, other_array =
     PulseOperations.eval_deref_access path Read location other (FieldAccess Collection.field) astate
   in
@@ -1353,6 +1883,10 @@ let move_constructor ~desc this other : model_no_non_disj =
     PulseOperations.write_deref_field path location ~ref:this Collection.size_field ~obj:other_size
       astate
   in
+  let event = Hist.call_event path location desc in
+  (* the size is [other]'s, and as valid as it was there *)
+  let<*> astate, other_valid = load_field path location other size_valid_field astate in
+  let<*> astate = store_field path location event this size_valid_field other_valid astate in
   let<*> astate =
     PulseOperations.write_deref_field path location ~ref:this Collection.field
       ~obj:(fst other_array, Hist.add_call path location desc (snd other_array))
@@ -1365,8 +1899,14 @@ let move_constructor ~desc this other : model_no_non_disj =
       (Hist.single_call path location desc)
       astate
   in
+  (* the overload that also takes an allocator moves the elements one by one when the two
+     allocators differ, leaving [other] as it was, so the 0 is trusted only for the other one *)
+  let with_allocator = List.length (IRAttributes.load_formal_types callee_procname) > 2 in
   let<++> astate =
-    Collection.assign_size_constant path location other ~constant:IntLit.zero ~desc astate
+    let** astate =
+      Collection.assign_size_constant path location other ~constant:IntLit.zero ~desc astate
+    in
+    Sat (write_size_validity path location event other ~valid:(not with_allocator) astate)
   in
   astate
 
@@ -1385,7 +1925,12 @@ let default_constructor ({FuncArg.arg_payload= this; typ} : _ FuncArg.t) : model
     in
     (astates, non_disj)
   else
-    ( on_container (fun _ ~desc -> Collection.default_constructor ~desc this) model_data astate
+    ( on_container
+        (fun _ ~desc ({path; location} as model_data) astate ->
+          let event = Hist.call_event path location desc in
+          let<*> astate = write_size_validity path location event this ~valid:true astate in
+          Collection.default_constructor ~desc this model_data astate )
+        model_data astate
     , non_disj )
 
 

@@ -2232,3 +2232,26 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+namespace read_only_container_calls {
+// Binding an insertion iterator to a copy does not change it; only inserting
+// through the iterator does.
+
+int unused_back_inserter_bad(std::list<int>& values) {
+  auto snapshot = values;
+  auto out = std::back_inserter(snapshot);
+  return snapshot.size();
+}
+
+int writing_back_inserter_ok(std::list<int>& values) {
+  auto snapshot = values;
+  auto out = std::back_inserter(snapshot);
+  *out = 1;
+  return snapshot.size();
+}
+
+int size_of_copy_bad(std::list<int>& values) {
+  auto snapshot = values;
+  return snapshot.size();
+}
+} // namespace read_only_container_calls

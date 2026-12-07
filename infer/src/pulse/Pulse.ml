@@ -1697,6 +1697,12 @@ module PulseTransferFunctions = struct
             in
             PulseOperations.conservatively_initialize_args arg_values astate
           in
+          let astate =
+            if Language.curr_language_is Clang then
+              PulseModelsStdContainers.untrust_reached_by_skipped_code tenv path call_loc
+                callee_procname func_args astate
+            else astate
+          in
           let astates, non_disj =
             model
               { analysis_data
@@ -1722,9 +1728,35 @@ module PulseTransferFunctions = struct
           ([result], non_disj, `UnknownCall)
       | NoModel ->
           PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse interproc call" ())) ;
+          let astate =
+            match callee_pname with
+            | Some callee_pname when Language.curr_language_is Clang ->
+                PulseModelsStdContainers.forget_size_validity path call_loc callee_pname func_args
+                  astate
+            | _ ->
+                astate
+          in
           let r =
             interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
               ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
+          in
+          let r =
+            match callee_pname with
+            | Some callee_pname when Language.curr_language_is Clang ->
+                let exec_states, non_disj, call_was_unknown = r in
+                ( List.map exec_states ~f:(fun exec_state ->
+                      PulseResult.map exec_state ~f:(fun (exec_state : ExecutionDomain.t) ->
+                          match exec_state with
+                          | ContinueProgram astate ->
+                              ExecutionDomain.ContinueProgram
+                                (PulseModelsStdContainers.keep_constructor_state tenv path call_loc
+                                   callee_pname func_args astate )
+                          | _ ->
+                              exec_state ) )
+                , non_disj
+                , call_was_unknown )
+            | _ ->
+                r
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r

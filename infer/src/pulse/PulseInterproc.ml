@@ -1264,7 +1264,7 @@ let record_transitive_info {InterproceduralAnalysis.tenv} call_state =
     {call_state with astate}
 
 
-let apply_unknown_effects call_state =
+let apply_unknown_effects path call_state =
   let open IOption.Let_syntax in
   L.d_printfln "Applying unknown effects, call_state before = %a" pp_call_state call_state ;
   let is_modified_by_call addr_caller access =
@@ -1299,6 +1299,13 @@ let apply_unknown_effects call_state =
      PulseOperations.forget_file_descriptors_passed_by_value [(addr_caller, StdTyp.int)] astate )
     |> Option.value ~default:astate
   in
+  let untrust_reached_by_skipped_code addr_callee attrs astate =
+    (let* including_self = Attributes.get_reached_by_skipped_code attrs in
+     let+ addr_hist_caller = to_caller_value call_state (CanonValue.downcast addr_callee) in
+     PulseOperations.untrust_container_sizes_reachable_from path call_state.call_location
+       ~including_self addr_hist_caller astate )
+    |> Option.value ~default:astate
+  in
   let overwrite_contents addr_callee attrs astate =
     (let* hist = Attributes.get_contents_overwritten attrs in
      let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
@@ -1326,7 +1333,8 @@ let apply_unknown_effects call_state =
         |> Option.value ~default:astate
         |> transfer_ownership addr_callee attrs
         |> transfer_file_descriptor_ownership addr_callee attrs
-        |> overwrite_contents addr_callee attrs )
+        |> overwrite_contents addr_callee attrs
+        |> untrust_reached_by_skipped_code addr_callee attrs )
       (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs call_state.astate
   in
   {call_state with astate}
@@ -1460,7 +1468,7 @@ let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
   let r =
-    call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
+    call_state |> apply_unknown_effects path |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems

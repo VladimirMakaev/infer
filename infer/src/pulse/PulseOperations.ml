@@ -240,6 +240,8 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  let container_size_valid = Fieldname.make pulse_model_type "__infer_size_valid"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let delegated_release = Fieldname.make pulse_model_type "__infer_model_delegated_release"
@@ -1071,6 +1073,39 @@ let allocate allocator location addr astate =
 let is_allocated addr astate = AddressAttributes.get_allocation_attr addr astate |> Option.is_some
 
 let get_unawaited_awaitable addr astate = AddressAttributes.get_unawaited_awaitable addr astate
+
+(** Mark not exact the size of every container reachable from [addr], [addr] itself only if
+    [including_self], whose size this state tracks: code the program wrote may have changed it
+    without a model seeing it. *)
+let untrust_container_sizes_reachable_from path location ?reachable ~including_self (addr, hist)
+    astate =
+  let field = Access.FieldAccess ModeledField.container_size_valid in
+  let self = Formula.get_var_repr astate.AbductiveDomain.path_condition addr in
+  let reachable =
+    match reachable with
+    | Some reachable ->
+        reachable
+    | None ->
+        AbductiveDomain.reachable_addresses_from (Seq.return addr) astate `Post
+  in
+  AbstractValue.Set.fold
+    (fun reached astate ->
+      if
+        (not including_self)
+        && AbstractValue.equal
+             (Formula.get_var_repr astate.AbductiveDomain.path_condition reached)
+             self
+      then astate
+      else
+        (* the field holds the cell of the flag, as written by [write_deref_field] *)
+        match Memory.find_edge_opt reached field astate with
+        | None ->
+            astate
+        | Some (cell, _) ->
+            let astate, zero = PulseArithmetic.absval_of_int astate IntLit.zero in
+            Memory.add_edge path (cell, hist) Dereference (zero, hist) location astate )
+    reachable astate
+
 
 let java_resource_release ~recursive address astate =
   let if_valid_access_then_eval addr access astate =

@@ -477,7 +477,8 @@ module Iterator = struct
         propagate_taint ~src:first ~dst:ret astate
 
 
-  let compare_values comparison ~desc value_lhs value_rhs : model_no_non_disj =
+  let compare_values ?(on_not_equal = fun astate -> Sat (Ok astate)) comparison ~desc value_lhs
+      value_rhs : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
     let ret_val = AbstractValue.mk_fresh () in
@@ -499,7 +500,7 @@ module Iterator = struct
       PulseArithmetic.and_eq_int ret_val ret_val_notequal astate
       >>== PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand value_lhs)
              (AbstractValueOperand value_rhs)
-      >>|| ExecutionDomain.continue
+      >>== on_not_equal >>|| ExecutionDomain.continue
     in
     SatUnsat.to_list astate_equal @ SatUnsat.to_list astate_notequal
 

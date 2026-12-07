@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ReachedBySkippedCode of bool
+      (** code the program wrote and a model skipped (a comparator, an element constructor or
+          destructor) may have reached what is reachable from this address, the address itself only
+          if the flag is set, so no container there keeps a trusted size; the caller redoes that on
+          what it reaches from here. Post-only. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +298,8 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val get_reached_by_skipped_code : t -> bool option
 
   val remove_allocation : t -> t
 

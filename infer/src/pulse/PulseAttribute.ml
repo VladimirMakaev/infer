@@ -354,6 +354,12 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ReachedBySkippedCode of bool
+      (* [v -> ReachedBySkippedCode including_self] records that code the program wrote and a
+         model skipped (a comparator, an element constructor or destructor) may have reached
+         what is reachable from [v], [v] itself only if [including_self], so no container there
+         keeps a trusted size. The caller redoes that on what IT reaches from [v]. Post-only;
+         appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +477,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | ReachedBySkippedCode including_self ->
+        F.fprintf f "ReachedBySkippedCode(%b)" including_self
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +619,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ReachedBySkippedCode _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +681,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ReachedBySkippedCode _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +738,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ReachedBySkippedCode _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -871,6 +882,7 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | ReachedBySkippedCode _
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -996,6 +1008,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | ReachedBySkippedCode _
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1364,6 +1377,12 @@ module Attributes = struct
 
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
+
+
+  let get_reached_by_skipped_code =
+    get_by_rank Attribute.Variants.reachedbyskippedcode.rank
+      ~dest:(function[@warning "-partial-match"] ReachedBySkippedCode including_self ->
+        including_self )
 
 
   let get_allocation =
