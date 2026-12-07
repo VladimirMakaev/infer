@@ -6,7 +6,9 @@
  *)
 
 open! IStd
+module IRAttributes = Attributes
 open PulseBasicInterface
+open PulseDomainInterface
 open PulseOperationResult.Import
 open PulseModelsImport
 
@@ -90,8 +92,38 @@ let move_assignment this other ~desc : model_no_non_disj =
   astate
 
 
+(** Constructors and destructors of [std::lock_guard] and [std::scoped_lock] over standard mutexes
+    only, adopt_lock forms included, and the void [lock]/[unlock] operations of [std::shared_mutex]
+    ([PulseOperations.LockOperation]), when the callee has no body: a library whose header bodies
+    are not translated (libstdc++ under [--skip-translation-headers]), or an out-of-line definition
+    (libc++'s [std::shared_mutex]). A translated body is analysed as before, and so is anything over
+    another mutex type, whose [lock]/[unlock] can have effects. *)
+let is_effect_free_lock_operation callee =
+  Option.is_some (PulseOperations.LockOperation.of_procname callee)
+  && not
+       (Option.exists (IRAttributes.load callee) ~f:(fun {ProcAttributes.is_defined} -> is_defined))
+
+
+(** No effect on the memory of this thread. But while it waits for a lock, another thread may change
+    what it can reach ([PulseOperations.interfere_with_shared_strings]). The acquisition is recorded
+    like the skipped call it replaces, so that [string_equal] withholds proofs about such strings
+    read later in this procedure, and so that a caller interferes with its own shared state when a
+    callee acquires a lock after one the caller has seen ([PulseCallOperations.call_aux]). *)
+let lock_operation : model_no_non_disj =
+ fun {analysis_data= {InterproceduralAnalysis.proc_desc}; location; callee_procname} astate ->
+  match PulseOperations.LockOperation.of_procname callee_procname with
+  | Some PulseOperations.LockOperation.Acquire ->
+      PulseOperations.interfere_with_shared_strings proc_desc astate
+      |> AbductiveDomain.add_skipped_call callee_procname
+           (Trace.Immediate {location; history= ValueHistory.epoch})
+      |> Basic.ok_continue
+  | Some (PulseOperations.LockOperation.Release | PulseOperations.LockOperation.NoEffect) | None ->
+      Basic.ok_continue astate
+
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
+  let effect_free (_, callee) _ = is_effect_free_lock_operation callee in
   [ (* matchers for std::unique_lock *)
     -"std" &:: "unique_lock" &:: "unique_lock" $ capt_arg_payload
     $--> default_constructor ~desc:"std::unique_lock::unique_lock()"
@@ -141,7 +173,11 @@ let matchers : matcher list =
   ; -"std" &:: "shared_lock" &:: "try_lock_until" &::.*--> Basic.skip
   ; -"std" &:: "shared_lock" &:: "unlock" &::.*--> Basic.skip
   ; -"std" &:: "shared_lock" &:: "owns_lock" &::.*--> Basic.skip
-  ; -"std" &:: "shared_lock" &:: "operator_bool" &::.*--> Basic.skip ]
+  ; -"std" &:: "shared_lock" &:: "operator_bool" &::.*--> Basic.skip
+    (* lock operations without effect on the memory Pulse tracks *)
+  ; -"std" &:: "lock_guard" &::+ effect_free &--> lock_operation
+  ; -"std" &:: "scoped_lock" &::+ effect_free &--> lock_operation
+  ; -"std" &:: "shared_mutex" &::+ effect_free &--> lock_operation ]
   |> List.map ~f:(fun matcher ->
       matcher
       |> ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist

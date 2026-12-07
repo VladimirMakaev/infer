@@ -280,18 +280,18 @@ module ModeledField = struct
   let weak_ptr_count = Fieldname.make pulse_model_type "__infer_weak_backing_count"
 end
 
-let invalidate_string_contents_proofs astate =
+let invalidate_string_contents_proofs ?(only = fun _ -> true) astate =
   let heap = (astate.AbductiveDomain.post :> BaseDomain.t).heap in
   let cells =
     UnsafeMemory.fold
-      (fun _ edges cells ->
+      (fun string edges cells ->
         match
           UnsafeMemory.Edges.find_opt (FieldAccess ModeledField.string_contents_unknown) edges
         with
-        | None ->
-            cells
-        | Some cell ->
-            cell :: cells )
+        | Some cell when only string ->
+            cell :: cells
+        | _ ->
+            cells )
       heap []
   in
   let astate, unknown = PulseArithmetic.absval_of_int astate IntLit.one in
@@ -302,6 +302,225 @@ let invalidate_string_contents_proofs astate =
         |> UnsafeMemory.Edges.add Dereference (unknown, hist)
       in
       AbductiveDomain.set_post_edges cell edges astate )
+
+
+module LockOperation = struct
+  type t = Acquire | Release | NoEffect
+
+  (** Locking or unlocking a standard mutex changes only the mutex's own synchronization state,
+      which Pulse does not track. *)
+  let is_standard_mutex (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct (CppClass {name; template_spec_info= NoTemplate}) -> (
+      match QualifiedCppName.to_list name with
+      | ["std"; mutex] ->
+          List.mem ~equal:String.equal
+            [ "mutex"
+            ; "recursive_mutex"
+            ; "timed_mutex"
+            ; "recursive_timed_mutex"
+            ; "shared_mutex"
+            ; "shared_timed_mutex" ]
+            mutex
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let is_adopt_lock_t (typ : Typ.t) =
+    let typ = match typ.desc with Tptr (typ, _) -> typ | _ -> typ in
+    match typ.desc with
+    | Tstruct (CppClass {name}) ->
+        List.equal String.equal (QualifiedCppName.to_list name) ["std"; "adopt_lock_t"]
+    | _ ->
+        false
+
+
+  let of_procname callee =
+    match Procname.get_class_type_name callee with
+    | Some (CppClass {name; template_spec_info}) -> (
+        let method_name = Procname.get_method callee in
+        match (QualifiedCppName.to_list name, template_spec_info) with
+        | ["std"; (("lock_guard" | "scoped_lock") as guard)], Template {args}
+          when List.for_all args ~f:(function Typ.TType typ -> is_standard_mutex typ | _ -> false)
+          ->
+            if String.equal method_name guard then
+              (* an adopt_lock constructor takes ownership of mutexes already held, and an empty
+                 scoped_lock has nothing to lock: neither acquires anything *)
+              if
+                List.is_empty args
+                || List.exists (IRAttributes.load_formal_types callee) ~f:is_adopt_lock_t
+              then Some NoEffect
+              else Some Acquire
+            else if String.equal method_name ("~" ^ guard) then Some Release
+            else None
+        | ["std"; "shared_mutex"], NoTemplate -> (
+          match method_name with
+          | "lock" | "lock_shared" ->
+              Some Acquire
+          | "unlock" | "unlock_shared" ->
+              Some Release
+          | _ ->
+              None )
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
+  let is_acquisition callee = match of_procname callee with Some Acquire -> true | _ -> false
+
+  let acquires_a_lock skipped_calls =
+    SkippedCalls.exists (fun callee _ -> is_acquisition callee) skipped_calls
+
+
+  let acquired_in_this_procedure (astate : AbductiveDomain.t) =
+    SkippedCalls.exists
+      (fun callee (trace : Trace.t) ->
+        (match trace with Immediate _ -> true | ViaCall _ -> false) && is_acquisition callee )
+      astate.skipped_calls
+end
+
+(** What another thread can reach: the globals, what the pointer and reference parameters and the
+    by-reference captures pointed to on entry (so neither a later reassignment of the parameter nor
+    a local alias hides it), and what objects passed or captured by value point to. Such an object
+    is this call's own copy, but a pointer it holds is not. *)
+let shared_reachable_addresses proc_desc astate =
+  let pointer_formals =
+    Procdesc.get_pointer_formals proc_desc @ Procdesc.get_passed_by_ref_formals proc_desc
+    |> List.map ~f:fst
+  in
+  let formals = Procdesc.get_pvar_formals proc_desc |> List.map ~f:fst in
+  let captured = Procdesc.get_captured proc_desc in
+  let mem pvars pvar = List.mem pvars pvar ~equal:Pvar.equal in
+  let pre_target address =
+    AbductiveDomain.Memory.fold_edges ~pre_or_post:`Pre address astate ~init:None
+      ~f:(fun target (access, (value, _)) ->
+        match (access : Access.t) with Dereference -> Some value | _ -> target )
+  in
+  (* the values held by an object passed by value: its fields and array elements are its own *)
+  let held_by obj =
+    let rec walk visited starts = function
+      | [] ->
+          starts
+      | addr :: rest when AbstractValue.Set.mem addr visited ->
+          walk visited starts rest
+      | addr :: rest ->
+          let visited = AbstractValue.Set.add addr visited in
+          let starts, rest =
+            AbductiveDomain.Memory.fold_edges ~pre_or_post:`Pre addr astate ~init:(starts, rest)
+              ~f:(fun (starts, rest) (access, (value, _)) ->
+                match (access : Access.t) with
+                | Dereference ->
+                    (Seq.cons value starts, rest)
+                | FieldAccess _ | ArrayAccess _ ->
+                    (starts, value :: rest) )
+          in
+          walk visited starts rest
+    in
+    walk AbstractValue.Set.empty Seq.empty [obj]
+  in
+  let starts =
+    AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+      (fun var vo starts ->
+        let slot = ValueOrigin.value vo in
+        match Var.get_pvar var with
+        | Some pvar when Pvar.is_global pvar ->
+            Seq.cons slot starts
+        | Some pvar
+          when mem pointer_formals pvar
+               || List.exists captured ~f:(fun {CapturedVar.pvar= captured; capture_mode} ->
+                   Pvar.equal captured pvar && CapturedVar.is_captured_by_ref capture_mode ) ->
+            Option.value_map (pre_target slot) ~default:starts ~f:(fun target ->
+                Seq.cons target starts )
+        | Some pvar
+          when mem formals pvar
+               || List.exists captured ~f:(fun {CapturedVar.pvar= captured} ->
+                   Pvar.equal captured pvar ) ->
+            (* passed or captured by value: the frontend passes the object by reference *)
+            let obj = Option.value (pre_target slot) ~default:slot in
+            Seq.append (held_by obj) starts
+        | _ ->
+            starts )
+      astate Seq.empty
+  in
+  AbductiveDomain.reachable_addresses_from starts astate `Post
+
+
+(** Immutable objects: locals declared const, which no thread can change. *)
+let stable_addresses proc_desc astate =
+  let const_locals =
+    Procdesc.get_locals proc_desc
+    |> List.filter_map ~f:(fun {ProcAttributes.name; typ} ->
+        Option.some_if (Typ.is_const typ.Typ.quals) name )
+  in
+  AbductiveDomain.Stack.fold ~pre_or_post:`Post
+    (fun var vo stable ->
+      match Var.get_pvar var with
+      | Some pvar
+        when Pvar.is_local pvar && List.mem const_locals (Pvar.get_name pvar) ~equal:Mangled.equal
+        ->
+          AbstractValue.Set.add (ValueOrigin.value vo) stable
+      | _ ->
+          stable )
+    astate AbstractValue.Set.empty
+
+
+let is_string_object astate address =
+  AbductiveDomain.Memory.exists_edge address astate ~f:(fun (access, _) ->
+      match (access : Access.t) with
+      | FieldAccess field ->
+          Fieldname.equal field ModeledField.string_contents_unknown
+      | _ ->
+          false )
+
+
+(** Another thread holding the lock may have repointed a shared pointer to a string, or changed a
+    shared string that is not immutable: forget both. Facts about immutable strings stay, and so do
+    facts about what only this thread can reach. *)
+let interfere_with_shared_strings proc_desc astate =
+  let has_strings =
+    UnsafeMemory.exists
+      (fun _ edges ->
+        Option.is_some
+          (UnsafeMemory.Edges.find_opt (FieldAccess ModeledField.string_contents_unknown) edges) )
+      (astate.AbductiveDomain.post :> BaseDomain.t).heap
+  in
+  if not has_strings then astate
+  else
+    let shared = shared_reachable_addresses proc_desc astate in
+    let stable = stable_addresses proc_desc astate in
+    let astate =
+      AbstractValue.Set.fold
+        (fun cell astate ->
+          match AbductiveDomain.Memory.find_edge_opt cell Dereference astate with
+          | Some (target, hist) when is_string_object astate target ->
+              let edges =
+                AbductiveDomain.Memory.fold_edges cell astate ~init:UnsafeMemory.Edges.empty
+                  ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+                |> UnsafeMemory.Edges.add Dereference (AbstractValue.mk_fresh (), hist)
+              in
+              AbductiveDomain.set_post_edges cell edges astate
+          | _ ->
+              astate )
+        shared astate
+    in
+    invalidate_string_contents_proofs
+      ~only:(fun string ->
+        AbstractValue.Set.mem string shared && not (AbstractValue.Set.mem string stable) )
+      astate
+
+
+(** [string_equal] withholds a proof about these strings: a lock was acquired in this procedure and
+    another thread can reach and change one of them *)
+let any_unstable_shared_string proc_desc astate strings =
+  LockOperation.acquired_in_this_procedure astate
+  &&
+  let shared = shared_reachable_addresses proc_desc astate in
+  let stable = stable_addresses proc_desc astate in
+  List.exists strings ~f:(fun string ->
+      AbstractValue.Set.mem string shared && not (AbstractValue.Set.mem string stable) )
 
 
 let fold_reachable_from ~f args astate =

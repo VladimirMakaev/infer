@@ -49,7 +49,38 @@ end
 val pulse_model_type : Typ.name
 (** Struct type name of "__infer_pulse_model" *)
 
-val invalidate_string_contents_proofs : AbductiveDomain.t -> AbductiveDomain.t
+val invalidate_string_contents_proofs :
+  ?only:(AbstractValue.t -> bool) -> AbductiveDomain.t -> AbductiveDomain.t
+(** forget the contents of the strings in the current state, or of those satisfying [only] *)
+
+module LockOperation : sig
+  type t = Acquire | Release | NoEffect
+
+  val of_procname : Procname.t -> t option
+  (** the constructors and destructors of [std::lock_guard] and [std::scoped_lock] over standard
+      mutexes, and [std::shared_mutex]'s [lock]/[lock_shared] ([Acquire]) and
+      [unlock]/[unlock_shared] ([Release]). An adopt_lock constructor and the empty
+      [std::scoped_lock<>] acquire nothing ([NoEffect]). *)
+
+  val acquires_a_lock : SkippedCalls.t -> bool
+  (** a lock acquisition is among these skipped calls: the call itself or one in a callee *)
+
+  val acquired_in_this_procedure : AbductiveDomain.t -> bool
+  (** an acquisition was recorded on this path of the current procedure, not in a callee *)
+end
+
+val shared_reachable_addresses : Procdesc.t -> AbductiveDomain.t -> AbstractValue.Set.t
+(** what another thread can reach: the globals, what the pointer and reference parameters and the
+    by-reference captures pointed to on entry, and what objects passed or captured by value point to
+*)
+
+val interfere_with_shared_strings : Procdesc.t -> AbductiveDomain.t -> AbductiveDomain.t
+(** what another thread holding a lock may have done: repoint a shared pointer to a string, or
+    change a shared string that is not an immutable local *)
+
+val any_unstable_shared_string : Procdesc.t -> AbductiveDomain.t -> AbstractValue.t list -> bool
+(** a lock was acquired in this procedure and another thread can reach and change one of these
+    strings *)
 
 module ModeledField : sig
   val string_length : Fieldname.t

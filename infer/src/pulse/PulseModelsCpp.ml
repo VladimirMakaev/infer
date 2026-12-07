@@ -669,7 +669,15 @@ let string_equal lhs rhs : model =
   let* proof = binop LAnd same same_length in
   let* proof = binop LAnd proof left_stable in
   let* proof = binop LAnd proof right_stable in
-  let* opaque_effects = exec_operation (fun astate -> (astate.unknown_values, astate)) in
+  let* {analysis_data= {InterproceduralAnalysis.proc_desc}} = get_data in
+  let* opaque_effects =
+    exec_operation (fun astate ->
+        let opaque =
+          astate.unknown_values
+          || PulseOperations.any_unstable_shared_string proc_desc astate [fst lhs; fst rhs]
+        in
+        (opaque, astate) )
+  in
   let* proof = if opaque_effects then int 0 else ret proof in
   (* Identical content tokens and lengths prove equality. Distinct tokens can still denote
      equal strings, so equality remains possible in that case. *)
@@ -3744,7 +3752,10 @@ let preserves_string_proofs tenv callee =
     |> String.lsplit2 ~on:'<'
     |> Option.value_map ~default:(Procname.get_method callee) ~f:fst
   in
-  if BuiltinDecl.is_declared callee || Procname.is_std_move callee then true
+  if
+    BuiltinDecl.is_declared callee || Procname.is_std_move callee
+    || PulseModelsLocks.is_effect_free_lock_operation callee
+  then true
   else
     match Procname.get_class_type_name callee with
     | Some name when default_string name ->
