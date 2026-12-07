@@ -1025,6 +1025,8 @@ module PulseTransferFunctions = struct
 
   module TypNameConcurrentHash = Concurrent.MakeHashtbl (Typ.Name.Hash)
 
+  let ovr_mutant = Sys.getenv "INFER_OVR_MUT" |> Option.value ~default:"0"
+
   (** What the type environment of a file says about the C++ methods that subclasses override. Only
       [subclasses] is computed upfront; the rest is computed for the classes that the analysis asks
       about, when it asks. *)
@@ -1051,6 +1053,7 @@ module PulseTransferFunctions = struct
     let create tenv =
       let subclasses = Typ.Name.Hash.create (Tenv.length tenv) in
       Tenv.fold tenv ~init:() ~f:(fun class_name ({Struct.supers} as struct_) () ->
+          let supers = if String.equal ovr_mutant "3" then List.take supers 1 else supers in
           List.iter supers ~f:(fun super ->
               Typ.Name.Hash.add subclasses super (class_name, struct_) ) ) ;
       { subclasses
@@ -1093,7 +1096,7 @@ module PulseTransferFunctions = struct
                     let proc_name = Struct.name_of_tenv_method method_ in
                     if Procname.is_cpp_method proc_name then
                       Procname.Hash.replace methods (Procname.replace_class proc_name class_name) () ) ;
-                add_methods_of_subclasses subclass ) )
+                if not (String.equal ovr_mutant "1") then add_methods_of_subclasses subclass ) )
         in
         add_methods_of_subclasses class_name ;
         methods )
@@ -1128,11 +1131,126 @@ module PulseTransferFunctions = struct
             match Tenv.find_exact tenv class_name with
             | Some ({Struct.supers} as struct_) ->
                 has_overridden_method overrides class_name struct_
-                || List.exists supers ~f:has_or_inherits
+                ||
+                if String.equal ovr_mutant "2" then
+                  List.exists supers ~f:(fun super ->
+                      match Tenv.find_exact tenv super with
+                      | Some super_struct ->
+                          has_overridden_method overrides super super_struct
+                      | None ->
+                          false )
+                else List.exists supers ~f:has_or_inherits
             | None ->
                 false )
         in
         has_or_inherits class_name )
+
+
+  type eager_overrides =
+    { e_overridden_methods: unit Procname.Hash.t
+    ; e_classes_with_overridden_methods: unit Typ.Name.Hash.t }
+
+  let eager_cpp_overrides =
+    let cache =
+      let cache = SourceFile.Cache.create ~name:"cpp_overrides_eager" in
+      SourceFile.Cache.set_lru_mode cache ~lru_limit:(Some 16) ;
+      cache
+    in
+    let compute tenv =
+      let supers = Typ.Name.Hash.create 64 in
+      let cpp_methods =
+        Tenv.fold tenv ~init:[] ~f:(fun class_name {Struct.methods; supers= direct_supers} acc ->
+            Typ.Name.Hash.replace supers class_name direct_supers ;
+            List.fold methods ~init:acc ~f:(fun acc method_ ->
+                let proc_name = Struct.name_of_tenv_method method_ in
+                if Procname.is_cpp_method proc_name then (class_name, proc_name) :: acc else acc ) )
+      in
+      let get_supers class_name =
+        Typ.Name.Hash.find_opt supers class_name |> Option.value ~default:[]
+      in
+      let overridden_methods = Procname.Hash.create 64 in
+      let rec add_to_supers visited proc_name class_name =
+        get_supers class_name
+        |> List.fold ~init:visited ~f:(fun visited super ->
+            if Typ.Name.Set.mem super visited then visited
+            else (
+              Procname.Hash.replace overridden_methods (Procname.replace_class proc_name super) () ;
+              add_to_supers (Typ.Name.Set.add super visited) proc_name super ) )
+      in
+      List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
+          add_to_supers (Typ.Name.Set.singleton class_name) proc_name class_name |> ignore ) ;
+      let has_overridden_method = Typ.Name.Hash.create 64 in
+      List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
+          if
+            Procname.Hash.mem overridden_methods proc_name
+            && IRAttributes.load proc_name
+               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
+          then Typ.Name.Hash.replace has_overridden_method class_name true ) ;
+      let rec inherits_overridden_method visited class_name =
+        match Typ.Name.Hash.find_opt has_overridden_method class_name with
+        | Some result ->
+            result
+        | None when Typ.Name.Set.mem class_name visited ->
+            false
+        | None ->
+            let result =
+              List.exists (get_supers class_name)
+                ~f:(inherits_overridden_method (Typ.Name.Set.add class_name visited))
+            in
+            Typ.Name.Hash.replace has_overridden_method class_name result ;
+            result
+      in
+      let classes_with_overridden_methods = Typ.Name.Hash.create 64 in
+      Typ.Name.Hash.iter
+        (fun class_name _ ->
+          if inherits_overridden_method Typ.Name.Set.empty class_name then
+            Typ.Name.Hash.replace classes_with_overridden_methods class_name () )
+        supers ;
+      { e_overridden_methods= overridden_methods
+      ; e_classes_with_overridden_methods= classes_with_overridden_methods }
+    in
+    fun tenv source_file ->
+      match SourceFile.Cache.lookup cache source_file with
+      | Some overrides ->
+          overrides
+      | None ->
+          let overrides = compute tenv in
+          SourceFile.Cache.add cache source_file overrides ;
+          overrides
+
+
+  let ovr_queries = ref 0
+
+  let ovr_mismatches = ref 0
+
+  let ovr_log line =
+    match Sys.getenv "INFER_OVR_LOG" with
+    | None ->
+        ()
+    | Some path ->
+        Out_channel.with_file ~append:true path ~f:(fun oc ->
+            Out_channel.output_string oc
+              (Printf.sprintf "pid=%d queries=%d mismatches=%d %s\n"
+                 (Pid.to_int (IUnix.getpid ()))
+                 !ovr_queries !ovr_mismatches line ) )
+
+
+  (* mode E: the original eager answer; mode C: the lazy answer, checked against the eager one *)
+  let ovr_answer ~what ~source_file ~lazy_answer ~eager_answer =
+    if String.equal ovr_mutant "E" then eager_answer ()
+    else if String.equal ovr_mutant "C" then (
+      let l = lazy_answer () in
+      let e = eager_answer () in
+      incr ovr_queries ;
+      if not (Bool.equal l e) then (
+        incr ovr_mismatches ;
+        ovr_log
+          (Printf.sprintf "MISMATCH %s lazy=%b eager=%b file=%s" (what ()) l e
+             (SourceFile.to_string source_file) ) )
+      else if Int.equal (!ovr_queries land (!ovr_queries - 1)) 0 then
+        ovr_log (Printf.sprintf "OK %s file=%s" (what ()) (SourceFile.to_string source_file)) ;
+      l )
+    else lazy_answer ()
 
 
   (** whether a subclass of the static type of the receiver overrides [proc_name] *)
@@ -1146,7 +1264,11 @@ module PulseTransferFunctions = struct
       | _ ->
           proc_name
     in
-    is_overridden (cpp_overrides tenv source_file) proc_name
+    ovr_answer ~source_file
+      ~what:(fun () -> F.asprintf "Q1 %a" Procname.pp_verbose proc_name)
+      ~lazy_answer:(fun () -> is_overridden (cpp_overrides tenv source_file) proc_name)
+      ~eager_answer:(fun () ->
+        Procname.Hash.mem (eager_cpp_overrides tenv source_file).e_overridden_methods proc_name )
 
 
   (** whether the object at [receiver], the value of [receiver_exp], has exactly its static type *)
@@ -1575,9 +1697,16 @@ module PulseTransferFunctions = struct
         :: _ )
       when Procname.is_constructor callee_pname
            && Pvar.is_local pvar
-           && inherits_overridden_method tenv
-                (cpp_overrides tenv (Procdesc.get_attributes proc_desc).translation_unit)
-                class_name ->
+           &&
+           let source_file = (Procdesc.get_attributes proc_desc).translation_unit in
+           ovr_answer ~source_file
+             ~what:(fun () -> F.asprintf "Q2 %a" Typ.Name.pp class_name)
+             ~lazy_answer:(fun () ->
+               inherits_overridden_method tenv (cpp_overrides tenv source_file) class_name )
+             ~eager_answer:(fun () ->
+               Typ.Name.Hash.mem
+                 (eager_cpp_overrides tenv source_file).e_classes_with_overridden_methods class_name )
+      ->
         let addr = ValueOrigin.value arg_payload in
         if Option.is_some (PulseArithmetic.get_dynamic_type addr astate) then astate
         else
