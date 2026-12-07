@@ -2633,6 +2633,22 @@ module ProcDescBridge = struct
     |> snd |> List.rev
 
 
+  (* [.instantiated_at = "<file>:<line>:<column>"]; the file is what precedes the last two [:] *)
+  let loc_instantiated (procdecl : ProcDecl.t) =
+    let open IOption.Let_syntax in
+    let* value = List.find_map procdecl.attributes ~f:Attr.find_instantiated_at in
+    match List.rev (String.split value ~on:':') with
+    | col :: line :: (_ :: _ as rev_file) ->
+        let* line = Int.of_string_opt line in
+        let+ col = Int.of_string_opt col in
+        let file =
+          SilSourceFile.create ~check_abs_path:false (String.concat ~sep:":" (List.rev rev_file))
+        in
+        BaseLocation.{line; col; file; macro_file_opt= None; macro_line= -1}
+    | _ ->
+        None
+
+
   let attributes_of_procdecl lang decls_env ~is_defined ~definition_loc ~formals ~locals
       ~has_added_return_param (procdecl : ProcDecl.t) =
     let sourcefile = TextualDecls.source_file decls_env in
@@ -2701,6 +2717,7 @@ module ProcDescBridge = struct
     ; is_synthetic_method= has Synthetic
     ; is_bridge_method= has Bridge
     ; is_override= has Override
+    ; loc_instantiated= loc_instantiated procdecl
     ; hack_variadic_position
     ; python_args
     ; has_added_return_param

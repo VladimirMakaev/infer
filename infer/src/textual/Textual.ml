@@ -890,6 +890,18 @@ module Attr = struct
     match values with [value] when String.equal name access -> Some value | _ -> None
 
 
+  (* [.instantiated_at = "<file>:<line>:<column>"] on a template instantiation: where it is first
+     instantiated, which Pulse reports first in the trace of a copy it finds there *)
+  let instantiated_at = "instantiated_at"
+
+  let mk_instantiated_at value =
+    {name= instantiated_at; values= [value]; params= []; loc= Location.Unknown}
+
+
+  let find_instantiated_at {name; values} =
+    match values with [value] when String.equal name instantiated_at -> Some value | _ -> None
+
+
   (* the SIL [Global_var] record of a global variable, on its declaration: [.translation_unit =
      "<file>"] when the variable is defined in that translation unit, and one attribute per flag
      whose value is not the default of [Pvar.mk_global] *)

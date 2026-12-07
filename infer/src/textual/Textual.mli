@@ -342,6 +342,12 @@ module Attr : sig
 
   val find_access : t -> string option
 
+  val mk_instantiated_at : string -> t
+  (** [.instantiated_at = "<file>:<line>:<column>"] on a template instantiation: where it is first
+      instantiated ([ProcAttributes.loc_instantiated]) *)
+
+  val find_instantiated_at : t -> string option
+
   val mk_translation_unit : string -> t
   (** [.translation_unit = "<file>"] on a global's declaration: the SIL [Global_var] is defined in
       that translation unit *)

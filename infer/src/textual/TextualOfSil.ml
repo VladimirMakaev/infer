@@ -577,7 +577,8 @@ end
    RacerD and starvation (they report on no private method, and look for the callers of a protected
    C++ method), the facts clang records on a C++ procedure (Pulse copies the fields of a class
    one by one in its implicit copy and move constructors, liveness reads implicit procedures and
-   empty user constructors), and that a Java method is synthetic or a bridge (the preanalysis
+   empty user constructors, and starts the trace of a copy in a template instantiation with where
+   it is first instantiated), and that a Java method is synthetic or a bridge (the preanalysis
    inlines the calls to such a method, annotation reachability and lineage skip it) *)
 let proc_facts (attrs : ProcAttributes.t) =
   let access =
@@ -619,9 +620,14 @@ let proc_facts (attrs : ProcAttributes.t) =
     | Override ->
         attrs.is_override
   in
+  let instantiated_at =
+    Option.to_list attrs.loc_instantiated
+    |> List.map ~f:(fun ({file; line; col} : BaseLocation.t) ->
+        Attr.mk_instantiated_at (Printf.sprintf "%s:%d:%d" (SilSourceFile.to_string file) line col) )
+  in
   List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
       Option.some_if (has flag) (Attr.mk_proc_flag flag) )
-  @ access
+  @ access @ instantiated_at
 
 
 (* the declaration of a procedure, from its procdesc: a C variadic procedure is [.variadic] *)
