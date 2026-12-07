@@ -17,6 +17,10 @@ val from_java : filename:string -> Tenv.t -> Cfg.t -> unit
 (** generate a .sil file with name [filename] containing all the functions in the given cfg (Java)
 *)
 
+val record_bodiless_method : ProcAttributes.t -> unit
+(** the clang frontend records each C++ method it stores without a procdesc; the next module printed
+    declares the destructors among them of the classes it declares *)
+
 val to_string :
      lang:Textual.Lang.t
   -> ?sil_source_file:SourceFile.t

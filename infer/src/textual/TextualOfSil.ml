@@ -25,6 +25,26 @@ open Textual
     Textual must never abort the capture that requested it. *)
 exception Unsupported of string
 
+(* The destructors of C++ classes that the clang frontend stores as attributes only, without a
+   procdesc, so that the cfg TextualOfSil prints never has them: an implicit destructor, or one the
+   file declares but does not define. The analyses find a class's destructor from the class
+   (Tenv.find_cpp_destructor: [delete] skips it as an unknown call, [push_back] checks that the
+   element's is implicit), so a module declares those of the classes it declares. The other bodiless
+   methods are left out: declaring every one of them more than doubles the size of some exports, and
+   the copy and move constructor flags the analyses would read on the constructors are not applied
+   when read back. *)
+let bodiless_destructors : ProcAttributes.t list ref = ref []
+
+let record_bodiless_method (attrs : ProcAttributes.t) =
+  match attrs.proc_name with
+  | ObjC_Cpp objc_cpp
+    when SilProcname.ObjC_Cpp.is_destructor objc_cpp
+         && not (SilProcname.ObjC_Cpp.is_inner_destructor objc_cpp) ->
+      bodiless_destructors := attrs :: !bodiless_destructors
+  | _ ->
+      ()
+
+
 let unsupported fmt = F.kasprintf (fun msg -> raise (Unsupported msg)) fmt
 
 module LocationBridge = struct
@@ -2086,6 +2106,8 @@ module ModuleBridge = struct
 
   let of_sil ?sil_source_file ~sourcefile ~lang tenv cfg =
     LocationBridge.macro_files := [] ;
+    let bodiless = List.rev !bodiless_destructors in
+    bodiless_destructors := [] ;
     let env = TextualDecls.init sourcefile lang in
     let origin =
       match sil_source_file with
@@ -2282,6 +2304,50 @@ module ModuleBridge = struct
             | exception Unsupported msg ->
                 L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"
                   SilTyp.Name.pp sil_tname msg ) ;
+    (* the bodiless destructor of a class the module declares and its tenv entry lists (see
+       [bodiless_destructors]), unless the module already declares or defines it *)
+    ( if Lang.is_c lang && not (List.is_empty bodiless) then
+        let known =
+          TextualDecls.fold_procdecls env
+            ~init:
+              (List.fold decls ~init:IString.Set.empty ~f:(fun known decl ->
+                   match decl with
+                   | Proc (pdesc : ProcDesc.t) ->
+                       IString.Set.add (name_of pdesc.procdecl) known
+                   | _ ->
+                       known ) )
+            ~f:(fun known procdecl -> IString.Set.add (name_of procdecl) known)
+          |> ref
+        in
+        let is_listed class_name pname =
+          match Tenv.lookup tenv class_name with
+          | Some {SilStruct.methods} ->
+              List.exists methods ~f:(fun meth ->
+                  SilProcname.equal (SilStruct.name_of_tenv_method meth) pname )
+          | None ->
+              false
+        in
+        let scratch = Cfg.create () in
+        List.iter bodiless ~f:(fun (attrs : ProcAttributes.t) ->
+            match attrs.proc_name with
+            | ObjC_Cpp objc_cpp -> (
+                let class_name = SilProcname.ObjC_Cpp.get_class_type_name objc_cpp in
+                match TypeNameBridge.of_sil class_name with
+                | tname
+                  when Option.is_some (TextualDecls.get_struct env tname)
+                       && is_listed class_name attrs.proc_name
+                       && not (SilProcname.Hash.mem scratch attrs.proc_name) ->
+                    let pdesc = Cfg.create_proc_desc scratch attrs in
+                    Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
+                        if not (IString.Set.mem (name_of procdecl) !known) then (
+                          known := IString.Set.add (name_of procdecl) !known ;
+                          TextualDecls.declare_proc env (Decl procdecl) ) )
+                | _ ->
+                    ()
+                | exception Unsupported _ ->
+                    () )
+            | _ ->
+                () ) ) ;
     let globals =
       TextualDecls.fold_globals env ~init:[] ~f:(fun acc _ pvar -> Global pvar :: acc)
       |> List.sort ~compare:(fun a b ->
