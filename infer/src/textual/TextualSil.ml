@@ -2031,6 +2031,29 @@ module InstrBridge = struct
                     (arg, formal_typ) )
           else typed_args
         in
+        (* clang types an argument by its own expression. A const object passed where the callee
+           takes a pointer to its class, as the receiver of a method called on a const object (the
+           destructor of a const temporary), is a pointer to the const class in the native call; read
+           back it took the callee's formal, a pointer to the class without const *)
+        let own_const_class_types typed_args =
+          if Lang.is_c lang then
+            List.map2_exn typed_args textual_args
+              ~f:(fun ((arg, (formal_typ : SilTyp.t)) as typed_arg) textual_arg ->
+                match (formal_typ.desc, arg_type lang ident_types textual_arg) with
+                | ( Tptr (formal_class, Pk_pointer)
+                  , Some ({desc= Tptr (own_class, Pk_pointer)} as own_typ) )
+                  when SilTyp.is_struct formal_class
+                       && (not (SilTyp.is_const formal_class.quals))
+                       && SilTyp.equal own_class
+                            { formal_class with
+                              quals=
+                                SilTyp.mk_type_quals ~default:formal_class.quals ~is_const:true ()
+                            } ->
+                    (arg, own_typ)
+                | _ ->
+                    typed_arg )
+          else typed_args
+        in
         let args =
           match formals_types with
           | None when Lang.is_c lang ->
@@ -2098,7 +2121,9 @@ module InstrBridge = struct
               in
               match List.zip args formals_types with
               | Ok l ->
-                  own_pointer_types l |> by_value_record_types annotated_formals
+                  own_pointer_types l
+                  |> by_value_record_types annotated_formals
+                  |> own_const_class_types
               | _ ->
                   L.die UserError "the call %a has been given a wrong number of arguments"
                     (pp ~show_location:false) i )
@@ -2761,17 +2786,26 @@ module ProcDescBridge = struct
   (* the types of the idents loaded, or returned by a call, in [nodes], and of the locals and formals
      of the procedure *)
   let ident_types lang decls_env ({procdecl; nodes; params; locals} : ProcDesc.t) =
+    (* a variable declared const has a const type: [.constant] on the declaration of a variable that
+       is not a pointer qualifies its type (a pointer's own const is not read back) *)
+    let own_typ ({typ; attributes} : Typ.annotated) =
+      match typ with
+      | Ptr _ ->
+          typ
+      | _ ->
+          Typ.with_attrs (List.filter attributes ~f:Attr.is_const) typ
+    in
     let var_types =
-      List.fold locals ~init:VarName.Map.empty ~f:(fun acc (var, ({typ} : Typ.annotated)) ->
-          VarName.Map.add var typ acc )
+      List.fold locals ~init:VarName.Map.empty ~f:(fun acc (var, annotated_typ) ->
+          VarName.Map.add var (own_typ annotated_typ) acc )
     in
     let var_types =
       match procdecl.formals_types with
       | Some formals_types -> (
         match List.zip params formals_types with
         | Ok l ->
-            List.fold l ~init:var_types ~f:(fun acc (var, ({typ} : Typ.annotated)) ->
-                VarName.Map.add var typ acc )
+            List.fold l ~init:var_types ~f:(fun acc (var, annotated_typ) ->
+                VarName.Map.add var (own_typ annotated_typ) acc )
         | Unequal_lengths ->
             var_types )
       | None ->
