@@ -20,6 +20,10 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+val state_preserving_matchers : matcher list
+(** models that leave the state as it is, so that applying them must not have the effects of an
+    opaque call either *)
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 

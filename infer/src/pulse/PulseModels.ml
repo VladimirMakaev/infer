@@ -22,13 +22,27 @@ module ProcNameDispatcher = struct
       @ Basic.matchers )
 end
 
-let dispatch tenv proc_name args =
-  match ProcNameDispatcher.dispatch (tenv, proc_name) proc_name args with
-  | None ->
-      PulseModelsErlang.get_model_from_db proc_name args |> Option.map ~f:lift_model
-  | m ->
-      m
+module StatePreservingDispatcher = struct
+  let dispatch : (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.dispatcher =
+    ProcnameDispatcher.Call.make_dispatcher PulseModelsCpp.state_preserving_matchers
+end
 
+type effects = Opaque | StatePreserving
+
+let dispatch_with_effects tenv proc_name args =
+  match StatePreservingDispatcher.dispatch (tenv, proc_name) proc_name args with
+  | Some model ->
+      Some (model, StatePreserving)
+  | None ->
+      ( match ProcNameDispatcher.dispatch (tenv, proc_name) proc_name args with
+        | None ->
+            PulseModelsErlang.get_model_from_db proc_name args |> Option.map ~f:lift_model
+        | m ->
+            m )
+      |> Option.map ~f:(fun model -> (model, Opaque))
+
+
+let dispatch tenv proc_name args = dispatch_with_effects tenv proc_name args |> Option.map ~f:fst
 
 let dispatch_builtins proc_name args =
   match proc_name with
