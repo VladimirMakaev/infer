@@ -11,6 +11,106 @@ digraph cfg {
 	
 
 	 "assign.4de8aa8803f1d41c_3" -> "assign.4de8aa8803f1d41c_2" ;
+"assign_call_through_call.5ec7e2d172af3bd3_1" [label="1: Start assign_call_through_call\nFormals: \nLocals:  0$?%__sil_tmpSIL_temp_assign___n$0:Point \n  " color=yellow style=filled]
+	
+
+	 "assign_call_through_call.5ec7e2d172af3bd3_1" -> "assign_call_through_call.5ec7e2d172af3bd3_3" ;
+"assign_call_through_call.5ec7e2d172af3bd3_2" [label="2: Exit assign_call_through_call \n  " color=yellow style=filled]
+	
+
+"assign_call_through_call.5ec7e2d172af3bd3_3" [label="3:  BinaryOperatorStmt: Assign \n   n$2=_fun_make_point(1:int,2:int,&0$?%__sil_tmpSIL_temp_assign___n$0:Point*) assign_last [line 52, column 50]\n  n$3=_fun_point_ptr() [line 52, column 36]\n  n$4=*&0$?%__sil_tmpSIL_temp_assign___n$0.x:int [line 52, column 35]\n  *n$3.x:int=n$4 [line 52, column 35]\n  n$5=*&0$?%__sil_tmpSIL_temp_assign___n$0.y:int [line 52, column 35]\n  *n$3.y:int=n$5 [line 52, column 35]\n " shape="box"]
+	
+
+	 "assign_call_through_call.5ec7e2d172af3bd3_3" -> "assign_call_through_call.5ec7e2d172af3bd3_2" ;
+"assign_empty_through_pointer.9f0f6687ea59945c_1" [label="1: Start assign_empty_through_pointer\nFormals:  p:Empty*\nLocals:  0$?%__sil_tmpSIL_temp_assign___n$0:Empty \n  " color=yellow style=filled]
+	
+
+	 "assign_empty_through_pointer.9f0f6687ea59945c_1" -> "assign_empty_through_pointer.9f0f6687ea59945c_3" ;
+"assign_empty_through_pointer.9f0f6687ea59945c_2" [label="2: Exit assign_empty_through_pointer \n  " color=yellow style=filled]
+	
+
+"assign_empty_through_pointer.9f0f6687ea59945c_3" [label="3:  BinaryOperatorStmt: Assign \n   n$2=_fun_make_empty(&0$?%__sil_tmpSIL_temp_assign___n$0:Empty*) assign_last [line 65, column 59]\n  n$3=*&p:Empty* [line 65, column 55]\n  *n$3:Empty=&0$?%__sil_tmpSIL_temp_assign___n$0 [line 65, column 54]\n " shape="box"]
+	
+
+	 "assign_empty_through_pointer.9f0f6687ea59945c_3" -> "assign_empty_through_pointer.9f0f6687ea59945c_2" ;
+"assign_from_call.381eced2f1d0f7f2_1" [label="1: Start assign_from_call\nFormals:  __return_param:Point*\nLocals:  0$?%__sil_tmpSIL_temp_assign___n$3:Point s:Point \n  " color=yellow style=filled]
+	
+
+	 "assign_from_call.381eced2f1d0f7f2_1" -> "assign_from_call.381eced2f1d0f7f2_5" ;
+"assign_from_call.381eced2f1d0f7f2_2" [label="2: Exit assign_from_call \n  " color=yellow style=filled]
+	
+
+"assign_from_call.381eced2f1d0f7f2_3" [label="3:  Return Stmt \n   n$0=*&__return_param:Point* [line 41, column 3]\n " shape="box"]
+	
+
+	 "assign_from_call.381eced2f1d0f7f2_3" -> "assign_from_call.381eced2f1d0f7f2_4" ;
+"assign_from_call.381eced2f1d0f7f2_4" [label="4:  Return Stmt \n   n$1=*&s.x:int [line 41, column 3]\n  *n$0.x:int=n$1 [line 41, column 3]\n  n$2=*&s.y:int [line 41, column 3]\n  *n$0.y:int=n$2 [line 41, column 3]\n " shape="box"]
+	
+
+	 "assign_from_call.381eced2f1d0f7f2_4" -> "assign_from_call.381eced2f1d0f7f2_2" ;
+"assign_from_call.381eced2f1d0f7f2_5" [label="5:  BinaryOperatorStmt: Assign \n   n$5=_fun_make_point(1:int,2:int,&0$?%__sil_tmpSIL_temp_assign___n$3:Point*) assign_last [line 40, column 7]\n  n$6=*&0$?%__sil_tmpSIL_temp_assign___n$3.x:int [line 40, column 3]\n  *&s.x:int=n$6 [line 40, column 3]\n  n$7=*&0$?%__sil_tmpSIL_temp_assign___n$3.y:int [line 40, column 3]\n  *&s.y:int=n$7 [line 40, column 3]\n " shape="box"]
+	
+
+	 "assign_from_call.381eced2f1d0f7f2_5" -> "assign_from_call.381eced2f1d0f7f2_3" ;
+"assign_from_conditional.ce7b524e6d6402bd_1" [label="1: Start assign_from_conditional\nFormals:  c:int q:Point* __return_param:Point*\nLocals:  0$?%__sil_tmpSIL_temp_assign___n$3:Point s:Point \n  " color=yellow style=filled]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_1" -> "assign_from_conditional.ce7b524e6d6402bd_6" ;
+	 "assign_from_conditional.ce7b524e6d6402bd_1" -> "assign_from_conditional.ce7b524e6d6402bd_7" ;
+"assign_from_conditional.ce7b524e6d6402bd_2" [label="2: Exit assign_from_conditional \n  " color=yellow style=filled]
+	
+
+"assign_from_conditional.ce7b524e6d6402bd_3" [label="3:  Return Stmt \n   n$0=*&__return_param:Point* [line 47, column 3]\n " shape="box"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_3" -> "assign_from_conditional.ce7b524e6d6402bd_4" ;
+"assign_from_conditional.ce7b524e6d6402bd_4" [label="4:  Return Stmt \n   n$1=*&s.x:int [line 47, column 3]\n  *n$0.x:int=n$1 [line 47, column 3]\n  n$2=*&s.y:int [line 47, column 3]\n  *n$0.y:int=n$2 [line 47, column 3]\n " shape="box"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_4" -> "assign_from_conditional.ce7b524e6d6402bd_2" ;
+"assign_from_conditional.ce7b524e6d6402bd_5" [label="5: + \n  " ]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_5" -> "assign_from_conditional.ce7b524e6d6402bd_10" ;
+"assign_from_conditional.ce7b524e6d6402bd_6" [label="6: Prune (true branch, boolean exp) \n   n$4=*&c:int [line 46, column 7]\n  PRUNE(n$4, true); [line 46, column 7]\n " shape="invhouse"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_6" -> "assign_from_conditional.ce7b524e6d6402bd_8" ;
+"assign_from_conditional.ce7b524e6d6402bd_7" [label="7: Prune (false branch, boolean exp) \n   n$4=*&c:int [line 46, column 7]\n  PRUNE(!n$4, false); [line 46, column 7]\n " shape="invhouse"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_7" -> "assign_from_conditional.ce7b524e6d6402bd_9" ;
+"assign_from_conditional.ce7b524e6d6402bd_8" [label="8:  ConditionalStmt Branch \n   n$6=_fun_make_point(1:int,2:int,&0$?%__sil_tmpSIL_temp_assign___n$3:Point*) assign_last [line 46, column 11]\n " shape="box"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_8" -> "assign_from_conditional.ce7b524e6d6402bd_5" ;
+"assign_from_conditional.ce7b524e6d6402bd_9" [label="9:  ConditionalStmt Branch \n   n$7=*&q:Point* [line 46, column 31]\n  n$8=*n$7.x:int [line 46, column 7]\n  *&0$?%__sil_tmpSIL_temp_assign___n$3.x:int=n$8 [line 46, column 7]\n  n$9=*n$7.y:int [line 46, column 7]\n  *&0$?%__sil_tmpSIL_temp_assign___n$3.y:int=n$9 [line 46, column 7]\n " shape="box"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_9" -> "assign_from_conditional.ce7b524e6d6402bd_5" ;
+"assign_from_conditional.ce7b524e6d6402bd_10" [label="10:  BinaryOperatorStmt: Assign \n   n$10=*&0$?%__sil_tmpSIL_temp_assign___n$3.x:int [line 46, column 3]\n  *&s.x:int=n$10 [line 46, column 3]\n  n$11=*&0$?%__sil_tmpSIL_temp_assign___n$3.y:int [line 46, column 3]\n  *&s.y:int=n$11 [line 46, column 3]\n " shape="box"]
+	
+
+	 "assign_from_conditional.ce7b524e6d6402bd_10" -> "assign_from_conditional.ce7b524e6d6402bd_3" ;
+"assign_stmt_expr_through_call.1da337cac5db537e_1" [label="1: Start assign_stmt_expr_through_call\nFormals:  q:Point*\nLocals:  0$?%__sil_tmpSIL_temp_assign___n$2:Point \n  " color=yellow style=filled]
+	
+
+	 "assign_stmt_expr_through_call.1da337cac5db537e_1" -> "assign_stmt_expr_through_call.1da337cac5db537e_4" ;
+"assign_stmt_expr_through_call.1da337cac5db537e_2" [label="2: Exit assign_stmt_expr_through_call \n  " color=yellow style=filled]
+	
+
+"assign_stmt_expr_through_call.1da337cac5db537e_3" [label="3:  UnaryOperator \n   n$1=*&q:Point* [line 57, column 6]\n " shape="box"]
+	
+
+	 "assign_stmt_expr_through_call.1da337cac5db537e_3" -> "assign_stmt_expr_through_call.1da337cac5db537e_5" ;
+"assign_stmt_expr_through_call.1da337cac5db537e_4" [label="4:  BinaryOperatorStmt: Assign \n   n$4=_fun_make_point(1:int,2:int,&0$?%__sil_tmpSIL_temp_assign___n$2:Point*) assign_last [line 56, column 10]\n  n$5=*&q:Point* [line 56, column 6]\n  n$6=*&0$?%__sil_tmpSIL_temp_assign___n$2.x:int [line 56, column 5]\n  *n$5.x:int=n$6 [line 56, column 5]\n  n$7=*&0$?%__sil_tmpSIL_temp_assign___n$2.y:int [line 56, column 5]\n  *n$5.y:int=n$7 [line 56, column 5]\n " shape="box"]
+	
+
+	 "assign_stmt_expr_through_call.1da337cac5db537e_4" -> "assign_stmt_expr_through_call.1da337cac5db537e_3" ;
+"assign_stmt_expr_through_call.1da337cac5db537e_5" [label="5:  BinaryOperatorStmt: Assign \n   n$0=_fun_point_ptr() [line 55, column 4]\n  *n$0:Point=n$1 [line 55, column 3]\n " shape="box"]
+	
+
+	 "assign_stmt_expr_through_call.1da337cac5db537e_5" -> "assign_stmt_expr_through_call.1da337cac5db537e_2" ;
 "copy_init.f37e684f2f0b8514_1" [label="1: Start copy_init\nFormals:  p:WithArrays*\nLocals:  s:WithArrays \n  " color=yellow style=filled]
 	
 

@@ -223,6 +223,29 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt
 
 
+  (** whether translating [stmt], a prvalue of a C struct or union type, writes its value into the
+      destination it is given: a call writes its result there, and a conditional does on each
+      branch, by such a call or by copying the object an lvalue designates. A compound literal is
+      not such an lvalue: [cast_exprs_trans] builds it in the destination, where a discarded operand
+      in one of its initializers can write too. *)
+  let rec writes_struct_value_into_destination stmt =
+    match strip_parens stmt with
+    | `CallExpr _ | `ObjCMessageExpr _ | `PseudoObjectExpr _ ->
+        true
+    | `ConditionalOperator (_, [_; then_branch; else_branch], _) ->
+        let writes_branch = function
+          | `ImplicitCastExpr (_, [`CompoundLiteralExpr _], _, _, _) ->
+              false
+          | `ImplicitCastExpr (_, [_], _, {Clang_ast_t.cei_cast_kind= `LValueToRValue}, _) ->
+              true
+          | branch ->
+              writes_struct_value_into_destination branch
+        in
+        writes_branch then_branch && writes_branch else_branch
+    | _ ->
+        false
+
+
   (** the object and the pointer to member of [obj.*pm] or [ptr->*pm], possibly in parentheses *)
   let ptr_to_member_operands stmt =
     match strip_parens stmt with
@@ -1313,6 +1336,43 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     mk_trans_result (array_exp, typ) control
 
 
+  (** [lhs = rhs] of a C struct or union type where [rhs] is a prvalue that
+      [writes_struct_value_into_destination]. Storing [rhs] as a whole would leave the fields of
+      [lhs] unwritten, so its value is computed into a temporary and copied from there field by
+      field. The temporary keeps the value [rhs] had when it was evaluated, as [lhs] may alias its
+      operands or change them. The operands keep the control order of other assignments, [rhs] then
+      [lhs], so they are evaluated as there: [collect_controls] runs the nodes either operand
+      creates before the instructions of both. *)
+  and struct_prvalue_assign_trans trans_state_pri stmt_info sil_loc node_name typ struct_name lhs
+      rhs =
+    let context = trans_state_pri.context in
+    let procdesc = context.CContext.procdesc in
+    let trans_state' = {trans_state_pri with var_exp_typ= None} in
+    let tmp_exp =
+      let pvar = CVar_decl.mk_temp_sil_var procdesc ~name:"SIL_temp_assign___" in
+      Procdesc.append_locals procdesc [ProcAttributes.default_var_data pvar typ] ;
+      Exp.Lvar pvar
+    in
+    let res_trans_rhs = instruction {trans_state' with var_exp_typ= Some (tmp_exp, typ)} rhs in
+    let res_trans_lhs = instruction trans_state' lhs in
+    let lhs_exp = fst res_trans_lhs.return and rhs_exp = fst res_trans_rhs.return in
+    let copy_to_lhs =
+      if List.mem ~equal:Exp.equal res_trans_rhs.control.initd_exps tmp_exp then
+        CStructUtils.struct_copy context.tenv sil_loc lhs_exp tmp_exp ~typ ~struct_name
+      else []
+    in
+    let instrs =
+      if List.is_empty copy_to_lhs then
+        (* no field to copy, or [rhs] did not write the temporary: keep the whole store, which
+           still accesses [lhs] *)
+        [Sil.Store {e1= lhs_exp; typ; e2= rhs_exp; loc= sil_loc}]
+      else copy_to_lhs
+    in
+    [res_trans_rhs.control; res_trans_lhs.control; {empty_control with instrs}]
+    |> PriorityNode.compute_controls_to_parent trans_state_pri sil_loc node_name stmt_info
+    |> mk_trans_result res_trans_lhs.return
+
+
   and binaryOperator_trans ?(is_ptr_to_member_read = false) trans_state binary_operator_info
       stmt_info expr_info stmt_list =
     L.debug Capture Verbose "  BinaryOperator '%a' "
@@ -1344,6 +1404,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         [res_trans_e1.control; res_trans_e2.control; {empty_control with instrs}]
         |> PriorityNode.compute_controls_to_parent trans_state_pri sil_loc node_name stmt_info
         |> mk_trans_result res_trans_e1.return
+    | [s1; s2], Tstruct ((CStruct _ | CUnion _) as struct_name), `Assign
+      when writes_struct_value_into_destination s2 ->
+        struct_prvalue_assign_trans trans_state_pri stmt_info sil_loc node_name res_typ struct_name
+          s1 s2
     | [obj; member_ptr], _, (`PtrMemD | `PtrMemI) ->
         (* access to a data member; calls through pointers to member functions are translated in
            [cxxMemberCallExpr_trans] *)

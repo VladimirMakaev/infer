@@ -241,7 +241,7 @@ struct my_pair make_pair(int x, int y) {
 
 struct my_pair twice(int n) { return make_pair(n, n); }
 
-int FP_build_struct_after_var_init_ok() {
+int build_struct_after_var_init_ok() {
   struct my_pair p;
   p = twice(42);
   return p.x + p.y;
@@ -349,22 +349,306 @@ int FN_memset_void_wrapper_leak_bad() {
   return 0;
 }
 
-/* Known false positive, as FP_build_struct_after_var_init_ok above: `p = f()` after the
-   declaration is lowered as one store of the whole returned struct, its fields are not copied, and
-   reading one is reported as uninitialized. The same happens when f is only declared, as for a
-   helper defined in another translation unit; there the fields are unknown, not uninitialized.
-   The FP_ row disappears once the store copies the returned fields; the _bad control reads the
-   field that init_only_x_bad really leaves unset and must stay reported. */
+/* `p = f()` after the declaration copies the fields of the returned struct, also when f is only
+   declared, as for a helper defined in another translation unit, where they are unknown. */
 struct my_pair declared_only_pair(int n);
 
-int FP_assign_from_declared_only_call_ok() {
+int assign_from_declared_only_call_ok() {
   struct my_pair p;
   p = declared_only_pair(42);
   return p.x;
 }
 
-int assign_from_call_leaving_field_unset_bad() {
+/* The field init_only_x_bad leaves unset is reported once, where init_only_x_bad copies it into
+   its result; the copy then counts as written, so the caller's read is not reported again, as for
+   [struct my_pair p = init_only_x_bad(42);]. */
+int FN_assign_from_call_leaving_field_unset_bad() {
   struct my_pair p;
   p = init_only_x_bad(42);
   return p.y;
+}
+
+/* Assigning a struct-valued call or conditional to a declared variable, then passing it by value */
+static int sum_pair(struct my_pair p) { return p.x + p.y; }
+
+int assign_call_then_pass_by_value_ok() {
+  struct my_pair p;
+  p = make_pair(1, 2);
+  return sum_pair(p);
+}
+
+int assign_conditional_then_pass_by_value_ok(int c) {
+  const struct my_pair fallback = {2, 3};
+  struct my_pair p;
+  p = c ? make_pair(1, 0) : fallback;
+  return sum_pair(p);
+}
+
+int assign_in_branches_then_pass_by_value_ok(int c) {
+  const struct my_pair fallback = {2, 3};
+  struct my_pair p;
+  if (c) {
+    p = make_pair(1, 0);
+  } else {
+    p = fallback;
+  }
+  return sum_pair(p);
+}
+
+int init_conditional_then_pass_by_value_ok(int c) {
+  const struct my_pair fallback = {2, 3};
+  struct my_pair p = c ? make_pair(1, 0) : fallback;
+  return sum_pair(p);
+}
+
+int pass_conditional_by_value_ok(int c) {
+  const struct my_pair fallback = {2, 3};
+  return sum_pair(c ? make_pair(1, 0) : fallback);
+}
+
+int uninit_pass_by_value_bad() {
+  struct my_pair p;
+  return sum_pair(p);
+}
+
+int assign_conditional_partly_init_bad(int c) {
+  struct my_pair partial;
+  partial.x = 1;
+  struct my_pair p;
+  p = c ? partial : make_pair(1, 2);
+  return p.y;
+}
+
+struct pair_holder {
+  struct my_pair pair;
+  int z;
+};
+
+struct pair_holder make_holder() {
+  struct pair_holder h;
+  h.pair = make_pair(1, 2);
+  h.z = 3;
+  return h;
+}
+
+int assign_nested_struct_from_call_ok() {
+  struct pair_holder h;
+  h = make_holder();
+  return h.pair.y + h.z;
+}
+
+/* Known false positive: the value of the inner assignment is not computed into a destination, so
+   the outer assignment keeps the whole store, as for the right-hand sides below that designate an
+   object, and `p.y` is reported as uninitialized. */
+int FP_chained_assign_from_call_ok() {
+  struct my_pair p, q;
+  p = q = make_pair(1, 2);
+  return p.y + q.y;
+}
+
+/* the call reads its argument after it starts writing its result: the left-hand side must not be
+   written before the call returns */
+static struct my_pair swap_pair(struct my_pair v) { return (struct my_pair){v.y, v.x}; }
+
+int assign_call_reading_lhs_ok() {
+  struct my_pair p = {0, 1};
+  p = swap_pair(p);
+  if (p.y != 0) {
+    int* q = NULL;
+    return *q;
+  }
+  return p.x;
+}
+
+int assign_call_reading_lhs_bad() {
+  struct my_pair p = {0, 1};
+  p = swap_pair(p);
+  if (p.y == 0) {
+    int* q = NULL;
+    return *q;
+  }
+  return p.x;
+}
+
+/* an aggregate with no field to copy is still stored through the left-hand side */
+struct empty {};
+
+static struct empty make_empty() { return (struct empty){}; }
+
+struct empty declared_only_empty();
+
+void assign_empty_struct_through_null_bad() {
+  struct empty* p = NULL;
+  *p = make_empty();
+}
+
+void assign_declared_only_empty_struct_through_null_bad() {
+  struct empty* p = NULL;
+  *p = declared_only_empty();
+}
+
+/* A right-hand side that designates an object, such as a statement expression or a comma
+   expression, keeps the whole store: the fields of the left-hand side are not written, so the
+   value read from them is unknown. The left-hand side here changes that object after the
+   right-hand side has been evaluated. */
+static struct my_pair pair_src, pair_dst;
+
+static struct my_pair* clobber_pair_src() {
+  pair_src.x = 9;
+  return &pair_dst;
+}
+
+int assign_stmt_expr_value_before_lhs_effect_bad() {
+  pair_src = make_pair(0, 0);
+  *clobber_pair_src() = ({
+    pair_src = make_pair(1, 2);
+    pair_src;
+  });
+  if (pair_dst.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* Known false positive: `pair_dst.x` is unknown after the whole store */
+int FP_assign_stmt_expr_value_before_lhs_effect_ok() {
+  pair_src = make_pair(0, 0);
+  *clobber_pair_src() = ({
+    pair_src = make_pair(1, 2);
+    pair_src;
+  });
+  if (pair_dst.x == 9) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+int assign_comma_value_before_lhs_effect_bad() {
+  pair_src = make_pair(0, 0);
+  *clobber_pair_src() = ((void)0, pair_src = make_pair(1, 2));
+  if (pair_dst.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+int assign_stmt_expr_value_before_branching_lhs_effect_bad(int c) {
+  pair_src = make_pair(0, 0);
+  *(c ? clobber_pair_src() : clobber_pair_src()) = ({
+    pair_src = make_pair(1, 2);
+    pair_src;
+  });
+  if (pair_dst.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* the right-hand side is evaluated first, as in other assignments */
+static int lookup_flag;
+
+static struct my_pair lookup_dst;
+
+static struct my_pair* lookup_pair() { return lookup_flag ? NULL : &lookup_dst; }
+
+static struct my_pair make_pair_setting_flag() {
+  lookup_flag = 1;
+  return make_pair(1, 2);
+}
+
+void assign_call_rhs_before_lhs_bad() {
+  lookup_flag = 0;
+  *lookup_pair() = make_pair_setting_flag();
+}
+
+/* a discarded comma operand does not supply the value, also in a conditional branch; the comma
+   expression keeps the whole store, as above */
+static struct my_pair comma_dst;
+
+int assign_comma_discarded_call_bad() {
+  struct my_pair value = {1, 2};
+  comma_dst = (make_pair(9, 2), value);
+  if (comma_dst.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* Known false positive: `comma_dst.x` is unknown after the whole store */
+int FP_assign_comma_discarded_call_ok() {
+  struct my_pair value = {1, 2};
+  comma_dst = (make_pair(9, 2), value);
+  if (comma_dst.x == 9) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+int assign_conditional_comma_branch_bad() {
+  volatile int c = 1;
+  struct my_pair value = {1, 2};
+  comma_dst = c ? (make_pair(9, 2), value) : make_pair(8, 2);
+  if (comma_dst.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* Known false positive: `comma_dst.x` is unknown after the whole store */
+int FP_assign_conditional_comma_branch_ok() {
+  volatile int c = 1;
+  struct my_pair value = {1, 2};
+  comma_dst = c ? (make_pair(9, 2), value) : make_pair(8, 2);
+  if (comma_dst.x == 9) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* copying a partly initialized object is allowed; only reading its unset field is not */
+int assign_comma_partly_init_object_ok() {
+  struct my_pair partial;
+  struct my_pair* p = &partial;
+  struct my_pair dst = {0, 0};
+  p->x = 1;
+  dst = ((void)0, *p);
+  return dst.x;
+}
+
+/* a compound literal in a conditional branch is built in the destination, where the discarded
+   operand of a comma in one of its initializers would write: the conditional keeps the whole
+   store, as above */
+static struct pair_holder holder_dst;
+
+int assign_conditional_literal_comma_member_bad() {
+  volatile int c = 1;
+  struct my_pair value = {1, 2};
+  holder_dst =
+      c ? (struct pair_holder){.pair = (make_pair(9, 2), value), .z = 0} : make_holder();
+  if (holder_dst.pair.x == 1) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
+}
+
+/* Known false positive: `holder_dst.pair.x` is unknown after the whole store */
+int FP_assign_conditional_literal_comma_member_ok() {
+  volatile int c = 1;
+  struct my_pair value = {1, 2};
+  holder_dst =
+      c ? (struct pair_holder){.pair = (make_pair(9, 2), value), .z = 0} : make_holder();
+  if (holder_dst.pair.x == 9) {
+    int* q = NULL;
+    return *q;
+  }
+  return 0;
 }
