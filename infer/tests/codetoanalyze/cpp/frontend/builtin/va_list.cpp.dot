@@ -1,0 +1,97 @@
+/* @generated */
+digraph cfg {
+"construct#lookalike#1670835394195.79afb5b3cf5c7c99_1" [label="1: Start lookalike::construct\nFormals: \nLocals:  t:lookalike::__va_list_tag \n  " color=yellow style=filled]
+	
+
+	 "construct#lookalike#1670835394195.79afb5b3cf5c7c99_1" -> "construct#lookalike#1670835394195.79afb5b3cf5c7c99_5" ;
+"construct#lookalike#1670835394195.79afb5b3cf5c7c99_2" [label="2: Exit lookalike::construct \n  " color=yellow style=filled]
+	
+
+"construct#lookalike#1670835394195.79afb5b3cf5c7c99_3" [label="3:  Return Stmt \n   n$0=*&t.x:int [line 37, column 10]\n " shape="box"]
+	
+
+	 "construct#lookalike#1670835394195.79afb5b3cf5c7c99_3" -> "construct#lookalike#1670835394195.79afb5b3cf5c7c99_4" ;
+"construct#lookalike#1670835394195.79afb5b3cf5c7c99_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 37, column 3]\n " shape="box"]
+	
+
+	 "construct#lookalike#1670835394195.79afb5b3cf5c7c99_4" -> "construct#lookalike#1670835394195.79afb5b3cf5c7c99_2" ;
+"construct#lookalike#1670835394195.79afb5b3cf5c7c99_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(t:lookalike::__va_list_tag); [line 36, column 3]\n  n$1=_fun_lookalike::__va_list_tag::__va_list_tag(&t:lookalike::__va_list_tag*) [line 36, column 17]\n " shape="box"]
+	
+
+	 "construct#lookalike#1670835394195.79afb5b3cf5c7c99_5" -> "construct#lookalike#1670835394195.79afb5b3cf5c7c99_3" ;
+"construct_in_buffer#1356766825053.83b3fef2ce0041bd_1" [label="1: Start construct_in_buffer\nFormals:  buffer:void*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "construct_in_buffer#1356766825053.83b3fef2ce0041bd_1" -> "construct_in_buffer#1356766825053.83b3fef2ce0041bd_3" ;
+"construct_in_buffer#1356766825053.83b3fef2ce0041bd_2" [label="2: Exit construct_in_buffer \n  " color=yellow style=filled]
+	
+
+"construct_in_buffer#1356766825053.83b3fef2ce0041bd_3" [label="3:  CXXNewExpr \n   n$0=*&buffer:void* [line 26, column 47]\n  n$1=_fun___placement_new((sizeof(t=void;nullable=false) * 1):unsigned long,n$0:void*) [line 26, column 42]\n " shape="box"]
+	
+
+"first_int#14838664527921725130.a6c787ad6137f47f_1" [label="1: Start first_int\nFormals:  n:int\nLocals:  x:int args:void[1*24] \n  " color=yellow style=filled]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_1" -> "first_int#14838664527921725130.a6c787ad6137f47f_8" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_2" [label="2: Exit first_int \n  " color=yellow style=filled]
+	
+
+"first_int#14838664527921725130.a6c787ad6137f47f_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 17, column 10]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_3" -> "first_int#14838664527921725130.a6c787ad6137f47f_4" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 17, column 3]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_4" -> "first_int#14838664527921725130.a6c787ad6137f47f_2" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_5" [label="5:  Call _fun___builtin_va_end \n   n$1=_fun___builtin_va_end(&args:void*) [line 16, column 3]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_5" -> "first_int#14838664527921725130.a6c787ad6137f47f_3" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(x:int); [line 15, column 3]\n  n$2=_fun___builtin_va_arg(&args:void*) [line 15, column 11]\n  *&x:int=n$2 [line 15, column 3]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_6" -> "first_int#14838664527921725130.a6c787ad6137f47f_5" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_7" [label="7:  Call _fun___builtin_va_start \n   n$3=_fun___builtin_va_start(&args:void*,&n:int&) [line 14, column 3]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_7" -> "first_int#14838664527921725130.a6c787ad6137f47f_6" ;
+"first_int#14838664527921725130.a6c787ad6137f47f_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(args:void[1*24]); [line 13, column 3]\n " shape="box"]
+	
+
+	 "first_int#14838664527921725130.a6c787ad6137f47f_8" -> "first_int#14838664527921725130.a6c787ad6137f47f_7" ;
+"Args#Args#{12875413324172271225}.0348c61b7a0e582c_1" [label="1: Start Args::Args\nFormals:  this:Args*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Args#Args#{12875413324172271225}.0348c61b7a0e582c_1" -> "Args#Args#{12875413324172271225}.0348c61b7a0e582c_5" ;
+"Args#Args#{12875413324172271225}.0348c61b7a0e582c_2" [label="2: Exit Args::Args \n  " color=yellow style=filled]
+	
+
+"Args#Args#{12875413324172271225}.0348c61b7a0e582c_3" [label="3:  Constructor Init \n   n$1=*&this:Args* [line 23, column 12]\n " shape="box"]
+	
+
+	 "Args#Args#{12875413324172271225}.0348c61b7a0e582c_3" -> "Args#Args#{12875413324172271225}.0348c61b7a0e582c_4" ;
+"Args#Args#{12875413324172271225}.0348c61b7a0e582c_4" [label="4:  Constructor Init \n   *n$1.count:int=0 [line 23, column 12]\n " shape="box"]
+	
+
+	 "Args#Args#{12875413324172271225}.0348c61b7a0e582c_4" -> "Args#Args#{12875413324172271225}.0348c61b7a0e582c_2" ;
+"Args#Args#{12875413324172271225}.0348c61b7a0e582c_5" [label="5:  Constructor Init \n   n$2=*&this:Args* [line 23, column 3]\n " shape="box"]
+	
+
+	 "Args#Args#{12875413324172271225}.0348c61b7a0e582c_5" -> "Args#Args#{12875413324172271225}.0348c61b7a0e582c_3" ;
+"__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_1" [label="1: Start lookalike::__va_list_tag::__va_list_tag\nFormals:  this:lookalike::__va_list_tag*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_1" -> "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_3" ;
+"__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_2" [label="2: Exit lookalike::__va_list_tag::__va_list_tag \n  " color=yellow style=filled]
+	
+
+"__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_3" [label="3:  Constructor Init \n   n$1=*&this:lookalike::__va_list_tag* [line 32, column 21]\n " shape="box"]
+	
+
+	 "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_3" -> "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_4" ;
+"__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_4" [label="4:  Constructor Init \n   *n$1.x:int=0 [line 32, column 21]\n " shape="box"]
+	
+
+	 "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_4" -> "__va_list_tag#__va_list_tag#looka.04d7b300c8e85412_2" ;
+}
