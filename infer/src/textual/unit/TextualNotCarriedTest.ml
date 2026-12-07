@@ -12,7 +12,8 @@
    - every listed member exists in IR or IBase;
    - the read side builds no SIL record as [{X.default with ...}], and a field it leaves to its
      default through [TextualNotCarried.kept] is listed;
-   - a field the print side binds to [_] in a SIL record pattern is listed;
+   - a field the print side (TextualOfSil and TextualSilCoverage, which takes every exposed SIL
+     type apart with a complete pattern) binds to [_] in a SIL record pattern is listed;
    - a field listed as [Missing] of a record the read side builds is left to its default there, and
      a listed field of a record the print side takes apart with a pattern is bound to [_] there. *)
 
@@ -248,6 +249,7 @@ let check () =
   let print = {defaulted= []; built= []; from_default= []; underscore= []; taken_apart= []} in
   collect (cmt ".." "Textuallib" "TextualSil") read ~read_side:true ;
   collect (cmt ".." "Textuallib" "TextualOfSil") print ~read_side:false ;
+  collect (cmt ".." "Textuallib" "TextualSilCoverage") print ~read_side:false ;
   let listed (typ, member) = TextualNotCarried.mem ~typ ~member in
   let decl = declared () in
   report "listed members that IR and IBase do not declare"
@@ -301,5 +303,5 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
     read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none
     read side builds 32 SIL record types, leaves 18 fields to a default
-    print side takes apart 19 SIL record types
+    print side takes apart 48 SIL record types
     |}]

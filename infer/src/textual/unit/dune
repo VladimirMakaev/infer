@@ -15,5 +15,6 @@
    ; the typed trees TextualNotCarriedTest reads
    ../.Textuallib.objs/byte/textuallib__TextualSil.cmt
    ../.Textuallib.objs/byte/textuallib__TextualOfSil.cmt
+   ../.Textuallib.objs/byte/textuallib__TextualSilCoverage.cmt
    (glob_files ../../IR/.IR.objs/byte/*.cmt)
    (glob_files ../../base/.IBase.objs/byte/*.cmt))))
