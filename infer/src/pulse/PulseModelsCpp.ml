@@ -30,14 +30,25 @@ let mul_overflow = binop_overflow_common (Mult None)
 
 let sub_overflow = binop_overflow_common (MinusA None)
 
+(* [::delete] uses the global deallocation function even when the class declares its own *)
+let class_deallocation form ({call_flags} : model_data) =
+  Some (form, CallFlags.is_global_delete_call call_flags)
+
+
 let delete deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate
+ fun model_data astate ->
+  Basic.free_or_delete
+    ?class_deallocation:(class_deallocation `Scalar model_data)
+    `Delete CppDelete deleted_arg model_data astate
 
 
 (* NOTE: [new\[\]] is not yet modelled as allocating an array of objects hence why this model
    deletes only the root address *)
 let delete_array deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
+ fun model_data astate ->
+  Basic.free_or_delete
+    ?class_deallocation:(class_deallocation `Array model_data)
+    `Delete CppDeleteArray deleted_arg model_data astate
 
 
 let new_ type_exp =
@@ -5156,10 +5167,41 @@ let nullable_model args : model =
       (results, non_disj)
 
 
+(* A direct call to the global deallocation function, e.g. from the deallocation function of a
+   class, releases the storage and runs no destructor. As an unknown call it would forget everything
+   reachable from the object. A program's own replacement is analyzed instead. *)
+let global_operator_delete invalidation args : model =
+ fun ({analysis_data; path; location; ret; callee_procname; call_flags} as model_data) astate
+     non_disj ->
+  match args with
+  | storage :: _
+    when not
+           (Option.exists (IRAttributes.load callee_procname) ~f:(fun attributes ->
+                attributes.ProcAttributes.is_defined ) ) ->
+      (* e.g. after [this->~T()]: the storage may hold an object destroyed in place *)
+      Basic.free_or_delete ~storage_only:true `Free invalidation storage model_data astate non_disj
+  | _ ->
+      (* not dispatched again: that would match this model again *)
+      let actuals =
+        List.map args ~f:(fun {FuncArg.arg_payload; typ} ->
+            (ValueOrigin.addr_hist arg_payload, typ) )
+      in
+      let formals_opt =
+        Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+      in
+      let results, non_disj, _contradiction, _call_status =
+        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+          ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+      in
+      (results, non_disj)
+
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array
+  ; -"operator_delete" &++> global_operator_delete CppDelete
+  ; -"operator_delete[]" &++> global_operator_delete CppDeleteArray ]
 
 
 let map_matchers =

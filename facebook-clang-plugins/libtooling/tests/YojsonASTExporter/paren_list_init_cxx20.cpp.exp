@@ -414,6 +414,7 @@
             "is_constexpr" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         )>
       ],

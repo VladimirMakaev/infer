@@ -35,8 +35,22 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also carries the
+            [trivial_destructor] and [global_delete] marks below, so that the layout of call flags
+            does not change. *) }
 [@@deriving compare, equal, hash, normalize]
+
+let trivial_destructor = {Annot.class_name= "__infer_trivial_destructor"; parameters= []}
+
+let is_trivial_destructor_call {cf_caller_ret_annots} =
+  List.exists cf_caller_ret_annots ~f:(Annot.equal trivial_destructor)
+
+
+let global_delete = {Annot.class_name= "__infer_global_delete"; parameters= []}
+
+let is_global_delete_call {cf_caller_ret_annots} =
+  List.exists cf_caller_ret_annots ~f:(Annot.equal global_delete)
+
 
 let pp f
     ({ cf_assign_last_arg

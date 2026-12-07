@@ -257,6 +257,13 @@ let is_cpp_move_ctor method_decl =
       false
 
 
+let is_cpp_trivial_destructor = function
+  | Clang_ast_t.CXXDestructorDecl (_, _, _, _, {xmdi_is_trivial_destructor}) ->
+      xmdi_is_trivial_destructor
+  | _ ->
+      false
+
+
 let cpp_constructor_is_nothrow = function
   | Clang_ast_t.CXXConstructorDecl (_, _, _, _, {xmdi_constructor_is_nothrow}) ->
       xmdi_constructor_is_nothrow

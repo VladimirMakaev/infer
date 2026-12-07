@@ -39,21 +39,21 @@ int rebind_and_read(Iterator it, Vector& vec) {
   return *it;
 }
 
-// Reallocation and clear report through a call. With no invalidating event, a
-// past-end iterator is checked only where it is read inline, not in a callee.
+// Reallocation and clear already report through a call. A valid past-end
+// position also requires a check when there is no invalidating event.
 int grow_before_helper_bad() {
   Vector vec{7};
   auto end = vec.end();
   vec.reserve(2);
   return read(end);
 }
-int FN_noop_reserve_before_helper_bad() {
+int noop_reserve_before_helper_bad() {
   Vector vec{7};
   auto end = vec.end();
   vec.reserve(1);
   return read(end);
 }
-int FN_end_through_helper_bad() {
+int end_through_helper_bad() {
   Vector vec{7};
   return read(vec.end());
 }
@@ -73,25 +73,25 @@ int grow_inline_bad() {
   vec.reserve(2);
   return *end;
 }
-int FN_end_two_helpers_bad() {
+int end_two_helpers_bad() {
   Vector vec{7};
   return read_twice_removed(vec.end());
 }
-int FN_end_separate_tu_bad() {
+int end_separate_tu_bad() {
   Vector vec{7};
   return read_separate(vec.end());
 }
-int FN_end_const_reference_bad() {
+int end_const_reference_bad() {
   Vector vec{7};
   auto end = vec.end();
   return read_reference(end);
 }
-int FN_copied_end_through_helper_bad() {
+int copied_end_through_helper_bad() {
   Vector vec{7};
   auto end = copy(vec.end());
   return read(end);
 }
-int FN_increment_end_through_helper_bad() {
+int increment_end_through_helper_bad() {
   Vector vec{7};
   return increment_and_read(vec.end());
 }
@@ -101,13 +101,13 @@ int offset_back_to_end_inline_bad() {
   ++it;
   return *it;
 }
-int FN_offset_back_to_end_through_helper_bad() {
+int offset_back_to_end_through_helper_bad() {
   Vector vec{7};
   auto it = vec.end() - 1;
   ++it;
   return read(it);
 }
-int FN_guarded_end_through_helper_bad() {
+int guarded_end_through_helper_bad() {
   Vector vec{7};
   return read_guarded(vec.end(), true);
 }
@@ -211,5 +211,46 @@ int read_map(std::map<int, int>::iterator it) { return it->second; }
 int map_begin_through_helper_ok() {
   std::map<int, int> values{{1, 7}};
   return read_map(values.begin());
+}
+
+// Like std::advance and std::prev on a bidirectional iterator.
+template <typename It> void step(It& it, long n) {
+  if (n >= 0) {
+    for (; n > 0; --n)
+      ++it;
+  } else {
+    for (; n < 0; ++n)
+      --it;
+  }
+}
+template <typename It> It step_back(It it, long n) {
+  step(it, -n);
+  return it;
+}
+// Like the position helper of libc++'s list, which requires n <= size: the path that steps forward
+// from end() runs only when size - n is negative, so whether it does depends on n (latent here).
+std::list<int>::iterator position(std::list<int>& values, long n) {
+  long size = (long)values.size();
+  if (n <= size / 2) {
+    auto it = values.begin();
+    step(it, n);
+    return it;
+  }
+  return step_back(values.end(), size - n);
+}
+void position_in_range_ok(std::list<int>& values, long n) {
+  if (n >= 0 && n < (long)values.size()) {
+    position(values, n);
+  }
+}
+void step_forward_from_end_bad() {
+  std::list<int> values{7};
+  auto it = values.end();
+  step(it, 1);
+}
+// step_back negates the count: here it steps forward from end().
+void step_back_by_negative_count_from_end_bad() {
+  std::list<int> values{7};
+  step_back(values.end(), -1);
 }
 } // namespace vector_end_call

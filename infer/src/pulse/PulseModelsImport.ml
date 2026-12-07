@@ -312,12 +312,20 @@ module Basic = struct
     PulseOperations.write_id ret_id ret_value astate |> ok_continue
 
 
-  let call_destructor ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
+  let call_destructor ?class_name ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
    fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
        non_disj ->
-    (* TODO: lookup dynamic type; currently not set in C++, should update model of [new] *)
-    match typ.Typ.desc with
-    | Typ.Tptr ({desc= Tstruct class_name}, _) -> (
+    let class_name =
+      match (class_name, typ.Typ.desc) with
+      | Some _, _ ->
+          class_name
+      | None, Typ.Tptr ({desc= Tstruct class_name}, _) ->
+          Some class_name
+      | None, _ ->
+          None
+    in
+    match class_name with
+    | Some class_name -> (
       match Tenv.find_cpp_destructor analysis_data.tenv class_name with
       | None ->
           Logging.d_printfln "No destructor found for class %a@\n" Typ.Name.pp class_name ;
@@ -332,11 +340,167 @@ module Basic = struct
           let callflags : CallFlags.t = {CallFlags.default with cf_injected_destructor= true} in
           dispatch_call_eval_args analysis_data path ret exp [deleted_arg] location callflags astate
             non_disj (Some destructor) )
-    | _ ->
+    | None ->
         Logging.d_printfln "Object being deleted is not a pointer to a class, got '%a' instead@\n"
           (Typ.pp_desc (Pp.html Black))
           typ.Typ.desc ;
         (ok_continue astate, non_disj)
+
+
+  let destructor_is_virtual tenv class_name =
+    Tenv.find_cpp_destructor tenv class_name
+    |> Option.bind ~f:IRAttributes.load
+    |> Option.exists ~f:(fun attributes -> attributes.ProcAttributes.is_cpp_virtual)
+
+
+  (** The class whose destructor and deallocation function deleting [deleted_addr] of static type
+      [typ] runs: the dynamic type when it is known and the destructor of the static type is
+      virtual, so that the final overrider of the destructor and the deallocation function of the
+      same class run together, else the static type. *)
+  let class_of_deleted_object tenv deleted_addr (typ : Typ.t) astate =
+    match typ.desc with
+    | Tptr ({desc= Tstruct static_class}, _) -> (
+      match PulseArithmetic.get_dynamic_type deleted_addr astate with
+      | Some {typ= {desc= Tstruct dynamic_class}}
+        when (not (Typ.Name.equal dynamic_class static_class))
+             && destructor_is_virtual tenv static_class ->
+          Some dynamic_class
+      | _ ->
+          Some static_class )
+    | _ ->
+        None
+
+
+  type class_deallocation = Global | Selected of Procname.t | Unsupported
+
+  (** The deallocation function that deleting an object of class [class_name] runs, when the
+      selection is unambiguous without knowing the alignment of the class: the nearest class that
+      declares [operator delete] (with [~array]: [operator delete[]]), breadth-first as a class
+      hides the functions of its bases, declares exactly one usual one and it takes only the
+      pointer. A class may also declare forms with a size, an alignment or a destroying tag, which
+      clang selects depending on the class: those selections are [Unsupported]. Placement forms,
+      with a class parameter after the pointer, are never selected by a delete expression. *)
+  let find_class_deallocation tenv ~array class_name =
+    (* clang procnames spell the operator with an underscore *)
+    let name = if array then "operator_delete[]" else "operator_delete" in
+    let is_placement pname =
+      match Procname.get_parameters pname with
+      | _ :: rest ->
+          List.exists rest ~f:(function
+            | Procname.Parameter.ClangParameter (Some _) ->
+                true
+            | _ ->
+                false )
+      | [] ->
+          false
+    in
+    let declared class_name =
+      Tenv.lookup tenv class_name
+      |> Option.value_map ~default:[] ~f:(fun (struct_ : Struct.t) ->
+          List.filter_map struct_.methods ~f:(fun method_ ->
+              let pname = Struct.name_of_tenv_method method_ in
+              Option.some_if
+                (String.equal (Procname.get_method pname) name && not (is_placement pname))
+                pname ) )
+    in
+    let rec nearest visited = function
+      | [] ->
+          []
+      | class_name :: rest when List.mem visited class_name ~equal:Typ.Name.equal ->
+          nearest visited rest
+      | class_name :: rest -> (
+        match declared class_name with
+        | [] ->
+            let supers =
+              Tenv.lookup tenv class_name
+              |> Option.value_map ~default:[] ~f:(fun (struct_ : Struct.t) -> struct_.supers)
+            in
+            nearest (class_name :: visited) (rest @ supers)
+        | found ->
+            found )
+    in
+    match nearest [] [class_name] with
+    | [] ->
+        Global
+    | [deallocation] -> (
+      match Procname.get_parameters deallocation with
+      | [Procname.Parameter.ClangParameter None] ->
+          Selected deallocation
+      | _ ->
+          Unsupported )
+    | _ :: _ :: _ ->
+        Unsupported
+
+
+  (** The clang plugin exports the mangled name of a function as the decimal FNV-1a hash of it (see
+      [fnv64Hash] in facebook-clang-plugins), and procnames carry that. *)
+  let clang_mangled_name s =
+    String.fold s ~init:0xcbf29ce484222325L ~f:(fun hash c ->
+        Stdlib.Int64.mul
+          (Stdlib.Int64.logxor hash (Stdlib.Int64.of_int (Char.to_int c)))
+          0x100000001b3L )
+    |> Printf.sprintf "%Lu"
+
+
+  (** A replacement of the global deallocation function that the program defines, the form with the
+      size first, as a delete expression on a complete type selects it (Itanium mangling) *)
+  let find_global_replacement ~array =
+    let name =
+      QualifiedCppName.of_qual_string (if array then "operator_delete[]" else "operator_delete")
+    in
+    let mangled_names = if array then ["_ZdaPvm"; "_ZdaPv"] else ["_ZdlPvm"; "_ZdlPv"] in
+    List.find_map mangled_names ~f:(fun mangled ->
+        let mangled = clang_mangled_name mangled in
+        let pname = Procname.C Procname.C.(c name ~mangled Typ.NoTemplate) in
+        Option.some_if
+          (Option.exists (IRAttributes.load pname) ~f:(fun attributes ->
+               attributes.ProcAttributes.is_defined ) )
+          pname )
+
+
+  (** After the destructor, what the deallocation function selected for deleting [deleted_arg] does:
+      run it when it is known, approximate a selection that is not modelled by an unknown effect on
+      the object (as a call to an unknown function would), and do nothing for the global function
+      unless the program replaces it. [~global] for [::delete]. *)
+  let call_class_deallocation ~array ~global ~class_name ({FuncArg.arg_payload} as deleted_arg) :
+      model =
+   fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
+       non_disj ->
+    let deleted_addr, deleted_hist = ValueOrigin.addr_hist arg_payload in
+    let call deallocation =
+      L.d_printfln "Deallocation function %a" Procname.pp deallocation ;
+      let size_arg () =
+        { FuncArg.arg_payload= ValueOrigin.unknown (AbstractValue.mk_fresh (), ValueHistory.epoch)
+        ; typ= Typ.mk (Tint IULong)
+        ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+      in
+      let args =
+        if Int.equal (List.length (Procname.get_parameters deallocation)) 2 then
+          [deleted_arg; size_arg ()]
+        else [deleted_arg]
+      in
+      dispatch_call_eval_args analysis_data path ret (Exp.Const (Cfun deallocation)) args location
+        CallFlags.default astate non_disj (Some deallocation)
+    in
+    let selection =
+      if global then Global
+      else
+        Option.value_map class_name ~default:Global
+          ~f:(find_class_deallocation analysis_data.tenv ~array)
+    in
+    match selection with
+    | Selected deallocation ->
+        call deallocation
+    | Unsupported ->
+        L.d_printfln "Deallocation function not modelled, unknown effect on the object" ;
+        ( ok_continue (AbductiveDomain.apply_unknown_effect deleted_hist deleted_addr astate)
+        , non_disj )
+    | Global -> (
+      match find_global_replacement ~array with
+      | Some replacement ->
+          call replacement
+      | None ->
+          (ok_continue astate, non_disj) )
 
 
   let match_args_of_single_proc comparator actuals (proc : Procname.t) : bool =
@@ -395,7 +559,7 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
-  let free_or_delete operation invalidation
+  let free_or_delete ?class_deallocation ?(storage_only = false) operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
     let ((deleted_addr, deleted_hist) as deleted_access) =
@@ -411,14 +575,45 @@ module Basic = struct
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
       let<**> astate =
-        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+        Sat
+          (PulseOperations.check_addr_access path
+             ?must_be_valid_reason:(Option.some_if storage_only Invalidation.CppStorageOnly)
+             NoAccess location deleted_access astate )
       in
       let astates, non_disj =
         match operation with
         | `Free ->
             (ok_continue astate, non_disj)
-        | `Delete ->
-            call_destructor deleted_arg model_data astate non_disj
+        | `Delete -> (
+          match class_deallocation with
+          | None ->
+              call_destructor deleted_arg model_data astate non_disj
+          | Some (form, global) ->
+              let array = match form with `Array -> true | `Scalar -> false in
+              let class_name =
+                class_of_deleted_object model_data.analysis_data.tenv deleted_addr
+                  deleted_arg.FuncArg.typ astate
+              in
+              let outcomes, non_disj =
+                call_destructor ?class_name deleted_arg model_data astate non_disj
+              in
+              List.fold outcomes ~init:([], non_disj) ~f:(fun (prior, non_disj) outcome ->
+                  let more, non_disj =
+                    match outcome with
+                    | Ok (ContinueProgram astate) ->
+                        call_class_deallocation ~array ~global ~class_name deleted_arg model_data
+                          astate non_disj
+                    | Recoverable (ContinueProgram astate, errors) ->
+                        let more, non_disj =
+                          call_class_deallocation ~array ~global ~class_name deleted_arg model_data
+                            astate non_disj
+                        in
+                        ( List.map more ~f:(fun state -> PulseResult.append_errors errors state)
+                        , non_disj )
+                    | _ ->
+                        ([outcome], non_disj)
+                  in
+                  (prior @ more, non_disj) ) )
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in

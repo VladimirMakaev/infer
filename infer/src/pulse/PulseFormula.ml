@@ -324,7 +324,52 @@ let and_equal_string_concat v x y formula =
     formula ~add_term:false
 
 
-let prune_atom ~depth atom (formula, new_eqs) ~add_term =
+(** Re-express the variables of [atom] through the linear equations of [phi] by the variables those
+    equations define: from [n = v + size], [v] becomes [n - size]. Normalization keeps the newest
+    value of an equation on its right-hand side, e.g. a count that a caller computed from its inputs
+    and passed to a callee, and solves for the oldest one, typically an input. A summary keeps only
+    the conditions about values of its precondition, so the condition of a callee path on the
+    computed count would be dropped, typically once the callee fixes the count to a constant, and
+    the path would look independent of the caller's inputs. Used for the paths that carry a
+    past-the-end requirement only (see [and_callee_formula]). *)
+let express_by_simpler_variables (phi : Formula.t) atom =
+  let definition v =
+    match Var.Map.find_opt v phi.linear_eqs_occurrences with
+    | None ->
+        None
+    | Some keys ->
+        Var.Set.fold
+          (fun key definition_opt ->
+            match definition_opt with
+            | Some _ ->
+                definition_opt
+            | None -> (
+              match Var.Map.find_opt key phi.linear_eqs with
+              | Some l when not (Var.equal key v) ->
+                  (* [key = l], i.e. [l - key = 0], solved for [v] *)
+                  let l_minus_key = LinArith.subtract l (LinArith.of_var key) in
+                  LinArith.get_coefficient v l_minus_key
+                  |> Option.map ~f:(fun coeff -> LinArith.pivot (v, coeff) l_minus_key)
+              | _ ->
+                  None ) )
+          keys None
+  in
+  let changed = ref false in
+  let atom' =
+    Atom.subst_variables atom ~f:(fun v ->
+        match definition v with
+        | Some l ->
+            changed := true ;
+            LinSubst l
+        | None ->
+            VarSubst v )
+  in
+  if not !changed then [atom]
+  else
+    match Atom.eval ~is_neq_zero:(fun _ -> false) atom' with Sat atoms -> atoms | Unsat _ -> [atom]
+
+
+let prune_atom ?(express_by_simpler = false) ~depth atom (formula, new_eqs) ~add_term =
   (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
   Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula ;
   let* normalized_atoms = Formula.Normalizer.normalize_atom formula.phi atom in
@@ -334,7 +379,13 @@ let prune_atom ~depth atom (formula, new_eqs) ~add_term =
   in
   let conditions =
     List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
-        add_condition (atom, depth) conditions )
+        (* the conditions of callees decide whether an issue is latent, see [is_manifest] *)
+        let atoms =
+          if express_by_simpler && depth > 0 then express_by_simpler_variables formula.phi atom
+          else [atom]
+        in
+        List.fold atoms ~init:conditions ~f:(fun conditions atom ->
+            add_condition (atom, depth) conditions ) )
   in
   let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
   (formula, new_eqs)
@@ -587,7 +638,8 @@ let and_fold_subst_variables formula0 ~up_to_f:formula_foreign ~init ~f:f_var =
   (acc, formula, new_eqs)
 
 
-let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var =
+let and_conditions_fold_subst_variables ?express_by_simpler phi0 ~up_to_f:phi_foreign ~init ~f:f_var
+    =
   Debug.p "START and_conditions_fold_subst_variables" ;
   let f_subst acc v =
     let acc', v' = f_var acc v in
@@ -603,7 +655,8 @@ let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var
       ~f:(fun (acc_f, phi_new_eqs) (atom_foreign, depth) ->
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
         let phi_new_eqs =
-          prune_atom ~depth:(depth + 1) atom phi_new_eqs ~add_term:true |> sat_value_exn
+          prune_atom ?express_by_simpler ~depth:(depth + 1) atom phi_new_eqs ~add_term:true
+          |> sat_value_exn
         in
         (acc_f, phi_new_eqs) )
   in
@@ -1293,9 +1346,9 @@ let subst_find_or_new ~default subst addr_callee =
       (subst, fst addr_hist_caller)
 
 
-let and_callee_formula ~default ~subst formula ~callee:formula_callee =
+let and_callee_formula ?express_by_simpler ~default ~subst formula ~callee:formula_callee =
   let* subst, formula, new_eqs =
-    and_conditions_fold_subst_variables formula ~up_to_f:formula_callee
+    and_conditions_fold_subst_variables ?express_by_simpler formula ~up_to_f:formula_callee
       ~f:(subst_find_or_new ~default) ~init:subst
   in
   let+ subst, formula, new_eqs' =

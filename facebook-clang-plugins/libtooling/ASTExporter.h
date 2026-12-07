@@ -2540,6 +2540,7 @@ int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
 //@atd   ~is_copy_assignment : bool;
 //@atd   ~is_copy_constructor : bool;
 //@atd   ~is_move_constructor : bool;
+//@atd   ~is_trivial_destructor : bool;
 //@atd   ?constructor_is_nothrow : bool option;
 //@atd   ~cxx_ctor_initializers : cxx_ctor_initializer list;
 //@atd   ~overriden_methods : decl_ref list;
@@ -2553,6 +2554,10 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   const CXXConstructorDecl *C = dyn_cast<CXXConstructorDecl>(D);
   bool isCopyConstructor = C && C->isCopyConstructor();
   bool isMoveConstructor = C && C->isMoveConstructor();
+  // A trivial destructor does nothing. Clang gives it no body, also when it is
+  // defaulted on its first declaration and so not implicit.
+  const auto *Dtor = dyn_cast<CXXDestructorDecl>(D);
+  bool IsTrivialDestructor = Dtor && Dtor->isTrivial();
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {
@@ -2582,7 +2587,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   ObjectScope Scope(OF,
                     IsVirtual + IsStatic + isConst + isCopyAssignment +
                         isCopyConstructor + isMoveConstructor +
-                        HasCtorInitializers + (OB != OE) +
+                        IsTrivialDestructor + HasCtorInitializers + (OB != OE) +
                         HasConstructorExceptionSpec);
 
   OF.emitFlag("is_virtual", IsVirtual);
@@ -2591,6 +2596,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   OF.emitFlag("is_copy_assignment", isCopyAssignment);
   OF.emitFlag("is_copy_constructor", isCopyConstructor);
   OF.emitFlag("is_move_constructor", isMoveConstructor);
+  OF.emitFlag("is_trivial_destructor", IsTrivialDestructor);
   if (HasConstructorExceptionSpec) {
     OF.emitTag("constructor_is_nothrow");
     OF.emitBoolean(ConstructorIsNothrow);
@@ -4774,6 +4780,7 @@ int ASTExporter<ATDWriter>::CXXDeleteExprTupleSize() {
 //@atd #define cxx_delete_expr_tuple expr_tuple * cxx_delete_expr_info
 //@atd type cxx_delete_expr_info = {
 //@atd   ~is_array : bool;
+//@atd   ~is_global_delete : bool;
 //@atd   destroyed_type : qual_type;
 //@atd } <ocaml field_prefix="xdei_">
 template <class ATDWriter>
@@ -4781,9 +4788,13 @@ void ASTExporter<ATDWriter>::VisitCXXDeleteExpr(const CXXDeleteExpr *Node) {
   VisitExpr(Node);
 
   bool IsArray = Node->isArrayForm();
-  ObjectScope Scope(OF, 1 + IsArray);
+  // ::delete uses the global deallocation function even when the class
+  // declares its own
+  bool IsGlobalDelete = Node->isGlobalDelete();
+  ObjectScope Scope(OF, 1 + IsArray + IsGlobalDelete);
 
   OF.emitFlag("is_array", IsArray);
+  OF.emitFlag("is_global_delete", IsGlobalDelete);
 
   OF.emitTag("destroyed_type");
   dumpQualType(Node->getDestroyedType());

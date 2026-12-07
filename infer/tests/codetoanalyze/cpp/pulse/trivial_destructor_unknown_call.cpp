@@ -8,13 +8,12 @@
 #include <map>
 
 // A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
-// implicit, and its call is kept and treated as a call to an unknown function: everything
-// reachable from the destroyed object is havocked. An iterator that points back to its owner and
-// is returned by copy from the owner's lookups is destroyed after each lookup, so the owner's
-// fields are forgotten and the `it != end()` check no longer separates the end iterator from a
-// found one. Every dereference here goes through DocIter::operator*, a callee, and a past-end
-// iterator is not checked across a call, so the guarded _ok reads are silent, and so are the FN_
-// controls that do dereference the end iterator. A cross-call check must keep the _ok reads silent.
+// implicit, and its call is kept. It does nothing: an iterator that points back to its owner and
+// is returned by copy from the owner's lookups is destroyed after each lookup, and the owner's
+// fields must survive, otherwise the `it != end()` check no longer separates the end iterator from
+// a found one. Every dereference here goes through DocIter::operator*, a callee, so the end
+// iterator is checked across a call: the guarded _ok reads are silent and the _bad dereferences of
+// the end iterator are reported.
 
 namespace trivial_destructor_unknown_call {
 
@@ -49,7 +48,7 @@ struct Doc {
     }
     return result;
   }
-  // A cross-call check that loses the end discriminator reports here, latent until a caller.
+  // A lost end discriminator would be reported here, latent until a caller.
   int value(int key, const int& fallback) const {
     if (is_map()) {
       const auto& it = find(key);
@@ -86,13 +85,13 @@ int find_or_end_short_circuit_ok() {
   return 1;
 }
 
-int FN_end_deref_bad() {
+int end_deref_bad() {
   Doc doc;
   fill_doc(&doc);
   return *doc.end();
 }
 
-int FN_deref_on_end_branch_bad() {
+int deref_on_end_branch_bad() {
   Doc doc;
   fill_doc(&doc);
   DocIter it = doc.find(2);
@@ -102,7 +101,7 @@ int FN_deref_on_end_branch_bad() {
   return 0;
 }
 
-// The same no-op on a plain holder: destroying it must not forget what it points to.
+// The same no-op on a plain holder: destroying it does not forget what it points to.
 struct Holder {
   int* target;
   ~Holder() = default;
@@ -114,7 +113,7 @@ struct Resetter {
   ~Resetter();
 };
 
-void FP_defaulted_destructor_keeps_pointee_ok() {
+void defaulted_destructor_keeps_pointee_ok() {
   int x = 0;
   { Holder holder{&x}; }
   if (x != 0) {
@@ -126,6 +125,38 @@ void FP_defaulted_destructor_keeps_pointee_ok() {
 void unknown_destructor_may_write_pointee_bad() {
   int x = 0;
   { Resetter resetter{&x}; }
+  if (x != 0) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The member's destructor does nothing either. What may write through the object on delete is the
+// class deallocation function, which runs after the destructor: here it is only declared.
+struct Flag {
+  int* target;
+  ~Flag() = default;
+};
+
+struct FlagOwner {
+  Flag flag;
+  ~FlagOwner() {}
+  static void operator delete(void* p) noexcept;
+};
+
+void class_deallocation_may_write_through_member_bad() {
+  int x = 0;
+  delete new FlagOwner{Flag{&x}};
+  if (x != 0) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The same destructor run at the end of a scope.
+void member_destructor_keeps_pointee_ok() {
+  int x = 0;
+  { FlagOwner owner{Flag{&x}}; }
   if (x != 0) {
     int* p = nullptr;
     *p = 1;

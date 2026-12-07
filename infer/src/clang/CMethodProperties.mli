@@ -44,6 +44,9 @@ val is_cpp_copy_ctor : Clang_ast_t.decl -> bool
 
 val is_cpp_move_ctor : Clang_ast_t.decl -> bool
 
+val is_cpp_trivial_destructor : Clang_ast_t.decl -> bool
+(** a destructor that clang considers trivial: it does nothing *)
+
 val cpp_constructor_is_nothrow : Clang_ast_t.decl -> bool option
 
 val is_static_ctor : Clang_ast_t.decl -> bool

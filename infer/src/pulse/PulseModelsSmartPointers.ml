@@ -228,6 +228,12 @@ let find_deleter_call_operator tenv class_name ~pointer_typ =
             List.is_empty captured ) )
 
 
+(* the default deleter deletes the managed object like a delete expression of the matching form,
+   which runs the deallocation function of its class *)
+let default_delete_form (invalidation : Invalidation.t) =
+  match invalidation with CppDeleteArray -> `Array | _ -> `Scalar
+
+
 (* We need expressions corresponding to the values we pass to [free_or_delete] or to deleters. We
    don't have them so we create fake ones from fresh variables instead.
 
@@ -485,8 +491,18 @@ module SharedPtr = struct
             let astate =
               AbductiveDomain.add_need_dynamic_type_specialization (fst deleter) astate
             in
-            Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data
-              astate non_disj
+            (* [make_shared] and [allocate_shared] build the object in storage that the control
+               block owns, which no deallocation function of the class releases: only an object
+               the program allocated with new is released by one *)
+            let class_deallocation =
+              match AddressAttributes.get_allocation_attr value_addr astate with
+              | Some ((CppNew | CppNewArray), _) ->
+                  Some (default_delete_form invalidation, false)
+              | _ ->
+                  None
+            in
+            Basic.free_or_delete ?class_deallocation `Delete invalidation
+              (mk_fake_arg value pointer_typ) model_data astate non_disj
       | None ->
           (* the element type comes from the capture, which may not have it; leaving the object
              alive loses a use-after-free but costs no more than the call to an uncaptured
@@ -1330,8 +1346,9 @@ module UniquePtr = struct
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     match get_pointer_type_and_deleter_kind tenv typ with
     | Some (pointer_typ, DefaultDelete invalidation) ->
-        Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data astate
-          non_disj
+        Basic.free_or_delete
+          ~class_deallocation:(default_delete_form invalidation, false)
+          `Delete invalidation (mk_fake_arg value pointer_typ) model_data astate non_disj
     | Some (pointer_typ, FunctionPointer) ->
         let<*> astate, function_pointer = read_deleter path location this astate in
         if_non_null value_addr

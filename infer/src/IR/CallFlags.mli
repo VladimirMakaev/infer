@@ -35,10 +35,24 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also carries the
+            [trivial_destructor] and [global_delete] marks below, so that the layout of call flags
+            does not change. *) }
 [@@deriving compare, equal, hash, normalize]
 
 val pp : F.formatter -> t -> unit
 
 val default : t
 (** Default value where all fields are set to false / empty *)
+
+val trivial_destructor : Annot.t
+(** set by the clang frontend on a call to a C++ destructor that clang considers trivial, i.e. that
+    does nothing *)
+
+val is_trivial_destructor_call : t -> bool
+
+val global_delete : Annot.t
+(** set by the clang frontend on the builtin call of a [::delete] expression, which uses the global
+    deallocation function even when the class declares its own *)
+
+val is_global_delete_call : t -> bool

@@ -11,11 +11,12 @@
 #include <new>
 
 // Known false positives and a false negative. A delete expression on a class that declares its
-// own deallocation function (operator delete, here or in a base class) is analysed as a call to
-// the global operator delete: the class's function never runs. Whatever it releases is reported
-// as leaked (the FP_ rows), and what it writes is never seen (the FN_ row). The rows flip when a
-// delete expression runs the class's deallocation function after the destructor; the _bad control,
-// a class without one, must keep its leak.
+// own deallocation function (operator delete, here or in a base class) runs that function after
+// the destructor, but the function here copies the object out of its storage with memcpy into a
+// Fields object, which the analysis does not relate to the Owner's fields member. So what it
+// releases is still reported as leaked (the FP_ rows), and what it writes is not seen (the FN_
+// row); see class_deallocation_effect.cpp for functions that use the object directly. The _bad
+// control, a class without one, must keep its leak.
 
 namespace class_deallocation_function {
 

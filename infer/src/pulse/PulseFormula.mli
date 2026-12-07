@@ -215,11 +215,15 @@ val get_var_repr : t -> Var.t -> Var.t
 (** get the canonical representative for the variable according to the equality relation *)
 
 val and_callee_formula :
-     default:'metadata
+     ?express_by_simpler:bool
+  -> default:'metadata
   -> subst:(Var.t * 'metadata) Var.Map.t
   -> t
   -> callee:t
   -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
+(** with [~express_by_simpler], the callee's conditions are re-expressed in the caller by variables
+    simpler than the ones they mention where linear equations allow it, so that a condition on a
+    value the caller computed from its inputs survives in the caller's summary *)
 
 val implies_conditions_up_to :
      subst:Var.t Var.Map.t

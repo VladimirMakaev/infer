@@ -153,7 +153,18 @@ module Basic : sig
 
   val id_first_arg : desc:string -> AbstractValue.t * ValueHistory.t -> model_no_non_disj
 
-  val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  val free_or_delete :
+       ?class_deallocation:[`Scalar | `Array] * bool
+    -> ?storage_only:bool
+    -> [< `Delete | `Free]
+    -> Invalidation.t
+    -> ValueOrigin.t FuncArg.t
+    -> model
+  (** with [`Delete], run the destructor first; with [~class_deallocation:(form, global)], as a
+      delete expression (or a default deleter) does, the destructor of the dynamic type when the
+      destructor is virtual and then the selected deallocation function ([global] for [::delete]):
+      containers and in-place destruction never run one; with [~storage_only], the storage may hold
+      an object already destroyed in place, as for a raw deallocation *)
 
   val begin_cpp_lifetime_in_storage : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
 
