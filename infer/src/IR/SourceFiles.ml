@@ -133,7 +133,8 @@ let add ?textual source_file cfg tenv integer_type_widths =
      environment if the capture of a large file dies in between, and the analysis of a procedure
      whose file it cannot find is a fatal error that costs the whole run its results. This order
      instead leaves a file some of whose procedures have no body, which is not an error. *)
-  Cfg.store source_file cfg
+  Cfg.store source_file cfg ;
+  Attributes.store_declared_nullability source_file
 
 
 (** Retrieve the textual SIL stored for [source_file], if any. Returns [None] when the file was

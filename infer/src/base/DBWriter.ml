@@ -40,6 +40,10 @@ let replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg 
     (ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition})
 
 
+let replace_declared_nullability ~translation_unit ~rows =
+  perform (ReplaceDeclaredNullability {translation_unit; rows})
+
+
 let shrink_analysis_db () = perform ShrinkAnalysisDB
 
 let start () = perform Start

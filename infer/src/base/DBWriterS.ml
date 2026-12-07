@@ -45,6 +45,11 @@ module type S = sig
   (** [check_stored_definition] receives the attributes of the procedure already stored with a CFG
       under [proc_uid], if any, before the row is replaced *)
 
+  val replace_declared_nullability :
+    translation_unit:Sqlite3.Data.t -> rows:(string * Sqlite3.Data.t) list -> unit
+  (** replace what the declarations of [translation_unit] say about nullability in the capture
+      database by [rows], pairs of a procedure's unique id and its declared nullability *)
+
   val shrink_analysis_db : unit -> unit
   (** Delete all analysis summaries (by overwriting with [NULL]) and [VACUUM]ing. *)
 

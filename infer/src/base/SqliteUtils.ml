@@ -135,6 +135,20 @@ let transaction ?(immediate = false) db ~f =
   result
 
 
+let has_table db ~db_name table =
+  let stmt =
+    Sqlite3.prepare db
+      (Printf.sprintf "SELECT count(*) FROM %s.sqlite_master WHERE type = 'table' AND name = ?"
+         db_name )
+  in
+  Sqlite3.bind stmt 1 (Sqlite3.Data.TEXT table) |> check_result_code db ~log:"has_table bind" ;
+  match result_single_column_option db ~log:"has_table" stmt with
+  | Some (Sqlite3.Data.INT n) ->
+      Int64.(n > zero)
+  | _ ->
+      false
+
+
 module type Data = sig
   type t
 

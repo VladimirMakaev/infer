@@ -332,10 +332,70 @@ void FN_null_to_later_declared_nonnull_bad(void) {
 void declared_nonnull_in_one_file(const char* p) __attribute__((nonnull));
 
 // nonnull_annotation_other_file.c declares the function without the attribute
-// and only one of the declarations is kept, here the other one
-void FN_null_to_declared_nonnull_in_one_file_bad(void) {
+void null_to_declared_nonnull_in_one_file_bad(void) {
   const char* s = NULL;
   declared_nonnull_in_one_file(s);
+}
+
+// nonnull_annotation_other_file.c requires the second parameter instead
+void nonnull_in_different_positions(const char* p, const char* q)
+    __attribute__((nonnull(1)));
+
+void null_to_nonnull_in_this_position_bad(void) {
+  const char* s = NULL;
+  nonnull_in_different_positions(s, "x");
+}
+
+void null_to_nonnull_in_other_position_bad(void) {
+  const char* s = NULL;
+  nonnull_in_different_positions("x", s);
+}
+
+// nonnull_annotation_other_file.c declares the parameter nonnull: where it is
+// declared nullable, null is allowed
+void conflicting_nullability(const char* _Nullable p);
+
+void conflicting_nullability_ok(void) { conflicting_nullability(NULL); }
+
+// nonnull_annotation_other_file.c declares the result without nullability
+char* _Nullable nullable_return_in_one_file(int n);
+
+void deref_nullable_return_in_one_file_bad(void) {
+  char* p = nullable_return_in_one_file(1);
+  *p = 0;
+}
+
+// nonnull_annotation_other_file.c declares the result nullable: where it is
+// declared nonnull, it is not null
+char* _Nonnull conflicting_return_nullability(int n);
+
+void deref_conflicting_return_nullability_ok(void) {
+  char* p = conflicting_return_nullability(1);
+  *p = 0;
+}
+
+typedef const char* _Nullable maybe_string;
+
+// nonnull_annotation_other_file.c declares the parameter nonnull, this file
+// nullable through a typedef
+void typedef_nullable_declared_nonnull_elsewhere(
+    maybe_string a_long_parameter_name_that_makes_this_declaration_the_larger);
+
+void null_to_typedef_nullable_declared_nonnull_elsewhere_ok(void) {
+  typedef_nullable_declared_nonnull_elsewhere(NULL);
+}
+
+int dup(int fd);
+
+// nonnull_annotation_other_file.c declares the function without taking the
+// descriptor: which declaration gives the other attributes must not depend on
+// the nullability annotations
+void takes_fd_declared_twice(
+    int fd __attribute__((annotate("infer_takes_fd_ownership"))),
+    const char* _Nonnull p);
+
+void dup_to_takes_fd_declared_twice_ok(int fd) {
+  takes_fd_declared_twice(dup(fd), "x");
 }
 
 // functions with a body are judged by what their body does

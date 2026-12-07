@@ -26,6 +26,24 @@ let copy_undefined_procedures () =
   |> SqliteUtils.exec ~log:"copying undefined procedures" ~stmt
 
 
+(* Copy what each translation unit declares about the nullability of the procedures it calls,
+   which completes the rows of undefined procedures; a capture made before the table existed has
+   none. Returns if any rows were added. *)
+let copy_declared_nullability () =
+  let db = Database.get_database CaptureDatabase in
+  SqliteUtils.has_table db ~db_name:"attached" "declared_nullability"
+  &&
+  let stmt =
+    {|
+        INSERT OR IGNORE INTO declared_nullability
+        SELECT proc_uid, translation_unit, nullability
+        FROM attached.declared_nullability
+      |}
+  in
+  SqliteUtils.exec db ~log:"copying declared nullability" ~stmt ;
+  Sqlite3.changes db > 0
+
+
 (* Copy procedure row if not already present in the [procedures] table. Returns if any rows updated. *)
 let copy_procedure_with_uid =
   let stmt =
@@ -129,6 +147,7 @@ let extract ~files ~input_capture_path =
   SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ~immutable:true ~f:(fun () ->
       if SourceFile.Set.is_empty files then L.die UserError "No files where found in the index." ;
       copy_undefined_procedures () ;
+      copy_declared_nullability () |> ignore ;
       let sources_to_copy = SourceFile.HashSet.create 1 in
       SourceFile.Set.iter
         (fun s -> copy_sourcefile_with_procedures_recursively sources_to_copy s)
@@ -144,9 +163,10 @@ let complete ~input_capture_path =
   let db = Database.get_database CaptureDatabase in
   let rows_changed =
     SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ~immutable:true ~f:(fun () ->
+        let declared_nullability_changed = copy_declared_nullability () in
         MissingDependencies.ProcUidSet.fold
           (fun proc_uid acc -> copy_procedure_and_callees missing_deps.sources ~proc_uid || acc)
-          missing_deps.procedures false
+          missing_deps.procedures declared_nullability_changed
         |> SourceFile.HashSet.fold
              (fun s acc -> copy_sourcefile_with_procedures s || acc)
              missing_deps.sources )

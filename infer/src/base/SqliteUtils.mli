@@ -73,6 +73,9 @@ val with_attached_db :
 val transaction : ?immediate:bool -> Sqlite3.db -> f:(unit -> 'a) -> 'a
 (** Run [f] as a transaction. *)
 
+val has_table : Sqlite3.db -> db_name:string -> string -> bool
+(** whether the database attached as [db_name] has the given table *)
+
 (** An API commonly needed to store and retrieve objects from the database *)
 module type Data = sig
   type t

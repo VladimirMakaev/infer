@@ -156,6 +156,27 @@ module Implementation : DBWriterS.S = struct
       in
       Int.equal (count "source_files") 0 && count "procedures" > 0
     in
+    (* One row per procedure and translation unit, so merging is a union; should two captures
+       hold different rows for the same translation unit, the larger one is kept, as for the
+       attributes, so that the result does not depend on the order of the merge. A capture made
+       before the table existed has none, and its declarations are known only from the rows of
+       [procedures]. *)
+    let merge_declared_nullability_table ~db_file =
+      let db = Database.get_database CaptureDatabase in
+      if SqliteUtils.has_table db ~db_name:"attached" "declared_nullability" then
+        SqliteUtils.exec db
+          ~log:(Printf.sprintf "copying declared_nullability of database '%s'" db_file)
+          ~stmt:
+            {|
+              INSERT OR REPLACE INTO memdb.declared_nullability
+              SELECT sub.proc_uid, sub.translation_unit, sub.nullability
+              FROM (
+                attached.declared_nullability AS sub
+                LEFT OUTER JOIN memdb.declared_nullability AS main
+                ON sub.proc_uid = main.proc_uid AND sub.translation_unit = main.translation_unit )
+              WHERE main.proc_uid IS NULL OR main.nullability < sub.nullability
+            |}
+    in
     let merge_db infer_out_src =
       let db_file = ResultsDirEntryName.get_path ~results_dir:infer_out_src CaptureDB in
       if not (ISys.file_exists db_file) then
@@ -170,13 +191,23 @@ module Implementation : DBWriterS.S = struct
               infer_out_src
           else (
             merge_procedures_table ~db:CaptureDatabase ~to_db:"memdb" ~db_file ;
-            merge_source_files_table ~db_file ) )
+            merge_source_files_table ~db_file ;
+            merge_declared_nullability_table ~db_file ) )
     in
     let copy_to_main db =
       SqliteUtils.exec db ~log:"Copying procedures into main db"
         ~stmt:"INSERT OR REPLACE INTO procedures SELECT * FROM memdb.procedures" ;
       SqliteUtils.exec db ~log:"Copying source_files into main db"
-        ~stmt:"INSERT OR REPLACE INTO source_files SELECT * FROM memdb.source_files"
+        ~stmt:"INSERT OR REPLACE INTO source_files SELECT * FROM memdb.source_files" ;
+      (* a translation unit captured again replaces what it declared before, even by nothing *)
+      SqliteUtils.exec db ~log:"Replacing declared_nullability of the merged translation units"
+        ~stmt:
+          {|
+            DELETE FROM declared_nullability
+            WHERE translation_unit IN (SELECT source_file FROM memdb.source_files)
+          |} ;
+      SqliteUtils.exec db ~log:"Copying declared_nullability into main db"
+        ~stmt:"INSERT OR REPLACE INTO declared_nullability SELECT * FROM memdb.declared_nullability"
     in
     let main_db = Database.get_database CaptureDatabase in
     SqliteUtils.with_attached_db main_db ~db_file:":memory:" ~db_name:"memdb" ~f:(fun () ->
@@ -306,6 +337,34 @@ module Implementation : DBWriterS.S = struct
       in
       if analysis then run_query attribute_replace_statement_adb
       else run_query attribute_replace_statement_cdb
+
+
+  let replace_declared_nullability =
+    let delete_statement =
+      Database.register_statement CaptureDatabase
+        "DELETE FROM declared_nullability WHERE translation_unit = :translation_unit"
+    in
+    let insert_statement =
+      Database.register_statement CaptureDatabase
+        {|
+          INSERT OR REPLACE INTO declared_nullability
+          VALUES (:proc_uid, :translation_unit, :nullability)
+        |}
+    in
+    fun ~translation_unit ~rows ->
+      SqliteUtils.transaction (Database.get_database CaptureDatabase) ~f:(fun () ->
+          Database.with_registered_statement delete_statement ~f:(fun db delete_stmt ->
+              Sqlite3.bind delete_stmt 1 translation_unit
+              |> SqliteUtils.check_result_code db ~log:"delete declared nullability bind" ;
+              SqliteUtils.result_unit ~finalize:false ~log:"delete declared nullability" db
+                delete_stmt ) ;
+          List.iter rows ~f:(fun (proc_uid, nullability) ->
+              Database.with_registered_statement insert_statement ~f:(fun db insert_stmt ->
+                  Sqlite3.bind_values insert_stmt
+                    [Sqlite3.Data.TEXT proc_uid; translation_unit; nullability]
+                  |> SqliteUtils.check_result_code db ~log:"insert declared nullability bind" ;
+                  SqliteUtils.result_unit ~finalize:false ~log:"insert declared nullability" db
+                    insert_stmt ) ) )
 
 
   (** drop everything except reports *)
@@ -510,6 +569,8 @@ type t =
       ; callees: Sqlite3.Data.t
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
+  | ReplaceDeclaredNullability of
+      {translation_unit: Sqlite3.Data.t; rows: (string * Sqlite3.Data.t) list}
   | ShrinkAnalysisDB
   | Start
   | StoreIssueLog of {checker: string; source_file: Sqlite3.Data.t; issue_log: Sqlite3.Data.t}
@@ -548,6 +609,8 @@ let to_string = function
       "MergeSummaries"
   | ReplaceAttributes _ ->
       "ReplaceAttributes"
+  | ReplaceDeclaredNullability _ ->
+      "ReplaceDeclaredNullability"
   | ShrinkAnalysisDB ->
       "ShrinkAnalysisDB"
   | Start ->
@@ -587,6 +650,8 @@ let perform = function
     ->
       Implementation.replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg
         ~callees ~analysis
+  | ReplaceDeclaredNullability {translation_unit; rows} ->
+      Implementation.replace_declared_nullability ~translation_unit ~rows
   | ShrinkAnalysisDB ->
       Implementation.shrink_analysis_db ()
   | Start ->

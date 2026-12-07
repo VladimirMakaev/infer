@@ -32,4 +32,16 @@ val load_formal_types : Procname.t -> Typ.t list
 val clear_cache : unit -> unit
 (** clear attribute cache *)
 
+val load_declared_nullability : Procname.t -> DeclaredNullability.t list
+(** the distinct declarations of the procedure that say something about nullability, over every
+    translation unit; see {!DeclaredNullability} *)
+
+val load_declared_nullability_of_unit : Procname.t -> SourceFile.t -> DeclaredNullability.t option
+(** what the declaration of the procedure in one translation unit says about nullability, if
+    anything *)
+
+val store_declared_nullability : SourceFile.t -> unit
+(** write what the declarations of the procedures of a translation unit stored by {!store} say about
+    nullability, replacing what an earlier capture of it recorded *)
+
 val set_lru_limit : lru_limit:int option -> unit

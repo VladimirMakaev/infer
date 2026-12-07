@@ -120,6 +120,10 @@ val is_nonnull_param : Clang_ast_t.decl -> index:int -> Clang_ast_t.decl -> bool
     and the [nonnull] attribute of [decl] or of [param] covers it; the caller checks that the
     parameter is a pointer, as clang ignores [nonnull] on other parameters *)
 
+val is_nullable_param : Clang_ast_t.decl -> Clang_ast_t.decl -> bool
+(** whether the parameter [param] of the C function or C++ method [decl] is [_Nullable], also
+    through typedefs *)
+
 val is_no_escape_block_arg : Clang_ast_t.decl -> bool
 
 val is_cpp_implicit_decl : Clang_ast_t.decl -> bool

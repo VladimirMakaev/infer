@@ -32,6 +32,8 @@ type t =
       ; callees: Sqlite3.Data.t
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
+  | ReplaceDeclaredNullability of
+      {translation_unit: Sqlite3.Data.t; rows: (string * Sqlite3.Data.t) list}
   | ShrinkAnalysisDB
   | Start
   | StoreIssueLog of {checker: string; source_file: Sqlite3.Data.t; issue_log: Sqlite3.Data.t}

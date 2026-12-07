@@ -1113,19 +1113,49 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   (posts, (non_disj, contradiction))
 
 
+(** What the declarations of [callee_pname] in every translation unit say about nullability at a
+    call from [proc_desc], see {!DeclaredNullability.resolve}, as a lazy value to share between the
+    checks of one call. The declaration that the stored attributes come from counts too: it is the
+    only one known for a capture made before the others were recorded. *)
+let declared_nullability_at_call proc_desc callee_pname =
+  lazy
+    (Option.map (IRAttributes.load callee_pname) ~f:(fun (attrs : ProcAttributes.t) ->
+         let caller = (Procdesc.get_attributes proc_desc).translation_unit in
+         let of_attributes = DeclaredNullability.of_attributes attrs in
+         let local =
+           match IRAttributes.load_declared_nullability_of_unit callee_pname caller with
+           | Some _ as local ->
+               local
+           | None when SourceFile.equal caller attrs.translation_unit ->
+               of_attributes
+           | None ->
+               None
+         in
+         DeclaredNullability.resolve ~local
+           (Option.to_list of_attributes @ IRAttributes.load_declared_nullability callee_pname) ) )
+
+
 (** the posts of an unknown call to a declared-only C function or C++ method according to the
     nullability of its returned pointer; the null case is invalidated like the null values of models
     so that dereferencing it is reported *)
-let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
+let apply_return_nullability_annotation declared_nullability path call_loc callee_pname ~ret astate
+    =
   let unknown_post = [Ok (ContinueProgram astate)] in
   if
     Config.pulse_nullability_annotations && Language.curr_language_is Clang
     && (Procname.is_c callee_pname || Procname.is_cpp_method callee_pname)
   then
     match (IRAttributes.load callee_pname, PulseOperations.read_id (fst ret) astate) with
-    | Some {ProcAttributes.is_defined= false; ret_type; ret_annots}, Some (ret_val, _)
+    | Some {ProcAttributes.is_defined= false; ret_type}, Some (ret_val, _)
       when Typ.is_pointer ret_type ->
-        if Annotations.ia_is_nullable ret_annots then
+        let {DeclaredNullability.nullable= is_nullable; nonnull= is_nonnull} =
+          match Lazy.force declared_nullability with
+          | Some {DeclaredNullability.ret} ->
+              ret
+          | None ->
+              {nonnull= false; nullable= false}
+        in
+        if is_nullable then
           let hist =
             ValueHistory.singleton
               (Call
@@ -1144,7 +1174,7 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
               call_loc (ConstantDereference IntLit.zero) (ret_val, hist) astate
           in
           unknown_post @ null
-        else if Annotations.ia_is_nonnull ret_annots then
+        else if is_nonnull then
           let<++> astate = PulseArithmetic.and_positive ret_val astate in
           astate
         else unknown_post
@@ -1156,7 +1186,8 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
 (** The clang frontend records the parameters of C functions and C++ methods that must not be null
     as [Nonnull] or [NonnullParameter] annotations. When the callee has no implementation these
     annotations are all we know about its requirements. *)
-let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals astate =
+let check_nonnull_args_of_unknown_callee declared_nullability path call_loc callee_pname ~actuals
+    astate =
   if
     Config.pulse_nullability_annotations && Language.curr_language_is Clang
     && Procname.is_clang callee_pname
@@ -1167,14 +1198,21 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
         let actuals =
           if is_clang_variadic then List.take actuals (List.length formals) else actuals
         in
+        let declared =
+          match Lazy.force declared_nullability with
+          | Some {DeclaredNullability.formals} ->
+              Array.of_list formals
+          | None ->
+              [||]
+        in
+        let is_nonnull index =
+          index < Array.length declared && declared.(index).DeclaredNullability.nonnull
+        in
         match List.zip formals actuals with
         | Ok formals_actuals ->
             PulseResult.list_foldi formals_actuals ~init:astate
-              ~f:(fun index astate ((_, _, annot), (addr_hist, _)) ->
-                if
-                  Annotations.ia_is_nonnull annot
-                  || Annotations.ia_ends_with annot Annotations.nonnull_parameter
-                then
+              ~f:(fun index astate (_, (addr_hist, _)) ->
+                if is_nonnull index then
                   PulseOperations.check_non_null path call_loc (CallEvent.Call callee_pname)
                     (index + 1) addr_hist astate
                 else Ok astate )
@@ -1186,14 +1224,16 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
 
 
 let call_aux_unknown ?(summary_fields = []) ~cause limit
-    ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
-    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
+    ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path call_loc callee_pname ~ret
+    ~actuals ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   PulseReport.note_unknown_actuals tenv actuals astate ;
+  let declared_nullability = declared_nullability_at_call proc_desc callee_pname in
   let arg_values = List.map actuals ~f:(fun ((value, _), _) -> value) in
   let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
   let<**> astate_unknown =
     let=* astate =
-      check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals astate
+      check_nonnull_args_of_unknown_callee declared_nullability path call_loc callee_pname ~actuals
+        astate
     in
     PulseOperations.conservatively_initialize_args arg_values astate
     |> unknown_call tenv path call_loc
@@ -1250,7 +1290,8 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
          ~default:([Ok (ContinueProgram astate_unknown)], (non_disj_caller, None))
          ~f:(unknown_objc_nil_messaging astate_unknown callee_pname)
   else
-    ( apply_return_nullability_annotation path call_loc callee_pname ~ret astate_unknown
+    ( apply_return_nullability_annotation declared_nullability path call_loc callee_pname ~ret
+        astate_unknown
     , (non_disj_caller, None) )
 
 

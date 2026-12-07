@@ -20,6 +20,7 @@ source-files.test: $(INFER_BIN) $(MAKEFILE_LIST) $(SOURCES)
 test: source-files.test
 	$(QUIET)$(call check_no_diff, source-files.test, source-files.exp)
 	$(QUIET)$(call check_no_diff, procedures.test, procedures.exp)
+	$(QUIET)python3 declared_nullability.py $(INFER_BIN)
 
 .PHONY: replace
 replace: source-files.test

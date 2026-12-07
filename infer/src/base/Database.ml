@@ -39,6 +39,23 @@ let source_files_schema prefix =
     prefix
 
 
+let declared_nullability_schema prefix =
+  (* What each translation unit declares about the nullability of the parameters and result of a C
+     function or C++ method it calls without defining it. [procedures] keeps the attributes of one
+     declaration per procedure; this keeps the others. [nullability] is
+     [DeclaredNullability.SQLite]. *)
+  Printf.sprintf
+    {|
+      CREATE TABLE IF NOT EXISTS %sdeclared_nullability
+        ( proc_uid TEXT NOT NULL
+        , translation_unit TEXT NOT NULL
+        , nullability TEXT NOT NULL
+        , PRIMARY KEY (proc_uid, translation_unit)
+        )
+    |}
+    prefix
+
+
 let specs_schema prefix =
   (* [proc_uid] is meant to only be used with [Procname.to_unique_id]
      [Marshal]ed values must never be used as keys. *)
@@ -73,7 +90,11 @@ let issues_schema prefix =
 
 let schema_hum =
   String.concat ~sep:";\n"
-    [procedures_schema ""; source_files_schema ""; specs_schema ""; issues_schema ""]
+    [ procedures_schema ""
+    ; source_files_schema ""
+    ; declared_nullability_schema ""
+    ; specs_schema ""
+    ; issues_schema "" ]
 
 
 let create_procedures_table ~prefix db =
@@ -82,6 +103,17 @@ let create_procedures_table ~prefix db =
 
 let create_source_files_table ~prefix db =
   SqliteUtils.exec db ~log:"creating source_files table" ~stmt:(source_files_schema prefix)
+
+
+let create_declared_nullability_table ~prefix db =
+  SqliteUtils.exec db ~log:"creating declared_nullability table"
+    ~stmt:(declared_nullability_schema prefix) ;
+  SqliteUtils.exec db ~log:"indexing declared_nullability by translation unit"
+    ~stmt:
+      (Printf.sprintf
+         "CREATE INDEX IF NOT EXISTS %sdeclared_nullability_unit ON \
+          declared_nullability(translation_unit)"
+         prefix )
 
 
 let create_specs_tables ~prefix db =
@@ -94,7 +126,8 @@ type id = CaptureDatabase | AnalysisDatabase [@@deriving show {with_path= false}
 let create_tables ?(prefix = "") db = function
   | CaptureDatabase ->
       create_procedures_table ~prefix db ;
-      create_source_files_table ~prefix db
+      create_source_files_table ~prefix db ;
+      create_declared_nullability_table ~prefix db
   | AnalysisDatabase ->
       create_procedures_table ~prefix db ;
       create_specs_tables ~prefix db

@@ -133,6 +133,13 @@ module BuildMethodSignature = struct
               && CType.is_pointer_type qt
               && CAst_utils.is_nonnull_param method_decl ~index par
             then {Annot.class_name= Annotations.nonnull_parameter; parameters= []} :: annot
+            else if
+              (not (Annotations.ia_is_nullable annot))
+              && CType.is_pointer_type qt
+              && CAst_utils.is_nullable_param method_decl par
+            then
+              (* written in a typedef, which [sil_annot_of_type] does not look through *)
+              {Annot.class_name= Annotations.nullable; parameters= []} :: annot
             else annot
           in
           CMethodSignature.mk_param_type name typ ~is_pointer_to_const ~is_reference ~annot
