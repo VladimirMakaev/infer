@@ -2232,3 +2232,150 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+namespace move_operation_lookup {
+
+// The move operations are found among methods that only look like them: a
+// converting constructor and a converting assignment from an rvalue, and
+// methods taking the class by rvalue reference. None of those is selected.
+struct MoveOpsThatCopyAmongLookAlikes {
+  std::string str;
+  std::vector<int> vec;
+  MoveOpsThatCopyAmongLookAlikes() = default;
+  MoveOpsThatCopyAmongLookAlikes(const MoveOpsThatCopyAmongLookAlikes&) =
+      default;
+  MoveOpsThatCopyAmongLookAlikes& operator=(
+      const MoveOpsThatCopyAmongLookAlikes&) = default;
+  explicit MoveOpsThatCopyAmongLookAlikes(std::vector<int>&& v)
+      : vec(std::move(v)) {}
+  MoveOpsThatCopyAmongLookAlikes& operator=(std::vector<int>&& v) {
+    vec = std::move(v);
+    return *this;
+  }
+  void assign(MoveOpsThatCopyAmongLookAlikes&& o) {
+    str = std::move(o.str);
+    vec = std::move(o.vec);
+  }
+  MoveOpsThatCopyAmongLookAlikes& operator+=(
+      MoveOpsThatCopyAmongLookAlikes&& o) {
+    vec = std::move(o.vec);
+    return *this;
+  }
+  bool empty() const { return str.empty() && vec.empty(); }
+  MoveOpsThatCopyAmongLookAlikes(MoveOpsThatCopyAmongLookAlikes&& o)
+      : str(o.str), vec(o.vec) {}
+  MoveOpsThatCopyAmongLookAlikes& operator=(
+      MoveOpsThatCopyAmongLookAlikes&& o) {
+    str = o.str;
+    vec = o.vec;
+    return *this;
+  }
+};
+
+class ConstructedIntoFieldMoveCtorCopiesAmongLookAlikes_Bad {
+  MoveOpsThatCopyAmongLookAlikes field;
+
+ public:
+  // reported without a `std::move` autofix: the move constructor copies
+  ConstructedIntoFieldMoveCtorCopiesAmongLookAlikes_Bad(
+      MoveOpsThatCopyAmongLookAlikes a)
+      : field(a) {}
+};
+
+class CopiedToFieldMoveAssignmentCopiesAmongLookAlikes_Bad {
+  MoveOpsThatCopyAmongLookAlikes field;
+
+ public:
+  // reported without a `std::move` autofix: the move assignment copies
+  CopiedToFieldMoveAssignmentCopiesAmongLookAlikes_Bad(
+      MoveOpsThatCopyAmongLookAlikes a) {
+    field = a;
+  }
+};
+
+// control: the same look-alikes beside move operations that really move, so
+// both copies keep their autofix
+struct MoveOpsThatMoveAmongLookAlikes {
+  std::string str;
+  std::vector<int> vec;
+  MoveOpsThatMoveAmongLookAlikes() = default;
+  MoveOpsThatMoveAmongLookAlikes(const MoveOpsThatMoveAmongLookAlikes&) =
+      default;
+  MoveOpsThatMoveAmongLookAlikes& operator=(
+      const MoveOpsThatMoveAmongLookAlikes&) = default;
+  explicit MoveOpsThatMoveAmongLookAlikes(std::vector<int>&& v)
+      : vec(std::move(v)) {}
+  MoveOpsThatMoveAmongLookAlikes& operator=(std::vector<int>&& v) {
+    vec = std::move(v);
+    return *this;
+  }
+  void assign(MoveOpsThatMoveAmongLookAlikes&& o) {
+    str = std::move(o.str);
+    vec = std::move(o.vec);
+  }
+  bool empty() const { return str.empty() && vec.empty(); }
+  MoveOpsThatMoveAmongLookAlikes(MoveOpsThatMoveAmongLookAlikes&& o)
+      : str(std::move(o.str)), vec(std::move(o.vec)) {}
+  MoveOpsThatMoveAmongLookAlikes& operator=(
+      MoveOpsThatMoveAmongLookAlikes&& o) {
+    str = std::move(o.str);
+    vec = std::move(o.vec);
+    return *this;
+  }
+};
+
+class ConstructedIntoFieldMoveCtorMovesAmongLookAlikes_Bad {
+  MoveOpsThatMoveAmongLookAlikes field;
+
+ public:
+  ConstructedIntoFieldMoveCtorMovesAmongLookAlikes_Bad(
+      MoveOpsThatMoveAmongLookAlikes a)
+      : field(a) {}
+};
+
+class CopiedToFieldMoveAssignmentMovesAmongLookAlikes_Bad {
+  MoveOpsThatMoveAmongLookAlikes field;
+
+ public:
+  CopiedToFieldMoveAssignmentMovesAmongLookAlikes_Bad(
+      MoveOpsThatMoveAmongLookAlikes a) {
+    field = a;
+  }
+};
+
+// the move operations of a class template specialization are found too, once
+// the translation unit instantiates them
+template <typename T>
+struct TemplateMoveOpsThatCopy {
+  T value;
+  std::vector<int> vec;
+  TemplateMoveOpsThatCopy() = default;
+  TemplateMoveOpsThatCopy(const TemplateMoveOpsThatCopy&) = default;
+  TemplateMoveOpsThatCopy& operator=(const TemplateMoveOpsThatCopy&) = default;
+  TemplateMoveOpsThatCopy(TemplateMoveOpsThatCopy&& o)
+      : value(o.value), vec(o.vec) {}
+  TemplateMoveOpsThatCopy& operator=(TemplateMoveOpsThatCopy&& o) {
+    value = o.value;
+    vec = o.vec;
+    return *this;
+  }
+};
+
+void instantiate_template_move_ops(TemplateMoveOpsThatCopy<std::string>& x,
+                                   TemplateMoveOpsThatCopy<std::string>& y) {
+  TemplateMoveOpsThatCopy<std::string> z(std::move(x));
+  y = std::move(z);
+}
+
+class CopiedToFieldTemplateMoveOpsThatCopy_Bad {
+  TemplateMoveOpsThatCopy<std::string> field;
+
+ public:
+  // reported without a `std::move` autofix: the move assignment copies
+  CopiedToFieldTemplateMoveOpsThatCopy_Bad(
+      TemplateMoveOpsThatCopy<std::string> a) {
+    field = a;
+  }
+};
+
+} // namespace move_operation_lookup

@@ -137,15 +137,18 @@ let is_move_operation proc_desc pname =
 
 
 (** the one move operation that writing [std::move] at a copy site would select: a copy that
-    constructs is turned into a move construction, a copy assignment into a move assignment. *)
+    constructs is turned into a move construction, a copy assignment into a move assignment. Only a
+    constructor can be a move constructor and only an [operator=] a move assignment, so no other
+    method's attributes are loaded: each load is a dependency of the procedure under analysis. *)
 let is_selected_move_operation (from : Attribute.CopyOrigin.t) pname =
   match from with
   | CopyCtor | CopyToOptional | CopyInGetDefault ->
-      is_move_ctor pname
+      Procname.is_constructor pname && is_move_ctor pname
   | CopyAssignment _ ->
-      IRAttributes.load pname
-      |> Option.exists ~f:(fun (attrs : ProcAttributes.t) ->
-          is_move_assignment_with_formals attrs.ProcAttributes.formals pname )
+      Procname.is_cpp_assignment_operator pname
+      && IRAttributes.load pname
+         |> Option.exists ~f:(fun (attrs : ProcAttributes.t) ->
+             is_move_assignment_with_formals attrs.ProcAttributes.formals pname )
 
 
 (** A class can give its move operations a copy of a [shared_ptr] member on purpose, so that a

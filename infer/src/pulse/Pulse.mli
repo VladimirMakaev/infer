@@ -21,6 +21,11 @@ val virtual_call_log_message :
   -> string
 (** Observation formatter only; does not resolve calls or modify symbolic state. *)
 
+val is_selected_move_operation : PulseAttribute.CopyOrigin.t -> Procname.t -> bool
+(** whether a method is the move operation that [std::move] at a copy of this origin would select;
+    loads the method's attributes only if it is a constructor (for a copy that constructs) or an
+    [operator=] (for a copy assignment) *)
+
 val checker :
      ?specialization:PulseSummary.t * Specialization.t
   -> PulseSummary.t InterproceduralAnalysis.t
