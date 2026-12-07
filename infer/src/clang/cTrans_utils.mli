@@ -43,7 +43,10 @@ type trans_state =
             needed for translating [ArrayInitIndexExpr] nodes *)
   ; is_objc_getter_setter_call: bool
   ; is_fst_arg_objc_instance_method_call: bool
-  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option }
+  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
+  ; converted_to_floating: bool
+        (** the expression is part of the operand of a conversion from an integer type to a floating
+            type *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 
@@ -121,12 +124,15 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> ?floating_literal:bool
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [floating_literal]: the operand is a floating literal, possibly negated or in parentheses, and
+    the destination type has the range of its SIL type *)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 

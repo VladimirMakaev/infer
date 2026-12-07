@@ -1,0 +1,72 @@
+/* @generated */
+digraph cfg {
+"explicit_conversions.ecd7a316ef0cb763_1" [label="1: Start explicit_conversions\nFormals:  d:double\nLocals:  f:float b:_Bool i:int \n  " color=yellow style=filled]
+	
+
+	 "explicit_conversions.ecd7a316ef0cb763_1" -> "explicit_conversions.ecd7a316ef0cb763_5" ;
+"explicit_conversions.ecd7a316ef0cb763_2" [label="2: Exit explicit_conversions \n  " color=yellow style=filled]
+	
+
+"explicit_conversions.ecd7a316ef0cb763_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(f:float); [line 24, column 3]\n  n$0=*&d:float [line 24, column 20]\n  *&f:float=n$0 [line 24, column 3]\n " shape="box"]
+	
+
+	 "explicit_conversions.ecd7a316ef0cb763_3" -> "explicit_conversions.ecd7a316ef0cb763_2" ;
+"explicit_conversions.ecd7a316ef0cb763_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(b:_Bool); [line 23, column 3]\n  n$1=*&d:_Bool [line 23, column 20]\n  *&b:_Bool=n$1 [line 23, column 3]\n " shape="box"]
+	
+
+	 "explicit_conversions.ecd7a316ef0cb763_4" -> "explicit_conversions.ecd7a316ef0cb763_3" ;
+"explicit_conversions.ecd7a316ef0cb763_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 22, column 3]\n  n$2=*&d:int [line 22, column 16]\n  *&i:int=n$2 [line 22, column 3]\n " shape="box"]
+	
+
+	 "explicit_conversions.ecd7a316ef0cb763_5" -> "explicit_conversions.ecd7a316ef0cb763_4" ;
+"implicit_conversions.de387619ad555693_1" [label="1: Start implicit_conversions\nFormals:  d:double\nLocals:  f:float i:int \n  " color=yellow style=filled]
+	
+
+	 "implicit_conversions.de387619ad555693_1" -> "implicit_conversions.de387619ad555693_4" ;
+"implicit_conversions.de387619ad555693_2" [label="2: Exit implicit_conversions \n  " color=yellow style=filled]
+	
+
+"implicit_conversions.de387619ad555693_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(f:float); [line 29, column 3]\n  n$0=*&d:double [line 29, column 13]\n  *&f:float=n$0 [line 29, column 3]\n " shape="box"]
+	
+
+	 "implicit_conversions.de387619ad555693_3" -> "implicit_conversions.de387619ad555693_2" ;
+"implicit_conversions.de387619ad555693_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 28, column 3]\n  n$1=*&d:double [line 28, column 11]\n  *&i:int=n$1 [line 28, column 3]\n " shape="box"]
+	
+
+	 "implicit_conversions.de387619ad555693_4" -> "implicit_conversions.de387619ad555693_3" ;
+"literal_conversions.108456141e439077_1" [label="1: Start literal_conversions\nFormals: \nLocals:  r:int e:long d:long f:int b:_Bool l:long i:int \n  " color=yellow style=filled]
+	
+
+	 "literal_conversions.108456141e439077_1" -> "literal_conversions.108456141e439077_9" ;
+"literal_conversions.108456141e439077_2" [label="2: Exit literal_conversions \n  " color=yellow style=filled]
+	
+
+"literal_conversions.108456141e439077_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(r:int); [line 18, column 3]\n  *&r:int=(3.5 + 16777216) [line 18, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_3" -> "literal_conversions.108456141e439077_2" ;
+"literal_conversions.108456141e439077_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(e:long); [line 16, column 3]\n  *&e:long=16777217. [line 16, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_4" -> "literal_conversions.108456141e439077_3" ;
+"literal_conversions.108456141e439077_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(d:long); [line 14, column 3]\n  *&d:long=1073741952 [line 14, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_5" -> "literal_conversions.108456141e439077_4" ;
+"literal_conversions.108456141e439077_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(f:int); [line 12, column 3]\n  *&f:int=16777216 [line 12, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_6" -> "literal_conversions.108456141e439077_5" ;
+"literal_conversions.108456141e439077_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(b:_Bool); [line 11, column 3]\n  *&b:_Bool=1 [line 11, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_7" -> "literal_conversions.108456141e439077_6" ;
+"literal_conversions.108456141e439077_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(l:long); [line 10, column 3]\n  *&l:long=-7 [line 10, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_8" -> "literal_conversions.108456141e439077_7" ;
+"literal_conversions.108456141e439077_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 9, column 3]\n  *&i:int=2 [line 9, column 3]\n " shape="box"]
+	
+
+	 "literal_conversions.108456141e439077_9" -> "literal_conversions.108456141e439077_8" ;
+}

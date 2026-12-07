@@ -217,9 +217,9 @@ struct Narrow {
   S* p;
 };
 
-// the frontend stores the unconverted constant 3.7 into the int field, which
-// makes the rest of the path infeasible for Pulse
-int FN_narrowing_conversion_null_field_bad() {
+// the int field holds the constant 3.7 truncated to 3, so the path stays
+// feasible and the null field is reported
+int narrowing_conversion_null_field_bad() {
   Narrow n(3.7, nullptr);
   return n.p->x;
 }

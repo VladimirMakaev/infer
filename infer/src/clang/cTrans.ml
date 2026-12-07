@@ -223,6 +223,42 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt
 
 
+  (** whether [qual_type] is a standard signed or unsigned integer type, for which SIL keeps the
+      target's range; the range of [wchar_t], of the character types of C++, of an enumeration or of
+      [_BitInt(N)] can differ from the SIL integer type that stands for it *)
+  let has_exact_integer_range (qual_type : Clang_ast_t.qual_type) =
+    match CAst_utils.get_desugared_type qual_type.qt_type_ptr with
+    | Some
+        (BuiltinType
+           ( _
+           , ( `Char_S
+             | `Char_U
+             | `SChar
+             | `UChar
+             | `Short
+             | `UShort
+             | `Int
+             | `UInt
+             | `Long
+             | `ULong
+             | `LongLong
+             | `ULongLong ) ) ) ->
+        true
+    | _ ->
+        false
+
+
+  (** whether [stmt] is a floating literal, possibly negated or in parentheses *)
+  let rec is_floating_literal (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `FloatingLiteral _ ->
+        true
+    | `ParenExpr (_, [stmt], _) | `UnaryOperator (_, [stmt], _, {uoi_kind= `Minus | `Plus}) ->
+        is_floating_literal stmt
+    | _ ->
+        false
+
+
   (** the object and the pointer to member of [obj.*pm] or [ptr->*pm], possibly in parentheses *)
   let ptr_to_member_operands stmt =
     match strip_parens stmt with
@@ -4567,8 +4603,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           stmt
     in
     let cast_kind = cast_expr_info.Clang_ast_t.cei_cast_kind in
+    (* the analyses do not round a conversion from an integer to a floating type, while the run
+       converts [(float)((int)3.5 + 16777216)] to 16777220: a literal converted to an integer
+       inside the operand of such a conversion is not folded *)
+    let floating_literal_foldable = not trans_state.converted_to_floating in
     let trans_state =
       match cast_kind with
+      | `IntegralToFloating ->
+          {trans_state with converted_to_floating= true}
       | `LValueToRValue | `LValueToRValueBitCast -> (
         match stmt with
         | `CompoundLiteralExpr _ ->
@@ -4596,14 +4638,22 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       | _ ->
           instruction trans_state stmt
     in
-    let typ =
-      CType_decl.qual_type_to_sil_type context.CContext.tenv
-        (Option.value cxx_static_cast ~default:expr_info.Clang_ast_t.ei_qual_type)
-    in
+    let cast_qual_type = Option.value cxx_static_cast ~default:expr_info.Clang_ast_t.ei_qual_type in
+    let typ = CType_decl.qual_type_to_sil_type context.CContext.tenv cast_qual_type in
     let exp_typ = res_trans_stmt.return in
+    let floating_literal =
+      match cast_kind with
+      | `FloatingToBoolean ->
+          is_floating_literal stmt
+      | `FloatingToIntegral ->
+          floating_literal_foldable && is_floating_literal stmt
+          && has_exact_integer_range cast_qual_type
+      | _ ->
+          false
+    in
     (* This gives the difference among cast operations kind *)
     let cast_inst, cast_exp =
-      cast_operation ?objc_bridge_cast_kind
+      cast_operation ?objc_bridge_cast_kind ~floating_literal
         context.CContext.translation_unit_context.integer_type_widths cast_kind exp_typ typ sil_loc
     in
     { res_trans_stmt with

@@ -150,7 +150,8 @@ type trans_state =
   ; is_fst_arg_objc_instance_method_call: bool
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
         (** Current to-be-translated instruction is being passed as argument to the given method in
-            a position annotated with NS_NOESCAPE *) }
+            a position annotated with NS_NOESCAPE *)
+  ; converted_to_floating: bool }
 
 let pp_trans_state fmt
     ({ context= _
@@ -162,7 +163,8 @@ let pp_trans_state fmt
      ; array_init_index
      ; is_objc_getter_setter_call
      ; is_fst_arg_objc_instance_method_call
-     ; block_as_arg_attributes }
+     ; block_as_arg_attributes
+     ; converted_to_floating }
      [@warning "+missing-record-field-pattern"] ) =
   F.fprintf fmt
     "{@[succ_nodes=[%a];@;\
@@ -173,7 +175,8 @@ let pp_trans_state fmt
      array_init_index=%a;@;\
      is_objc_getter_setter_call=%b;@;\
      is_fst_arg_objc_instance_method_call=%b;@;\
-     passed_as_noescape_block_to=%a@]}"
+     passed_as_noescape_block_to=%a;@;\
+     converted_to_floating=%b@]}"
     (Pp.seq ~sep:";" Procdesc.Node.pp)
     succ_nodes (Pp.option pp_continuation) continuation pp_priority_node priority
     (Pp.option (Pp.pair ~fst:Exp.pp ~snd:(Typ.pp_full Pp.text_break)))
@@ -182,7 +185,7 @@ let pp_trans_state fmt
     opaque_exp (Pp.option Exp.pp) array_init_index is_objc_getter_setter_call
     is_fst_arg_objc_instance_method_call
     (Pp.option ProcAttributes.pp_block_as_arg_attributes)
-    block_as_arg_attributes
+    block_as_arg_attributes converted_to_floating
 
 
 let default_trans_state context =
@@ -195,7 +198,8 @@ let default_trans_state context =
   ; array_init_index= None
   ; is_objc_getter_setter_call= false
   ; is_fst_arg_objc_instance_method_call= false
-  ; block_as_arg_attributes= None }
+  ; block_as_arg_attributes= None
+  ; converted_to_floating= false }
 
 
 type control =
@@ -609,6 +613,57 @@ let converted_int_constant integer_type_widths ikind exp =
   else Some (Exp.Const (Cint (IntLit.of_big_int converted)))
 
 
+(** the values that [exp], a floating literal of type [typ], can have, when it is finite and [typ]
+    is [float] or [double]. The analyses read the literal from the decimal number that the AST
+    exporter prints with the precision of the type's format, binary32 or binary64 depending on the
+    type and the target: [double] is binary32 on AVR, for instance. That number is the value [f]
+    that the analyses use for the literal, which is the literal's value for binary64, and [f]
+    rounded to binary32 is the literal's value for binary32. *)
+let floating_literal_values (typ : Typ.t) (exp : Exp.t) =
+  let rec value (exp : Exp.t) =
+    match exp with
+    | Const (Cfloat f) ->
+        Some f
+    | UnOp (Neg, exp, _) ->
+        Option.map (value exp) ~f:Float.neg
+    | _ ->
+        None
+  in
+  let open IOption.Let_syntax in
+  let* f = value exp in
+  let binary32 = Int32.float_of_bits (Int32.bits_of_float f) in
+  match typ.desc with
+  | Tfloat (FFloat | FDouble) when Float.is_finite f && Float.is_finite binary32 ->
+      Some (Q.of_float f, Q.of_float binary32)
+  | _ ->
+      None
+
+
+(** [exp], a floating literal of type [typ], converted by [cast_kind] to [cast_typ], when the
+    conversion has a single result, whatever the format of [typ]: whether it is non-zero for [bool],
+    its truncation towards zero when that is in the range of the integer type *)
+let converted_floating_literal integer_type_widths cast_kind ((exp, typ) : Exp.t * Typ.t)
+    (cast_typ : Typ.t) =
+  let convert value =
+    match (cast_kind, cast_typ.desc) with
+    | `FloatingToBoolean, _ ->
+        Some (Exp.bool (not (Q.equal value Q.zero)))
+    | `FloatingToIntegral, Tint ikind ->
+        let truncated = Z.div (Q.num value) (Q.den value) in
+        let lower, upper = IntegerWidths.range_of_ikind integer_type_widths ikind in
+        Option.some_if
+          Z.(leq lower truncated && leq truncated upper)
+          (Exp.int (IntLit.of_big_int truncated))
+    | _ ->
+        None
+  in
+  let open IOption.Let_syntax in
+  let* value, binary32 = floating_literal_values typ exp in
+  let* converted = convert value in
+  let* converted_binary32 = convert binary32 in
+  Option.some_if (Exp.equal converted converted_binary32) converted
+
+
 (** whether converting a value of type [typ] to [cast_typ] can change it *)
 let is_lossy_integral_cast integer_type_widths typ cast_typ =
   match (Typ.get_ikind_opt typ, Typ.get_ikind_opt cast_typ) with
@@ -707,12 +762,14 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+let cast_operation ?objc_bridge_cast_kind ?(floating_literal = false) integer_type_widths cast_kind
+    ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
     match (cast_kind, cast_typ.Typ.desc) with
     | `IntegralCast, Tint ikind ->
         converted_int_constant integer_type_widths ikind exp
+    | (`FloatingToIntegral | `FloatingToBoolean), _ when floating_literal ->
+        converted_floating_literal integer_type_widths cast_kind exp_typ cast_typ
     | _ ->
         None
   in
