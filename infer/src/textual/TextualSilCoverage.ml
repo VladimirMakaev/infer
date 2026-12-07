@@ -22,6 +22,34 @@ open! IStd
 
 [@@@warnerror "+partial-match"]
 
+let _procdesc_view_t
+    ({ Procdesc.View.attributes= _attributes
+     ; nodes= _nodes
+     ; nodes_num= _
+     ; start_node= _start_node
+     ; exit_node= _exit_node
+     ; loop_heads= _
+     ; wto= _ } :
+      Procdesc.View.t ) =
+  ()
+
+
+let _procdesc_node_view_t
+    ({ Procdesc.Node.View.id= _id
+     ; dist_exit= _
+     ; wto_index= _
+     ; exn= _exn
+     ; instrs= _instrs
+     ; kind= _kind
+     ; loc= _loc
+     ; preds= _preds
+     ; pname= _
+     ; succs= _succs
+     ; code_block_exit= _ } :
+      Procdesc.Node.View.t ) =
+  ()
+
+
 let _annot_t ({Annot.class_name= _class_name; parameters= _parameters} : Annot.t) = ()
 
 let _procattributes_t

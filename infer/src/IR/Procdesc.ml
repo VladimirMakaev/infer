@@ -481,6 +481,35 @@ module Node = struct
     let succs = get_succs node in
     let preds = get_preds node in
     NodeKey.compute node ~simple_key ~succs ~preds
+
+
+  (** every field of a node, for the code that converts a procedure to another representation and
+      must decide on each: [view] names them all, so a field added to [t] is a compile error here *)
+  module View = struct
+    type nonrec t =
+      { id: id
+      ; dist_exit: int option
+      ; wto_index: int
+      ; exn: t list
+      ; instrs: Instrs.not_reversed_t
+      ; kind: nodekind
+      ; loc: Location.t
+      ; preds: t list
+      ; pname: Procname.t
+      ; succs: t list
+      ; code_block_exit: t option }
+
+    [@@@warning "+missing-record-field-pattern"]
+
+    [@@@warnerror "+missing-record-field-pattern"]
+
+    let of_node
+        ({id; dist_exit; wto_index; exn; instrs; kind; loc; preds; pname; succs; code_block_exit} :
+          node ) : t =
+      {id; dist_exit; wto_index; exn; instrs; kind; loc; preds; pname; succs; code_block_exit}
+  end
+
+  let view = View.of_node
 end
 
 (* =============== END of module Node =============== *)
@@ -513,6 +542,30 @@ type t =
   ; mutable loop_heads: NodeSet.t option  (** loop head nodes of this procedure *)
   ; mutable wto: Node.t WeakTopologicalOrder.Partition.t option
         (** weak topological order of this procedure *) }
+
+(** every field of a procedure description, as [Node.View] for a node *)
+type procdesc = t
+
+module View = struct
+  type nonrec t =
+    { attributes: ProcAttributes.t
+    ; nodes: Node.t list
+    ; nodes_num: int
+    ; start_node: Node.t
+    ; exit_node: Node.t
+    ; loop_heads: NodeSet.t option
+    ; wto: Node.t WeakTopologicalOrder.Partition.t option }
+
+  [@@@warning "+missing-record-field-pattern"]
+
+  [@@@warnerror "+missing-record-field-pattern"]
+
+  let of_procdesc ({attributes; nodes; nodes_num; start_node; exit_node; loop_heads; wto} : procdesc)
+      : t =
+    {attributes; nodes; nodes_num; start_node; exit_node; loop_heads; wto}
+end
+
+let view = View.of_procdesc
 
 let from_proc_attributes attributes =
   let pname = attributes.ProcAttributes.proc_name in

@@ -955,6 +955,50 @@ let all =
     ; cite= "WeakTopologicalOrder.ml" } ]
 
 
+(** The SIL types a procedure and the type environment reach that IR keeps abstract and gives no
+    record view of ([Procdesc.View] and [Procdesc.Node.View] are taken apart in TextualSilCoverage),
+    each with why a member added to it cannot be dropped silently. *)
+let abstract_types : (string * string) list =
+  [ ( "Pvar.t"
+    , "built only through Pvar.mk / Pvar.mk_global_exhaustive (every argument required) on read; \
+       pv_hash and pv_is_syntactic are recomputed, pv_tmp_id is the frontends' own" )
+  ; ( "Pvar.pvar_kind"
+    , "a global's facts are the arguments of Pvar.mk_global_exhaustive; the other kinds are a \
+       local (Pvar.mk) or made by the analyses" )
+  ; ( "Typ.type_quals"
+    , "built through Typ.mk_type_quals_exhaustive (every qualifier required) on read and read \
+       through one accessor per qualifier on print" )
+  ; ( "Procname.Java.t"
+    , "built through Procname.make_java, whose arguments are all required, and printed through its \
+       accessors" )
+  ; ( "Mangled.t"
+    , "a name: printed as its string (Mangled.to_string_full) and read back by Mangled.from_string"
+    )
+  ; ("SourceFile.t", "a path: printed as its string and read back by SourceFile.create")
+  ; ( "Ident.t"
+    , "printed as its stamp, nN, and read back as Ident.create knormal N: the export renumbers \
+       idents" )
+  ; ("Ident.kind", "see Ident.t: the export makes every ident a normal one")
+  ; ("Ident.Name.t", "follows from the ident's kind")
+  ; ( "IntLit.t"
+    , "printed as the literal's value and read back by IntLit.of_big_int; its signedness is listed \
+       Missing" )
+  ; ("IntLit.signedness", "see IntLit.t")
+  ; ("IntLit.pointerness", "the null pointer constant is written null and read back as IntLit.null")
+  ; ( "Fieldname.t"
+    , "a field's class and name are printed and read back by Fieldname.make; its other members are \
+       Swift and Objective-C capture facts (Not_applicable)" )
+  ; ("JavaClassName.t", "printed as the class name string and re-split by JavaClassName.from_string")
+  ; ("Instrs.t", "the representation of a node's instruction list, rebuilt by Instrs.of_list")
+  ; ("Instrs.not_reversed", "a phantom index of Instrs.t")
+  ; ("Subtype.t'", "rebuilt on read from the Java builtin that carries it (Subtype.exact / ...)")
+  ; ("Subtype.kind", "see Subtype.t'")
+  ; ("Procname.CSharp.t", "C# only (Not_applicable)")
+  ; ("CSharpClassName.t", "C# only (Not_applicable)")
+  ; ("HackClassName.t", "Hack only (Not_applicable)")
+  ; ("SwiftClassName.t", "Swift only (Not_applicable)") ]
+
+
 (** IR and IBase functions with optional arguments that TextualSil applies, each with why the
     optional arguments cannot silently default a member it should carry. A constructor of a SIL
     record has an [_exhaustive] version with every argument required, or the reader builds the

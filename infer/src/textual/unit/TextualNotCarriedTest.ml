@@ -70,6 +70,13 @@ let sil_name ~aliases path =
       None
 
 
+(* IR's record view of an abstract type ([Procdesc.Node.View.t]) stands for the type
+   ([Procdesc.Node.t]) *)
+let sil_name ~aliases path =
+  Option.map (sil_name ~aliases path) ~f:(fun name ->
+      match String.chop_suffix name ~suffix:".View.t" with Some t -> t ^ ".t" | None -> name )
+
+
 let path_of_type ty =
   match C.Types.get_desc ty with C.Types.Tconstr (p, _, _) -> Some p | _ -> None
 
@@ -388,5 +395,5 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
     read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none
     read side builds 34 SIL record types, leaves 19 fields to a default
-    print side takes apart 48 SIL record types
+    print side takes apart 50 SIL record types
     |}]

@@ -170,6 +170,26 @@ module Node : sig
 
   val get_wto_index : t -> int
 
+  (** every field of a node, for the code that converts a procedure to another representation and
+      must decide on each (Textual): a field added to a node is then a field of [View.t], which that
+      code takes apart *)
+  module View : sig
+    type nonrec t =
+      { id: id
+      ; dist_exit: int option
+      ; wto_index: int
+      ; exn: t list
+      ; instrs: Instrs.not_reversed_t
+      ; kind: nodekind
+      ; loc: Location.t
+      ; preds: t list
+      ; pname: Procname.t
+      ; succs: t list
+      ; code_block_exit: t option }
+  end
+
+  val view : t -> View.t
+
   val set_code_block_exit : t -> code_block_exit:t -> unit
   (** Set an exit node corresponding to a start node of a code block. Using this, when there is a
       code block, frontend can keep the correspondence between start/exit nodes of a code block. *)
@@ -243,6 +263,20 @@ val from_proc_attributes : ProcAttributes.t -> t
 val get_access : t -> ProcAttributes.access
 [@@warning "-unused-value-declaration"]
 (** Return the visibility attribute *)
+
+(** every field of a procedure description, as [Node.View] for a node *)
+module View : sig
+  type nonrec t =
+    { attributes: ProcAttributes.t
+    ; nodes: Node.t list
+    ; nodes_num: int
+    ; start_node: Node.t
+    ; exit_node: Node.t
+    ; loop_heads: NodeSet.t option
+    ; wto: Node.t WeakTopologicalOrder.Partition.t option }
+end
+
+val view : t -> View.t
 
 val get_attributes : t -> ProcAttributes.t
 (** Get the attributes of the procedure. *)
