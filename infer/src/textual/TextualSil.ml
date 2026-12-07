@@ -1137,7 +1137,10 @@ module StructBridge = struct
     | Known _ | Macro _ ->
         Some
           (SilStruct.ClassInfo.JavaClassInfo
-             {kind= NormalClass; loc= Some (LocationBridge.to_sil sourcefile loc)} )
+             { kind=
+                 (* interfaces and abstract classes are not marked *)
+                 TextualNotCarried.kept SilStruct.NormalClass
+             ; loc= Some (LocationBridge.to_sil sourcefile loc) } )
     | Unknown ->
         None
 
@@ -1235,8 +1238,22 @@ module StructBridge = struct
                   None )
           |> Option.value ~default:source_file |> Option.some
     in
-    (* FIXME: generate static fields *)
-    Tenv.mk_struct tenv ~fields ~annots ~supers ~methods ?class_info ?source_file name |> ignore
+    (* every field named: a field added to [Struct.t] is a compile error here. Tenv.mk_struct takes
+       the fields from [~default] (and sorts a Java class's); its class info and source file come
+       from their own arguments. *)
+    let struct_ : SilStruct.t =
+      { fields
+      ; statics= (* FIXME: generate static fields *) TextualNotCarried.kept []
+      ; supers
+      ; objc_protocols= TextualNotCarried.kept []
+      ; methods
+      ; exported_objc_methods= TextualNotCarried.kept []
+      ; annots
+      ; class_info= Option.value class_info ~default:SilStruct.ClassInfo.NoInfo
+      ; dummy= false
+      ; source_file }
+    in
+    Tenv.mk_struct tenv ~default:struct_ ?class_info ?source_file name |> ignore
 end
 
 (* a variable a C++ lambda captures, from its [.captured] attribute: a variable of the procedure
@@ -2220,7 +2237,19 @@ module InstrBridge = struct
         in
         let loc = LocationBridge.to_sil sourcefile loc in
         let cf_virtual = Exp.equal_call_kind kind Virtual in
-        let cflag = {CallFlags.default with cf_virtual} in
+        (* every field named; the attributes of the call set the others (CallFlagAttributes) *)
+        let cflag =
+          let default = CallFlags.default in
+          { CallFlags.cf_assign_last_arg= default.cf_assign_last_arg
+          ; cf_injected_destructor= default.cf_injected_destructor
+          ; cf_interface= default.cf_interface
+          ; cf_is_objc_block= default.cf_is_objc_block
+          ; cf_is_objc_getter_setter= default.cf_is_objc_getter_setter
+          ; cf_virtual
+          ; cf_return_null_checked= default.cf_return_null_checked
+          ; cf_optional_value_caught= default.cf_optional_value_caught
+          ; cf_caller_ret_annots= default.cf_caller_ret_annots }
+        in
         Call ((ret, result_type), Const (Cfun pname), args, loc, cflag)
     | Let {exp= Closure _; loc} ->
         let msg = lazy "closure construction should have been transformed before SIL conversion" in
@@ -2695,45 +2724,65 @@ module ProcDescBridge = struct
           C_FUNCTION
     in
     let reference_formals, const_formals = formal_flags lang procdecl in
-    { (ProcAttributes.default (SourceFile.file sourcefile) sil_procname) with
-      is_defined
-    ; reference_formals
-    ; const_formals
-    ; clang_method_kind
-    ; is_async
-    ; is_abstract
-    ; is_closure_wrapper
-    ; swift_captures_self_weakly
-    ; is_hack_wrapper
-    ; is_no_return
-    ; is_java_synchronized_method
-    ; access
-    ; is_cpp_implicit= has Implicit
-    ; is_cpp_copy_ctor= has Copy_ctor
-    ; is_cpp_move_ctor= has Move_ctor
-    ; is_cpp_copy_assignment= has Copy_assignment
-    ; is_cpp_virtual= has Virtual
-    ; is_cpp_deleted= has Deleted
-    ; is_cpp_const_member_fun= has Const_member
-    ; is_ret_constexpr= has Ret_constexpr
-    ; is_cpp_empty_user_ctor= has Empty_user_ctor
-    ; is_cpp_coroutine= has Coroutine
-    ; is_synthetic_method= has Synthetic
-    ; is_bridge_method= has Bridge
-    ; is_override= has Override
-    ; loc_instantiated= loc_instantiated procdecl
-    ; hack_variadic_position
-    ; python_args
-    ; has_added_return_param
-    ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
-    ; formals
-    ; locals
+    (* every field named: a field added to [ProcAttributes.t] is a compile error here. A field the
+       round trip does not carry keeps the default through [TextualNotCarried.kept] and is listed
+       in TextualNotCarried (TextualNotCarriedTest checks both ways). *)
+    let default = ProcAttributes.default (SourceFile.file sourcefile) sil_procname in
+    { ProcAttributes.access
     ; captured=
         (* the variables a C++ lambda's [operator()] captures *)
         List.filter_map procdecl.attributes ~f:(captured_var_of_attribute lang sil_procname)
+    ; changed= TextualNotCarried.kept default.changed
+    ; exceptions= TextualNotCarried.kept default.exceptions
+    ; formals
+    ; const_formals
+    ; reference_formals
+    ; unused_formals= TextualNotCarried.kept default.unused_formals
+    ; is_abstract
+    ; is_bridge_method= has Bridge
+    ; is_cpp_const_member_fun= has Const_member
+    ; is_cpp_copy_assignment= has Copy_assignment
+    ; is_cpp_copy_ctor= has Copy_ctor
+    ; is_cpp_coroutine= has Coroutine
+    ; cpp_scalar_indexed_return= TextualNotCarried.kept default.cpp_scalar_indexed_return
+    ; is_cpp_virtual= has Virtual
+    ; is_override= has Override
+    ; is_cpp_move_ctor= has Move_ctor
+    ; is_cpp_empty_user_ctor= has Empty_user_ctor
+    ; is_static_ctor= TextualNotCarried.kept default.is_static_ctor
+    ; is_cpp_deleted= has Deleted
+    ; is_cpp_implicit= has Implicit
+    ; is_defined
+    ; is_native= TextualNotCarried.kept default.is_native
+    ; is_java_synchronized_method
+    ; is_csharp_synchronized_method= TextualNotCarried.kept default.is_csharp_synchronized_method
+    ; is_async
+    ; is_closure_wrapper
+    ; swift_captures_self_weakly
+    ; is_hack_wrapper
+    ; block_as_arg_attributes= TextualNotCarried.kept default.block_as_arg_attributes
+    ; is_no_return
+    ; is_objc_arc_on= TextualNotCarried.kept default.is_objc_arc_on
+    ; is_specialized= TextualNotCarried.kept default.is_specialized
+    ; is_synthetic_method= has Synthetic
+    ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
+    ; hack_variadic_position
+    ; python_args
+    ; sentinel_attr= TextualNotCarried.kept default.sentinel_attr
+    ; clang_method_kind
+    ; loc= definition_loc
+    ; loc_instantiated= loc_instantiated procdecl
+    ; translation_unit= default.translation_unit
+    ; locals
+    ; globals= (* added by Procdesc.add_global as the body is read *) default.globals
+    ; has_added_return_param
+    ; objc_accessor= TextualNotCarried.kept default.objc_accessor
+    ; proc_name= default.proc_name
     ; ret_type= sil_ret_type
     ; ret_annots= annotations_of lang procdecl.result_type.attributes
-    ; loc= definition_loc }
+    ; is_ret_type_pod= TextualNotCarried.kept default.is_ret_type_pod
+    ; is_ret_constexpr= has Ret_constexpr
+    ; cpp_constructor_is_nothrow= TextualNotCarried.kept default.cpp_constructor_is_nothrow }
 
 
   let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =

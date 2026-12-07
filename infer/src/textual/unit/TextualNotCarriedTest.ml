@@ -295,23 +295,11 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
   [%expect
     {|
     listed members that IR and IBase do not declare: none
-    read side: records built from a default: CallFlags.t, ProcAttributes.t
-    read side: left to the default but not listed:
-      CallFlags.t.cf_assign_last_arg
-      CallFlags.t.cf_caller_ret_annots
-      CallFlags.t.cf_injected_destructor
-      CallFlags.t.cf_interface
-      CallFlags.t.cf_is_objc_block
-      CallFlags.t.cf_is_objc_getter_setter
-      CallFlags.t.cf_optional_value_caught
-      CallFlags.t.cf_return_null_checked
-      ProcAttributes.t.globals
-      ProcAttributes.t.proc_name
-      ProcAttributes.t.translation_unit
+    read side: records built from a default: none
+    read side: left to the default but not listed: none
     print side: bound to _ but not listed: none
-    read side: listed Missing but given a value where the record is built:
-      Struct.ClassInfo.t.JavaClassInfo.kind
+    read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none
-    read side builds 31 SIL record types, leaves 25 fields to a default
+    read side builds 32 SIL record types, leaves 18 fields to a default
     print side takes apart 19 SIL record types
     |}]
