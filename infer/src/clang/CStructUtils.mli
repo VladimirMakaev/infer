@@ -24,3 +24,9 @@ val struct_copy :
 val array_copy : Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> Sil.instr list
 (** [array_copy tenv loc e1 e2 ~typ] copies the array of type [typ] at [e2] to [e1], element by
     element if [unrolled_copy_length tenv typ] is defined *)
+
+val copies_pointer_array_whole : Tenv.t -> Typ.t -> bool
+(** whether the copy of a value of type [typ] by [struct_copy] or [array_copy] copies an array whose
+    elements may hold pointers as one value, which writes none of the elements of the destination:
+    the objects that the elements of the source point to are then not reachable from it. Integers
+    wider than [short] may hold a pointer too. *)
