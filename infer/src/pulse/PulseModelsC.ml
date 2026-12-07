@@ -1160,6 +1160,122 @@ include struct
 
   let bzero s size : model = start_model @@ fun () -> fill_object s size @= null
 
+  (** The frontend calls [__infer_zero_initialization(&x)] instead of storing the zeros one by one
+      when [x] is an array or a struct with more elements than
+      [--clang-compound-literal-init-limit]. Its argument has the type of [x] itself, so the fields
+      can be written as the frontend writes them for a smaller struct. *)
+  module ZeroInitialization = struct
+    (** a scalar cell of the object, reached from it through [accesses] *)
+    type cell = {accesses: Access.t list; typ: Typ.t}
+
+    (** a small object can still have a big layout, eg nested empty records: the type nodes visited
+        are bounded too, not only the cells written *)
+    let max_layout_nodes = 256
+
+    let is_written_field field =
+      not (Fieldname.is_internal field || Fieldname.is_capture_field_in_closure field)
+
+
+    (** The scalar cells of an object of type [typ] that zero-initialization writes, or [None] when
+        its layout is unknown, recursive or too big. Only fields reached by name are written. An
+        array element is reached as [a[i]], [*(a + i)] or through a byte view, which are distinct
+        cells, so a zero stored in one would survive writes through the others: arrays are left
+        alone, and so are records whose fields share one scalar layout, which code indexes like
+        arrays, unions, whose members are distinct cells too, and references, which are not
+        zero-initialized. *)
+    let cells tenv typ =
+      let exception Unknown in
+      let nodes = ref 0 in
+      let cells = ref [] in
+      let count = ref 0 in
+      let rec visit ~on_path rev_accesses (typ : Typ.t) =
+        incr nodes ;
+        if !nodes > max_layout_nodes then raise_notrace Unknown ;
+        match typ.desc with
+        | Tptr _ when Typ.is_reference typ ->
+            ()
+        | Tint _ | Tfloat _ | Tptr _ ->
+            incr count ;
+            if !count > max_cells_written_one_by_one then raise_notrace Unknown ;
+            cells := {accesses= List.rev rev_accesses; typ} :: !cells
+        | Tarray _ ->
+            ()
+        | Tstruct name when Typ.Name.is_union name ->
+            ()
+        | Tstruct name -> (
+            if Typ.Name.Set.mem name on_path then raise_notrace Unknown ;
+            match Tenv.lookup tenv name with
+            | None | Some {dummy= true} ->
+                raise_notrace Unknown
+            | Some struct_ when Struct.has_dense_scalar_layout struct_ ->
+                ()
+            | Some {fields} ->
+                let on_path = Typ.Name.Set.add name on_path in
+                List.iter fields ~f:(fun {Struct.name= field; typ= field_typ} ->
+                    if is_written_field field then
+                      visit ~on_path (Access.FieldAccess field :: rev_accesses) field_typ ) )
+        | Tvoid | Tfun _ | TVar _ ->
+            raise_notrace Unknown
+      in
+      match visit ~on_path:Typ.Name.Set.empty [] typ with
+      | () ->
+          Some (List.rev !cells)
+      | exception Unknown ->
+          None
+
+
+    let rec is_array_element (exp : Exp.t) =
+      match exp with
+      | Lindex _ ->
+          true
+      | Lfield ({exp}, _, _) | Cast (_, exp) ->
+          is_array_element exp
+      | _ ->
+          false
+
+
+    (** what a store of the zero of [typ] stores, as for [Exp.zero_of_type]: a null pointer is the
+        same constant as in [p = NULL] *)
+    let zero typ : DSL.aval DSL.model_monad =
+      let* {path; location} = get_data in
+      let* zero, hist =
+        PulseOperations.eval path Read location (Exp.zero_of_type_exn typ) |> exec_partial_operation
+      in
+      ret (zero, ValueHistory.sequence (Assignment (location, path.timestamp)) hist)
+
+
+    let field_cell obj access : DSL.aval DSL.model_monad =
+      let* {path; location} = get_data in
+      exec_partial_operation (fun astate ->
+          SatUnsat.Sat (PulseOperations.eval_access path NoAccess location obj access astate) )
+
+
+    (** writes the zero into the cell, never into what a pointer there points to *)
+    let write_zero obj {accesses; typ} =
+      let* cell = list_fold accesses ~init:obj ~f:field_cell in
+      store ~ref:cell @= zero typ
+
+
+    let model ({FuncArg.arg_payload= obj; exp; typ} : ValueOrigin.t FuncArg.t) : model =
+     fun ({analysis_data; path; location; callee_procname; ret; call_flags} as model_data) astate
+         non_disj ->
+      let cells = if is_array_element exp then None else cells analysis_data.tenv typ in
+      match cells with
+      | Some (_ :: _ as cells) ->
+          start_model
+            (fun () -> list_iter cells ~f:(write_zero (to_aval obj)))
+            model_data astate non_disj
+      | Some [] | None ->
+          (* nothing written by name, or an unknown layout: the call stays unknown, as without
+             this model *)
+          let results, non_disj, _contradiction, _call_status =
+            PulseCallOperations.call analysis_data path location callee_procname ~ret
+              ~actuals:[(to_aval obj, typ)]
+              ~formals_opt:None PulseOperations.ResolvedCall call_flags astate non_disj
+          in
+          (results, non_disj)
+  end
+
   let open_ = start_model ret_fd_or_minus_one
 
   let dup fd : model = start_model @@ fun () -> check_fd_not_closed fd @@> ret_fd_or_minus_one ()
@@ -1686,6 +1802,7 @@ let matchers : matcher list =
   ; +BuiltinDecl.(match_builtin __builtin_va_copy)
     <>$ capt_arg_payload $+ capt_arg_payload $--> va_copy
   ; +BuiltinDecl.(match_builtin __builtin_va_arg) <>$ capt_arg_payload $--> va_arg
+  ; +BuiltinDecl.(match_builtin zero_initialization) <>$ capt_arg $--> ZeroInitialization.model
   ; +match_regexp_opt Config.pulse_model_free_pattern &::.*++> free_from_list
   ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:true
   ; +match_regexp_opt Config.pulse_model_realloc_pattern
