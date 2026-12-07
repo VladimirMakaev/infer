@@ -37,17 +37,16 @@ class SafeBase {
   int last_ = 0;
 };
 
-// Known false negative. A method of the SAME class defined in another translation unit breaks
-// the "my callers hold the lock" contract just as a derived one does, but only callers in the
-// helper's own file are checked, so the helper is credited by its locked caller here and the
-// unlocked caller over there is never seen.
+// A public method of the SAME class defined in another translation unit breaks the "my callers
+// hold the lock" contract just as a derived one does: the helper's locked caller here credits it,
+// and the unlocked caller over there takes the credit away again.
 class SameClass {
  public:
   void set(int x);
   void set_unlocked(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
 
  protected:
-  void FN_set_locked_bad(int x);
+  void set_locked_bad(int x);
 
  private:
   std::mutex mutex_;
@@ -55,18 +54,17 @@ class SameClass {
   int last_ = 0;
 };
 
-// Known false negative, the same as SameClass for a chain: the only call site of FN_outer_bad
-// here holds the lock, and FN_inner_bad is reached only from FN_outer_bad. The unlocked caller in
-// the other translation unit breaks the top of the chain, but it is not seen, so both stay
-// credited.
+// The same as SameClass for a chain: the only call site of outer_bad here holds the lock, and
+// inner_bad is reached only from outer_bad. The unlocked caller in the other translation unit
+// breaks the top of the chain, so both lose their credit.
 class ChainedSameClass {
  public:
   void set(int x);
   void set_unlocked(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
 
  protected:
-  void FN_outer_bad(int x);
-  void FN_inner_bad(int x);
+  void outer_bad(int x);
+  void inner_bad(int x);
 
  private:
   std::mutex mutex_;
@@ -120,7 +118,7 @@ class DeepCreditedCrossTu {
 
 // Known false positive. CreditedOnlyCrossTu: the helper has NO caller in the file that defines
 // it, only the credited one in the other translation unit, whose own caller holds the lock. Only
-// callers in the helper's own file are checked, so the helper has no caller at all, is never
+// callers in the helper's own file can credit it, so the helper has no caller at all, is never
 // credited, and its accesses are reported.
 class CreditedOnlyCrossTu {
  public:
