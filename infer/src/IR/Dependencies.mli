@@ -12,7 +12,10 @@ type complete =
   { summary_loads: Procname.t list
   ; recursion_edges: Procname.Set.t
   ; other_proc_names: Procname.t list
-  ; used_tenv_sources: SourceFile.t list }
+  ; used_tenv_sources: SourceFile.t list
+  ; methods_of_classes: Typ.Name.t list
+        (** classes on all of whose methods the summary depends, eg on which of them have a body, as
+            one dependency per class instead of one per method *) }
 
 type t =
   | Partial
@@ -48,6 +51,10 @@ type kind =
 val record_pname_dep : ?caller:Procname.t -> kind -> Procname.t -> unit
 
 val record_srcfile_dep : SourceFile.t -> unit
+
+val record_methods_of_class_dep : Typ.Name.t -> unit
+(** the summary under analysis depends on the methods of the class: a change to any of them
+    invalidates it *)
 
 val clear : unit -> unit
 (** drop all currently-recorded dependency edges to reclaim memory *)

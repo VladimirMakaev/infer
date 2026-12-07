@@ -240,4 +240,66 @@ int FN_downcast_override_in_other_file_bad(Component* component) {
   return *p;
 }
 
+struct Square;
+
+struct Polygon {
+  virtual Square* asSquare() { return nullptr; }
+};
+
+struct Quad : Polygon {};
+
+struct Square : Quad {
+  Square* asSquare() override { return this; }
+};
+
+struct Trapezoid : Quad {};
+
+// only [Square], two levels below [Polygon], overrides [asSquare()]
+int downcast_override_two_levels_below_bad(Polygon* polygon) {
+  if (polygon->asSquare() == nullptr) {
+    return -1;
+  }
+  int* p = nullptr;
+  return *p;
+}
+
+// the receiver may be a [Square], a subclass of the intermediate class [Quad]
+int downcast_intermediate_receiver_bad(Quad* quad) {
+  if (quad->asSquare() == nullptr) {
+    return -1;
+  }
+  int* p = nullptr;
+  return *p;
+}
+
+bool is_square(Polygon* polygon) { return polygon->asSquare() != nullptr; }
+
+// [Trapezoid] inherits [asSquare()] from [Polygon], two levels up, so [is_square] is specialized
+// for it
+int is_square_stack_object_two_levels_below_ok() {
+  Trapezoid trapezoid;
+  if (is_square(&trapezoid)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct Labeled {
+  virtual const char* label() { return nullptr; }
+};
+
+// [Labeled] is the second base class of [Tag]
+struct Tag : Polygon, Labeled {
+  const char* label() override { return "tag"; }
+};
+
+int override_through_second_base_bad(Labeled* labeled) {
+  if (labeled->label() == nullptr) {
+    return -1;
+  }
+  int* p = nullptr;
+  return *p;
+}
+
 } // namespace dynamic_dispatch
