@@ -862,7 +862,7 @@ let iter_captured_cpp_methods ~f =
       match procname with
       | Procname.ObjC_Cpp {kind= CPPMethod _} ->
           Attributes.load procname
-          |> Option.iter ~f:(fun attrs -> if attrs.ProcAttributes.is_defined then f procname)
+          |> Option.iter ~f:(fun attrs -> if attrs.ProcAttributes.is_defined then f procname attrs)
       | _ ->
           () )
 
@@ -945,35 +945,63 @@ let protected_methods_with_locked_callers ~analyze summaries =
     in
     if Procname.Set.is_empty locked_methods then locked_methods
     else
-      (* A derived class can call a protected helper on the same receiver without the base
-         class's lock. Its accesses are aggregated separately, and the derived class need not
-         have any concurrent method of its own. Check captured derived callers, including those
-         defined in another translation unit, before dropping the base helper's accesses. *)
+      (* The call sites above are those of the class's methods in this file, and only the helper
+         each access calls first. Two kinds of methods can still run a credited helper without its
+         lock, from any translation unit and through any chain of calls, so check every captured
+         one before dropping the helper's accesses:
+         - a method of a derived class, on the same receiver: its accesses are aggregated
+           separately, and the derived class need not have any concurrent method of its own;
+         - a public method of the helper's own class, the class's entry points. A protected or
+           private method of the class is not asked: it may itself be credited, which only its
+           own callers can tell, and when one of them is public the unprotected chain is in that
+           public method's trace.
+         This check only withdraws credit, never grants it. *)
       (* Collected rather than removed in place, then fed back into the fixpoint: a helper that
          was credited only because its caller was credited has to lose the lock too when the
-         caller turns out to have an unprotected derived caller. Removing from the finished set
-         would leave the dependent behind. *)
+         caller turns out to have an unprotected caller of its own. Removing from the finished
+         set would leave the dependent behind. *)
       let undermined = ref Procname.Set.empty in
-      iter_captured_cpp_methods ~f:(fun caller ->
+      iter_captured_cpp_methods ~f:(fun caller caller_attrs ->
           match Procname.get_class_type_name caller with
           | None ->
               ()
           | Some caller_class -> (
-              let derived_methods =
-                Procname.Set.filter
-                  (fun callee ->
-                    Procname.get_class_type_name callee
-                    |> Option.exists ~f:(fun callee_class ->
-                        (not (Typ.Name.equal caller_class callee_class))
-                        && PatternMatch.is_subtype (Exe_env.get_proc_tenv caller) caller_class
-                             callee_class ) )
-                  locked_methods
+              let is_public attrs = ProcAttributes.(equal_access (get_access attrs) Public) in
+              let is_own_class callee =
+                Procname.get_class_type_name callee
+                |> Option.exists ~f:(Typ.Name.equal caller_class)
               in
-              if (not (Procname.Set.is_empty derived_methods)) && should_report_on_proc caller then
+              let own_class_caller =
+                is_public caller_attrs && Procname.Set.exists is_own_class locked_methods
+              in
+              let checked_methods =
+                if own_class_caller then Procname.Set.filter is_own_class locked_methods
+                else
+                  Procname.Set.filter
+                    (fun callee ->
+                      Procname.get_class_type_name callee
+                      |> Option.exists ~f:(fun callee_class ->
+                          (not (Typ.Name.equal caller_class callee_class))
+                          && PatternMatch.is_subtype (Exe_env.get_proc_tenv caller) caller_class
+                               callee_class ) )
+                    locked_methods
+              in
+              (* Past another public method of the class, the path is that method's own: it is
+                 asked directly, with the locks it requires on entry, and a caller that does not
+                 hold them is reported there. *)
+              let checked_positions trace =
+                if own_class_caller then
+                  List.take_while trace ~f:(fun call_site ->
+                      let callee = CallSite.pname call_site in
+                      not
+                        (is_own_class callee && Option.exists (Attributes.load callee) ~f:is_public) )
+                else trace
+              in
+              if (not (Procname.Set.is_empty checked_methods)) && should_report_on_proc caller then
                 match analyze caller |> AnalysisResult.to_option with
                 | None ->
                     (* A missing caller summary cannot establish the lock precondition. *)
-                    undermined := Procname.Set.union !undermined derived_methods
+                    undermined := Procname.Set.union !undermined checked_methods
                 | Some {RacerDDomain.accesses; touches_locks} ->
                     let locks_held_on_entry =
                       RacerDModels.num_required_capabilities ~touches_locks caller
@@ -984,9 +1012,9 @@ let protected_methods_with_locked_callers ~analyze summaries =
                           AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
                         in
                         if AccessSnapshot.is_unprotected snapshot then
-                          List.iter snapshot.trace ~f:(fun call_site ->
+                          List.iter (checked_positions snapshot.trace) ~f:(fun call_site ->
                               let callee = CallSite.pname call_site in
-                              if Procname.Set.mem callee derived_methods then
+                              if Procname.Set.mem callee checked_methods then
                                 undermined := Procname.Set.add callee !undermined ) )
                       accesses ) ) ;
       if Procname.Set.is_empty !undermined then locked_methods
