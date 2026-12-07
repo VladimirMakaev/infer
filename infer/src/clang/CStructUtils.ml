@@ -115,3 +115,38 @@ let struct_copy tenv loc e1 e2 ~typ ~struct_name =
 let array_copy tenv loc e1 e2 ~typ =
   if Exp.equal e1 e2 then []
   else copy tenv ~unroll:(is_copy_unrolled tenv typ) loc e1 e2 typ [] |> List.rev
+
+
+let copies_pointer_array_whole tenv typ =
+  let rec may_hold_pointer (typ : Typ.t) =
+    match typ.desc with
+    | Tptr _ | TVar _ ->
+        true
+    | Tarray {elt} ->
+        may_hold_pointer elt
+    | Tstruct struct_name ->
+        Tenv.lookup tenv struct_name
+        |> Option.for_all ~f:(fun {Struct.fields} ->
+            List.exists fields ~f:(fun ({typ} : Struct.field) -> may_hold_pointer typ) )
+    | Tint (IChar | ISChar | IUChar | IBool | IShort | IUShort) | Tfloat _ | Tvoid | Tfun _ ->
+        false
+    | Tint _ ->
+        (* a pointer converted to [uintptr_t], or to [int] where it is as wide *)
+        true
+  in
+  let unroll = is_copy_unrolled tenv typ in
+  (* follows [copy] *)
+  let rec copies_whole (typ : Typ.t) =
+    match (typ.desc, unrolled_array_length typ) with
+    | Tstruct ((CStruct _ | CUnion _ | CppClass _) as struct_name), _ ->
+        Tenv.lookup tenv struct_name
+        |> Option.exists ~f:(fun {Struct.fields} ->
+            List.exists fields ~f:(fun ({typ} : Struct.field) -> copies_whole typ) )
+    | Tarray {elt}, Some _ when unroll ->
+        copies_whole elt
+    | Tarray {elt}, _ ->
+        may_hold_pointer elt
+    | _ ->
+        false
+  in
+  copies_whole typ
