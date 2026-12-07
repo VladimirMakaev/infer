@@ -31,22 +31,22 @@ void SafeBase::set_locked_ok(int x) {
 
 void SameClass::set(int x) {
   std::lock_guard<std::mutex> lock(mutex_);
-  FN_set_locked_bad(x);
+  set_locked_bad(x);
 }
 
-void SameClass::FN_set_locked_bad(int x) {
+void SameClass::set_locked_bad(int x) {
   last_ = x_;
   x_ = x;
 }
 
 void ChainedSameClass::set(int x) {
   std::lock_guard<std::mutex> lock(mutex_);
-  FN_outer_bad(x);
+  outer_bad(x);
 }
 
-void ChainedSameClass::FN_outer_bad(int x) { FN_inner_bad(x); }
+void ChainedSameClass::outer_bad(int x) { inner_bad(x); }
 
-void ChainedSameClass::FN_inner_bad(int x) {
+void ChainedSameClass::inner_bad(int x) {
   last_ = x_;
   x_ = x;
 }
