@@ -784,9 +784,26 @@ let pulse_models_to_treat_as_unknown_for_taint =
   |> List.map ~f:dummy_matcher_of_procedure_matcher
 
 
+(* the C-linkage [__cxa_demangle] without a body, whose model in [PulseModelsC] leaves the taint to
+   the propagation of an unknown call *)
+let is_modelled_cxa_demangle ?proc_attributes (proc_name : Procname.t) =
+  match proc_name with
+  | C {c_name; c_mangled} -> (
+    match QualifiedCppName.extract_last c_name with
+    | Some ("__cxa_demangle", namespace) ->
+        (match QualifiedCppName.to_list namespace with [] | ["__cxxabiv1"] -> true | _ -> false)
+        && Option.for_all c_mangled ~f:(String.equal "__cxa_demangle")
+        && not (Option.exists proc_attributes ~f:(fun attrs -> attrs.ProcAttributes.is_defined))
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
 let should_treat_as_unknown_for_taint tenv ?proc_attributes proc_name =
   Option.exists proc_attributes ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_implicit)
   && Procname.is_constructor proc_name
+  || is_modelled_cxa_demangle ?proc_attributes proc_name
   || TaintItemMatcher.procedure_matches_any tenv proc_name proc_attributes
        pulse_models_to_treat_as_unknown_for_taint
 

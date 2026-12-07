@@ -203,6 +203,17 @@ module Call : sig
   val capt_exp : ('context, Exp.t, 'wrapped_arg, 'wrapped_arg -> 'f, 'f, 'arg_payload) one_arg
   (** Captures one arg expression *)
 
+  val capt_arg_of_exp :
+       (Exp.t -> bool)
+    -> ( 'context
+       , 'arg_payload FuncArg.t
+       , 'wrapped_arg
+       , 'wrapped_arg -> 'f
+       , 'f
+       , 'arg_payload )
+       one_arg
+  (** Captures one arg whose expression satisfies the given function, e.g. a literal [NULL] *)
+
   val any_arg_of_typ :
        ('context, unit, _, 'arg_payload) name_matcher
     -> ('context, unit, _, 'f, 'f, 'arg_payload) one_arg

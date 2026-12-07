@@ -362,9 +362,7 @@ include struct
      [fprintf] on the same stream. The summary would then both require the stream non-null and
      describe it as null, which every caller holding a null pointer of its own reports, all the
      nulls of a path being one value. *)
-  let null_or_valid_arg arg =
-    start_model
-    @@ fun () ->
+  let null_or_not_null arg ~null ~not_null =
     let* must_already_be_valid =
       exec_pure_operation (fun astate ->
           AddressAttributes.find_opt `Pre (ValueOrigin.value arg) astate
@@ -372,11 +370,15 @@ include struct
           |> Option.is_some )
     in
     if must_already_be_valid then
-      (* only require it again: pruning it non-null here would put that in the path condition, and
+      (* only the non-null case: pruning it non-null here would put that in the path condition, and
          a caller passing null would then contradict the summary and be dropped instead of
          reported *)
-      check_valid arg
-    else disj [prune_eq_zero (to_aval arg); prune_ne_zero (to_aval arg) @@> check_valid arg]
+      not_null
+    else disj [prune_eq_zero (to_aval arg) @@> null; prune_ne_zero (to_aval arg) @@> not_null]
+
+
+  let null_or_valid_arg arg =
+    start_model @@ fun () -> null_or_not_null arg ~null:(ret ()) ~not_null:(check_valid arg)
 
 
   let valid_args2 arg1 arg2 : model = start_model @@ fun () -> check_valid arg1 @@> check_valid arg2
@@ -1115,6 +1117,56 @@ include struct
     @@> eof_or_count_ret ()
 
 
+  (* [__cxa_demangle(mangled_name, NULL, NULL, status)] of the Itanium C++ ABI, as libstdc++
+     implements it: the matchers leave every other form, and a string literal as the name, an
+     unknown call. A NULL [mangled_name] gives -3 without reading anything. Otherwise success returns
+     a new malloc'ed buffer and sets [*status] to 0, and failure returns NULL with [*status] at -1
+     (out of memory) or -2 (invalid name); libc++abi aborts instead of returning -1. A NULL [status]
+     is not written. The arguments the declaration requires non-null are checked, and the taint
+     flows, as for an unknown call. *)
+  let cxa_demangle mangled_name output_buffer length status : model =
+    let actuals =
+      List.map [mangled_name; output_buffer; length; status] ~f:(fun {FuncArg.arg_payload; typ} ->
+          (ValueOrigin.addr_hist arg_payload, typ) )
+    in
+    (* the address of a field or an element, e.g. [&s->status] or [s->name], is not NULL, but
+       nothing says so: its NULL case would make the field itself NULL *)
+    let null_or_not_null (arg : ValueOrigin.t) ~null ~not_null =
+      match arg with
+      | InMemory {access= FieldAccess _ | ArrayAccess _} ->
+          not_null
+      | InMemory {access= Dereference} | OnStack _ | Unknown _ ->
+          null_or_not_null arg ~null ~not_null
+    in
+    let status = FuncArg.arg_payload status in
+    let return_status code =
+      null_or_not_null status ~null:(ret ()) ~not_null:(store ~ref:(to_aval status) code)
+    in
+    let mangled_name = FuncArg.arg_payload mangled_name in
+    let failure code = return_status code @@> return_null_dsl in
+    let out_of_memory_or_invalid_name =
+      let* code = fresh () in
+      prune_ge_int code (IntLit.of_int (-2)) @@> prune_lt_int code IntLit.zero @@> failure code
+    in
+    let success =
+      let* buffer =
+        lift_to_monad_and_get_result
+          (alloc_common ~null_case:false ~initialize:true ~desc:"__cxa_demangle" CMalloc None)
+      in
+      (return_status @= int 0) @@> assign_ret buffer
+    in
+    start_model
+    @@ fun () ->
+    let* {path; location; callee_procname} = get_data in
+    exec_partial_command (fun astate ->
+        Sat
+          (PulseCallOperations.check_nonnull_args_of_unknown_callee path location callee_procname
+             ~actuals astate ) )
+    @@> null_or_not_null mangled_name
+          ~null:(failure @= int (-3))
+          ~not_null:(check_valid mangled_name @@> disj [out_of_memory_or_invalid_name; success])
+
+
   (* the stream may use [buf] until it is closed *)
   let setbuf stream buf : model =
     start_model @@ fun () -> check_valid stream @@> apply_unknown_effect (to_aval buf)
@@ -1657,6 +1709,42 @@ let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   let open DSL.Syntax in
   let int_ptr_typ = Typ.mk_ptr StdTyp.int in
+  (* [__cxa_demangle] is modelled only without an output buffer and a length, written [NULL] or
+     [nullptr], and with a name that is not a literal: telling a valid literal from a malformed one
+     needs a demangler *)
+  let rec is_zero_constant (exp : Exp.t) =
+    match exp with
+    | Const (Cint i) ->
+        IntLit.iszero i
+    | Cast (_, exp) ->
+        is_zero_constant exp
+    | _ ->
+        false
+  in
+  let rec is_not_string_literal (exp : Exp.t) =
+    match exp with
+    | Const (Cstr _) ->
+        false
+    | Cast (_, exp) ->
+        is_not_string_literal exp
+    | _ ->
+        true
+  in
+  (* the C-linkage function of the C++ ABI runtime, global or in [__cxxabiv1], unless the analysis
+     has its body: a function of the same name with C++ linkage has a mangled name of its own. The
+     name component comes first, as the global matcher asks every one-component function name *)
+  let is_cxa_demangle_abi component (_tenv, proc_name) name =
+    String.equal name component
+    &&
+    match (proc_name : Procname.t) with
+    | C {c_mangled} ->
+        Option.for_all c_mangled ~f:(String.equal "__cxa_demangle")
+        && not
+             (Option.exists (IRAttributes.load proc_name) ~f:(fun attrs ->
+                  attrs.ProcAttributes.is_defined ) )
+    | _ ->
+        false
+  in
   (* user code may define functions named like the getline family with other signatures; [size_t]
      is [unsigned long] on LP64 targets and [unsigned int] on ILP32 ones *)
   let getline_family size_t =
@@ -1691,6 +1779,15 @@ let matchers : matcher list =
   ; +match_regexp_opt Config.pulse_model_realloc_pattern
     <>$ capt_arg $+ capt_exp $+...$--> custom_realloc ~null_case:true
   ; +BuiltinDecl.(match_builtin __call_c_function_ptr) $ capt_arg $++$--> call_c_function_ptr
+  ; +is_cxa_demangle_abi "__cxa_demangle"
+    <>$ capt_arg_of_exp is_not_string_literal
+    $+ capt_arg_of_exp is_zero_constant $+ capt_arg_of_exp is_zero_constant
+    $+ capt_arg_of_prim_typ int_ptr_typ $--> cxa_demangle
+  ; +is_cxa_demangle_abi "__cxxabiv1"
+    &:: "__cxa_demangle"
+    <>$ capt_arg_of_exp is_not_string_literal
+    $+ capt_arg_of_exp is_zero_constant $+ capt_arg_of_exp is_zero_constant
+    $+ capt_arg_of_prim_typ int_ptr_typ $--> cxa_demangle
   ; ( -"accept" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg
     $--> fun sockfd addr addrlen -> accept sockfd [addr; addrlen] )
   ; ( -"accept4" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg $+ capt_arg

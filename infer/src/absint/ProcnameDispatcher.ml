@@ -949,6 +949,11 @@ module Call = struct
     {one_arg_matcher= match_any_arg; capture= capture_arg_exp}
 
 
+  let capt_arg_of_exp on_exp =
+    let match_arg _context arg = on_exp (FuncArg.exp arg) in
+    {one_arg_matcher= {match_arg}; capture= capture_arg}
+
+
   let capt_var : ('context, Ident.t, 'wrapped_arg, 'wrapped_arg -> 'f, 'f, 'arg_payload) one_arg =
     {one_arg_matcher= match_var_arg; capture= capture_arg_var_exn}
 

@@ -60,6 +60,16 @@ val call_as_unknown :
      * [`KnownCall | `UnknownCall]
 (** like [call] but ignores the summary of the callee, as if it had none *)
 
+val check_nonnull_args_of_unknown_callee :
+     PathContext.t
+  -> Location.t
+  -> Procname.t
+  -> actuals:((AbstractValue.t * ValueHistory.t) * Typ.t) list
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t AccessResult.t
+(** the checks of the arguments that the declaration of a callee without a body requires non-null,
+    as made for an unknown call *)
+
 val unknown_call :
      Tenv.t
   -> PathContext.t
