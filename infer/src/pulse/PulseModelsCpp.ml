@@ -1962,35 +1962,62 @@ module Vector = struct
           let<*> astate, array =
             GenericArrayBackedCollection.eval path Read location vector astate
           in
+          let size_bound = PulseArithmetic.as_constant_q astate size in
           let elements =
             Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements (access, element) ->
                 match (access : Access.t) with
                 | ArrayAccess (_, index) -> (
                   match PulseArithmetic.as_constant_q astate index with
-                  | Some index
-                    when Q.compare index Q.zero >= 0
-                         && Option.value_map (PulseArithmetic.as_constant_q astate size)
-                              ~default:true ~f:(fun size -> Q.compare index size < 0 ) ->
-                      element :: elements
+                  | Some index_q
+                    when Q.compare index_q Q.zero >= 0
+                         && Option.value_map size_bound ~default:true ~f:(fun size ->
+                             Q.compare index_q size < 0 ) ->
+                      (index, element) :: elements
                   | _ ->
                       elements )
                 | _ ->
                     elements )
-            |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> AbstractValue.compare a b)
+            |> List.dedup_and_sort ~compare:(fun (_, (a, _)) (_, (b, _)) ->
+                AbstractValue.compare a b )
           in
           let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
           List.fold elements
             ~init:(Basic.ok_continue astate, non_disj)
-            ~f:(fun (outcomes, non_disj) element ->
+            ~f:(fun (outcomes, non_disj) (index, element) ->
               let outcomes, non_disj =
                 continue_with
                   (fun astate non_disj ->
-                    let arg =
-                      { FuncArg.arg_payload= ValueOrigin.unknown element
-                      ; typ= pointer_typ
-                      ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+                    let ( let<**> ) x f = bind_sat_result non_disj x f in
+                    (* When the size is not known, the slot may lie past the end: e.g. [begin()] of
+                       a vector that may be empty records slot 0. Then there is no element there and
+                       nothing to destroy. *)
+                    let past_the_end, live =
+                      match size_bound with
+                      | Some _ ->
+                          ([], Sat (Ok astate))
+                      | None ->
+                          let index = Formula.AbstractValueOperand index in
+                          let size = Formula.AbstractValueOperand size in
+                          ( PulseArithmetic.prune_binop ~negated:false Ge index size astate
+                            >>|| ExecutionDomain.continue |> SatUnsat.to_list
+                          , PulseArithmetic.prune_binop ~negated:false Lt index size astate )
                     in
-                    Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj )
+                    let destroyed, non_disj =
+                      let<**> astate = live in
+                      (* A live element lives in the vector's storage, so its address is not null.
+                         Without this, [delete] also takes its [nullptr] case, where the element's
+                         address is the constant 0: invalidating the elements then invalidates 0
+                         itself, and any null pointer in the state, e.g. an empty copy of an
+                         element, reads as an address the vector invalidated. *)
+                      let<**> astate = PulseArithmetic.prune_positive (fst element) astate in
+                      let arg =
+                        { FuncArg.arg_payload= ValueOrigin.unknown element
+                        ; typ= pointer_typ
+                        ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+                      in
+                      Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
+                    in
+                    (past_the_end @ destroyed, non_disj) )
                   (outcomes, non_disj)
               in
               (limit_disjuncts outcomes, non_disj) )
