@@ -7,7 +7,13 @@
  (name TextuallibTest)
  (flags
   (:standard -open IR -open Textuallib -open IStdlib -open IStd -open IBase))
- (libraries IStdlib Textuallib)
+ (libraries IStdlib Textuallib ocaml-compiler-libs.common)
  (preprocess
   (pps ppx_expect ppx_inline_test))
- (inline_tests))
+ (inline_tests
+  (deps
+   ; the typed trees TextualNotCarriedTest reads
+   ../.Textuallib.objs/byte/textuallib__TextualSil.cmt
+   ../.Textuallib.objs/byte/textuallib__TextualOfSil.cmt
+   (glob_files ../../IR/.IR.objs/byte/*.cmt)
+   (glob_files ../../base/.IBase.objs/byte/*.cmt))))
