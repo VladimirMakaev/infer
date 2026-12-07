@@ -557,13 +557,15 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         {empty_control with instrs= [Sil.Metadata (UnevaluatedMention {pvars; loc})]}
 
 
-  let unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list
+  let unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list expr_info
       unary_expr_or_type_trait_expr_info =
     let tenv = trans_state.context.CContext.tenv in
+    (* the type measured, as opposed to the type of the expression, [size_t] for [sizeof] *)
     let typ =
       CType_decl.qual_type_to_sil_type tenv
         unary_expr_or_type_trait_expr_info.Clang_ast_t.uttei_qual_type
     in
+    let expr_typ = CType_decl.get_type_from_expr_info expr_info tenv in
     let control = unevaluated_mention_control trans_state stmt_info stmt_list in
     match unary_expr_or_type_trait_expr_info.Clang_ast_t.uttei_kind with
     | (`SizeOf | `SizeOfWithSize _) as size ->
@@ -571,18 +573,18 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let sizeof_data =
           {Exp.typ; nbytes; dynamic_length= None; subtype= Subtype.exact; nullable= false}
         in
-        mk_trans_result (Exp.Sizeof sizeof_data, typ) control
+        mk_trans_result (Exp.Sizeof sizeof_data, expr_typ) control
     | `AlignOfWithAlign align | `PreferredAlignOfWithAlign align ->
         (* The alignment is a compile-time constant and the exporter folded it. Translating it as
            a constant rather than an unknown keeps arithmetic over it decidable: [RoundUp (n,
            alignof t)] is [((n + a - 1) / a) * a], and division by an unknown [a] cannot be
            folded, so a guard comparing the rounded value back to [n] stays satisfiable and its
            branch is explored even when [n] is zero. *)
-        mk_trans_result (Exp.int (IntLit.of_int align), typ) control
+        mk_trans_result (Exp.int (IntLit.of_int align), expr_typ) control
     | `AlignOf | `OpenMPRequiredSimdAlign | `PreferredAlignOf | `VecStep | `VectorElements ->
         (* no folded value: an incomplete, dependent or non-constant-size type, or a trait whose
            value the exporter does not compute *)
-        let nondet = (Exp.Var (Ident.create_fresh Ident.knormal), typ) in
+        let nondet = (Exp.Var (Ident.create_fresh Ident.knormal), expr_typ) in
         mk_trans_result nondet control
 
 
@@ -6441,8 +6443,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           stmt_info.Clang_ast_t.si_source_range
     | `PseudoObjectExpr (_, stmt_list, _) ->
         pseudoObjectExpr_trans trans_state stmt_list
-    | `UnaryExprOrTypeTraitExpr (stmt_info, stmt_list, _, unary_expr_or_type_trait_expr_info) ->
-        unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list
+    | `UnaryExprOrTypeTraitExpr (stmt_info, stmt_list, expr_info, unary_expr_or_type_trait_expr_info)
+      ->
+        unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list expr_info
           unary_expr_or_type_trait_expr_info
     | `ImplicitCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _)
     | `BuiltinBitCastExpr (stmt_info, stmt_list, expr_info, cast_kind, _)

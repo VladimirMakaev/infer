@@ -1,0 +1,82 @@
+/* @generated */
+digraph cfg {
+"alloc_aligned.1fc3a4203f44ea50_1" [label="1: Start alloc_aligned\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "alloc_aligned.1fc3a4203f44ea50_1" -> "alloc_aligned.1fc3a4203f44ea50_3" ;
+"alloc_aligned.1fc3a4203f44ea50_2" [label="2: Exit alloc_aligned \n  " color=yellow style=filled]
+	
+
+"alloc_aligned.1fc3a4203f44ea50_3" [label="3:  Return Stmt \n   n$0=_fun_malloc(8:unsigned long) [line 23, column 36]\n " shape="box"]
+	
+
+	 "alloc_aligned.1fc3a4203f44ea50_3" -> "alloc_aligned.1fc3a4203f44ea50_4" ;
+"alloc_aligned.1fc3a4203f44ea50_4" [label="4:  Return Stmt \n   *&return:void*=n$0 [line 23, column 29]\n " shape="box"]
+	
+
+	 "alloc_aligned.1fc3a4203f44ea50_4" -> "alloc_aligned.1fc3a4203f44ea50_2" ;
+"alloc_double.fada8a0b7d93b318_1" [label="1: Start alloc_double\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "alloc_double.fada8a0b7d93b318_1" -> "alloc_double.fada8a0b7d93b318_3" ;
+"alloc_double.fada8a0b7d93b318_2" [label="2: Exit alloc_double \n  " color=yellow style=filled]
+	
+
+"alloc_double.fada8a0b7d93b318_3" [label="3:  Return Stmt \n   n$0=_fun_malloc(sizeof(t=double;nbytes=8;nullable=false):unsigned long) [line 17, column 35]\n " shape="box"]
+	
+
+	 "alloc_double.fada8a0b7d93b318_3" -> "alloc_double.fada8a0b7d93b318_4" ;
+"alloc_double.fada8a0b7d93b318_4" [label="4:  Return Stmt \n   *&return:void*=n$0 [line 17, column 28]\n " shape="box"]
+	
+
+	 "alloc_double.fada8a0b7d93b318_4" -> "alloc_double.fada8a0b7d93b318_2" ;
+"alloc_pair.c2e6797ff5fe1b28_1" [label="1: Start alloc_pair\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "alloc_pair.c2e6797ff5fe1b28_1" -> "alloc_pair.c2e6797ff5fe1b28_3" ;
+"alloc_pair.c2e6797ff5fe1b28_2" [label="2: Exit alloc_pair \n  " color=yellow style=filled]
+	
+
+"alloc_pair.c2e6797ff5fe1b28_3" [label="3:  Return Stmt \n   n$0=_fun_malloc(sizeof(t=Pair;nbytes=16;nullable=false):unsigned long) [line 19, column 33]\n " shape="box"]
+	
+
+	 "alloc_pair.c2e6797ff5fe1b28_3" -> "alloc_pair.c2e6797ff5fe1b28_4" ;
+"alloc_pair.c2e6797ff5fe1b28_4" [label="4:  Return Stmt \n   *&return:void*=n$0 [line 19, column 26]\n " shape="box"]
+	
+
+	 "alloc_pair.c2e6797ff5fe1b28_4" -> "alloc_pair.c2e6797ff5fe1b28_2" ;
+"alloc_pairs.7886c5c9518d86e4_1" [label="1: Start alloc_pairs\nFormals:  n:unsigned long\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "alloc_pairs.7886c5c9518d86e4_1" -> "alloc_pairs.7886c5c9518d86e4_3" ;
+"alloc_pairs.7886c5c9518d86e4_2" [label="2: Exit alloc_pairs \n  " color=yellow style=filled]
+	
+
+"alloc_pairs.7886c5c9518d86e4_3" [label="3:  Return Stmt \n   n$0=*&n:unsigned long [line 21, column 52]\n  n$1=_fun_malloc((n$0 * sizeof(t=Pair;nbytes=16;nullable=false)):unsigned long) [line 21, column 45]\n " shape="box"]
+	
+
+	 "alloc_pairs.7886c5c9518d86e4_3" -> "alloc_pairs.7886c5c9518d86e4_4" ;
+"alloc_pairs.7886c5c9518d86e4_4" [label="4:  Return Stmt \n   *&return:void*=n$1 [line 21, column 38]\n " shape="box"]
+	
+
+	 "alloc_pairs.7886c5c9518d86e4_4" -> "alloc_pairs.7886c5c9518d86e4_2" ;
+"size_as_int.90064da81d07ca74_1" [label="1: Start size_as_int\nFormals: \nLocals:  n:int buf:char[40*1] \n  " color=yellow style=filled]
+	
+
+	 "size_as_int.90064da81d07ca74_1" -> "size_as_int.90064da81d07ca74_5" ;
+"size_as_int.90064da81d07ca74_2" [label="2: Exit size_as_int \n  " color=yellow style=filled]
+	
+
+"size_as_int.90064da81d07ca74_3" [label="3:  Return Stmt \n   n$0=*&n:int [line 29, column 10]\n " shape="box"]
+	
+
+	 "size_as_int.90064da81d07ca74_3" -> "size_as_int.90064da81d07ca74_4" ;
+"size_as_int.90064da81d07ca74_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 29, column 3]\n " shape="box"]
+	
+
+	 "size_as_int.90064da81d07ca74_4" -> "size_as_int.90064da81d07ca74_2" ;
+"size_as_int.90064da81d07ca74_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(n:int); [line 28, column 3]\n  UNEVALUATED_MENTION(&buf); [line 28, column 11]\n  *&n:int=(int)sizeof(t=char[40*1];nbytes=40;nullable=false) [line 28, column 3]\n " shape="box"]
+	
+
+	 "size_as_int.90064da81d07ca74_5" -> "size_as_int.90064da81d07ca74_3" ;
+}
