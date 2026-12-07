@@ -293,6 +293,77 @@ let check_thread_start_routine ~ret_typ {FuncArg.arg_payload= start_routine} arg
         ([Ok (ContinueProgram astate)], non_disj) )
 
 
+(* Lua's own [luaL_checkudata]: the bodiless C-linkage function with Lua's prototype
+   [void *(lua_State *, int, const char * )]. A C++ overload or a file-local function has a mangled
+   part, another prototype is another function, and a body the program has is analysed instead. *)
+let is_lua_checkudata (proc_name : Procname.t) =
+  let is_lua_state (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        String.equal (Typ.Name.name name) "lua_State"
+    | _ ->
+        false
+  in
+  let is_char_ptr (typ : Typ.t) =
+    match typ.desc with Tptr ({desc= Tint IChar}, _) -> true | _ -> false
+  in
+  let is_void_ptr (typ : Typ.t) =
+    match typ.desc with Tptr ({desc= Tvoid}, _) -> true | _ -> false
+  in
+  match proc_name with
+  | C {c_name; c_mangled= None}
+    when String.equal (QualifiedCppName.to_qual_string c_name) "luaL_checkudata" -> (
+    match IRAttributes.load proc_name with
+    | Some
+        { ProcAttributes.is_defined= false
+        ; ret_type
+        ; formals= [(_, state, _); (_, {desc= Tint IInt}, _); (_, name, _)] } ->
+        is_void_ptr ret_type && is_lua_state state && is_char_ptr name
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(* A call to it is analysed as any call to a function without a summary, then split: either it
+   returns, with the userdata, which is never null, or the type check failed and Lua raised an
+   error with longjmp, leaving the caller there: as with [pthread_exit], the memory the caller can
+   no longer reach is leaked. *)
+let refine_lua_checkudata_result analysis_data path location ~ret
+    (exec_states : ExecutionDomain.t AccessResult.t list) =
+  let raised astate =
+    PulseSummary.force_exit_program ~ignore_leaks:false
+      ~exit:
+        { ExecutionDomain.location
+        ; kind= UnknownExit
+        ; fatal_callee= None
+        ; failure_origins=
+            Attribute.FailureOriginSet.empty
+            (* [force_exit_program] fills this in from the state it is about to summarise *) }
+      analysis_data path location (ContinueProgram astate)
+    |> SatUnsat.sat |> Option.to_list
+    |> List.map ~f:(fun exec_state -> Ok exec_state)
+  in
+  List.concat_map exec_states ~f:(fun exec_state ->
+      match exec_state with
+      | Ok (ContinueProgram astate) ->
+          let returned =
+            match PulseOperations.read_id (fst ret) astate with
+            | Some (value, _) -> (
+              match PulseArithmetic.prune_ne_zero value astate with
+              | Sat result ->
+                  [PulseResult.map result ~f:(fun astate -> ContinueProgram astate)]
+              | Unsat unsat_info ->
+                  SatUnsat.log_unsat unsat_info ;
+                  [] )
+            | None ->
+                [exec_state]
+          in
+          returned @ raised astate
+      | _ ->
+          [exec_state] )
+
+
 (* the result is 0 or an error number for [pthread_create], one of the [thrd_*] codes for
    [thrd_create] *)
 let create_thread ~desc ~ret_typ ~start_routine ~arg args : model =

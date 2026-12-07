@@ -1727,6 +1727,21 @@ module PulseTransferFunctions = struct
               ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
+          let r =
+            match (r, callee_pname) with
+            | (exec_states, non_disj, `UnknownCall), Some callee_pname
+              when PulseModelsC.is_lua_checkudata callee_pname ->
+                (* everything a call without a summary does has been done, taint and argument
+                   checks included; only Lua's guarantee on what the call returns remains *)
+                ( List.take
+                    (PulseModelsC.refine_lua_checkudata_result analysis_data path call_loc ~ret
+                       exec_states )
+                    disjunct_limit
+                , non_disj
+                , `UnknownCall )
+            | _ ->
+                r
+          in
           r
     in
     ( if Config.pulse_test_observability then
