@@ -188,3 +188,86 @@ let%expect_test "a reference formal is no class parameter of the procname read b
     class Holder::swap(_ZN6Holder4swapEOS_): same procname
     class Holder::copy(class Holder)(_ZN6Holder4copyEPS_): same procname
     |}]
+
+
+(* A constructor or a destructor is never static: its first formal is [this], whatever its type,
+   also when the frontend names the constructor as a method named after its class. A [va_list] is a
+   [__va_list_tag[1]], and [va_list args;] calls [__va_list_tag::__va_list_tag] on [&args], a
+   pointer to the array, which has no class. Declared from that call, the procedure is read back
+   with the procname of the call. *)
+let%expect_test "a constructor called on a receiver without a class names the procedure called" =
+  let cpp_class name =
+    Typ.CppClass
+      {name= QualifiedCppName.of_qual_string name; template_spec_info= NoTemplate; is_union= false}
+  in
+  let va_list_tag = cpp_class "__va_list_tag" in
+  let box = cpp_class "Box" in
+  let util = cpp_class "Util" in
+  let method_ cls name kind parameters =
+    Procname.ObjC_Cpp (Procname.ObjC_Cpp.make cls name kind NoTemplate parameters)
+  in
+  let va_list = Typ.mk_ptr (Typ.mk_array ~length:(IntLit.of_int 1) (Typ.mk_struct va_list_tag)) in
+  let void_ptr = Typ.mk_ptr StdTyp.void in
+  let int_ptr = Typ.mk_ptr StdTyp.int in
+  let box_ptr = Typ.mk_ptr (Typ.mk_struct box) in
+  let calls =
+    [ (* bad: the constructor of [va_list args;] *)
+      (method_ va_list_tag "__va_list_tag" (CPPMethod None) [], [va_list])
+    ; (* bad: a constructor and a destructor on a receiver given as a [void *] pointer *)
+      (method_ box "Box" (CPPConstructor (Some "_ZN3BoxC2Ev")) [], [void_ptr])
+    ; (method_ box "~Box" (CPPDestructor (Some "_ZN3BoxD1Ev")) [], [void_ptr])
+    ; (* ok: the other constructor of [Box] on a [Box*], declared on its own *)
+      (method_ box "Box" (CPPConstructor (Some "_ZN3BoxC1Ev")) [], [box_ptr])
+    ; (* ok: the static [Util::fill(int* p)] takes its first formal as a parameter *)
+      (method_ util "fill" (CPPMethod (Some "_ZN4Util4fillEPi")) [None], [int_ptr])
+    ; (* ok: so does the static [Util::Util2(int* p)], named after another class *)
+      (method_ util "Util2" (CPPMethod (Some "_ZN4Util5Util2EPi")) [None], [int_ptr]) ]
+  in
+  let sourcefile = SourceFile.invalid __FILE__ in
+  let cfg = Cfg.create () in
+  let caller = Procname.from_string_c_fun "run" in
+  let pdesc =
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile caller) with
+        is_defined= true
+      ; formals= [(Mangled.from_string "p", void_ptr, Annot.Item.empty)]
+      ; ret_type= StdTyp.void }
+  in
+  let p = Exp.Lvar (Pvar.mk (Mangled.from_string "p") caller) in
+  let instrs =
+    List.mapi calls ~f:(fun i (callee, arg_types) ->
+        Sil.Call
+          ( (Ident.create Ident.knormal i, StdTyp.void)
+          , Const (Cfun callee)
+          , List.map arg_types ~f:(fun typ -> (p, typ))
+          , Location.dummy
+          , CallFlags.default ) )
+  in
+  let node kind instrs = Procdesc.create_node pdesc Location.dummy kind instrs in
+  let start = node Start_node [] in
+  let body = node (Stmt_node MethodBody) instrs in
+  let exit = node Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"va_list.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  let back = List.rev (callees (to_sil "va_list.sil" text)) in
+  List.iter2_exn calls back ~f:(fun (callee, _) back ->
+      if Procname.equal callee back then printf "%a: same procname@\n" Procname.pp_unique_id callee
+      else
+        printf "%a: ANOTHER procname, with %d parameters instead of %d@\n" Procname.pp_unique_id
+          callee
+          (List.length (Procname.get_parameters back))
+          (List.length (Procname.get_parameters callee)) ) ;
+  [%expect
+    {|
+    class __va_list_tag::__va_list_tag(): same procname
+    class Box::Box{_ZN3BoxC2Ev}: same procname
+    class Box::~Box(_ZN3BoxD1Ev): same procname
+    class Box::Box{_ZN3BoxC1Ev}: same procname
+    class Util::fill(_ZN4Util4fillEPi): same procname
+    class Util::Util2(_ZN4Util5Util2EPi): same procname
+    |}]

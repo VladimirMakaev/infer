@@ -834,13 +834,34 @@ module ProcDeclBridge = struct
               None
         in
         (* the formals of a static method are its parameters. A defined procedure says which it is:
-           its first formal is [this] or not. Else a first formal of another class that is a
-           reference is the receiver of a call more often than a parameter of a static method *)
+           its first formal is [this] or not. So does a constructor or a destructor, which is never
+           static, also when the frontend names it as a method: a method named after its class, as
+           [__va_list_tag::__va_list_tag] called on a [va_list]. Else a first formal of another
+           class that is a reference is the receiver of a call more often than a parameter of a
+           static method *)
+        let is_constructor_or_destructor =
+          match kind with
+          | CPPConstructor _ | CPPDestructor _ ->
+              true
+          | _ ->
+              SilTyp.Name.unqualified_name class_name
+              |> QualifiedCppName.extract_last
+              |> Option.exists ~f:(fun (class_plain_name, _) ->
+                  String.equal class_plain_name plain_name )
+        in
+        let this =
+          match this with `Unknown when is_constructor_or_destructor -> `This | this -> this
+        in
+        (* the receiver of a call may have no class, as the [__va_list_tag( * )[1]] a [va_list]
+           decays to: [this] is the first formal whatever its type *)
+        let without_receiver =
+          match formals with _ :: parameters -> Some parameters | [] -> None
+        in
         let first_is_reference = Option.exists (List.hd formals_types) ~f:is_reference in
         let candidates =
           match this with
           | `This ->
-              Option.to_list without_this @ Option.to_list without_first
+              Option.to_list without_this @ Option.to_list without_receiver
           | `Not_this ->
               [formals]
           | `Unknown when first_is_reference ->
