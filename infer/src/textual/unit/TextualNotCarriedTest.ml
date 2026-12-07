@@ -394,6 +394,6 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
     print side: bound to _ but not listed: none
     read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none
-    read side builds 34 SIL record types, leaves 19 fields to a default
+    read side builds 34 SIL record types, leaves 13 fields to a default
     print side takes apart 50 SIL record types
     |}]

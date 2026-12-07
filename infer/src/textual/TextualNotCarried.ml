@@ -234,14 +234,20 @@ let all =
     ; cite= "TextualSil.ml@53309a915fd:599" }
   ; { typ= "IntLit.signedness"
     ; member= "Unsigned"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see IntLit.t.signedness" }
+    ; cls= Derived
+    ; reason=
+        "never built: every IntLit constructor makes a Signed literal, and the arithmetic joins \
+         two Signed literals into a Signed one; an unsigned literal is the literal's type"
+    ; cite=
+        "IntLit.ml:76-98 (of_z, null), IntLit.ml:14 join_signedness; checked over every IntLit \
+         export by TextualNotCarriedExceptionsTest" }
   ; { typ= "IntLit.t"
     ; member= "signedness"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang integer literals of unsigned type (IntLit unsigned)" }
+    ; cls= Derived
+    ; reason=
+        "always Signed (see IntLit.signedness.Unsigned), as IntLit.of_big_int reads it back; \
+         IntLit.t is abstract"
+    ; cite= "IntLit.ml:76 of_z, TextualSil.ml@53309a915fd:599; TextualNotCarriedExceptionsTest" }
   ; { typ= "JavaClassName.t"
     ; member= "package"
     ; cls= Derived
@@ -287,27 +293,12 @@ let all =
     ; reason= "pending the owner's field-coverage card"
     ; cite= "set by java/jTrans.ml:467,495,524 (throws clause)" }
   ; { typ= "ProcAttributes.t"
-    ; member= "unused_formals"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:281" }
-  ; { typ= "ProcAttributes.t"
     ; member= "is_abstract"
     ; cls= Not_applicable
     ; reason=
         "read from .abstract, written by Hack; the C/C++/ObjC/Java captures never set it (Java \
          abstractness is the class kind)"
     ; cite= "TextualSil.ml@53309a915fd:2660" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "cpp_scalar_indexed_return"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:304" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "is_static_ctor"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:310, CType_decl.ml:276" }
   ; { typ= "ProcAttributes.t"
     ; member= "is_native"
     ; cls= Missing
@@ -378,11 +369,6 @@ let all =
          C/C++/ObjC/Java captures"
     ; cite= "TextualSil.ml@53309a915fd:2678" }
   ; { typ= "ProcAttributes.t"
-    ; member= "sentinel_attr"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:173,319" }
-  ; { typ= "ProcAttributes.t"
     ; member= "clang_method_kind"
     ; cls= Derived
     ; reason=
@@ -395,16 +381,6 @@ let all =
     ; cls= Missing
     ; reason= "pending the owner's field-coverage card"
     ; cite= "set by clang/cMethod_trans.ml:323 (CAddImplicitGettersSetters)" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "is_ret_type_pod"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:298, CType_decl.ml:253" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "cpp_constructor_is_nothrow"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/CMethodProperties.ml:267, CType_decl.ml:291" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_ExceptionHandler"
     ; cls= Not_applicable
@@ -469,11 +445,6 @@ let all =
     ; cls= Derived
     ; reason= "the node's procedure, given by create_node from the procdesc it is created in"
     ; cite= "Procdesc.ml create_node" }
-  ; { typ= "Procdesc.Node.t"
-    ; member= "code_block_exit"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cTrans.ml:5121" }
   ; { typ= "Procdesc.t"
     ; member= "nodes_num"
     ; cls= Derived
@@ -888,9 +859,13 @@ let all =
     ; cite= "set by clang blocks" }
   ; { typ= "Typ.name"
     ; member= "CFunction"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card: printed but not read back"
-    ; cite= "set by clang (C function names as types, Typ.Name.CFunction)" }
+    ; cls= Not_applicable
+    ; reason=
+        "built only by Pulse, as the dynamic type of a C function's closure; no frontend builds \
+         it, and TextualOfSil refuses the body of a procedure that has it"
+    ; cite=
+        "pulse/PulseOperations.ml:569; Cfg.store counts a captured procedure that has it in Textual \
+         mode (Cfg.has_closure_type), checked with the export by TextualNotCarriedExceptionsTest" }
   ; { typ= "Typ.name"
     ; member= "SwiftClosure"
     ; cls= Not_applicable
@@ -981,8 +956,8 @@ let abstract_types : (string * string) list =
   ; ("Ident.kind", "see Ident.t: the export makes every ident a normal one")
   ; ("Ident.Name.t", "follows from the ident's kind")
   ; ( "IntLit.t"
-    , "printed as the literal's value and read back by IntLit.of_big_int; its signedness is listed \
-       Missing" )
+    , "printed as the literal's value and read back by IntLit.of_big_int; its signedness is always \
+       Signed (Derived)" )
   ; ("IntLit.signedness", "see IntLit.t")
   ; ("IntLit.pointerness", "the null pointer constant is written null and read back as IntLit.null")
   ; ( "Fieldname.t"

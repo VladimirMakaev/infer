@@ -17,4 +17,6 @@
    ../.Textuallib.objs/byte/textuallib__TextualOfSil.cmt
    ../.Textuallib.objs/byte/textuallib__TextualSilCoverage.cmt
    (glob_files ../../IR/.IR.objs/byte/*.cmt)
+   ; the interface TextualNotCarriedExceptionsTest enumerates
+   ../../IR/.IR.objs/byte/iR__IntLit.cmi
    (glob_files ../../base/.IBase.objs/byte/*.cmt))))

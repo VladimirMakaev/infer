@@ -45,7 +45,7 @@ let _procdesc_node_view_t
      ; preds= _preds
      ; pname= _
      ; succs= _succs
-     ; code_block_exit= _ } :
+     ; code_block_exit= _code_block_exit } :
       Procdesc.Node.View.t ) =
   ()
 
@@ -60,19 +60,19 @@ let _procattributes_t
      ; formals= _formals
      ; const_formals= _const_formals
      ; reference_formals= _reference_formals
-     ; unused_formals= _
+     ; unused_formals= _unused_formals
      ; is_abstract= _
      ; is_bridge_method= _is_bridge_method
      ; is_cpp_const_member_fun= _is_cpp_const_member_fun
      ; is_cpp_copy_assignment= _is_cpp_copy_assignment
      ; is_cpp_copy_ctor= _is_cpp_copy_ctor
      ; is_cpp_coroutine= _is_cpp_coroutine
-     ; cpp_scalar_indexed_return= _
+     ; cpp_scalar_indexed_return= _cpp_scalar_indexed_return
      ; is_cpp_virtual= _is_cpp_virtual
      ; is_override= _is_override
      ; is_cpp_move_ctor= _is_cpp_move_ctor
      ; is_cpp_empty_user_ctor= _is_cpp_empty_user_ctor
-     ; is_static_ctor= _
+     ; is_static_ctor= _is_static_ctor
      ; is_cpp_deleted= _is_cpp_deleted
      ; is_cpp_implicit= _is_cpp_implicit
      ; is_defined= _is_defined
@@ -91,7 +91,7 @@ let _procattributes_t
      ; is_clang_variadic= _is_clang_variadic
      ; hack_variadic_position= _
      ; python_args= _
-     ; sentinel_attr= _
+     ; sentinel_attr= _sentinel_attr
      ; clang_method_kind= _
      ; loc= _loc
      ; loc_instantiated= _loc_instantiated
@@ -103,9 +103,9 @@ let _procattributes_t
      ; ret_type= _ret_type
      ; ret_annots= _ret_annots
      ; has_added_return_param= _has_added_return_param
-     ; is_ret_type_pod= _
+     ; is_ret_type_pod= _is_ret_type_pod
      ; is_ret_constexpr= _is_ret_constexpr
-     ; cpp_constructor_is_nothrow= _ } :
+     ; cpp_constructor_is_nothrow= _cpp_constructor_is_nothrow } :
       ProcAttributes.t ) =
   ()
 
@@ -337,7 +337,7 @@ let _typ_name (x : Typ.name) =
       ()
   | ObjcBlock _ (* missing *) ->
       ()
-  | CFunction _ (* missing *) ->
+  | CFunction _ (* not-applicable *) ->
       ()
   | SwiftClosure _ (* not-applicable *) ->
       ()

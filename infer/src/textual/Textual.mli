@@ -318,6 +318,12 @@ module Attr : sig
 
   val is_const_pointee : t -> bool
 
+  val mk_unused : t
+  (** [.unused] on a C/C++ formal declared with the [unused] attribute, one of the procedure's
+      [unused_formals] *)
+
+  val is_unused : t -> bool
+
   val is_static : t -> bool
 
   val is_weak : t -> bool
@@ -347,6 +353,32 @@ module Attr : sig
       instantiated ([ProcAttributes.loc_instantiated]) *)
 
   val find_instantiated_at : t -> string option
+
+  val mk_nothrow : bool -> t
+  (** [.nothrow] on a C++ constructor clang knows does not throw, [.nothrow = "false"] on one it
+      knows may throw (ProcAttributes.cpp_constructor_is_nothrow) *)
+
+  val find_nothrow : t -> bool option
+
+  val mk_sentinel : int * int -> t
+  (** [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute
+      (ProcAttributes.sentinel_attr) *)
+
+  val find_sentinel : t -> (int * int) option
+
+  val mk_scalar_indexed_return : string -> t
+  (** [.scalar_indexed_return = "<C>"] on a C++ method that returns a reference to an element of the
+      record [C] it indexes, the record as the text of a template argument
+      (ProcAttributes.cpp_scalar_indexed_return, whose element type is the method's return type
+      without its reference) *)
+
+  val find_scalar_indexed_return : t -> string option
+
+  val mk_code_block_exit : string -> t
+  (** [.code_block_exit = "<label>"] on the label of a node that opens a code block: the node that
+      closes it (Procdesc.Node.code_block_exit) *)
+
+  val find_code_block_exit : t -> string option
 
   val mk_translation_unit : string -> t
   (** [.translation_unit = "<file>"] on a global's declaration: the SIL [Global_var] is defined in
@@ -402,6 +434,9 @@ module Attr : sig
     | Synthetic
     | Bridge
     | Override  (** the method overrides one it inherits (ProcAttributes.is_override) *)
+    | Ret_not_pod  (** [.ret_not_pod]: clang finds the return type not POD (is_ret_type_pod) *)
+    | Static_ctor
+        (** [.static_ctor]: a C function with the [constructor] attribute (is_static_ctor) *)
 
   val all_of_proc_flag : proc_flag list
 

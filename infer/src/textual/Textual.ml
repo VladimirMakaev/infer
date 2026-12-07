@@ -842,6 +842,12 @@ module Attr = struct
 
   let is_const_pointee {name; values} = String.equal name "const_pointee" && List.is_empty values
 
+  (* [.unused] on a C/C++ formal declared with the [unused] attribute, one of the procedure's
+     [unused_formals] *)
+  let mk_unused = mk "unused"
+
+  let is_unused {name; values} = String.equal name "unused" && List.is_empty values
+
   let is_interface {name; values} =
     String.equal name "kind" && List.equal String.equal values ["interface"]
 
@@ -904,6 +910,69 @@ module Attr = struct
 
   let find_instantiated_at {name; values} =
     match values with [value] when String.equal name instantiated_at -> Some value | _ -> None
+
+
+  (* [.nothrow] on a C++ constructor clang knows does not throw, [.nothrow = "false"] on one it
+     knows may throw *)
+  let nothrow = "nothrow"
+
+  let mk_nothrow is_nothrow =
+    { name= nothrow
+    ; values= (if is_nothrow then [] else ["false"])
+    ; params= []
+    ; loc= Location.Unknown }
+
+
+  let find_nothrow {name; values} =
+    if String.equal name nothrow then
+      match values with [] -> Some true | ["false"] -> Some false | _ -> None
+    else None
+
+
+  (* [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute *)
+  let sentinel = "sentinel"
+
+  let mk_sentinel (sentinel_index, null_pos) =
+    { name= sentinel
+    ; values= [Int.to_string sentinel_index; Int.to_string null_pos]
+    ; params= []
+    ; loc= Location.Unknown }
+
+
+  let find_sentinel {name; values} =
+    match values with
+    | [sentinel_index; null_pos] when String.equal name sentinel ->
+        Option.both (Int.of_string_opt sentinel_index) (Int.of_string_opt null_pos)
+    | _ ->
+        None
+
+
+  (* [.scalar_indexed_return = "<C>"] on a C++ method returning a reference to the element of the
+     record [C] it indexes: the record as the text of a template argument *)
+  let scalar_indexed_return = "scalar_indexed_return"
+
+  let mk_scalar_indexed_return record =
+    {name= scalar_indexed_return; values= [record]; params= []; loc= Location.Unknown}
+
+
+  let find_scalar_indexed_return {name; values} =
+    match values with
+    | [record] when String.equal name scalar_indexed_return ->
+        Some record
+    | _ ->
+        None
+
+
+  (* [.code_block_exit = "<label>"] on the label of a node that opens a code block, the one that
+     closes it *)
+  let code_block_exit = "code_block_exit"
+
+  let mk_code_block_exit label =
+    {name= code_block_exit; values= [label]; params= []; loc= Location.Unknown}
+
+
+  let find_code_block_exit {name; values} =
+    match values with [label] when String.equal name code_block_exit -> Some label | _ -> None
 
 
   (* the SIL [Global_var] record of a global variable, on its declaration: [.translation_unit =
@@ -1009,6 +1078,8 @@ module Attr = struct
     | Synthetic
     | Bridge
     | Override
+    | Ret_not_pod
+    | Static_ctor
 
   let all_of_proc_flag =
     [ Implicit
@@ -1023,7 +1094,9 @@ module Attr = struct
     ; Coroutine
     ; Synthetic
     ; Bridge
-    ; Override ]
+    ; Override
+    ; Ret_not_pod
+    ; Static_ctor ]
 
 
   let proc_flag_name = function
@@ -1053,6 +1126,10 @@ module Attr = struct
         "bridge"
     | Override ->
         "override"
+    | Ret_not_pod ->
+        "ret_not_pod"
+    | Static_ctor ->
+        "static_ctor"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)

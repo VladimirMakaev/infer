@@ -666,15 +666,33 @@ let proc_facts (attrs : ProcAttributes.t) =
         attrs.is_bridge_method
     | Override ->
         attrs.is_override
+    | Ret_not_pod ->
+        not attrs.is_ret_type_pod
+    | Static_ctor ->
+        attrs.is_static_ctor
   in
   let instantiated_at =
     Option.to_list attrs.loc_instantiated
     |> List.map ~f:(fun ({file; line; col} : BaseLocation.t) ->
         Attr.mk_instantiated_at (Printf.sprintf "%s:%d:%d" (SilSourceFile.to_string file) line col) )
   in
+  (* clang's facts on a C++ constructor that it knows does not throw, or may throw (Pulse models
+     the allocation of a new object with them), on a C function with the [sentinel] attribute, and
+     on a method returning a reference to an element of the record it indexes (Pulse keeps the
+     element type of the cell it returns); the element type is the method's return type without
+     its reference, which TextualSil gives back *)
+  let nothrow = Option.map attrs.cpp_constructor_is_nothrow ~f:Attr.mk_nothrow |> Option.to_list in
+  let sentinel = Option.map attrs.sentinel_attr ~f:Attr.mk_sentinel |> Option.to_list in
+  let scalar_indexed_return =
+    Option.map attrs.cpp_scalar_indexed_return ~f:(fun (record_name, _element_typ) ->
+        Attr.mk_scalar_indexed_return
+          (F.asprintf "%a" TemplateArg.pp_list
+             [TypeNameBridge.template_arg_of_sil (TType (SilTyp.mk_struct record_name))] ) )
+    |> Option.to_list
+  in
   List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
       Option.some_if (has flag) (Attr.mk_proc_flag flag) )
-  @ access @ instantiated_at
+  @ access @ instantiated_at @ nothrow @ sentinel @ scalar_indexed_return
 
 
 (* the declaration of a procedure, from its procdesc: a C variadic procedure is [.variadic] *)
@@ -1561,7 +1579,14 @@ module NodeBridge = struct
     in
     let last_loc = Node.get_last_loc node |> LocationBridge.of_sil in
     let label_loc = Node.get_loc node |> LocationBridge.of_sil in
-    let attributes = TextualSil.NodeKindAttributes.of_sil (Node.get_kind node) in
+    (* the node that closes the code block this node opens (an Objective-C [@autoreleasepool]) *)
+    let code_block_exit =
+      (Node.view node).code_block_exit
+      |> Option.filter ~f:(fun n -> not (is_omitted n))
+      |> Option.map ~f:(fun n -> Attr.mk_code_block_exit (label_of_node n).NodeName.value)
+      |> Option.to_list
+    in
+    let attributes = TextualSil.NodeKindAttributes.of_sil (Node.get_kind node) @ code_block_exit in
     {label; ssa_parameters= []; exn_succs; last; instrs; last_loc; label_loc; attributes}
 end
 
@@ -1613,8 +1638,9 @@ let with_formal_names lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
 (* the per-formal facts of a C++ procedure that its formal types do not carry: [.by_value] on a
    formal printed with a reference type that is not one of its [reference_formals] (a class passed by
    value, which clang passes as a reference to a copy, or a receiver that a call site types as a
-   reference), and [.const_pointee] on one of its [const_formals]. TextualSil derives
-   [reference_formals] from the pointer kinds and [.by_value]. *)
+   reference), [.const_pointee] on one of its [const_formals] and [.unused] on one of its
+   [unused_formals]. TextualSil derives [reference_formals] from the pointer kinds and
+   [.by_value]. *)
 let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let is_reference_kind (attr : Attr.t) =
     List.exists [Attr.ptr_lvalue_reference; Attr.ptr_rvalue_reference] ~f:(fun (kind : Attr.t) ->
@@ -1634,7 +1660,8 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
       ( if is_reference annotated && not (List.mem attrs.reference_formals index ~equal:Int.equal)
         then [Attr.mk_by_value]
         else [] )
-      @ if List.mem attrs.const_formals index ~equal:Int.equal then [Attr.mk_const_pointee] else []
+      @ (if List.mem attrs.const_formals index ~equal:Int.equal then [Attr.mk_const_pointee] else [])
+      @ if List.mem attrs.unused_formals index ~equal:Int.equal then [Attr.mk_unused] else []
     in
     {annotated with attributes= annotated.attributes @ flags}
   in
@@ -1743,6 +1770,7 @@ let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
 
 let has_formal_flags (attrs : ProcAttributes.t) =
   (not (List.is_empty attrs.const_formals))
+  || (not (List.is_empty attrs.unused_formals))
   || List.exists attrs.formals ~f:(fun (_, (typ : SilTyp.t), _) ->
       match typ.desc with
       | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->

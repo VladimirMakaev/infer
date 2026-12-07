@@ -2398,7 +2398,10 @@ module NodeBridge = struct
     in
     (* the kind a label names wins over the one its instructions suggest *)
     let nkind =
-      match NodeKindAttributes.to_sil node.attributes with
+      let kind_attributes =
+        List.filter node.attributes ~f:(fun attr -> Option.is_none (Attr.find_code_block_exit attr))
+      in
+      match NodeKindAttributes.to_sil kind_attributes with
       | Ok (Some kind) ->
           kind
       | Ok None ->
@@ -2625,9 +2628,10 @@ module ProcDescBridge = struct
 
 
   (* a C++ formal of reference type is one of [reference_formals] unless it is [.by_value], a class
-     passed by value as a reference to a copy; [.const_pointee] marks [const_formals] *)
+     passed by value as a reference to a copy; [.const_pointee] marks [const_formals] and [.unused]
+     [unused_formals] *)
   let formal_flags lang (procdecl : ProcDecl.t) =
-    if not (Lang.is_c lang) then ([], [])
+    if not (Lang.is_c lang) then ([], [], [])
     else
       let formals_types = Option.value procdecl.formals_types ~default:[] in
       let indices ~f =
@@ -2643,7 +2647,9 @@ module ProcDescBridge = struct
             | _ ->
                 false )
       , indices ~f:(fun ({attributes} : Typ.annotated) ->
-            List.exists attributes ~f:Attr.is_const_pointee ) )
+            List.exists attributes ~f:Attr.is_const_pointee )
+      , indices ~f:(fun ({attributes} : Typ.annotated) -> List.exists attributes ~f:Attr.is_unused)
+      )
 
 
   (* the names of the formals of a procedure without a body: those its declaration writes, [name:
@@ -2729,7 +2735,30 @@ module ProcDescBridge = struct
       | _ ->
           C_FUNCTION
     in
-    let reference_formals, const_formals = formal_flags lang procdecl in
+    let reference_formals, const_formals, unused_formals = formal_flags lang procdecl in
+    (* the record a method returning a reference to one of its elements indexes; the element type
+       is the reference's: the clang frontend takes it from the method's return type
+       (cMethod_trans.ml scalar_indexed_return) *)
+    let cpp_scalar_indexed_return =
+      let open IOption.Let_syntax in
+      let* text = List.find_map procdecl.attributes ~f:Attr.find_scalar_indexed_return in
+      let* record_name =
+        match TypeNameBridge.parse_template_args text with
+        | Some [TemplateArg.Type typ] -> (
+          match (!TypeNameBridge.template_arg_typ_to_sil lang typ).desc with
+          | Tstruct record_name ->
+              Some record_name
+          | _ ->
+              None )
+        | _ ->
+            None
+      in
+      match sil_ret_type.desc with
+      | Tptr (element_typ, Pk_lvalue_reference) ->
+          Some (record_name, element_typ)
+      | _ ->
+          None
+    in
     (* every field named: a field added to [ProcAttributes.t] is a compile error here. A field the
        round trip does not carry keeps the default through [TextualNotCarried.kept] and is listed
        in TextualNotCarried (TextualNotCarriedTest checks both ways). *)
@@ -2743,19 +2772,19 @@ module ProcDescBridge = struct
     ; formals
     ; const_formals
     ; reference_formals
-    ; unused_formals= TextualNotCarried.kept default.unused_formals
+    ; unused_formals
     ; is_abstract
     ; is_bridge_method= has Bridge
     ; is_cpp_const_member_fun= has Const_member
     ; is_cpp_copy_assignment= has Copy_assignment
     ; is_cpp_copy_ctor= has Copy_ctor
     ; is_cpp_coroutine= has Coroutine
-    ; cpp_scalar_indexed_return= TextualNotCarried.kept default.cpp_scalar_indexed_return
+    ; cpp_scalar_indexed_return
     ; is_cpp_virtual= has Virtual
     ; is_override= has Override
     ; is_cpp_move_ctor= has Move_ctor
     ; is_cpp_empty_user_ctor= has Empty_user_ctor
-    ; is_static_ctor= TextualNotCarried.kept default.is_static_ctor
+    ; is_static_ctor= has Static_ctor
     ; is_cpp_deleted= has Deleted
     ; is_cpp_implicit= has Implicit
     ; is_defined
@@ -2774,7 +2803,7 @@ module ProcDescBridge = struct
     ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
     ; hack_variadic_position
     ; python_args
-    ; sentinel_attr= TextualNotCarried.kept default.sentinel_attr
+    ; sentinel_attr= List.find_map procdecl.attributes ~f:Attr.find_sentinel
     ; clang_method_kind
     ; loc= definition_loc
     ; loc_instantiated= loc_instantiated procdecl
@@ -2786,9 +2815,9 @@ module ProcDescBridge = struct
     ; proc_name= default.proc_name
     ; ret_type= sil_ret_type
     ; ret_annots= annotations_of lang procdecl.result_type.attributes
-    ; is_ret_type_pod= TextualNotCarried.kept default.is_ret_type_pod
+    ; is_ret_type_pod= not (has Ret_not_pod)
     ; is_ret_constexpr= has Ret_constexpr
-    ; cpp_constructor_is_nothrow= TextualNotCarried.kept default.cpp_constructor_is_nothrow }
+    ; cpp_constructor_is_nothrow= List.find_map procdecl.attributes ~f:Attr.find_nothrow }
 
 
   let attributes lang decls_env ~is_defined ({procdecl; params; exit_loc} as pdesc) =
@@ -2829,7 +2858,7 @@ module ProcDescBridge = struct
      one naming a SIL builtin, which has no procdesc natively. With [attributes_only], one that no
      procedure of the module calls goes there instead (see [ModuleBridge.to_sil]). *)
   let declaration_to_sil ~called ?attributes_only lang decls_env cfgs (procdecl : ProcDecl.t) =
-    let reference_formals, const_formals = formal_flags lang procdecl in
+    let reference_formals, const_formals, unused_formals = formal_flags lang procdecl in
     let has_facts () =
       Lang.is_c lang
       && List.exists procdecl.attributes ~f:(fun attr ->
@@ -2842,6 +2871,7 @@ module ProcDescBridge = struct
       || has_added_return_param
       || (not (List.is_empty reference_formals))
       || (not (List.is_empty const_formals))
+      || (not (List.is_empty unused_formals))
       || has_facts ()
     in
     if says_more || Lang.is_c lang then
@@ -3144,6 +3174,18 @@ module ProcDescBridge = struct
         in
         let key = node.Node.label.value in
         Hashtbl.replace node_map key data |> ignore ) ;
+    (* the node that closes the code block a node opens, named on the node's label *)
+    List.iter nodes ~f:(fun (node : Node.t) ->
+        List.find_map node.attributes ~f:Attr.find_code_block_exit
+        |> Option.iter ~f:(fun label ->
+            match (Hashtbl.find_opt node_map node.label.value, Hashtbl.find_opt node_map label) with
+            | Some (_, sil_node), Some (_, code_block_exit) ->
+                P.Node.set_code_block_exit sil_node ~code_block_exit
+            | _ ->
+                textual_transformation_error node.label_loc
+                  ( lazy
+                    (F.asprintf "no block %s closes the code block of %a" label NodeName.pp
+                       node.label ) ) ) ) ;
     ( match Hashtbl.find_opt node_map start.value with
     | _ when Option.is_some start_jumps ->
         let targets = Option.value_exn start_jumps in
