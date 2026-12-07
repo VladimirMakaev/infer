@@ -7,9 +7,11 @@ TESTS_DIR = ../../..
 
 # see explanations in cpp/pulse/Makefile for the custom isystem
 CLANG_OPTIONS = -x c++ -std=c++20 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
+# the headers in untranslated/ stand for library headers that are not translated
 INFER_OPTIONS = \
   --pulse-only --debug-exceptions --no-pulse-force-continue --project-root $(TESTS_DIR) \
-  --pulse-report-issues-for-tests
+  --pulse-report-issues-for-tests \
+  --skip-translation-headers codetoanalyze/cpp/pulse-20/untranslated/
 INFERPRINT_OPTIONS = \
   --issues-tests-fields file,procedure,line_offset,bug_type,bucket,severity,bug_trace,taint_extra,transitive_callees_extra,autofix,qualifier \
   --issues-tests
