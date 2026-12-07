@@ -333,7 +333,8 @@
             ]
           },
           {
-            "is_copy_constructor" : true
+            "is_copy_constructor" : true,
+            "is_trivial" : true
           }
         ]],
         ["CXXMethodDecl" , [
@@ -391,7 +392,8 @@
             ]
           },
           {
-            "is_copy_assignment" : true
+            "is_copy_assignment" : true,
+            "is_trivial" : true
           }
         ]]
       ],
@@ -995,7 +997,8 @@
             ]
           },
           {
-            "is_copy_constructor" : true
+            "is_copy_constructor" : true,
+            "is_trivial" : true
           }
         ]],
         ["CXXMethodDecl" , [
@@ -1053,7 +1056,8 @@
             ]
           },
           {
-            "is_copy_assignment" : true
+            "is_copy_assignment" : true,
+            "is_trivial" : true
           }
         ]]
       ],

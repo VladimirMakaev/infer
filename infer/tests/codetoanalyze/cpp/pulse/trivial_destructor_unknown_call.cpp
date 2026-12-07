@@ -7,14 +7,14 @@
 
 #include <map>
 
-// A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
-// implicit, and its call is kept and treated as a call to an unknown function: everything
-// reachable from the destroyed object is havocked. An iterator that points back to its owner and
-// is returned by copy from the owner's lookups is destroyed after each lookup, so the owner's
-// fields are forgotten and the `it != end()` check no longer separates the end iterator from a
-// found one. Every dereference here goes through DocIter::operator*, a callee, and a past-end
-// iterator is not checked across a call, so the guarded _ok reads are silent, and so are the FN_
-// controls that do dereference the end iterator. A cross-call check must keep the _ok reads silent.
+// A destructor defaulted on its first declaration is trivial, so clang gives it no body, but it is
+// not implicit and its call is kept: it is translated with an empty body, so destroying an object
+// forgets nothing reachable from it. An iterator that points back to its owner and is returned by
+// copy from the owner's lookups is destroyed after each lookup, and the `it != end()` check must
+// still separate the end iterator from a found one. Every dereference here goes through
+// DocIter::operator*, a callee, and a past-end iterator is not checked across a call, so the
+// guarded _ok reads are silent, and so are the FN_ controls that do dereference the end iterator.
+// A cross-call check must keep the _ok reads silent.
 
 namespace trivial_destructor_unknown_call {
 
@@ -114,7 +114,7 @@ struct Resetter {
   ~Resetter();
 };
 
-void FP_defaulted_destructor_keeps_pointee_ok() {
+void defaulted_destructor_keeps_pointee_ok() {
   int x = 0;
   { Holder holder{&x}; }
   if (x != 0) {

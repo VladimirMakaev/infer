@@ -368,6 +368,7 @@
                   )>
                 },
                 {
+                  "is_trivial" : true
                 }
               )>,
               <"CXXConstructorDecl" : (
@@ -426,7 +427,8 @@
                   ]
                 },
                 {
-                  "is_copy_constructor" : true
+                  "is_copy_constructor" : true,
+                  "is_trivial" : true
                 }
               )>,
               <"CXXConstructorDecl" : (
@@ -485,7 +487,8 @@
                   ]
                 },
                 {
-                  "is_move_constructor" : true
+                  "is_move_constructor" : true,
+                  "is_trivial" : true
                 }
               )>
             ],

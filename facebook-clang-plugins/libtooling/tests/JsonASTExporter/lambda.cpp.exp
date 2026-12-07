@@ -565,6 +565,7 @@
                                         "is_inline" : true
                                       },
                                       {
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -624,7 +625,8 @@
                                         ]
                                       },
                                       {
-                                        "is_copy_constructor" : true
+                                        "is_copy_constructor" : true,
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -700,7 +702,9 @@
                                         ]]
                                       },
                                       {
-                                        "is_move_constructor" : true
+                                        "is_move_constructor" : true,
+                                        "is_trivial" : true,
+                                        "constructor_is_nothrow" : true
                                       }
                                     ]]
                                   ],
@@ -1140,6 +1144,7 @@
                                             "is_inline" : true
                                           },
                                           {
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -1199,7 +1204,8 @@
                                             ]
                                           },
                                           {
-                                            "is_copy_constructor" : true
+                                            "is_copy_constructor" : true,
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -1275,7 +1281,9 @@
                                             ]]
                                           },
                                           {
-                                            "is_move_constructor" : true
+                                            "is_move_constructor" : true,
+                                            "is_trivial" : true,
+                                            "constructor_is_nothrow" : true
                                           }
                                         ]]
                                       ],
@@ -1888,6 +1896,7 @@
                                         "is_inline" : true
                                       },
                                       {
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -1947,7 +1956,8 @@
                                         ]
                                       },
                                       {
-                                        "is_copy_constructor" : true
+                                        "is_copy_constructor" : true,
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -2026,6 +2036,8 @@
                                       },
                                       {
                                         "is_move_constructor" : true,
+                                        "is_trivial" : true,
+                                        "constructor_is_nothrow" : true,
                                         "cxx_ctor_initializers" : [
                                           {
                                             "subject" : ["Member" , {
@@ -2980,6 +2992,7 @@
                                             "is_inline" : true
                                           },
                                           {
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -3039,7 +3052,8 @@
                                             ]
                                           },
                                           {
-                                            "is_copy_constructor" : true
+                                            "is_copy_constructor" : true,
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -3118,6 +3132,8 @@
                                           },
                                           {
                                             "is_move_constructor" : true,
+                                            "is_trivial" : true,
+                                            "constructor_is_nothrow" : true,
                                             "cxx_ctor_initializers" : [
                                               {
                                                 "subject" : ["Member" , {
@@ -3941,6 +3957,7 @@
                                         "is_inline" : true
                                       },
                                       {
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -4000,7 +4017,8 @@
                                         ]
                                       },
                                       {
-                                        "is_copy_constructor" : true
+                                        "is_copy_constructor" : true,
+                                        "is_trivial" : true
                                       }
                                     ]],
                                     ["CXXConstructorDecl" , [
@@ -4079,6 +4097,8 @@
                                       },
                                       {
                                         "is_move_constructor" : true,
+                                        "is_trivial" : true,
+                                        "constructor_is_nothrow" : true,
                                         "cxx_ctor_initializers" : [
                                           {
                                             "subject" : ["Member" , {
@@ -4804,6 +4824,7 @@
                                             "is_inline" : true
                                           },
                                           {
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -4863,7 +4884,8 @@
                                             ]
                                           },
                                           {
-                                            "is_copy_constructor" : true
+                                            "is_copy_constructor" : true,
+                                            "is_trivial" : true
                                           }
                                         ]],
                                         ["CXXConstructorDecl" , [
@@ -4942,6 +4964,8 @@
                                           },
                                           {
                                             "is_move_constructor" : true,
+                                            "is_trivial" : true,
+                                            "constructor_is_nothrow" : true,
                                             "cxx_ctor_initializers" : [
                                               {
                                                 "subject" : ["Member" , {

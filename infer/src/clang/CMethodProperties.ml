@@ -227,6 +227,86 @@ let is_cpp_implicit_union_assignment method_decl =
       false
 
 
+(* Whether an object of the given class may reach storage whose indeterminate value the language
+   lets a program copy: unsigned char, char (unsigned on some targets) and std::byte. Enums count
+   since their underlying type is not exported, and so do void, incomplete and unknown types. *)
+let may_reach_indeterminate_copyable_storage class_ptr =
+  let open Clang_ast_t in
+  let visited = Int.Hash_set.create () in
+  let rec of_type type_ptr =
+    match CAst_utils.get_desugared_type type_ptr with
+    | Some (BuiltinType (_, (`Char_U | `UChar | `Char_S | `Void))) ->
+        true
+    | Some (BuiltinType _ | FunctionProtoType _ | FunctionNoProtoType _ | MemberPointerType _) ->
+        false
+    | Some
+        ( PointerType (_, {qt_type_ptr})
+        | LValueReferenceType (_, {qt_type_ptr})
+        | RValueReferenceType (_, {qt_type_ptr})
+        | ConstantArrayType (_, {arti_element_type= {qt_type_ptr}}, _)
+        | IncompleteArrayType (_, {arti_element_type= {qt_type_ptr}})
+        | VariableArrayType (_, {arti_element_type= {qt_type_ptr}}, _) ) ->
+        of_type qt_type_ptr
+    | Some (RecordType (_, decl_ptr)) ->
+        of_record decl_ptr
+    | _ ->
+        true
+  and of_record decl_ptr =
+    (* a record being visited is answered by the visit in progress *)
+    (not (Hash_set.mem visited decl_ptr))
+    &&
+    ( Hash_set.add visited decl_ptr ;
+      match CAst_utils.get_decl decl_ptr with
+      | Some
+          ( CXXRecordDecl
+              (_, _, _, decls, _, _, {rdi_is_complete_definition= true}, {xrdi_bases; xrdi_vbases})
+          | ClassTemplateSpecializationDecl
+              ( _
+              , _
+              , _
+              , decls
+              , _
+              , _
+              , {rdi_is_complete_definition= true}
+              , {xrdi_bases; xrdi_vbases}
+              , _
+              , _
+              , _ ) ) ->
+          List.exists decls ~f:of_field || List.exists (xrdi_bases @ xrdi_vbases) ~f:of_type
+      | Some (RecordDecl (_, _, _, decls, _, _, {rdi_is_complete_definition= true})) ->
+          List.exists decls ~f:of_field
+      | _ ->
+          true )
+  and of_field = function
+    | FieldDecl (_, _, {qt_type_ptr}, _) ->
+        of_type qt_type_ptr
+    | _ ->
+        false
+  in
+  of_record class_ptr
+
+
+let is_cpp_trivial_destructor_to_define method_decl =
+  let open Clang_ast_t in
+  match method_decl with
+  | CXXDestructorDecl
+      ({di_is_implicit= false; di_parent_pointer= Some class_ptr}, _, _, _, {xmdi_is_trivial= true})
+    ->
+      let memo = CFrontend_config.classes_reaching_indeterminate_copyable_storage in
+      let may_reach =
+        match IInt.Hash.find_opt memo class_ptr with
+        | Some may_reach ->
+            may_reach
+        | None ->
+            let may_reach = may_reach_indeterminate_copyable_storage class_ptr in
+            IInt.Hash.replace memo class_ptr may_reach ;
+            may_reach
+      in
+      not may_reach
+  | _ ->
+      false
+
+
 let is_cpp_const_member_fun method_decl =
   let open Clang_ast_t in
   match method_decl with

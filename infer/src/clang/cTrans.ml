@@ -716,6 +716,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let name_info, decl_ptr, _ = CAst_utils.get_info_from_decl_ref decl_ref in
     let decl_opt = CAst_utils.get_function_decl_with_body decl_ptr in
     Option.iter ~f:(call_translation context) decl_opt ;
+    ( match CAst_utils.get_decl decl_ptr with
+    | Some (CXXDestructorDecl (_, _, _, {fdi_body= None}, _) as decl)
+      when CMethodProperties.is_cpp_trivial_destructor_to_define decl ->
+        (* clang never defines a trivial destructor, so there is no definition to translate above:
+           translating the declaration gives it its empty body *)
+        call_translation context decl
+    | _ ->
+        () ) ;
     let method_name = CAst_utils.get_unqualified_name name_info in
     L.debug Capture Verbose "!!!!! Dealing with method '%s'@\n" method_name ;
     let ms_opt = CMethod_trans.method_signature_of_pointer context.tenv decl_ptr in

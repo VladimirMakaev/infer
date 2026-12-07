@@ -978,6 +978,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial" : true
           }
         ]]
       ],
@@ -2538,6 +2539,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial" : true
           }
         ]]
       ],

@@ -115,6 +115,10 @@ val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)
 
+val classes_reaching_indeterminate_copyable_storage : bool IInt.Hash.t
+(** Memo of [CMethodProperties.is_cpp_trivial_destructor_to_define]'s walk over a class, keyed by
+    the class's pointer *)
+
 val procedures_attempted : int ref
 
 val procedures_failed : int ref

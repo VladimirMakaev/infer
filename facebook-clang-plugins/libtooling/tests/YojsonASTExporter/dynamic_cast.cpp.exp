@@ -373,6 +373,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial" : true
           }
         )>,
         <"CXXConstructorDecl" : (
@@ -769,6 +770,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial" : true
           }
         )>,
         <"CXXConstructorDecl" : (

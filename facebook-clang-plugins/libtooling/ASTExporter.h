@@ -2540,6 +2540,7 @@ int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
 //@atd   ~is_copy_assignment : bool;
 //@atd   ~is_copy_constructor : bool;
 //@atd   ~is_move_constructor : bool;
+//@atd   ~is_trivial : bool;
 //@atd   ?constructor_is_nothrow : bool option;
 //@atd   ~cxx_ctor_initializers : cxx_ctor_initializer list;
 //@atd   ~overriden_methods : decl_ref list;
@@ -2553,6 +2554,10 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   const CXXConstructorDecl *C = dyn_cast<CXXConstructorDecl>(D);
   bool isCopyConstructor = C && C->isCopyConstructor();
   bool isMoveConstructor = C && C->isMoveConstructor();
+  // Clang's semantic triviality of a special member. A trivial destructor never gets a body,
+  // even when it is explicitly defaulted, so this is the only way to tell it from one that is
+  // defined elsewhere.
+  bool IsTrivial = D->isTrivial();
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {
@@ -2581,7 +2586,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   auto OE = D->end_overridden_methods();
   ObjectScope Scope(OF,
                     IsVirtual + IsStatic + isConst + isCopyAssignment +
-                        isCopyConstructor + isMoveConstructor +
+                        isCopyConstructor + isMoveConstructor + IsTrivial +
                         HasCtorInitializers + (OB != OE) +
                         HasConstructorExceptionSpec);
 
@@ -2591,6 +2596,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   OF.emitFlag("is_copy_assignment", isCopyAssignment);
   OF.emitFlag("is_copy_constructor", isCopyConstructor);
   OF.emitFlag("is_move_constructor", isMoveConstructor);
+  OF.emitFlag("is_trivial", IsTrivial);
   if (HasConstructorExceptionSpec) {
     OF.emitTag("constructor_is_nothrow");
     OF.emitBoolean(ConstructorIsNothrow);

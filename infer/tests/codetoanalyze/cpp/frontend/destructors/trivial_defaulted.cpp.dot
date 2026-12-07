@@ -1,0 +1,651 @@
+/* @generated */
+digraph cfg {
+"base_and_member_only#trivial_defa.8d0c60c2fb4b478c_1" [label="1: Start trivial_defaulted::base_and_member_only\nFormals: \nLocals:  d:trivial_defaulted::DerivedWithMember \n  " color=yellow style=filled]
+	
+
+	 "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_1" -> "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_4" ;
+"base_and_member_only#trivial_defa.8d0c60c2fb4b478c_2" [label="2: Exit trivial_defaulted::base_and_member_only \n  " color=yellow style=filled]
+	
+
+"base_and_member_only#trivial_defa.8d0c60c2fb4b478c_3" [label="3:  Destruction(Scope) \n   _=*&d:trivial_defaulted::DerivedWithMember [line 160, column 52]\n  n$1=_fun_trivial_defaulted::DerivedWithMember::~DerivedWithMember(&d:trivial_defaulted::DerivedWithMember*) injected [line 160, column 52]\n " shape="box"]
+	
+
+	 "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_3" -> "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_2" ;
+"base_and_member_only#trivial_defa.8d0c60c2fb4b478c_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(d:trivial_defaulted::DerivedWithMember); [line 160, column 31]\n  n$3=_fun_trivial_defaulted::DerivedWithMember::DerivedWithMember(&d:trivial_defaulted::DerivedWithMember*) [line 160, column 49]\n " shape="box"]
+	
+
+	 "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_4" -> "base_and_member_only#trivial_defa.8d0c60c2fb4b478c_3" ;
+"bases_and_members_trivial#trivial.b5693a09a8abd742_1" [label="1: Start trivial_defaulted::bases_and_members_trivial\nFormals: \nLocals:  h:trivial_defaulted::HasViewMember d:trivial_defaulted::DerivedFromView \n  " color=yellow style=filled]
+	
+
+	 "bases_and_members_trivial#trivial.b5693a09a8abd742_1" -> "bases_and_members_trivial#trivial.b5693a09a8abd742_5" ;
+"bases_and_members_trivial#trivial.b5693a09a8abd742_2" [label="2: Exit trivial_defaulted::bases_and_members_trivial \n  " color=yellow style=filled]
+	
+
+"bases_and_members_trivial#trivial.b5693a09a8abd742_3" [label="3:  Destruction(Scope) \n   _=*&h:trivial_defaulted::HasViewMember [line 143, column 1]\n  n$1=_fun_trivial_defaulted::HasViewMember::~HasViewMember(&h:trivial_defaulted::HasViewMember*) injected [line 143, column 1]\n  _=*&d:trivial_defaulted::DerivedFromView [line 143, column 1]\n  n$3=_fun_trivial_defaulted::DerivedFromView::~DerivedFromView(&d:trivial_defaulted::DerivedFromView*) injected [line 143, column 1]\n " shape="box"]
+	
+
+	 "bases_and_members_trivial#trivial.b5693a09a8abd742_3" -> "bases_and_members_trivial#trivial.b5693a09a8abd742_2" ;
+"bases_and_members_trivial#trivial.b5693a09a8abd742_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(h:trivial_defaulted::HasViewMember); [line 142, column 3]\n  n$5=_fun_trivial_defaulted::HasViewMember::HasViewMember(&h:trivial_defaulted::HasViewMember*) [line 142, column 17]\n " shape="box"]
+	
+
+	 "bases_and_members_trivial#trivial.b5693a09a8abd742_4" -> "bases_and_members_trivial#trivial.b5693a09a8abd742_3" ;
+"bases_and_members_trivial#trivial.b5693a09a8abd742_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(d:trivial_defaulted::DerivedFromView); [line 141, column 3]\n  n$6=_fun_trivial_defaulted::DerivedFromView::DerivedFromView(&d:trivial_defaulted::DerivedFromView*) [line 141, column 19]\n " shape="box"]
+	
+
+	 "bases_and_members_trivial#trivial.b5693a09a8abd742_5" -> "bases_and_members_trivial#trivial.b5693a09a8abd742_4" ;
+"default_and_value_initialization#.b240092730a2e8f7_1" [label="1: Start trivial_defaulted::default_and_value_initialization\nFormals: \nLocals:  v:trivial_defaulted::Pod<int> d:trivial_defaulted::Pod<int> \n  " color=yellow style=filled]
+	
+
+	 "default_and_value_initialization#.b240092730a2e8f7_1" -> "default_and_value_initialization#.b240092730a2e8f7_6" ;
+"default_and_value_initialization#.b240092730a2e8f7_2" [label="2: Exit trivial_defaulted::default_and_value_initialization \n  " color=yellow style=filled]
+	
+
+"default_and_value_initialization#.b240092730a2e8f7_3" [label="3:  Return Stmt \n   n$0=*&v.value:int [line 174, column 10]\n " shape="box"]
+	
+
+	 "default_and_value_initialization#.b240092730a2e8f7_3" -> "default_and_value_initialization#.b240092730a2e8f7_4" ;
+"default_and_value_initialization#.b240092730a2e8f7_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 174, column 3]\n  _=*&v:trivial_defaulted::Pod<int> [line 174, column 12]\n  n$2=_fun_trivial_defaulted::Pod<int>::~Pod(&v:trivial_defaulted::Pod<int>*) injected [line 174, column 12]\n  _=*&d:trivial_defaulted::Pod<int> [line 174, column 12]\n  n$4=_fun_trivial_defaulted::Pod<int>::~Pod(&d:trivial_defaulted::Pod<int>*) injected [line 174, column 12]\n " shape="box"]
+	
+
+	 "default_and_value_initialization#.b240092730a2e8f7_4" -> "default_and_value_initialization#.b240092730a2e8f7_2" ;
+"default_and_value_initialization#.b240092730a2e8f7_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(v:trivial_defaulted::Pod<int>); [line 173, column 3]\n  *&v.value:int=0 [line 173, column 14]\n " shape="box"]
+	
+
+	 "default_and_value_initialization#.b240092730a2e8f7_5" -> "default_and_value_initialization#.b240092730a2e8f7_3" ;
+"default_and_value_initialization#.b240092730a2e8f7_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(d:trivial_defaulted::Pod<int>); [line 172, column 3]\n  n$6=_fun_trivial_defaulted::Pod<int>::Pod(&d:trivial_defaulted::Pod<int>*) [line 172, column 12]\n " shape="box"]
+	
+
+	 "default_and_value_initialization#.b240092730a2e8f7_6" -> "default_and_value_initialization#.b240092730a2e8f7_5" ;
+"delete_trivial#trivial_defaulted#.8067ac3638003dec_1" [label="1: Start trivial_defaulted::delete_trivial\nFormals:  v:trivial_defaulted::View<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "delete_trivial#trivial_defaulted#.8067ac3638003dec_1" -> "delete_trivial#trivial_defaulted#.8067ac3638003dec_3" ;
+"delete_trivial#trivial_defaulted#.8067ac3638003dec_2" [label="2: Exit trivial_defaulted::delete_trivial \n  " color=yellow style=filled]
+	
+
+"delete_trivial#trivial_defaulted#.8067ac3638003dec_3" [label="3:  Call delete \n   n$0=*&v:trivial_defaulted::View<int>* [line 136, column 44]\n  n$1=_fun___delete(n$0:trivial_defaulted::View<int>*) [line 136, column 37]\n " shape="box"]
+	
+
+	 "delete_trivial#trivial_defaulted#.8067ac3638003dec_3" -> "delete_trivial#trivial_defaulted#.8067ac3638003dec_2" ;
+"deleted#trivial_defaulted#9831487.db5dae41730e4091_1" [label="1: Start trivial_defaulted::deleted\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "deleted#trivial_defaulted#9831487.db5dae41730e4091_1" -> "deleted#trivial_defaulted#9831487.db5dae41730e4091_3" ;
+"deleted#trivial_defaulted#9831487.db5dae41730e4091_2" [label="2: Exit trivial_defaulted::deleted \n  " color=yellow style=filled]
+	
+
+"deleted#trivial_defaulted#9831487.db5dae41730e4091_3" [label="3:  CXXNewExpr \n   n$0=_fun___new(sizeof(t=trivial_defaulted::Deleted;nullable=false):unsigned long) [line 152, column 29]\n " shape="box"]
+	
+
+	 "deleted#trivial_defaulted#9831487.db5dae41730e4091_3" -> "deleted#trivial_defaulted#9831487.db5dae41730e4091_4" ;
+"deleted#trivial_defaulted#9831487.db5dae41730e4091_4" [label="4:  CXXNewExpr \n   n$1=_fun_trivial_defaulted::Deleted::Deleted(n$0:trivial_defaulted::Deleted*) [line 152, column 33]\n " shape="box"]
+	
+
+	 "deleted#trivial_defaulted#9831487.db5dae41730e4091_4" -> "deleted#trivial_defaulted#9831487.db5dae41730e4091_5" ;
+"deleted#trivial_defaulted#9831487.db5dae41730e4091_5" [label="5:  Return Stmt \n   *&return:trivial_defaulted::Deleted*=n$0 [line 152, column 22]\n " shape="box"]
+	
+
+	 "deleted#trivial_defaulted#9831487.db5dae41730e4091_5" -> "deleted#trivial_defaulted#9831487.db5dae41730e4091_2" ;
+"explicit_call_implicit_trivial#tr.a1506e47c8342b27_1" [label="1: Start trivial_defaulted::explicit_call_implicit_trivial\nFormals:  p:trivial_defaulted::ImplicitTrivial*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "explicit_call_implicit_trivial#tr.a1506e47c8342b27_1" -> "explicit_call_implicit_trivial#tr.a1506e47c8342b27_3" ;
+"explicit_call_implicit_trivial#tr.a1506e47c8342b27_2" [label="2: Exit trivial_defaulted::explicit_call_implicit_trivial \n  " color=yellow style=filled]
+	
+
+"explicit_call_implicit_trivial#tr.a1506e47c8342b27_3" [label="3:  Call _fun_trivial_defaulted::ImplicitTrivial::~ImplicitTrivial \n   n$0=*&p:trivial_defaulted::ImplicitTrivial* [line 156, column 59]\n  _=*n$0:trivial_defaulted::ImplicitTrivial [line 156, column 59]\n  n$2=_fun_trivial_defaulted::ImplicitTrivial::~ImplicitTrivial(n$0:trivial_defaulted::ImplicitTrivial*) [line 156, column 59]\n " shape="box"]
+	
+
+	 "explicit_call_implicit_trivial#tr.a1506e47c8342b27_3" -> "explicit_call_implicit_trivial#tr.a1506e47c8342b27_2" ;
+"explicit_call_trivial#trivial_def.44e61c109868889d_1" [label="1: Start trivial_defaulted::explicit_call_trivial\nFormals:  v:trivial_defaulted::View<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "explicit_call_trivial#trivial_def.44e61c109868889d_1" -> "explicit_call_trivial#trivial_def.44e61c109868889d_3" ;
+"explicit_call_trivial#trivial_def.44e61c109868889d_2" [label="2: Exit trivial_defaulted::explicit_call_trivial \n  " color=yellow style=filled]
+	
+
+"explicit_call_trivial#trivial_def.44e61c109868889d_3" [label="3:  Call _fun_trivial_defaulted::View<int>::~View \n   n$0=*&v:trivial_defaulted::View<int>* [line 138, column 44]\n  _=*n$0:trivial_defaulted::View<int> [line 138, column 44]\n  n$2=_fun_trivial_defaulted::View<int>::~View(n$0:trivial_defaulted::View<int>*) [line 138, column 44]\n " shape="box"]
+	
+
+	 "explicit_call_trivial#trivial_def.44e61c109868889d_3" -> "explicit_call_trivial#trivial_def.44e61c109868889d_2" ;
+"implicit_trivial#trivial_defaulte.c01cc652e33fee45_1" [label="1: Start trivial_defaulted::implicit_trivial\nFormals: \nLocals:  c:trivial_defaulted::ConstructsImplicitTrivial \n  " color=yellow style=filled]
+	
+
+	 "implicit_trivial#trivial_defaulte.c01cc652e33fee45_1" -> "implicit_trivial#trivial_defaulte.c01cc652e33fee45_3" ;
+"implicit_trivial#trivial_defaulte.c01cc652e33fee45_2" [label="2: Exit trivial_defaulted::implicit_trivial \n  " color=yellow style=filled]
+	
+
+"implicit_trivial#trivial_defaulte.c01cc652e33fee45_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(c:trivial_defaulted::ConstructsImplicitTrivial); [line 154, column 27]\n  n$0=_fun_trivial_defaulted::ConstructsImplicitTrivial::ConstructsImplicitTrivial(&c:trivial_defaulted::ConstructsImplicitTrivial*) [line 154, column 53]\n " shape="box"]
+	
+
+	 "implicit_trivial#trivial_defaulte.c01cc652e33fee45_3" -> "implicit_trivial#trivial_defaulte.c01cc652e33fee45_2" ;
+"locals_trivial#trivial_defaulted#.4f3869b12047f7d0_1" [label="1: Start trivial_defaulted::locals_trivial\nFormals:  p:int*\nLocals:  q:trivial_defaulted::Plain v:trivial_defaulted::View<int> \n  " color=yellow style=filled]
+	
+
+	 "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_1" -> "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_5" ;
+"locals_trivial#trivial_defaulted#.4f3869b12047f7d0_2" [label="2: Exit trivial_defaulted::locals_trivial \n  " color=yellow style=filled]
+	
+
+"locals_trivial#trivial_defaulted#.4f3869b12047f7d0_3" [label="3:  Destruction(Scope) \n   _=*&q:trivial_defaulted::Plain [line 129, column 1]\n  n$1=_fun_trivial_defaulted::Plain::~Plain(&q:trivial_defaulted::Plain*) injected [line 129, column 1]\n  _=*&v:trivial_defaulted::View<int> [line 129, column 1]\n  n$3=_fun_trivial_defaulted::View<int>::~View(&v:trivial_defaulted::View<int>*) injected [line 129, column 1]\n " shape="box"]
+	
+
+	 "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_3" -> "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_2" ;
+"locals_trivial#trivial_defaulted#.4f3869b12047f7d0_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(q:trivial_defaulted::Plain); [line 128, column 3]\n  n$5=*&p:int* [line 128, column 11]\n  *&q.data:int*=n$5 [line 128, column 10]\n " shape="box"]
+	
+
+	 "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_4" -> "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_3" ;
+"locals_trivial#trivial_defaulted#.4f3869b12047f7d0_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(v:trivial_defaulted::View<int>); [line 127, column 3]\n  n$6=*&p:int* [line 127, column 15]\n  *&v.data:int*=n$6 [line 127, column 14]\n " shape="box"]
+	
+
+	 "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_5" -> "locals_trivial#trivial_defaulted#.4f3869b12047f7d0_4" ;
+"never_destroyed#trivial_defaulted.ab137c8562e489eb_1" [label="1: Start trivial_defaulted::never_destroyed\nFormals:  p:int*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "never_destroyed#trivial_defaulted.ab137c8562e489eb_1" -> "never_destroyed#trivial_defaulted.ab137c8562e489eb_3" ;
+"never_destroyed#trivial_defaulted.ab137c8562e489eb_2" [label="2: Exit trivial_defaulted::never_destroyed \n  " color=yellow style=filled]
+	
+
+"never_destroyed#trivial_defaulted.ab137c8562e489eb_3" [label="3:  CXXNewExpr \n   n$0=_fun___new(sizeof(t=trivial_defaulted::NeverDestroyed;nullable=false):unsigned long) [line 158, column 50]\n " shape="box"]
+	
+
+	 "never_destroyed#trivial_defaulted.ab137c8562e489eb_3" -> "never_destroyed#trivial_defaulted.ab137c8562e489eb_4" ;
+"never_destroyed#trivial_defaulted.ab137c8562e489eb_4" [label="4:  CXXNewExpr \n   n$1=*&p:int* [line 158, column 69]\n  *n$0.data:int*=n$1 [line 158, column 68]\n " shape="box"]
+	
+
+	 "never_destroyed#trivial_defaulted.ab137c8562e489eb_4" -> "never_destroyed#trivial_defaulted.ab137c8562e489eb_5" ;
+"never_destroyed#trivial_defaulted.ab137c8562e489eb_5" [label="5:  Return Stmt \n   *&return:trivial_defaulted::NeverDestroyed*=n$0 [line 158, column 43]\n " shape="box"]
+	
+
+	 "never_destroyed#trivial_defaulted.ab137c8562e489eb_5" -> "never_destroyed#trivial_defaulted.ab137c8562e489eb_2" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_1" [label="1: Start trivial_defaulted::non_trivial\nFormals:  p:int*\nLocals:  m:trivial_defaulted::DefaultedWithNonTrivialMember<int> vd:trivial_defaulted::VirtualDefaulted e:trivial_defaulted::DefinedElsewhere u:trivial_defaulted::UserProvided \n  " color=yellow style=filled]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_1" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_7" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_2" [label="2: Exit trivial_defaulted::non_trivial \n  " color=yellow style=filled]
+	
+
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_3" [label="3:  Destruction(Scope) \n   _=*&m:trivial_defaulted::DefaultedWithNonTrivialMember<int> [line 150, column 1]\n  n$1=_fun_trivial_defaulted::DefaultedWithNonTrivialMember<int>::~DefaultedWithNonTrivialMember(&m:trivial_defaulted::DefaultedWithNonTrivialMember<int>*) injected [line 150, column 1]\n  _=*&vd:trivial_defaulted::VirtualDefaulted [line 150, column 1]\n  n$3=_fun_trivial_defaulted::VirtualDefaulted::~VirtualDefaulted(&vd:trivial_defaulted::VirtualDefaulted*) injected virtual [line 150, column 1]\n  _=*&e:trivial_defaulted::DefinedElsewhere [line 150, column 1]\n  n$5=_fun_trivial_defaulted::DefinedElsewhere::~DefinedElsewhere(&e:trivial_defaulted::DefinedElsewhere*) injected [line 150, column 1]\n  _=*&u:trivial_defaulted::UserProvided [line 150, column 1]\n  n$7=_fun_trivial_defaulted::UserProvided::~UserProvided(&u:trivial_defaulted::UserProvided*) injected [line 150, column 1]\n " shape="box"]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_3" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_2" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(m:trivial_defaulted::DefaultedWithNonTrivialMember<int>); [line 149, column 3]\n  n$9=_fun_trivial_defaulted::DefaultedWithNonTrivialMember<int>::DefaultedWithNonTrivialMember(&m:trivial_defaulted::DefaultedWithNonTrivialMember<int>*) [line 149, column 38]\n " shape="box"]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_4" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_3" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(vd:trivial_defaulted::VirtualDefaulted); [line 148, column 3]\n  n$10=_fun_trivial_defaulted::VirtualDefaulted::VirtualDefaulted(&vd:trivial_defaulted::VirtualDefaulted*) [line 148, column 20]\n " shape="box"]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_5" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_4" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(e:trivial_defaulted::DefinedElsewhere); [line 147, column 3]\n  n$11=*&p:int* [line 147, column 22]\n  *&e.data:int*=n$11 [line 147, column 21]\n " shape="box"]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_6" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_5" ;
+"non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(u:trivial_defaulted::UserProvided); [line 146, column 3]\n  n$12=*&p:int* [line 146, column 18]\n  *&u.data:int*=n$12 [line 146, column 17]\n " shape="box"]
+	
+
+	 "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_7" -> "non_trivial#trivial_defaulted#109.f6e4ba6080ce9068_6" ;
+"temporaries_trivial#trivial_defau.602d58de10b44e89_1" [label="1: Start trivial_defaulted::temporaries_trivial\nFormals:  p:int*\nLocals:  0$?%__sil_tmp__temp_construct_n$1:trivial_defaulted::View<int> 0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int> const  0$?%__sil_tmp__temp_return_n$11:trivial_defaulted::View<int> \n  " color=yellow style=filled]
+	
+
+	 "temporaries_trivial#trivial_defau.602d58de10b44e89_1" -> "temporaries_trivial#trivial_defau.602d58de10b44e89_5" ;
+"temporaries_trivial#trivial_defau.602d58de10b44e89_2" [label="2: Exit trivial_defaulted::temporaries_trivial \n  " color=yellow style=filled]
+	
+
+"temporaries_trivial#trivial_defau.602d58de10b44e89_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int> const ); [line 133, column 13]\n  n$2=*&p:int* [line 133, column 23]\n  n$4=_fun_trivial_defaulted::make_view(n$2:int*,&0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int>*) assign_last [line 133, column 13]\n " shape="box"]
+	
+
+	 "temporaries_trivial#trivial_defau.602d58de10b44e89_3" -> "temporaries_trivial#trivial_defau.602d58de10b44e89_4" ;
+"temporaries_trivial#trivial_defau.602d58de10b44e89_4" [label="4:  Destruction(temporaries cleanup) \n   n$5=_fun_trivial_defaulted::View<int>::View(&0$?%__sil_tmp__temp_construct_n$1:trivial_defaulted::View<int>*,&0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int> const &) [line 133, column 13]\n  n$6=_fun_trivial_defaulted::take_view(&0$?%__sil_tmp__temp_construct_n$1:trivial_defaulted::View<int>) [line 133, column 3]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int> const  [line 133, column 25]\n  n$8=_fun_trivial_defaulted::View<int>::~View(&0$?%__sil_tmpSIL_materialize_temp__n$0:trivial_defaulted::View<int> const *) injected [line 133, column 25]\n " shape="box"]
+	
+
+	 "temporaries_trivial#trivial_defau.602d58de10b44e89_4" -> "temporaries_trivial#trivial_defau.602d58de10b44e89_2" ;
+"temporaries_trivial#trivial_defau.602d58de10b44e89_5" [label="5:  Call _fun_trivial_defaulted::make_view \n   n$9=*&p:int* [line 132, column 13]\n  n$12=_fun_trivial_defaulted::make_view(n$9:int*,&0$?%__sil_tmp__temp_return_n$11:trivial_defaulted::View<int>*) assign_last [line 132, column 3]\n " shape="box"]
+	
+
+	 "temporaries_trivial#trivial_defau.602d58de10b44e89_5" -> "temporaries_trivial#trivial_defau.602d58de10b44e89_3" ;
+"view_of_struct_without_bytes#triv.56083b189ec8e4ef_1" [label="1: Start trivial_defaulted::view_of_struct_without_bytes\nFormals:  point:trivial_defaulted::Point*\nLocals:  v:trivial_defaulted::View<trivial_defaulted::Point> \n  " color=yellow style=filled]
+	
+
+	 "view_of_struct_without_bytes#triv.56083b189ec8e4ef_1" -> "view_of_struct_without_bytes#triv.56083b189ec8e4ef_4" ;
+"view_of_struct_without_bytes#triv.56083b189ec8e4ef_2" [label="2: Exit trivial_defaulted::view_of_struct_without_bytes \n  " color=yellow style=filled]
+	
+
+"view_of_struct_without_bytes#triv.56083b189ec8e4ef_3" [label="3:  Destruction(Scope) \n   _=*&v:trivial_defaulted::View<trivial_defaulted::Point> [line 169, column 73]\n  n$1=_fun_trivial_defaulted::View<trivial_defaulted::Point>::~View(&v:trivial_defaulted::View<trivial_defaulted::Point>*) injected [line 169, column 73]\n " shape="box"]
+	
+
+	 "view_of_struct_without_bytes#triv.56083b189ec8e4ef_3" -> "view_of_struct_without_bytes#triv.56083b189ec8e4ef_2" ;
+"view_of_struct_without_bytes#triv.56083b189ec8e4ef_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(v:trivial_defaulted::View<trivial_defaulted::Point>); [line 169, column 51]\n  n$3=*&point:trivial_defaulted::Point* [line 169, column 65]\n  *&v.data:trivial_defaulted::Point*=n$3 [line 169, column 64]\n " shape="box"]
+	
+
+	 "view_of_struct_without_bytes#triv.56083b189ec8e4ef_4" -> "view_of_struct_without_bytes#triv.56083b189ec8e4ef_3" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_1" [label="1: Start trivial_defaulted::views_that_may_reach_bytes\nFormals:  u:unsigned char* c:char* e:int* packet:trivial_defaulted::Packet*\nLocals:  vp:trivial_defaulted::View<trivial_defaulted::Packet> ve:trivial_defaulted::View<int> vc:trivial_defaulted::View<char> vu:trivial_defaulted::View<unsigned char> \n  " color=yellow style=filled]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_1" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_7" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_2" [label="2: Exit trivial_defaulted::views_that_may_reach_bytes \n  " color=yellow style=filled]
+	
+
+"views_that_may_reach_bytes#trivia.53b57744cf462046_3" [label="3:  Destruction(Scope) \n   _=*&vp:trivial_defaulted::View<trivial_defaulted::Packet> [line 167, column 1]\n  n$1=_fun_trivial_defaulted::View<trivial_defaulted::Packet>::~View(&vp:trivial_defaulted::View<trivial_defaulted::Packet>*) injected [line 167, column 1]\n  _=*&ve:trivial_defaulted::View<int> [line 167, column 1]\n  n$3=_fun_trivial_defaulted::View<int>::~View(&ve:trivial_defaulted::View<int>*) injected [line 167, column 1]\n  _=*&vc:trivial_defaulted::View<char> [line 167, column 1]\n  n$5=_fun_trivial_defaulted::View<char>::~View(&vc:trivial_defaulted::View<char>*) injected [line 167, column 1]\n  _=*&vu:trivial_defaulted::View<unsigned char> [line 167, column 1]\n  n$7=_fun_trivial_defaulted::View<unsigned char>::~View(&vu:trivial_defaulted::View<unsigned char>*) injected [line 167, column 1]\n " shape="box"]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_3" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_2" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(vp:trivial_defaulted::View<trivial_defaulted::Packet>); [line 166, column 3]\n  n$9=*&packet:trivial_defaulted::Packet* [line 166, column 19]\n  *&vp.data:trivial_defaulted::Packet*=n$9 [line 166, column 18]\n " shape="box"]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_4" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_3" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(ve:trivial_defaulted::View<int>); [line 165, column 3]\n  n$10=*&e:int* [line 165, column 18]\n  *&ve.data:int*=n$10 [line 165, column 17]\n " shape="box"]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_5" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_4" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(vc:trivial_defaulted::View<char>); [line 164, column 3]\n  n$11=*&c:char* [line 164, column 17]\n  *&vc.data:char*=n$11 [line 164, column 16]\n " shape="box"]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_6" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_5" ;
+"views_that_may_reach_bytes#trivia.53b57744cf462046_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(vu:trivial_defaulted::View<unsigned char>); [line 163, column 3]\n  n$12=*&u:unsigned char* [line 163, column 26]\n  *&vu.data:unsigned char*=n$12 [line 163, column 25]\n " shape="box"]
+	
+
+	 "views_that_may_reach_bytes#trivia.53b57744cf462046_7" -> "views_that_may_reach_bytes#trivia.53b57744cf462046_6" ;
+"BaseOnly#BaseOnly<int>#trivial_de.b72002de3449199b_1" [label="1: Start trivial_defaulted::BaseOnly<int>::BaseOnly\nFormals:  this:trivial_defaulted::BaseOnly<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "BaseOnly#BaseOnly<int>#trivial_de.b72002de3449199b_1" -> "BaseOnly#BaseOnly<int>#trivial_de.b72002de3449199b_2" ;
+"BaseOnly#BaseOnly<int>#trivial_de.b72002de3449199b_2" [label="2: Exit trivial_defaulted::BaseOnly<int>::BaseOnly \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~BaseOnl.cdeb1f1e951ba2e4_1" [label="1: Start trivial_defaulted::BaseOnly<int>::__infer_inner_destructor_~BaseOnly\nFormals:  this:trivial_defaulted::BaseOnly<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~BaseOnl.cdeb1f1e951ba2e4_1" -> "__infer_inner_destructor_~BaseOnl.cdeb1f1e951ba2e4_2" ;
+"__infer_inner_destructor_~BaseOnl.cdeb1f1e951ba2e4_2" [label="2: Exit trivial_defaulted::BaseOnly<int>::__infer_inner_destructor_~BaseOnly \n  " color=yellow style=filled]
+	
+
+"~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_1" [label="1: Start trivial_defaulted::BaseOnly<int>::~BaseOnly\nFormals:  this:trivial_defaulted::BaseOnly<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_1" -> "~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_3" ;
+"~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_2" [label="2: Exit trivial_defaulted::BaseOnly<int>::~BaseOnly \n  " color=yellow style=filled]
+	
+
+"~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::BaseOnly<int>* [line 94, column 23]\n  _=*n$0:trivial_defaulted::BaseOnly<int> [line 94, column 23]\n  n$2=_fun_trivial_defaulted::BaseOnly<int>::__infer_inner_destructor_~BaseOnly(n$0:trivial_defaulted::BaseOnly<int>*) injected [line 94, column 23]\n " shape="box"]
+	
+
+	 "~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_3" -> "~BaseOnly#BaseOnly<int>#trivial_d.98500be1e362e1a5_2" ;
+"ConstructsImplicitTrivial#Constru.d530fa173e42669d_1" [label="1: Start trivial_defaulted::ConstructsImplicitTrivial::ConstructsImplicitTrivial\nFormals:  this:trivial_defaulted::ConstructsImplicitTrivial*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "ConstructsImplicitTrivial#Constru.d530fa173e42669d_1" -> "ConstructsImplicitTrivial#Constru.d530fa173e42669d_3" ;
+"ConstructsImplicitTrivial#Constru.d530fa173e42669d_2" [label="2: Exit trivial_defaulted::ConstructsImplicitTrivial::ConstructsImplicitTrivial \n  " color=yellow style=filled]
+	
+
+"ConstructsImplicitTrivial#Constru.d530fa173e42669d_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::ConstructsImplicitTrivial* [line 62, column 3]\n " shape="box"]
+	
+
+	 "ConstructsImplicitTrivial#Constru.d530fa173e42669d_3" -> "ConstructsImplicitTrivial#Constru.d530fa173e42669d_4" ;
+"ConstructsImplicitTrivial#Constru.d530fa173e42669d_4" [label="4:  Constructor Init \n   n$2=_fun_trivial_defaulted::ImplicitTrivial::ImplicitTrivial(n$1.member:trivial_defaulted::ImplicitTrivial*) [line 62, column 3]\n " shape="box"]
+	
+
+	 "ConstructsImplicitTrivial#Constru.d530fa173e42669d_4" -> "ConstructsImplicitTrivial#Constru.d530fa173e42669d_2" ;
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_1" [label="1: Start trivial_defaulted::DefaultedWithNonTrivialMember<int>::DefaultedWithNonTrivialMember\nFormals:  this:trivial_defaulted::DefaultedWithNonTrivialMember<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_1" -> "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_5" ;
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_2" [label="2: Exit trivial_defaulted::DefaultedWithNonTrivialMember<int>::DefaultedWithNonTrivialMember \n  " color=yellow style=filled]
+	
+
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::DefaultedWithNonTrivialMember<int>* [line 43, column 8]\n " shape="box"]
+	
+
+	 "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_3" -> "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_4" ;
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_4" [label="4:  Constructor Init \n   n$2=_fun_trivial_defaulted::UserProvided::UserProvided(n$1.member:trivial_defaulted::UserProvided*) [line 43, column 8]\n " shape="box"]
+	
+
+	 "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_4" -> "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_2" ;
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_5" [label="5:  Constructor Init \n   n$3=*&this:trivial_defaulted::DefaultedWithNonTrivialMember<int>* [line 43, column 8]\n " shape="box"]
+	
+
+	 "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_5" -> "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_6" ;
+"DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_6" [label="6:  Constructor Init \n   n$4=_fun_trivial_defaulted::View<int>::View(n$3.view:trivial_defaulted::View<int>*) [line 43, column 8]\n " shape="box"]
+	
+
+	 "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_6" -> "DefaultedWithNonTrivialMember#Def.ee59f59eeb592ec7_3" ;
+"__infer_inner_destructor_~Default.1d59e1f04171f4ab_1" [label="1: Start trivial_defaulted::DefaultedWithNonTrivialMember<int>::__infer_inner_destructor_~DefaultedWithNonTrivialMember\nFormals:  this:trivial_defaulted::DefaultedWithNonTrivialMember<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Default.1d59e1f04171f4ab_1" -> "__infer_inner_destructor_~Default.1d59e1f04171f4ab_3" ;
+"__infer_inner_destructor_~Default.1d59e1f04171f4ab_2" [label="2: Exit trivial_defaulted::DefaultedWithNonTrivialMember<int>::__infer_inner_destructor_~DefaultedWithNonTrivialMember \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~Default.1d59e1f04171f4ab_3" [label="3:  Destruction(fields) \n   n$0=*&this:trivial_defaulted::DefaultedWithNonTrivialMember<int>* [line 46, column 44]\n  _=*n$0.member:trivial_defaulted::UserProvided [line 46, column 44]\n  n$4=_fun_trivial_defaulted::UserProvided::~UserProvided(n$0.member:trivial_defaulted::UserProvided*) injected [line 46, column 44]\n  _=*n$0.view:trivial_defaulted::View<int> [line 46, column 44]\n  n$2=_fun_trivial_defaulted::View<int>::~View(n$0.view:trivial_defaulted::View<int>*) injected [line 46, column 44]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~Default.1d59e1f04171f4ab_3" -> "__infer_inner_destructor_~Default.1d59e1f04171f4ab_2" ;
+"~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_1" [label="1: Start trivial_defaulted::DefaultedWithNonTrivialMember<int>::~DefaultedWithNonTrivialMember\nFormals:  this:trivial_defaulted::DefaultedWithNonTrivialMember<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_1" -> "~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_3" ;
+"~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_2" [label="2: Exit trivial_defaulted::DefaultedWithNonTrivialMember<int>::~DefaultedWithNonTrivialMember \n  " color=yellow style=filled]
+	
+
+"~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::DefaultedWithNonTrivialMember<int>* [line 46, column 44]\n  _=*n$0:trivial_defaulted::DefaultedWithNonTrivialMember<int> [line 46, column 44]\n  n$2=_fun_trivial_defaulted::DefaultedWithNonTrivialMember<int>::__infer_inner_destructor_~DefaultedWithNonTrivialMember(n$0:trivial_defaulted::DefaultedWithNonTrivialMember<int>*) injected [line 46, column 44]\n " shape="box"]
+	
+
+	 "~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_3" -> "~DefaultedWithNonTrivialMember#De.3669aaf660aed90e_2" ;
+"Deleted#Deleted#trivial_defaulted.d8be300cdd2c2ba6_1" [label="1: Start trivial_defaulted::Deleted::Deleted\nFormals:  this:trivial_defaulted::Deleted*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Deleted#Deleted#trivial_defaulted.d8be300cdd2c2ba6_1" -> "Deleted#Deleted#trivial_defaulted.d8be300cdd2c2ba6_2" ;
+"Deleted#Deleted#trivial_defaulted.d8be300cdd2c2ba6_2" [label="2: Exit trivial_defaulted::Deleted::Deleted \n  " color=yellow style=filled]
+	
+
+"DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_1" [label="1: Start trivial_defaulted::DerivedFromView::DerivedFromView\nFormals:  this:trivial_defaulted::DerivedFromView*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_1" -> "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_3" ;
+"DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_2" [label="2: Exit trivial_defaulted::DerivedFromView::DerivedFromView \n  " color=yellow style=filled]
+	
+
+"DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::DerivedFromView* [line 65, column 8]\n " shape="box"]
+	
+
+	 "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_3" -> "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_4" ;
+"DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_4" [label="4:  Constructor Init \n   n$2=_fun_trivial_defaulted::View<int>::View(n$1:trivial_defaulted::DerivedFromView*) [line 65, column 8]\n " shape="box"]
+	
+
+	 "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_4" -> "DerivedFromView#DerivedFromView#t.42c95ee43c0200c3_2" ;
+"__infer_inner_destructor_~Derived.62aa5f84123d8d01_1" [label="1: Start trivial_defaulted::DerivedFromView::__infer_inner_destructor_~DerivedFromView\nFormals:  this:trivial_defaulted::DerivedFromView*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Derived.62aa5f84123d8d01_1" -> "__infer_inner_destructor_~Derived.62aa5f84123d8d01_4" ;
+"__infer_inner_destructor_~Derived.62aa5f84123d8d01_2" [label="2: Exit trivial_defaulted::DerivedFromView::__infer_inner_destructor_~DerivedFromView \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~Derived.62aa5f84123d8d01_3" [label="3:  Destruction(fields) \n   n$0=*&this:trivial_defaulted::DerivedFromView* [line 67, column 41]\n  _=*n$0:trivial_defaulted::DerivedFromView [line 67, column 41]\n  n$2=_fun_trivial_defaulted::View<int>::__infer_inner_destructor_~View(n$0:trivial_defaulted::DerivedFromView*) injected [line 67, column 41]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~Derived.62aa5f84123d8d01_3" -> "__infer_inner_destructor_~Derived.62aa5f84123d8d01_2" ;
+"__infer_inner_destructor_~Derived.62aa5f84123d8d01_4" [label="4:  BinaryOperatorStmt: Assign \n   n$4=*&this:trivial_defaulted::DerivedFromView* [line 67, column 24]\n  *n$4.other:int*=null [line 67, column 24]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~Derived.62aa5f84123d8d01_4" -> "__infer_inner_destructor_~Derived.62aa5f84123d8d01_3" ;
+"~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_1" [label="1: Start trivial_defaulted::DerivedFromView::~DerivedFromView\nFormals:  this:trivial_defaulted::DerivedFromView*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_1" -> "~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_3" ;
+"~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_2" [label="2: Exit trivial_defaulted::DerivedFromView::~DerivedFromView \n  " color=yellow style=filled]
+	
+
+"~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::DerivedFromView* [line 67, column 41]\n  _=*n$0:trivial_defaulted::DerivedFromView [line 67, column 41]\n  n$2=_fun_trivial_defaulted::DerivedFromView::__infer_inner_destructor_~DerivedFromView(n$0:trivial_defaulted::DerivedFromView*) injected [line 67, column 41]\n " shape="box"]
+	
+
+	 "~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_3" -> "~DerivedFromView#DerivedFromView#.41d6c8b3f24b2bcc_2" ;
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_1" [label="1: Start trivial_defaulted::DerivedWithMember::DerivedWithMember\nFormals:  this:trivial_defaulted::DerivedWithMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_1" -> "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_5" ;
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_2" [label="2: Exit trivial_defaulted::DerivedWithMember::DerivedWithMember \n  " color=yellow style=filled]
+	
+
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::DerivedWithMember* [line 102, column 8]\n " shape="box"]
+	
+
+	 "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_3" -> "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_4" ;
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_4" [label="4:  Constructor Init \n   n$2=_fun_trivial_defaulted::MemberOnly::MemberOnly(n$1.member:trivial_defaulted::MemberOnly*) [line 102, column 8]\n " shape="box"]
+	
+
+	 "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_4" -> "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_2" ;
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_5" [label="5:  Constructor Init \n   n$3=*&this:trivial_defaulted::DerivedWithMember* [line 102, column 8]\n " shape="box"]
+	
+
+	 "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_5" -> "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_6" ;
+"DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_6" [label="6:  Constructor Init \n   n$4=_fun_trivial_defaulted::BaseOnly<int>::BaseOnly(n$3:trivial_defaulted::DerivedWithMember*) [line 102, column 8]\n " shape="box"]
+	
+
+	 "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_6" -> "DerivedWithMember#DerivedWithMemb.5990bd5a66018d54_3" ;
+"__infer_inner_destructor_~Derived.edf637dd1beebdc3_1" [label="1: Start trivial_defaulted::DerivedWithMember::__infer_inner_destructor_~DerivedWithMember\nFormals:  this:trivial_defaulted::DerivedWithMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Derived.edf637dd1beebdc3_1" -> "__infer_inner_destructor_~Derived.edf637dd1beebdc3_3" ;
+"__infer_inner_destructor_~Derived.edf637dd1beebdc3_2" [label="2: Exit trivial_defaulted::DerivedWithMember::__infer_inner_destructor_~DerivedWithMember \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~Derived.edf637dd1beebdc3_3" [label="3:  Destruction(fields) \n   n$0=*&this:trivial_defaulted::DerivedWithMember* [line 104, column 25]\n  _=*n$0.member:trivial_defaulted::MemberOnly [line 104, column 25]\n  n$2=_fun_trivial_defaulted::MemberOnly::~MemberOnly(n$0.member:trivial_defaulted::MemberOnly*) injected [line 104, column 25]\n  _=*n$0:trivial_defaulted::DerivedWithMember [line 104, column 25]\n  n$4=_fun_trivial_defaulted::BaseOnly<int>::__infer_inner_destructor_~BaseOnly(n$0:trivial_defaulted::DerivedWithMember*) injected [line 104, column 25]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~Derived.edf637dd1beebdc3_3" -> "__infer_inner_destructor_~Derived.edf637dd1beebdc3_2" ;
+"~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_1" [label="1: Start trivial_defaulted::DerivedWithMember::~DerivedWithMember\nFormals:  this:trivial_defaulted::DerivedWithMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_1" -> "~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_3" ;
+"~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_2" [label="2: Exit trivial_defaulted::DerivedWithMember::~DerivedWithMember \n  " color=yellow style=filled]
+	
+
+"~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::DerivedWithMember* [line 104, column 25]\n  _=*n$0:trivial_defaulted::DerivedWithMember [line 104, column 25]\n  n$2=_fun_trivial_defaulted::DerivedWithMember::__infer_inner_destructor_~DerivedWithMember(n$0:trivial_defaulted::DerivedWithMember*) injected [line 104, column 25]\n " shape="box"]
+	
+
+	 "~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_3" -> "~DerivedWithMember#DerivedWithMem.fa52f3e567e16866_2" ;
+"HasViewMember#HasViewMember#trivi.c962245f6716e46b_1" [label="1: Start trivial_defaulted::HasViewMember::HasViewMember\nFormals:  this:trivial_defaulted::HasViewMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "HasViewMember#HasViewMember#trivi.c962245f6716e46b_1" -> "HasViewMember#HasViewMember#trivi.c962245f6716e46b_3" ;
+"HasViewMember#HasViewMember#trivi.c962245f6716e46b_2" [label="2: Exit trivial_defaulted::HasViewMember::HasViewMember \n  " color=yellow style=filled]
+	
+
+"HasViewMember#HasViewMember#trivi.c962245f6716e46b_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::HasViewMember* [line 70, column 8]\n " shape="box"]
+	
+
+	 "HasViewMember#HasViewMember#trivi.c962245f6716e46b_3" -> "HasViewMember#HasViewMember#trivi.c962245f6716e46b_4" ;
+"HasViewMember#HasViewMember#trivi.c962245f6716e46b_4" [label="4:  Constructor Init \n   n$2=_fun_trivial_defaulted::View<int>::View(n$1.view:trivial_defaulted::View<int>*) [line 70, column 8]\n " shape="box"]
+	
+
+	 "HasViewMember#HasViewMember#trivi.c962245f6716e46b_4" -> "HasViewMember#HasViewMember#trivi.c962245f6716e46b_2" ;
+"__infer_inner_destructor_~HasView.8969a2e1330ceedb_1" [label="1: Start trivial_defaulted::HasViewMember::__infer_inner_destructor_~HasViewMember\nFormals:  this:trivial_defaulted::HasViewMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~HasView.8969a2e1330ceedb_1" -> "__infer_inner_destructor_~HasView.8969a2e1330ceedb_4" ;
+"__infer_inner_destructor_~HasView.8969a2e1330ceedb_2" [label="2: Exit trivial_defaulted::HasViewMember::__infer_inner_destructor_~HasViewMember \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~HasView.8969a2e1330ceedb_3" [label="3:  Destruction(fields) \n   n$0=*&this:trivial_defaulted::HasViewMember* [line 73, column 39]\n  _=*n$0.view:trivial_defaulted::View<int> [line 73, column 39]\n  n$2=_fun_trivial_defaulted::View<int>::~View(n$0.view:trivial_defaulted::View<int>*) injected [line 73, column 39]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~HasView.8969a2e1330ceedb_3" -> "__infer_inner_destructor_~HasView.8969a2e1330ceedb_2" ;
+"__infer_inner_destructor_~HasView.8969a2e1330ceedb_4" [label="4:  BinaryOperatorStmt: Assign \n   n$4=*&this:trivial_defaulted::HasViewMember* [line 73, column 22]\n  *n$4.other:int*=null [line 73, column 22]\n " shape="box"]
+	
+
+	 "__infer_inner_destructor_~HasView.8969a2e1330ceedb_4" -> "__infer_inner_destructor_~HasView.8969a2e1330ceedb_3" ;
+"~HasViewMember#HasViewMember#triv.c18538c53494fc76_1" [label="1: Start trivial_defaulted::HasViewMember::~HasViewMember\nFormals:  this:trivial_defaulted::HasViewMember*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~HasViewMember#HasViewMember#triv.c18538c53494fc76_1" -> "~HasViewMember#HasViewMember#triv.c18538c53494fc76_3" ;
+"~HasViewMember#HasViewMember#triv.c18538c53494fc76_2" [label="2: Exit trivial_defaulted::HasViewMember::~HasViewMember \n  " color=yellow style=filled]
+	
+
+"~HasViewMember#HasViewMember#triv.c18538c53494fc76_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::HasViewMember* [line 73, column 39]\n  _=*n$0:trivial_defaulted::HasViewMember [line 73, column 39]\n  n$2=_fun_trivial_defaulted::HasViewMember::__infer_inner_destructor_~HasViewMember(n$0:trivial_defaulted::HasViewMember*) injected [line 73, column 39]\n " shape="box"]
+	
+
+	 "~HasViewMember#HasViewMember#triv.c18538c53494fc76_3" -> "~HasViewMember#HasViewMember#triv.c18538c53494fc76_2" ;
+"ImplicitTrivial#ImplicitTrivial#t.e482d342ee8f25b6_1" [label="1: Start trivial_defaulted::ImplicitTrivial::ImplicitTrivial\nFormals:  this:trivial_defaulted::ImplicitTrivial*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "ImplicitTrivial#ImplicitTrivial#t.e482d342ee8f25b6_1" -> "ImplicitTrivial#ImplicitTrivial#t.e482d342ee8f25b6_2" ;
+"ImplicitTrivial#ImplicitTrivial#t.e482d342ee8f25b6_2" [label="2: Exit trivial_defaulted::ImplicitTrivial::ImplicitTrivial \n  " color=yellow style=filled]
+	
+
+"MemberOnly#MemberOnly#trivial_def.11ac0ab8a65a5c46_1" [label="1: Start trivial_defaulted::MemberOnly::MemberOnly\nFormals:  this:trivial_defaulted::MemberOnly*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "MemberOnly#MemberOnly#trivial_def.11ac0ab8a65a5c46_1" -> "MemberOnly#MemberOnly#trivial_def.11ac0ab8a65a5c46_2" ;
+"MemberOnly#MemberOnly#trivial_def.11ac0ab8a65a5c46_2" [label="2: Exit trivial_defaulted::MemberOnly::MemberOnly \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~MemberO.d13ce93105ab7f36_1" [label="1: Start trivial_defaulted::MemberOnly::__infer_inner_destructor_~MemberOnly\nFormals:  this:trivial_defaulted::MemberOnly*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~MemberO.d13ce93105ab7f36_1" -> "__infer_inner_destructor_~MemberO.d13ce93105ab7f36_2" ;
+"__infer_inner_destructor_~MemberO.d13ce93105ab7f36_2" [label="2: Exit trivial_defaulted::MemberOnly::__infer_inner_destructor_~MemberOnly \n  " color=yellow style=filled]
+	
+
+"~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_1" [label="1: Start trivial_defaulted::MemberOnly::~MemberOnly\nFormals:  this:trivial_defaulted::MemberOnly*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_1" -> "~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_3" ;
+"~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_2" [label="2: Exit trivial_defaulted::MemberOnly::~MemberOnly \n  " color=yellow style=filled]
+	
+
+"~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::MemberOnly* [line 99, column 25]\n  _=*n$0:trivial_defaulted::MemberOnly [line 99, column 25]\n  n$2=_fun_trivial_defaulted::MemberOnly::__infer_inner_destructor_~MemberOnly(n$0:trivial_defaulted::MemberOnly*) injected [line 99, column 25]\n " shape="box"]
+	
+
+	 "~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_3" -> "~MemberOnly#MemberOnly#trivial_de.2a81032b96ac7ca6_2" ;
+"__infer_inner_destructor_~Plain#P.75578e687ef950b5_1" [label="1: Start trivial_defaulted::Plain::__infer_inner_destructor_~Plain\nFormals:  this:trivial_defaulted::Plain*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Plain#P.75578e687ef950b5_1" -> "__infer_inner_destructor_~Plain#P.75578e687ef950b5_2" ;
+"__infer_inner_destructor_~Plain#P.75578e687ef950b5_2" [label="2: Exit trivial_defaulted::Plain::__infer_inner_destructor_~Plain \n  " color=yellow style=filled]
+	
+
+"~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_1" [label="1: Start trivial_defaulted::Plain::~Plain\nFormals:  this:trivial_defaulted::Plain*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_1" -> "~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_3" ;
+"~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_2" [label="2: Exit trivial_defaulted::Plain::~Plain \n  " color=yellow style=filled]
+	
+
+"~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::Plain* [line 21, column 20]\n  _=*n$0:trivial_defaulted::Plain [line 21, column 20]\n  n$2=_fun_trivial_defaulted::Plain::__infer_inner_destructor_~Plain(n$0:trivial_defaulted::Plain*) injected [line 21, column 20]\n " shape="box"]
+	
+
+	 "~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_3" -> "~Plain#Plain#trivial_defaulted#(4.65a6b4b3eccdda88_2" ;
+"Pod#Pod<int>#trivial_defaulted#{4.00f1751c736b7844_1" [label="1: Start trivial_defaulted::Pod<int>::Pod\nFormals:  this:trivial_defaulted::Pod<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Pod#Pod<int>#trivial_defaulted#{4.00f1751c736b7844_1" -> "Pod#Pod<int>#trivial_defaulted#{4.00f1751c736b7844_2" ;
+"Pod#Pod<int>#trivial_defaulted#{4.00f1751c736b7844_2" [label="2: Exit trivial_defaulted::Pod<int>::Pod \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~Pod#Pod.9377f3af14dbb472_1" [label="1: Start trivial_defaulted::Pod<int>::__infer_inner_destructor_~Pod\nFormals:  this:trivial_defaulted::Pod<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Pod#Pod.9377f3af14dbb472_1" -> "__infer_inner_destructor_~Pod#Pod.9377f3af14dbb472_2" ;
+"__infer_inner_destructor_~Pod#Pod.9377f3af14dbb472_2" [label="2: Exit trivial_defaulted::Pod<int>::__infer_inner_destructor_~Pod \n  " color=yellow style=filled]
+	
+
+"~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_1" [label="1: Start trivial_defaulted::Pod<int>::~Pod\nFormals:  this:trivial_defaulted::Pod<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_1" -> "~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_3" ;
+"~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_2" [label="2: Exit trivial_defaulted::Pod<int>::~Pod \n  " color=yellow style=filled]
+	
+
+"~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::Pod<int>* [line 80, column 18]\n  _=*n$0:trivial_defaulted::Pod<int> [line 80, column 18]\n  n$2=_fun_trivial_defaulted::Pod<int>::__infer_inner_destructor_~Pod(n$0:trivial_defaulted::Pod<int>*) injected [line 80, column 18]\n " shape="box"]
+	
+
+	 "~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_3" -> "~Pod#Pod<int>#trivial_defaulted#(.fc0f2510aaa8f460_2" ;
+"UserProvided#UserProvided#trivial.1aa0cd19779871bd_1" [label="1: Start trivial_defaulted::UserProvided::UserProvided\nFormals:  this:trivial_defaulted::UserProvided*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "UserProvided#UserProvided#trivial.1aa0cd19779871bd_1" -> "UserProvided#UserProvided#trivial.1aa0cd19779871bd_2" ;
+"UserProvided#UserProvided#trivial.1aa0cd19779871bd_2" [label="2: Exit trivial_defaulted::UserProvided::UserProvided \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~UserPro.3c26f4266ee152cb_1" [label="1: Start trivial_defaulted::UserProvided::__infer_inner_destructor_~UserProvided\nFormals:  this:trivial_defaulted::UserProvided*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~UserPro.3c26f4266ee152cb_1" -> "__infer_inner_destructor_~UserPro.3c26f4266ee152cb_2" ;
+"__infer_inner_destructor_~UserPro.3c26f4266ee152cb_2" [label="2: Exit trivial_defaulted::UserProvided::__infer_inner_destructor_~UserProvided \n  " color=yellow style=filled]
+	
+
+"~UserProvided#UserProvided#trivia.07d3d276265037b2_1" [label="1: Start trivial_defaulted::UserProvided::~UserProvided\nFormals:  this:trivial_defaulted::UserProvided*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~UserProvided#UserProvided#trivia.07d3d276265037b2_1" -> "~UserProvided#UserProvided#trivia.07d3d276265037b2_3" ;
+"~UserProvided#UserProvided#trivia.07d3d276265037b2_2" [label="2: Exit trivial_defaulted::UserProvided::~UserProvided \n  " color=yellow style=filled]
+	
+
+"~UserProvided#UserProvided#trivia.07d3d276265037b2_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::UserProvided* [line 28, column 20]\n  _=*n$0:trivial_defaulted::UserProvided [line 28, column 20]\n  n$2=_fun_trivial_defaulted::UserProvided::__infer_inner_destructor_~UserProvided(n$0:trivial_defaulted::UserProvided*) injected [line 28, column 20]\n " shape="box"]
+	
+
+	 "~UserProvided#UserProvided#trivia.07d3d276265037b2_3" -> "~UserProvided#UserProvided#trivia.07d3d276265037b2_2" ;
+"View#View<int>#trivial_defaulted#.ef277bd5e54e442e_1" [label="1: Start trivial_defaulted::View<int>::View\nFormals:  this:trivial_defaulted::View<int>* __param_0:trivial_defaulted::View<int> const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_1" -> "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_3" ;
+"View#View<int>#trivial_defaulted#.ef277bd5e54e442e_2" [label="2: Exit trivial_defaulted::View<int>::View \n  " color=yellow style=filled]
+	
+
+"View#View<int>#trivial_defaulted#.ef277bd5e54e442e_3" [label="3:  Constructor Init \n   n$1=*&this:trivial_defaulted::View<int>* [line 14, column 8]\n " shape="box"]
+	
+
+	 "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_3" -> "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_4" ;
+"View#View<int>#trivial_defaulted#.ef277bd5e54e442e_4" [label="4:  Constructor Init \n   n$2=*&__param_0:trivial_defaulted::View<int> const & [line 14, column 8]\n  n$3=*n$2.data:int* [line 14, column 8]\n  *n$1.data:int*=n$3 [line 14, column 8]\n " shape="box"]
+	
+
+	 "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_4" -> "View#View<int>#trivial_defaulted#.ef277bd5e54e442e_2" ;
+"View#View<int>#trivial_defaulted#.95edebe94fb823bb_1" [label="1: Start trivial_defaulted::View<int>::View\nFormals:  this:trivial_defaulted::View<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "View#View<int>#trivial_defaulted#.95edebe94fb823bb_1" -> "View#View<int>#trivial_defaulted#.95edebe94fb823bb_2" ;
+"View#View<int>#trivial_defaulted#.95edebe94fb823bb_2" [label="2: Exit trivial_defaulted::View<int>::View \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~View#Vi.8dca835e418d4574_1" [label="1: Start trivial_defaulted::View<int>::__infer_inner_destructor_~View\nFormals:  this:trivial_defaulted::View<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~View#Vi.8dca835e418d4574_1" -> "__infer_inner_destructor_~View#Vi.8dca835e418d4574_2" ;
+"__infer_inner_destructor_~View#Vi.8dca835e418d4574_2" [label="2: Exit trivial_defaulted::View<int>::__infer_inner_destructor_~View \n  " color=yellow style=filled]
+	
+
+"~View#View<int>#trivial_defaulted.4fd8c5334da992dc_1" [label="1: Start trivial_defaulted::View<int>::~View\nFormals:  this:trivial_defaulted::View<int>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~View#View<int>#trivial_defaulted.4fd8c5334da992dc_1" -> "~View#View<int>#trivial_defaulted.4fd8c5334da992dc_3" ;
+"~View#View<int>#trivial_defaulted.4fd8c5334da992dc_2" [label="2: Exit trivial_defaulted::View<int>::~View \n  " color=yellow style=filled]
+	
+
+"~View#View<int>#trivial_defaulted.4fd8c5334da992dc_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::View<int>* [line 16, column 19]\n  _=*n$0:trivial_defaulted::View<int> [line 16, column 19]\n  n$2=_fun_trivial_defaulted::View<int>::__infer_inner_destructor_~View(n$0:trivial_defaulted::View<int>*) injected [line 16, column 19]\n " shape="box"]
+	
+
+	 "~View#View<int>#trivial_defaulted.4fd8c5334da992dc_3" -> "~View#View<int>#trivial_defaulted.4fd8c5334da992dc_2" ;
+"__infer_inner_destructor_~View#Vi.3f0fb1e831fd6382_1" [label="1: Start trivial_defaulted::View<trivial_defaulted::Point>::__infer_inner_destructor_~View\nFormals:  this:trivial_defaulted::View<trivial_defaulted::Point>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~View#Vi.3f0fb1e831fd6382_1" -> "__infer_inner_destructor_~View#Vi.3f0fb1e831fd6382_2" ;
+"__infer_inner_destructor_~View#Vi.3f0fb1e831fd6382_2" [label="2: Exit trivial_defaulted::View<trivial_defaulted::Point>::__infer_inner_destructor_~View \n  " color=yellow style=filled]
+	
+
+"~View#View<trivial_defaulted::Poi.2699271877855732_1" [label="1: Start trivial_defaulted::View<trivial_defaulted::Point>::~View\nFormals:  this:trivial_defaulted::View<trivial_defaulted::Point>*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~View#View<trivial_defaulted::Poi.2699271877855732_1" -> "~View#View<trivial_defaulted::Poi.2699271877855732_3" ;
+"~View#View<trivial_defaulted::Poi.2699271877855732_2" [label="2: Exit trivial_defaulted::View<trivial_defaulted::Point>::~View \n  " color=yellow style=filled]
+	
+
+"~View#View<trivial_defaulted::Poi.2699271877855732_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::View<trivial_defaulted::Point>* [line 16, column 19]\n  _=*n$0:trivial_defaulted::View<trivial_defaulted::Point> [line 16, column 19]\n  n$2=_fun_trivial_defaulted::View<trivial_defaulted::Point>::__infer_inner_destructor_~View(n$0:trivial_defaulted::View<trivial_defaulted::Point>*) injected [line 16, column 19]\n " shape="box"]
+	
+
+	 "~View#View<trivial_defaulted::Poi.2699271877855732_3" -> "~View#View<trivial_defaulted::Poi.2699271877855732_2" ;
+"VirtualDefaulted#VirtualDefaulted.955188905d9d0cd5_1" [label="1: Start trivial_defaulted::VirtualDefaulted::VirtualDefaulted\nFormals:  this:trivial_defaulted::VirtualDefaulted*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "VirtualDefaulted#VirtualDefaulted.955188905d9d0cd5_1" -> "VirtualDefaulted#VirtualDefaulted.955188905d9d0cd5_2" ;
+"VirtualDefaulted#VirtualDefaulted.955188905d9d0cd5_2" [label="2: Exit trivial_defaulted::VirtualDefaulted::VirtualDefaulted \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~Virtual.49f0a5bcd5283efd_1" [label="1: Start trivial_defaulted::VirtualDefaulted::__infer_inner_destructor_~VirtualDefaulted\nFormals:  this:trivial_defaulted::VirtualDefaulted*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Virtual.49f0a5bcd5283efd_1" -> "__infer_inner_destructor_~Virtual.49f0a5bcd5283efd_2" ;
+"__infer_inner_destructor_~Virtual.49f0a5bcd5283efd_2" [label="2: Exit trivial_defaulted::VirtualDefaulted::__infer_inner_destructor_~VirtualDefaulted \n  " color=yellow style=filled]
+	
+
+"~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_1" [label="1: Start trivial_defaulted::VirtualDefaulted::~VirtualDefaulted\nFormals:  this:trivial_defaulted::VirtualDefaulted*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_1" -> "~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_3" ;
+"~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_2" [label="2: Exit trivial_defaulted::VirtualDefaulted::~VirtualDefaulted \n  " color=yellow style=filled]
+	
+
+"~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:trivial_defaulted::VirtualDefaulted* [line 39, column 39]\n  _=*n$0:trivial_defaulted::VirtualDefaulted [line 39, column 39]\n  n$2=_fun_trivial_defaulted::VirtualDefaulted::__infer_inner_destructor_~VirtualDefaulted(n$0:trivial_defaulted::VirtualDefaulted*) injected virtual [line 39, column 39]\n " shape="box"]
+	
+
+	 "~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_3" -> "~VirtualDefaulted#VirtualDefaulte.87174b6fa6bb35ac_2" ;
+}

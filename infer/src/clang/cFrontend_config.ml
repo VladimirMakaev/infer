@@ -118,6 +118,8 @@ let log_out = ref Format.std_formatter
 
 let sil_types_map = ref Clang_ast_extend.TypePointerMap.empty
 
+let classes_reaching_indeterminate_copyable_storage = IInt.Hash.create 16
+
 let procedures_attempted = ref 0
 
 let procedures_failed = ref 0
@@ -127,5 +129,6 @@ let reset_global_state () =
   global_translation_unit_decls := [] ;
   log_out := Format.std_formatter ;
   sil_types_map := Clang_ast_extend.TypePointerMap.empty ;
+  IInt.Hash.clear classes_reaching_indeterminate_copyable_storage ;
   procedures_attempted := 0 ;
   procedures_failed := 0

@@ -40,6 +40,12 @@ val is_cpp_implicit_union_assignment : Clang_ast_t.decl -> bool
 (** the implicitly defined copy or move assignment operator of a union, whose body in the AST is
     [return *this;] and so assigns nothing *)
 
+val is_cpp_trivial_destructor_to_define : Clang_ast_t.decl -> bool
+(** a destructor declared in its class, e.g. [~T() = default;], that clang deems trivial, so clang
+    never defines it, of a class whose objects cannot reach unsigned char, char or std::byte
+    storage: Pulse cannot tell that copying an indeterminate value of those types is allowed, so
+    their destructors stay undefined *)
+
 val is_cpp_copy_ctor : Clang_ast_t.decl -> bool
 
 val is_cpp_move_ctor : Clang_ast_t.decl -> bool

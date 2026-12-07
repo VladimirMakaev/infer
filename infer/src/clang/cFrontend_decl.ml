@@ -95,8 +95,8 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
 
 
   let process_method_decl ?(inside_cpp_lambda_expr = false) ?loc_instantiated
-      ?(set_objc_accessor_attr = false) ?(is_destructor = false) trans_unit_ctx tenv cfg curr_class
-      meth_decl =
+      ?(set_objc_accessor_attr = false) ?(is_destructor = false) ?(is_called = false) trans_unit_ctx
+      tenv cfg curr_class meth_decl =
     try
       let ms, body_opt, extra_instrs =
         let procname = CType_decl.CProcname.from_decl ~tenv meth_decl in
@@ -105,9 +105,26 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
       let body_opt =
         (* The body of a union's implicit assignment operator assigns nothing, so translating it
            claims the destination is unchanged by the assignment. Leave it undefined instead, as is
-           already done for a trivial destructor, so that the call does not assert a copy that did
-           not happen. *)
-        if CMethodProperties.is_cpp_implicit_union_assignment meth_decl then None else body_opt
+           already done for an implicit trivial destructor, so that the call does not assert a copy
+           that did not happen. *)
+        if CMethodProperties.is_cpp_implicit_union_assignment meth_decl then None
+        else
+          match body_opt with
+          | None when is_called && CMethodProperties.is_cpp_trivial_destructor_to_define meth_decl
+            ->
+              (* Clang never defines a trivial destructor, e.g. [~T() = default;] when every base
+                 and member is trivially destructible, so calls to it would be unknown calls that
+                 havoc everything the object reaches. Doing nothing is its definition: give it an
+                 empty body, so that calls still end the lifetime of the object and change nothing
+                 else. Only destructors that a translated call reaches get one. *)
+              let {Clang_ast_t.di_source_range} = Clang_ast_proj.get_decl_tuple meth_decl in
+              Some
+                (`CompoundStmt
+                   ( { Clang_ast_t.si_pointer= CAst_utils.get_fresh_pointer ()
+                     ; si_source_range= di_source_range }
+                   , [] ) )
+          | _ ->
+              body_opt
       in
       match body_opt with
       | Some body ->
@@ -173,8 +190,8 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         ()
 
 
-  let rec process_one_method_decl ~inside_cpp_lambda_expr ~loc_instantiated trans_unit_ctx tenv cfg
-      curr_class dec =
+  let rec process_one_method_decl ?is_called ~inside_cpp_lambda_expr ~loc_instantiated
+      trans_unit_ctx tenv cfg curr_class dec =
     let open Clang_ast_t in
     match dec with
     | CXXMethodDecl _ | CXXConstructorDecl _ | CXXConversionDecl _ ->
@@ -187,7 +204,7 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
               (process_one_method_decl ~inside_cpp_lambda_expr ~loc_instantiated trans_unit_ctx tenv
                  cfg curr_class )
     | CXXDestructorDecl _ ->
-        process_method_decl ?loc_instantiated trans_unit_ctx tenv cfg curr_class dec
+        process_method_decl ?loc_instantiated ?is_called trans_unit_ctx tenv cfg curr_class dec
           ~is_destructor:true
     | ObjCMethodDecl _ ->
         process_method_decl ?loc_instantiated trans_unit_ctx tenv cfg curr_class dec
@@ -279,12 +296,12 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         ()
 
 
-  let process_methods ?(inside_cpp_lambda_expr = false) ?loc_instantiated trans_unit_ctx tenv cfg
-      curr_class decl_list =
+  let process_methods ?(inside_cpp_lambda_expr = false) ?loc_instantiated ?is_called trans_unit_ctx
+      tenv cfg curr_class decl_list =
     List.iter
       ~f:
-        (process_one_method_decl ~inside_cpp_lambda_expr ~loc_instantiated trans_unit_ctx tenv cfg
-           curr_class )
+        (process_one_method_decl ?is_called ~inside_cpp_lambda_expr ~loc_instantiated trans_unit_ctx
+           tenv cfg curr_class )
       decl_list
 
 
@@ -577,11 +594,19 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
             | _ ->
                 None
           in
+          (* a method is translated in this context when a call to it is translated *)
+          let is_called =
+            match decl_trans_context with
+            | `Translation ->
+                true
+            | `DeclTraversal | `CppLambdaExprTranslation ->
+                false
+          in
           match class_decl with
           | (Some (CXXRecordDecl _) | Some (ClassTemplateSpecializationDecl _)) when Config.cxx ->
               let curr_class = CContext.ContextClsDeclPtr parent_ptr in
-              process_methods ~inside_cpp_lambda_expr ?loc_instantiated trans_unit_ctx tenv cfg
-                curr_class [dec]
+              process_methods ~inside_cpp_lambda_expr ?loc_instantiated ~is_called trans_unit_ctx
+                tenv cfg curr_class [dec]
           | Some dec ->
               L.(debug Capture Verbose)
                 "Methods of %s skipped@\n"
