@@ -732,8 +732,8 @@ end = struct
      what a release must mean. This set joins by union and so holds those released on SOME path.
      It exists for the one question that wants a may-release answer rather than a must-release
      one: whether a class's destructor is the releasing half of a scoped guard. A destructor that
-     releases under a flag, as [~Locked() { if (mLocked) mLock.unlock(); }] does throughout AOSP's
-     Mutexed<T>, releases nothing according to [unlocked] and would leave every user of the class
+     releases under a flag, as [~Locked() { if (mLocked) mLock.unlock(); }] does in a common
+     Mutexed<T> guard, releases nothing according to [unlocked] and would leave every user of the class
      unbalanced. *)
   module MayUnlockedSet = AbstractDomain.FiniteSet (Lock)
 
