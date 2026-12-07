@@ -114,8 +114,11 @@ let is_not_implicit_or_copy_ctor_assignment pname =
          || attrs.ProcAttributes.is_cpp_copy_assignment ) )
 
 
+(** Only a constructor can be a move constructor: the name says so before the attributes have to be
+    loaded, which matters to the callers that ask every method of a class. *)
 let is_move_ctor pname =
-  Option.exists (IRAttributes.load pname) ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_move_ctor)
+  Procname.is_constructor pname
+  && Option.exists (IRAttributes.load pname) ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_move_ctor)
 
 
 (** the class's own [operator=] taking an rvalue reference to it. An [operator=] converting from
@@ -143,9 +146,11 @@ let is_selected_move_operation (from : Attribute.CopyOrigin.t) pname =
   | CopyCtor | CopyToOptional | CopyInGetDefault ->
       is_move_ctor pname
   | CopyAssignment _ ->
-      IRAttributes.load pname
-      |> Option.exists ~f:(fun (attrs : ProcAttributes.t) ->
-          is_move_assignment_with_formals attrs.ProcAttributes.formals pname )
+      (* only an [operator=] can be a move assignment, as for [is_move_ctor] *)
+      Procname.is_cpp_assignment_operator pname
+      && IRAttributes.load pname
+         |> Option.exists ~f:(fun (attrs : ProcAttributes.t) ->
+             is_move_assignment_with_formals attrs.ProcAttributes.formals pname )
 
 
 (** A class can give its move operations a copy of a [shared_ptr] member on purpose, so that a
