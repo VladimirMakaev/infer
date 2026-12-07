@@ -12,6 +12,8 @@
    - every listed member exists in IR or IBase;
    - the read side builds no SIL record as [{X.default with ...}], and a field it leaves to its
      default through [TextualNotCarried.kept] is listed;
+   - the print side has no match case that is a catch-all on a SIL variant (TextualOfSil also
+     makes warning 4 fatal; a match that turns it off locally names every outer constructor);
    - a field the print side (TextualOfSil and TextualSilCoverage, which takes every exposed SIL
      type apart with a complete pattern) binds to [_] in a SIL record pattern is listed;
    - a field listed as [Missing] of a record the read side builds is left to its default there, and
@@ -112,6 +114,9 @@ type facts =
         (** SIL record types the read side builds as [{X.default with ...}], which hides the fields
             it leaves to the default *)
   ; mutable underscore: (string * string) list  (** (type, field) bound to [_] on print *)
+  ; mutable catch_alls: (string * string) list
+        (** (type, location) of a match case on the print side whose whole pattern is [_] or a
+            variable, on a value of a SIL type *)
   ; mutable taken_apart: string list
         (** SIL record types the print side takes apart with a pattern naming every field *) }
 
@@ -166,11 +171,36 @@ let collect file facts ~read_side =
             () ) ;
         C.Tast_iterator.default_iterator.pat sub p
       in
-      let it = {C.Tast_iterator.default_iterator with expr; pat} in
+      let rec whole_wild : type k. k T.general_pattern -> bool =
+       fun p ->
+        match p.pat_desc with
+        | Tpat_any | Tpat_var _ ->
+            true
+        | Tpat_alias (q, _, _, _, _) ->
+            whole_wild q
+        | Tpat_value v ->
+            whole_wild (v :> T.pattern)
+        | _ ->
+            false
+      in
+      let case : type k. C.Tast_iterator.iterator -> k T.case -> unit =
+       fun sub c ->
+        ( if (not read_side) && whole_wild c.c_lhs && not c.c_lhs.pat_loc.loc_ghost then
+            match name c.c_lhs.pat_type with
+            | Some typ ->
+                let pos = c.c_lhs.pat_loc.loc_start in
+                facts.catch_alls <- (typ, F.asprintf "line %d" pos.pos_lnum) :: facts.catch_alls
+            | None ->
+                () ) ;
+        C.Tast_iterator.default_iterator.case sub c
+      in
+      let it = {C.Tast_iterator.default_iterator with expr; pat; case} in
       it.structure it s
 
 
 (* the members every IR and IBase type declares: type -> fields and constructors *)
+let variant_types = Hash_set.create (module String)
+
 let declared () =
   let tbl = Hashtbl.create (module String) in
   let add typ member = Hashtbl.add_multi tbl ~key:typ ~data:member in
@@ -204,6 +234,7 @@ let declared () =
                                 List.iter lds ~f:(fun (ld : C.Types.label_declaration) ->
                                     add typ (C.Ident.name ld.ld_id) )
                             | Type_variant (cds, _) ->
+                                Hash_set.add variant_types typ ;
                                 List.iter cds ~f:(fun (cd : C.Types.constructor_declaration) ->
                                     let c = C.Ident.name cd.cd_id in
                                     add typ c ;
@@ -245,8 +276,12 @@ let report title l =
 
 
 let check () =
-  let read = {defaulted= []; built= []; from_default= []; underscore= []; taken_apart= []} in
-  let print = {defaulted= []; built= []; from_default= []; underscore= []; taken_apart= []} in
+  let read =
+    {defaulted= []; built= []; from_default= []; underscore= []; catch_alls= []; taken_apart= []}
+  in
+  let print =
+    {defaulted= []; built= []; from_default= []; underscore= []; catch_alls= []; taken_apart= []}
+  in
   collect (cmt ".." "Textuallib" "TextualSil") read ~read_side:true ;
   collect (cmt ".." "Textuallib" "TextualOfSil") print ~read_side:false ;
   collect (cmt ".." "Textuallib" "TextualSilCoverage") print ~read_side:false ;
@@ -265,6 +300,8 @@ let check () =
       else String.concat ~sep:", " (List.sort read.from_default ~compare:String.compare) ) ;
   report "read side: left to the default but not listed"
     (List.filter read.defaulted ~f:(fun tf -> not (listed tf))) ;
+  report "print side: catch-all cases on SIL variants"
+    (List.filter print.catch_alls ~f:(fun (typ, _) -> Hash_set.mem variant_types typ)) ;
   report "print side: bound to _ but not listed"
     (List.filter print.underscore ~f:(fun tf -> not (listed tf))) ;
   report "read side: listed Missing but given a value where the record is built"
@@ -299,6 +336,7 @@ let%expect_test "the not-carried list agrees with TextualSil and TextualOfSil" =
     listed members that IR and IBase do not declare: none
     read side: records built from a default: none
     read side: left to the default but not listed: none
+    print side: catch-all cases on SIL variants: none
     print side: bound to _ but not listed: none
     read side: listed Missing but given a value where the record is built: none
     print side: listed but not bound to _ where the record is taken apart: none

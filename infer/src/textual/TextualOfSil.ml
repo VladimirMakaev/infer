@@ -6,6 +6,13 @@
  *)
 
 open! IStd
+
+(* a match on a SIL variant names every constructor, so that one added later is a compile error
+   here: a catch-all on a Textual type turns the warning off locally *)
+[@@@warning "+fragile-match"]
+
+[@@@warnerror "+fragile-match"]
+
 module L = Logging
 module BaseLocation = Location
 module SilConst = Const
@@ -48,7 +55,8 @@ let record_bodiless_method (attrs : ProcAttributes.t) =
   match attrs.proc_name with
   | ObjC_Cpp objc_cpp when is_recorded objc_cpp ->
       bodiless_members := attrs :: !bodiless_members
-  | _ ->
+  | ObjC_Cpp _ | Block _ | C _ | CSharp _ | Erlang _ | Hack _ | Java _ | Python _ | Rust _ | Swift _
+    ->
       ()
 
 
@@ -155,7 +163,7 @@ module VarNameBridge = struct
           (SilTyp.pp_template_spec_info Pp.text)
           template_args
         |> of_string
-    | _ ->
+    | Template _ | NoTemplate ->
         of_name lang (SilPvar.get_name pvar)
 end
 
@@ -204,9 +212,18 @@ module TypeNameBridge = struct
         in
         TypeName.Hashtbl.replace specializations tname' tname ;
         tname'
-    | CppClass {name} ->
+    | CppClass {name; template_spec_info= NoTemplate | Template {args= []}} ->
         of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
-    | _ ->
+    | CSharpClass _
+    | ErlangType _
+    | HackClass _
+    | ObjcClass _
+    | ObjcProtocol _
+    | PythonClass _
+    | SwiftClass _
+    | ObjcBlock _
+    | CFunction _
+    | SwiftClosure _ ->
         unsupported "type name %a" SilTyp.Name.pp tname
 
 
@@ -215,7 +232,20 @@ module TypeNameBridge = struct
     match tname with
     | CppClass {template_spec_info= Template {mangled= Some mangled; args= _ :: _}} ->
         [Attr.mk_mangled mangled]
-    | _ ->
+    | CppClass {template_spec_info= NoTemplate | Template {mangled= None} | Template {args= []}}
+    | CStruct _
+    | CUnion _
+    | CSharpClass _
+    | ErlangType _
+    | HackClass _
+    | JavaClass _
+    | ObjcClass _
+    | ObjcProtocol _
+    | PythonClass _
+    | SwiftClass _
+    | ObjcBlock _
+    | CFunction _
+    | SwiftClosure _ ->
         []
 
 
@@ -457,7 +487,16 @@ module ProcDeclBridge = struct
         let class_prefix = F.asprintf "%a::" SilTyp.Name.pp objc_cpp.class_name in
         String.chop_prefix (SilProcname.to_unique_id pname) ~prefix:class_prefix
         |> Option.map ~f:(fun name -> (name, objc_cpp.method_name))
-    | _ ->
+    | C {c_mangled= None}
+    | ObjC_Cpp {kind= ObjCClassMethod | ObjCInstanceMethod}
+    | Block _
+    | CSharp _
+    | Erlang _
+    | Hack _
+    | Java _
+    | Python _
+    | Rust _
+    | Swift _ ->
         None
 
 
@@ -472,7 +511,15 @@ module ProcDeclBridge = struct
           {template_args; kind= CPPMethod mangled | CPPConstructor mangled | CPPDestructor mangled}
         ->
           (template_args, mangled)
-      | _ ->
+      | ObjC_Cpp {kind= ObjCClassMethod | ObjCInstanceMethod}
+      | Block _
+      | CSharp _
+      | Erlang _
+      | Hack _
+      | Java _
+      | Python _
+      | Rust _
+      | Swift _ ->
           (SilTyp.NoTemplate, None)
     in
     match template_info with
@@ -484,7 +531,7 @@ module ProcDeclBridge = struct
         ::
         ( if Option.equal String.equal mangled procname_mangled then []
           else [Attr.mk_template_mangled (Option.value mangled ~default:"")] )
-    | _ ->
+    | Template {args= []} | NoTemplate ->
         []
 
 
@@ -559,7 +606,7 @@ module ProcDeclBridge = struct
         ; formals_types= Some (List.map ~f:formal_of_sil args_typ)
         ; result_type= TypBridge.annotated_of_sil_with_reference ret_typ
         ; attributes }
-    | _ ->
+    | Block _ | CSharp _ | Erlang _ | Hack _ | Python _ | Rust _ | Swift _ ->
         unsupported "procedure name %a" Procname.describe pname
 
 
@@ -694,7 +741,10 @@ let annot_attribute (annot : Annot.t) =
         AnnotBool b
     | Annot.Enum {class_typ= {SilTyp.desc= SilTyp.Tstruct name}; value} ->
         AnnotEnum (TypeNameBridge.of_sil name, value)
-    | Annot.Enum {class_typ} ->
+    | Annot.Enum
+        { class_typ=
+            {SilTyp.desc= SilTyp.Tint _ | Tfloat _ | Tvoid | Tfun _ | Tptr _ | TVar _ | Tarray _} as
+            class_typ } ->
         unsupported "an annotation enum of type %a" (SilTyp.pp_full Pp.text) class_typ
     | Annot.Class typ ->
         AnnotClass (TypBridge.of_sil typ)
@@ -722,7 +772,10 @@ module StructBridge = struct
     match (class_info : SilStruct.ClassInfo.t) with
     | HackClassInfo Trait ->
         Some Textual.Attr.mk_trait
-    | _ ->
+    | HackClassInfo (Class | AbstractClass | Interface | Alias)
+    | NoInfo
+    | CppClassInfo _
+    | JavaClassInfo _ ->
         None
 
 
@@ -737,7 +790,7 @@ module StructBridge = struct
      the struct up (incremental analysis); a struct declared in the file of the module does not say
      it (see [without_module_source_file]) *)
   let source_file_attribute lang (sil_struct : SilStruct.t) =
-    match (lang : Lang.t) with
+    match[@warning "-fragile-match"] (lang : Lang.t) with
     | C ->
         Option.to_list sil_struct.source_file
         |> List.map ~f:(fun file ->
@@ -757,7 +810,9 @@ module StructBridge = struct
     | C, CppClassInfo {is_trivially_copyable; has_no_move_operations} ->
         (if is_trivially_copyable then [Attr.mk_trivially_copyable] else [])
         @ if has_no_move_operations then [Attr.mk_no_move_operations] else []
-    | _ ->
+    | C, (NoInfo | JavaClassInfo _ | HackClassInfo _)
+    | ( (Hack | Java | Python | Rust | Swift | ObjectiveC)
+      , (NoInfo | CppClassInfo _ | JavaClassInfo _ | HackClassInfo _) ) ->
         []
 
 
@@ -773,7 +828,25 @@ module StructBridge = struct
 
   (* a C union is declared like a struct, with [.kind = "union"]; read back by TextualSil *)
   let union_attribute (sil_name : SilTyp.Name.t option) =
-    match sil_name with Some (CUnion _) -> [Attr.mk_union] | _ -> []
+    match sil_name with
+    | Some (CUnion _) ->
+        [Attr.mk_union]
+    | Some
+        ( CStruct _
+        | CppClass _
+        | CSharpClass _
+        | ErlangType _
+        | HackClass _
+        | JavaClass _
+        | ObjcClass _
+        | ObjcProtocol _
+        | PythonClass _
+        | SwiftClass _
+        | ObjcBlock _
+        | CFunction _
+        | SwiftClosure _ )
+    | None ->
+        []
 
 
   let of_sil ~lang ?sil_name name (sil_struct : SilStruct.t) =
@@ -832,7 +905,7 @@ module ExpBridge = struct
       TextualSil.TypeNameBridge.to_sil *)
   let typename_to_sil (lang : Lang.t) (tname : TypeName.t) : SilTyp.Name.t =
     let value = tname.name.value in
-    match lang with
+    match[@warning "-fragile-match"] lang with
     | Java ->
         JavaClass
           (String.substr_replace_all value ~pattern:"::" ~with_:"." |> JavaClassName.from_string)
@@ -874,7 +947,7 @@ module ExpBridge = struct
              (F.asprintf "%a" TemplateArg.pp_list
                 (List.map args ~f:TypeNameBridge.template_arg_of_sil) )
         :: Option.to_list (Option.map mangled ~f:Attr.mk_template_mangled)
-    | _ ->
+    | Template {args= []} | NoTemplate ->
         []
 
 
@@ -952,7 +1025,7 @@ module ExpBridge = struct
     | Const (Cint i) when (Lang.equal lang Java || Lang.is_c lang) && IntLit.isnull i ->
         (* Java [null] and a C null pointer constant are zeros that SIL marks as pointers *)
         Const Null
-    | Const c ->
+    | Const ((Cint _ | Cstr _ | Cfloat _) as c) ->
         Const (ConstBridge.of_sil c)
     | Cast (typ, e) ->
         cast (TypBridge.qualified_of_sil typ) (of_sil decls tenv e)
@@ -960,7 +1033,7 @@ module ExpBridge = struct
         let name = VarNameBridge.of_pvar lang pvar in
         ( if SilPvar.is_global pvar then
             let typ : Typ.t =
-              match lang with
+              match[@warning "-fragile-match"] lang with
               | Java ->
                   Struct (TypeNameBridge.of_global_pvar lang pvar)
               | C ->
@@ -1054,7 +1127,9 @@ module InstrBridge = struct
 
 
   let of_sil_without_call_flags decls tenv (i : Sil.instr) =
-    match i with
+    (* every instruction is named; the [Call] cases recognise builtins by the shape of their
+       arguments, and the other shapes of those arguments are generic calls *)
+    match[@warning "-fragile-match"] i with
     | Load {id; e; typ; loc} ->
         (* a load into the none identifier ([_=*e]): the frontend dereferences [e] to check that it
            is not null and discards the value *)
@@ -1169,6 +1244,8 @@ module InstrBridge = struct
           ; exp= Call {proc; args; kind; attributes= []; arg_types}
           ; loc }
     | Call _ ->
+        (* every other callee expression; the cases above recognise builtins by the shape of their
+           arguments, whose other shapes are generic calls *)
         unsupported "call with a non-constant callee"
     | Metadata meta ->
         of_sil_metadata decls meta
@@ -1180,18 +1257,26 @@ module InstrBridge = struct
      parameters cannot be written is left out, as elsewhere *)
   let of_sil decls tenv (i : Sil.instr) =
     let instr = of_sil_without_call_flags decls tenv i in
-    match (i, instr) with
+    (* every SIL instruction is named; the Textual instruction it became is only inspected for a
+       call *)
+    match[@warning "-fragile-match"] (i, instr) with
     | Call (_, _, _, _, call_flags), Let ({exp= Call call} as let_) ->
         let attributes =
           TextualSil.CallFlagAttributes.of_sil call_flags
           @ List.filter_map call_flags.cf_caller_ret_annots ~f:annot_attribute
         in
         if List.is_empty attributes then instr else Let {let_ with exp= Call {call with attributes}}
-    | _ ->
+    | (Load _ | Store _ | Prune _ | Call _ | Metadata _), _ ->
         instr
 end
 
-let instr_is_return = function Sil.Store {e1= Lvar v} -> SilPvar.is_return v | _ -> false
+let instr_is_return = function[@warning "-fragile-match"]
+  (* a store to any other address is not a return *)
+  | Sil.Store {e1= Lvar v} ->
+      SilPvar.is_return v
+  | Sil.Store _ | Sil.Load _ | Sil.Prune _ | Sil.Call _ | Sil.Metadata _ ->
+      false
+
 
 let instr_mentions_return (instr : Sil.instr) =
   let is_return_var (var : Var.t) =
@@ -1206,7 +1291,19 @@ let instr_mentions_return (instr : Sil.instr) =
       List.exists pvars ~f:SilPvar.is_return
   | Metadata (VariableLifetimeBegins {pvar}) ->
       SilPvar.is_return pvar
-  | _ ->
+  | Metadata
+      ( Abstract _
+      | CatchEntry _
+      | Skip
+      | LoopBackEdge _
+      | LoopEntry _
+      | LoopExit _
+      | TryEntry _
+      | TryExit _ )
+  | Load _
+  | Store _
+  | Prune _
+  | Call _ ->
       Sil.exps_of_instr instr
       |> List.exists ~f:(fun e -> SilExp.program_vars e |> Sequence.exists ~f:SilPvar.is_return)
 
@@ -1221,7 +1318,8 @@ let split_at_last_return instrs =
         None
     | (Sil.Store {e2} as instr) :: rev_before when instr_is_return instr ->
         Some (List.rev rev_before, e2, rev_after)
-    | instr :: rev_before ->
+    | ((Sil.Load _ | Sil.Store _ | Sil.Prune _ | Sil.Call _ | Sil.Metadata _) as instr)
+      :: rev_before ->
         if instr_mentions_return instr then None else aux (instr :: rev_after) rev_before
   in
   aux [] (List.rev instrs)
@@ -1278,12 +1376,27 @@ module SingleAssignment = struct
           match var with LogicalVar id -> Var.of_id (f id) | ProgramVar _ -> var
         in
         Metadata (ExitScope (List.map vars ~f:rename_var, loc))
-    | Metadata _ ->
+    | Metadata
+        ( Abstract _
+        | CatchEntry _
+        | Nullify _
+        | Skip
+        | LoopBackEdge _
+        | LoopEntry _
+        | LoopExit _
+        | TryEntry _
+        | TryExit _
+        | UnevaluatedMention _
+        | VariableLifetimeBegins _ ) ->
         instr
 
 
   let assigned (instr : Sil.instr) =
-    match instr with Load {id} | Call ((id, _), _, _, _, _) -> Some id | _ -> None
+    match instr with
+    | Load {id} | Call ((id, _), _, _, _, _) ->
+        Some id
+    | Store _ | Prune _ | Metadata _ ->
+        None
 
 
   let with_assigned id (instr : Sil.instr) : Sil.instr =
@@ -1292,7 +1405,7 @@ module SingleAssignment = struct
         Load {load with id}
     | Call ((_, typ), callee, args, loc, flags) ->
         Call ((id, typ), callee, args, loc, flags)
-    | _ ->
+    | Store _ | Prune _ | Metadata _ ->
         instr
 
 
@@ -1394,10 +1507,16 @@ module NodeBridge = struct
     (* in C and Java, [return] can be written before the end of the procedure, so a store to it
        becomes the [ret] only in a block that flows into the exit node *)
     let keeps_return_store =
-      match TextualDecls.lang decls with Lang.C | Lang.Java -> true | _ -> false
+      match[@warning "-fragile-match"] TextualDecls.lang decls with
+      | Lang.C | Lang.Java ->
+          true
+      | _ ->
+          false
     in
     let ret, sil_instrs =
-      match List.rev sil_instrs with
+      (* a list of instructions: the last one is looked at for a store to [return], every other
+         list falls through *)
+      match[@warning "-fragile-match"] List.rev sil_instrs with
       | (Sil.Store {e2} as last) :: rev_before
         when instr_is_return last && (to_exit || not keeps_return_store) ->
           (Some e2, List.rev rev_before)
@@ -1405,7 +1524,11 @@ module NodeBridge = struct
         match split_at_last_return sil_instrs with
         | Some (before, e2, after)
           when (not keeps_return_store)
-               || List.for_all after ~f:(function Sil.Metadata _ -> true | _ -> false) ->
+               || List.for_all after ~f:(function
+                 | Sil.Metadata _ ->
+                     true
+                 | Sil.Load _ | Sil.Store _ | Sil.Prune _ | Sil.Call _ ->
+                     false ) ->
             (Some e2, before @ after)
         | Some _ | None ->
             (* in C and Java, a store to [return] followed by other instructions than metadata (the
@@ -1500,7 +1623,7 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let is_reference ({typ; attributes} : Typ.annotated) =
     List.exists attributes ~f:is_reference_kind
     ||
-    match typ with
+    match[@warning "-fragile-match"] typ with
     | Typ.Ptr (_, ptr_attrs) ->
         List.exists ptr_attrs ~f:is_reference_kind
     | _ ->
@@ -1537,7 +1660,7 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
    the call site's pointer kinds stay, as [with_formal_kinds] expects *)
 let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
   let rec key (typ : Typ.t) : Typ.t =
-    match typ with
+    match[@warning "-fragile-match"] typ with
     | Ptr (t, attrs) ->
         Ptr (key t, List.filter attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr)))
     | Qualified (t, attrs) ->
@@ -1560,13 +1683,13 @@ let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
     List.equal String.equal (kinds own_attrs) (kinds site_attrs)
   in
   let unqualified (typ : Typ.t) =
-    match typ with Qualified (t, attrs) -> (t, attrs) | _ -> (typ, [])
+    match[@warning "-fragile-match"] typ with Qualified (t, attrs) -> (t, attrs) | _ -> (typ, [])
   in
   (* [site] with the [const] of [own], whose shape is the same *)
   let rec with_const_of ~(own : Typ.t) (site : Typ.t) : Typ.t =
     let own_t, own_quals = unqualified own and site_t, site_quals = unqualified site in
     let inner : Typ.t =
-      match (own_t, site_t) with
+      match[@warning "-fragile-match"] (own_t, site_t) with
       | Ptr (o, own_attrs), Ptr (s, site_attrs) when same_kind own_attrs site_attrs ->
           Ptr (with_const_of ~own:o s, consts own_attrs @ site_attrs)
       | Array (o, _), Array (s, length) ->
@@ -1594,7 +1717,8 @@ let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
 
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
-    match (annotated.typ, sil_typ.desc) with
+    (* only a reference formal written as a pointer changes; every other pair keeps its type *)
+    match[@warning "-fragile-match"] (annotated.typ, sil_typ.desc) with
     | Typ.Ptr (t, ptr_attrs), Tptr (_, ((Pk_lvalue_reference | Pk_rvalue_reference) as kind)) ->
         let ptr_attrs =
           List.filter ptr_attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr))
@@ -1623,7 +1747,21 @@ let has_formal_flags (attrs : ProcAttributes.t) =
       match typ.desc with
       | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
           true
-      | _ ->
+      | Tptr
+          ( _
+          , ( Pk_pointer
+            | Pk_objc_weak
+            | Pk_objc_unsafe_unretained
+            | Pk_objc_autoreleasing
+            | Pk_objc_nullable_block
+            | Pk_objc_nonnull_block ) )
+      | Tint _
+      | Tfloat _
+      | Tvoid
+      | Tfun _
+      | Tstruct _
+      | TVar _
+      | Tarray _ ->
           false )
 
 
@@ -1657,7 +1795,7 @@ module ProcDescBridge = struct
   let compute_locals_type (nodes : Node.t list) =
     List.fold nodes ~init:VarName.Map.empty ~f:(fun init (node : Node.t) ->
         List.fold node.instrs ~init ~f:(fun map (instr : Instr.t) ->
-            match instr with
+            match[@warning "-fragile-match"] instr with
             | Store {exp1= Lvar var; typ= Some typ} ->
                 VarName.Map.add var typ map
             | Load _ | Store _ | Prune _ | Let _ ->
@@ -1814,7 +1952,7 @@ module ProcDescBridge = struct
               VarName.Map.find_opt var locals_type
               |> Option.value
                    ~default:
-                     ( match lang with
+                     ( match[@warning "-fragile-match"] lang with
                      | Lang.Java ->
                          Typ.(mk_ptr (Struct TypeNameBridge.java_lang_object))
                      | _ ->
@@ -1850,7 +1988,7 @@ module ProcDescBridge = struct
             of_exp acc e2
         | Call (_, _, args, _, _) ->
             List.fold args ~init:acc ~f:(fun acc (e, _) -> of_exp acc e)
-        | _ ->
+        | Load _ | Prune _ | Metadata _ ->
             acc )
     |> cpp_captured lang
     |> List.filter ~f:(fun {CapturedVar.pvar} -> not (List.mem formals pvar ~equal:SilPvar.equal))
@@ -1915,7 +2053,7 @@ module ModuleBridge = struct
           [name]
       | Tptr (t, _) | Tarray {elt= t} ->
           names_of t
-      | _ ->
+      | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
           []
     in
     let declare sil_tname =
@@ -1983,7 +2121,7 @@ module ModuleBridge = struct
           declare name
       | Tptr (t, _) | Tarray {elt= t} ->
           declare_typ t
-      | _ ->
+      | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
           ()
     in
     let declare_signature_of (pname : SilProcname.t) =
@@ -1991,7 +2129,7 @@ module ModuleBridge = struct
       | Java java_pname ->
           List.iter (SilProcname.Java.get_parameters java_pname) ~f:declare_typ ;
           declare_typ (SilProcname.Java.get_return_typ java_pname)
-      | _ ->
+      | Block _ | C _ | CSharp _ | Erlang _ | Hack _ | ObjC_Cpp _ | Python _ | Rust _ | Swift _ ->
           ()
     in
     (* the types of the fields of the classes declared with their fields (where one is accessed) *)
@@ -2009,7 +2147,8 @@ module ModuleBridge = struct
         List.iter (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.typ} -> declare_typ typ) ;
         SilProcdesc.iter_instrs
           (fun _ (instr : Sil.instr) ->
-            match instr with
+            (* every instruction is named; the operands are only looked at for one shape *)
+            match[@warning "-fragile-match"] instr with
             | Call ((_, ret_typ), Const (Cfun callee), args, _, _) ->
                 declare_class_of callee ;
                 declare_signature_of callee ;
@@ -2017,10 +2156,24 @@ module ModuleBridge = struct
                 (* the class allocated, tested or cast to, and the types of the arguments *)
                 List.iter args ~f:(fun (arg, typ) ->
                     declare_typ typ ;
-                    match (arg : SilExp.t) with Sizeof {typ} -> declare_typ typ | _ -> () )
+                    match (arg : SilExp.t) with
+                    | Sizeof {typ} ->
+                        declare_typ typ
+                    | Var _
+                    | UnOp _
+                    | BinOp _
+                    | Exn _
+                    | Closure _
+                    | Const _
+                    | Cast _
+                    | Lvar _
+                    | Lfield _
+                    | Lindex _ ->
+                        () )
             | Load {typ} | Store {typ} ->
                 declare_typ typ
-            | _ ->
+            | Call _ | Prune _ | Metadata _ ->
+                (* a call to anything but a function name declares nothing more *)
                 () )
           pdesc )
 
@@ -2033,13 +2186,15 @@ module ModuleBridge = struct
     Cfg.iter_sorted cfg ~f:(fun pdesc ->
         SilProcdesc.iter_instrs
           (fun _ (instr : Sil.instr) ->
-            match instr with
+            (* every instruction is named; the operands are only looked at for one shape *)
+            match[@warning "-fragile-match"] instr with
             | Call (_, Const (Cfun (C _ as callee)), args, _, _) ->
                 let arity = List.length args in
                 let seen = SilProcname.Hash.find_opt arities callee |> Option.value ~default:[] in
                 if not (List.mem seen arity ~equal:Int.equal) then
                   SilProcname.Hash.replace arities callee (arity :: seen)
-            | _ ->
+            | Call _ | Load _ | Store _ | Prune _ | Metadata _ ->
+                (* only calls to C functions by name are counted *)
                 () )
           pdesc ) ;
     SilProcname.Hash.fold
@@ -2060,7 +2215,7 @@ module ModuleBridge = struct
             Tptr (unqualified pointee, Pk_pointer)
         | Tarray ({elt} as array) ->
             Tarray {array with elt= unqualified elt}
-        | desc ->
+        | (Tint _ | Tfloat _ | Tvoid | Tfun _ | Tstruct _ | TVar _) as desc ->
             desc
       in
       SilTyp.mk desc
@@ -2086,7 +2241,7 @@ module ModuleBridge = struct
           false
     in
     let written_types (exp : Exp.t) =
-      match exp with
+      match[@warning "-fragile-match"] exp with
       | Call ({proc; args; arg_types= _ :: _ as arg_types} as call) ->
           let arg_types =
             match Lazy.force read_back exp with
@@ -2110,7 +2265,7 @@ module ModuleBridge = struct
       List.map pdesc.nodes ~f:(fun (node : Node.t) ->
           let instrs =
             List.map node.instrs ~f:(fun (instr : Instr.t) ->
-                match instr with
+                match[@warning "-fragile-match"] instr with
                 | Let ({exp= Call _ as exp} as let_) ->
                     Instr.Let {let_ with exp= written_types exp}
                 | _ ->
@@ -2197,7 +2352,7 @@ module ModuleBridge = struct
                  match decl with
                  | Proc (pdesc : ProcDesc.t) ->
                      IString.Map.add (name_of pdesc.procdecl) `Member known
-                 | _ ->
+                 | Global _ | Struct _ | Procdecl _ ->
                      known ) )
           ~f:(fun known procdecl ->
             if IString.Map.mem (name_of procdecl) known then known
@@ -2224,7 +2379,15 @@ module ModuleBridge = struct
                 match pname with
                 | Java j ->
                     SilProcname.Java.get_return_typ j
-                | _ ->
+                | Block _
+                | C _
+                | CSharp _
+                | Erlang _
+                | Hack _
+                | ObjC_Cpp _
+                | Python _
+                | Rust _
+                | Swift _ ->
                     SilTyp.mk SilTyp.Tvoid
               in
               let file = Option.value sil_source_file ~default:(SilSourceFile.invalid __FILE__) in
@@ -2265,7 +2428,15 @@ module ModuleBridge = struct
                 match SilStruct.name_of_tenv_method meth with
                 | Java m as pname ->
                     f m pname
-                | _ ->
+                | Block _
+                | C _
+                | CSharp _
+                | Erlang _
+                | Hack _
+                | ObjC_Cpp _
+                | Python _
+                | Rust _
+                | Swift _ ->
                     () )
         | None ->
             ()
@@ -2286,7 +2457,16 @@ module ModuleBridge = struct
                         if same_signature jpname m then (
                           members := m :: !members ;
                           declare_member pname ) ) )
-          | _ ->
+          | Java _
+          | Block _
+          | C _
+          | CSharp _
+          | Erlang _
+          | Hack _
+          | ObjC_Cpp _
+          | Python _
+          | Rust _
+          | Swift _ ->
               () ) ;
       (* the methods of the classes the module declares that have a member's signature *)
       let members = !members in
@@ -2395,17 +2575,19 @@ module ModuleBridge = struct
           List.iter (SilProcdesc.get_globals pdesc) ~f:(fun (pvar, typ) -> record pvar typ) ;
           SilProcdesc.iter_instrs
             (fun _ (instr : Sil.instr) ->
-              match instr with
+              (* every instruction is named; the operands are only looked at for one shape *)
+              match[@warning "-fragile-match"] instr with
               | Load {e= Lvar pvar; typ}
               | Store {e1= Lvar pvar; typ}
               | Metadata (VariableLifetimeBegins {pvar; typ}) ->
                   record pvar typ
-              | _ ->
+              | Load _ | Store _ | Prune _ | Call _ | Metadata _ ->
+                  (* only a global named directly is recorded *)
                   () )
             pdesc ) ;
       VarName.Hashtbl.iter
         (fun name typ ->
-          match (typ, TextualDecls.get_global env name) with
+          match[@warning "-fragile-match"] (typ, TextualDecls.get_global env name) with
           | Some typ, Some ({typ= Void} as global) ->
               TextualDecls.declare_global env {global with typ}
           | _ ->
@@ -2445,7 +2627,7 @@ module ModuleBridge = struct
           TextualDecls.fold_procdecls env
             ~init:
               (List.fold decls ~init:IString.Set.empty ~f:(fun known decl ->
-                   match decl with
+                   match[@warning "-fragile-match"] decl with
                    | Proc (pdesc : ProcDesc.t) ->
                        IString.Set.add (name_of pdesc.procdecl) known
                    | _ ->
@@ -2480,19 +2662,23 @@ module ModuleBridge = struct
                     ()
                 | exception Unsupported _ ->
                     () )
-            | _ ->
+            | Block _ | C _ | CSharp _ | Erlang _ | Hack _ | Java _ | Python _ | Rust _ | Swift _ ->
                 () ) ) ;
     let globals =
       TextualDecls.fold_globals env ~init:[] ~f:(fun acc _ pvar -> Global pvar :: acc)
       |> List.sort ~compare:(fun a b ->
-          match (a, b) with Global a, Global b -> VarName.compare a.name b.name | _ -> 0 )
+          match[@warning "-fragile-match"] (a, b) with
+          | Global a, Global b ->
+              VarName.compare a.name b.name
+          | _ ->
+              0 )
     in
     (* the location of a Java class in its source file ([JavaClassInfo.loc], which the scope
        leakage checker reports), written after its declaration. Textual names no file for it and
        the reader gives it the file of the module, so only the module of the class's own file
        writes it. *)
     let with_java_class_location (struct_ : Struct.t) =
-      match (lang : Lang.t) with
+      match[@warning "-fragile-match"] (lang : Lang.t) with
       | Java -> (
         match Tenv.lookup tenv (ExpBridge.typename_to_sil Java struct_.name) with
         | Some {SilStruct.class_info= JavaClassInfo {loc= Some loc}}
@@ -2510,7 +2696,11 @@ module ModuleBridge = struct
             |> with_java_class_location )
           :: acc )
       |> List.sort ~compare:(fun a b ->
-          match (a, b) with Struct a, Struct b -> TypeName.compare a.name b.name | _ -> 0 )
+          match[@warning "-fragile-match"] (a, b) with
+          | Struct a, Struct b ->
+              TypeName.compare a.name b.name
+          | _ ->
+              0 )
     in
     (* the declaration of a procedure known not to return says so, whichever call site or procdesc
        it was made from; a name shared by procedures that do not all agree is left unmarked *)
@@ -2580,7 +2770,20 @@ module ModuleBridge = struct
                   acc
               | exception Unsupported _ ->
                   acc )
-            | _ ->
+            | CStruct _
+            | CUnion _
+            | CppClass _
+            | CSharpClass _
+            | ErlangType _
+            | HackClass _
+            | JavaClass _
+            | ObjcClass _
+            | ObjcProtocol _
+            | PythonClass _
+            | SwiftClass _
+            | ObjcBlock _
+            | CFunction _
+            | SwiftClosure _ ->
                 acc )
     in
     let index_of (procdecl : ProcDecl.t) = IString.Map.find_opt (name_of procdecl) native_index in
@@ -2602,7 +2805,7 @@ module ModuleBridge = struct
         (* the definitions are printed in the order of [decls]; a member already declared is named by
            its declaration *)
         let defined =
-          List.filter_map decls ~f:(function
+          List.filter_map decls ~f:(function[@warning "-fragile-match"]
             | Proc (pdesc : ProcDesc.t)
               when not (IString.Set.mem (name_of pdesc.procdecl) declared_names) ->
                 Some pdesc.procdecl
@@ -2611,7 +2814,7 @@ module ModuleBridge = struct
         in
         let by_class procdecls =
           List.fold procdecls ~init:[] ~f:(fun acc (p : ProcDecl.t) ->
-              match (index_of p, p.qualified_name.enclosing_class) with
+              match[@warning "-fragile-match"] (index_of p, p.qualified_name.enclosing_class) with
               | Some _, Enclosing tname ->
                   (tname, p) :: acc
               | _ ->
@@ -2655,10 +2858,18 @@ module ModuleBridge = struct
       TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procdecl ->
           Procdecl (mark_noreturn procdecl) :: acc )
       |> List.sort ~compare:(fun a b ->
-          match (a, b) with Procdecl a, Procdecl b -> compare_procdecls a b | _ -> 0 )
+          match[@warning "-fragile-match"] (a, b) with
+          | Procdecl a, Procdecl b ->
+              compare_procdecls a b
+          | _ ->
+              0 )
     in
     let decls =
-      List.map decls ~f:(function Proc pdesc -> Proc (written_arg_types env pdesc) | decl -> decl)
+      List.map decls ~f:(function[@warning "-fragile-match"]
+        | Proc pdesc ->
+            Proc (written_arg_types env pdesc)
+        | decl ->
+            decl )
     in
     let decls = procdecls @ structs @ globals @ decls in
     let macro_files =
