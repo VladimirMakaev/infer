@@ -1219,15 +1219,19 @@ module PulseTransferFunctions = struct
 
 
   (** like [inherits_overridden_method], and the procedure under analysis depends on what decides
-      the answer, even when the answer was already known: the witness, or the methods of the classes
-      whose overridden methods have no body, any of which may gain one *)
+      the answer, and only on that, whether it computes the answer or finds it computed: the
+      witness, or the methods of the classes whose overridden methods have no body, any of which may
+      gain one *)
   let constructed_class_has_overridden_method tenv overrides class_name =
     let answer =
       match TypNameConcurrentHash.find_opt overrides.inherits_overridden_method class_name with
       | Some answer ->
           answer
       | None ->
-          inherits_overridden_method tenv overrides class_name
+          (* the methods whose attributes the walk loads would otherwise count against whichever
+             procedure asks first *)
+          Dependencies.without_recording ~f:(fun () ->
+              inherits_overridden_method tenv overrides class_name )
     in
     match answer with
     | Witness proc_name ->

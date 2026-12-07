@@ -63,8 +63,12 @@ let build ~changed_files =
       if not (CallGraph.mem_procname graph proc_name) then CallGraph.create_node graph proc_name [] ) ;
   (* Then, flag in [graph] any procedure with a summary depending (transitively) on either (1) a
      deleted procedure, (2) the tenv of a changed file, (3) the summary of a changed procedure or (4)
-     the methods of the class of a changed procedure. *)
-  let flag_changed_proc pname =
+     the methods of the class of a changed procedure. Also collect the changed files with a new or
+     changed procedure: the file-level analyses of such a file read that procedure's new summary,
+     even when no other summary depends on it and it has no node in [graph], eg a new procedure. *)
+  let files_with_changed_procs = ref SourceFile.Set.empty in
+  let flag_changed_proc sf pname =
+    files_with_changed_procs := SourceFile.Set.add sf !files_with_changed_procs ;
     CallGraph.flag_reachable graph pname ;
     Procname.get_class_type_name pname
     |> Option.bind ~f:(Typ.Name.Hash.find_opt methods_of_classes_deps)
@@ -80,11 +84,11 @@ let build ~changed_files =
       |> Procname.Set.iter (fun pname ->
           match Attributes.load pname with
           | None ->
-              flag_changed_proc pname
+              flag_changed_proc sf pname
           | Some attrs ->
-              if attrs.changed then flag_changed_proc pname ) )
+              if attrs.changed then flag_changed_proc sf pname ) )
     changed_files ;
-  graph
+  (graph, !files_with_changed_procs)
 
 
 let invalidate ~changed_files =
@@ -98,7 +102,7 @@ let invalidate ~changed_files =
   in
   L.progress "Incremental analysis: invalidating potentially-affected analysis results.@." ;
   let traverse_timer = Mtime_clock.counter () in
-  let dependency_graph = build ~changed_files in
+  let dependency_graph, files_with_changed_procs = build ~changed_files in
   let total_nodes = CallGraph.n_procs dependency_graph in
   (* Only bother with incremental invalidation and logging if there are already some analysis
      results stored in the db. *)
@@ -116,7 +120,7 @@ let invalidate ~changed_files =
                 acc_files
           in
           (node.pname :: acc_pnames, files) )
-        ([], SourceFile.Set.empty)
+        ([], files_with_changed_procs)
     in
     let traverse_time = Mtime_clock.count traverse_timer in
     let db_timer = Mtime_clock.counter () in

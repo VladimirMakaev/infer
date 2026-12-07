@@ -1,0 +1,12 @@
+clean left: Incremental analysis: Invalidated 0 of 22 procedure summaries, and file-level analyses for 1 distinct file
+clean nobody: Incremental analysis: Invalidated 2 of 22 procedure summaries, and file-level analyses for 2 distinct files
+clean nobody:   no_body_first
+clean nobody:   no_body_second
+first left: Incremental analysis: Invalidated 0 of 22 procedure summaries, and file-level analyses for 1 distinct file
+first nobody: Incremental analysis: Invalidated 2 of 22 procedure summaries, and file-level analyses for 2 distinct files
+first nobody:   no_body_first
+first nobody:   no_body_second
+second left: Incremental analysis: Invalidated 0 of 22 procedure summaries, and file-level analyses for 1 distinct file
+second nobody: Incremental analysis: Invalidated 2 of 22 procedure summaries, and file-level analyses for 2 distinct files
+second nobody:   no_body_first
+second nobody:   no_body_second

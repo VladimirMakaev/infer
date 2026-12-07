@@ -1,0 +1,4 @@
+DEADLOCK, no_bucket, src/base.cpp, existing_bad, 16
+DEADLOCK, no_bucket, src/base.cpp, Left::left, 25
+DEADLOCK, no_bucket, src/other.cpp, other_existing_bad, 14
+DEADLOCK, no_bucket, src/other.cpp, added_bad, 22

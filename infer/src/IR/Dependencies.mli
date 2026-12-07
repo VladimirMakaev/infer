@@ -56,6 +56,10 @@ val record_methods_of_class_dep : Typ.Name.t -> unit
 (** the summary under analysis depends on the methods of the class: a change to any of them
     invalidates it *)
 
+val without_recording : f:(unit -> 'a) -> 'a
+(** [f ()], recording no dependency for the procedure under analysis: for a result that several
+    procedures share, each of which records what the result depends on *)
+
 val clear : unit -> unit
 (** drop all currently-recorded dependency edges to reclaim memory *)
 

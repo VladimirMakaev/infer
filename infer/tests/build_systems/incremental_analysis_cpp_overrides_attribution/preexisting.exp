@@ -1,0 +1,2 @@
+NULLPTR_DEREFERENCE, no_bucket, src/use.cpp, gated_first_bad, 2
+NULLPTR_DEREFERENCE, no_bucket, src/use.cpp, gated_second_bad, 2

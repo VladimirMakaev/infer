@@ -124,6 +124,12 @@ let record_methods_of_class_dep class_name =
         Typ.Name.Set.add class_name partial.partial_methods_of_classes )
 
 
+let without_recording ~f =
+  let under_analysis = DLS.get currently_under_analysis in
+  DLS.set currently_under_analysis None ;
+  Exn.protect ~f ~finally:(fun () -> DLS.set currently_under_analysis under_analysis)
+
+
 let clear () =
   Procname.Hash.clear (DLS.get deps_in_progress) ;
   DLS.set currently_under_analysis None

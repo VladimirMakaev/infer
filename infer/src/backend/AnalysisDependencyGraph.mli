@@ -8,7 +8,8 @@ open! IStd
 
 val invalidate : changed_files:SourceFile.Set.t option -> unit
 (** Build a dependency graph from the summaries in the specs table, flag any transitive dependencies
-    of the [changed_files], then invalidate any flagged transitive dependencies. *)
+    of the [changed_files], then invalidate any flagged transitive dependencies, and the file-level
+    analyses of their files and of the changed files with a new or changed procedure. *)
 
 val store_previous_schedule : unit -> unit
 (** stores to disk the callgraph obtained by adding edges from the [summary_loads] dependencies in
