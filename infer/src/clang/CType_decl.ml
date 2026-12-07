@@ -356,6 +356,46 @@ let has_no_move_operations struct_decl =
             && (CMethodProperties.is_cpp_move_ctor decl || is_move_assignment decl) ) )
 
 
+(* Only the class's own code can create an object of it from scratch when it declares constructors
+   other than copy and move, all private or deleted, and lets no other code use them: no friend, and
+   no constructor template or inherited constructor that is not private. A copy or a move needs an
+   object to start from. *)
+let get_construction_scope sil_typename struct_decl =
+  let open Clang_ast_t in
+  let decls = get_struct_decls struct_decl in
+  let is_private decl =
+    match (Clang_ast_proj.get_decl_tuple decl).di_access with `Private -> true | _ -> false
+  in
+  let class_name =
+    Clang_ast_proj.get_named_decl_tuple struct_decl |> Option.map ~f:(fun (_, {ni_name}) -> ni_name)
+  in
+  let constructors =
+    List.filter decls ~f:(fun decl ->
+        match decl with
+        | CXXConstructorDecl _ ->
+            not (CMethodProperties.is_cpp_copy_ctor decl || CMethodProperties.is_cpp_move_ctor decl)
+        | _ ->
+            false )
+  in
+  let opens_construction decl =
+    match decl with
+    | FriendDecl _ ->
+        true
+    | FunctionTemplateDecl (_, {ni_name}, _) ->
+        (not (is_private decl)) && Option.exists class_name ~f:(String.equal ni_name)
+    | UsingDecl _ ->
+        not (is_private decl)
+    | _ ->
+        false
+  in
+  Option.some_if
+    ( (not (List.is_empty constructors))
+    && List.for_all constructors ~f:(fun decl ->
+        is_private decl || CMethodProperties.is_cpp_deleted decl )
+    && not (List.exists decls ~f:opens_construction) )
+    sil_typename
+
+
 let add_predefined_objc_types tenv =
   ignore (Tenv.mk_struct tenv (CType_to_sil_type.get_builtin_objc_typename `ObjCClass)) ;
   ignore (Tenv.mk_struct tenv (CType_to_sil_type.get_builtin_objc_typename `ObjCId))
@@ -975,7 +1015,9 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
                 xrdi_is_trivially_copyable )
           in
           let has_no_move_operations = has_no_move_operations definition_decl in
-          Struct.ClassInfo.CppClassInfo {is_trivially_copyable; has_no_move_operations}
+          let construction_scope = get_construction_scope sil_typename definition_decl in
+          Struct.ClassInfo.CppClassInfo
+            {is_trivially_copyable; has_no_move_operations; construction_scope}
         in
         let source_file =
           (fst decl_info.Clang_ast_t.di_source_range).sl_file

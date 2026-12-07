@@ -31,22 +31,22 @@ void SafeBase::set_locked_ok(int x) {
 
 void SameClass::set(int x) {
   std::lock_guard<std::mutex> lock(mutex_);
-  FN_set_locked_bad(x);
+  set_locked_bad(x);
 }
 
-void SameClass::FN_set_locked_bad(int x) {
+void SameClass::set_locked_bad(int x) {
   last_ = x_;
   x_ = x;
 }
 
 void ChainedSameClass::set(int x) {
   std::lock_guard<std::mutex> lock(mutex_);
-  FN_outer_bad(x);
+  outer_bad(x);
 }
 
-void ChainedSameClass::FN_outer_bad(int x) { FN_inner_bad(x); }
+void ChainedSameClass::outer_bad(int x) { inner_bad(x); }
 
-void ChainedSameClass::FN_inner_bad(int x) {
+void ChainedSameClass::inner_bad(int x) {
   last_ = x_;
   x_ = x;
 }
@@ -87,6 +87,125 @@ void CreditedOnlyCrossTu::set(int x) {
 }
 
 void CreditedOnlyCrossTu::FP_helper_ok(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+void ClosedOwner::exercise(int x) {
+  ClosedOwner local;
+  local.set(x);
+  local.poke(x);
+}
+
+void ClosedOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_ok(x);
+}
+
+void ClosedOwner::set_locked_ok(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+void OpenOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void OpenOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+EscapingOwner& EscapingOwner::shared() {
+  static EscapingOwner owner;
+  return owner;
+}
+
+void EscapingOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void EscapingOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+void PublishedOwner::exercise(int x) {
+  PublishedOwner local;
+  publish(&local);
+  local.set(x);
+}
+
+void PublishedOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void PublishedOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+StoredOwner* last_stored_owner = nullptr;
+
+void StoredOwner::exercise(int x) {
+  last_stored_owner = new StoredOwner();
+  last_stored_owner->set(x);
+}
+
+void StoredOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void StoredOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+OwnerRegistry owner_registry;
+
+void RegisteredOwner::exercise(int x) {
+  owner_registry.owner = new RegisteredOwner();
+  owner_registry.owner->set(x);
+}
+
+void RegisteredOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void RegisteredOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+void CapturedOwner::exercise(int x) {
+  CapturedOwner local;
+  run_later([&local, x] { local.poke(x); });
+  local.set(x);
+}
+
+void CapturedOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void CapturedOwner::set_locked_bad(int x) {
+  last_ = x_;
+  x_ = x;
+}
+
+BefriendedOwner* make_befriended_owner() { return new BefriendedOwner(); }
+
+void BefriendedOwner::set(int x) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_locked_bad(x);
+}
+
+void BefriendedOwner::set_locked_bad(int x) {
   last_ = x_;
   x_ = x;
 }

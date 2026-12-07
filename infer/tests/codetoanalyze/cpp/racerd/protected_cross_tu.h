@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <mutex>
 
 namespace protected_cross_tu {
@@ -37,17 +38,16 @@ class SafeBase {
   int last_ = 0;
 };
 
-// Known false negative. A method of the SAME class defined in another translation unit breaks
-// the "my callers hold the lock" contract just as a derived one does, but only callers in the
-// helper's own file are checked, so the helper is credited by its locked caller here and the
-// unlocked caller over there is never seen.
+// A public method of the SAME class defined in another translation unit breaks the "my callers
+// hold the lock" contract just as a derived one does: the helper's locked caller here credits it,
+// and the unlocked caller over there takes the credit away again.
 class SameClass {
  public:
   void set(int x);
   void set_unlocked(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
 
  protected:
-  void FN_set_locked_bad(int x);
+  void set_locked_bad(int x);
 
  private:
   std::mutex mutex_;
@@ -55,18 +55,17 @@ class SameClass {
   int last_ = 0;
 };
 
-// Known false negative, the same as SameClass for a chain: the only call site of FN_outer_bad
-// here holds the lock, and FN_inner_bad is reached only from FN_outer_bad. The unlocked caller in
-// the other translation unit breaks the top of the chain, but it is not seen, so both stay
-// credited.
+// The same as SameClass for a chain: the only call site of outer_bad here holds the lock, and
+// inner_bad is reached only from outer_bad. The unlocked caller in the other translation unit
+// breaks the top of the chain, so both lose their credit.
 class ChainedSameClass {
  public:
   void set(int x);
   void set_unlocked(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
 
  protected:
-  void FN_outer_bad(int x);
-  void FN_inner_bad(int x);
+  void outer_bad(int x);
+  void inner_bad(int x);
 
  private:
   std::mutex mutex_;
@@ -120,7 +119,7 @@ class DeepCreditedCrossTu {
 
 // Known false positive. CreditedOnlyCrossTu: the helper has NO caller in the file that defines
 // it, only the credited one in the other translation unit, whose own caller holds the lock. Only
-// callers in the helper's own file are checked, so the helper has no caller at all, is never
+// callers in the helper's own file can credit it, so the helper has no caller at all, is never
 // credited, and its accesses are reported.
 class CreditedOnlyCrossTu {
  public:
@@ -131,6 +130,163 @@ class CreditedOnlyCrossTu {
   void FP_helper_ok(int x);
 
  private:
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+// ClosedOwner: only the class's own code can create an object (its one constructor is private
+// and it has no friend), and the only object, in exercise(), is a local that never leaves it. The
+// unlocked poke() in the other translation unit can only run on that local, never at the same
+// time as set() on it, so the helper keeps its credit.
+class ClosedOwner final {
+ public:
+  static void exercise(int x);
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_ok(int x);
+
+ private:
+  ClosedOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+// The same with a public constructor: any code can create an object, share it, and call poke()
+// on it while another thread calls set(), so the helper is reported.
+class OpenOwner final {
+ public:
+  OpenOwner() = default;
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+// Private constructor, but the class hands out one object to all callers.
+class EscapingOwner final {
+ public:
+  static EscapingOwner& shared();
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  EscapingOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+class PublishedOwner;
+void publish(PublishedOwner* owner);
+
+// Private constructor, but the class passes its local object to code outside it.
+class PublishedOwner final {
+ public:
+  static void exercise(int x);
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  PublishedOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+class StoredOwner;
+extern StoredOwner* last_stored_owner;
+
+// Private constructor, but the class stores an object in a global.
+class StoredOwner final {
+ public:
+  static void exercise(int x);
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  StoredOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+class RegisteredOwner;
+struct OwnerRegistry {
+  RegisteredOwner* owner;
+};
+extern OwnerRegistry owner_registry;
+
+// Private constructor, but the class stores an object in a field of a global.
+class RegisteredOwner final {
+ public:
+  static void exercise(int x);
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  RegisteredOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+void run_later(std::function<void()> job);
+
+// Private constructor, but the class hands its local object, captured by a lambda, to code
+// outside it.
+class CapturedOwner final {
+ public:
+  static void exercise(int x);
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  CapturedOwner() = default;
+  std::mutex mutex_;
+  int x_ = 0;
+  int last_ = 0;
+};
+
+class BefriendedOwner;
+BefriendedOwner* make_befriended_owner();
+
+// Private constructor, but a friend outside the class creates objects.
+class BefriendedOwner final {
+ public:
+  void set(int x);
+  void poke(int x); // defined in protected_cross_tu_same_class.cpp, takes no lock
+
+ protected:
+  void set_locked_bad(int x);
+
+ private:
+  friend BefriendedOwner* make_befriended_owner();
+  BefriendedOwner() = default;
   std::mutex mutex_;
   int x_ = 0;
   int last_ = 0;
