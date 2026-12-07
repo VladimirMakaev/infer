@@ -1,0 +1,13 @@
+# copy_into_parameter_bad
+summary_loads:
+Movable::Movable
+Movable::Movable
+Movable::Movable
+take_by_value
+other_proc_names:
+# copy_assignment_bad
+summary_loads:
+Movable::Movable
+Movable::operator=
+Movable::operator=
+other_proc_names:
