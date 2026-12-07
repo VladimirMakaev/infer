@@ -714,6 +714,15 @@ struct UnseenLock {
     return value;
   }
 
+  int locked_through_saved_alias_then_moved_ok() {
+    Guard source(mu, std::defer_lock);
+    Guard* alias = nullptr;
+    save_alias(alias, source);
+    unknown_lock(*alias);
+    Guard moved(std::move(source));
+    return value;
+  }
+
   int by_value_to_unknown_locker_ok() {
     Guard source(mu, std::defer_lock);
     return read_after_unknown_lock(std::move(source));
@@ -722,6 +731,31 @@ struct UnseenLock {
  private:
   int read_after_unknown_lock(Guard guard) {
     unknown_lock(guard);
+    return value;
+  }
+};
+
+// a guard class annotated scoped_lockable, whose move the analysis does not model: its move counts
+// no lock and its destructor releases one, as before
+class __attribute__((scoped_lockable)) MovableGuard {
+ public:
+  explicit MovableGuard(std::mutex* mu) __attribute__((acquire_capability(mu)));
+  MovableGuard(MovableGuard&& other);
+  ~MovableGuard() __attribute__((release_capability()));
+};
+
+struct CustomGuard {
+  std::mutex mu;
+  int value = 0;
+
+  void write_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu);
+    value = v;
+  }
+
+  int moved_in_scope_bad() {
+    MovableGuard held(&mu);
+    { MovableGuard moved(std::move(held)); }
     return value;
   }
 };
