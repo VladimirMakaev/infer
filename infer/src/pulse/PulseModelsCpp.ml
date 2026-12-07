@@ -247,6 +247,110 @@ module AtomicInteger = struct
 
   let load this memory_ordering_opt = load_instr "std::atomic<T>::load()" this memory_ordering_opt
 
+  (* libstdc++ declares [load] in [std::atomic] itself for [bool], pointers and the primary
+     template; only its integral specialisations inherit it from [std::__atomic_base], as every
+     libc++ [std::atomic] does. Such a [load] is modelled only when the library body is not
+     translated: a translated body reads the [_M_base] or [_M_i] member, which the constructor model
+     never writes but the library's own stores do. The name and the one memory-order parameter are
+     checked first, so that the attributes are not loaded for any other [load]. *)
+  let is_std_atomic_class = function
+    | Typ.CppClass {name} ->
+        List.equal String.equal (QualifiedCppName.to_list name) ["std"; "atomic"]
+    | _ ->
+        false
+
+
+  let is_untranslated procname =
+    not
+      (Option.exists (IRAttributes.load procname) ~f:(fun (attrs : ProcAttributes.t) ->
+           attrs.is_defined ) )
+
+
+  (* libstdc++ declares [load] in [std::atomic] itself for [bool], pointers and the primary
+     template; only its integral specialisations inherit it from [std::__atomic_base], as every
+     libc++ [std::atomic] does. Such a [load] is modelled only when the library body is not
+     translated: a translated body reads the [_M_base] or [_M_i] member, which the constructor model
+     never writes but the library's own stores do. The name and the one memory-order parameter are
+     checked first, so that the attributes are not loaded for any other [load]. *)
+  let is_untranslated_std_atomic_load (_, callee_procname) class_name =
+    String.equal class_name "atomic"
+    && ( match callee_procname with
+      | Procname.ObjC_Cpp {class_name= cpp_class; method_name= "load"; parameters= [None]} ->
+          is_std_atomic_class cpp_class
+      | _ ->
+          false )
+    && is_untranslated callee_procname
+
+
+  (* The value in the cell is the atomic's value only if no code outside the models can have
+     stored to the atomic, on any path. That holds for a local variable whose address [&x] the
+     procedure only reads through or passes as [this] to the untranslated members of [std::atomic]:
+     then the address is never stored, captured or passed anywhere else, so no unknown call, thread,
+     callback or callee can reach it. Any other mention of [&x] counts as an escape, whether or not
+     it is undone before the load. *)
+  let address_stays_local proc_desc pvar =
+    let mentions exp = Sequence.exists (Exp.program_vars exp) ~f:(Pvar.equal pvar) in
+    let rec is_own_cell (exp : Exp.t) =
+      match exp with
+      | Exp.Lvar var ->
+          Pvar.equal var pvar
+      | Exp.Lfield ({exp}, _, _) ->
+          is_own_cell exp
+      | Exp.Lindex (exp, index) ->
+          is_own_cell exp && not (mentions index)
+      | _ ->
+          false
+    in
+    let is_atomic_member = function
+      | Procname.ObjC_Cpp {class_name} as callee ->
+          is_std_atomic_class class_name && is_untranslated callee
+      | _ ->
+          false
+    in
+    let args_do_not_mention args = List.for_all args ~f:(fun (exp, _) -> not (mentions exp)) in
+    Procdesc.fold_instrs proc_desc ~init:true ~f:(fun stays_local _node (instr : Sil.instr) ->
+        stays_local
+        &&
+        match instr with
+        | Sil.Load {e} ->
+            (not (mentions e)) || is_own_cell e
+        | Sil.Store {e1; e2} ->
+            (not (mentions e1)) && not (mentions e2)
+        | Sil.Prune (cond, _, _, _) ->
+            not (mentions cond)
+        | Sil.Call (_, Exp.Const (Const.Cfun callee), (Exp.Lvar this, _) :: args, _, _)
+          when Pvar.equal this pvar && is_atomic_member callee ->
+            args_do_not_mention args
+        | Sil.Call (_, callee, args, _, _) ->
+            (not (mentions callee)) && args_do_not_mention args
+        | Sil.Metadata _ ->
+            true )
+
+
+  (* any other receiver gets the unknown call that this was before *)
+  let load_unescaped_local (this_arg : (AbstractValue.t * ValueHistory.t) FuncArg.t)
+      (memory_order : (AbstractValue.t * ValueHistory.t) FuncArg.t) : model =
+   fun ({analysis_data; path; location; callee_procname; ret; call_flags} as model_data) astate
+       non_disj ->
+    match this_arg.exp with
+    | Exp.Lvar pvar
+      when (not (Pvar.is_global pvar)) && address_stays_local analysis_data.proc_desc pvar ->
+        lift_model (load this_arg.arg_payload None) model_data astate non_disj
+    | _ ->
+        let actuals =
+          List.map [this_arg; memory_order] ~f:(fun {FuncArg.arg_payload; typ} ->
+              (arg_payload, typ) )
+        in
+        let formals_opt =
+          IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
+        in
+        let astates, non_disj, _, _ =
+          PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+            ~formals_opt ResolvedCall call_flags astate non_disj
+        in
+        (astates, non_disj)
+
+
   let operator_t this memory_ordering_opt =
     load_instr "std::atomic<T>::operator_T()" this memory_ordering_opt
 
@@ -5595,6 +5699,10 @@ let simple_matchers =
       $+ capt_arg_payload $--> AtomicInteger.exchange |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "load" <>$ capt_arg_payload $+? capt_arg_payload
       $--> AtomicInteger.load |> with_non_disj
+      (* [this] and the memory order: a [std::atomic<T>] whose [T] is a struct returns it through
+         a third, hidden argument, so its [load] does not match and stays an unknown call *)
+    ; -"std" &::+ AtomicInteger.is_untranslated_std_atomic_load &:: "load" <>$ capt_arg $+ capt_arg
+      $--> AtomicInteger.load_unescaped_local
     ; -"std" &:: "__atomic_base" &:: "store" <>$ capt_arg_payload $+ capt_arg_payload
       $+ capt_arg_payload $--> AtomicInteger.store |> with_non_disj
     ; -"std" &:: "__atomic_base" &:: "operator++" <>$ capt_arg_payload
