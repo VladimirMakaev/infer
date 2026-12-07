@@ -1496,6 +1496,17 @@ include struct
     store_field ~ref:(to_aval dest) va_list_cursor cursor
 
 
+  (* [va_end] only makes [va_list] unusable until the next [va_start] or [va_copy] into it: its
+     single argument is the address of the [va_list] on every target, and it neither owns, reads
+     nor writes anything else. Forget the position so that a later [va_arg] cannot name an
+     argument. *)
+  let va_end va_list : model =
+    start_model
+    @@ fun () ->
+    let* cursor = fresh () in
+    store_field ~ref:(to_aval va_list) va_list_cursor cursor
+
+
   let va_arg va_list : model =
     start_model
     @@ fun () ->
@@ -1685,6 +1696,7 @@ let matchers : matcher list =
   ; +BuiltinDecl.(match_builtin __builtin_va_start) <>$ capt_arg_payload $+...$--> va_start
   ; +BuiltinDecl.(match_builtin __builtin_va_copy)
     <>$ capt_arg_payload $+ capt_arg_payload $--> va_copy
+  ; +BuiltinDecl.(match_builtin __builtin_va_end) <>$ capt_arg_payload $--> va_end
   ; +BuiltinDecl.(match_builtin __builtin_va_arg) <>$ capt_arg_payload $--> va_arg
   ; +match_regexp_opt Config.pulse_model_free_pattern &::.*++> free_from_list
   ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:true
