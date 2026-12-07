@@ -159,6 +159,11 @@
        "taint_target": "ReturnValue"
      },
      {
+       "procedure": "type_index_taint::approve_index",
+       "kinds": ["Simple"],
+       "taint_target": ["ArgumentPositions", [0]]
+     },
+     {
        "procedure": "sanitize_manipulated",
        "kinds": ["Simple"],
        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]

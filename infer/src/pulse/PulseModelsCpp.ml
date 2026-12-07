@@ -1752,6 +1752,88 @@ module ErrorCode = struct
     SatUnsat.to_list is_error @ SatUnsat.to_list is_success
 end
 
+(** The standard constructors of [std::type_index] -- from a [const std::type_info&], and the
+    implicit copy and move constructors -- only store a [const std::type_info*] in the one field of
+    the class ([_M_target] in libstdc++, [__t_] in libc++): the object under construction does not
+    escape. When the library is not translated they have no body, and the unknown call drops the
+    allocation of the object it constructs, so a leaked [new std::type_index(...)] is missed. Such a
+    call keeps everything else an unknown constructor does (taint, havoc, argument checks); only
+    that allocation is put back afterwards. A constructor with a body, another overload or a class
+    with another layout is not concerned. *)
+module TypeIndex = struct
+  let is_type_info (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct (CppClass {name}) ->
+        String.equal (QualifiedCppName.to_qual_string name) "std::type_info"
+    | _ ->
+        false
+
+
+  let is_const_only quals = Typ.is_const quals && not (Typ.is_volatile quals)
+
+  let is_unqualified quals = (not (Typ.is_const quals)) && not (Typ.is_volatile quals)
+
+  (** the class has exactly one field, an unqualified pointer to [const std::type_info] *)
+  let has_standard_layout tenv class_name =
+    match Tenv.lookup tenv class_name with
+    | Some
+        { Struct.fields= [{name; typ= {desc= Tptr (pointee, Pk_pointer); quals= field_quals}}]
+        ; supers= [] } ->
+        is_unqualified field_quals && is_const_only pointee.quals && is_type_info pointee
+        && List.mem ["_M_target"; "__t_"] (Fieldname.get_field_name name) ~equal:String.equal
+    | _ ->
+        false
+
+
+  (** the parameter after [this] of a standard constructor of [class_name]: [const type_info&],
+      [const type_index&] for the copy or [type_index&&] for the move *)
+  let is_standard_parameter class_name (attrs : ProcAttributes.t) (typ : Typ.t) =
+    match typ.desc with
+    | Tptr (pointee, Pk_lvalue_reference) when is_type_info pointee ->
+        is_const_only pointee.quals
+    | Tptr (({desc= Tstruct name} as pointee), Pk_lvalue_reference) ->
+        attrs.is_cpp_implicit && attrs.is_cpp_copy_ctor && is_const_only pointee.quals
+        && Typ.Name.equal name class_name
+    | Tptr (({desc= Tstruct name} as pointee), Pk_rvalue_reference) ->
+        attrs.is_cpp_implicit && attrs.is_cpp_move_ctor && is_unqualified pointee.quals
+        && Typ.Name.equal name class_name
+    | _ ->
+        false
+
+
+  let is_standard_constructor tenv callee =
+    Procname.is_constructor callee
+    && String.equal (Procname.get_method callee) "type_index"
+    && Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+        String.equal (Typ.Name.name class_name) "std::type_index"
+        && Option.exists (IRAttributes.load callee) ~f:(fun (attrs : ProcAttributes.t) ->
+            (not attrs.is_defined) && (not attrs.is_clang_variadic)
+            && List.mem attrs.reference_formals 1 ~equal:Int.equal
+            && ( match attrs.formals with
+              | [_this; (_, typ, _)] ->
+                  is_standard_parameter class_name attrs typ
+              | _ ->
+                  false )
+            && has_standard_layout tenv class_name ) )
+
+
+  let keep_allocation_of_constructed_object ~before ~this results =
+    match AddressAttributes.get_allocation_attr this before with
+    | None ->
+        results
+    | Some (allocator, trace) ->
+        List.map results
+          ~f:
+            (PulseResult.map ~f:(fun (exec_state : ExecutionDomain.t) ->
+                 match exec_state with
+                 | ContinueProgram astate
+                   when Option.is_none (AddressAttributes.get_allocation_attr this astate) ->
+                     ContinueProgram
+                       (AddressAttributes.add_one this (Allocated (allocator, trace)) astate)
+                 | _ ->
+                     exec_state ) )
+end
+
 (** whether destroying a value of this class runs anything: a destructor the program wrote, or one
     the compiler generated for members that have one. A class without destructor effects releases
     nothing, so a container of them reclaims nothing when it dies. *)

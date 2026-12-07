@@ -1727,6 +1727,20 @@ module PulseTransferFunctions = struct
               ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
+          let r =
+            match (r, callee_pname, func_args) with
+            | (exec_states, non_disj, `UnknownCall), Some callee_pname, this :: _
+              when PulseModelsCpp.TypeIndex.is_standard_constructor tenv callee_pname ->
+                (* everything a call without a summary does has been done, taint and argument
+                   checks included; only the allocation of the constructed object remains *)
+                ( PulseModelsCpp.TypeIndex.keep_allocation_of_constructed_object ~before:astate
+                    ~this:(ValueOrigin.value this.FuncArg.arg_payload)
+                    exec_states
+                , non_disj
+                , `UnknownCall )
+            | _ ->
+                r
+          in
           r
     in
     ( if Config.pulse_test_observability then

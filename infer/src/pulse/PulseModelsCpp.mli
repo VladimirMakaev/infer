@@ -20,6 +20,20 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+module TypeIndex : sig
+  val is_standard_constructor : Tenv.t -> Procname.t -> bool
+  (** a bodiless standard constructor of [std::type_index] (from a [const std::type_info&], or the
+      implicit copy or move constructor) of a class with the layout of libstdc++ or libc++ *)
+
+  val keep_allocation_of_constructed_object :
+       before:AbductiveDomain.t
+    -> this:AbstractValue.t
+    -> ExecutionDomain.t AccessResult.t list
+    -> ExecutionDomain.t AccessResult.t list
+  (** after an unknown call to such a constructor, the object under construction keeps the
+      allocation it had [before] the call *)
+end
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 
