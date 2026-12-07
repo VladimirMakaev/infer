@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-// The shape of AOSP's Mutexed<T> (media/stagefright/foundation/Mutexed.h): an accessor returns
+// The shape of a common Mutexed<T> guard class: an accessor returns
 // a guard BY VALUE, the guard holds its mutex by reference, and its destructor releases only
 // when a flag says it still owns the lock. A destructor that releases on some paths and not
 // others is still the releasing half of a guard; before that was recognised the class was not a
