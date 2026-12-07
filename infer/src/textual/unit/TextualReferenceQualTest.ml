@@ -174,7 +174,9 @@ let%expect_test "which types are references is written and read back" =
 (* [void use_const(const A&)], which the module only calls, and [void look(const A& a)], declared
    with its formals; [caller(const A& a)] passes [a] to both. A declaration made from a call keeps
    the argument's [.reference] but not its [const], which says nothing about the formal; the
-   callee's own formal gives its [const] back, the pointer kinds being the same. *)
+   callee's own formal gives its [const] back, the pointer kinds being the same. The argument of
+   [use_const], whose declared formal lost the [const], is written with its type in the call, and
+   reads back as passed. *)
 let%expect_test "a call site declares its callee with the argument's reference, without its const" =
   let tenv, _ = sil_program () in
   let cfg = Cfg.create () in
@@ -248,6 +250,6 @@ let%expect_test "a call site declares its callee with the argument's reference, 
     {|
     declare look(a: .reference .const_pointee .lvalue_reference *.constant A) : void
     declare use_const(.reference .lvalue_reference *A) : void
-    argument of use_const: A& (a reference)
+    argument of use_const: A const & (a reference)
     argument of look: A const & (a reference)
     |}]

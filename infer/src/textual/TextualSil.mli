@@ -12,9 +12,10 @@ val proc_decl_to_sil : Textual.Lang.t -> Textual.SourceFile.t -> Textual.ProcDec
 
 val typ_to_sil : Textual.Lang.t -> Textual.Typ.t -> Typ.t
 
-val unknown_formal_arg_type : TextualDecls.t -> Textual.ProcDesc.t -> Textual.Exp.t -> Typ.t
-(** [unknown_formal_arg_type decls pdesc arg]: the type that an argument [arg] of a call in [pdesc]
-    to a C callee with unknown formals is read back with, when no type is written after it *)
+val call_arg_types : TextualDecls.t -> Textual.ProcDesc.t -> Textual.Exp.t -> Typ.t list option
+(** [call_arg_types decls pdesc call]: the types that the arguments of [call], a call in [pdesc],
+    are read back with when no type is written after them: their formals', or their own for a C
+    callee with unknown formals. [None] for a callee [decls] does not declare. *)
 
 val module_to_sil :
      ?locate_proc_errors:bool

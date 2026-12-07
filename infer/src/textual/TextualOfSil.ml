@@ -1119,7 +1119,11 @@ module InstrBridge = struct
         let arg_types =
           if Lang.is_c (TextualDecls.lang decls) then
             List.map args_typ ~f:(fun typ ->
-                match TypBridge.of_sil typ with typ -> Some typ | exception Unsupported _ -> None )
+                match TypBridge.qualified_of_sil typ with
+                | typ ->
+                    Some typ
+                | exception Unsupported _ ->
+                    None )
           else []
         in
         let args = List.map ~f:(fun (e, _) -> ExpBridge.of_sil decls tenv e) args in
@@ -2010,12 +2014,32 @@ module ModuleBridge = struct
       arities []
 
 
-  (* a call to a C callee with unknown formals reads each argument back with its own type
-     (TextualSil.unknown_formal_arg_type), which is the native one unless C converted the argument:
-     [__placement_new]'s storage is a [void*], whatever it points to. Such an argument is written
-     with its type; every other written type is dropped. *)
+  (* [typ] and [typ'] are the same type but for their qualifiers or pointer kinds, at some depth *)
+  let differ_only_in_qualifiers_or_kinds (typ : SilTyp.t) (typ' : SilTyp.t) =
+    let rec unqualified ({desc} : SilTyp.t) : SilTyp.t =
+      let desc : SilTyp.desc =
+        match desc with
+        | Tptr (pointee, _) ->
+            Tptr (unqualified pointee, Pk_pointer)
+        | Tarray ({elt} as array) ->
+            Tarray {array with elt= unqualified elt}
+        | desc ->
+            desc
+      in
+      SilTyp.mk desc
+    in
+    (not (SilTyp.equal typ typ')) && SilTyp.equal (unqualified typ) (unqualified typ')
+
+
+  (* the reader gives an argument of a call the type of its formal, or its own type for a C callee
+     with unknown formals (TextualSil.call_arg_types). An argument whose native type differs is
+     written with it: a callee with unknown formals for any difference, such as the [void*] that C
+     converts [__placement_new]'s storage to; a callee with formals where only the qualifiers or
+     the pointer kinds differ, as when a copy constructor's [const T&] formal is given a non-const
+     actual, which Pulse would read as a copy from const, or a [T&&] cast. Every other written
+     type is dropped. *)
   let written_arg_types env (pdesc : ProcDesc.t) =
-    let read_back = lazy (TextualSil.unknown_formal_arg_type env pdesc) in
+    let read_back = lazy (TextualSil.call_arg_types env pdesc) in
     let lang = TextualDecls.lang env in
     let has_unknown_formals proc nb_args =
       match TextualDecls.get_procdecl env (Exp.call_sig proc nb_args lang) nb_args with
@@ -2024,20 +2048,26 @@ module ModuleBridge = struct
       | Some _ | None ->
           false
     in
-    let written_types (call : Exp.t) =
-      match call with
+    let written_types (exp : Exp.t) =
+      match exp with
       | Call ({proc; args; arg_types= _ :: _ as arg_types} as call) ->
           let arg_types =
-            if has_unknown_formals proc (List.length args) then
-              List.map2_exn args arg_types ~f:(fun arg typ ->
-                  Option.filter typ ~f:(fun typ ->
-                      not (SilTyp.equal (TextualSil.typ_to_sil lang typ) (Lazy.force read_back arg)) ) )
-            else []
+            match Lazy.force read_back exp with
+            | Some read_types when Int.equal (List.length read_types) (List.length arg_types) ->
+                let differs =
+                  if has_unknown_formals proc (List.length args) then fun native read ->
+                    not (SilTyp.equal native read)
+                  else differ_only_in_qualifiers_or_kinds
+                in
+                List.map2_exn arg_types read_types ~f:(fun typ read ->
+                    Option.filter typ ~f:(fun typ -> differs (TextualSil.typ_to_sil lang typ) read) )
+            | Some _ | None ->
+                []
           in
           let arg_types = if List.for_all arg_types ~f:Option.is_none then [] else arg_types in
           Exp.Call {call with arg_types}
       | _ ->
-          call
+          exp
     in
     let nodes =
       List.map pdesc.nodes ~f:(fun (node : Node.t) ->

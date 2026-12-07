@@ -1820,6 +1820,149 @@ module InstrBridge = struct
     match exp with Const Null -> TypBridge.c_mixed | _ -> c_vararg_type lang types exp
 
 
+  (* the type the reader gives each argument [textual_args] of a call to [callee_procdecl], as
+     [pname], before a type written in the call; [None] when the number of arguments does not fit
+     the formals *)
+  let call_arg_types lang decls_env ident_types ~pname
+      (variadic_status : TextualDecls.variadic_status) procsig
+      ({formals_types} as callee_procdecl : ProcDecl.t) (textual_args : Exp.t list) :
+      SilTyp.t list option =
+    (* a SIL builtin is polymorphic in what its pointer arguments point to, and its declaration
+       is that of one of its calls: like the native capture, give such an argument its own
+       pointer type. A [void*] formal declared from a call is the C conversion of that call
+       ([__placement_new]'s storage), and the native call has it too. *)
+    let own_pointer_types formal_types =
+      if Lang.is_c lang && BuiltinDecl.is_declared pname then
+        List.map2_exn formal_types textual_args ~f:(fun formal_typ textual_arg ->
+            match arg_type lang ident_types textual_arg with
+            | Some ({desc= Tptr _} as typ)
+              when SilTyp.is_pointer formal_typ && not (SilTyp.is_pointer_to_void formal_typ) ->
+                typ
+            | _ ->
+                formal_typ )
+      else formal_types
+    in
+    (* clang passes a class by value as a reference to a copy: the callee's formal is a
+       reference marked [.by_value], and the native call gives its argument, the address of the
+       copy, the type of the class itself. Not the receiver of a method: [.by_value] also marks a
+       receiver that a call site types as a reference, and the native call types it so. *)
+    let by_value_record_types (annotated_formals : Typ.annotated list) formal_types =
+      let skip_receiver = is_cpp_instance_method pname callee_procdecl in
+      if Lang.is_c lang && Int.equal (List.length annotated_formals) (List.length formal_types) then
+        List.mapi (List.zip_exn formal_types annotated_formals)
+          ~f:(fun index ((formal_typ : SilTyp.t), ({attributes} : Typ.annotated)) ->
+            match formal_typ.desc with
+            | Tptr (({desc= Tstruct _} as record), (Pk_lvalue_reference | Pk_rvalue_reference))
+              when List.exists attributes ~f:Attr.is_by_value
+                   && not (Int.equal index 0 && skip_receiver) ->
+                record
+            | _ ->
+                formal_typ )
+      else formal_types
+    in
+    (* clang types an argument by its own expression. A const object passed where the callee
+       takes a pointer to its class, as the receiver of a method called on a const object (the
+       destructor of a const temporary), is a pointer to the const class in the native call; read
+       back it took the callee's formal, a pointer to the class without const *)
+    let own_const_class_types formal_types =
+      if Lang.is_c lang then
+        List.map2_exn formal_types textual_args ~f:(fun (formal_typ : SilTyp.t) textual_arg ->
+            match (formal_typ.desc, arg_type lang ident_types textual_arg) with
+            | Tptr (formal_class, Pk_pointer), Some ({desc= Tptr (own_class, Pk_pointer)} as own_typ)
+              when SilTyp.is_struct formal_class
+                   && (not (SilTyp.is_const formal_class.quals))
+                   && SilTyp.equal own_class
+                        { formal_class with
+                          quals= SilTyp.mk_type_quals ~default:formal_class.quals ~is_const:true ()
+                        } ->
+                own_typ
+            | _ ->
+                formal_typ )
+      else formal_types
+    in
+    let own_subclass_types formal_types =
+      if Lang.is_c lang && not (BuiltinDecl.is_declared pname) then
+        List.map2_exn formal_types textual_args ~f:(fun (formal_typ : SilTyp.t) textual_arg ->
+            match formal_typ.desc with
+            | Tptr (({desc= Tstruct formal} as pointee), kind) -> (
+              match own_subclass lang decls_env ident_types textual_arg formal with
+              | Some tname ->
+                  let pointee : SilTyp.t =
+                    {pointee with desc= Tstruct (TypeNameBridge.to_sil lang tname)}
+                  in
+                  ({formal_typ with desc= Tptr (pointee, kind)} : SilTyp.t)
+              | None ->
+                  formal_typ )
+            | _ ->
+                formal_typ )
+      else formal_types
+    in
+    match formals_types with
+    | None when Lang.is_c lang ->
+        (* a C callee with unknown formals: each argument has its own type, as in the native
+           call, from its ident's load or call, its [&var] or its constant; [void*] when it
+           has none, and for [null] *)
+        Some (List.map textual_args ~f:(unknown_formal_arg_type lang ident_types))
+    | None ->
+        let default_typ =
+          match lang with
+          | Lang.Hack ->
+              (* Declarations with unknown formals are expected in Hack. Assume that unknown
+                 formal types are *HackMixed. *)
+              TypBridge.hack_mixed
+          | Lang.Python ->
+              (* Declarations with unknown formals are expected in Python. Assume that unknown
+                 formal types are *PyObject. *)
+              TypBridge.python_mixed
+          | Lang.Swift ->
+              (* Declarations with unknown formals are expected in Swift. Assume that unknown
+                 formal types are *void. *)
+              TypBridge.swift_mixed
+          | Lang.Rust ->
+              (* Declarations with unknown formals are expected in Rust. Assume that unknown
+                 formal types are *void. *)
+              TypBridge.rust_mixed
+          | other ->
+              L.die InternalError "Unexpected unknown formals outside of Hack/Python/C/Swift: %s"
+                (Lang.to_string other)
+        in
+        Some (List.map textual_args ~f:(fun _ -> default_typ))
+    | Some formals_types ->
+        let annotated_formals = formals_types in
+        let formals_types =
+          List.map formals_types ~f:(fun ({typ; attributes} : Typ.annotated) ->
+              TypBridge.to_sil lang ~attrs:attributes typ )
+        in
+        let formals_types =
+          match variadic_status with
+          | NotVariadic ->
+              if TextualDecls.is_trait_method decls_env procsig then
+                List.drop_last_exn formals_types
+              else formals_types
+          | Variadic variadic_type ->
+              (* we may have too much arguments, and we then complete formal_args *)
+              (* formals_args = [t1; ...; tn; variadic_type ] *)
+              let n = List.length formals_types - 1 in
+              let variadic_type = TypBridge.to_sil lang variadic_type in
+              List.take formals_types n
+              @ List.init (List.length textual_args - n) ~f:(fun _ -> variadic_type)
+          | CVariadic ->
+              let n = List.length formals_types in
+              let pos = TextualDecls.c_vararg_position decls_env procsig n in
+              let extras =
+                List.sub textual_args ~pos ~len:(List.length textual_args - n)
+                |> List.map ~f:(c_vararg_type lang ident_types)
+              in
+              List.take formals_types pos @ extras @ List.drop formals_types pos
+        in
+        if Int.equal (List.length formals_types) (List.length textual_args) then
+          Some
+            ( own_pointer_types formals_types
+            |> by_value_record_types annotated_formals
+            |> own_subclass_types |> own_const_class_types )
+        else None
+
+
   let to_sil_without_call_flags ?(ident_types = (Ident.Map.empty, VarName.Map.empty)) lang decls_env
       procname i : Sil.instr =
     let sourcefile = TextualDecls.source_file decls_env in
@@ -2013,7 +2156,7 @@ module InstrBridge = struct
     | Let {id= Some id; exp= Call {proc; args; kind; arg_types}; loc} ->
         let ret = IdentBridge.to_sil id in
         let procsig = Exp.call_sig proc (List.length args) (TextualDecls.lang decls_env) in
-        let variadic_status, ({formals_types} as callee_procdecl : ProcDecl.t) =
+        let variadic_status, (callee_procdecl : ProcDecl.t) =
           match TextualDecls.get_procdecl decls_env procsig (List.length args) with
           | Some (variadic_flag, _, procdecl) ->
               (variadic_flag, procdecl)
@@ -2049,150 +2192,16 @@ module InstrBridge = struct
         in
         let textual_args = args in
         let args = List.map ~f:(ExpBridge.to_sil lang sourcefile decls_env procname) args in
-        (* a SIL builtin is polymorphic in what its pointer arguments point to, and its declaration
-           is that of one of its calls: like the native capture, give such an argument its own
-           pointer type. A [void*] formal declared from a call is the C conversion of that call
-           ([__placement_new]'s storage), and the native call has it too. *)
-        let own_pointer_types typed_args =
-          if Lang.is_c lang && BuiltinDecl.is_declared pname then
-            List.map2_exn typed_args textual_args ~f:(fun (arg, formal_typ) textual_arg ->
-                match arg_type lang ident_types textual_arg with
-                | Some ({desc= Tptr _} as typ)
-                  when SilTyp.is_pointer formal_typ && not (SilTyp.is_pointer_to_void formal_typ) ->
-                    (arg, typ)
-                | _ ->
-                    (arg, formal_typ) )
-          else typed_args
-        in
-        (* clang passes a class by value as a reference to a copy: the callee's formal is a
-           reference marked [.by_value], and the native call gives its argument, the address of the
-           copy, the type of the class itself. Not the receiver of a method: [.by_value] also marks a
-           receiver that a call site types as a reference, and the native call types it so. *)
-        let by_value_record_types (annotated_formals : Typ.annotated list) typed_args =
-          let skip_receiver = is_cpp_instance_method pname callee_procdecl in
-          if Lang.is_c lang && Int.equal (List.length annotated_formals) (List.length typed_args)
-          then
-            List.mapi (List.zip_exn typed_args annotated_formals)
-              ~f:(fun index ((arg, (formal_typ : SilTyp.t)), ({attributes} : Typ.annotated)) ->
-                match formal_typ.desc with
-                | Tptr (({desc= Tstruct _} as record), (Pk_lvalue_reference | Pk_rvalue_reference))
-                  when List.exists attributes ~f:Attr.is_by_value
-                       && not (Int.equal index 0 && skip_receiver) ->
-                    (arg, record)
-                | _ ->
-                    (arg, formal_typ) )
-          else typed_args
-        in
-        (* clang types an argument by its own expression. A const object passed where the callee
-           takes a pointer to its class, as the receiver of a method called on a const object (the
-           destructor of a const temporary), is a pointer to the const class in the native call; read
-           back it took the callee's formal, a pointer to the class without const *)
-        let own_const_class_types typed_args =
-          if Lang.is_c lang then
-            List.map2_exn typed_args textual_args
-              ~f:(fun ((arg, (formal_typ : SilTyp.t)) as typed_arg) textual_arg ->
-                match (formal_typ.desc, arg_type lang ident_types textual_arg) with
-                | ( Tptr (formal_class, Pk_pointer)
-                  , Some ({desc= Tptr (own_class, Pk_pointer)} as own_typ) )
-                  when SilTyp.is_struct formal_class
-                       && (not (SilTyp.is_const formal_class.quals))
-                       && SilTyp.equal own_class
-                            { formal_class with
-                              quals=
-                                SilTyp.mk_type_quals ~default:formal_class.quals ~is_const:true ()
-                            } ->
-                    (arg, own_typ)
-                | _ ->
-                    typed_arg )
-          else typed_args
-        in
-        let own_subclass_types typed_args =
-          if Lang.is_c lang && not (BuiltinDecl.is_declared pname) then
-            List.map2_exn typed_args textual_args
-              ~f:(fun ((arg, formal_typ) as typed_arg) textual_arg ->
-                match formal_typ.SilTyp.desc with
-                | Tptr (({desc= Tstruct formal} as pointee), kind) -> (
-                  match own_subclass lang decls_env ident_types textual_arg formal with
-                  | Some tname ->
-                      let pointee : SilTyp.t =
-                        {pointee with desc= Tstruct (TypeNameBridge.to_sil lang tname)}
-                      in
-                      (arg, ({formal_typ with desc= Tptr (pointee, kind)} : SilTyp.t))
-                  | None ->
-                      typed_arg )
-                | _ ->
-                    typed_arg )
-          else typed_args
-        in
         let args =
-          match formals_types with
-          | None when Lang.is_c lang ->
-              (* a C callee with unknown formals: each argument has its own type, as in the native
-                 call, from its ident's load or call, its [&var] or its constant; [void*] when it
-                 has none, and for [null] *)
-              List.map2_exn args textual_args ~f:(fun arg textual_arg ->
-                  (arg, unknown_formal_arg_type lang ident_types textual_arg) )
+          match
+            call_arg_types lang decls_env ident_types ~pname variadic_status procsig callee_procdecl
+              textual_args
+          with
+          | Some types ->
+              List.zip_exn args types
           | None ->
-              let default_typ =
-                match lang with
-                | Lang.Hack ->
-                    (* Declarations with unknown formals are expected in Hack. Assume that unknown
-                       formal types are *HackMixed. *)
-                    TypBridge.hack_mixed
-                | Lang.Python ->
-                    (* Declarations with unknown formals are expected in Python. Assume that unknown
-                       formal types are *PyObject. *)
-                    TypBridge.python_mixed
-                | Lang.Swift ->
-                    (* Declarations with unknown formals are expected in Swift. Assume that unknown
-                       formal types are *void. *)
-                    TypBridge.swift_mixed
-                | Lang.Rust ->
-                    (* Declarations with unknown formals are expected in Rust. Assume that unknown
-                       formal types are *void. *)
-                    TypBridge.rust_mixed
-                | other ->
-                    L.die InternalError
-                      "Unexpected unknown formals outside of Hack/Python/C/Swift: %s"
-                      (Lang.to_string other)
-              in
-              List.map args ~f:(fun arg -> (arg, default_typ))
-          | Some formals_types -> (
-              let annotated_formals = formals_types in
-              let formals_types =
-                List.map formals_types ~f:(fun ({typ; attributes} : Typ.annotated) ->
-                    TypBridge.to_sil lang ~attrs:attributes typ )
-              in
-              let formals_types =
-                match (variadic_status : TextualDecls.variadic_status) with
-                | NotVariadic ->
-                    if TextualDecls.is_trait_method decls_env procsig then
-                      List.drop_last_exn formals_types
-                    else formals_types
-                | Variadic variadic_type ->
-                    (* we may have too much arguments, and we then complete formal_args *)
-                    (* formals_args = [t1; ...; tn; variadic_type ] *)
-                    let n = List.length formals_types - 1 in
-                    let variadic_type = TypBridge.to_sil lang variadic_type in
-                    List.take formals_types n
-                    @ List.init (List.length args - n) ~f:(fun _ -> variadic_type)
-                | CVariadic ->
-                    let n = List.length formals_types in
-                    let pos = TextualDecls.c_vararg_position decls_env procsig n in
-                    let extras =
-                      List.sub textual_args ~pos ~len:(List.length textual_args - n)
-                      |> List.map ~f:(c_vararg_type lang ident_types)
-                    in
-                    List.take formals_types pos @ extras @ List.drop formals_types pos
-              in
-              match List.zip args formals_types with
-              | Ok l ->
-                  own_pointer_types l
-                  |> by_value_record_types annotated_formals
-                  |> own_subclass_types |> own_const_class_types
-              | _ ->
-                  L.die UserError "the call %a has been given a wrong number of arguments"
-                    (pp ~show_location:false) i )
+              L.die UserError "the call %a has been given a wrong number of arguments"
+                (pp ~show_location:false) i
         in
         (* a type written after an argument is its type in the call: the native call's, which
            neither the formal nor the expression gives, such as the [void*] that C converts
@@ -3255,10 +3264,24 @@ let proc_decl_to_sil lang procdecl = ProcDeclBridge.to_sil lang procdecl
 
 let typ_to_sil lang typ = TypBridge.to_sil lang typ
 
-let unknown_formal_arg_type decls_env pdesc =
+let call_arg_types decls_env pdesc =
   let lang = TextualDecls.lang decls_env in
-  let types = ProcDescBridge.ident_types lang decls_env pdesc in
-  InstrBridge.unknown_formal_arg_type lang types
+  let sourcefile = TextualDecls.source_file decls_env in
+  let types = lazy (ProcDescBridge.ident_types lang decls_env pdesc) in
+  fun (exp : Exp.t) ->
+    match exp with
+    | Call {proc; args} -> (
+        let nb_args = List.length args in
+        let procsig = Exp.call_sig proc nb_args lang in
+        match TextualDecls.get_procdecl decls_env procsig nb_args with
+        | Some (variadic_status, _, procdecl) ->
+            let pname = ProcDeclBridge.call_to_sil ~decls_env lang sourcefile procsig procdecl in
+            InstrBridge.call_arg_types lang decls_env (Lazy.force types) ~pname variadic_status
+              procsig procdecl args
+        | None ->
+            None )
+    | _ ->
+        None
 
 
 (* a C module printed from a C++ (or Objective-C++) translation unit, whose records clang names C++
