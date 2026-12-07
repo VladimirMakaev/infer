@@ -211,6 +211,34 @@ let pp fmt (exec_state : 'abductive_domain_t base_t) =
 
 type summary = AbductiveDomain.Summary.t base_t [@@deriving compare, equal, yojson_of]
 
+let upgrade_legacy_layout (exec_summary : summary) : summary =
+  let upgrade astate ~rebuild =
+    let astate' = AbductiveDomain.Summary.upgrade_legacy_layout astate in
+    if phys_equal astate astate' then exec_summary else rebuild astate'
+  in
+  match exec_summary with
+  | ContinueProgram astate ->
+      upgrade astate ~rebuild:(fun astate -> ContinueProgram astate)
+  | ExceptionRaised astate ->
+      upgrade astate ~rebuild:(fun astate -> ExceptionRaised astate)
+  | Stopped (ExitProgram stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate -> Stopped (ExitProgram {stopped with astate}))
+  | Stopped (AbortProgram stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate -> Stopped (AbortProgram {stopped with astate}))
+  | Stopped (LatentAbortProgram stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate ->
+          Stopped (LatentAbortProgram {stopped with astate}) )
+  | Stopped (LatentInvalidAccess stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate ->
+          Stopped (LatentInvalidAccess {stopped with astate}) )
+  | Stopped (LatentSpecializedTypeIssue stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate ->
+          Stopped (LatentSpecializedTypeIssue {stopped with astate}) )
+  | Stopped (ConditionalManifestIssue stopped) ->
+      upgrade stopped.astate ~rebuild:(fun astate ->
+          Stopped (ConditionalManifestIssue {stopped with astate}) )
+
+
 let pp_summary pe fmt (exec_summary : summary) = pp_with_kind pe None fmt (exec_summary :> t)
 
 let equal_fast_stopped_execution exec_state1 exec_state2 =

@@ -201,6 +201,18 @@ module SQLite = struct
         Some (SafeLazy.make (lazy (Marshal.from_string blob 0)))
 
 
+  (** like [deserialize_payload_opt] for the Pulse column: a payload written before Pulse states
+      carried storage views is read with empty views *)
+  let deserialize_pulse_payload_opt = function[@warning "-partial-match"]
+    | Sqlite3.Data.NULL ->
+        None
+    | Sqlite3.Data.BLOB blob ->
+        Some
+          (SafeLazy.make
+             ( lazy
+               (PulseSummary.upgrade_legacy_layout (Marshal.from_string blob 0 : PulseSummary.t)) ) )
+
+
   (** serialize a payload into the format described in {!deserialize_payload_opt} above; raises
       [SqliteUtils.DataTooBig] if the payload exceeds [Config.sqlite_max_blob_size] *)
   let serialize_payload_opt payload_opt =
@@ -259,7 +271,9 @@ module SQLite = struct
       | Some (BLOB _) when pulse_dropped ->
           default
       | Some (BLOB blob) -> (
-          let old_pulse_payload : PulseSummary.t = Marshal.from_string blob 0 in
+          let old_pulse_payload =
+            PulseSummary.upgrade_legacy_layout (Marshal.from_string blob 0 : PulseSummary.t)
+          in
           match SafeLazy.force_option pulse with
           | None ->
               serialize_with_pulse old_pulse_payload
@@ -293,13 +307,13 @@ module SQLite = struct
     specs
 
 
-  let load ~proc_uid payload_id =
+  let load ?(deserialize = deserialize_payload_opt) ~proc_uid payload_id =
     let load_statement = get_load_statement payload_id in
     Database.with_registered_statement load_statement ~f:(fun db load_stmt ->
         Sqlite3.bind_text load_stmt 1 proc_uid
         |> SqliteUtils.check_result_code db ~log:"load payloads bind proc_uid" ;
         SqliteUtils.result_option ~finalize:false db ~log:"load payloads exec" load_stmt
-          ~read_row:(fun stmt -> Sqlite3.column stmt 0 |> deserialize_payload_opt ) )
+          ~read_row:(fun stmt -> Sqlite3.column stmt 0 |> deserialize ) )
     |> Option.join
 
 
@@ -313,7 +327,7 @@ module SQLite = struct
     ; static_constructor_stall_checker= load ~proc_uid StaticConstructorStallChecker
     ; lab_resource_leaks= load ~proc_uid LabResourceLeaks
     ; litho_required_props= load ~proc_uid LithoRequiredProps
-    ; pulse= load ~proc_uid Pulse
+    ; pulse= load ~deserialize:deserialize_pulse_payload_opt ~proc_uid Pulse
     ; purity= load ~proc_uid Purity
     ; racerd= load ~proc_uid RacerD
     ; scope_leakage= load ~proc_uid ScopeLeakage

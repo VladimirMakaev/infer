@@ -2641,6 +2641,12 @@ let export_disjunct (ctx : C.ctx) ~section_omitted (exec : ExecutionDomain.summa
       None
   | Some (astate, kind_of, issue_value) ->
       let omitted = C.Counts.create () in
+      (* the format has no byte-storage views yet: a disjunct that has some is weaker than Pulse's *)
+      if
+        not
+          ( PulseStorageView.is_empty (AbductiveDomain.Summary.get_pre astate).storage_views
+          && PulseStorageView.is_empty (AbductiveDomain.Summary.get_post astate).storage_views )
+      then C.Counts.add omitted "storage_views" ;
       UnsafeAttributes.fold
         (fun _ attrs () ->
           Attributes.fold attrs ~init:() ~f:(fun () a ->

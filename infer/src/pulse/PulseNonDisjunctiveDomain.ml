@@ -1502,6 +1502,15 @@ module Summary = struct
 
   let get_pre_post {astate} = astate
 
+  let upgrade_legacy_layout summary =
+    match summary.astate with
+    | Bottom ->
+        summary
+    | NonBottom astate ->
+        let astate' = AbductiveDomain.Summary.upgrade_legacy_layout astate in
+        if phys_equal astate astate' then summary else {summary with astate= NonBottom astate'}
+
+
   let set_move_operation_copies move_operation_copies summary = {summary with move_operation_copies}
 
   let move_operation_copies {move_operation_copies} = move_operation_copies
