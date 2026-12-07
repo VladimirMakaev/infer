@@ -1023,78 +1023,116 @@ module PulseTransferFunctions = struct
     AbductiveDomain.add_need_dynamic_type_specialization receiver_addr astate
 
 
-  type overrides =
-    { overridden_methods: unit Procname.Hash.t  (** the C++ methods that some subclass overrides *)
-    ; classes_with_overridden_methods: unit Typ.Name.Hash.t
-          (** the classes that have or inherit such a method with a body *) }
+  module TypNameConcurrentHash = Concurrent.MakeHashtbl (Typ.Name.Hash)
 
-  (** the overrides of C++ methods in [tenv], the type environment of a file *)
+  (** What the type environment of a file says about the C++ methods that subclasses override. Only
+      [subclasses] is computed upfront; the rest is computed for the classes that the analysis asks
+      about, when it asks. *)
+  type overrides =
+    { subclasses: (Typ.Name.t * Struct.t) Typ.Name.Hash.t
+          (** the direct subclasses of each class with their definitions, one binding per subclass;
+              not modified once built *)
+    ; methods_of_subclasses: unit Procname.Hash.t TypNameConcurrentHash.t
+          (** for a class [c], the C++ methods of its strict subclasses renamed to [c]: a method of
+              [c] in this set is one that some subclass overrides, as an override has the mangled
+              name of the method it overrides *)
+    ; has_overridden_method: bool TypNameConcurrentHash.t
+          (** whether a class has a C++ method with a body that some subclass overrides *)
+    ; inherits_overridden_method: bool TypNameConcurrentHash.t
+          (** whether a class has or inherits such a method *) }
+
+  (** the overrides of C++ methods in [tenv], the type environment of [source_file] *)
   let cpp_overrides =
     let cache =
       let cache = SourceFile.Cache.create ~name:"cpp_overrides" in
       SourceFile.Cache.set_lru_mode cache ~lru_limit:(Some 16) ;
       cache
     in
-    let compute tenv =
-      let supers = Typ.Name.Hash.create 64 in
-      let cpp_methods =
-        Tenv.fold tenv ~init:[] ~f:(fun class_name {Struct.methods; supers= direct_supers} acc ->
-            Typ.Name.Hash.replace supers class_name direct_supers ;
-            List.fold methods ~init:acc ~f:(fun acc method_ ->
-                let proc_name = Struct.name_of_tenv_method method_ in
-                if Procname.is_cpp_method proc_name then (class_name, proc_name) :: acc else acc ) )
-      in
-      let get_supers class_name =
-        Typ.Name.Hash.find_opt supers class_name |> Option.value ~default:[]
-      in
-      let overridden_methods = Procname.Hash.create 64 in
-      let rec add_to_supers visited proc_name class_name =
-        get_supers class_name
-        |> List.fold ~init:visited ~f:(fun visited super ->
-            if Typ.Name.Set.mem super visited then visited
-            else (
-              Procname.Hash.replace overridden_methods (Procname.replace_class proc_name super) () ;
-              add_to_supers (Typ.Name.Set.add super visited) proc_name super ) )
-      in
-      List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
-          add_to_supers (Typ.Name.Set.singleton class_name) proc_name class_name |> ignore ) ;
-      let has_overridden_method = Typ.Name.Hash.create 64 in
-      List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
-          if
-            Procname.Hash.mem overridden_methods proc_name
-            && IRAttributes.load proc_name
-               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
-          then Typ.Name.Hash.replace has_overridden_method class_name true ) ;
-      let rec inherits_overridden_method visited class_name =
-        match Typ.Name.Hash.find_opt has_overridden_method class_name with
-        | Some result ->
-            result
-        | None when Typ.Name.Set.mem class_name visited ->
-            false
-        | None ->
-            let result =
-              List.exists (get_supers class_name)
-                ~f:(inherits_overridden_method (Typ.Name.Set.add class_name visited))
-            in
-            Typ.Name.Hash.replace has_overridden_method class_name result ;
-            result
-      in
-      let classes_with_overridden_methods = Typ.Name.Hash.create 64 in
-      Typ.Name.Hash.iter
-        (fun class_name _ ->
-          if inherits_overridden_method Typ.Name.Set.empty class_name then
-            Typ.Name.Hash.replace classes_with_overridden_methods class_name () )
-        supers ;
-      {overridden_methods; classes_with_overridden_methods}
+    let create tenv =
+      let subclasses = Typ.Name.Hash.create (Tenv.length tenv) in
+      Tenv.fold tenv ~init:() ~f:(fun class_name ({Struct.supers} as struct_) () ->
+          List.iter supers ~f:(fun super ->
+              Typ.Name.Hash.add subclasses super (class_name, struct_) ) ) ;
+      { subclasses
+      ; methods_of_subclasses= TypNameConcurrentHash.create 16
+      ; has_overridden_method= TypNameConcurrentHash.create 16
+      ; inherits_overridden_method= TypNameConcurrentHash.create 16 }
     in
     fun tenv source_file ->
       match SourceFile.Cache.lookup cache source_file with
       | Some overrides ->
           overrides
       | None ->
-          let overrides = compute tenv in
+          let overrides = create tenv in
           SourceFile.Cache.add cache source_file overrides ;
           overrides
+
+
+  let memoize table key ~f =
+    match TypNameConcurrentHash.find_opt table key with
+    | Some value ->
+        value
+    | None ->
+        let value = f () in
+        TypNameConcurrentHash.replace table key value ;
+        value
+
+
+  let methods_of_subclasses overrides class_name =
+    memoize overrides.methods_of_subclasses class_name ~f:(fun () ->
+        let methods = Procname.Hash.create 16 in
+        let visited = Typ.Name.Hash.create 16 in
+        (* a cycle back to [class_name] does not make it one of its own subclasses *)
+        Typ.Name.Hash.replace visited class_name () ;
+        let rec add_methods_of_subclasses super =
+          Typ.Name.Hash.find_all overrides.subclasses super
+          |> List.iter ~f:(fun (subclass, {Struct.methods= subclass_methods}) ->
+              if not (Typ.Name.Hash.mem visited subclass) then (
+                Typ.Name.Hash.replace visited subclass () ;
+                List.iter subclass_methods ~f:(fun method_ ->
+                    let proc_name = Struct.name_of_tenv_method method_ in
+                    if Procname.is_cpp_method proc_name then
+                      Procname.Hash.replace methods (Procname.replace_class proc_name class_name) () ) ;
+                add_methods_of_subclasses subclass ) )
+        in
+        add_methods_of_subclasses class_name ;
+        methods )
+
+
+  (** whether a strict subclass of the class of the C++ method [proc_name] overrides it *)
+  let is_overridden overrides proc_name =
+    match Procname.get_class_type_name proc_name with
+    | Some class_name ->
+        Procname.Hash.mem (methods_of_subclasses overrides class_name) proc_name
+    | None ->
+        false
+
+
+  let has_overridden_method overrides class_name {Struct.methods} =
+    memoize overrides.has_overridden_method class_name ~f:(fun () ->
+        List.exists methods ~f:(fun method_ ->
+            let proc_name = Struct.name_of_tenv_method method_ in
+            Procname.is_cpp_method proc_name && is_overridden overrides proc_name
+            && IRAttributes.load proc_name
+               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined) ) )
+
+
+  (** whether [class_name] has or inherits a C++ method with a body that a subclass overrides *)
+  let inherits_overridden_method tenv overrides class_name =
+    memoize overrides.inherits_overridden_method class_name ~f:(fun () ->
+        let visited = Typ.Name.Hash.create 8 in
+        let rec has_or_inherits class_name =
+          (not (Typ.Name.Hash.mem visited class_name))
+          &&
+          ( Typ.Name.Hash.replace visited class_name () ;
+            match Tenv.find_exact tenv class_name with
+            | Some ({Struct.supers} as struct_) ->
+                has_overridden_method overrides class_name struct_
+                || List.exists supers ~f:has_or_inherits
+            | None ->
+                false )
+        in
+        has_or_inherits class_name )
 
 
   (** whether a subclass of the static type of the receiver overrides [proc_name] *)
@@ -1108,7 +1146,7 @@ module PulseTransferFunctions = struct
       | _ ->
           proc_name
     in
-    Procname.Hash.mem (cpp_overrides tenv source_file).overridden_methods proc_name
+    is_overridden (cpp_overrides tenv source_file) proc_name
 
 
   (** whether the object at [receiver], the value of [receiver_exp], has exactly its static type *)
@@ -1537,9 +1575,9 @@ module PulseTransferFunctions = struct
         :: _ )
       when Procname.is_constructor callee_pname
            && Pvar.is_local pvar
-           && Typ.Name.Hash.mem
+           && inherits_overridden_method tenv
                 (cpp_overrides tenv (Procdesc.get_attributes proc_desc).translation_unit)
-                  .classes_with_overridden_methods class_name ->
+                class_name ->
         let addr = ValueOrigin.value arg_payload in
         if Option.is_some (PulseArithmetic.get_dynamic_type addr astate) then astate
         else

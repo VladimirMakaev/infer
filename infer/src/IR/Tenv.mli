@@ -49,6 +49,10 @@ end
 val lookup : t -> Typ.Name.t -> Struct.t option
 (** Look up a name in the given type environment. *)
 
+val find_exact : t -> Typ.Name.t -> Struct.t option
+(** The struct bound to exactly this name, as [fold] sees it: unlike [lookup], without the C/C++
+    name fallback and without recording a dependency. *)
+
 val mk_struct :
      t
   -> ?default:Struct.t
