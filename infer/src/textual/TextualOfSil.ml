@@ -360,12 +360,12 @@ module TypBridge = struct
     @ flag (SilTyp.is_reference_on_source quals) Attr.mk_reference
 
 
-  (* [prototypes]: write a function type with its prototype, as a template argument needs to name
-     its specialization; elsewhere a function type is written [(fun _ -> _)]. The qualifiers of
-     [typ] itself are left to the caller: a declaration writes them as its attributes, see
-     [quals_attributes]; those of the types it is made of are written before them. *)
-  let rec of_sil ?(prototypes = false) ({desc} : SilTyp.t) =
-    let of_sil typ = qualified_of_sil ~prototypes typ in
+  (* a function type is written with its prototype when it has one, [fun (int) -> void], else
+     [(fun _ -> _)]. The qualifiers of [typ] itself are left to the caller: a declaration writes them
+     as its attributes, see [quals_attributes]; those of the types it is made of are written before
+     them. *)
+  let rec of_sil ({desc} : SilTyp.t) =
+    let of_sil typ = qualified_of_sil typ in
     match desc with
     | Tint ik -> (
       match ik with
@@ -405,9 +405,9 @@ module TypBridge = struct
         FloatKind LongDouble
     | Tvoid ->
         Void
-    | Tfun (Some {params_type; return_type}) when prototypes ->
+    | Tfun (Some {params_type; return_type}) ->
         Fun (Some {params_type= List.map params_type ~f:of_sil; return_type= of_sil return_type})
-    | Tfun _ ->
+    | Tfun None ->
         Fun None
     | Tptr (t, kind) ->
         Typ.Ptr (of_sil t, annots_of_ptr_kind kind)
@@ -431,7 +431,7 @@ module TypBridge = struct
 
   (* the type of an occurrence that is not a declaration, as the type of a load, with its own
      qualifiers *)
-  and qualified_of_sil ?prototypes typ = Typ.with_attrs (qualifiers typ) (of_sil ?prototypes typ)
+  and qualified_of_sil typ = Typ.with_attrs (qualifiers typ) (of_sil typ)
 
   let annotated_of_sil typ = of_sil typ |> mk_without_attributes
 
@@ -442,7 +442,8 @@ module TypBridge = struct
     {Typ.typ= of_sil typ; attributes}
 
 
-  (* [typ] without [.constant] at any depth *)
+  (* [typ] without [.constant] at any depth, but in the prototype of a function type, whose
+     parameters' and result's [const] are part of that type *)
   let rec without_const (typ : Typ.t) : Typ.t =
     let keep = List.filter ~f:(fun attr -> not (Attr.is_const attr)) in
     match typ with
@@ -452,12 +453,7 @@ module TypBridge = struct
         Typ.with_attrs (keep attrs) (without_const t)
     | Array (t, length) ->
         Array (without_const t, length)
-    | Fun (Some {params_type; return_type}) ->
-        Fun
-          (Some
-             { params_type= List.map params_type ~f:without_const
-             ; return_type= without_const return_type } )
-    | Int | Float | IntKind _ | FloatKind _ | Null | Void | Fun None | Struct _ ->
+    | Int | Float | IntKind _ | FloatKind _ | Null | Void | Fun _ | Struct _ ->
         typ
 
 
@@ -466,6 +462,29 @@ module TypBridge = struct
      unknown callee's argument untouched *)
   let call_site_formal_of_sil typ =
     {(annotated_of_sil_with_reference typ) with typ= of_sil typ |> without_const}
+
+
+  (* [typ] without the prototype of any function type in it *)
+  let rec without_prototypes (typ : Typ.t) : Typ.t =
+    match typ with
+    | Ptr (t, attrs) ->
+        Ptr (without_prototypes t, attrs)
+    | Qualified (t, attrs) ->
+        Qualified (without_prototypes t, attrs)
+    | Array (t, length) ->
+        Array (without_prototypes t, length)
+    | Fun (Some _) ->
+        Fun None
+    | Int | Float | IntKind _ | FloatKind _ | Null | Void | Fun None | Struct _ ->
+        typ
+
+
+  (* a SIL builtin that calls a function value ([__call_objc_block], [__call_c_function_ptr]) is
+     called with functions of every prototype: the declaration made from one of its calls takes a
+     function type without one, and each call writes its argument's own type *)
+  let builtin_call_site_formal_of_sil typ =
+    let formal = call_site_formal_of_sil typ in
+    {formal with typ= without_prototypes formal.typ}
 
 
   (* the qualifiers of [typ] itself, as the attributes of a declaration of that type; TextualSil
@@ -482,8 +501,7 @@ end
    type's prototype are part of it *)
 let () =
   TypeNameBridge.template_arg_typ_of_sil :=
-    fun typ ->
-      {Typ.typ= TypBridge.of_sil ~prototypes:true typ; attributes= TypBridge.quals_attributes typ}
+    fun typ -> {Typ.typ= TypBridge.of_sil typ; attributes= TypBridge.quals_attributes typ}
 
 
 module IdentBridge = struct
@@ -607,7 +625,8 @@ module ProcDeclBridge = struct
 
   let of_sil ?(call_site = false) (pname : SilProcname.t) ret_typ args_typ =
     let formal_of_sil =
-      if call_site then TypBridge.call_site_formal_of_sil
+      if call_site && BuiltinDecl.is_declared pname then TypBridge.builtin_call_site_formal_of_sil
+      else if call_site then TypBridge.call_site_formal_of_sil
       else TypBridge.annotated_of_sil_with_reference
     in
     let module Procname = SilProcname in
@@ -2805,7 +2824,10 @@ module ModuleBridge = struct
             Tptr (unqualified pointee, Pk_pointer)
         | Tarray ({elt} as array) ->
             Tarray {array with elt= unqualified elt}
-        | (Tint _ | Tfloat _ | Tvoid | Tfun _ | Tstruct _ | TVar _) as desc ->
+        | Tfun _ ->
+            (* the prototype too: a builtin's declaration takes a function type without one *)
+            Tfun None
+        | (Tint _ | Tfloat _ | Tvoid | Tstruct _ | TVar _) as desc ->
             desc
       in
       SilTyp.mk desc

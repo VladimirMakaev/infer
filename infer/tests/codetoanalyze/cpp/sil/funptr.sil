@@ -31,7 +31,7 @@ define .plain_name = "test_funptr_store" `test_funptr_store{13557225448204104964
       
   #node_5 .stmt = "Call", "n$2": @[25:3]
       n2:*(fun _ -> _) = load &`f{f82f30466fb3d0397c8662c503cd5007}` @[25:5]
-      n3 = __call_c_function_ptr(n2, &`p{860d2d6d302cfee86e3b2e1539e4e0f7}`) @[25:3]
+      n3 = __call_c_function_ptr(n2 : (fun (**int) -> void), &`p{860d2d6d302cfee86e3b2e1539e4e0f7}`) @[25:3]
       jmp node_3 @[25:3]
       
   #node_6 .stmt = "DeclStmt": @[24:3]
@@ -90,7 +90,7 @@ define .plain_name = "apply" `apply{1119722697702499859}`(f: *(fun _ -> _), p: *
   #node_3 .stmt = "Call", "n$0": @[12:41]
       n0:*(fun _ -> _) = load &f @[12:43]
       n1:**int = load &p @[12:46]
-      n2 = __call_c_function_ptr(n0, n1) @[12:41]
+      n2 = __call_c_function_ptr(n0 : (fun (**int) -> void), n1) @[12:41]
       ret null @[12:41]
       
 } @[12:50]

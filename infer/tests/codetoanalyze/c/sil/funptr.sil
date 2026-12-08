@@ -46,7 +46,7 @@ define apply(f: *(fun _ -> _), p: *int) : void { @[8:1]
   #node_3 .stmt = "Call", "n$0": @[8:39]
       n0:*(fun _ -> _) = load &f @[8:41]
       n1:*int = load &p @[8:44]
-      n2 = __call_c_function_ptr(n0, n1) @[8:39]
+      n2 = __call_c_function_ptr(n0 : (fun (*int) -> void), n1) @[8:39]
       ret null @[8:39]
       
 } @[8:48]

@@ -159,12 +159,12 @@ let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       (* lengths are not checked, as the element types of pointers to arrays are not *)
       compat lang ~assigned:t1 ~given:t2
   | (Fun _ as fun1), (Fun _ as fun2) ->
-      Typ.equal fun1 fun2
+      compat_functions lang ~assigned:fun1 ~given:fun2
   | (Fun _ as fun1), Ptr ((Fun _ as fun2), _) when Textual.Lang.is_c lang ->
       (* In C a function and a pointer to it are called alike. A call through a function pointer
          is captured as [__call_c_function_ptr(f, ...)] whose first formal has the function type,
          while [f] is the loaded pointer. *)
-      Typ.equal fun1 fun2
+      compat_functions lang ~assigned:fun1 ~given:fun2
   | (_, Ptr (Void, _) | Ptr (Void, _), _) when Textual.Lang.is_c lang || Textual.Lang.is_swift lang
     ->
       true
@@ -181,6 +181,29 @@ let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
       is_any_type_llvm lang typ1 || is_any_type_llvm lang typ2
   | _, _ ->
       false
+
+
+(* two function types in C: a function type without a prototype ([(fun _ -> _)], such as the
+   formal of a builtin that calls function values, or the type of [&f]) takes any; two prototypes
+   must have compatible results, and as many parameters, each compatible, unless one of them has
+   none: the clang frontend gives a block type declared without a prototype, [void (^)()], the
+   prototype [(fun () -> void)], which C lets hold a block of any parameters. Elsewhere they are
+   equal. *)
+and compat_functions lang ~assigned:(fun1 : Typ.t) ~given:(fun2 : Typ.t) =
+  match (fun1, fun2) with
+  | Fun (Some p1), Fun (Some p2) when Textual.Lang.is_c lang ->
+      ( List.is_empty p1.params_type || List.is_empty p2.params_type
+      || Int.equal (List.length p1.params_type) (List.length p2.params_type)
+         && List.for_all2_exn p1.params_type p2.params_type ~f:(fun assigned given ->
+             compat_unqualified lang ~assigned:(Typ.strip_qualifiers assigned)
+               ~given:(Typ.strip_qualifiers given) ) )
+      && compat_unqualified lang
+           ~assigned:(Typ.strip_qualifiers p1.return_type)
+           ~given:(Typ.strip_qualifiers p2.return_type)
+  | Fun _, Fun _ when Textual.Lang.is_c lang ->
+      true
+  | _ ->
+      Typ.equal fun1 fun2
 
 
 (* a value of a qualified type is assigned to a variable of the unqualified type and back, as in C *)

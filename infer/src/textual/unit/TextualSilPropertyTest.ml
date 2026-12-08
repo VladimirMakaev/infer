@@ -3444,10 +3444,6 @@ module Known = struct
          && String.equal back "IInt"
     then Some "textual_pt_n1_unop_type"
     else if
-      c && ends_with member "Typ.desc.Tfun" && starts "Some({params_type" native
-      && String.equal back "None"
-    then Some "textual_pt_o2_fun_prototype"
-    else if
       (* C7: a declared reference result and its calls' result types *)
       c
       && ( String.equal member
@@ -3560,15 +3556,9 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_j_unwrap_types] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc (93 programs)
       [textual_pt_j_void_locals] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc (93 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (160 programs)
-    Objective-C: 0 of 200 programs read back the same; every other member is the same but:
+    Objective-C: 110 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (8 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (11 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (66 programs)
-      [textual_pt_o2_fun_prototype] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
     |}]
