@@ -108,7 +108,8 @@ module CXXTemporaries = struct
                  that case, the [unique_ptr] object can be *passed* to a function as an argument,
                  sometimes via copy-elision, but Infer cannot understand excatly when the
                  copy-elision happens, so which resulted in FPs of use after lifetime after
-                 injecting destructor calls at incorrect places. *)
+                 injecting destructor calls at incorrect places. A callee destroys its by-value
+                 [unique_ptr] parameters itself instead, see [CContext.byvalue_params_to_destroy]. *)
               temporaries
             else (
               L.debug Capture Verbose "+%a:%a@," (Pvar.pp Pp.text) pvar (Typ.pp Pp.text) typ ;

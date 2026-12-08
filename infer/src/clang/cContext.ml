@@ -57,6 +57,7 @@ type t =
   ; mutable blocks_static_vars: (Pvar.t * Typ.t) list Procname.Map.t
   ; label_map: (Clang_ast_t.pointer, Procdesc.Node.t) Hashtbl.t
   ; vars_to_destroy: var_to_destroy list StmtMap.t
+  ; byvalue_params_to_destroy: cxx_temporary list
   ; temporary_names: (Clang_ast_t.pointer, Pvar.t * Typ.t) Hashtbl.t
   ; temporaries_constructor_markers: (Pvar.t * Typ.t) Pvar.Map.t
   ; globals: GlobalSet.t
@@ -80,6 +81,7 @@ let create_context translation_unit_context tenv cfg procdesc immediate_curr_cla
   ; blocks_static_vars= Procname.Map.empty
   ; label_map= Hashtbl.create 32
   ; vars_to_destroy= StmtMap.empty
+  ; byvalue_params_to_destroy= []
   ; temporary_names= Hashtbl.create 0
   ; temporaries_constructor_markers= Pvar.Map.empty
   ; globals= GlobalSet.create 0

@@ -13,9 +13,33 @@ module F = Format
 module L = Logging
 
 module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFrontend = struct
+  (** The by-value parameters that the procedure itself destroys when it returns. A caller destroys
+      the objects it passes by value once the call is over, as the Itanium C++ ABI says, but never a
+      [std::unique_ptr]: [CScope.CXXTemporaries] keeps every [std::unique_ptr] temporary that is not
+      bound to a declaration alive, so nothing destroyed the parameter object and a callee that let
+      it die leaked what it owned. Destroying exactly those parameters here, at the end of the
+      callee, destroys each such object once. *)
+  let byvalue_params_to_destroy context ms param_decls =
+    if
+      ms.CMethodSignature.is_cpp_coroutine
+      || not (CGeneral_utils.is_cpp_translation context.CContext.translation_unit_context)
+    then []
+    else
+      let procname = Procdesc.get_proc_name context.CContext.procdesc in
+      List.rev_filter_map param_decls ~f:(function
+        | Clang_ast_t.ParmVarDecl (_, _, qual_type, _) as decl ->
+            let typ = CType_decl.qual_type_to_sil_type context.CContext.tenv qual_type in
+            if Typ.is_unique_pointer typ then
+              let pvar = CVar_decl.sil_var_of_decl context decl procname in
+              Some {CContext.pvar; typ; qual_type; marker= None}
+            else None
+        | _ ->
+            None )
+
+
   (** Translates the method/function's body into nodes of the cfg. *)
-  let add_method ?(is_destructor_wrapper = false) trans_unit_ctx tenv cfg class_decl_opt procname
-      body ms has_return_param outer_context_opt extra_instrs =
+  let add_method ?(is_destructor_wrapper = false) ?(param_decls = []) trans_unit_ctx tenv cfg
+      class_decl_opt procname body ms has_return_param outer_context_opt extra_instrs =
     L.(debug Capture Verbose)
       "@\n@\n>>---------- ADDING METHOD: '%a' ---------<<@\n@\n" Procname.pp procname ;
     incr CFrontend_config.procedures_attempted ;
@@ -40,7 +64,9 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
               outer_context_opt
           in
           let context =
-            {context with vars_to_destroy= CScope.Variables.compute_vars_to_destroy_map context body}
+            { context with
+              vars_to_destroy= CScope.Variables.compute_vars_to_destroy_map context body
+            ; byvalue_params_to_destroy= byvalue_params_to_destroy context ms param_decls }
           in
           let start_node = Procdesc.get_start_node procdesc in
           let exit_node = Procdesc.get_exit_node procdesc in
@@ -87,8 +113,10 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
             CMethod_trans.create_local_procdesc ?loc_instantiated trans_unit_ctx cfg tenv ms [body]
               captured_vars
           then
-            add_method trans_unit_ctx tenv cfg CContext.ContextNoCls procname body ms
-              return_param_typ_opt outer_context_opt extra_instrs
+            add_method
+              ~param_decls:(CMethodProperties.get_param_decls func_decl)
+              trans_unit_ctx tenv cfg CContext.ContextNoCls procname body ms return_param_typ_opt
+              outer_context_opt extra_instrs
       | None ->
           ()
     with CFrontend_errors.IncorrectAssumption _ -> ()
@@ -127,8 +155,10 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
                 ~is_cpp_lambda_call_operator trans_unit_ctx cfg tenv ms body_new []
             then
               if (not is_cpp_lambda_call_operator) || inside_cpp_lambda_expr then
-                add_method trans_unit_ctx tenv cfg curr_class procname body ms return_param_typ_opt
-                  None extra_instrs ~is_destructor_wrapper
+                add_method
+                  ~param_decls:(CMethodProperties.get_param_decls meth_decl)
+                  trans_unit_ctx tenv cfg curr_class procname body ms return_param_typ_opt None
+                  extra_instrs ~is_destructor_wrapper
           in
           ignore (add_method_if_create_procdesc ms procname ~is_destructor_wrapper:is_destructor) ;
           if is_destructor then

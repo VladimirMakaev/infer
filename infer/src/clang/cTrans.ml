@@ -2566,6 +2566,46 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
            stmt_info' ~return:(mk_fresh_void_exp_typ ()) all_res_trans )
 
 
+  (** the destructor calls of the by-value parameters that the procedure destroys itself, see
+      [CContext.byvalue_params_to_destroy] *)
+  and cxx_inject_byvalue_param_destructors trans_state stmt_info =
+    let context = trans_state.context in
+    match context.CContext.byvalue_params_to_destroy with
+    | [] ->
+        None
+    | params ->
+        let _, sloc2 = stmt_info.Clang_ast_t.si_source_range in
+        let stmt_info_loc = {stmt_info with Clang_ast_t.si_source_range= (sloc2, sloc2)} in
+        let sil_loc =
+          CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info_loc
+        in
+        (* ReturnStmt claims a priority with the same [stmt_info].
+           New pointer is generated to avoid premature node creation *)
+        let stmt_info' =
+          {stmt_info_loc with Clang_ast_t.si_pointer= CAst_utils.get_fresh_pointer ()}
+        in
+        let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info' in
+        let all_res_trans =
+          List.filter_map params ~f:(fun {CContext.pvar; typ; qual_type} ->
+              get_destructor_decl_ref qual_type.Clang_ast_t.qt_type_ptr
+              |> Option.map ~f:(fun destructor_decl_ref ->
+                  (* the formal of a by-value parameter holds the address of the object *)
+                  let id = Ident.create_fresh Ident.knormal in
+                  let formal_typ = Typ.mk (Tptr (typ, Pk_lvalue_reference)) in
+                  let load = Sil.Load {id; e= Exp.Lvar pvar; typ= formal_typ; loc= sil_loc} in
+                  let this_res_trans =
+                    mk_trans_result (Exp.Var id, typ) {empty_control with instrs= [load]}
+                  in
+                  cxx_destructor_call_trans trans_state_pri stmt_info_loc this_res_trans
+                    destructor_decl_ref ~is_injected_destructor:true ~is_inner_destructor:false ) )
+        in
+        if List.is_empty all_res_trans then None
+        else
+          Some
+            (PriorityNode.compute_results_to_parent trans_state_pri sil_loc (Destruction DestrScope)
+               stmt_info' ~return:(mk_fresh_void_exp_typ ()) all_res_trans )
+
+
   (** [f(&pvar)], the call that clang emits when a variable declared with
       [__attribute__((cleanup(f)))] goes out of scope *)
   and cleanup_function_call_trans trans_state stmt_info cleanup_decl_ref pvar typ =
@@ -4701,6 +4741,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         inject_destructors Procdesc.Node.DestrReturnStmt trans_state_pri stmt_info
       in
       check_destructor_translation destr_trans_result ;
+      let param_destr_res = cxx_inject_byvalue_param_destructors trans_state_pri stmt_info in
+      check_destructor_translation param_destr_res ;
       let is_destructor =
         match procname with
         | Procname.ObjC_Cpp cpp_pname ->
@@ -4720,7 +4762,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let instrs_of = function Some {control= {instrs}} -> instrs | None -> [] in
       let ret_node =
         Procdesc.create_node context.procdesc sil_loc (Stmt_node ReturnStmt)
-          (instrs @ instrs_of destr_trans_result @ instrs_of destructor_res)
+          ( instrs @ instrs_of destr_trans_result @ instrs_of param_destr_res
+          @ instrs_of destructor_res )
       in
       Procdesc.node_set_succs context.procdesc ret_node
         ~normal:[Procdesc.get_exit_node context.CContext.procdesc]
@@ -6963,6 +7006,23 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           root_nodes
       | Some {control= {root_nodes= []}} | None ->
           trans_state.succ_nodes
+    in
+    let succ_nodes =
+      (* a body ending in [return] destroys the parameters there *)
+      let ends_in_control_flow_break =
+        match body with
+        | `CompoundStmt (_, stmt_list) ->
+            List.last stmt_list |> Option.exists ~f:CScope.breaks_control_flow
+        | _ ->
+            false
+      in
+      if ends_in_control_flow_break then succ_nodes
+      else
+        match cxx_inject_byvalue_param_destructors {trans_state with succ_nodes} stmt_info with
+        | Some {control= {root_nodes= _ :: _ as root_nodes}} ->
+            root_nodes
+        | Some {control= {root_nodes= []}} | None ->
+            succ_nodes
     in
     let trans_state' = {trans_state with succ_nodes} in
     let instrs = extra_instrs @ [CFrontend_config.ClangStmt (DefineBody, body)] in

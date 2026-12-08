@@ -57,6 +57,9 @@ type t =
   ; vars_to_destroy: var_to_destroy list StmtMap.t
         (** mapping from a statement to a list of variables, that go out of scope after the end of
             the statement *)
+  ; byvalue_params_to_destroy: cxx_temporary list
+        (** the by-value parameters that the procedure destroys on every exit, in reverse order of
+            declaration; [pvar] is the formal, which holds the address of the parameter object *)
   ; temporary_names: (Clang_ast_t.pointer, Pvar.t * Typ.t) Stdlib.Hashtbl.t
   ; temporaries_constructor_markers: (Pvar.t * Typ.t) Pvar.Map.t
         (** In order to know when to destruct C++ temporaries created in expressions containing
