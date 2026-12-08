@@ -797,6 +797,10 @@ module Internal = struct
       BaseAddressAttributes.get_written_to addr (astate.post :> base_domain).attrs
 
 
+    let get_written_by_other_thread addr astate =
+      BaseAddressAttributes.get_written_by_other_thread addr (astate.post :> base_domain).attrs
+
+
     let is_copied_from_unmovable_source addr astate =
       BaseAddressAttributes.is_copied_from_unmovable_source addr (astate.post :> base_domain).attrs
 
@@ -883,12 +887,15 @@ module Internal = struct
       if phys_equal new_post astate.post then astate else {astate with post= new_post}
 
 
-    let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
-      map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
-      |> SafeAttributes.map_post_attrs
-           ~f:
-             (BaseAddressAttributes.add_one addr
-                (WrittenTo (timestamp, Trace.Immediate {location; history})) )
+    let add_edge ?(written = true) {PathContext.timestamp} (addr, history) access new_addr_hist
+        location astate =
+      let astate = map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist) in
+      if written then
+        SafeAttributes.map_post_attrs astate
+          ~f:
+            (BaseAddressAttributes.add_one addr
+               (WrittenTo (timestamp, Trace.Immediate {location; history})) )
+      else astate
 
 
     let find_edge_opt pre_or_post address access astate =
@@ -3289,8 +3296,8 @@ end
 module Memory = struct
   include SafeMemory
 
-  let add_edge path orig_addr_hist access dest_addr_hist location astate =
-    SafeMemory.add_edge path
+  let add_edge ?written path orig_addr_hist access dest_addr_hist location astate =
+    SafeMemory.add_edge ?written path
       (CanonValue.canon_fst' astate orig_addr_hist)
       (CanonValue.canon_access astate access)
       dest_addr_hist location astate
@@ -3634,6 +3641,10 @@ module AddressAttributes = struct
 
 
   let get_written_to v astate = SafeAttributes.get_written_to (CanonValue.canon' astate v) astate
+
+  let get_written_by_other_thread v astate =
+    SafeAttributes.get_written_by_other_thread (CanonValue.canon' astate v) astate
+
 
   let is_copied_from_unmovable_source v astate =
     SafeAttributes.is_copied_from_unmovable_source (CanonValue.canon' astate v) astate

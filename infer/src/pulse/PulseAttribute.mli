@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | WrittenByOtherThread of Timestamp.t * Trace.t
+      (** other threads may have written this cell while the procedure waited with a lock released
+          that it had not acquired itself, so a caller may have held it. Unlike [WrittenTo] it is
+          not a write by the procedure, but what the cell holds and what keeps its object alive may
+          have changed under the caller. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -363,6 +368,8 @@ module Attributes : sig
   val get_must_not_be_tainted : t -> TaintSink.t TaintSinkMap.t
 
   val get_written_to : t -> (Timestamp.t * Trace.t) option
+
+  val get_written_by_other_thread : t -> (Timestamp.t * Trace.t) option
 
   val is_always_reachable : t -> bool
 

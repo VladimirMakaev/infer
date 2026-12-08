@@ -1088,9 +1088,15 @@ module ConditionVariable = struct
 
   (** The closure's capture cells and the [this] binding belong to the predicate. Keep those
       addresses stable, but overwrite the mutable cells reachable from the captured values while the
-      lock is released. Old cell contents may be released by another thread. *)
-  let havoc_predicate_state {analysis_data= {tenv}; path; location} predicate_procname hist pred
-      astate =
+      lock is released. Old cell contents may be released by another thread.
+
+      Other threads write these cells, not the waiting procedure, so no [WrittenTo] is recorded for
+      them. Unless [lock_acquired_here], the released lock may be one that a caller holds, and the
+      caller may rely on it to keep these objects and their owners stable: record
+      [WrittenByOtherThread] on each captured object, so that nothing reachable from them looks
+      unchanged across the call. *)
+  let havoc_predicate_state {analysis_data= {tenv}; path; location} ~lock_acquired_here
+      predicate_procname hist pred astate =
     let closure =
       Memory.find_edge_opt pred Dereference astate
       |> Option.map ~f:fst
@@ -1139,13 +1145,21 @@ module ConditionVariable = struct
     let havoc_filter addr access _ =
       PulseAccess.equal access Dereference && not (AbstractValue.Set.mem addr kept)
     in
+    let written_by_other_thread =
+      Attribute.WrittenByOtherThread
+        (path.PathContext.timestamp, Trace.Immediate {location; history= hist})
+    in
     (* [apply_unknown_effect root] would also forget the allocation of [root], which the closure
        still holds: apply it below [root] instead, and give the contents of [root] a fresh value *)
     List.fold roots ~init:astate ~f:(fun astate root ->
+        let astate =
+          if lock_acquired_here then astate
+          else AddressAttributes.add_one root written_by_other_thread astate
+        in
         Memory.fold_edges root astate ~init:astate ~f:(fun astate (access, (child, _)) ->
             let astate = AbductiveDomain.apply_unknown_effect ~havoc_filter hist child astate in
             if PulseAccess.equal access Dereference then
-              Memory.add_edge path (root, hist) Dereference
+              Memory.add_edge ~written:false path (root, hist) Dereference
                 (AbstractValue.mk_fresh (), hist)
                 location astate
               |> AddressAttributes.initialize root
@@ -1234,8 +1248,9 @@ module ConditionVariable = struct
         let predicate_procname =
           resolve_call_operator tenv (fst pred.FuncArg.arg_payload) pred.FuncArg.typ astate
         in
-        havoc_predicate_state model_data predicate_procname hist (fst pred.FuncArg.arg_payload)
-          astate
+        havoc_predicate_state model_data
+          ~lock_acquired_here:(PulseModelsLocks.is_acquired_here (fst lock) astate)
+          predicate_procname hist (fst pred.FuncArg.arg_payload) astate
       in
       let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
       match call_predicate pred model_data astate non_disj with

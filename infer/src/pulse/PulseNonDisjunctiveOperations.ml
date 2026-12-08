@@ -995,10 +995,17 @@ let is_weak_ptr_field (access : _ Access.access) =
 (* [UnsafeMemory] is legit here as we are going to normalize all the values we need *)
 let is_modified_since_detected addr ~is_param ~get_repr ~current_heap astate ~copy_heap
     ~(copy_timestamp : Timestamp.t) ~source_addr_opt =
+  let is_after_copy = function
+    | Some ((timestamp : Timestamp.t), _) ->
+        (copy_timestamp :> int) < (timestamp :> int)
+    | None ->
+        false
+  in
+  (* a wait that released a lock a caller may hold lets other threads change the object, and
+     release its other owners: neither the copy nor the parameter's ownership is redundant then *)
   let is_written_after_copy addr =
-    AddressAttributes.get_written_to addr astate
-    |> Option.exists ~f:(fun ((timestamp : Timestamp.t), _) ->
-        (copy_timestamp :> int) < (timestamp :> int) )
+    is_after_copy (AddressAttributes.get_written_to addr astate)
+    || is_after_copy (AddressAttributes.get_written_by_other_thread addr astate)
   in
   let rec aux ~addr_to_explore ~visited =
     match addr_to_explore with

@@ -250,6 +250,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | StdMoved
   | StdVectorErased _
   | UsedAsBranchCond _
+  | WrittenByOtherThread _
   | WrittenTo _ ->
       Some attr
   | LastLookupValue {key; first_key; _} ->
@@ -423,7 +424,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       (* arbitrary, doesn't matter much which side *) Some attr1
   | FailureOutcome origins1, FailureOutcome origins2 ->
       Some (FailureOutcome (Attribute.FailureOriginSet.union_capped origins1 origins2))
-  | WrittenTo (ts1, _), WrittenTo (ts2, _) ->
+  | WrittenTo (ts1, _), WrittenTo (ts2, _)
+  | WrittenByOtherThread (ts1, _), WrittenByOtherThread (ts2, _) ->
       (* pick the most recent event *)
       if Timestamp.compare ts1 ts2 >= 0 then Some attr1 else Some attr2
   | _, _ ->

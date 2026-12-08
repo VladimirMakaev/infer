@@ -147,13 +147,17 @@ end
 (** Safe version of {!PulseBaseMemory} *)
 module Memory : sig
   val add_edge :
-       PathContext.t
+       ?written:bool
+    -> PathContext.t
     -> AbstractValue.t * ValueHistory.t
     -> PulseAccess.t
     -> AbstractValue.t * ValueHistory.t
     -> Location.t
     -> t
     -> t
+  (** [written] (default [true]) records a [WrittenTo] attribute on the source address: pass [false]
+      when the procedure is not the one writing the edge, e.g. for state that other threads change
+  *)
 
   val eval_edge :
     AbstractValue.t * ValueHistory.t -> PulseAccess.t -> t -> t * (AbstractValue.t * ValueHistory.t)
@@ -368,6 +372,8 @@ module AddressAttributes : sig
   val get_valid_returned_from_unknown : AbstractValue.t -> t -> AbstractValue.t list option
 
   val get_written_to : AbstractValue.t -> t -> (Timestamp.t * Trace.t) option
+
+  val get_written_by_other_thread : AbstractValue.t -> t -> (Timestamp.t * Trace.t) option
 
   val is_copied_from_unmovable_source : AbstractValue.t -> t -> bool
 
