@@ -2806,10 +2806,11 @@ module Renaming = struct
 
 
   (* a procedure's expected name: its class renamed, and (O5) a parameter of an Objective-C
-     method that is a [__weak] pointer to a class named by that class. The reader rebuilds a
-     method's parameters from its formals' types read without the formals' attributes
-     (TextualSil.objc_procname_of_unique_name), and a weak pointer's kind is such an attribute; a
-     native parameter is named only for a [*] pointer to a class (Procname.Parameter.of_typ) *)
+     method that is a [__weak], [__unsafe_unretained] or [__autoreleasing] pointer to a class named
+     by that class. The reader rebuilds a method's parameters from its formals' types read without
+     the formals' attributes (TextualSil.objc_procname_of_unique_name), and these pointer kinds are
+     such attributes; a native parameter is named only for a [*] pointer to a class
+     (Procname.Parameter.of_typ) *)
   let rename_procname families ~(formals : Typ.t list) (pname : Procname.t) : Procname.t =
     match pname with
     | ObjC_Cpp {class_name; kind; method_name; parameters; template_args} ->
@@ -2820,7 +2821,10 @@ module Renaming = struct
           then
             List.map2_exn parameters formals ~f:(fun parameter (formal : Typ.t) ->
                 match (parameter, formal.desc) with
-                | None, Tptr ({desc= Tstruct cls}, Pk_objc_weak) ->
+                | ( None
+                  , Tptr
+                      ( {desc= Tstruct cls}
+                      , (Pk_objc_weak | Pk_objc_unsafe_unretained | Pk_objc_autoreleasing) ) ) ->
                     Some cls
                 | _ ->
                     parameter )
@@ -3254,12 +3258,7 @@ module Known = struct
     ; (* a negative integer template argument: [<-] lexes as the store arrow *)
       ( "textual_pt_t3_negative_template_arg"
       , ["C/C++"]
-      , "gen.sil, line N, column N: SIL syntax error: unexpected token <-" )
-    ; (* a nullable block pointer printed with a stray star is a pointer to a block pointer *)
-      ( "textual_pt_o1_objc_ptr_kind_star"
-      , ["Objective-C"]
-      , "Textual: Type Error: expression nN has type .nullable **(fun _ -> _), while a subtype of \
-         (fun _ -> _) was expected" ) ]
+      , "gen.sil, line N, column N: SIL syntax error: unexpected token <-" ) ]
 
 
   let rejection_task generator msg =
@@ -3288,20 +3287,6 @@ module Known = struct
       || ends_with member "Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint"
          && String.equal back "IInt"
     then Some "textual_pt_n1_unop_type"
-    else if
-      (* an ObjC pointer kind written with a stray star: the kind is lost and a pointer level
-         added *)
-      objc
-      && ( ends_with member "Typ.desc.Tptr"
-           && String.equal (last diff.path) "[1]"
-           && List.mem
-                ["Pk_objc_unsafe_unretained"; "Pk_objc_autoreleasing"; "Pk_objc_nullable_block"]
-                native ~equal:String.equal
-           && String.equal back "Pk_pointer"
-         || ends_with member "Typ.desc.Tptr / Typ.t.desc"
-            && starts "Tptr(" back
-            && not (starts "Tptr(" native) )
-    then Some "textual_pt_o1_objc_ptr_kind_star"
     else if
       c && ends_with member "Typ.desc.Tfun" && starts "Some({params_type" native
       && String.equal back "None"
@@ -3491,64 +3476,29 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_j3_java_start_exn] define: Procdesc.t.nodes / Procdesc.Node.t.exn / length (200 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (74 programs)
     Objective-C: 0 of 200 programs read back the same; every other member is the same but:
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.col (128 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.line (128 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_file_opt (54 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_line (54 programs)
+      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.col (176 programs)
+      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.line (176 programs)
+      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_file_opt (66 programs)
+      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_line (66 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (8 programs)
-      [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (9 programs)
-      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (49 programs)
-      [textual_pt_o1_objc_ptr_kind_star] (rejected) Textual: Type Error: expression nN has type .nullable **(fun _ -> _), while a subtype of (fun _ -> _) was expected in gen.sil at line N, column N (50 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (7 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (7 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr (51 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (51 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (20 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (20 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr (17 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (17 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.objc_accessor / option.Some / ProcAttributes.objc_accessor_type.Objc_getter / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.objc_accessor / option.Some / ProcAttributes.objc_accessor_type.Objc_getter / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.objc_accessor / option.Some / ProcAttributes.objc_accessor_type.Objc_setter / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.objc_accessor / option.Some / ProcAttributes.objc_accessor_type.Objc_setter / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (37 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (15 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (15 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (16 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (19 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr (7 programs)
-      [textual_pt_o1_objc_ptr_kind_star] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (7 programs)
-      [textual_pt_o1_objc_ptr_kind_star] type: Struct.t.fields / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr (53 programs)
-      [textual_pt_o1_objc_ptr_kind_star] type: Struct.t.fields / Struct.field.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (53 programs)
-      [textual_pt_o2_fun_prototype] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (128 programs)
-      [textual_pt_o3_objc_subclass_decl] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (70 programs)
-      [textual_pt_o3_objc_subclass_decl] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (38 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (20 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.pvar (21 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (52 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (24 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e1 / Exp.t.Lvar (24 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (20 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.pvar (21 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / Exp.t.Lvar (5 programs)
-      [textual_pt_o5_objc_param_kind_procname] type: Struct.t.methods / Struct.tenv_method.name (52 programs)
+      [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (11 programs)
+      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (66 programs)
+      [textual_pt_o2_fun_prototype] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o2_fun_prototype] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
+      [textual_pt_o3_objc_subclass_decl] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (88 programs)
+      [textual_pt_o3_objc_subclass_decl] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (44 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (54 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.pvar (57 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (125 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (67 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e1 / Exp.t.Lvar (67 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (54 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.pvar (57 programs)
+      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / Exp.t.Lvar (16 programs)
+      [textual_pt_o5_objc_param_kind_procname] type: Struct.t.methods / Struct.tenv_method.name (125 programs)
     |}]

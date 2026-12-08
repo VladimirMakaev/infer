@@ -1318,13 +1318,13 @@ module Attr = struct
 
   let ptr_objc_weak = mk "weak"
 
-  let ptr_unsafe_unretained = mk "unsafe_unretained *"
+  let ptr_unsafe_unretained = mk "unsafe_unretained"
 
-  let ptr_autoreleasing = mk "autoreleasing *"
+  let ptr_autoreleasing = mk "autoreleasing"
 
   let ptr_nonull = mk "nonnull"
 
-  let ptr_nullable = mk "nullable *"
+  let ptr_nullable = mk "nullable"
 
   let ptr_rust_reference =
     {name= "rust_pointer"; values= ["reference"]; params= []; loc= Location.Unknown}
