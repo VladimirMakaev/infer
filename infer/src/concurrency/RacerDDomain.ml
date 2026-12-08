@@ -876,6 +876,35 @@ let astate_to_summary proc_desc formals
     ; uses_locks }
 
 
+(** the access expressions of [exp] as [HilExp.get_access_exprs] lists them, each with how it is
+    used: an address that is only compared, e.g. [&f == p] or [&f != nullptr], yields a boolean, so
+    nothing is read through it and it goes nowhere; any other use of an address (stored, passed,
+    returned, bound to a local) may lead to accesses through it and keeps the reads *)
+let get_access_exprs_with_use (exp : HilExp.t) =
+  let rec collect ~compared (exp : HilExp.t) acc =
+    match exp with
+    | AccessExpression (AddressOf _ as access_expr) when compared ->
+        (access_expr, `AddressCompared) :: acc
+    | AccessExpression access_expr ->
+        (access_expr, `Value) :: acc
+    | Cast (_, e) ->
+        collect ~compared e acc
+    | UnaryOperator (LNot, e, _) ->
+        collect ~compared:true e acc
+    | BinaryOperator ((Eq | Ne | Lt | Gt | Le | Ge), e1, e2) ->
+        collect ~compared:true e1 acc |> collect ~compared:true e2
+    | UnaryOperator (_, e, _) | Exception e | Sizeof (_, Some e) ->
+        collect ~compared:false e acc
+    | BinaryOperator (_, e1, e2) ->
+        collect ~compared:false e1 acc |> collect ~compared:false e2
+    | Closure (_, captured) ->
+        List.fold captured ~init:acc ~f:(fun acc (_, e) -> collect ~compared:false e acc)
+    | Constant _ | Sizeof _ ->
+        acc
+  in
+  collect ~compared:false exp []
+
+
 let add_access tenv formals loc ~is_write (astate : t) exp =
   let rec add_field_accesses prefix_path acc = function
     | [] ->
@@ -899,8 +928,19 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
           add_field_accesses prefix_path' access_acc' access_list
   in
   let accesses =
-    List.fold (HilExp.get_access_exprs exp) ~init:astate.accesses ~f:(fun acc access_expr ->
+    List.fold (get_access_exprs_with_use exp) ~init:astate.accesses
+      ~f:(fun acc (access_expr, use) ->
         let base, accesses = AccessExpression.to_accesses access_expr in
+        let accesses =
+          match use with
+          | `Value ->
+              accesses
+          | `AddressCompared ->
+              (* computing the address loads only the pointers dereferenced on the way *)
+              List.rev accesses
+              |> List.drop_while ~f:(function MemoryAccess.Dereference -> false | _ -> true)
+              |> List.rev
+        in
         add_field_accesses base acc accesses )
   in
   {astate with accesses}
