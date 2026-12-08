@@ -309,6 +309,109 @@ let%expect_test "a call site declares its callee with the callee's own const" =
     |}]
 
 
+(* void copy(const int&& p);  void keep(const int& p);  void bind(const int& p);  void steal(int&& p);
+   void caller(int& r, int&& x, int* q, const int& c) {
+     copy(std::move(r));  -- an lvalue reference at the call site, as clang types std::move's result
+     keep(std::move(x));  -- an rvalue reference at the call site
+     bind(q[0]);          -- a pointer at the call site
+     steal(std::move(c)); -- a const lvalue reference at the call site
+   }
+   [with_formal_kinds] gives a reference formal the callee's own kind, so a formal that is a
+   reference at the call site too takes the callee's [const] as well: Pulse copies from a
+   [const T&&] and moves from a [T&&]. Where the call site has a pointer, the formal stays without
+   [const], as for [peek] above: Pulse does not treat a const pointee through a pointer like one
+   through a reference. *)
+let%expect_test "a reference formal takes the callee's const from a call site's reference" =
+  let cfg = Cfg.create () in
+  let declare name formal_typ =
+    let pname = Procname.from_string_c_fun name in
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile pname) with
+        formals= [(Mangled.from_string "p", formal_typ, Annot.Item.empty)]
+      ; reference_formals= [0]
+      ; ret_type= StdTyp.void }
+    |> ignore ;
+    pname
+  in
+  let ref_to ?(const = false) ptr_kind =
+    Typ.mk_ptr ~ptr_kind (if const then const_int else StdTyp.int)
+  in
+  let copy = declare "copy" (ref_to ~const:true Pk_rvalue_reference) in
+  let keep = declare "keep" (ref_to ~const:true Pk_lvalue_reference) in
+  let bind = declare "bind" (ref_to ~const:true Pk_lvalue_reference) in
+  let steal = declare "steal" (ref_to Pk_rvalue_reference) in
+  let pname = Procname.from_string_c_fun "caller" in
+  let pdesc =
+    Cfg.create_proc_desc cfg
+      { (ProcAttributes.default sourcefile pname) with
+        is_defined= true
+      ; formals=
+          [ (Mangled.from_string "r", ref_to Pk_lvalue_reference, Annot.Item.empty)
+          ; (Mangled.from_string "x", ref_to Pk_rvalue_reference, Annot.Item.empty)
+          ; (Mangled.from_string "q", Typ.mk_ptr StdTyp.int, Annot.Item.empty)
+          ; (Mangled.from_string "c", ref_to ~const:true Pk_lvalue_reference, Annot.Item.empty) ]
+      ; ret_type= StdTyp.void }
+  in
+  let pvar name = Pvar.mk (Mangled.from_string name) pname in
+  let id n = Ident.create Ident.knormal n in
+  let load i name typ = Sil.Load {id= id i; e= Exp.Lvar (pvar name); typ; loc} in
+  let call ret callee i typ =
+    Sil.Call
+      ( (id ret, StdTyp.void)
+      , Exp.Const (Cfun callee)
+      , [(Exp.Var (id i), typ)]
+      , loc
+      , CallFlags.default )
+  in
+  let instrs =
+    [ load 0 "r" (ref_to Pk_lvalue_reference)
+    ; call 1 copy 0 (ref_to Pk_lvalue_reference)
+    ; load 2 "x" (ref_to Pk_rvalue_reference)
+    ; call 3 keep 2 (ref_to Pk_rvalue_reference)
+    ; load 4 "q" (Typ.mk_ptr StdTyp.int)
+    ; call 5 bind 4 (Typ.mk_ptr StdTyp.int)
+    ; load 6 "c" (ref_to ~const:true Pk_lvalue_reference)
+    ; call 7 steal 6 (ref_to ~const:true Pk_lvalue_reference) ]
+  in
+  let node kind instrs = Procdesc.create_node pdesc loc kind instrs in
+  let start = node Start_node [] in
+  let body = node (Stmt_node MethodBody) instrs in
+  let exit = node Exit_node [] in
+  Procdesc.set_start_node pdesc start ;
+  Procdesc.set_exit_node pdesc exit ;
+  Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
+  Procdesc.node_set_succs pdesc body ~normal:[exit] ~exn:[] ;
+  let text =
+    TextualOfSil.to_string ~lang:C ~filename:"qualifiers.sil" (Tenv.create ()) cfg
+    |> Option.value_exn
+  in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.filter ~f:(fun line -> String.is_prefix line ~prefix:"declare")
+  |> List.iter ~f:print_endline ;
+  (* read back, the formal of each declaration *)
+  ( match capture text with
+  | Error errs ->
+      pp_errors errs
+  | Ok cfg ->
+      Cfg.iter_sorted cfg ~f:(fun pdesc ->
+          if not (Procdesc.is_defined pdesc) then
+            List.iter (Procdesc.get_formals pdesc) ~f:(fun (_, typ, _) ->
+                printf "%s: %a@\n" (Procname.to_string (Procdesc.get_proc_name pdesc)) pp_typ typ ) )
+  ) ;
+  [%expect
+    {|
+    declare bind(p: .lvalue_reference *int) : void
+    declare copy(p: .rvalue_reference *.constant int) : void
+    declare keep(p: .lvalue_reference *.constant int) : void
+    declare steal(p: .rvalue_reference *int) : void
+    bind: int&
+    copy: int const &&
+    keep: int const &
+    steal: int&&
+    |}]
+
+
 (* each position of a type takes the attributes of the type it is written before, including a
    parenthesized type after a star: [*.volatile (] is an attribute and a parenthesis, not a call *)
 let%expect_test "the parser reads the qualifiers of each type" =

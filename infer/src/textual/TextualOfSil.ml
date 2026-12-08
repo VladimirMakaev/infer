@@ -1950,8 +1950,8 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
    is the type of the argument in the native calls (a receiver typed as a reference is then
    [.by_value], see [with_formal_flags]). *)
 (* the formals of a call site's declaration [site] that are those of the procedure's own declaration
-   [own] up to [const] and the pointer kind, with the [const] of [own] where the pointer kinds agree:
-   the call site's pointer kinds stay, as [with_formal_kinds] expects *)
+   [own] up to [const] and the pointer kind, with the [const] of [own] where the pointer kinds agree
+   or both are references: the call site's pointer kinds stay, as [with_formal_kinds] expects *)
 let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
   let rec key (typ : Typ.t) : Typ.t =
     match[@warning "-fragile-match"] typ with
@@ -1967,14 +1967,25 @@ let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
   let consts = List.filter ~f:Attr.is_const in
   (* a const pointee through a reference and through a pointer are not alike for Pulse, which leaves
      a const reference argument of an unknown callee untouched: where the call site's pointer kind
-     is not the callee's, the call site's type is kept without [const] *)
+     is not the callee's, the call site's type is kept without [const]. An lvalue and an rvalue
+     reference are alike here: [with_formal_kinds] gives such a formal the callee's own kind, so it
+     takes the callee's [const] too (Pulse copies from a [const T&&] and moves from a [T&&]). *)
   let same_kind own_attrs site_attrs =
     let kinds attrs =
       List.filter_map attrs ~f:(fun attr ->
           Option.some_if (TypBridge.is_ptr_kind_attr attr) attr.Attr.name )
       |> List.sort ~compare:String.compare
     in
-    List.equal String.equal (kinds own_attrs) (kinds site_attrs)
+    let is_reference = function
+      | [kind] ->
+          List.exists [Attr.ptr_lvalue_reference; Attr.ptr_rvalue_reference]
+            ~f:(fun (reference : Attr.t) -> String.equal kind reference.name )
+      | _ ->
+          false
+    in
+    let own_kinds = kinds own_attrs and site_kinds = kinds site_attrs in
+    List.equal String.equal own_kinds site_kinds
+    || (is_reference own_kinds && is_reference site_kinds)
   in
   let unqualified (typ : Typ.t) =
     match[@warning "-fragile-match"] typ with Qualified (t, attrs) -> (t, attrs) | _ -> (typ, [])
