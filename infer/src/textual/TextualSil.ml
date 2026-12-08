@@ -1073,8 +1073,21 @@ module ProcDeclBridge = struct
                     `This
                 | Some _ ->
                     `Not_this
-                | None ->
-                    `Unknown
+                | None -> (
+                  (* a declaration names its formals when the procedure has attributes, as clang
+                     names them: its first formal is [this] or not. A static method may take a
+                     class by value, a reference to another class, as its first formal *)
+                  match
+                    Option.bind t.formals_types ~f:List.hd
+                    |> Option.bind ~f:(fun ({attributes} : Typ.annotated) ->
+                        List.find_map attributes ~f:Attr.find_formal_name )
+                  with
+                  | Some name when String.equal name "this" ->
+                      `This
+                  | Some _ ->
+                      `Not_this
+                  | None ->
+                      `Unknown )
               in
               c_procname_of_unique_name ~this lang t ~plain_name name
           | None ->

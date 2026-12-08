@@ -2109,8 +2109,10 @@ let with_own_receiver_class tenv pname (own : ProcDecl.t) (site : ProcDecl.t) =
 
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
-    (* only a reference or [__weak] formal written as another pointer changes; every other pair
-       keeps its type *)
+    (* only a reference or [__weak] formal written as another pointer changes, and a class a call
+       site gives by value where the formal is a reference to it: clang passes a class by value as a
+       reference to a copy (a formal of type [C&]), and gives the argument the class itself; every
+       other pair keeps its type *)
     match[@warning "-fragile-match"] (annotated.typ, sil_typ.desc) with
     | ( Typ.Ptr (t, ptr_attrs)
       , Tptr (_, ((Pk_lvalue_reference | Pk_rvalue_reference | Pk_objc_weak) as kind)) ) ->
@@ -2119,6 +2121,10 @@ let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
           @ TypBridge.annots_of_ptr_kind kind
         in
         {annotated with typ= Typ.Ptr (t, ptr_attrs)}
+    | Typ.Struct _, Tptr (({desc= Tstruct _} as pointee), (Pk_lvalue_reference as kind))
+      when Typ.equal (TypBridge.of_sil pointee) annotated.typ ->
+        (* [with_formal_flags] marks it [.by_value] unless it is one of the [reference_formals] *)
+        {annotated with typ= Typ.Ptr (annotated.typ, TypBridge.annots_of_ptr_kind kind)}
     | _ ->
         annotated
   in
