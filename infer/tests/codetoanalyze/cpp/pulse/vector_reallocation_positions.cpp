@@ -51,10 +51,6 @@ int add_between_totals_twice_ok() {
 
 // The shape of a command-line parser: the owning vector holds unique pointers,
 // a new entry is appended and then the whole vector is walked again.
-// The two MEMORY_LEAK_CPP reports this file expects are a separate limitation
-// of the container ownership model, which does not see the vector's destructor
-// free an element written at a position that is not a constant: they are
-// reported on the cases below with and without the past-the-end refresh.
 struct Option {
   int value_ = 0;
 };

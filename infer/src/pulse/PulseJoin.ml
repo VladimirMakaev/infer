@@ -230,6 +230,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | ReturnedFromUnknown _
   | FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _
+  | ElementsDestroyed _
   | UnknownEffect _
   (* could be more forgiving about one-sided [StaticType] too *)
   | StaticType _
@@ -412,6 +413,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       if Attribute.UninitializedTyp.equal t1 t2 then Some attr1 else None
   | FileDescriptorOwnershipTransferred _, FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _, OwnershipTransferred _
+  | ElementsDestroyed _, ElementsDestroyed _
   | UnknownEffect _, UnknownEffect _ ->
       (* arbitrary, doesn't matter much which side *) Some attr1
   | UnreachableAt loc1, UnreachableAt loc2 ->

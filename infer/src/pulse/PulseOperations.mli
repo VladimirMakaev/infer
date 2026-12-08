@@ -105,6 +105,12 @@ val forget_file_descriptors_passed_by_value : (AbstractValue.t * Typ.t) list -> 
 (** Remove the allocation attribute of the file descriptors among the given non-pointer arguments,
     for calls that can take ownership of them. *)
 
+val release_destroyed_elements : CallEvent.t -> ValueHistory.t -> AbstractValue.t -> t -> t
+(** the elements of the container storage at the address are destroyed, elements whose destruction
+    deletes everything they reach: release what [new] allocated below the address, and record
+    [ElementsDestroyed] there and on the values of the precondition the release reached through
+    edges this procedure created, so that callers release what they know of *)
+
 val eval :
      PathContext.t
   -> ?volatile_access:bool

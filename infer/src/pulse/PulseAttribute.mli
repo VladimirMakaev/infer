@@ -39,6 +39,9 @@ val is_hack_resource : allocator -> bool
 
 val is_python_resource : allocator -> bool
 
+val is_cpp_new : allocator -> bool
+(** the memory of a new-expression, which is what a delete-expression frees *)
+
 (** Describes the source of taint in taint propagation.
 
     NOTE: [history] is ignored in equality and comparison. *)
@@ -260,6 +263,12 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ElementsDestroyed of CallEvent.t * ValueHistory.t
+      (** the call destroyed every element of the container storage at this address, elements whose
+          destruction deletes everything they reach: the memory [new] allocated below this address
+          is no longer this procedure's to free. Unlike [OwnershipTransferred] it leaves every other
+          obligation, such as a file descriptor, in place. Reapplied in callers, which know elements
+          the callee does not. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -301,6 +310,8 @@ module Attributes : sig
   val get_ownership_transferred : t -> (CallEvent.t * ValueHistory.t) option
 
   val get_file_descriptor_ownership_transferred : t -> (CallEvent.t * ValueHistory.t) option
+
+  val get_elements_destroyed : t -> (CallEvent.t * ValueHistory.t) option
 
   val get_contents_overwritten : t -> ValueHistory.t option
 

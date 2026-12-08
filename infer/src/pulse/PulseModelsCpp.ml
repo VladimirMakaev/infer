@@ -1850,6 +1850,126 @@ module Vector = struct
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
+  let std_class_kind =
+    let open ProcnameDispatcher.TypName in
+    let dispatch =
+      make_dispatcher
+        [ -"std" &:: "default_delete" &::.*--> `DefaultDelete
+        ; -"std" &:: "basic_string" &::.*--> `String
+        ; -"std" &:: "vector" &::.*--> `Vector ]
+    in
+    fun name -> dispatch () name
+
+
+  let template_types (name : Typ.Name.t) =
+    match name with
+    | CppClass {template_spec_info= Template {args}} ->
+        List.filter_map args ~f:(function Typ.TType typ -> Some typ | _ -> None)
+    | _ ->
+        []
+
+
+  (* What destroying a value of [typ] does to the memory the value reaches. [`Releases]: it deletes
+     all of it, and there is something to delete: a [std::unique_ptr] with the default deleter or a
+     [std::shared_ptr] whose pointee is itself of such a type, a [std::string], a [std::vector] of
+     such elements, or a class made of these and of numbers, which the destructor the compiler
+     generates destroys part by part. [`Holds_nothing]: it reaches no memory. [`Unsafe]: something
+     it reaches is not its to delete, a raw pointer or a reference, or the type is not known well
+     enough to tell. A raw pointer member is [`Unsafe] even in a class whose own destructor might
+     delete it: only the generated part of a destructor is certain. *)
+  let destruction tenv typ =
+    let join a b =
+      match (a, b) with
+      | `Unsafe, _ | _, `Unsafe ->
+          `Unsafe
+      | `Releases, _ | _, `Releases ->
+          `Releases
+      | `Holds_nothing, `Holds_nothing ->
+          `Holds_nothing
+    in
+    let is_default_delete (deleter : Typ.t) =
+      match deleter.desc with
+      | Tstruct name ->
+          Option.exists (std_class_kind name) ~f:(function `DefaultDelete -> true | _ -> false)
+      | _ ->
+          false
+    in
+    let rec visit visited (typ : Typ.t) =
+      match typ.desc with
+      | Tint _ | Tfloat _ ->
+          `Holds_nothing
+      | Tarray {elt} ->
+          visit visited elt
+      | Tstruct name when is_smart_pointer name -> (
+          let deletes pointee_and_deleter =
+            match pointee_and_deleter with
+            | [_] ->
+                true
+            | _ :: deleter :: _ ->
+                is_shared_ptr name || is_default_delete deleter
+            | [] ->
+                false
+          in
+          match template_types name with
+          | pointee :: _ as args when deletes args -> (
+            match visit visited pointee with
+            | `Unsafe ->
+                `Unsafe
+            | `Releases | `Holds_nothing ->
+                `Releases )
+          | _ ->
+              `Unsafe )
+      | Tstruct name -> (
+        match std_class_kind name with
+        | Some `String ->
+            `Releases
+        | Some `Vector -> (
+          match template_types name with elt :: _ -> visit visited elt | [] -> `Unsafe )
+        | Some `DefaultDelete ->
+            `Holds_nothing
+        | None -> (
+            if Typ.Name.Set.mem name visited then `Holds_nothing
+            else if String.is_prefix (Typ.Name.name name) ~prefix:"std::" then `Unsafe
+            else
+              match Tenv.lookup tenv name with
+              | Some ({fields; supers; dummy= false} : Struct.t) ->
+                  let visited = Typ.Name.Set.add name visited in
+                  List.map supers ~f:Typ.mk_struct
+                  @ List.map fields ~f:(fun ({typ} : Struct.field) -> typ)
+                  |> List.fold ~init:`Holds_nothing ~f:(fun acc part ->
+                      match acc with `Unsafe -> `Unsafe | _ -> join acc (visit visited part) )
+              | _ ->
+                  `Unsafe ) )
+      | Tvoid | Tfun _ | Tptr _ | TVar _ ->
+          `Unsafe
+    in
+    visit Typ.Name.Set.empty typ
+
+
+  (* The model is done with the elements of the storage [array]: the vector is destroyed or cleared,
+     or the storage is replaced, its elements moved to storage the model does not track and then
+     destroyed. [dispose_elements] runs the destructor of each element at an index it knows, but
+     not of an element this procedure put at an index it does not know, nor of the elements only a
+     caller knows: the vector usually dies in the destructor of the object holding it, and a helper
+     that grows a vector replaces storage whose elements its callers filled. When destroying an
+     element deletes everything it reaches, what [new] allocated below the storage is no longer
+     this procedure's to free, and the attribute makes each caller say the same of what it reaches
+     there. An element with a raw pointer or a reference in it gets none of this: what it points
+     at is not its to free, and losing the last pointer to that is the leak. *)
+  let release_what_elements_own
+      ({path; location; callee_procname; analysis_data= {tenv}} : model_data) array astate =
+    match Option.map (element_type callee_procname) ~f:(destruction tenv) with
+    | Some `Releases ->
+        let hist =
+          Hist.single_call path location
+            (Procname.to_simplified_string ~withclass:true callee_procname)
+        in
+        PulseOperations.release_destroyed_elements (CallEvent.Call callee_procname) hist (fst array)
+          astate
+    | Some (`Holds_nothing | `Unsafe) | None ->
+        astate
+
+
   let dispose_elements vector : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
@@ -1895,6 +2015,8 @@ module Vector = struct
                   (outcomes, non_disj)
               in
               (limit_disjuncts outcomes, non_disj) )
+          |> continue_with (fun astate non_disj ->
+              (Basic.ok_continue (release_what_elements_own model_data array astate), non_disj) )
     | _ ->
         (Basic.ok_continue astate, non_disj)
 
@@ -1918,11 +2040,12 @@ module Vector = struct
       trace astate
 
 
-  let reallocate_internal_array path trace vector (vector_f : Invalidation.std_vector_function)
-      location astate =
+  let reallocate_internal_array ({path; location} as model_data) trace vector
+      (vector_f : Invalidation.std_vector_function) astate =
     let* astate, array_address =
       GenericArrayBackedCollection.eval path NoAccess location vector astate
     in
+    let astate = release_what_elements_own model_data array_address astate in
     let astate =
       match vector_f with
       | Clear ->
@@ -2050,13 +2173,13 @@ module Vector = struct
 
 
   let invalidate_references vector_f vector : model_no_non_disj =
-   fun {path; location} astate ->
+   fun ({path; location} as model_data) astate ->
     let event =
       Hist.call_event path location
         (Format.asprintf "%a()" Invalidation.pp_std_vector_function vector_f)
     in
     let<+> astate =
-      reallocate_internal_array path (Hist.single_event event) vector vector_f location astate
+      reallocate_internal_array model_data (Hist.single_event event) vector vector_f astate
     in
     astate
 
@@ -2375,7 +2498,7 @@ module Vector = struct
 
 
   let reserve_storage vector (requested : _ FuncArg.t) : model_no_non_disj =
-   fun {path; location} astate ->
+   fun ({path; location} as model_data) astate ->
     let capacity = capacity_lower_bound vector astate in
     (* Other vector models can understate size (notably initializer-list construction). Do not
        prove a no-op from an arithmetic result or establish a growth bound on an untracked size. *)
@@ -2395,7 +2518,7 @@ module Vector = struct
     else
       let hist = Hist.single_call path location "std::vector::reserve()" in
       let<+> astate =
-        reallocate_internal_array path hist vector Reserve location astate
+        reallocate_internal_array model_data hist vector Reserve astate
         >>| AddressAttributes.std_vector_reserve (fst vector)
       in
       let bound =
@@ -2715,7 +2838,8 @@ module Vector = struct
         finish astate non_disj
 
 
-  let reallocate_unless_reserved ?size path location vector vector_f ~desc astate =
+  let reallocate_unless_reserved ?size ({path; location} as model_data) vector vector_f ~desc astate
+      =
     match vector_f with
     | None ->
         Ok astate
@@ -2751,9 +2875,9 @@ module Vector = struct
                forgotten below, so a later reserve cannot silently rely on skipped growth. *)
             Ok astate
           else
-            reallocate_internal_array path
+            reallocate_internal_array model_data
               (Hist.single_call path location desc)
-              vector vector_f location astate
+              vector vector_f astate
         in
         (* Write even when the callee has no bound: a caller's bound must not survive unsupported
            summary growth. Successful reallocation establishes capacity >= the resulting size. *)
@@ -2829,10 +2953,10 @@ module Vector = struct
 
 
   let push_back_common ?value vector ~vector_f ~desc : model_no_non_disj =
-   fun {path; location; callee_procname; ret= ret_id, _} astate ->
+   fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
     let<*> astate, pushed = read_pushed_value path location callee_procname value astate in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
-    let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
+    let<*> astate = reallocate_unless_reserved model_data vector vector_f ~desc astate in
     let<++> astate = write_last_element path location vector pushed astate in
     PulseOperations.write_id ret_id
       (fst vector, Hist.add_call path location desc (snd vector))
@@ -2871,7 +2995,7 @@ module Vector = struct
           let<**> astate =
             GenericArrayBackedCollection.increase_size path location vector ~desc astate
           in
-          let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
+          let<*> astate = reallocate_unless_reserved model_data vector vector_f ~desc astate in
           let<**> astate, last = last_index path location vector astate in
           let<*> astate, array =
             GenericArrayBackedCollection.eval path Read location vector astate
@@ -3111,7 +3235,7 @@ module Vector = struct
 
 
   let emplace_back_no_ctor vector args ~desc : model_no_non_disj =
-   fun {path; location; callee_procname; ret= ret_id, _} astate ->
+   fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
     let<*> astate, pushed =
       match args with
       | [value] ->
@@ -3120,9 +3244,7 @@ module Vector = struct
           Ok (astate, None)
     in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
-    let<*> astate =
-      reallocate_unless_reserved path location vector (Some EmplaceBack) ~desc astate
-    in
+    let<*> astate = reallocate_unless_reserved model_data vector (Some EmplaceBack) ~desc astate in
     let<**> astate = write_last_element path location vector pushed astate in
     (* [pushed] is [None] exactly when nothing above tied anything, which for a class element is
        always *)
@@ -3145,7 +3267,7 @@ module Vector = struct
 
 
   let resize vector (requested : _ FuncArg.t) : model_no_non_disj =
-   fun {path; location} astate ->
+   fun ({path; location} as model_data) astate ->
     let size = requested.arg_payload in
     let astate =
       if is_integer_literal requested.exp then astate else record_capacity vector None astate
@@ -3163,8 +3285,7 @@ module Vector = struct
       |> SatUnsat.sat |> Option.is_some
     in
     let<*> astate =
-      if may_grow then
-        reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
+      if may_grow then reallocate_unless_reserved ~size model_data vector (Some Resize) ~desc astate
       else Ok astate
     in
     let<+> astate =

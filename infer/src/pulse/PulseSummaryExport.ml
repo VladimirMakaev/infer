@@ -1772,6 +1772,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | StdVectorCapacity _
   | AbsentFromContainer
   | OwnershipTransferred _
+  | ElementsDestroyed _
   | CppLifetimeBegun
   | FileDescriptorOwnershipTransferred _
   | FailureOutcome _

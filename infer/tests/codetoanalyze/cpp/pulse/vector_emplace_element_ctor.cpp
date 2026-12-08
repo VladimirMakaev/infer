@@ -76,11 +76,9 @@ void local_emplace_back_raw_vector_bad() {
 
 void plain_new_leak_bad() { new T(9); }
 
-// KNOWN LIMITATION, a different root cause and not this model's to fix: a local
-// vector<unique_ptr<T>> frees its elements when it dies, but the vector's
-// destructor invalidates the storage without running the elements' destructors,
-// so the allocation still reads as unreachable. Recorded rather than hidden.
-void FP_local_emplace_back_unique_ptr_ok() {
+// A local vector<unique_ptr<T>> frees its elements when it dies, including one
+// built from a raw pointer by a constructor that is not modelled.
+void local_emplace_back_unique_ptr_ok() {
   std::vector<std::unique_ptr<T>> v;
   v.emplace_back(new T(10));
 }

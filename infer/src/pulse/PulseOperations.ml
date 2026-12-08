@@ -331,6 +331,41 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+let release_destroyed_elements call hist storage astate =
+  let attr = Attribute.ElementsDestroyed (call, hist) in
+  let astate = AbductiveDomain.transfer_ownership ~only:Attribute.is_cpp_new storage astate in
+  (* a caller reaches from [storage] what was below it in the precondition; a value of the
+     precondition that the release reached only through an edge created here, such as a pointer the
+     caller handed over and this procedure moved into an element, is tagged too *)
+  let pre_values =
+    let roots =
+      AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+        (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+        astate Seq.empty
+    in
+    AbductiveDomain.reachable_addresses_from roots astate `Pre
+  in
+  let reachable_in_pre =
+    AbductiveDomain.reachable_addresses_from (Seq.return storage) astate `Pre
+  in
+  let is_pre_edge src access dest =
+    Memory.exists_edge ~pre_or_post:`Pre src astate ~f:(fun (access', (dest', _)) ->
+        Access.equal access access' && AbstractValue.equal dest dest' )
+  in
+  AbstractValue.Set.fold
+    (fun src astate ->
+      Memory.fold_edges src astate ~init:astate ~f:(fun astate (access, (dest, _)) ->
+          if
+            AbstractValue.Set.mem dest pre_values
+            && (not (AbstractValue.Set.mem dest reachable_in_pre))
+            && not (is_pre_edge src access dest)
+          then AddressAttributes.add_one dest attr astate
+          else astate ) )
+    (AbductiveDomain.reachable_addresses_from (Seq.return storage) astate `Post)
+    astate
+  |> AddressAttributes.add_one storage attr
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =

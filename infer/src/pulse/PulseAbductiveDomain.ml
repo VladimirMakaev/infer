@@ -2725,15 +2725,26 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
 
 (** An unknown callee that receives the ownership of what [x] reaches releases this procedure from
     the obligation to free it, and nothing more: the values stay as they were and no write is
-    recorded. The dual of [apply_unknown_effect], which also havocs. *)
-let transfer_ownership x astate =
+    recorded. The dual of [apply_unknown_effect], which also havocs. With [only], just the
+    allocations of the allocators it accepts are released. *)
+let transfer_ownership ?only x astate =
   let x = CanonValue.canon' astate x in
   let post = (astate.post :> BaseDomain.t) in
+  let is_released addr attrs =
+    match only with
+    | None ->
+        true
+    | Some only ->
+        BaseAddressAttributes.get_allocation addr attrs
+        |> Option.exists ~f:(fun (allocator, _) -> only allocator)
+  in
   let attrs =
     GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:post.attrs
       ~already_visited:CanonValue.Set.empty
       ~f:(fun attrs addr _edges ->
-        Continue (BaseAddressAttributes.remove_allocation_attr addr attrs) )
+        Continue
+          ( if is_released addr attrs then BaseAddressAttributes.remove_allocation_attr addr attrs
+            else attrs ) )
       ~finish:Fn.id
     |> snd
   in

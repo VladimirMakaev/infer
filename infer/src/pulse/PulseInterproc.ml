@@ -1312,6 +1312,13 @@ let apply_unknown_effects call_state =
      PulseOperations.forget_file_descriptors_passed_by_value [(addr_caller, StdTyp.int)] astate )
     |> Option.value ~default:astate
   in
+  (* the callee destroyed elements it did not know of, which the caller may *)
+  let release_destroyed_elements addr_callee attrs astate =
+    (let* call, hist = Attributes.get_elements_destroyed attrs in
+     let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
+     PulseOperations.release_destroyed_elements call hist addr_caller astate )
+    |> Option.value ~default:astate
+  in
   let overwrite_contents addr_callee attrs astate =
     (let* hist = Attributes.get_contents_overwritten attrs in
      let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
@@ -1339,6 +1346,7 @@ let apply_unknown_effects call_state =
         |> Option.value ~default:astate
         |> transfer_ownership addr_callee attrs
         |> transfer_file_descriptor_ownership addr_callee attrs
+        |> release_destroyed_elements addr_callee attrs
         |> overwrite_contents addr_callee attrs )
       (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs call_state.astate
   in

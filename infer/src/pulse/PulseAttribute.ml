@@ -354,6 +354,12 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ElementsDestroyed of CallEvent.t * ValueHistory.t
+      (* [v -> ElementsDestroyed (call, hist)] records that [call] destroyed every element of
+         the container storage at [v], elements whose destruction deletes everything they
+         reach, so the memory [new] allocated below [v] is no longer this procedure's to free.
+         Callers redo it, as they know elements the callee does not. Appended to preserve
+         existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -361,6 +367,8 @@ module Attribute = struct
   let to_rank = Variants.to_rank
 
   let file_descriptor_ownership_transferred_rank = Variants.filedescriptorownershiptransferred.rank
+
+  let elements_destroyed_rank = Variants.elementsdestroyed.rank
 
   let failure_outcome_rank = Variants.failureoutcome.rank
 
@@ -578,6 +586,8 @@ module Attribute = struct
           ValueHistory.pp hist
     | OwnershipTransferred (call, hist) ->
         F.fprintf f "OwnershipTransferred(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
+    | ElementsDestroyed (call, hist) ->
+        F.fprintf f "ElementsDestroyed(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnknownEffect (call, hist) ->
         F.fprintf f "UnknownEffect(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnreachableAt location ->
@@ -645,6 +655,7 @@ module Attribute = struct
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
+    | ElementsDestroyed _
     | CppLifetimeBegun
     | UnknownEffect _
     | UnreachableAt _
@@ -705,6 +716,7 @@ module Attribute = struct
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
+    | ElementsDestroyed _
     | CppLifetimeBegun
     | UnknownEffect _
     | WrittenTo _ ->
@@ -765,6 +777,7 @@ module Attribute = struct
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
+    | ElementsDestroyed _
     | UnknownEffect _
     | UnreachableAt _
     | UsedAsBranchCond _
@@ -858,6 +871,8 @@ module Attribute = struct
         FileDescriptorOwnershipTransferred (call, add_call_to_history hist)
     | OwnershipTransferred (call, hist) ->
         OwnershipTransferred (call, add_call_to_history hist)
+    | ElementsDestroyed (call, hist) ->
+        ElementsDestroyed (call, add_call_to_history hist)
     | UnknownEffect (call, hist) ->
         UnknownEffect (call, add_call_to_history hist)
     | StdVectorErased trace ->
@@ -953,6 +968,24 @@ module Attribute = struct
         false
 
 
+  let is_cpp_new allocator =
+    match allocator with
+    | CppNew | CppNewArray ->
+        true
+    | Awaitable
+    | HackBuilderResource _
+    | CMalloc
+    | CustomMalloc _
+    | CRealloc
+    | CustomRealloc _
+    | ObjCAlloc
+    | JavaResource _
+    | CSharpResource _
+    | FileDescriptor _
+    | SwiftAlloc ->
+        false
+
+
   let filter_unreachable subst f_keep attr =
     let filter_aux things ~get_addr ~set_addr =
       let module Hashtbl = Stdlib.Hashtbl in
@@ -1032,6 +1065,7 @@ module Attribute = struct
       | Uninitialized _
       | FileDescriptorOwnershipTransferred _
       | OwnershipTransferred _
+      | ElementsDestroyed _
       | UnknownEffect _
       | UnreachableAt _
       | UsedAsBranchCond _
@@ -1387,6 +1421,11 @@ module Attributes = struct
     get_by_rank Attribute.file_descriptor_ownership_transferred_rank
       ~dest:(function[@warning "-partial-match"]
         | FileDescriptorOwnershipTransferred (call, hist) -> (call, hist) )
+
+
+  let get_elements_destroyed =
+    get_by_rank Attribute.elements_destroyed_rank ~dest:(function[@warning "-partial-match"]
+        | ElementsDestroyed (call, hist) -> (call, hist) )
 
 
   let get_contents_overwritten =
