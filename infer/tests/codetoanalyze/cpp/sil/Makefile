@@ -6,6 +6,7 @@
 TESTS_DIR=../../..
 
 SOURCES = $(sort $(wildcard *.cpp))
+HEADERS = $(sort $(wildcard *.h))
 
 include $(TESTS_DIR)/base.make
 
@@ -13,20 +14,31 @@ include $(TESTS_DIR)/base.make
 
 default: test
 
-# We copy the source file to a temporary directory before capture so that
-# --dump-textual writes <name>.sil there instead of overwriting the committed
-# .sil file in the source directory. That directory is also the project root, so
-# the dump's .source_file names the file relative to it, the same on every run.
+# We copy the source file, and the headers the sources include, to a temporary
+# directory before capture so that --dump-textual writes <name>.sil there instead
+# of overwriting the committed .sil file in the source directory. That directory
+# is also the project root, so the dump's .source_file names the file relative to
+# it, the same on every run.
 #
 # Lambda class names include a hash of the source path. Since we copy files to
 # a temp directory, the hash changes between runs. We normalize by replacing
 # the 8-char hex hash suffix with HASH.
-%.test.sil: %.cpp normalize_lambda.sh
+#
+# The dumped file must also be what the capture stores: the textual exported from
+# the capture's database, with --dump-textual and with --store-textual alike, is
+# compared with it byte for byte.
+%.test.sil: %.cpp $(HEADERS) normalize_lambda.sh
 	$(QUIET)$(call silent_on_success,Testing infer/clang textual in $(TEST_REL_DIR),\
 	  tmpdir=$$(mktemp -d) && \
-	  cp $< $$tmpdir/ && \
-	  $(INFER_BIN) capture --dump-textual --project-root $$tmpdir -- \
+	  cp $< $(HEADERS) $$tmpdir/ && \
+	  $(INFER_BIN) capture --dump-textual --project-root $$tmpdir -o $$tmpdir/dump-out -- \
 	    clang -x c++ -std=c++17 -c $$tmpdir/$< && \
+	  $(INFER_BIN) debug --export-textual $$tmpdir/dump-db -o $$tmpdir/dump-out && \
+	  cmp $$tmpdir/$*.sil $$tmpdir/dump-db/$*.sil && \
+	  $(INFER_BIN) capture --store-textual --project-root $$tmpdir -o $$tmpdir/store-out -- \
+	    clang -x c++ -std=c++17 -c $$tmpdir/$< && \
+	  $(INFER_BIN) debug --export-textual $$tmpdir/store-db -o $$tmpdir/store-out && \
+	  cmp $$tmpdir/$*.sil $$tmpdir/store-db/$*.sil && \
 	  bash normalize_lambda.sh < $$tmpdir/$*.sil > $*.test.sil && \
 	  rm -rf $$tmpdir)
 

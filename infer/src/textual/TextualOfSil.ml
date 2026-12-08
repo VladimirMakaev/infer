@@ -3318,9 +3318,5 @@ let from_sil ~lang ?sil_source_file ?(show_location = false) ~filename tenv cfg 
 
 let from_java ~filename tenv cfg = from_sil ~lang:Java ~show_location:true ~filename tenv cfg
 
-let from_c source_file filename tenv cfg =
-  from_sil ~lang:C ~sil_source_file:source_file ~show_location:true ~filename tenv cfg
-
-
 let to_string ~lang ?sil_source_file ?load_attributes ~filename tenv cfg =
   to_string_opt ~lang ?sil_source_file ?load_attributes ~show_location:true ~filename tenv cfg

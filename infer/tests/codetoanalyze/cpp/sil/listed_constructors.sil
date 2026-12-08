@@ -1,0 +1,37 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "listed_constructors.cpp" @?
+
+declare .plain_name = "Counter" .access = "public" Counter.`Counter{9131640375134339874}`(this: *Counter, start: int) : void
+
+declare .plain_name = "~Counter" .access = "public" Counter.`~Counter(6831482761517033628)`(this: *Counter) : void
+
+declare .plain_name = "incr" Counter.`incr(1581941121968434350)`(*Counter) : void
+
+type Counter = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" .source_file = "counter.h" .no_move_operations {
+n_: int}
+
+define .source_file = "counter.h" .plain_name = "incr" .access = "public" Counter.`incr(1581941121968434350)`(this: *Counter) : void { @[15:3]
+  #node_3 .stmt = "UnaryOperator": @[15:17]
+      n0:*Counter = load &this @[15:17]
+      n1:int = load n0.Counter.n_ @[15:17]
+      store n0.Counter.n_ <- __sil_plusa_int(n1, 1):int @[15:17]
+      ret null @[15:17]
+      
+} @[15:23]
+
+define .plain_name = "incr_counter" `incr_counter{2942683002072307801}`(c: *Counter) : void { @[14:1]
+  #node_3 .stmt = "Call", "_fun_Counter::incr": @[14:33]
+      n0:*Counter = load &c @[14:33]
+      _:Counter = load n0 @[14:33]
+      n2 = Counter.`incr(1581941121968434350)`(n0) @[14:33]
+      ret null @[14:33]
+      
+} @[14:44]
+

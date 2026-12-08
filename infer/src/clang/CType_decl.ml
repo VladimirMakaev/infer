@@ -590,6 +590,16 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
       false
 
 
+(* the constructors and destructors listed in the tenv entries of C++ classes, for the Textual
+   export (see [take_listed_constructors_and_destructors]) *)
+let listed_constructors_and_destructors : (Clang_ast_t.decl * Procname.t) list ref = ref []
+
+let take_listed_constructors_and_destructors () =
+  let listed = List.rev !listed_constructors_and_destructors in
+  listed_constructors_and_destructors := [] ;
+  listed
+
+
 let rec get_struct_fields tenv ?cxx_record_decl_info decl =
   let open Clang_ast_t in
   let decl_list = get_struct_decls decl in
@@ -916,12 +926,13 @@ and get_struct_methods struct_decl tenv =
   in
   List.filter_map decls ~f:(fun decl ->
       match decl with
-      | FunctionDecl _
-      | CXXMethodDecl _
-      | CXXConstructorDecl _
-      | CXXConversionDecl _
-      | CXXDestructorDecl _
-      | ObjCMethodDecl _ ->
+      | CXXConstructorDecl _ | CXXDestructorDecl _ ->
+          let procname = procname_from_decl ~tenv decl in
+          if Config.store_textual || Config.dump_textual then
+            listed_constructors_and_destructors :=
+              (decl, procname) :: !listed_constructors_and_destructors ;
+          Some procname
+      | FunctionDecl _ | CXXMethodDecl _ | CXXConversionDecl _ | ObjCMethodDecl _ ->
           Some (procname_from_decl ~tenv decl)
       | _ ->
           None )

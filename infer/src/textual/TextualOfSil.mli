@@ -7,12 +7,6 @@
 
 open! IStd
 
-val from_c : SourceFile.t -> string -> Tenv.t -> Cfg.t -> unit
-(** generate a .sil (named [filename]) file from the source file, containing all the functions and
-    type declarations in the given cfg. Procedures that use a construct Textual cannot express are
-    printed as declarations; if the conversion fails anyway, the failure is logged and no file is
-    written. *)
-
 val from_java : filename:string -> Tenv.t -> Cfg.t -> unit
 (** generate a .sil file with name [filename] containing all the functions in the given cfg (Java)
 *)
