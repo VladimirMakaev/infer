@@ -21,10 +21,11 @@ struct T {
 // The model used to store the argument as if it were already the element, and
 // for a class element `read_pushed_value` ties nothing at all, so whatever the
 // argument owned was left with no owner and read as a leak. Now the element's
-// real constructor runs when it is captured, and when it is not -- libc++ never
-// exposes unique_ptr's pointer-constructor to the frontend -- the argument is
-// at least kept reachable from the vector, which is what an unmodelled
-// container already gets.
+// real constructor runs when it is captured; libc++ never exposes unique_ptr's
+// pointer-constructor to the frontend, so a unique_ptr element is built with the
+// unique_ptr models instead, and for any other uncaptured constructor the
+// argument is at least kept reachable from the vector, which is what an
+// unmodelled container already gets.
 void emplace_back_new_ok(std::vector<std::unique_ptr<T>>& v) {
   v.emplace_back(new T(1));
 }
@@ -76,22 +77,42 @@ void local_emplace_back_raw_vector_bad() {
 
 void plain_new_leak_bad() { new T(9); }
 
-// KNOWN LIMITATION, a different root cause and not this model's to fix: a local
-// vector<unique_ptr<T>> frees its elements when it dies, but the vector's
-// destructor invalidates the storage without running the elements' destructors,
-// so the allocation still reads as unreachable. Recorded rather than hidden.
-void FP_local_emplace_back_unique_ptr_ok() {
+// A local vector<unique_ptr<T>> frees its elements when it dies: its
+// destructor runs each element's destructor, which deletes what the element
+// owns. This needs the element to be a unique_ptr that owns the new'd object,
+// rather than the new'd pointer itself.
+void local_emplace_back_unique_ptr_ok() {
   std::vector<std::unique_ptr<T>> v;
   v.emplace_back(new T(10));
 }
 
-// KNOWN LIMITATION: unique_ptr::release() hands ownership back out, and
-// dropping it is a real leak, but release() is not modelled so nothing tracks
-// it. The old model did report here -- at the emplace_back line, "memory
-// becomes unreachable", i.e. for the wrong reason and before the release even
-// happened -- so this is not a true positive that was lost.
-void FN_emplace_back_then_release_bad(std::vector<std::unique_ptr<T>>& v) {
+// unique_ptr::release() hands ownership back out, and dropping the pointer it
+// returns is a real leak. The element is built with the unique_ptr models even
+// though libc++ does not expose the pointer constructor, so the new'd object is
+// the element's owned pointer and release() returns it.
+void emplace_back_then_release_bad(std::vector<std::unique_ptr<T>>& v) {
   v.emplace_back(new T(11));
+  T* p = v.back().release();
+  (void)p;
+}
+
+void emplace_back_then_release_delete_ok(std::vector<std::unique_ptr<T>>& v) {
+  v.emplace_back(new T(12));
+  T* p = v.back().release();
+  delete p;
+}
+
+void emplace_back_then_get_ok(std::vector<std::unique_ptr<T>>& v) {
+  v.emplace_back(new T(13));
+  T* p = v.back().get();
+  (void)p;
+}
+
+// the same leak when the element's constructor is captured (a unique_ptr
+// temporary is moved in): reported with or without the change
+void emplace_back_unique_ptr_temporary_then_release_bad(
+    std::vector<std::unique_ptr<T>>& v) {
+  v.emplace_back(std::unique_ptr<T>(new T(14)));
   T* p = v.back().release();
   (void)p;
 }
