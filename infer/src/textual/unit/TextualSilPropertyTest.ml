@@ -3217,15 +3217,6 @@ module Known = struct
         ; member= "type: Struct.t.statics / length"
         ; values= (fun _ b -> starts "0, " b)
         ; where= anywhere }
-      ; { task= "textual_pt_j1_java_formal_names"
-        ; generators= ["Java"]
-        ; member=
-            "declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.name"
-        ; values=
-            (fun a b ->
-              (String.equal a "this" || String.is_substring a ~substring:"_arg_")
-              && (starts "__arg" b || starts Pvar.unnamed_param_prefix b) )
-        ; where= anywhere }
       ; (* the declaration's .reference result qualifier goes to its calls, not to it *)
         { task= "textual_pt_c7_decl_ref_result"
         ; generators= clang
@@ -3497,7 +3488,6 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_fields_java] type: Struct.t.class_info (55 programs)
       [textual_java_class_decls] type: Struct.t.fields / length (170 programs)
       [textual_java_class_decls] type: Struct.t.statics / length (138 programs)
-      [textual_pt_j1_java_formal_names] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.name (164 programs)
       [textual_pt_j3_java_start_exn] define: Procdesc.t.nodes / Procdesc.Node.t.exn / length (200 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (74 programs)
     Objective-C: 0 of 200 programs read back the same; every other member is the same but:

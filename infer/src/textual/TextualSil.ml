@@ -2894,13 +2894,28 @@ module ProcDescBridge = struct
      other formals are positional. The thread-safety capabilities of a declared procedure name its
      formals ([AcquireCapability("mu")] is the formal [mu], or [this->mu]). As for a definition
      (ClangParameterNames), a C/C++ source parameter is named with its index among them, as clang
-     does. *)
+     does. A Java method without a body has the names the Java frontend gives it from its signature
+     (JTrans.formals_from_signature): [this] for the receiver of an instance method, then
+     [<method>_arg_<k>] for the k-th other formal. *)
   let declared_formal_names lang decls_env (procdecl : ProcDecl.t) ~unnamed : Mangled.t list =
+    let sourcefile = TextualDecls.source_file decls_env in
     let is_instance_method =
       Lang.is_c lang
-      &&
-      let sourcefile = TextualDecls.source_file decls_env in
-      is_cpp_instance_method (ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl) procdecl
+      && is_cpp_instance_method (ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl) procdecl
+    in
+    let java_formal_name =
+      if Lang.equal lang Java then
+        match ProcDeclBridge.to_sil ~decls_env lang sourcefile procdecl with
+        | SilProcname.Java java ->
+            let method_name = SilProcname.Java.get_method java in
+            let receivers = if SilProcname.Java.is_static java then 0 else 1 in
+            Some
+              (fun i ->
+                if i < receivers then Mangled.from_string "this"
+                else Mangled.from_string (F.asprintf "%s_arg_%d" method_name (i - receivers)) )
+        | _ ->
+            None
+      else None
     in
     List.foldi (Option.value procdecl.formals_types ~default:[]) ~init:(0, [])
       ~f:(fun i (index, names) ({attributes} : Typ.annotated) ->
@@ -2909,9 +2924,14 @@ module ProcDescBridge = struct
             (index + 1, Mangled.mangled name (Int.to_string index) :: names)
         | Some name ->
             (index, Mangled.from_string name :: names)
-        | None ->
-            if Int.equal i 0 && is_instance_method then (index, Mangled.from_string "this" :: names)
-            else (index + 1, Mangled.from_string (unnamed i) :: names) )
+        | None -> (
+          match java_formal_name with
+          | Some name ->
+              (index + 1, name i :: names)
+          | None ->
+              if Int.equal i 0 && is_instance_method then
+                (index, Mangled.from_string "this" :: names)
+              else (index + 1, Mangled.from_string (unnamed i) :: names) ) )
     |> snd |> List.rev
 
 

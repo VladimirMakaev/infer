@@ -100,3 +100,126 @@ let%expect_test "a procedure without a body is declared with the names of its fo
   |> List.filter ~f:(String.is_prefix ~prefix:"declare")
   |> List.iter ~f:print_endline ;
   [%expect {| declare lock_mutex(mu: *Mutex, count: int) : void |}]
+
+
+(* A Java method without a body (native, abstract, or a callee of another class) has the formals
+   the Java frontend gives it from its signature (JTrans.formals_from_signature): [this] for the
+   receiver of an instance method, then [<method>_arg_<k>]. The declaration writes no names: they
+   follow from the procname, and read back as the frontend gives them. *)
+let java_sourcefile = SourceFile.create ~check_abs_path:false "C.java"
+
+let class_c = Typ.Name.Java.from_string "C"
+
+let java_object = Typ.mk_ptr (Typ.mk_struct (Typ.Name.Java.from_string "java.lang.Object"))
+
+let receiver = Typ.mk_ptr (Typ.mk_struct class_c)
+
+let add_java_declared cfg ?(native = false) ?(abstract = false) ?(exceptions = []) ~kind ~ret
+    method_name parameters =
+  let pname =
+    Procname.make_java ~class_name:class_c
+      ~return_type:
+        (if String.equal method_name Procname.Java.constructor_method_name then None else Some ret)
+      ~method_name ~parameters ~kind
+  in
+  let receivers =
+    match kind with Procname.Java.Non_Static -> [("this", receiver)] | Procname.Java.Static -> []
+  in
+  let formals =
+    receivers @ List.mapi parameters ~f:(fun k typ -> (F.asprintf "%s_arg_%d" method_name k, typ))
+  in
+  let attrs =
+    { (ProcAttributes.default java_sourcefile pname) with
+      is_defined= false
+    ; is_native= native
+    ; is_abstract= abstract
+    ; exceptions
+    ; formals=
+        List.map formals ~f:(fun (name, typ) -> (Mangled.from_string name, typ, Annot.Item.empty))
+    ; ret_type= ret }
+  in
+  Cfg.create_proc_desc cfg attrs |> ignore
+
+
+let java_declared () =
+  let cfg = Cfg.create () in
+  add_java_declared cfg ~native:true ~kind:Static ~ret:(Typ.mk (Tfloat FDouble)) "ext"
+    [StdTyp.float; StdTyp.float] ;
+  add_java_declared cfg ~native:true ~kind:Non_Static ~ret:StdTyp.void "inst" [StdTyp.int] ;
+  add_java_declared cfg ~exceptions:["java.io.IOException"] ~kind:Non_Static ~ret:StdTyp.void
+    Procname.Java.constructor_method_name [StdTyp.int; java_object] ;
+  add_java_declared cfg ~abstract:true ~exceptions:["java.io.IOException"] ~kind:Non_Static
+    ~ret:java_object "abs" [java_object] ;
+  add_java_declared cfg ~native:true ~kind:Static ~ret:StdTyp.void "none" [] ;
+  cfg
+
+
+let read_back_java text =
+  let textual_file = Textual.SourceFile.create "C.sil" in
+  match TextualParser.parse_string textual_file text with
+  | Error _ ->
+      print_endline "syntax error" ;
+      Cfg.create ()
+  | Ok module_ -> (
+    match TextualParser.TextualFile.translate_keeping_procs textual_file module_ with
+    | Error (_, errs) ->
+        List.iter errs ~f:(fun err ->
+            print_endline
+              ("rejected: " ^ String.strip (TextualParser.error_to_string textual_file err)) ) ;
+        Cfg.create ()
+    | Ok {sil= {cfg}} ->
+        cfg )
+
+
+(* a name a Java declaration writes is kept; only the formals it does not name are derived *)
+let%expect_test "a Java declaration keeps the names it writes" =
+  print_declared_formals
+    (read_back_java
+       {|
+.source_language = "Java"
+
+type C = {}
+
+declare .native C.both(this: *C, count: int, int) : void
+
+declare .static .native C.first(left: float, float) : void
+|} ) ;
+  [%expect {|
+    both(this, count, both_arg_1)
+    first(left, first_arg_1)
+    |}]
+
+
+let%expect_test "a Java declaration's formals read back with the names the Java frontend gives them"
+    =
+  let cfg = java_declared () in
+  let text =
+    TextualOfSil.to_string ~lang:Java ~filename:"C.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  String.split_lines text
+  |> List.filter ~f:(String.is_prefix ~prefix:"declare")
+  |> List.iter ~f:print_endline ;
+  print_endline "-- native" ;
+  print_declared_formals cfg ;
+  print_endline "-- read back" ;
+  print_declared_formals (read_back_java text) ;
+  [%expect
+    {|
+    declare .throws = "java.io.IOException" C.__sil_java_constructor_I_java::lang::Object(*C, int, *java::lang::Object) : void
+    declare .throws = "java.io.IOException" C.abs_java::lang::Object(*C, *java::lang::Object) : *java::lang::Object
+    declare .static .native C.ext_F_F(float, float) : float<double>
+    declare .native C.inst_I(*C, int) : void
+    declare .static .native C.none() : void
+    -- native
+    <init>(this, <init>_arg_0, <init>_arg_1)
+    abs(this, abs_arg_0)
+    ext(ext_arg_0, ext_arg_1)
+    inst(this, inst_arg_0)
+    none()
+    -- read back
+    <init>(this, <init>_arg_0, <init>_arg_1)
+    abs(this, abs_arg_0)
+    ext(ext_arg_0, ext_arg_1)
+    inst(this, inst_arg_0)
+    none()
+    |}]
