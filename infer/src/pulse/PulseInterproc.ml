@@ -584,7 +584,93 @@ let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
                    and both models invalidate a value they create rather than one passed in *)
                 false )
         in
-        let observable v = in_pre v || in_post v || invalidated v in
+        let in_footprint v = in_pre v || in_post v in
+        let observable v = in_footprint v || invalidated v in
+        let callee_pre_heap = call_state.callee_pre.BaseDomain.heap in
+        (* [array] is the internal array of a [std::vector] that a single-element [erase] erased
+           from, and in the caller the erased element is provably its first, so the erase
+           invalidated the references to every element. In general an [erase] whose position is
+           unknown to the callee invalidates every element it cannot place before that position,
+           and so would the caller. *)
+        let erased_from_start array =
+          (* a summary keeps a constant index only as a term equality, so ask the caller, which
+             has the callee's arithmetic by now *)
+          let is_zero_in_caller index =
+            to_caller_value call_state index
+            |> Option.exists ~f:(fun (index_caller, _) ->
+                PulseArithmetic.is_known_zero call_state.astate index_caller )
+          in
+          let first_element edges =
+            UnsafeMemory.Edges.fold edges ~init:None ~f:(fun found (access, (dest, _)) ->
+                match (found, (access : Access.t)) with
+                | None, ArrayAccess (_, index) when is_zero_in_caller index ->
+                    Some dest
+                | _ ->
+                    found )
+          in
+          (let open IOption.Let_syntax in
+           let* position, _ =
+             UnsafeMemory.find_edge_opt array
+               (FieldAccess PulseOperations.ModeledField.vector_erased_position)
+               call_state.callee_post.BaseDomain.heap
+           in
+           let* first = UnsafeMemory.find_opt array callee_pre_heap >>= first_element in
+           let* first_caller, _ = to_caller_value call_state first in
+           let+ position_caller, _ = to_caller_value call_state position in
+           PulseArithmetic.prune_binop ~negated:false Binop.Lt
+             (Formula.AbstractValueOperand first_caller)
+             (Formula.AbstractValueOperand position_caller) call_state.astate
+           |> SatUnsat.sat |> Option.is_none )
+          |> Option.value ~default:false
+        in
+        (* Applying the summary invalidates the caller's elements of every array the callee erased
+           from, see [elements_of_reallocated_arrays], and that is exact only for the arrays erased
+           from their first element. An array neither known to the caller nor in the callee's pre
+           was created by the callee, and the caller has no elements of it. *)
+        let every_erase_from_start () =
+          let in_callee_pre v =
+            UnsafeMemory.mem v callee_pre_heap
+            || UnsafeMemory.exists
+                 (fun _ edges ->
+                   UnsafeMemory.Edges.exists edges ~f:(fun (_, (dest, _)) ->
+                       AbstractValue.equal dest v ) )
+                 callee_pre_heap
+          in
+          UnsafeAttributes.fold
+            (fun array attrs all ->
+              all
+              && ( Option.is_none (Attributes.get_std_vector_erased attrs)
+                 || (Option.is_none (to_caller_value call_state array) && not (in_callee_pre array))
+                 || erased_from_start array ) )
+            call_state.callee_post.BaseDomain.attrs true
+        in
+        (* [v] is an element that an [erase] invalidated, of an array erased from its first element,
+           and so are all the other arrays the callee erased from: what the summary says about [v]
+           then holds whichever element [v] is, and applying it invalidates no valid element *)
+        let erased_from_array_start v =
+          match
+            UnsafeAttributes.find_opt v call_state.callee_post.BaseDomain.attrs
+            |> Option.bind ~f:Attributes.get_invalid
+          with
+          | Some (StdVector Erase, _) ->
+              let is_element_edge (access, (dest, _)) =
+                match (access : Access.t) with
+                | ArrayAccess _ ->
+                    AbstractValue.equal dest v
+                | FieldAccess _ | Dereference ->
+                    false
+              in
+              UnsafeMemory.fold
+                (fun src edges found ->
+                  if Option.is_none found && UnsafeMemory.Edges.exists edges ~f:is_element_edge then
+                    Some src
+                  else found )
+                callee_pre_heap None
+              |> Option.exists ~f:erased_from_start
+              && every_erase_from_start ()
+          | _ ->
+              false
+        in
         if
           (* [addr_caller] corresponds to several values in the callee, see if that's a problem for
              applying the pre-condition, i.e. if telling the two values apart can change the
@@ -601,6 +687,23 @@ let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
           match (LazyHeapPath.force path, LazyHeapPath.force path') with
           | Some path, Some path' ->
               `AliasFound (add_alias ~current_head:path' ~new_elem:path call_state)
+          | _
+            when (not (in_footprint addr_callee && in_footprint addr_callee'))
+                 && List.for_all [addr_callee; addr_callee'] ~f:(fun v ->
+                     in_footprint v || erased_from_array_start v ) ->
+              (* No specialization can express this alias, because a path goes through an array
+                 index: a callee that reads element [i] of a vector and then erases [begin() + i],
+                 called with [i = 0], so the erase invalidates element 0 without reading it. One of
+                 the two values is only invalidated, so the callee touched at most one of them as
+                 memory and its pre still holds in the caller. The alias would matter only to find
+                 a use of the invalidated value inside the callee, which needs a specialization;
+                 giving up on the summary would miss that use all the same and lose everything else
+                 the summary says, such as the fields it wrote. Record the equality instead, as
+                 when neither value is observable. Other invalidations keep the contradiction:
+                 applying them under the equality is not known to be exact, e.g. [free(&a[0])]
+                 frees an element address that Pulse does not relate to the allocation of [a]. *)
+              `NoAliasFound
+                (and_aliasing_arith ~addr_callee:addr_callee' ~addr_caller0:addr_caller call_state)
           | _ ->
               (* some path elements are not supported yet, then we gave up with alias specialization *)
               raise_notrace

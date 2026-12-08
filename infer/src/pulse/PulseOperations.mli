@@ -63,6 +63,10 @@ module ModeledField : sig
 
   val vector_search_index : Fieldname.t
 
+  val vector_erased_position : Fieldname.t
+  (** Position of the element a single-element [std::vector::erase] erased, recorded on the internal
+      array it erased from *)
+
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 

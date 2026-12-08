@@ -3187,8 +3187,9 @@ module Vector = struct
 
 
   (** [erase] does not reallocate: the elements before [position] stay where they are and the others
-      are invalidated; a fresh internal array keeps the old and new iterators apart *)
-  let erase_from path location event vector position astate =
+      are invalidated; a fresh internal array keeps the old and new iterators apart. [~single] is
+      for the overload erasing exactly the element at [position]. *)
+  let erase_from ~single path location event vector position astate =
     let* astate, old_array =
       GenericArrayBackedCollection.eval path NoAccess location vector astate
     in
@@ -3218,19 +3219,30 @@ module Vector = struct
             location astate
     in
     let array_edges = Memory.fold_edges (fst old_array) astate ~init:[] ~f:(Fn.flip List.cons) in
-    List.fold array_edges ~init:astate ~f:(fun astate (access, elem) ->
-        match (access : Access.t) with
-        | ArrayAccess (_, index) when is_before_position astate array_edges index position ->
-            Memory.add_edge path new_array access elem location astate
-        | ArrayAccess _ ->
-            PulseOperations.invalidate path
-              (MemoryAccess {pointer= old_array; access; hist_obj_default= snd elem})
-              location (StdVector Erase) elem astate
-        | _ ->
-            astate )
-    (* for the callers, which do not know which of their elements are before [position] *)
-    |> AddressAttributes.add_one (fst old_array)
-         (StdVectorErased (Immediate {location; history= snd old_array}))
+    let astate =
+      List.fold array_edges ~init:astate ~f:(fun astate (access, elem) ->
+          match (access : Access.t) with
+          | ArrayAccess (_, index) when is_before_position astate array_edges index position ->
+              Memory.add_edge path new_array access elem location astate
+          | ArrayAccess _ ->
+              PulseOperations.invalidate path
+                (MemoryAccess {pointer= old_array; access; hist_obj_default= snd elem})
+                location (StdVector Erase) elem astate
+          | _ ->
+              astate )
+      (* for the callers, which do not know which of their elements are before [position] *)
+      |> AddressAttributes.add_one (fst old_array)
+           (StdVectorErased (Immediate {location; history= snd old_array}))
+    in
+    (* and the position itself, so that a caller can still tell when there were none. Only for a
+       single element: this model ignores the end of a range, and a range can be empty, in which
+       case nothing was invalidated whatever its start. *)
+    if single then
+      Memory.add_edge path old_array
+        (FieldAccess PulseOperations.ModeledField.vector_erased_position)
+        (position, snd old_array)
+        location astate
+    else astate
 
 
   let erase ~range vector first iter : model_no_non_disj =
@@ -3248,7 +3260,7 @@ module Vector = struct
       PulseOperations.eval_access path Read location pointer Dereference astate
     in
     let logical_position = GenericArrayBackedCollection.Iterator.vector_index position astate in
-    let<*> astate = erase_from path location event vector position astate in
+    let<*> astate = erase_from ~single:(not range) path location event vector position astate in
     match logical_position with
     | Some (index, _) ->
         let<+> astate =

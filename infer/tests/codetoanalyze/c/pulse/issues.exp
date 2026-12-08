@@ -333,6 +333,7 @@ codetoanalyze/c/pulse/interprocedural.c, read_two_dim_array_in_callee_bad, 3, NU
 codetoanalyze/c/pulse/intrusive_list.c, clear_items_then_null_deref_bad, 3, NULLPTR_DEREFERENCE_LATENT, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/c/pulse/intrusive_list.c, value_of_null_item_bad, 0, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,invalid access occurs here]
 codetoanalyze/c/pulse/intrusive_list.c, FP_copy_named_items_ok, 14, MEMORY_LEAK_C, no_bucket, ERROR, [allocation part of the trace starts here,allocated by `malloc` here,memory becomes unreachable here]
+codetoanalyze/c/pulse/invalidated_alias_summary_fallback.c, FP_free_first_element_return_unchanged_ok, 9, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/c/pulse/issues_abort_execution.c, uninit_continues_execution_bad, 2, PULSE_UNINITIALIZED_VALUE, no_bucket, ERROR, [variable `x` declared here,read to uninitialized value occurs here]
 codetoanalyze/c/pulse/issues_abort_execution.c, uninit_continues_execution_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/c/pulse/issues_abort_execution.c, leak_bad, 2, MEMORY_LEAK_C, no_bucket, ERROR, [allocation part of the trace starts here,allocated by `malloc` here,macro expanded here,memory becomes unreachable here]

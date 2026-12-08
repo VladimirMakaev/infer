@@ -240,6 +240,8 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  let vector_erased_position = Fieldname.make pulse_model_type "__infer_vector_erased_position"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let delegated_release = Fieldname.make pulse_model_type "__infer_model_delegated_release"
