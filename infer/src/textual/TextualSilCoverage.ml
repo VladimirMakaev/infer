@@ -510,7 +510,7 @@ let _sil_if_kind (x : Sil.if_kind) =
 
 let _procdesc_node_prune_node_kind (x : Procdesc.Node.prune_node_kind) =
   match x with
-  | PruneNodeKind_ExceptionHandler (* not-applicable *) ->
+  | PruneNodeKind_ExceptionHandler (* derived *) ->
       ()
   | PruneNodeKind_FalseBranch (* derived *) ->
       ()

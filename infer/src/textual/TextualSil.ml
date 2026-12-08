@@ -2678,11 +2678,17 @@ module NodeBridge = struct
               None )
       with
       | Some (branch, if_kind) ->
-          (* the clang frontend names the branch in the node kind as well; it is only described *)
+          (* the clang frontend names the branch in the node kind as well, and the Java frontend
+             marks the type tests of its exception handlers, the only Java prunes on a [switch]
+             (jTransExn.ml; every other Java prune is an [if], jTrans.ml); it is only described *)
           let prune_node_kind : SilProcdesc.Node.prune_node_kind =
-            if not (Lang.is_c lang) then PruneNodeKind_MethodBody
-            else if branch then PruneNodeKind_TrueBranch
-            else PruneNodeKind_FalseBranch
+            match (lang, if_kind) with
+            | Lang.Java, Sil.Ik_switch ->
+                PruneNodeKind_ExceptionHandler
+            | _ when not (Lang.is_c lang) ->
+                PruneNodeKind_MethodBody
+            | _ ->
+                if branch then PruneNodeKind_TrueBranch else PruneNodeKind_FalseBranch
           in
           SilProcdesc.Node.Prune_node (branch, if_kind, prune_node_kind)
       | None ->

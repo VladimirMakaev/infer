@@ -124,6 +124,10 @@ let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   | Int, Null when Textual.Lang.equal lang Java || Textual.Lang.is_c lang ->
       (* [null] is a pointer zero, compared with [__sil_eq] and [__sil_ne] like a pointer *)
       true
+  | Float, Null when Textual.Lang.equal lang Java ->
+      (* the entry of a Java exception handler stores [null] into the return variable whatever the
+         procedure's result type, a [float] or a [double] too (jTransExn.ml create_entry_node) *)
+      true
   | Ptr _, Int when Textual.Lang.is_c lang || Textual.Lang.is_swift lang ->
       true
   | Ptr (t1, _), Ptr (Array (t2, _), _)

@@ -361,6 +361,7 @@ DIRECT_TESTS += \
   java_starvation-dedup \
   java_starvation-whole-program \
   java_starvation-whole-program-separate \
+  java_textual-handlers \
   java_textual-locations \
   java_topl \
   sil_bufferoverrun \
@@ -756,12 +757,12 @@ direct_tests: $(DIRECT_TESTS:%=direct_%_test)
 # `make test`: `make textual_roundtrip_tests` is the entry point, run by its own CI job. Left out:
 # the suites that analyze no compiled source (frontend, sil, export-textual and treesitter tests,
 # and the recapture of an existing capture), the suites that test the Textual round trip of their
-# own sources (textual-field-types, textual-locations, textual-names, textual-sizeof,
-# textual-templates, textual-void-conditional), the Facebook-only suites, and
+# own sources (textual-field-types, textual-handlers, textual-locations, textual-names,
+# textual-sizeof, textual-templates, textual-void-conditional), the Facebook-only suites, and
 # ObjC/ObjC++, whose round trip has not been run on macOS yet.
 TEXTUAL_ROUNDTRIP_TESTS = $(filter-out \
   %_frontend %_frontend-17 %_frontend-20 %_sil %_export-textual c_treesitter \
-  %_textual-field-types %_textual-locations %_textual-names %_textual-sizeof \
+  %_textual-field-types %_textual-handlers %_textual-locations %_textual-names %_textual-sizeof \
   %_textual-templates %_textual-void-conditional \
   c_capture-max-blob-size-recapture c_fb-% cpp_fb-% java_fb-%, \
   $(filter c_% cpp_% java_%,$(DIRECT_TESTS)))

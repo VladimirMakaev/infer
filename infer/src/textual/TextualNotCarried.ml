@@ -317,17 +317,19 @@ let all =
     ; cite= "TextualSil.ml@53309a915fd:2686" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_ExceptionHandler"
-    ; cls= Not_applicable
+    ; cls= Derived
     ; reason=
-        "only the SIL-JSON import builds it (integration/CaptureSILJson.ml); the C/C++/ObjC/Java \
-         captures do not"
-    ; cite= "integration/CaptureSILJson.ml:618" }
+        "recomputed on read for a Java prune on a switch: the Java frontend gives that kind to the \
+         type tests of its exception handlers, its only prunes on a switch (java/jTransExn.ml), \
+         and every other Java prune is on an if (java/jTrans.ml)"
+    ; cite= "TextualSil.ml NodeBridge.to_sil prune_node_kind" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_FalseBranch"
     ; cls= Derived
     ; reason=
-        "recomputed on read from the prune's branch (C) or MethodBody (others); exact for the \
-         clang/Java frontends, which only use these three"
+        "recomputed on read from the prune's branch (C) or MethodBody (others, except the Java \
+         exception handlers' switch prunes); exact for the clang/Java frontends, which only use \
+         these three and PruneNodeKind_ExceptionHandler"
     ; cite= "TextualSil.ml@53309a915fd:2352" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_InBound"
@@ -347,8 +349,9 @@ let all =
     ; member= "PruneNodeKind_MethodBody"
     ; cls= Derived
     ; reason=
-        "recomputed on read from the prune's branch (C) or MethodBody (others); exact for the \
-         clang/Java frontends, which only use these three"
+        "recomputed on read from the prune's branch (C) or MethodBody (others, except the Java \
+         exception handlers' switch prunes); exact for the clang/Java frontends, which only use \
+         these three and PruneNodeKind_ExceptionHandler"
     ; cite= "TextualSil.ml@53309a915fd:2352" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_NotNull"
@@ -361,8 +364,9 @@ let all =
     ; member= "PruneNodeKind_TrueBranch"
     ; cls= Derived
     ; reason=
-        "recomputed on read from the prune's branch (C) or MethodBody (others); exact for the \
-         clang/Java frontends, which only use these three"
+        "recomputed on read from the prune's branch (C) or MethodBody (others, except the Java \
+         exception handlers' switch prunes); exact for the clang/Java frontends, which only use \
+         these three and PruneNodeKind_ExceptionHandler"
     ; cite= "TextualSil.ml@53309a915fd:2352" }
   ; { typ= "Procdesc.Node.t"
     ; member= "dist_exit"

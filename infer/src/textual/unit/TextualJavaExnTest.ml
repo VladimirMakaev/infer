@@ -305,8 +305,8 @@ let program () =
   cfg
 
 
-(* what the analyses read of each procedure: the instructions and successors of its nodes, not their
-   kinds, which Textual does not carry *)
+(* what the analyses read of each procedure: the instructions and successors of its nodes; the kinds
+   of the prune nodes are checked apart (print_prune_kinds) *)
 let cfg_lines pdesc =
   let node_id node = (Procdesc.Node.get_id node :> int) in
   let ids nodes = List.map nodes ~f:node_id |> List.sort ~compare:Int.compare in
@@ -509,6 +509,134 @@ let%expect_test "a throw, a typed catch and a synchronized block read back as ca
     C.throwIt(java.lang.Object):void: same instructions and successors
     C.twoCatches(java.lang.Object):void: same instructions and successors, up to the idents
     |}]
+
+
+(* The type test of a typed catch is a pair of prune nodes on a [switch] of kind
+   PruneNodeKind_ExceptionHandler (jTransExn.ml); the Java frontend's other prunes are on an [if],
+   of kind PruneNodeKind_MethodBody (jTrans.ml). The kind is recomputed on read from the [switch]. *)
+let print_prune_kinds cfg =
+  Cfg.iter_sorted cfg ~f:(fun pdesc ->
+      let node_id node = (Procdesc.Node.get_id node :> int) in
+      Procdesc.get_nodes pdesc
+      |> List.sort ~compare:(fun a b -> Int.compare (node_id a) (node_id b))
+      |> List.iter ~f:(fun node ->
+          match Procdesc.Node.get_kind node with
+          | Prune_node (branch, if_kind, kind) ->
+              F.printf "  %a: %b prune on %a: %s@\n" Procname.pp_unique_id
+                (Procdesc.get_proc_name pdesc) branch Sil.pp_if_kind if_kind
+                ( match kind with
+                | PruneNodeKind_ExceptionHandler ->
+                    "ExceptionHandler"
+                | PruneNodeKind_MethodBody ->
+                    "MethodBody"
+                | _ ->
+                    "another kind" )
+          | _ ->
+              () ) )
+
+
+(* void branch(int x) { if (x > 0) { x = 1; } }: the prunes of an [if] (jTrans.ml instruction, Ifd) *)
+let add_if cfg =
+  let int = StdTyp.int in
+  let pname = java ~ret:StdTyp.void "branch" [int] in
+  let x = var pname "x" in
+  let test = Exp.BinOp (Gt, Var (id 0), Exp.zero) in
+  let prune b e =
+    ( Procdesc.Node.Prune_node (b, Ik_if, PruneNodeKind_MethodBody)
+    , [Sil.Load {id= id 0; e= x; typ= int; loc}; Sil.Prune (e, loc, b, Ik_if)] )
+  in
+  let kind_t, instrs_t = prune true test in
+  let kind_f, instrs_f = prune false (Exp.UnOp (LNot, test, None)) in
+  add_proc cfg pname ~ret_type:StdTyp.void
+    ~formals:[("x", int)]
+    ~locals:[]
+    [ ("test", stmt, [], ["then"; "else"], ["sink"])
+    ; ("then", kind_t, instrs_t, ["set"], ["sink"])
+    ; ("else", kind_f, instrs_f, ["exit"], ["sink"])
+    ; ("set", stmt, [Sil.Store {e1= x; typ= int; e2= Exp.one; loc}], ["exit"], ["sink"]) ]
+
+
+let%expect_test "the type tests of typed catches read back as exception handler prunes" =
+  let cfg = program () in
+  add_if cfg ;
+  let text =
+    TextualOfSil.to_string ~lang:Java ~filename:"C.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  print_endline "-- captured" ;
+  print_prune_kinds cfg ;
+  print_endline "-- read back" ;
+  Option.iter (read_back text) ~f:print_prune_kinds ;
+  F.print_flush () ;
+  [%expect
+    {|
+    -- captured
+      C.branch(int):void: true prune on if: MethodBody
+      C.branch(int):void: false prune on if: MethodBody
+      C.caught(java.lang.Object):int: true prune on switch: ExceptionHandler
+      C.caught(java.lang.Object):int: false prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: true prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: false prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: true prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: false prune on switch: ExceptionHandler
+    -- read back
+      C.branch(int):void: true prune on if: MethodBody
+      C.branch(int):void: false prune on if: MethodBody
+      C.caught(java.lang.Object):int: true prune on switch: ExceptionHandler
+      C.caught(java.lang.Object):int: false prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: true prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: false prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: true prune on switch: ExceptionHandler
+      C.twoCatches(java.lang.Object):void: false prune on switch: ExceptionHandler
+    |}]
+
+
+(* float f(Object o) { try { o.hashCode(); } finally {} return 0; }: the entry of the handler stores
+   [null] into the return variable whatever the result type (jTransExn.ml create_entry_node), here
+   a [float] *)
+let add_float_handler cfg =
+  let float = Typ.mk (Tfloat FFloat) in
+  let pname = java ~ret:float "floatResult" [object_typ] in
+  let ret = Exp.Lvar (Pvar.get_ret_pvar pname) in
+  add_proc cfg pname ~ret_type:float
+    ~formals:[("o", object_typ)]
+    ~locals:[]
+    [ ( "body"
+      , stmt
+      , [ Sil.Load {id= id 0; e= var pname "o"; typ= object_typ; loc}
+        ; Sil.Store {e1= ret; typ= float; e2= Exp.Const (Cfloat 0.); loc} ]
+      , ["exit"]
+      , ["handler"] )
+    ; ( "handler"
+      , Procdesc.Node.exn_handler_kind
+      , [ Sil.Load {id= id 1; e= ret; typ= float; loc}
+        ; Sil.Store {e1= ret; typ= float; e2= Exp.null; loc}
+        ; call ~typ:float ~ret_typ:float 2 BuiltinDecl.__unwrap_exception [Var (id 1)]
+        ; Sil.Store {e1= ret; typ= float; e2= Exn (Var (id 2)); loc} ]
+      , ["sink"]
+      , ["sink"] ) ]
+
+
+let%expect_test "a handler in a procedure with a float result reads back defined" =
+  let cfg = Cfg.create () in
+  add_float_handler cfg ;
+  let text =
+    TextualOfSil.to_string ~lang:Java ~filename:"C.sil" (Tenv.create ()) cfg |> Option.value_exn
+  in
+  Option.iter (read_back text) ~f:(fun cfg' ->
+      Cfg.iter_sorted cfg ~f:(fun pdesc ->
+          let pname = Procdesc.get_proc_name pdesc in
+          match Procname.Hash.find_opt cfg' pname with
+          | Some pdesc' when Procdesc.is_defined pdesc' ->
+              F.printf "%a: defined, %s@\n" Procname.pp_unique_id pname
+                ( if List.equal String.equal (cfg_lines pdesc) (cfg_lines pdesc') then
+                    "same instructions and successors"
+                  else "differs" )
+          | Some _ ->
+              F.printf "%a: declared only@\n" Procname.pp_unique_id pname
+          | None ->
+              F.printf "%a: missing@\n" Procname.pp_unique_id pname ) ) ;
+  F.print_flush () ;
+  [%expect {| C.floatResult(java.lang.Object):float: defined, same instructions and successors |}]
 
 
 (* [__sil_exn] is not a procedure: a module may not declare or define it, and it takes one argument *)

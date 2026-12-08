@@ -12,7 +12,7 @@
 
    Each generator draws every member it builds from its non-default values as well as its default,
    within shapes the C, C++, Objective-C and Java frontends produce. The generators cover a subset
-   of those shapes: the coverage test lists the constructors they use, and loops, exception
+   of those shapes: the coverage test lists the constructors they use, and loops, C++ exception
    handlers and several expression constructors are not generated. The round trip's known
    differences are listed with the documented change each makes; a renamed object is looked up
    under its expected name and compared member by member. *)
@@ -1690,7 +1690,8 @@ module Gen = struct
      node's exceptional successor is the exit (jTrans.ml create_cm_procdesc, jFrontend.ml
      add_edges). Successors are set in the order the frontend sets them: Java the start node, the
      sink, then the body (jFrontend.ml add_edges); clang node by node. *)
-  let body ~lang ~file ~proc_loc ~(locals : ProcAttributes.var_data list) ~pname ~callees =
+  let body ?catches ~lang ~file ~proc_loc ~(locals : ProcAttributes.var_data list) ~pname ~callees
+      () =
     let stmt_kinds : Procdesc.Node.stmt_nodekind list =
       if is_java lang then [MethodBody]
       else [MethodBody; DeclStmt; ReturnStmt; Call "f"; BinaryOperatorStmt "Assign"]
@@ -1723,6 +1724,17 @@ module Gen = struct
         G.option
           (let* k = int_in 0 9 and* loc = location ~lang file in
            return {Program.kind= Skip_node (F.sprintf "GotoLabel_L%d" k); loc; instrs= []} )
+    in
+    (* the location of each catch block, and which of the other body nodes the handlers protect;
+       nothing is drawn for a body without handlers *)
+    let* catch_locs, protects =
+      match catches with
+      | None ->
+          return ([], [])
+      | Some (_, handlers) ->
+          let+ locs = G.all (List.map handlers ~f:(fun _ -> location ~lang file))
+          and+ protects = G.list_with_length ~length:8 bool in
+          (locs, protects)
     in
     let+ exit_loc = location ~lang file in
     let start = {Program.kind= Start_node; loc= proc_loc; instrs= []} in
@@ -1765,12 +1777,134 @@ module Gen = struct
           let i = add skip in
           [([i], fun next -> edges := (i, next) :: !edges)]
     in
+    (* the nodes of the body proper, the ones the handlers may protect *)
+    let statement_nodes = List.init (List.length !nodes - 1) ~f:(fun i -> i + 1) in
     let sink =
       if is_java lang then
         Some (add {Program.kind= Stmt_node ExceptionsSink; loc= exit_loc; instrs= []})
       else None
     in
+    (* Typed catches, as jTransExn.translate_exceptions builds them for one list of handlers: each
+       handler's code is a body node after the others, the catch block, which reads the catch
+       variable (a JBir temporary, declared [void]: jTrans.ml translate_locals). The handlers are
+       built from the last one: a pair of prune nodes on a [switch] of kind ExceptionHandler at the
+       catch block's location, which test the exception's type with [__instanceof]; the true one
+       stores the exception into the catch variable, typed by the procedure's result, and goes to
+       the catch block; the false one goes to the next handler's prunes, the last one's to the
+       exceptions sink after throwing the exception again into the return variable. They are entered
+       by one node of kind ExceptionHandler at the first handler's location, which takes the
+       exception out of the return variable with [__unwrap_exception]. Every node created here has
+       the sink as its exceptional successor; the nodes they protect have the entry node instead of
+       the sink (jFrontend.ml add_edges, get_exn_nodes). The handlers' nodes are created after the
+       body's and their successors are set before the start node's. *)
+    let catch_blocks =
+      match catches with
+      | None ->
+          []
+      | Some (_, handlers) ->
+          List.map2_exn handlers catch_locs ~f:(fun (catch_var, _, cls) loc ->
+              let id = Ident.create_fresh Ident.knormal in
+              ( add
+                  { Program.kind= Stmt_node MethodBody
+                  ; loc
+                  ; instrs=
+                      [Sil.Load {id; e= Lvar catch_var; typ= Typ.mk_ptr (Typ.mk_struct cls); loc}]
+                  }
+              , loc ) )
+    in
+    let handler_nodes = ref [] and handler_succs = ref [] in
+    let entry =
+      match (catches, sink) with
+      | Some (ret_type, handlers), Some sink ->
+          let ret_var = Exp.Lvar (Pvar.get_ret_pvar pname) in
+          let id_ret_val = Ident.create_fresh Ident.knormal in
+          let id_exn_val = Ident.create_fresh Ident.knormal in
+          let first_handler =
+            List.foldi
+              (List.rev (List.zip_exn handlers catch_blocks))
+              ~init:[sink]
+              ~f:(fun k next ((catch_var, _, cls), (catch_block, loc)) ->
+                let exn_type = Typ.mk_struct cls in
+                let id_instanceof = Ident.create_fresh Ident.knormal in
+                let instanceof =
+                  Sil.Call
+                    ( (id_instanceof, Typ.mk (Tint IBool))
+                    , Exp.Const (Cfun BuiltinDecl.__instanceof)
+                    , [ (Exp.Var id_exn_val, Typ.mk (Tptr (exn_type, Pk_pointer)))
+                      ; ( Exp.Sizeof
+                            { typ= exn_type
+                            ; nbytes= None
+                            ; dynamic_length= None
+                            ; subtype= Subtype.exact
+                            ; nullable= true }
+                        , StdTyp.void ) ]
+                    , loc
+                    , CallFlags.default )
+                in
+                let prune b instrs =
+                  { Program.kind= Prune_node (b, Ik_switch, PruneNodeKind_ExceptionHandler)
+                  ; loc
+                  ; instrs= instanceof :: instrs }
+                in
+                let matches =
+                  add
+                    (prune true
+                       [ Sil.Prune (Exp.Var id_instanceof, loc, true, Ik_switch)
+                       ; Sil.Store {e1= Lvar catch_var; typ= ret_type; e2= Exp.Var id_exn_val; loc}
+                       ] )
+                in
+                let other =
+                  add
+                    (prune false
+                       ( Sil.Prune
+                           (Exp.UnOp (LNot, Exp.Var id_instanceof, None), loc, false, Ik_switch)
+                       ::
+                       ( if Int.equal k 0 then
+                           [ Sil.Store
+                               {e1= ret_var; typ= ret_type; e2= Exp.Exn (Exp.Var id_exn_val); loc}
+                           ]
+                         else [] ) ) )
+                in
+                handler_nodes := !handler_nodes @ [matches; other] ;
+                handler_succs :=
+                  !handler_succs @ [(matches, [catch_block], [sink]); (other, next, [sink])] ;
+                [matches; other] )
+          in
+          let loc = snd (List.hd_exn catch_blocks) in
+          let entry =
+            add
+              { Program.kind= Procdesc.Node.exn_handler_kind
+              ; loc
+              ; instrs=
+                  [ Sil.Load {id= id_ret_val; e= ret_var; typ= ret_type; loc}
+                  ; Sil.Store {e1= ret_var; typ= ret_type; e2= Exp.null; loc}
+                  ; Sil.Call
+                      ( (id_exn_val, ret_type)
+                      , Exp.Const (Cfun BuiltinDecl.__unwrap_exception)
+                      , [(Exp.Var id_ret_val, ret_type)]
+                      , loc
+                      , CallFlags.default ) ] }
+          in
+          handler_nodes := !handler_nodes @ [entry] ;
+          handler_succs := !handler_succs @ [(entry, first_handler, [sink])] ;
+          Some entry
+      | _ ->
+          None
+    in
     let exit_i = add exit in
+    List.iter catch_blocks ~f:(fun (i, _) -> edges := (i, [exit_i]) :: !edges) ;
+    (* the statement nodes the handlers protect: those drawn, at least one *)
+    let protected =
+      match entry with
+      | None ->
+          []
+      | Some _ -> (
+          let drawn =
+            List.filteri statement_nodes ~f:(fun k _ ->
+                Option.value (List.nth protects k) ~default:false )
+          in
+          match (drawn, statement_nodes) with [], i :: _ -> [i] | _ -> drawn )
+    in
     (* each element's exits go to the next element's entries, the last one's to the exit *)
     let rec link = function
       | [] ->
@@ -1787,19 +1921,30 @@ module Gen = struct
     let body_nodes =
       List.init (List.length !nodes) ~f:Fn.id
       |> List.filter ~f:(fun i ->
-          i > 0 && i <> exit_i && Option.value_map sink ~default:true ~f:(fun s -> i <> s) )
+          i > 0 && i <> exit_i
+          && Option.value_map sink ~default:true ~f:(fun s -> i <> s)
+          && not (List.mem !handler_nodes i ~equal:Int.equal) )
     in
     match sink with
     | Some sink ->
         (* Java creates the start, exit and sink nodes, then one node per bytecode instruction
-           in order (jTrans.ml create_cm_procdesc, jFrontend.ml add_cmethod) *)
+           in order (jTrans.ml create_cm_procdesc, jFrontend.ml add_cmethod), then the handlers'
+           nodes (jTransExn.ml translate_exceptions) *)
+        let exn i =
+          match entry with
+          | Some entry when List.mem protected i ~equal:Int.equal ->
+              [entry]
+          | _ ->
+              [sink]
+        in
         let succs =
-          (0, first, [exit_i]) :: (sink, [exit_i], [exit_i])
-          :: List.map body_edges ~f:(fun (i, normal) -> (i, normal, [sink]))
+          !handler_succs
+          @ (0, first, [exit_i]) :: (sink, [exit_i], [exit_i])
+            :: List.map body_edges ~f:(fun (i, normal) -> (i, normal, exn i))
         in
         { Program.nodes= !nodes
         ; succs
-        ; creation= [0; exit_i; sink] @ body_nodes
+        ; creation= [0; exit_i; sink] @ body_nodes @ !handler_nodes
         ; code_block_exits= [] }
     | None ->
         (* clang creates the start and exit nodes, then translates a statement list from its last
@@ -2017,6 +2162,7 @@ module CGen = struct
              let+ body =
                body ~lang ~file ~proc_loc:attrs.ProcAttributes.loc
                  ~locals:attrs.ProcAttributes.locals ~pname:attrs.ProcAttributes.proc_name ~callees
+                 ()
              in
              {Program.attrs; body= Some body} ) )
     in
@@ -2254,9 +2400,44 @@ module JavaGen = struct
       G.all
         (List.map classes ~f:(fun cls ->
              let* attrs = attrs ~classes ~cls ~method_name:"m" ~is_defined:true in
+             (* the classes one or two typed catches test, if any; each has its catch variable, a
+                JBir temporary the frontend declares [void] (jTrans.ml translate_locals) *)
+             let* catch_classes =
+               G.weighted_union
+                 [ (1., return [])
+                 ; ( 1.
+                   , let* n = int_in 1 2 in
+                     G.list_with_length ~length:n (G.of_list classes) ) ]
+             in
+             let catch_vars =
+               List.mapi catch_classes ~f:(fun k cls ->
+                   ( { ProcAttributes.name= Mangled.from_string (F.sprintf "CatchVar%d" k)
+                     ; typ= StdTyp.void
+                     ; modify_in_block= false
+                     ; is_constexpr= false
+                     ; is_declared_unused= false
+                     ; is_empty_pod_reference_only= false
+                     ; is_structured_binding= false
+                     ; has_cleanup_attribute= false
+                     ; tmp_id= None }
+                   , cls ) )
+             in
+             let attrs =
+               { attrs with
+                 ProcAttributes.locals= attrs.ProcAttributes.locals @ List.map catch_vars ~f:fst }
+             in
+             let catches =
+               if List.is_empty catch_vars then None
+               else
+                 Some
+                   ( attrs.ProcAttributes.ret_type
+                   , List.map catch_vars ~f:(fun ((v : ProcAttributes.var_data), cls) ->
+                         (Pvar.mk v.name attrs.ProcAttributes.proc_name, v.typ, cls) ) )
+             in
              let+ body =
-               body ~lang ~file ~proc_loc:attrs.ProcAttributes.loc
+               body ?catches ~lang ~file ~proc_loc:attrs.ProcAttributes.loc
                  ~locals:attrs.ProcAttributes.locals ~pname:attrs.ProcAttributes.proc_name ~callees
+                 ()
              in
              {Program.attrs; body= Some body} ) )
     in
@@ -2702,7 +2883,7 @@ module ObjcGen = struct
              let simple (attrs : ProcAttributes.t) =
                let+ body =
                  body ~lang ~file ~proc_loc:attrs.loc ~locals:attrs.locals ~pname:attrs.proc_name
-                   ~callees:[]
+                   ~callees:[] ()
                in
                {Program.attrs; body= Some body}
              in
@@ -3053,9 +3234,13 @@ let%expect_test "the generated programs give each member several values" =
   [%expect
     {|
     200 programs from each of C/C++, Java, Objective-C, seeds 0..199, size 30
-    members generated with at least two values: 177
-    members generated with one value only (2):
+    members generated with at least two values: 178
+    members generated with one value only (6):
       CallFlags.t.cf_caller_ret_annots
+      Exp.sizeof_data.dynamic_length
+      Exp.sizeof_data.nbytes
+      Exp.sizeof_data.nullable
+      Exp.sizeof_data.subtype
       Typ.type_quals.is_restrict
     constructors generated, by type:
       Annot.value: Array Bool Class Enum Str
@@ -3063,13 +3248,13 @@ let%expect_test "the generated programs give each member several values" =
       CapturedVar.capture_mode: ByReference ByValue
       ClangMethodKind.t: BLOCK CPP_INSTANCE C_FUNCTION OBJC_CLASS OBJC_INSTANCE
       Const.t: Cfloat Cfun Cint
-      Exp.t: BinOp Closure Const Lindex Lvar UnOp Var
+      Exp.t: BinOp Closure Const Exn Lindex Lvar Sizeof UnOp Var
       ProcAttributes.access: Default Private Protected Public
       ProcAttributes.objc_accessor_type: Objc_getter Objc_setter
       Procdesc.Node.nodekind: Exit_node Join_node Prune_node Skip_node Start_node Stmt_node
-      Procdesc.Node.prune_node_kind: PruneNodeKind_FalseBranch PruneNodeKind_MethodBody PruneNodeKind_TrueBranch
-      Procdesc.Node.stmt_nodekind: BinaryOperatorStmt Call DeclStmt MessageCall Return Stmt between_join_and_exit exceptions sink method_body
-      Sil.if_kind: Ik_bexp Ik_if
+      Procdesc.Node.prune_node_kind: PruneNodeKind_ExceptionHandler PruneNodeKind_FalseBranch PruneNodeKind_MethodBody PruneNodeKind_TrueBranch
+      Procdesc.Node.stmt_nodekind: BinaryOperatorStmt Call DeclStmt MessageCall Return Stmt between_join_and_exit exception handler exceptions sink method_body
+      Sil.if_kind: Ik_bexp Ik_if Ik_switch
       Sil.instr: Call Load Metadata Prune Store
       Sil.instr_metadata: UnevaluatedMention VariableLifetimeBegins
       Struct.ClassInfo.t: CppClassInfo JavaClassInfo NoInfo
@@ -3103,6 +3288,32 @@ module Known = struct
   let call_result path =
     let rec after = function
       | "Sil.instr.Call" :: "[1]" :: "Typ.t.quals" :: _ ->
+          true
+      | _ :: rest ->
+          after rest
+      | [] ->
+          false
+    in
+    after path
+
+
+  (* the type of the first argument of a call: [Sil.instr.Call]'s arguments, the first, its type *)
+  let first_arg_type path =
+    let rec after = function
+      | "Sil.instr.Call" :: "[3]" :: "[0]" :: "[1]" :: "Typ.t.desc" :: _ ->
+          true
+      | _ :: rest ->
+          after rest
+      | [] ->
+          false
+    in
+    after path
+
+
+  (* the type constructor of a call's result *)
+  let call_result_desc path =
+    let rec after = function
+      | ["Sil.instr.Call"; "[1]"; "Typ.t.desc"] ->
           true
       | _ :: rest ->
           after rest
@@ -3184,6 +3395,29 @@ module Known = struct
         ; member= "type: Struct.t.statics / length"
         ; values= (fun _ b -> starts "0, " b)
         ; where= anywhere }
+      ; (* a JBir temporary, declared [void], is written with the type of its stores *)
+        { task= "textual_pt_j_void_locals"
+        ; generators= ["Java"]
+        ; member=
+            "define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ \
+             / Typ.t.desc"
+        ; values= (fun a b -> String.equal a "Tvoid" && not (String.equal b "Tvoid"))
+        ; where= anywhere }
+      ; (* [__unwrap_exception] is declared [void(void)]: its argument and its result read back
+           [void] *)
+        { task= "textual_pt_j_unwrap_types"
+        ; generators= ["Java"]
+        ; member= "define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc"
+        ; values= (fun a b -> (not (String.equal a "Tvoid")) && String.equal b "Tvoid")
+        ; where= (fun path -> first_arg_type path || call_result_desc path) }
+      ; (* the tested expression of [__instanceof] reads back as a [void*] *)
+        { task= "textual_pt_j_instanceof_target"
+        ; generators= ["Java"]
+        ; member=
+            "define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / \
+             Typ.desc.Tptr / Typ.t.desc"
+        ; values= (fun a b -> starts "Tstruct(JavaClass(" a && String.equal b "Tvoid")
+        ; where= first_arg_type }
       ; (* the declaration's .reference result qualifier goes to its calls, not to it *)
         { task= "textual_pt_c7_decl_ref_result"
         ; generators= clang
@@ -3364,11 +3598,14 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (78 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (42 programs)
     Java: 0 of 200 programs read back the same; every other member is the same but:
-      [textual_fields_java] type: Struct.t.class_info (55 programs)
-      [textual_java_class_decls] type: Struct.t.fields / length (170 programs)
-      [textual_java_class_decls] type: Struct.t.statics / length (138 programs)
+      [textual_fields_java] type: Struct.t.class_info (65 programs)
+      [textual_java_class_decls] type: Struct.t.fields / length (163 programs)
+      [textual_java_class_decls] type: Struct.t.statics / length (136 programs)
       [textual_pt_j3_java_start_exn] define: Procdesc.t.nodes / Procdesc.Node.t.exn / length (200 programs)
-      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (74 programs)
+      [textual_pt_j_instanceof_target] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (143 programs)
+      [textual_pt_j_unwrap_types] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc (93 programs)
+      [textual_pt_j_void_locals] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc (93 programs)
+      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (160 programs)
     Objective-C: 0 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (8 programs)
