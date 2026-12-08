@@ -1030,6 +1030,27 @@ module Attr = struct
     match find_values "block_passed_to" attr with Some [callee] -> Some callee | _ -> None
 
 
+  (* Whether a procedure is one of its class's methods is written only where it differs from what
+     the reader assumes (a Java definition is one and a Java declaration is not; a C, C++ or
+     Objective-C procedure in a class is one): [.member] for one, [.member = "no"] for none, as the
+     [dealloc] the clang frontend synthesizes for an Objective-C class *)
+  let mk_not_member = {name= "member"; values= ["no"]; params= []; loc= Location.Unknown}
+
+  let is_not_member {name; values} =
+    String.equal name "member" && List.equal String.equal values ["no"]
+
+
+  (* [.stored = "attributes"] on a declaration the module calls for which the frontend stored the
+     attributes only, as for the [copy] a synthesized Objective-C property setter calls (see
+     [mk_stored_none] for the marker) *)
+  let mk_stored_attributes =
+    {name= "stored"; values= ["attributes"]; params= []; loc= Location.Unknown}
+
+
+  let is_stored_attributes {name; values} =
+    String.equal name "stored" && List.equal String.equal values ["attributes"]
+
+
   let mk_noescape = mk "noescape"
 
   let is_noescape {name; values} = String.equal name "noescape" && List.is_empty values

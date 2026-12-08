@@ -1,0 +1,30 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+// the frontend stored the attributes of [take_stored] only: its formal is annotated all the same
+declare .stored = "attributes" take_stored(x: .annot = "Nonnull" *int) : void
+
+declare take(x: .annot = "Nonnull" *int) : void
+
+define stored_attributes_null_argument_bad() : void {
+  #entry:
+    n0 = take_stored(null)
+    ret null
+}
+
+define stored_attributes_argument_ok(p: *int) : void {
+  #entry:
+    n0: *int = load &p
+    n1 = take_stored(n0)
+    ret null
+}
+
+define null_argument_bad() : void {
+  #entry:
+    n0 = take(null)
+    ret null
+}

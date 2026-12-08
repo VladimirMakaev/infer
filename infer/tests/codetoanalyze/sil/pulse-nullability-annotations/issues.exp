@@ -1,0 +1,2 @@
+stored_attributes.sil, stored_attributes_null_argument_bad, 2, NULL_ARGUMENT, no_bucket, ERROR, [is assigned to the null pointer,invalid access occurs here]
+stored_attributes.sil, null_argument_bad, 2, NULL_ARGUMENT, no_bucket, ERROR, [is assigned to the null pointer,invalid access occurs here]

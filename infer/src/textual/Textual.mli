@@ -431,6 +431,18 @@ module Attr : sig
 
   val find_block_passed_to : t -> string option
 
+  val mk_not_member : t
+  (** [.member = "no"]: a procedure in a class that is not one of its class's methods (Struct.t
+      methods), where the reader would assume it is (C, C++, Objective-C) *)
+
+  val is_not_member : t -> bool
+
+  val mk_stored_attributes : t
+  (** [.stored = "attributes"]: a declaration the module calls for which the frontend stored its
+      attributes only, not a procdesc *)
+
+  val is_stored_attributes : t -> bool
+
   val mk_noescape : t
 
   val is_noescape : t -> bool

@@ -43,6 +43,11 @@ exception Unsupported of string
    every one of them more than doubles the size of some exports. *)
 let bodiless_members : ProcAttributes.t list ref = ref []
 
+(* the bodiless Objective-C methods, for the one a module calls without a procdesc: the preanalyses add
+   calls (CAddImplicitGettersSetters calls [copy]), and the declaration then is the method's own, not
+   the call site's *)
+let bodiless_objc_methods : ProcAttributes.t list ref = ref []
+
 let record_bodiless_method (attrs : ProcAttributes.t) =
   let is_recorded (objc_cpp : SilProcname.ObjC_Cpp.t) =
     match objc_cpp.kind with
@@ -52,6 +57,20 @@ let record_bodiless_method (attrs : ProcAttributes.t) =
         SilProcname.ObjC_Cpp.is_destructor objc_cpp
         && not (SilProcname.ObjC_Cpp.is_inner_destructor objc_cpp)
   in
+  ( match attrs.proc_name with
+  | ObjC_Cpp {kind= ObjCClassMethod | ObjCInstanceMethod} ->
+      bodiless_objc_methods := attrs :: !bodiless_objc_methods
+  | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _}
+  | Block _
+  | C _
+  | CSharp _
+  | Erlang _
+  | Hack _
+  | Java _
+  | Python _
+  | Rust _
+  | Swift _ ->
+      () ) ;
   match attrs.proc_name with
   | ObjC_Cpp objc_cpp when is_recorded objc_cpp ->
       bodiless_members := attrs :: !bodiless_members
@@ -2592,6 +2611,8 @@ module ModuleBridge = struct
     TypeName.Hashtbl.clear TypeNameBridge.objc_names ;
     let bodiless = List.rev !bodiless_members in
     bodiless_members := [] ;
+    let bodiless_objc = List.rev !bodiless_objc_methods in
+    bodiless_objc_methods := [] ;
     let env = TextualDecls.init sourcefile lang in
     let origin =
       match sil_source_file with
@@ -3061,6 +3082,35 @@ module ModuleBridge = struct
                 ()
             | exception Unsupported _ ->
                 () ) ) ;
+    (* an Objective-C method the module calls without a procdesc (a preanalysis call, see
+       [bodiless_objc_methods]): its own declaration replaces the call site's, and the frontend
+       stored its attributes only *)
+    ( if Lang.is_c lang && not (List.is_empty bodiless_objc) then
+        let scratch = Cfg.create () in
+        List.iter bodiless_objc ~f:(fun (attrs : ProcAttributes.t) ->
+            match attrs.proc_name with
+            | ObjC_Cpp objc_cpp -> (
+              match
+                ( ProcDeclBridge.of_sil attrs.proc_name (SilTyp.mk SilTyp.Tvoid) []
+                , TypeNameBridge.of_sil objc_cpp.class_name )
+              with
+              | called, tname
+                when IString.Map.mem (name_of called) call_site_decls
+                     && (not (SilProcname.Hash.mem cfg attrs.proc_name))
+                     && Option.is_some (TextualDecls.get_struct env tname)
+                     && not (SilProcname.Hash.mem scratch attrs.proc_name) ->
+                  let pdesc = Cfg.create_proc_desc scratch attrs in
+                  Option.iter (declaration_of pdesc) ~f:(fun (procdecl : ProcDecl.t) ->
+                      TextualDecls.declare_proc env
+                        (Decl
+                           { procdecl with
+                             attributes= procdecl.attributes @ [Attr.mk_stored_attributes] } ) )
+              | _ ->
+                  ()
+              | exception Unsupported _ ->
+                  () )
+            | Block _ | C _ | CSharp _ | Erlang _ | Hack _ | Java _ | Python _ | Rust _ | Swift _ ->
+                () ) ) ;
     let globals =
       TextualDecls.fold_globals env ~init:[] ~f:(fun acc _ pvar -> Global pvar :: acc)
       |> List.sort ~compare:(fun a b ->
@@ -3296,9 +3346,79 @@ module ModuleBridge = struct
           let ({qualified_name= {name} as qualified_name} : ProcDecl.t) = procdecl in
           {procdecl with qualified_name= {qualified_name with name= {name with loc}}; attributes}
     in
+    (* An Objective-C method that its class's tenv entry does not list is [.member = "no"]: the
+       reader lists every procedure of a C class among its methods, and the clang frontend
+       synthesizes a [dealloc] (CAddImplicitDeallocImpl) that the class does not list. A declared
+       Objective-C method the module calls that has neither a procdesc nor stored attributes is
+       [.stored = "none"]: a preanalysis call (CAddImplicitGettersSetters calls [copy], which the
+       class need not declare). *)
+    let objc_marks =
+      if not (Lang.is_c lang) then fun ~declared:_ procdecl -> procdecl
+      else
+        let name_of_pname pname =
+          match ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] with
+          | procdecl ->
+              Some (name_of procdecl)
+          | exception Unsupported _ ->
+              None
+        in
+        (* the procedures the frontend stored something for: a procdesc, or attributes only *)
+        let stored =
+          let add acc pname =
+            Option.value_map (name_of_pname pname) ~default:acc ~f:(fun name ->
+                IString.Set.add name acc )
+          in
+          List.fold (bodiless @ bodiless_objc)
+            ~init:
+              (Cfg.fold_sorted cfg ~init:IString.Set.empty ~f:(fun acc pdesc ->
+                   add acc (SilProcdesc.get_proc_name pdesc) ) )
+            ~f:(fun acc ({proc_name} : ProcAttributes.t) -> add acc proc_name)
+        in
+        let members =
+          Tenv.fold tenv ~init:IString.Map.empty ~f:(fun sil_tname (sil_struct : SilStruct.t) acc ->
+              if SilTyp.Name.is_objc_class sil_tname || SilTyp.Name.is_objc_protocol sil_tname then
+                match TypeNameBridge.of_sil sil_tname with
+                | tname ->
+                    IString.Map.add
+                      (F.asprintf "%a" TypeName.pp tname)
+                      ( List.filter_map sil_struct.methods ~f:(fun meth ->
+                            name_of_pname (SilStruct.name_of_tenv_method meth) )
+                      |> IString.Set.of_list )
+                      acc
+                | exception Unsupported _ ->
+                    acc
+              else acc )
+        in
+        fun ~declared (procdecl : ProcDecl.t) ->
+          match procdecl.qualified_name.enclosing_class with
+          | Enclosing tname -> (
+            match IString.Map.find_opt (F.asprintf "%a" TypeName.pp tname) members with
+            | Some members ->
+                let name = name_of procdecl in
+                let has = List.exists procdecl.attributes in
+                let member =
+                  if IString.Set.mem name members || has ~f:Attr.is_not_member then []
+                  else [Attr.mk_not_member]
+                in
+                let stored =
+                  if
+                    declared
+                    && (not (IString.Set.mem name stored))
+                    && not
+                         (has ~f:(fun attr ->
+                              Attr.is_stored_none attr || Attr.is_stored_attributes attr ) )
+                  then [Attr.mk_stored_none]
+                  else []
+                in
+                {procdecl with attributes= procdecl.attributes @ member @ stored}
+            | None ->
+                procdecl )
+          | TopLevel ->
+              procdecl
+    in
     let procdecls =
       TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procdecl ->
-          Procdecl (mark_noreturn procdecl |> with_location) :: acc )
+          Procdecl (mark_noreturn procdecl |> with_location |> objc_marks ~declared:true) :: acc )
       |> List.sort ~compare:(fun a b ->
           match[@warning "-fragile-match"] (a, b) with
           | Procdecl a, Procdecl b ->
@@ -3309,7 +3429,8 @@ module ModuleBridge = struct
     let decls =
       List.map decls ~f:(function[@warning "-fragile-match"]
         | Proc pdesc ->
-            Proc (written_arg_types env pdesc)
+            let pdesc = written_arg_types env pdesc in
+            Proc {pdesc with procdecl= objc_marks ~declared:false pdesc.procdecl}
         | decl ->
             decl )
     in

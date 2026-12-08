@@ -1344,6 +1344,9 @@ module StructBridge = struct
               Some procdecl
           | Decl _ ->
               None )
+      (* a procedure in a class that is none of its methods ([.member = "no"]) *)
+      |> List.filter ~f:(fun (procdecl : ProcDecl.t) ->
+          not (List.exists procdecl.attributes ~f:Attr.is_not_member) )
       |> List.map
            ~f:
              (ProcDeclBridge.to_sil_tenv ~decls_env lang
@@ -3235,12 +3238,16 @@ module ProcDescBridge = struct
       in
       let proc_name = attributes.ProcAttributes.proc_name in
       let is_known cfg = Procname.Hash.mem cfg proc_name in
+      (* the attributes only, though the module calls it ([.stored = "attributes"]) *)
+      let stored_attributes = List.exists procdecl.attributes ~f:Attr.is_stored_attributes in
       if
         (not (is_known cfgs || Option.exists attributes_only ~f:is_known))
         && (says_more || not (BuiltinDecl.is_declared proc_name))
       then
         let cfg =
           match attributes_only with
+          | Some attributes_only when stored_attributes ->
+              attributes_only
           | Some attributes_only when not (Procname.HashSet.mem called proc_name) ->
               attributes_only
           | _ ->
@@ -3341,8 +3348,9 @@ module ProcDescBridge = struct
      it finds on the classpath; the analyses read the annotations of a declared callee from them
      (Pulse its nullability, RacerD and starvation its threading annotations): a declaration with
      [.annot] attributes is read back as an undefined procedure carrying them, unless it has
-     [.stored = "none"] *)
-  let annotated_declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
+     [.stored = "none"]. With [.stored = "attributes"] it goes to [attributes_only], as in
+     [declaration_to_sil], unless the module defines it. *)
+  let annotated_declaration_to_sil ?attributes_only lang decls_env cfgs (procdecl : ProcDecl.t) =
     let formals_types = Option.value procdecl.formals_types ~default:[] in
     if
       (Lang.is_c lang || Lang.equal lang Java)
@@ -3371,7 +3379,17 @@ module ProcDescBridge = struct
         |> List.map ~f:VarName.of_mangled
       in
       let start = NodeName.of_string "entry" in
-      external_to_sil lang decls_env cfgs
+      let cfg =
+        match attributes_only with
+        | Some attributes_only
+          when List.exists procdecl.attributes ~f:Attr.is_stored_attributes
+               && Option.is_none
+                    (TextualDecls.get_procdesc decls_env (ProcDecl.to_sig procdecl lang)) ->
+            attributes_only
+        | _ ->
+            cfgs
+      in
+      external_to_sil lang decls_env cfg
         { procdecl
         ; nodes= []
         ; fresh_ident= None
@@ -3660,6 +3678,12 @@ module ModuleBridge = struct
     in
     let cfgs = Cfg.create () in
     let tenv = Tenv.create () in
+    (* The order a file's procedures are analysed in is the order the cfg's hash table lists them
+       (Cfg.get_all_defined_proc_names), which depends on how many procedures the table holds. The
+       clang frontend gives a procdesc to the procedures a file calls, and stores the attributes of
+       the other methods it declares only. A declaration no procedure of the module calls goes to
+       [attributes_only] in a C module, so that declaring it does not reorder the analysis. *)
+    let attributes_only = Option.filter attributes_only ~f:(fun _ -> Lang.is_c lang) in
     let errors =
       TypeName.Set.to_seq types_used_as_enclosing_but_not_defined
       |> seq_fallible_iter ~errors:[] ~f:(fun name ->
@@ -3678,7 +3702,8 @@ module ModuleBridge = struct
               let source_file = TextualDecls.source_file decls_env |> SourceFile.file in
               StructBridge.to_sil lang decls_env tenv proc_entries source_file strct
           | Procdecl procdecl ->
-              ProcDescBridge.annotated_declaration_to_sil lang decls_env cfgs procdecl
+              ProcDescBridge.annotated_declaration_to_sil ?attributes_only lang decls_env cfgs
+                procdecl
           | Proc pdesc ->
               if not (ProcDesc.is_ready_for_to_sil_conversion pdesc) then
                 (* we only run SSA verification if the to_sil conversion needs
@@ -3705,12 +3730,6 @@ module ModuleBridge = struct
       Stdlib.List.to_seq external_procs
       |> seq_fallible_iter ~errors ~f:(ProcDescBridge.external_to_sil lang decls_env cfgs)
     in
-    (* The order a file's procedures are analysed in is the order the cfg's hash table lists them
-       (Cfg.get_all_defined_proc_names), which depends on how many procedures the table holds. The
-       clang frontend gives a procdesc to the procedures a file calls, and stores the attributes of
-       the other methods it declares only. A declaration no procedure of the module calls goes to
-       [attributes_only] in a C module, so that declaring it does not reorder the analysis. *)
-    let attributes_only = Option.filter attributes_only ~f:(fun _ -> Lang.is_c lang) in
     let called = callees cfgs in
     let errors =
       Stdlib.List.to_seq module_.decls

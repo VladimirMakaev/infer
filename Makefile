@@ -362,6 +362,7 @@ DIRECT_TESTS += \
   sil_bufferoverrun \
   sil_capture-errors \
   sil_pulse \
+  sil_pulse-nullability-annotations \
   sil_topl \
   sil_verif \
 
