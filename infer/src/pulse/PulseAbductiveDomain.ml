@@ -663,6 +663,10 @@ module Internal = struct
       BaseAddressAttributes.get_copied_into addr (astate.post :> base_domain).attrs
 
 
+    let get_copy_source_sites addr astate =
+      BaseAddressAttributes.get_copy_source_sites addr (astate.post :> base_domain).attrs
+
+
     let get_copied_return addr astate =
       BaseAddressAttributes.get_copied_return addr (astate.post :> base_domain).attrs
 
@@ -3571,6 +3575,10 @@ module AddressAttributes = struct
   let get_static_type v astate = SafeAttributes.get_static_type (CanonValue.canon' astate v) astate
 
   let get_copied_into v astate = SafeAttributes.get_copied_into (CanonValue.canon' astate v) astate
+
+  let get_copy_source_sites v astate =
+    SafeAttributes.get_copy_source_sites (CanonValue.canon' astate v) astate
+
 
   let get_copied_return v astate =
     ( SafeAttributes.get_copied_return (CanonValue.canon' astate v) astate

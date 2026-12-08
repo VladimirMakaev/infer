@@ -213,6 +213,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AbsentFromContainer
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
+  (* a copy made on one path only must not be read on the other one *)
+  | CopySourceSites _
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
@@ -327,6 +329,10 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       Some (ContentsOverwritten (join_histories hist1 hist2))
   | CopiedInto ci1, CopiedInto ci2 ->
       if Attribute.CopiedInto.equal ci1 ci2 then Some attr1 else None
+  | CopySourceSites sites1, CopySourceSites sites2 ->
+      (* only the copies made on both paths *)
+      let sites = Attribute.CopySourceSites.inter sites1 sites2 in
+      if Attribute.CopySourceSites.is_empty sites then None else Some (CopySourceSites sites)
   | ( CopiedReturn {source= source1; is_const_ref= is_const_ref1; from= from1; copied_location}
     , CopiedReturn {source= source2; is_const_ref= is_const_ref2; from= from2} ) ->
       if Bool.equal is_const_ref1 is_const_ref2 && Attribute.CopyOrigin.equal from1 from2 then

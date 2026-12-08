@@ -167,6 +167,29 @@ let get_copied_and_source ({PathContext.timestamp} as path) rest_args node locat
   , source_addr_typ_opt )
 
 
+(* the object stored in a field of a local variable, as in x.f or x.f.g *)
+let is_field_of_local (source : DecompilerExpr.t) =
+  match source with
+  | SourceExpr ((PVar pvar, (_ :: _ as accesses)), _) ->
+      (not (Pvar.is_global pvar))
+      && List.for_all accesses ~f:(function DecompilerExpr.FieldAccess _ -> true | _ -> false)
+  | _ ->
+      false
+
+
+(* A copy into a field or an intermediate from a field of a local is recorded on the source
+   address of the path that makes it, next to the others made there, so that a later read on that
+   path is matched to each of them. *)
+let add_copy_source_site {PathContext.timestamp} location copied_into ~source_addr source astate =
+  if is_field_of_local source then
+    AddressAttributes.add_one source_addr
+      (CopySourceSites
+         (Attribute.CopySourceSites.singleton
+            Attribute.CopySourceSite.{copied_into; location; timestamp} ) )
+      astate
+  else astate
+
+
 let is_modeled_as_cheap_to_copy tenv actual_typ =
   match actual_typ with
   | {Typ.desc= Tptr ({desc= Tstruct actual_name}, _)} ->
@@ -535,7 +558,7 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
           in
           let astate' =
             Option.value_map source_addr_typ_opt ~default:astate
-              ~f:(fun (source_addr, _, source_typ) ->
+              ~f:(fun (source_addr, source, source_typ) ->
                 let is_unmovable_source =
                   Typ.is_const_reference_on_source source_typ
                   ||
@@ -549,7 +572,13 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 in
                 AddressAttributes.add_one source_addr (CopiedInto copy_into) astate
                 |> AddressAttributes.add_one copy_addr
-                     (SourceOriginOfCopy {source= source_addr; is_unmovable_source}) )
+                     (SourceOriginOfCopy {source= source_addr; is_unmovable_source})
+                |>
+                match (copy_into : Attribute.CopiedInto.t) with
+                | IntoIntermediate _ ->
+                    add_copy_source_site path location copy_into ~source_addr source
+                | IntoVar _ | IntoField _ ->
+                    Fn.id )
           in
           ( NonDisjDomain.add_var copy_into ~copy_addr
               ~source_addr_opt:(Option.map source_addr_typ_opt ~f:fst3)
@@ -590,6 +619,7 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                          (SourceOriginOfCopy
                             { source= source_addr
                             ; is_unmovable_source= Typ.is_const_reference_on_source source_typ } )
+                    |> add_copy_source_site path location (IntoField {field}) ~source_addr source
                   , Some source_addr
                   , match (source : DecompilerExpr.t) with
                     | SourceExpr (source_expr, _) ->
@@ -597,9 +627,12 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                     | Unknown _ ->
                         None ) )
             in
+            let per_site =
+              Option.exists source_addr_typ_opt ~f:(fun (_, source, _) -> is_field_of_local source)
+            in
             Some
-              ( NonDisjDomain.add_field field ~source_addr_opt (get_copy_spec source_expr_opt)
-                  astate_n
+              ( NonDisjDomain.add_field ~per_site field ~source_addr_opt
+                  (get_copy_spec source_expr_opt) astate_n
               , astate' ) )
   | _ ->
       None
@@ -1077,6 +1110,338 @@ let mark_modified_address_at ?reached_end ~address ~source_addr_opt origin ~copi
 let mark_modified_parameter_at ~address ~var astate (astate_n : NonDisjDomain.t) : NonDisjDomain.t =
   NonDisjDomain.mark_parameter_as_modified ~var astate_n
     ~is_modified:(is_modified Parameter ~source_addr_opt:None address astate)
+
+
+(* The last local event of a history is at its head; the timestamps inside the calls it records
+   belong to the callees. *)
+let rec has_local_event_after (timestamp : Timestamp.t) (hist : ValueHistory.t) =
+  let is_after (event_timestamp : Timestamp.t) = (timestamp :> int) < (event_timestamp :> int) in
+  match hist with
+  | ValueHistory.Epoch ->
+      false
+  | Sequence (event, _) ->
+      is_after (ValueHistory.timestamp_of_event event)
+  | UnknownCall {timestamp= call_timestamp} ->
+      is_after call_timestamp
+  | BinaryOp (_, hist1, hist2) ->
+      has_local_event_after timestamp hist1 || has_local_event_after timestamp hist2
+  | FromCellIds (_, hist) ->
+      has_local_event_after timestamp hist
+  | Multiplex hists ->
+      List.exists hists ~f:(has_local_event_after timestamp)
+
+
+(* Anything reachable from [addr] written on this path since [timestamp], including the values an
+   unknown call replaced, which get no [WrittenTo] attribute when the callee is a constructor or an
+   assignment operator. *)
+let is_written_since (timestamp : Timestamp.t) addr astate =
+  AbductiveDomain.reachable_addresses_from (Seq.return addr) astate `Post
+  |> AbstractValue.Set.exists (fun addr ->
+      Option.exists (AddressAttributes.get_written_to addr astate)
+        ~f:(fun ((written : Timestamp.t), _) -> (timestamp :> int) < (written :> int) )
+      || Memory.exists_edge addr astate ~f:(fun (_, (_, hist)) ->
+          has_local_event_after timestamp hist ) )
+
+
+(* the formal can only be read through: the object of a const member function, or a const
+   reference or const pointer parameter, such as the source of a copy *)
+let is_const_access (attrs : ProcAttributes.t) index (formal, (formal_typ : Typ.t), _) =
+  if Int.equal index 0 && Mangled.is_this formal then attrs.is_cpp_const_member_fun
+  else
+    match formal_typ.desc with
+    | Tptr ({quals}, (Pk_lvalue_reference | Pk_pointer)) ->
+        Typ.is_const quals
+    | _ ->
+        false
+
+
+(* an explicit non-const reference parameter, deduced forwarding references included; neither a
+   pointer nor the object of a member function, which is one *)
+let is_nonconst_reference (_, (formal_typ : Typ.t), _) =
+  match formal_typ.desc with
+  | Tptr ({quals}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+      not (Typ.is_const quals)
+  | _ ->
+      false
+
+
+let is_std_library callee =
+  match QualifiedCppName.to_list (Procname.get_qualifiers callee) with
+  | "std" :: _ ->
+      true
+  | _ ->
+      false
+
+
+(* members of the standard library whose result does not depend on the value of their object or
+   argument *)
+let library_value_independent = ["max_size"; "get_allocator"; "addressof"; "__addressof"]
+
+(* members of the standard library that replace the whole value of their object *)
+let library_overwrites = ["clear"; "assign"; "operator="]
+
+let is_library_member names callee =
+  is_std_library callee
+  && Option.exists
+       (QualifiedCppName.extract_last (Procname.get_qualifiers callee))
+       ~f:(fun (last, _) -> List.mem names last ~equal:String.equal)
+
+
+(* Where the address a formal had on entry has flowed at a point of a body: the variables and
+   identifiers that may hold it (or an address inside its object), and among them those that may
+   hold something else derived from it, such as the address of one of its fields or what a call
+   given it returned. *)
+module EntryAddress = struct
+  type t = {pvars: Pvar.Set.t; ids: Ident.Set.t; derived_pvars: Pvar.Set.t; derived_ids: Ident.Set.t}
+
+  let empty =
+    { pvars= Pvar.Set.empty
+    ; ids= Ident.Set.empty
+    ; derived_pvars= Pvar.Set.empty
+    ; derived_ids= Ident.Set.empty }
+
+
+  let join x y =
+    { pvars= Pvar.Set.union x.pvars y.pvars
+    ; ids= Ident.Set.union x.ids y.ids
+    ; derived_pvars= Pvar.Set.union x.derived_pvars y.derived_pvars
+    ; derived_ids= Ident.Set.union x.derived_ids y.derived_ids }
+
+
+  let leq ~lhs ~rhs =
+    Pvar.Set.subset lhs.pvars rhs.pvars
+    && Ident.Set.subset lhs.ids rhs.ids
+    && Pvar.Set.subset lhs.derived_pvars rhs.derived_pvars
+    && Ident.Set.subset lhs.derived_ids rhs.derived_ids
+
+
+  let rec holds x (exp : Exp.t) =
+    match exp with
+    | Var id ->
+        Ident.Set.mem id x.ids
+    | Lvar _ | Const _ | Sizeof _ ->
+        false
+    | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) | UnOp (_, exp, _) | Exn exp ->
+        holds x exp
+    | BinOp (_, exp1, exp2) ->
+        holds x exp1 || holds x exp2
+    | Closure {captured_vars} ->
+        List.exists captured_vars ~f:(fun (exp, _) -> holds x exp)
+
+
+  (* the entry address itself, on every path that gets here with it *)
+  let rec is_exact x (exp : Exp.t) =
+    match exp with
+    | Var id ->
+        Ident.Set.mem id x.ids && not (Ident.Set.mem id x.derived_ids)
+    | Cast (_, exp) ->
+        is_exact x exp
+    | _ ->
+        false
+
+
+  let set_id id ~holds ~derived x =
+    let ids = if holds then Ident.Set.add id x.ids else Ident.Set.remove id x.ids in
+    let derived_ids =
+      if holds && derived then Ident.Set.add id x.derived_ids else Ident.Set.remove id x.derived_ids
+    in
+    {x with ids; derived_ids}
+
+
+  let set_pvar pvar ~holds ~derived x =
+    let pvars = if holds then Pvar.Set.add pvar x.pvars else Pvar.Set.remove pvar x.pvars in
+    let derived_pvars =
+      if holds && derived then Pvar.Set.add pvar x.derived_pvars
+      else Pvar.Set.remove pvar x.derived_pvars
+    in
+    {x with pvars; derived_pvars}
+end
+
+(* Whether the value the object [formal] points to has on entry can reach a read along the paths
+   of a body: a load through that address, a call that [call_reads] at the position that gets it,
+   or a store of the address outside the frame. The address flows into frame variables and into
+   what a call given it without reading it returns, which may be the address again. It stops at a
+   variable rebound to another address and at a member of the standard library that replaces the
+   whole value of the object itself (clear, assign, operator=): later reads see the new value.
+   Returning the address is not a read: the caller sees what is done with it. A body that compares
+   the address, or ignores it, sees the same thing whether the object was copied from or moved
+   from. *)
+let body_reads_through_formal ~call_reads proc_desc formal =
+  let open EntryAddress in
+  let is_frame_var pvar = not (Pvar.is_global pvar || Pvar.is_return pvar) in
+  (* [None] once the value is read *)
+  let exec (x : EntryAddress.t) (instr : Sil.instr) =
+    match instr with
+    | Load {id; e= Lvar pvar} ->
+        Some
+          (set_id id ~holds:(Pvar.Set.mem pvar x.pvars)
+             ~derived:(Pvar.Set.mem pvar x.derived_pvars)
+             x )
+    | Load {id} when Ident.is_none id ->
+        (* the frontend's null check of a method call's object: nothing uses the value *)
+        Some x
+    | Load {e} when holds x e ->
+        None
+    | Load {id} ->
+        Some (set_id id ~holds:false ~derived:false x)
+    | Store {e1= Lvar pvar; e2} when is_frame_var pvar ->
+        Some (set_pvar pvar ~holds:(holds x e2) ~derived:(not (is_exact x e2)) x)
+    | Store {e1= Lvar pvar} when Pvar.is_return pvar ->
+        Some x
+    | Store {e2} when holds x e2 ->
+        None
+    | Store _ ->
+        Some x
+    | Call ((ret_id, _), Const (Cfun callee), actuals, _, _) -> (
+        let given =
+          List.filter_mapi actuals ~f:(fun index (exp, _) -> Option.some_if (holds x exp) index)
+        in
+        match given with
+        | [] ->
+            Some (set_id ret_id ~holds:false ~derived:false x)
+        | _ when List.exists given ~f:(call_reads callee) ->
+            None
+        | _ -> (
+          match actuals with
+          | (this, _) :: _ when is_library_member library_overwrites callee && is_exact x this ->
+              Some EntryAddress.empty
+          | _ ->
+              Some (set_id ret_id ~holds:true ~derived:true x) ) )
+    | Call (_, _, actuals, _, _) when List.exists actuals ~f:(fun (exp, _) -> holds x exp) ->
+        None
+    | Call ((ret_id, _), _, _, _, _) ->
+        Some (set_id ret_id ~holds:false ~derived:false x)
+    | Prune _ | Metadata _ ->
+        Some x
+  in
+  let states = Procdesc.NodeHash.create 16 in
+  let worklist = Queue.create () in
+  let start = Procdesc.get_start_node proc_desc in
+  Procdesc.NodeHash.replace states start (set_pvar formal ~holds:true ~derived:false empty) ;
+  Queue.enqueue worklist start ;
+  let rec loop () =
+    match Queue.dequeue worklist with
+    | None ->
+        false
+    | Some node -> (
+        let entry = Procdesc.NodeHash.find states node in
+        let exit =
+          Instrs.fold (Procdesc.Node.get_instrs node) ~init:(Some entry) ~f:(fun x instr ->
+              Option.bind x ~f:(fun x -> exec x instr) )
+        in
+        match exit with
+        | None ->
+            true
+        | Some exit ->
+            List.iter
+              (Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node)
+              ~f:(fun succ ->
+                match Procdesc.NodeHash.find_opt states succ with
+                | Some old when leq ~lhs:exit ~rhs:old ->
+                    ()
+                | old ->
+                    Procdesc.NodeHash.replace states succ
+                      (Option.value_map old ~default:exit ~f:(join exit)) ;
+                    Queue.enqueue worklist succ ) ;
+            loop () )
+  in
+  loop ()
+
+
+let forwarding_depth = 3
+
+(* per callee, an answer per formal and depth, filled in place *)
+let reads_cache =
+  DLS.new_key (fun () : bool option array Procname.Hash.t -> Procname.Hash.create 64)
+
+
+(* Whether a call may see the value of the object it gets at [index], through a const access or
+   an explicit non-const reference; through anything else (a non-const pointer, the object of a
+   non-const member function, a value) it does not. The standard library's functions read through
+   a const access, except the value-independent ones, and write through the others. Other code
+   without a body may read: nothing is known of it, so a move is not known to be safe. A body reads
+   when the value it gets reaches a read (see [body_reads_through_formal]), following its calls up
+   to [depth] bodies down; deeper, a const access may read, a non-const reference does not. *)
+let rec formal_may_read ~depth callee (attrs : ProcAttributes.t) index =
+  match List.nth attrs.formals index with
+  | None ->
+      false
+  | Some ((name, _, _) as formal) -> (
+      let is_const = is_const_access attrs index formal in
+      if not (is_const || is_nonconst_reference formal) then false
+      else if is_std_library callee then
+        is_const && not (is_library_member library_value_independent callee)
+      else if not attrs.is_defined then true
+      else if depth <= 0 then
+        (* past the depth, a const access is treated as code without a body is; a non-const
+           reference is not followed further *)
+        is_const
+      else
+        let reads_cache = DLS.get reads_cache in
+        let answers =
+          match Procname.Hash.find_opt reads_cache callee with
+          | Some answers ->
+              answers
+          | None ->
+              let answers =
+                Array.create ~len:(List.length attrs.formals * (forwarding_depth + 1)) None
+              in
+              Procname.Hash.add reads_cache callee answers ;
+              answers
+        in
+        let slot = (index * (forwarding_depth + 1)) + depth in
+        match answers.(slot) with
+        | Some reads ->
+            reads
+        | None ->
+            let reads =
+              Option.value_map (Procdesc.load callee) ~default:true ~f:(fun proc_desc ->
+                  body_reads_through_formal
+                    ~call_reads:(call_may_read ~depth:(depth - 1))
+                    proc_desc (Pvar.mk name callee) )
+            in
+            answers.(slot) <- Some reads ;
+            reads )
+
+
+(* a builtin has no attributes and reads nothing *)
+and call_may_read ~depth callee index =
+  Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+      formal_may_read ~depth callee attrs index )
+
+
+(* A call that can see the value of an object some copies on this path were made from, as
+   log(x.f) after field_ = x.f, needs those copies: moving instead could change what it sees. Each
+   copy made from that object on this path before the call (not the call's own, which is recorded
+   after it) whose source nothing wrote since counts as read, and no copy from another object. *)
+let record_reads_of_copied_sources ~callee ~actuals astate astate_n =
+  match callee with
+  | Some callee when NonDisjDomain.has_field_or_intermediate_copies astate_n -> (
+      let sited =
+        List.filter_mapi actuals ~f:(fun index source_addr ->
+            AddressAttributes.get_copy_source_sites source_addr astate
+            |> Option.map ~f:(fun sites -> (index, source_addr, sites)) )
+      in
+      match if List.is_empty sited then None else IRAttributes.load callee with
+      | None ->
+          astate_n
+      | Some attrs ->
+          let mark_read source sites astate_n =
+            Attribute.CopySourceSites.fold
+              (fun {Attribute.CopySourceSite.copied_into; location; timestamp} astate_n ->
+                if
+                  NonDisjDomain.is_copy_site_read ~copied_into ~location ~source astate_n
+                  || is_written_since timestamp source astate
+                then astate_n
+                else NonDisjDomain.mark_copy_site_read ~copied_into ~location ~source astate_n )
+              sites astate_n
+          in
+          List.fold sited ~init:astate_n ~f:(fun astate_n (index, source_addr, sites) ->
+              if formal_may_read ~depth:forwarding_depth callee attrs index then
+                mark_read source_addr sites astate_n
+              else astate_n ) )
+  | _ ->
+      astate_n
 
 
 let mark_modified_copies_eagerly astates astate_n =

@@ -155,6 +155,17 @@ module Attribute = struct
           false
   end
 
+  module CopySourceSite = struct
+    type t = {copied_into: CopiedInto.t; location: Location.t; timestamp: Timestamp.t}
+    [@@deriving compare, equal]
+
+    let pp fmt {copied_into; location; timestamp} =
+      F.fprintf fmt "%a at %a (%a)" CopiedInto.pp copied_into Location.pp location Timestamp.pp
+        timestamp
+  end
+
+  module CopySourceSites = PrettyPrintable.MakePPSet (CopySourceSite)
+
   module ConfigUsage = struct
     type t = ConfigName of ConfigName.t | StringParam of {v: AbstractValue.t; config_type: string}
     [@@deriving compare, equal]
@@ -354,6 +365,11 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | CopySourceSites of (CopySourceSites.t[@yojson.opaque])
+      (* Every copy into a field or an intermediate made from this address, a field of a local
+         variable, on this path so far, with where and when it was made: unlike [CopiedInto],
+         which keeps one copy per address, all of them. Post-only, never in summaries; appended
+         to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -377,6 +393,8 @@ module Attribute = struct
   let contents_overwritten_rank = Variants.contentsoverwritten.rank
 
   let copied_into_rank = Variants.copiedinto.rank
+
+  let copy_source_sites_rank = Variants.copysourcesites.rank
 
   let copied_return_rank = Variants.copiedreturn.rank
 
@@ -485,6 +503,8 @@ module Attribute = struct
         F.fprintf f "ContentsOverwritten(@[%a@])" ValueHistory.pp hist
     | CopiedInto copied_into ->
         CopiedInto.pp f copied_into
+    | CopySourceSites sites ->
+        F.fprintf f "CopySourceSites(%a)" CopySourceSites.pp sites
     | CopiedReturn {source; is_const_ref; from; copied_location} ->
         F.fprintf f "CopiedReturn (%a%t by %a at %a)" AbstractValue.pp source
           (fun f -> if is_const_ref then F.pp_print_string f ":const&")
@@ -618,6 +638,7 @@ module Attribute = struct
     | ConfigUsage _
     | ContentsOverwritten _
     | CopiedInto _
+    | CopySourceSites _
     | CopiedReturn _
     | DerivedFrom _
     | DictContainConstKeys
@@ -677,6 +698,7 @@ module Attribute = struct
     | ConfigUsage _
     | ContentsOverwritten _
     | CopiedInto _
+    | CopySourceSites _
     | CopiedReturn _
     | DerivedFrom _
     | DictContainConstKeys
@@ -715,7 +737,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | CopySourceSites _ | SourceOriginOfCopy _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -864,7 +886,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | CopySourceSites _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -1001,6 +1023,7 @@ module Attribute = struct
       | ConfigUsage (ConfigName _)
       | ContentsOverwritten _
       | CopiedInto _
+      | CopySourceSites _
       | CppLifetimeBegun
       | CSharpResourceReleased
       | DictContainConstKeys
@@ -1278,6 +1301,11 @@ module Attributes = struct
   let get_copied_into =
     get_by_rank Attribute.copied_into_rank ~dest:(function[@warning "-partial-match"]
         | CopiedInto copied_into -> copied_into )
+
+
+  let get_copy_source_sites =
+    get_by_rank Attribute.copy_source_sites_rank ~dest:(function[@warning "-partial-match"]
+        | CopySourceSites sites -> sites )
 
 
   let get_copied_return =

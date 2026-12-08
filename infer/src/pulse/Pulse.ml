@@ -2727,6 +2727,10 @@ module PulseTransferFunctions = struct
                     | _ ->
                         false )
                 in
+                let astate_n =
+                  PulseNonDisjunctiveOperations.record_reads_of_copied_sources ~callee ~actuals
+                    astate astate_n
+                in
                 NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
                   ~has_new_unknown_effect astate astate_n )
           in

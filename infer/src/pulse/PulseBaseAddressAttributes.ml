@@ -57,6 +57,15 @@ let add_one addr attribute attrs =
                   Some key
             in
             Attributes.update (Attribute.LastLookupValue {key; first_key; known_present}) old_attrs
+        | Attribute.CopySourceSites sites ->
+            (* every copy site is kept, not just the first one recorded *)
+            let sites =
+              Option.value_map
+                (Attributes.get_copy_source_sites old_attrs)
+                ~default:sites
+                ~f:(Attribute.CopySourceSites.union sites)
+            in
+            Attributes.update (Attribute.CopySourceSites sites) old_attrs
         | _ ->
             Attributes.add old_attrs attribute
       in
@@ -295,6 +304,8 @@ let get_closure_proc_name = get_attribute Attributes.get_closure_proc_name
 
 let get_copied_into = get_attribute Attributes.get_copied_into
 
+let get_copy_source_sites = get_attribute Attributes.get_copy_source_sites
+
 let get_copied_return = get_attribute Attributes.get_copied_return
 
 let remove_copied_return = remove_attribute Attributes.remove_copied_return
@@ -516,6 +527,8 @@ module type S = sig
   val get_closure_proc_name : key -> t -> Procname.t option
 
   val get_copied_into : key -> t -> Attribute.CopiedInto.t option
+
+  val get_copy_source_sites : key -> t -> Attribute.CopySourceSites.t option
 
   val get_copied_return :
     key -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option

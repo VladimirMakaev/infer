@@ -94,6 +94,15 @@ module CopiedInto : sig
   val pp : F.formatter -> t -> unit
 end
 
+module CopySourceSite : sig
+  type t = {copied_into: CopiedInto.t; location: Location.t; timestamp: Timestamp.t}
+  [@@deriving compare, equal]
+
+  val pp : F.formatter -> t -> unit
+end
+
+module CopySourceSites : PrettyPrintable.PPSet with type elt = CopySourceSite.t
+
 module ConfigUsage : sig
   type t = ConfigName of ConfigName.t | StringParam of {v: AbstractValue.t; config_type: string}
   [@@deriving equal]
@@ -260,6 +269,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | CopySourceSites of CopySourceSites.t
+      (** every copy into a field or an intermediate made from this address, a field of a local
+          variable, on this path so far, with where and when it was made; unlike [CopiedInto], which
+          keeps one copy per address, all of them. Post-only, never in summaries. Appended to
+          preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -281,6 +295,8 @@ module Attributes : sig
   val get_used_as_branch_cond : t -> (Procname.t * Location.t * Trace.t) option
 
   val get_copied_into : t -> CopiedInto.t option
+
+  val get_copy_source_sites : t -> CopySourceSites.t option
 
   val get_copied_return : t -> (AbstractValue.t * bool * CopyOrigin.t * Location.t) option
 

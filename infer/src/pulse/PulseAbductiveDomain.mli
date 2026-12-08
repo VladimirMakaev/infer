@@ -329,6 +329,9 @@ module AddressAttributes : sig
 
   val get_copied_into : AbstractValue.t -> t -> Attribute.CopiedInto.t option
 
+  val get_copy_source_sites : AbstractValue.t -> t -> Attribute.CopySourceSites.t option
+  (** every copy into a field or an intermediate made from this address on this path *)
+
   val get_copied_return :
     AbstractValue.t -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option
 

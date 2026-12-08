@@ -97,6 +97,10 @@ val remove_var : Var.t -> t -> t
 
 val has_intermediate_copies : t -> bool
 
+val has_field_or_intermediate_copies : t -> bool
+(** whether a copy into a field or an intermediate with a known source is recorded, which a later
+    read of its source can need *)
+
 val mark_intermediates_with_shared_source :
   (Exp.t * AbstractValue.t option) list -> AbductiveDomain.t -> t -> t
 (** Do not report intermediate copies whose source object is also used by another argument of the
@@ -111,7 +115,10 @@ val mark_intermediate_with_moved_source : Var.t -> t -> t
     is moved from after the copy, so moving at the copy would empty the source before the later move
     reads it. *)
 
-val add_field : Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
+val add_field :
+  per_site:bool -> Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
+(** [per_site]: the source is a field of a local, whose later reads are matched to each copy site,
+    so the copies made at different places stay apart through joins *)
 
 val add_parameter : Var.t -> parameter_spec_t -> t -> t
 
@@ -132,6 +139,14 @@ val mark_copy_as_modified :
   -> source_addr_opt:AbstractValue.t option
   -> t
   -> t
+
+val mark_copy_site_read :
+  copied_into:Attribute.CopiedInto.t -> location:Location.t -> source:AbstractValue.t -> t -> t
+(** on some path, the source at address [source] of the copy made at [location] into [copied_into]
+    was read after the copy, before anything wrote it: the copy is needed *)
+
+val is_copy_site_read :
+  copied_into:Attribute.CopiedInto.t -> location:Location.t -> source:AbstractValue.t -> t -> bool
 
 val mark_parameter_as_modified :
   is_modified:(BaseMemory.t -> Timestamp.t -> bool) -> var:Var.t -> t -> t

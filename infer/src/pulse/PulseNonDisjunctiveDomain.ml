@@ -97,7 +97,10 @@ module CopyVar = struct
   type t =
     { copied_into: Attribute.CopiedInto.t
     ; source_addr_opt: AbstractValue.t option
-    ; copy_addr_opt: AbstractValue.t option }
+    ; copy_addr_opt: AbstractValue.t option
+    ; copy_location: Location.t option
+          (** where a copy into a field was made: two assignments of the same source to the same
+              field stay distinct through joins *) }
   [@@deriving compare]
 
   let pp fmt {copied_into; source_addr_opt} =
@@ -108,6 +111,8 @@ module CopyVar = struct
     | None ->
         Format.fprintf fmt "%a copied" Attribute.CopiedInto.pp copied_into
 end
+
+module CopyVarMap = Stdlib.Map.Make (CopyVar)
 
 type parameter_spec_t =
   | Unmodified of {typ: Typ.t; location: Location.t; heap: BaseMemory.t}
@@ -207,6 +212,22 @@ end
 module CapturedSources = AbstractDomain.FiniteSet (CapturedSource)
 module ClosureCaptures = AbstractDomain.FiniteMultiMap (AbstractValue) (CapturedSource)
 module EscapedCopies = AbstractDomain.FiniteSet (CopyVar)
+
+module CopySite = struct
+  type t = {copied_into: Attribute.CopiedInto.t; location: Location.t; source: AbstractValue.t}
+  [@@deriving compare]
+
+  let pp fmt {copied_into; location; source} =
+    F.fprintf fmt "%a at %a from %a" Attribute.CopiedInto.pp copied_into Location.pp location
+      AbstractValue.pp source
+end
+
+(** the copy sites, into a field or an intermediate, whose source, a field of a local variable, a
+    later call read on a path that made the copy, before anything wrote it. A read on one path is
+    enough, as for the uses of whole variables: the paths that made the copy without reaching the
+    read may have been dropped. A site keeps the address of its source, as one place can copy from
+    several, e.g. [flag ? a.f : b.f]. *)
+module SourcesReadAfterCopy = AbstractDomain.FiniteSet (CopySite)
 
 (** The value domain [Val] is conceptually a collection, i.e. a set or a map, that has a bottom
     value and an element can be added to it, e.g. using [f_add_v] in the [add] function. *)
@@ -322,6 +343,7 @@ module IntraDomElt = struct
     ; closure_captures: ClosureCaptures.t
     ; escaped_sources: CapturedSources.t
     ; escaped_copies: EscapedCopies.t
+    ; sources_read_after_copy: SourcesReadAfterCopy.t
     ; locked: Locked.t
     ; loads: Loads.t
     ; stores: Stores.t
@@ -340,6 +362,7 @@ module IntraDomElt = struct
       ; closure_captures
       ; escaped_sources
       ; escaped_copies
+      ; sources_read_after_copy
       ; locked
       ; loads
       ; passed_to
@@ -351,12 +374,14 @@ module IntraDomElt = struct
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[sources read after copy: %a@],@ \
+       @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies SourcesReadAfterCopy.pp
+      sources_read_after_copy TrackedLoc.pp suspensions
 
 
   let bottom =
@@ -367,6 +392,7 @@ module IntraDomElt = struct
     ; closure_captures= ClosureCaptures.bottom
     ; escaped_sources= CapturedSources.empty
     ; escaped_copies= EscapedCopies.empty
+    ; sources_read_after_copy= SourcesReadAfterCopy.empty
     ; locked= Locked.bottom
     ; loads= Loads.bottom
     ; stores= Stores.bottom
@@ -385,6 +411,7 @@ module IntraDomElt = struct
       ; closure_captures
       ; escaped_sources
       ; escaped_copies
+      ; sources_read_after_copy
       ; locked
       ; loads
       ; stores
@@ -404,6 +431,7 @@ module IntraDomElt = struct
     && ClosureCaptures.is_bottom closure_captures
     && CapturedSources.is_bottom escaped_sources
     && EscapedCopies.is_bottom escaped_copies
+    && SourcesReadAfterCopy.is_bottom sources_read_after_copy
 
 
   let mark_copy_as_modified ?(reached_end = false) ?copy_addr ?(get_repr = Fn.id) ~is_modified
@@ -448,6 +476,18 @@ module IntraDomElt = struct
         copy_map
     in
     {astate_n with copy_map}
+
+
+  let mark_copy_site_read ~copied_into ~location ~source astate_n =
+    { astate_n with
+      sources_read_after_copy=
+        SourcesReadAfterCopy.add
+          CopySite.{copied_into; location; source}
+          astate_n.sources_read_after_copy }
+
+
+  let is_copy_site_read ~copied_into ~location ~source {sources_read_after_copy} =
+    SourcesReadAfterCopy.mem CopySite.{copied_into; location; source} sources_read_after_copy
 
 
   let mark_copies_into_var_as_modified var ({copy_map} as astate_n) =
@@ -504,7 +544,7 @@ module IntraDomElt = struct
 
   let is_never_used_after_copy_into_intermediate_or_field copy_var pvar
       (copied_location : Location.t) (copied_timestamp : Timestamp.t)
-      {passed_to; loads; stores; escaped_copies} =
+      {passed_to; loads; stores; escaped_copies; sources_read_after_copy} =
     let is_after_copy ?(ignore_copy_site = false) =
       TrackedLoc.exists (fun location timestamp ->
           SourceFile.equal copied_location.file location.file
@@ -537,9 +577,18 @@ module IntraDomElt = struct
     in
     let is_loaded_after_copy = Loads.get_loaded_locations source_var loads |> is_after_copy in
     let is_stored_after_copy = Stores.find pvar stores |> is_after_copy in
+    (* The uses above are of the whole variable. When the source is one of its fields, a call
+       reading that field, as log(x.f) after field_ = x.f, is recorded per path instead. *)
+    let is_read_after_copy =
+      Option.exists copy_var.CopyVar.source_addr_opt ~f:(fun source ->
+          SourcesReadAfterCopy.mem
+            CopySite.{copied_into= copy_var.CopyVar.copied_into; location= copied_location; source}
+            sources_read_after_copy )
+    in
     not
       ( EscapedCopies.mem copy_var escaped_copies
-      || is_loaded_after_copy || is_stored_after_copy || is_passed_to_non_destructor_after_copy )
+      || is_loaded_after_copy || is_stored_after_copy || is_passed_to_non_destructor_after_copy
+      || is_read_after_copy )
 
 
   module CopiedSet = PrettyPrintable.MakePPSet (Attribute.CopiedInto)
@@ -553,6 +602,30 @@ module IntraDomElt = struct
      variable it got through an lvalue reference: the procedure cannot see how the enclosing one
      still uses it, nor how many times it is itself called, so moving out of it is not safe. *)
   let is_captured_by_ref_var ~ref_captures pvar = List.mem ref_captures pvar ~equal:Pvar.equal
+
+  (* Copies of a field of a local made at different places are kept apart only to match later
+     reads to each of them: the ones of the same source into the same destination still give one
+     report, as a single entry would, at the latest place among those no later read needs. *)
+  let one_report_per_source_and_destination reports =
+    let per_site, others =
+      List.partition_tf reports ~f:(fun ((copy_var : CopyVar.t), _) ->
+          Option.is_some copy_var.copy_location )
+    in
+    let latest =
+      List.fold per_site ~init:CopyVarMap.empty ~f:(fun latest ((copy_var : CopyVar.t), report) ->
+          let _, _, _, _, location, _, _ = report in
+          CopyVarMap.update
+            {copy_var with copy_location= None}
+            (function
+              | Some ((_, _, _, _, kept_location, _, _) as kept)
+                when Location.compare kept_location location >= 0 ->
+                  Some kept
+              | _ ->
+                  Some report )
+            latest )
+    in
+    List.map others ~f:snd @ CopyVarMap.fold (fun _ report acc -> report :: acc) latest []
+
 
   let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts
       ( { copy_map
@@ -650,7 +723,9 @@ module IntraDomElt = struct
                 copied_timestamp astate_n
             then
               (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
-              (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+              ( copy_var
+              , (copied_into, source_typ, source_opt, node, location, copied_location, from) )
+              :: acc
             else acc
         | IntoVar {copied_var}, Copied {source_opt= Some (PVar pvar, _); timestamp= copied_timestamp}
           when is_lvalue_ref_param ~ref_formals pvar
@@ -668,10 +743,12 @@ module IntraDomElt = struct
                suspension could have been a reference after all. *)
             acc
         | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
-            (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+            (copy_var, (copied_into, source_typ, source_opt, node, location, copied_location, from))
+            :: acc
         | _, Modified _ ->
             acc )
       copy_map []
+    |> one_report_per_source_and_destination
 
 
   let get_const_refable_parameters {parameter_map; captured; loads; passed_to} =
@@ -698,7 +775,7 @@ module IntraDomElt = struct
     { astate_n with
       copy_map=
         CopyMap.add
-          {copied_into; source_addr_opt; copy_addr_opt= Some copy_addr}
+          {copied_into; source_addr_opt; copy_addr_opt= Some copy_addr; copy_location= None}
           res astate_n.copy_map }
 
 
@@ -708,6 +785,17 @@ module IntraDomElt = struct
     CopyMap.exists
       (fun CopyVar.{copied_into; source_addr_opt} _ ->
         match (copied_into, source_addr_opt) with IntoIntermediate _, Some _ -> true | _ -> false )
+      copy_map
+
+
+  let has_field_or_intermediate_copies {copy_map} =
+    CopyMap.exists
+      (fun CopyVar.{copied_into; source_addr_opt} _ ->
+        match (copied_into, source_addr_opt) with
+        | (IntoField _ | IntoIntermediate _), Some _ ->
+            true
+        | _ ->
+            false )
       copy_map
 
 
@@ -769,11 +857,18 @@ module IntraDomElt = struct
         SharedIntermediates.add copied_var astate_n.intermediates_with_moved_source }
 
 
-  let add_field copied_field ~source_addr_opt res astate_n =
+  let add_field ~per_site copied_field ~source_addr_opt (res : CopySpec.t) astate_n =
+    let copy_location =
+      if per_site then match res with Copied {location} | Modified {location} -> Some location
+      else None
+    in
     { astate_n with
       copy_map=
         CopyMap.add
-          {copied_into= IntoField {field= copied_field}; source_addr_opt; copy_addr_opt= None}
+          { copied_into= IntoField {field= copied_field}
+          ; source_addr_opt
+          ; copy_addr_opt= None
+          ; copy_location }
           res astate_n.copy_map }
 
 
@@ -1041,6 +1136,14 @@ module IntraDom = struct
          ~source_addr_opt )
 
 
+  let mark_copy_site_read ~copied_into ~location ~source =
+    map (IntraDomElt.mark_copy_site_read ~copied_into ~location ~source)
+
+
+  let is_copy_site_read ~copied_into ~location ~source =
+    get ~default:false (IntraDomElt.is_copy_site_read ~copied_into ~location ~source)
+
+
   let mark_copies_into_var_as_modified var = map (IntraDomElt.mark_copies_into_var_as_modified var)
 
   let get_unmodified_copy_vars = get ~default:[] IntraDomElt.get_unmodified_copy_vars
@@ -1066,6 +1169,10 @@ module IntraDom = struct
 
   let has_intermediate_copies = get ~default:false IntraDomElt.has_intermediate_copies
 
+  let has_field_or_intermediate_copies =
+    get ~default:false IntraDomElt.has_field_or_intermediate_copies
+
+
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
@@ -1076,8 +1183,8 @@ module IntraDom = struct
 
   let record_suspension loc timestamp = map (IntraDomElt.record_suspension loc timestamp)
 
-  let add_field copied_field ~source_addr_opt res =
-    map (IntraDomElt.add_field copied_field ~source_addr_opt res)
+  let add_field ~per_site copied_field ~source_addr_opt res =
+    map (IntraDomElt.add_field ~per_site copied_field ~source_addr_opt res)
 
 
   let add_parameter parameter_var res = map (IntraDomElt.add_parameter parameter_var res)
@@ -1279,6 +1386,14 @@ let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied
        ~source_addr_opt )
 
 
+let mark_copy_site_read ~copied_into ~location ~source =
+  map_intra (IntraDom.mark_copy_site_read ~copied_into ~location ~source)
+
+
+let is_copy_site_read ~copied_into ~location ~source {intra} =
+  IntraDom.is_copy_site_read ~copied_into ~location ~source intra
+
+
 let mark_copies_into_var_as_modified var = map_intra (IntraDom.mark_copies_into_var_as_modified var)
 
 let get_unmodified_copy_vars {intra} = IntraDom.get_unmodified_copy_vars intra
@@ -1305,6 +1420,8 @@ let remove_var var = map_intra (IntraDom.remove_var var)
 
 let has_intermediate_copies {intra} = IntraDom.has_intermediate_copies intra
 
+let has_field_or_intermediate_copies {intra} = IntraDom.has_field_or_intermediate_copies intra
+
 let mark_intermediates_with_shared_source actuals astate =
   map_intra (IntraDom.mark_intermediates_with_shared_source actuals astate)
 
@@ -1315,8 +1432,8 @@ let mark_intermediate_with_moved_source copied_var =
 
 let record_suspension loc timestamp = map_intra (IntraDom.record_suspension loc timestamp)
 
-let add_field copied_field ~source_addr_opt res =
-  map_intra (IntraDom.add_field copied_field ~source_addr_opt res)
+let add_field ~per_site copied_field ~source_addr_opt res =
+  map_intra (IntraDom.add_field ~per_site copied_field ~source_addr_opt res)
 
 
 let add_parameter parameter_var res = map_intra (IntraDom.add_parameter parameter_var res)

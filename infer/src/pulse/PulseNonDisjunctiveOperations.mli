@@ -48,6 +48,16 @@ val mark_written_copy :
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 
+val record_reads_of_copied_sources :
+     callee:Procname.t option
+  -> actuals:AbstractValue.t list
+  -> AbductiveDomain.t
+  -> NonDisjDomain.t
+  -> NonDisjDomain.t
+(** a call to [callee] with [actuals], starting from the given state, that can see the value of an
+    object from which copies into a field or an intermediate were made on this path, through a const
+    access, makes each such copy whose source nothing wrote since needed *)
+
 val mark_modified_copies_and_parameters_on_abductive :
   Var.t list -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
 (** Similar to [mark_modified_copies_and_parameters], but given by [PulseAbductiveDomain.t] instead
