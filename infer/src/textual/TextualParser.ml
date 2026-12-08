@@ -104,6 +104,15 @@ let use_annotations sourcefile (module_ : Textual.Module.t) =
               done
           | _ ->
               () )
+        | Textual.Module.Procdecl procdecl -> (
+          (* a declaration printed from another file than the module's (a function a header
+             declares) has its own [.source_file]: it applies to the line of the declaration *)
+          match (procdecl.qualified_name.name.loc, source_file_attr procdecl.attributes) with
+          | Known {line}, Some path ->
+              Textual.SourceFile.set_line_file sourcefile ~line
+                (SourceFile.create ~check_abs_path:false path)
+          | _ ->
+              () )
         | _ ->
             () ) )
 

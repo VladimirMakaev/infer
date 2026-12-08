@@ -3245,9 +3245,60 @@ module ModuleBridge = struct
             if not (ascending read_back) then
               List.iter (members defined) ~f:(fun procdecl ->
                   TextualDecls.declare_proc env (Decl (without_annots procdecl)) ) ) ) ;
+    (* the location of a declared procedure the module has a procdesc for, or the attributes of a
+       bodiless member (see [bodiless_members]), where the frontend declares it, and its file when
+       it is not the module's: a procedure clang declares has the location of its declaration; one
+       the Java frontend declares has none, and is written none. A procedure the module defines
+       (clang may record a member as bodiless and then instantiate it) is declared again only to
+       order the members of its class, and its definition has its location and file. *)
+    let undefined_by_name =
+      let defined =
+        List.fold decls ~init:IString.Set.empty ~f:(fun known decl ->
+            match[@warning "-fragile-match"] decl with
+            | Proc (pdesc : ProcDesc.t) ->
+                IString.Set.add (name_of pdesc.procdecl) known
+            | _ ->
+                known )
+      in
+      let add acc pname (loc : BaseLocation.t) =
+        match ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] with
+        | procdecl ->
+            let name = name_of procdecl in
+            if IString.Set.mem name defined || IString.Map.mem name acc then acc
+            else IString.Map.add name loc acc
+        | exception Unsupported _ ->
+            acc
+      in
+      let acc =
+        List.fold !undefined ~init:IString.Map.empty ~f:(fun acc pdesc ->
+            add acc (SilProcdesc.get_proc_name pdesc) (SilProcdesc.get_loc pdesc) )
+      in
+      List.fold bodiless ~init:acc ~f:(fun acc (attrs : ProcAttributes.t) ->
+          add acc attrs.proc_name attrs.loc )
+    in
+    let with_location (procdecl : ProcDecl.t) =
+      match IString.Map.find_opt (name_of procdecl) undefined_by_name with
+      | None ->
+          procdecl
+      | Some sil_loc ->
+          let loc =
+            LocationBridge.with_procedure_file sil_loc.file ~f:(fun () ->
+                LocationBridge.of_sil sil_loc )
+          in
+          let attributes =
+            match origin with
+            | Some origin
+              when Location.is_known loc && not (SilSourceFile.equal sil_loc.file origin) ->
+                source_file_attr sil_loc.file :: procdecl.attributes
+            | _ ->
+                procdecl.attributes
+          in
+          let ({qualified_name= {name} as qualified_name} : ProcDecl.t) = procdecl in
+          {procdecl with qualified_name= {qualified_name with name= {name with loc}}; attributes}
+    in
     let procdecls =
       TextualDecls.fold_procdecls env ~init:[] ~f:(fun acc procdecl ->
-          Procdecl (mark_noreturn procdecl) :: acc )
+          Procdecl (mark_noreturn procdecl |> with_location) :: acc )
       |> List.sort ~compare:(fun a b ->
           match[@warning "-fragile-match"] (a, b) with
           | Procdecl a, Procdecl b ->

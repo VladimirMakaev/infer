@@ -78,7 +78,7 @@ let%expect_test _ =
     {|
     .source_language = "hack" @[2:7]
 
-    declare HackMixed.foo(*HackMixed, int) : int
+    declare HackMixed.foo(*HackMixed, int) : int @[4:15]
 
     define foo(x: *HackMixed) : int { @[6:14]
       #b0: @[7:7]
@@ -127,11 +127,12 @@ let%expect_test "standalone ellipsis are OK" =
     {|
     .source_language = "hack" @[2:11]
 
-    declare todo(...) : *Mixed
+    declare todo(...) : *Mixed @[3:19]
 
-    declare foo() : *Mixed
+    declare foo() : *Mixed @[4:19]
 
-    declare bar(int, float) : *Mixed |}]
+    declare bar(int, float) : *Mixed @[5:19]
+    |}]
 
 
 let%expect_test "mixing regular formals and ellipsis is BAD" =
@@ -270,7 +271,7 @@ let%expect_test "conditional expression" =
     {|
     .source_language = "hack" @[2:5]
 
-    declare f(int) : void
+    declare f(int) : void @[4:13]
 
     define g(a: int, b: bool) : void { @[6:12]
       #b0: @[7:5]
@@ -303,7 +304,7 @@ let%expect_test "string constants with embedded quotes are escaped in output" =
     {|
     .source_language = "c" @[2:5]
 
-    declare BIO_printf(*void, *void, *void) : int
+    declare BIO_printf(*void, *void, *void) : int @[4:13]
 
     define test(x: *void, y: *void) : int { @[6:12]
       #b0: @[7:7]
@@ -334,7 +335,7 @@ let%expect_test "string with unrecognised backslash sequences (e.g. Hack namespa
     {|
     .source_language = "hack" @[2:5]
 
-    declare f(*void) : void
+    declare f(*void) : void @[4:13]
 
     define test() : void { @[6:12]
       #b0: @[7:7]

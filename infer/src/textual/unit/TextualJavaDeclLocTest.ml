@@ -7,9 +7,9 @@
 
 (* The Java frontend gives the abstract and native methods of a class a procedure without a body,
    located at [Location.none] in their file. Annotation reachability names that location in a trace
-   ("C.expensive() defined here"). Such a method is written as a [declare], which carries no
-   location: it is read back with none, not with the position of its name in the .sil file. A
-   defined method keeps its own location. *)
+   ("C.expensive() defined here"). Such a method is written as a [declare] without a location: it
+   is read back with none, not with the position of its name in the .sil file. A defined method
+   keeps its own location. *)
 
 open! IStd
 module F = Format
@@ -133,10 +133,92 @@ let%expect_test "a Java declaration is read back without a location" =
         |}]
 
 
-(* the control: the rule is Java's. clang records where a C function is declared, a location a
-   [declare] cannot carry either, and dropping it would not give clang's: a C declaration with
-   annotations reads back as before, at the position of its name *)
-let%expect_test "a C declaration keeps its reading" =
+let print_back_loc (attrs : ProcAttributes.t) =
+  printf "%s%s: %a@\n"
+    (Procname.get_method attrs.proc_name)
+    (if attrs.is_native then " (native)" else "")
+    pp_loc attrs.loc
+
+
+let print_back_locs textual_file text pnames =
+  match capture textual_file text with
+  | Error errs ->
+      List.iter errs ~f:(fun err -> printf "%a@\n" (TextualParser.pp_error textual_file) err)
+  | Ok cfg ->
+      List.iter pnames ~f:(fun pname ->
+          match Procname.Hash.find_opt cfg pname with
+          | Some pdesc ->
+              print_back_loc (Procdesc.get_attributes pdesc)
+          | None ->
+              printf "%a: no procedure@\n" Procname.pp pname )
+
+
+(* a native method without annotations, as the Java frontend gives it: written without a location,
+   read back with none *)
+let%expect_test "a Java native method is read back without a location" =
+  let cfg = Cfg.create () in
+  let tenv = Tenv.create () in
+  Tenv.mk_struct tenv class_c |> ignore ;
+  let this = (Mangled.from_string "this", this_typ, Annot.Item.empty) in
+  Cfg.create_proc_desc cfg
+    { (ProcAttributes.default sourcefile expensive) with
+      loc= Location.none sourcefile
+    ; is_native= true
+    ; formals= [this]
+    ; ret_type= StdTyp.void }
+  |> ignore ;
+  let text = TextualOfSil.to_string ~lang:Java ~filename:"C.sil" tenv cfg |> Option.value_exn in
+  ignore ([%expect.output] : string) ;
+  String.split_lines text
+  |> List.iter ~f:(fun line -> if String.is_prefix line ~prefix:"declare" then print_endline line) ;
+  print_back_locs (Textual.SourceFile.create "C.sil") text [expensive] ;
+  [%expect
+    {|
+    declare .native C.expensive(*C) : void
+    expensive (native): C.java line -1 col -1
+    |}]
+
+
+(* the forms a native declaration takes in a hand-written module: no location, [@?] or a known
+   one, each with and without an annotated result. A written location is read back, except on a
+   Java declaration with annotations, which is read back with none whatever is written (as before
+   declarations were written with a location) *)
+let%expect_test "a Java native declaration reads back the location it is written with" =
+  let text =
+    {|
+.source_language = "java" @?
+.source_file = "C.java" @?
+
+declare .native C.none(*C) : void
+declare .native C.unknown(*C) : void @?
+declare .native C.located(*C) : void @[7:5]
+declare .native C.annotated_none(*C) : .annot = "Test" void
+declare .native C.annotated_unknown(*C) : .annot = "Test" void @?
+declare .native C.annotated_located(*C) : .annot = "Test" void @[7:5]
+
+type C = {}
+|}
+  in
+  let textual_file = Textual.SourceFile.create "C.sil" in
+  ( match capture textual_file text with
+  | Error errs ->
+      List.iter errs ~f:(fun err -> printf "%a@\n" (TextualParser.pp_error textual_file) err)
+  | Ok cfg ->
+      Cfg.iter_sorted cfg ~f:(fun pdesc -> print_back_loc (Procdesc.get_attributes pdesc)) ) ;
+  [%expect
+    {|
+    annotated_located (native): C.java line -1 col -1
+    annotated_none (native): C.java line -1 col -1
+    annotated_unknown (native): C.java line -1 col -1
+    located (native): C.java line 7 col 5
+    none (native): C.java line -1 col -1
+    unknown (native): C.java line -1 col -1
+    |}]
+
+
+(* the control: clang records where a C function is declared, and its [declare] is written with
+   that location and reads back with it (TextualDeclareLocationTest) *)
+let%expect_test "a C declaration reads back with clang's location" =
   let c_file = SourceFile.create ~check_abs_path:false "c.c" in
   let f = Procname.from_string_c_fun "f" and g = Procname.from_string_c_fun "g" in
   let cfg = Cfg.create () in
@@ -185,6 +267,6 @@ let%expect_test "a C declaration keeps its reading" =
           printf "%a: no procedure@\n" Procname.pp f ) ;
       [%expect
         {|
-        line 11: declare f() : .annot = "nonnull" void
-        f: c.c line 11 col 8
+        line 11: declare f() : .annot = "nonnull" void @7
+        f: c.c line 7 col -1
         |}]

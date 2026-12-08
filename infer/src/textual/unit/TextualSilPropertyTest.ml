@@ -3129,8 +3129,6 @@ module Known = struct
     after path
 
 
-  let any _ _ = true
-
   let is_true_to_false a b = String.equal a "true" && String.equal b "false"
 
   let is_false_to_true a b = String.equal a "false" && String.equal b "true"
@@ -3138,14 +3136,6 @@ module Known = struct
   let starts prefix x = String.is_prefix x ~prefix
 
   let clang = ["C/C++"; "Objective-C"]
-
-  let declare_loc field =
-    { task= "textual_f3_locations_do"
-    ; generators= clang @ ["Java"]
-    ; member= "declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t." ^ field
-    ; values= any
-    ; where= anywhere }
-
 
   let decl_quals where flag =
     { task= "textual_pt_c3_decl_quals"
@@ -3186,13 +3176,12 @@ module Known = struct
 
 
   let families =
-    [declare_loc "line"; declare_loc "col"; declare_loc "macro_file_opt"; declare_loc "macro_line"]
-    @ [ decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_const"
-      ; decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_volatile"
-      ; decl_quals "ProcAttributes.t.ret_type" "is_const"
-      ; decl_quals "ProcAttributes.t.ret_type" "is_volatile"
-      ; call_ret_quals "is_const"
-      ; call_ret_quals "is_volatile" ]
+    [ decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_const"
+    ; decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_volatile"
+    ; decl_quals "ProcAttributes.t.ret_type" "is_const"
+    ; decl_quals "ProcAttributes.t.ret_type" "is_volatile"
+    ; call_ret_quals "is_const"
+    ; call_ret_quals "is_volatile" ]
     @ loc_instantiated_macro "define" @ loc_instantiated_macro "declare"
     @ [ { task= "textual_pt_c6_cpp_class_info"
         ; generators= ["C/C++"]
@@ -3399,11 +3388,7 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
           else printf "  %s (%d programs)@\n" key n ) ) ;
   [%expect
     {|
-    C/C++: 0 of 200 programs read back the same; every other member is the same but:
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.col (181 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.line (181 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_file_opt (34 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_line (34 programs)
+    C/C++: 22 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (7 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (5 programs)
@@ -3468,18 +3453,12 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_t2_union_template_spec] type: Struct.t.methods / Struct.tenv_method.name (5 programs)
       [textual_pt_t3_negative_template_arg] (rejected) gen.sil, line N, column N: SIL syntax error: unexpected token <- (2 programs)
     Java: 0 of 200 programs read back the same; every other member is the same but:
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.col (17 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.line (17 programs)
       [textual_fields_java] type: Struct.t.class_info (55 programs)
       [textual_java_class_decls] type: Struct.t.fields / length (170 programs)
       [textual_java_class_decls] type: Struct.t.statics / length (138 programs)
       [textual_pt_j3_java_start_exn] define: Procdesc.t.nodes / Procdesc.Node.t.exn / length (200 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (74 programs)
     Objective-C: 0 of 200 programs read back the same; every other member is the same but:
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.col (176 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.line (176 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_file_opt (66 programs)
-      [textual_f3_locations_do] declare: Procdesc.t.attributes / ProcAttributes.t.loc / Location.t.macro_line (66 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (8 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (11 programs)

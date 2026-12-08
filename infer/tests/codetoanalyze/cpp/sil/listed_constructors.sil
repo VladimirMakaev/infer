@@ -8,9 +8,9 @@
 
 .source_file = "listed_constructors.cpp" @?
 
-declare .plain_name = "Counter" .access = "public" Counter.`Counter{9131640375134339874}`(this: *Counter, start: int) : void
+declare .source_file = "counter.h" .plain_name = "Counter" .access = "public" Counter.`Counter{9131640375134339874}`(this: *Counter, start: int) : void @[13:3]
 
-declare .plain_name = "~Counter" .access = "public" Counter.`~Counter(6831482761517033628)`(this: *Counter) : void
+declare .source_file = "counter.h" .plain_name = "~Counter" .access = "public" Counter.`~Counter(6831482761517033628)`(this: *Counter) : void @[14:3]
 
 declare .plain_name = "incr" Counter.`incr(1581941121968434350)`(*Counter) : void
 

@@ -3141,7 +3141,12 @@ module Module = struct
     | Proc pdesc ->
         ProcDesc.pp ~show_location fmt pdesc
     | Procdecl procdecl ->
-        F.fprintf fmt "declare %a@\n@\n" ProcDecl.pp procdecl
+        (* a declaration's location, when it has one, is written after it, as a definition's
+           is: no [@?] for the others *)
+        let loc = procdecl.qualified_name.name.loc in
+        F.fprintf fmt "declare %a%a@\n@\n" ProcDecl.pp procdecl
+          (Location.pp_optional (show_location && Location.is_known loc))
+          loc
     | Struct struct_ ->
         (* a struct has a location only when it is written: no [@?] for the others *)
         F.fprintf fmt "type %a%a@\n@\n" Struct.pp struct_

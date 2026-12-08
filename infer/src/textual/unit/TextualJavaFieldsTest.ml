@@ -231,8 +231,8 @@ let%expect_test "the Java facts of methods and classes are written when set and 
                   else " (differs from the capture)" ) ) ) ;
   [%expect
     {|
-    declare .member .native Svc.hash(*Svc) : void
-    declare .throws = "java.io.IOException" Svc.`load`(*Svc) : void
+    declare .member .native Svc.hash(*Svc) : void @[10:3]
+    declare .throws = "java.io.IOException" Svc.`load`(*Svc) : void @[10:3]
     define .throws = "java.io.IOException", "java.lang.InterruptedException" Svc.read(this: *Svc) : void { @[10:3]
     define Svc.plain(this: *Svc) : void { @[10:3]
     type Base = .abstract {} @[3:1]

@@ -343,11 +343,11 @@ let%expect_test "the Objective-C facts of classes, methods and blocks are writte
   [%expect
     {|
     declare .block = "objc_block_f.m:27", "2760d160" .block_class = "<A>" `objc_block_f::m:27_2760d160`() : void
-    declare .plain_name = "c" .objc_arc .objc_getter = "<A>", "_c" A.`c[instance]`(*A) : void
-    declare .plain_name = "go:" .objc_arc A.`go:(class NSObject)[instance]`(*A, *NSObject) : void
-    declare .plain_name = "make" A.`make[class]`() : void
-    declare .plain_name = "run:" A.`run:[instance]`(self: *A, blk: *void) : void
-    declare .plain_name = "setC:" .objc_arc .objc_setter = "<A>", "_c" A.`setC:(class NSObject)[instance]`(*A, *NSObject) : void
+    declare .plain_name = "c" .objc_arc .objc_getter = "<A>", "_c" A.`c[instance]`(*A) : void @[10:3]
+    declare .plain_name = "go:" .objc_arc A.`go:(class NSObject)[instance]`(*A, *NSObject) : void @[10:3]
+    declare .plain_name = "make" A.`make[class]`() : void @[10:3]
+    declare .plain_name = "run:" A.`run:[instance]`(self: *A, blk: *void) : void @[10:3]
+    declare .plain_name = "setC:" .objc_arc .objc_setter = "<A>", "_c" A.`setC:(class NSObject)[instance]`(*A, *NSObject) : void @[10:3]
     define .block = "objc_block_f.m:27", "2760d160" .block_class = "<A>" .objc_arc .block_passed_to = "A.run:[instance]" .noescape .captured = "self,,by_value,<*A>", "of=A.go:(class NSObject)[instance]" .captured = "k,,by_value,<int>", "from=26:3", "context", "of=A.go:(class NSObject)[instance]" .captured = "o,,by_value,<*NSObject>", "from=25:13", "formal=A.go:(class NSObject)[instance]", "context", "checked_for_null", "internal_pointer_of=<*int<char>>", "of=A.go:(class NSObject)[instance]" .captured = "ws,,by_value,<.weak *A>", "from=24:3", "of=A.go:(class NSObject)[instance]" `objc_block_f::m:27_2760d160`(i: int) : void { @[10:3]
     define .plain_name = "c" .objc_arc .objc_getter = "<A>", "_c" A.`c[instance]`(self: *A) : void { @[10:3]
     define .plain_name = "go:" .objc_arc A.`go:(class NSObject)[instance]`(self: *A, o: *NSObject) : void { @[10:3]

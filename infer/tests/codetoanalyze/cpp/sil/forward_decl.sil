@@ -8,7 +8,7 @@
 
 .source_file = "forward_decl.cpp" @?
 
-declare .plain_name = "live_across_call" `live_across_call{12614357674355354442}`() : int
+declare .plain_name = "live_across_call" `live_across_call{12614357674355354442}`() : int @[8:1]
 
 define .plain_name = "call_then_use" `call_then_use{915243717356568824}`() : int { @[10:1]
   local `x{055f8457c3f195e6b9c03ca170dad44b}`: int

@@ -3158,6 +3158,30 @@ module ProcDescBridge = struct
       ~has_added_return_param procdecl
 
 
+  (* In a printed module (one with location annotations), a declaration has a location only when
+     one is written after it ([declare f(...) : t @[line:col]]); one without has none, as a procedure
+     the Java frontend declares ([Location.none] in its file). A hand-written module gives a
+     declaration the position of its name. *)
+  let is_unwritten_declaration_loc sourcefile (procdecl : ProcDecl.t) =
+    SourceFile.has_annotations sourcefile
+    &&
+    match procdecl.qualified_name.name.loc with
+    | Known {line} | Macro {line} -> (
+      match SourceFile.annotation sourcefile line with
+      | Some (Known _ | Macro _) ->
+          false
+      | Some Unknown | None ->
+          true )
+    | Unknown ->
+        true
+
+
+  let declaration_loc sourcefile (procdecl : ProcDecl.t) =
+    if is_unwritten_declaration_loc sourcefile procdecl then
+      BaseLocation.none (SourceFile.file sourcefile)
+    else LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc
+
+
   (* a [declare] that says more about the procedure than a call site can (that it does not return,
      that it returns through an added formal, which of its formals are references or const, or in a C
      module the facts clang records on a C++ procedure) gives it a procdesc without a body, as the
@@ -3195,7 +3219,7 @@ module ProcDescBridge = struct
     in
     if (not stored_none) && (says_more || Lang.is_c lang) then
       let sourcefile = TextualDecls.source_file decls_env in
-      let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
+      let definition_loc = declaration_loc sourcefile procdecl in
       let names =
         declared_formal_names lang decls_env procdecl ~unnamed:(fun i ->
             Pvar.unnamed_param_prefix ^ Int.to_string i )
@@ -3329,9 +3353,12 @@ module ProcDescBridge = struct
     then
       (* a Java declaration carries no location: the Java frontend gives the abstract and native
          methods of a class [Location.none] in their file, while the position of the name is one in
-         the .sil file *)
+         the .sil file; nor does a declaration of a printed module without a written location *)
       let procdecl =
-        if Lang.equal lang Java then
+        if
+          Lang.equal lang Java
+          || is_unwritten_declaration_loc (TextualDecls.source_file decls_env) procdecl
+        then
           let {qualified_name= {name} as qualified_name} : ProcDecl.t = procdecl in
           let name = {name with loc= Location.Unknown} in
           {procdecl with qualified_name= {qualified_name with name}}

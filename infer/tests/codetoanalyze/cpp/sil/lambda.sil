@@ -10,11 +10,11 @@
 
 declare .plain_name = "operator()" `lambda_lambda.cpp:14_HASH`.`operator()(2103620017163686237)`(.reference .lvalue_reference *`lambda_lambda.cpp:14_HASH`, int) : int
 
-declare .plain_name = "lambda_lambda.cpp:14_HASH" .implicit .access = "public" `lambda_lambda.cpp:14_HASH`.`lambda_lambda::cpp:14_HASH(6105899318086119906)`(this: *`lambda_lambda.cpp:14_HASH`) : void
+declare .plain_name = "lambda_lambda.cpp:14_HASH" .implicit .access = "public" `lambda_lambda.cpp:14_HASH`.`lambda_lambda::cpp:14_HASH(6105899318086119906)`(this: *`lambda_lambda.cpp:14_HASH`) : void @[14:12]
 
 declare .plain_name = "operator()" `lambda_lambda.cpp:9_HASH`.`operator()(3463637140597634639)`(.reference .lvalue_reference *`lambda_lambda.cpp:9_HASH`, int) : int
 
-declare .plain_name = "lambda_lambda.cpp:9_HASH" .implicit .access = "public" `lambda_lambda.cpp:9_HASH`.`lambda_lambda::cpp:9_HASH(13733357685731095400)`(this: *`lambda_lambda.cpp:9_HASH`) : void
+declare .plain_name = "lambda_lambda.cpp:9_HASH" .implicit .access = "public" `lambda_lambda.cpp:9_HASH`.`lambda_lambda::cpp:9_HASH(13733357685731095400)`(this: *`lambda_lambda.cpp:9_HASH`) : void @[9:12]
 
 type `lambda_lambda.cpp:14_HASH` = .annot = "Cpp-Class" .trivially_copyable {
 __anon_field_0: .reference .lvalue_reference *int}

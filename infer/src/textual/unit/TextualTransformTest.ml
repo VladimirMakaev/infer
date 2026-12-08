@@ -95,15 +95,15 @@ let%test_module "remove_effects_in_subexprs transformation" =
         {|
         .source_language = "python" @[2:7]
 
-        declare g1(int) : int
+        declare g1(int) : int @[3:16]
 
-        declare g2(int) : int
+        declare g2(int) : int @[5:16]
 
-        declare g3(int) : int
+        declare g3(int) : int @[7:16]
 
-        declare g4(int) : *int
+        declare g4(int) : *int @[9:16]
 
-        declare m(int, int) : int
+        declare m(int, int) : int @[11:16]
 
         define f(x: int, y: int) : int { @[13:15]
           #entry: @[14:10]
@@ -975,9 +975,9 @@ let%expect_test "if expression in subexpr" =
     {|
     .source_language = "hack" @[2:8]
 
-    declare f(int) : void
+    declare f(int) : void @[4:16]
 
-    declare g(int) : int
+    declare g(int) : int @[6:16]
 
     define main($a: int, $b: int) : void { @[8:15]
       #b0: @[9:12]
@@ -1099,7 +1099,7 @@ declare Closure$Closures::ClosuresAndDict2_with_self::init.get_unsafe(...): *Hac
 
     } @[21:1]
 
-    declare Closures::ClosuresAndDict2_with_self$static.get_unsafe(...) : *HackMixed
+    declare Closures::ClosuresAndDict2_with_self$static.get_unsafe(...) : *HackMixed @[19:7]
     |}]
 
 
@@ -1158,5 +1158,5 @@ declare Closure$Closures::ClosuresAndDict2_with_self_async::init.get_unsafe(...)
 
     } @[22:1]
 
-    declare Closures::ClosuresAndDict2_with_self_async$static.get_unsafe(...) : *HackMixed
+    declare Closures::ClosuresAndDict2_with_self_async$static.get_unsafe(...) : *HackMixed @[19:7]
     |}]
