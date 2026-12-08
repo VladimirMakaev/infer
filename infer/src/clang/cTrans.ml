@@ -2230,7 +2230,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let* {Struct.fields} = Tenv.lookup tenv tname in
         let loc = CLocation.location_of_stmt_info source_file si in
         List.concat_map fields ~f:(fun {Struct.name; typ} ->
-            let field_exp = Exp.Lfield ({exp= var_exp; is_implicit= false}, name, this_type) in
+            let field_exp = Exp.Lfield ({exp= var_exp; is_implicit= false}, name, class_type) in
             match Exp.zero_of_type typ with
             | Some zero_exp ->
                 [Sil.Store {e1= field_exp; typ; e2= zero_exp; loc}]

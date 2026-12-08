@@ -1,0 +1,12 @@
+
+digraph callgraph {
+  N1 [ label = "unrelated{7933916989589697831}\nflag=false" ];
+
+  N0 [ label = "field_access_depends_on_header{17990318705703464409}\nflag=true" ];
+
+  N2 [ label = "__new\nflag=false" ];
+  N2 -> N3 ;
+
+  N3 [ label = "value_init_depends_on_header{17166851922548487436}\nflag=true" ];
+
+}
