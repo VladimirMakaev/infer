@@ -942,6 +942,96 @@ module Attr = struct
 
   let mk_abstract = mk "abstract"
 
+  (* Objective-C. A class is declared [.kind = "objc_class"] and a protocol [.kind =
+     "objc_protocol"]: a Textual type name does not tell them from a C struct *)
+  let mk_objc_class = {name= "kind"; values= ["objc_class"]; params= []; loc= Location.Unknown}
+
+  let is_objc_class {name; values} =
+    String.equal name "kind" && List.equal String.equal values ["objc_class"]
+
+
+  let mk_objc_protocol = {name= "kind"; values= ["objc_protocol"]; params= []; loc= Location.Unknown}
+
+  let is_objc_protocol {name; values} =
+    String.equal name "kind" && List.equal String.equal values ["objc_protocol"]
+
+
+  let find_values attr_name {name; values} = Option.some_if (String.equal name attr_name) values
+
+  let mk_values name values = {name; values; params= []; loc= Location.Unknown}
+
+  (* [.objc_protocols = "P", "protocol Q", ...]: the protocols an Objective-C class adopts, each
+     the name of a class or [protocol <name>] *)
+  let mk_objc_protocols = mk_values "objc_protocols"
+
+  let find_objc_protocols = find_values "objc_protocols"
+
+  (* [.objc_exported = "<kind>", "<name>", "<class>", "<parameter>", ...]: a method an Objective-C
+     interface declares, one attribute each: its kind ("instance" or "class"), its name, its class
+     and the class of each parameter, each class as the text of a type argument, empty for none *)
+  let mk_objc_exported = mk_values "objc_exported"
+
+  let find_objc_exported = find_values "objc_exported"
+
+  (* [.objc_copy], [.objc_strong], [.objc_weak]: a field of an Objective-C property declared so *)
+  let mk_objc_copy = mk "objc_copy"
+
+  let mk_objc_strong = mk "objc_strong"
+
+  let mk_objc_weak = mk "objc_weak"
+
+  let is_objc_copy {name; values} = String.equal name "objc_copy" && List.is_empty values
+
+  let is_objc_strong {name; values} = String.equal name "objc_strong" && List.is_empty values
+
+  let is_objc_weak {name; values} = String.equal name "objc_weak" && List.is_empty values
+
+  (* [.objc_getter = "<class>", "<field>"] and [.objc_setter = ...] on the accessor of an
+     Objective-C property *)
+  let mk_objc_accessor ~getter ~class_name ~field =
+    mk_values (if getter then "objc_getter" else "objc_setter") [class_name; field]
+
+
+  let find_objc_accessor attr =
+    match (find_values "objc_getter" attr, find_values "objc_setter" attr) with
+    | Some [class_name; field], _ ->
+        Some (`Getter, class_name, field)
+    | _, Some [class_name; field] ->
+        Some (`Setter, class_name, field)
+    | _ ->
+        None
+
+
+  (* [.block = "<name>", "<mangled>"] on an Objective-C block, with [.block_class = "<class>"]
+     (the text of a type argument) for the class of the method it is in *)
+  let mk_block ~name ~mangled = mk_values "block" [name; mangled]
+
+  let find_block attr =
+    match find_values "block" attr with Some [name; mangled] -> Some (name, mangled) | _ -> None
+
+
+  let mk_block_class class_name = mk_values "block_class" [class_name]
+
+  let find_block_class attr =
+    match find_values "block_class" attr with Some [class_name] -> Some class_name | _ -> None
+
+
+  (* [.block_passed_to = "<callee>"] on a block passed to [callee], with [.noescape] when the
+     parameter is [noescape] and [.in_outer_block] when the call is in another block *)
+  let mk_block_passed_to callee = mk_values "block_passed_to" [callee]
+
+  let find_block_passed_to attr =
+    match find_values "block_passed_to" attr with Some [callee] -> Some callee | _ -> None
+
+
+  let mk_noescape = mk "noescape"
+
+  let is_noescape {name; values} = String.equal name "noescape" && List.is_empty values
+
+  let mk_in_outer_block = mk "in_outer_block"
+
+  let is_in_outer_block {name; values} = String.equal name "in_outer_block" && List.is_empty values
+
   (* [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute *)
   let sentinel = "sentinel"
 
@@ -1094,6 +1184,7 @@ module Attr = struct
     | Ret_not_pod
     | Static_ctor
     | Native
+    | Objc_arc
 
   let all_of_proc_flag =
     [ Implicit
@@ -1111,7 +1202,8 @@ module Attr = struct
     ; Override
     ; Ret_not_pod
     ; Static_ctor
-    ; Native ]
+    ; Native
+    ; Objc_arc ]
 
 
   let proc_flag_name = function
@@ -1147,6 +1239,8 @@ module Attr = struct
         "static_ctor"
     | Native ->
         "native"
+    | Objc_arc ->
+        "objc_arc"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)
@@ -1255,18 +1349,41 @@ module Attr = struct
   (* a variable a C++ lambda captures, in one value: its name ([plain] and the mangled part, empty
      for none), [by_ref] or [by_value], and its type as the text of a template argument, which keeps
      the kinds of its pointers: [a,a{0},by_ref,<.lvalue_reference *int>] *)
-  let mk_captured ~plain ~mangled ~by_ref ~typ =
+  let mk_captured ?(extras = []) ~plain ~mangled ~by_ref ~typ () =
     { name= "captured"
     ; values=
-        [String.concat ~sep:"," [plain; mangled; (if by_ref then "by_ref" else "by_value"); typ]]
+        String.concat ~sep:"," [plain; mangled; (if by_ref then "by_ref" else "by_value"); typ]
+        :: extras
     ; params= []
     ; loc= Location.Unknown }
+
+
+  (* what an Objective-C block's capture also records, after the first value: where the variable
+     comes from ([from=<line>:<col>], with [from_file=<file>] when that is not the module's file and
+     [from_macro=<file>:<line>] in a macro), the procedure whose formal it is ([formal=<procedure>]),
+     what the procedure that builds the block finds about it ([context], with
+     [checked_for_null] and [internal_pointer_of=<type>]), and the procedure the variable is of
+     when it is not the procedure described ([of=<procedure>]: a block's captured variables are
+     those of the procedure that builds it) *)
+  let get_captured_extras attr =
+    if String.equal attr.name "captured" then
+      match attr.values with
+      | _ :: extras ->
+          List.map extras ~f:(fun extra ->
+              match String.lsplit2 extra ~on:'=' with
+              | Some (key, value) ->
+                  (key, Some value)
+              | None ->
+                  (extra, None) )
+      | [] ->
+          []
+    else []
 
 
   let get_captured attr =
     if String.equal attr.name "captured" then
       match attr.values with
-      | [value] -> (
+      | value :: _ -> (
           let open IOption.Let_syntax in
           let* plain, rest = String.lsplit2 value ~on:',' in
           let* mangled, rest = String.lsplit2 rest ~on:',' in

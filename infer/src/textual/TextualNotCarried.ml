@@ -34,26 +34,6 @@ let all =
         "only the Python/Swift/Erlang/Hack/C# frontends build it; they are not C/C++/ObjC/Java \
          captures"
     ; cite= "infer/src/integration/CaptureSILJson.ml" }
-  ; { typ= "CapturedVar.captured_info"
-    ; member= "loc"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang (block captures)" }
-  ; { typ= "CapturedVar.captured_info"
-    ; member= "is_formal"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang (block captures)" }
-  ; { typ= "CapturedVar.context_info"
-    ; member= "is_checked_for_null"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang (block captures)" }
-  ; { typ= "CapturedVar.context_info"
-    ; member= "is_internal_pointer_of"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang (block captures)" }
   ; { typ= "ClangMethodKind.t"
     ; member= "CPP_INSTANCE"
     ; cls= Derived
@@ -61,9 +41,9 @@ let all =
     ; cite= "TextualSil.ml@53309a915fd:2686" }
   ; { typ= "ClangMethodKind.t"
     ; member= "OBJC_INSTANCE"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/CMethodProperties.ml:23" }
+    ; cls= Derived
+    ; reason= "see ProcAttributes.t.clang_method_kind"
+    ; cite= "TextualSil.ml attributes_of_procdecl" }
   ; { typ= "ClangMethodKind.t"
     ; member= "CPP_CLASS"
     ; cls= Derived
@@ -71,14 +51,14 @@ let all =
     ; cite= "TextualSil.ml@53309a915fd:2686" }
   ; { typ= "ClangMethodKind.t"
     ; member= "OBJC_CLASS"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/CMethodProperties.ml:24" }
+    ; cls= Derived
+    ; reason= "see ProcAttributes.t.clang_method_kind"
+    ; cite= "TextualSil.ml attributes_of_procdecl" }
   ; { typ= "ClangMethodKind.t"
     ; member= "BLOCK"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang (blocks)" }
+    ; cls= Derived
+    ; reason= "see ProcAttributes.t.clang_method_kind"
+    ; cite= "TextualSil.ml attributes_of_procdecl" }
   ; { typ= "ClangMethodKind.t"
     ; member= "C_FUNCTION"
     ; cls= Derived
@@ -124,11 +104,14 @@ let all =
     ; cite= "TextualSil.ml@53309a915fd:369-374" }
   ; { typ= "Fieldname.t"
     ; member= "is_weak"
-    ; cls= Not_applicable
+    ; cls= Derived
     ; reason=
-        "Swift/ObjC block captures (Fieldname.make ?captured_data ?is_weak) set by the llvm \
-         frontend"
-    ; cite= "TextualSil.ml@53309a915fd:369-374" }
+        "recomputed from the field's declaration: a Swift field's [.weak], an Objective-C class \
+         field's [.objc_weak] (clang names every Objective-C ivar weak or not by its property, and \
+         a member access by the class's field); none for a C/C++ field, as clang makes it"
+    ; cite=
+        "TextualSil.FieldDeclBridge.to_sil; clang/cField_decl.ml build_sil_field, clang/cTrans.ml \
+         member access, clang/CType_decl.ml get_record_fields" }
   ; { typ= "HackClassName.t"
     ; member= "*"
     ; cls= Not_applicable
@@ -255,31 +238,6 @@ let all =
         "printed inside the class name string (JavaClassName.to_string), re-split by \
          JavaClassName.from_string"
     ; cite= "JavaClassName.ml" }
-  ; { typ= "ProcAttributes.block_as_arg_attributes"
-    ; member= "passed_to"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see block_as_arg_attributes" }
-  ; { typ= "ProcAttributes.block_as_arg_attributes"
-    ; member= "passed_as_noescape_block"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see block_as_arg_attributes" }
-  ; { typ= "ProcAttributes.block_as_arg_attributes"
-    ; member= "in_outer_block"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see block_as_arg_attributes" }
-  ; { typ= "ProcAttributes.objc_accessor_type"
-    ; member= "Objc_getter"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see objc_accessor" }
-  ; { typ= "ProcAttributes.objc_accessor_type"
-    ; member= "Objc_setter"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see objc_accessor" }
   ; { typ= "ProcAttributes.t"
     ; member= "changed"
     ; cls= Derived
@@ -329,16 +287,6 @@ let all =
          C/C++/ObjC/Java captures"
     ; cite= "TextualSil.ml@53309a915fd:2663" }
   ; { typ= "ProcAttributes.t"
-    ; member= "block_as_arg_attributes"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethodSignature.ml:79, CType_decl.ml:250" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "is_objc_arc_on"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/Capture.ml:89, cMethod_trans.ml:317" }
-  ; { typ= "ProcAttributes.t"
     ; member= "is_specialized"
     ; cls= Not_applicable
     ; reason=
@@ -362,15 +310,11 @@ let all =
     ; member= "clang_method_kind"
     ; cls= Derived
     ; reason=
-        "recomputed from the procname kind and the this-formal (CPP_INSTANCE / CPP_CLASS / \
-         C_FUNCTION); exact for C/C++, but OBJC_INSTANCE/OBJC_CLASS/BLOCK are never produced \
-         (ObjC: see ClangMethodKind.t rows)"
+        "recomputed from the procname kind and the this-formal: CPP_INSTANCE / CPP_CLASS / \
+         C_FUNCTION, and OBJC_INSTANCE / OBJC_CLASS / BLOCK from an Objective-C method's kind or a \
+         block name, as the clang frontend gives them (CMethodProperties.get_method_kind, \
+         CType_decl.objc_method_procname)"
     ; cite= "TextualSil.ml@53309a915fd:2686" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "objc_accessor"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cMethod_trans.ml:323 (CAddImplicitGettersSetters)" }
   ; { typ= "Procdesc.Node.prune_node_kind"
     ; member= "PruneNodeKind_ExceptionHandler"
     ; cls= Not_applicable
@@ -470,14 +414,6 @@ let all =
         "only the Python/Swift/Erlang/Hack/C# frontends build it; they are not C/C++/ObjC/Java \
          captures"
     ; cite= "infer/src/integration/CaptureSILJson.ml" }
-  ; { typ= "Procname.t"
-    ; member= "Block"
-    ; cls= Missing
-    ; reason=
-        "pending the owner's field-coverage card: printed but not read back; print side matches it \
-         under a catch-all in TextualOfSil.ModuleBridge.declare_java_classes, \
-         TextualOfSil.ModuleBridge.of_sil, TextualOfSil.ProcDeclBridge.c_unique_name"
-    ; cite= "set by clang (ObjC blocks)" }
   ; { typ= "Procname.t"
     ; member= "CSharp"
     ; cls= Not_applicable
@@ -668,11 +604,6 @@ let all =
         "the reader writes NoInfo for a struct without class info; print side matches it under a \
          catch-all in TextualOfSil.StructBridge.of_hack_class_info"
     ; cite= "TextualSil.ml@53309a915fd:1118" }
-  ; { typ= "Struct.field"
-    ; member= "objc_property_attributes"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cField_decl.ml:90" }
   ; { typ= "Struct.hack_class_kind"
     ; member= "*"
     ; cls= Not_applicable
@@ -680,31 +611,6 @@ let all =
         "only the Python/Swift/Erlang/Hack/C# frontends build it; they are not C/C++/ObjC/Java \
          captures"
     ; cite= "hackc textual" }
-  ; { typ= "Struct.objc_property_attribute"
-    ; member= "Copy"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see Struct.field.objc_property_attributes" }
-  ; { typ= "Struct.objc_property_attribute"
-    ; member= "Strong"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see Struct.field.objc_property_attributes" }
-  ; { typ= "Struct.objc_property_attribute"
-    ; member= "Weak"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by see Struct.field.objc_property_attributes" }
-  ; { typ= "Struct.t"
-    ; member= "objc_protocols"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/cType_to_sil_type.ml:113" }
-  ; { typ= "Struct.t"
-    ; member= "exported_objc_methods"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang/objcInterface_decl.ml:82" }
   ; { typ= "Struct.tenv_method"
     ; member= "llvm_offset"
     ; cls= Not_applicable
@@ -804,20 +710,17 @@ let all =
          captures"
     ; cite= "Typ.ml" }
   ; { typ= "Typ.name"
-    ; member= "ObjcClass"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card: printed but not read back"
-    ; cite= "set by clang ObjC classes" }
-  ; { typ= "Typ.name"
-    ; member= "ObjcProtocol"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card: printed but not read back"
-    ; cite= "set by clang ObjC protocols" }
-  ; { typ= "Typ.name"
     ; member= "ObjcBlock"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card: printed but not read back"
-    ; cite= "set by clang blocks" }
+    ; cls= Not_applicable
+    ; reason=
+        "built only by Pulse, as the dynamic type of an Objective-C block's closure; no frontend \
+         builds it, the tenv refuses it as a key, and TextualOfSil refuses the body of a procedure \
+         that has it"
+    ; cite=
+        "pulse/PulseOperations.ml:565; Tenv.mk_struct; Cfg.store counts a captured procedure that \
+         has it in Textual mode (Cfg.has_closure_type), checked with the export by \
+         TextualNotCarriedExceptionsTest"
+    }
   ; { typ= "Typ.name"
     ; member= "CFunction"
     ; cls= Not_applicable
@@ -834,21 +737,6 @@ let all =
         "only the Python/Swift/Erlang/Hack/C# frontends build it; they are not C/C++/ObjC/Java \
          captures"
     ; cite= "Typ.ml" }
-  ; { typ= "Typ.objc_block_sig"
-    ; member= "class_name"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang blocks" }
-  ; { typ= "Typ.objc_block_sig"
-    ; member= "name"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang blocks" }
-  ; { typ= "Typ.objc_block_sig"
-    ; member= "mangled"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by clang blocks" }
   ; { typ= "WeakTopologicalOrder.Partition.t"
     ; member= "Empty"
     ; cls= Derived

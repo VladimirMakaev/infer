@@ -83,9 +83,9 @@ let _procattributes_t
      ; is_closure_wrapper= _
      ; swift_captures_self_weakly= _
      ; is_hack_wrapper= _
-     ; block_as_arg_attributes= _
+     ; block_as_arg_attributes= _block_as_arg_attributes
      ; is_no_return= _is_no_return
-     ; is_objc_arc_on= _
+     ; is_objc_arc_on= _is_objc_arc_on
      ; is_specialized= _
      ; is_synthetic_method= _is_synthetic_method
      ; is_clang_variadic= _is_clang_variadic
@@ -98,7 +98,7 @@ let _procattributes_t
      ; translation_unit= _translation_unit
      ; locals= _locals
      ; globals= _globals
-     ; objc_accessor= _
+     ; objc_accessor= _objc_accessor
      ; proc_name= _proc_name
      ; ret_type= _ret_type
      ; ret_annots= _ret_annots
@@ -124,9 +124,9 @@ let _struct_t
     ({ Struct.fields= _fields
      ; statics= _statics
      ; supers= _supers
-     ; objc_protocols= _
+     ; objc_protocols= _objc_protocols
      ; methods= _methods
-     ; exported_objc_methods= _
+     ; exported_objc_methods= _exported_objc_methods
      ; annots= _annots
      ; class_info= _class_info
      ; dummy= _dummy
@@ -154,7 +154,9 @@ let _capturedvar_t
 let _typ_t ({Typ.desc= _desc; quals= _quals} : Typ.t) = ()
 
 let _procattributes_block_as_arg_attributes
-    ({ProcAttributes.passed_to= _; passed_as_noescape_block= _; in_outer_block= _} :
+    ({ ProcAttributes.passed_to= _passed_to
+     ; passed_as_noescape_block= _passed_as_noescape_block
+     ; in_outer_block= _in_outer_block } :
       ProcAttributes.block_as_arg_attributes ) =
   ()
 
@@ -163,13 +165,13 @@ let _clangmethodkind_t (x : ClangMethodKind.t) =
   match x with
   | CPP_INSTANCE (* derived *) ->
       ()
-  | OBJC_INSTANCE (* missing *) ->
+  | OBJC_INSTANCE (* derived *) ->
       ()
   | CPP_CLASS (* derived *) ->
       ()
-  | OBJC_CLASS (* missing *) ->
+  | OBJC_CLASS (* derived *) ->
       ()
-  | BLOCK (* missing *) ->
+  | BLOCK (* derived *) ->
       ()
   | C_FUNCTION (* derived *) ->
       ()
@@ -200,12 +202,12 @@ let _procattributes_var_data
 
 
 let _procattributes_objc_accessor_type (x : ProcAttributes.objc_accessor_type) =
-  match x with Objc_getter _ (* missing *) -> () | Objc_setter _ (* missing *) -> ()
+  match x with Objc_getter _ -> () | Objc_setter _ -> ()
 
 
 let _procname_t (x : Procname.t) =
   match x with
-  | Block _ (* missing *) ->
+  | Block _ ->
       ()
   | C _ ->
       ()
@@ -244,7 +246,11 @@ let _procdesc_node_nodekind (x : Procdesc.Node.nodekind) =
 
 
 let _struct_field
-    ({Struct.name= _name; typ= _typ; annot= _annot; objc_property_attributes= _} : Struct.field) =
+    ({ Struct.name= _name
+     ; typ= _typ
+     ; annot= _annot
+     ; objc_property_attributes= _objc_property_attributes } :
+      Struct.field ) =
   ()
 
 
@@ -284,10 +290,15 @@ let _capturedvar_capture_mode (x : CapturedVar.capture_mode) =
   match x with ByReference -> () | ByValue -> ()
 
 
-let _capturedvar_captured_info ({CapturedVar.loc= _; is_formal= _} : CapturedVar.captured_info) = ()
+let _capturedvar_captured_info
+    ({CapturedVar.loc= _loc; is_formal= _is_formal} : CapturedVar.captured_info) =
+  ()
+
 
 let _capturedvar_context_info
-    ({CapturedVar.is_checked_for_null= _; is_internal_pointer_of= _} : CapturedVar.context_info) =
+    ({ CapturedVar.is_checked_for_null= _is_checked_for_null
+     ; is_internal_pointer_of= _is_internal_pointer_of } :
+      CapturedVar.context_info ) =
   ()
 
 
@@ -327,15 +338,15 @@ let _typ_name (x : Typ.name) =
       ()
   | JavaClass _ ->
       ()
-  | ObjcClass _ (* missing *) ->
+  | ObjcClass _ ->
       ()
-  | ObjcProtocol _ (* missing *) ->
+  | ObjcProtocol _ ->
       ()
   | PythonClass _ ->
       ()
   | SwiftClass _ ->
       ()
-  | ObjcBlock _ (* missing *) ->
+  | ObjcBlock _ (* not-applicable *) ->
       ()
   | CFunction _ (* not-applicable *) ->
       ()
@@ -516,7 +527,7 @@ let _procdesc_node_prune_node_kind (x : Procdesc.Node.prune_node_kind) =
 
 
 let _struct_objc_property_attribute (x : Struct.objc_property_attribute) =
-  match x with Copy (* missing *) -> () | Strong (* missing *) -> () | Weak (* missing *) -> ()
+  match x with Copy -> () | Strong -> () | Weak -> ()
 
 
 let _struct_hack_class_kind (x : Struct.hack_class_kind) =
@@ -638,7 +649,10 @@ let _pythonclassname_t (x : PythonClassName.t) =
       ()
 
 
-let _typ_objc_block_sig ({Typ.class_name= _; name= _; mangled= _} : Typ.objc_block_sig) = ()
+let _typ_objc_block_sig
+    ({Typ.class_name= _class_name; name= _name; mangled= _mangled} : Typ.objc_block_sig) =
+  ()
+
 
 let _typ_c_function_sig
     ({Typ.c_name= _c_name; c_mangled= _c_mangled; c_template_args= _c_template_args} :

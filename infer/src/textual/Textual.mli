@@ -372,6 +372,73 @@ module Attr : sig
   val mk_abstract : t
   (** [.abstract] on a Java abstract class (JavaClassInfo.kind), as on a Hack abstract class *)
 
+  val mk_objc_class : t
+  (** [.kind = "objc_class"] on an Objective-C class (Typ.Name.ObjcClass) *)
+
+  val is_objc_class : t -> bool
+
+  val mk_objc_protocol : t
+  (** [.kind = "objc_protocol"] on an Objective-C protocol (Typ.Name.ObjcProtocol) *)
+
+  val is_objc_protocol : t -> bool
+
+  val mk_objc_protocols : string list -> t
+  (** [.objc_protocols = "P", "protocol Q", ...]: the protocols an Objective-C class adopts
+      (Struct.objc_protocols), each the name of a class or [protocol <name>] *)
+
+  val find_objc_protocols : t -> string list option
+
+  val mk_objc_exported : string list -> t
+  (** [.objc_exported = "<kind>", "<name>", "<class>", "<parameter>", ...]: one method an
+      Objective-C interface declares (Struct.exported_objc_methods) *)
+
+  val find_objc_exported : t -> string list option
+
+  val mk_objc_copy : t
+  (** [.objc_copy], [.objc_strong], [.objc_weak]: the field of an Objective-C property declared so
+      (Struct.field.objc_property_attributes) *)
+
+  val mk_objc_strong : t
+
+  val mk_objc_weak : t
+
+  val is_objc_copy : t -> bool
+
+  val is_objc_strong : t -> bool
+
+  val is_objc_weak : t -> bool
+
+  val mk_objc_accessor : getter:bool -> class_name:string -> field:string -> t
+  (** [.objc_getter = "<class>", "<field>"] or [.objc_setter = ...] on the accessor of an
+      Objective-C property (ProcAttributes.objc_accessor) *)
+
+  val find_objc_accessor : t -> ([`Getter | `Setter] * string * string) option
+
+  val mk_block : name:string -> mangled:string -> t
+  (** [.block = "<name>", "<mangled>"] on an Objective-C block (Procname.Block) *)
+
+  val find_block : t -> (string * string) option
+
+  val mk_block_class : string -> t
+  (** [.block_class = "<class>"]: the class of the method a block is in (objc_block_sig.class_name)
+  *)
+
+  val find_block_class : t -> string option
+
+  val mk_block_passed_to : string -> t
+  (** [.block_passed_to = "<callee>"] on a block passed as an argument, with [.noescape] and
+      [.in_outer_block] (ProcAttributes.block_as_arg_attributes) *)
+
+  val find_block_passed_to : t -> string option
+
+  val mk_noescape : t
+
+  val is_noescape : t -> bool
+
+  val mk_in_outer_block : t
+
+  val is_in_outer_block : t -> bool
+
   val mk_sentinel : int * int -> t
   (** [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute
       (ProcAttributes.sentinel_attr) *)
@@ -450,6 +517,9 @@ module Attr : sig
     | Static_ctor
         (** [.static_ctor]: a C function with the [constructor] attribute (is_static_ctor) *)
     | Native  (** [.native]: a Java [native] method (ProcAttributes.is_native) *)
+    | Objc_arc
+        (** [.objc_arc]: an Objective-C procedure compiled with ARC (ProcAttributes.is_objc_arc_on)
+        *)
 
   val all_of_proc_flag : proc_flag list
 
@@ -565,7 +635,15 @@ module Attr : sig
 
   val mk_template_args : string -> t
 
-  val mk_captured : plain:string -> mangled:string -> by_ref:bool -> typ:string -> t
+  val mk_captured :
+    ?extras:string list -> plain:string -> mangled:string -> by_ref:bool -> typ:string -> unit -> t
+
+  val get_captured_extras : t -> (string * string option) list
+  (** what an Objective-C block's capture records beyond a C++ lambda's: [from=<line>:<col>],
+      [from_file=<file>], [from_macro=<file>:<line>] (CapturedVar.captured_info.loc),
+      [formal=<procedure>] (is_formal), and [context] with [checked_for_null] and
+      [internal_pointer_of=<type>] (CapturedVar.context_info), and [of=<procedure>], the procedure
+      the variable is of when it is not the procedure described *)
 
   val get_captured : t -> (string * string * bool * string) option
   (** the C++ template arguments of a procedure, as [<arg, ...>] (see [TemplateArg]) *)

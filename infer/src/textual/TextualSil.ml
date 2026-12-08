@@ -239,6 +239,15 @@ module TypeNameBridge = struct
      name does not tell a struct from a union, its declaration does. Set by [module_to_sil]. *)
   let unions = ref IString.Set.empty
 
+  (* the Objective-C classes and protocols the module declares ([.kind = "objc_class"] and
+     [.kind = "objc_protocol"]); a protocol's Textual name is [protocol P]
+     (TextualOfSil.TypeNameBridge.objc_protocol_prefix). Set by [module_to_sil]. *)
+  let objc_classes = ref IString.Set.empty
+
+  let objc_protocols = ref IString.Set.empty
+
+  let objc_protocol_prefix = "protocol "
+
   let cpp_class_name (name : SilTyp.Name.t) : SilTyp.Name.t =
     match name with
     | CStruct name ->
@@ -261,6 +270,12 @@ module TypeNameBridge = struct
         PythonClass (to_python_class_name value args)
     | C, [] when IString.Set.mem value !unions ->
         SilTyp.Name.C.union_from_qual_name (qualified_cpp_name_of_plain_name value)
+    | C, [] when IString.Set.mem value !objc_classes ->
+        SilTyp.Name.Objc.from_qual_name (qualified_cpp_name_of_plain_name value)
+    | C, [] when IString.Set.mem value !objc_protocols ->
+        SilTyp.Name.Objc.protocol_from_qual_name
+          (qualified_cpp_name_of_plain_name
+             (String.chop_prefix value ~prefix:objc_protocol_prefix |> Option.value ~default:value) )
     | C, [] ->
         let name = SilTyp.Name.C.from_qual_name (qualified_cpp_name_of_plain_name value) in
         if !cpp_module then cpp_class_name name else name
@@ -546,16 +561,10 @@ module TypBridge = struct
 end
 
 (* a template argument is the type of a specialization's name, whose pointers keep their kind: the
-   writer prints [&] and [&&] as the attributes of a pointer *)
+   writer prints [&] and [&&], and the Objective-C kinds ([__weak], ...), as the attributes of a
+   pointer *)
 let () =
-  let ptr_kind (attributes : Attr.t list) : SilTyp.ptr_kind =
-    let has (attr : Attr.t) =
-      List.exists attributes ~f:(fun {Attr.name} -> String.equal name (Attr.name attr))
-    in
-    if has Attr.ptr_lvalue_reference then Pk_lvalue_reference
-    else if has Attr.ptr_rvalue_reference then Pk_rvalue_reference
-    else Pk_pointer
-  in
+  let ptr_kind = TypBridge.ptr_kind_of_attrs in
   let rec with_ptr_kinds lang ?(attrs = []) (typ : Typ.t) : SilTyp.t =
     match typ with
     | Ptr (pointee, ptr_attributes) ->
@@ -756,9 +765,45 @@ module ProcDeclBridge = struct
         NoTemplate
 
 
+  (* an Objective-C method, [plain(parameters)[instance]] or [plain(parameters)[class]]: its
+     parameters are the classes of its formals but [self], the first formal of an instance method;
+     take the reading of the formals that prints as [parameters_string] *)
+  let objc_procname_of_unique_name lang (t : ProcDecl.t) ~plain_name class_name kind
+      parameters_string =
+    let class_name = TypeNameBridge.to_sil lang class_name in
+    let formals =
+      Option.value t.formals_types ~default:[]
+      |> List.map ~f:(fun (formal : Typ.annotated) ->
+          SilProcname.Parameter.of_typ (TypBridge.to_sil lang formal.typ) )
+    in
+    let without_first = match formals with _ :: parameters -> [parameters] | [] -> [] in
+    let candidates =
+      match (kind : SilProcname.ObjC_Cpp.kind) with
+      | ObjCInstanceMethod ->
+          without_first @ [formals]
+      | _ ->
+          formals :: without_first
+    in
+    (* as Procname.Parameter.pp_parameters prints them in the unique id *)
+    let prints_as parameters =
+      let names = List.filter_map parameters ~f:(Option.map ~f:SilTyp.Name.to_string) in
+      String.equal parameters_string
+        (if List.is_empty names then "" else "(" ^ String.concat ~sep:"," names ^ ")")
+    in
+    let parameters =
+      match List.find candidates ~f:prints_as with
+      | Some parameters ->
+          parameters
+      | None ->
+          List.hd candidates |> Option.value ~default:[]
+    in
+    SilProcname.ObjC_Cpp
+      (SilProcname.ObjC_Cpp.make class_name plain_name kind SilTyp.NoTemplate parameters)
+
+
   (* [unique_name] is [plain{mangled}] for a C function, and [plain(parameters)(mangled)] for a C++
      method, or [plain(parameters){mangled}] for a constructor (TextualOfSil.c_unique_name) *)
-  let c_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
+  let c_or_cpp_procname_of_unique_name ?(this = `Unknown) lang t ~plain_name unique_name :
       SilProcname.t option =
     let open IOption.Let_syntax in
     (* a Textual procedure name has [::] for each [.] (Textual.Name.of_string), as the name of a
@@ -899,6 +944,30 @@ module ProcDeclBridge = struct
                 parameters ) )
 
 
+  (* an Objective-C method is named [plain(parameters)[instance]] or [plain(parameters)[class]] in
+     its class (TextualOfSil.c_unique_name) *)
+  let c_procname_of_unique_name ?this lang (t : ProcDecl.t) ~plain_name unique_name =
+    let objc_kind =
+      match t.qualified_name.enclosing_class with
+      | TopLevel ->
+          None
+      | Enclosing class_name ->
+          let open IOption.Let_syntax in
+          let* rest = String.chop_prefix unique_name ~prefix:plain_name in
+          List.find_map
+            [ ("[instance]", SilProcname.ObjC_Cpp.ObjCInstanceMethod)
+            ; ("[class]", SilProcname.ObjC_Cpp.ObjCClassMethod) ]
+            ~f:(fun (suffix, kind) ->
+              String.chop_suffix rest ~suffix
+              |> Option.map ~f:(fun parameters -> (class_name, kind, parameters)) )
+    in
+    match objc_kind with
+    | Some (class_name, kind, parameters_string) ->
+        Some (objc_procname_of_unique_name lang t ~plain_name class_name kind parameters_string)
+    | None ->
+        c_or_cpp_procname_of_unique_name ?this lang t ~plain_name unique_name
+
+
   (* a Java top-level procedure named after a SIL builtin: native Java SIL calls builtins such as
      [__get_array_length] and [__set_file_attribute], which the Textual of a Java module declares at
      the top level; Java SIL has no other top-level procedures *)
@@ -972,6 +1041,23 @@ module ProcDeclBridge = struct
                 L.die InternalError "unknown python builtin name %s" method_name )
           in
           SilProcname.make_python_builtin builtin |> tenv_method )
+    | C when List.exists t.attributes ~f:(fun attr -> Option.is_some (Attr.find_block attr)) ->
+        (* an Objective-C block (TextualOfSil.ProcDeclBridge.of_sil) *)
+        let name, mangled = List.find_map_exn t.attributes ~f:Attr.find_block in
+        let class_name =
+          List.find_map t.attributes ~f:Attr.find_block_class
+          |> Option.bind ~f:(fun text ->
+              match TypeNameBridge.parse_template_args text with
+              | Some [TemplateArg.Type typ] -> (
+                match (!TypeNameBridge.template_arg_typ_to_sil lang typ).desc with
+                | Tstruct name ->
+                    Some name
+                | _ ->
+                    None )
+              | _ ->
+                  None )
+        in
+        SilProcname.Block {class_name; name; mangled} |> tenv_method
     | C ->
         let name = t.qualified_name.name.value in
         let procname =
@@ -1076,13 +1162,19 @@ end
 module FieldDeclBridge = struct
   open FieldDecl
 
+  (* whether a field is weak: a Swift field says so ([.weak]); clang names every field of an
+     Objective-C class weak or not as its property is [weak] or not (cField_decl.ml
+     build_sil_field), and an access to it by the field the class has (cTrans.ml, the field of a
+     member access); a C/C++ field is neither (CType_decl.ml get_record_fields) *)
   let to_sil lang field =
+    let class_name = TypeNameBridge.to_sil lang field.qualified_name.enclosing_class in
     let is_weak =
-      if Lang.is_swift lang then Some (List.exists field.attributes ~f:Attr.is_weak) else None
+      if Lang.is_swift lang then Some (List.exists field.attributes ~f:Attr.is_weak)
+      else if SilTyp.Name.is_objc_class class_name then
+        Some (List.exists field.attributes ~f:Attr.is_objc_weak)
+      else None
     in
-    SilFieldname.make ?is_weak
-      (TypeNameBridge.to_sil lang field.qualified_name.enclosing_class)
-      field.qualified_name.name.value
+    SilFieldname.make ?is_weak class_name field.qualified_name.name.value
 end
 
 (** the SIL annotations written as [.annot] attributes of a result or formal type, a field or a
@@ -1156,6 +1248,80 @@ module StructBridge = struct
       class. Therefore we keep [supers] as reverse to perform an efficient lookup. *)
   let rev_hack_supers lang supers = match lang with Lang.Hack -> List.rev supers | _ -> supers
 
+  let field_to_sil lang ({FieldDecl.typ; attributes} as fdecl : FieldDecl.t) : SilStruct.field =
+    let annot =
+      List.filter_map attributes ~f:(fun attr ->
+          if Attr.is_abstract attr then Some Annot.abstract
+          else if Attr.is_final attr then Some Annot.final
+          else None )
+      @ annotations_of lang attributes
+    in
+    (* the attributes of an Objective-C property's field, in the order they are written *)
+    let objc_property_attributes =
+      List.filter_map attributes ~f:(fun attr : SilStruct.objc_property_attribute option ->
+          if Attr.is_objc_copy attr then Some Copy
+          else if Attr.is_objc_strong attr then Some Strong
+          else if Attr.is_objc_weak attr then Some Weak
+          else None )
+    in
+    { SilStruct.name= FieldDeclBridge.to_sil lang fdecl
+    ; typ= TypBridge.to_sil lang ~attrs:attributes typ
+    ; annot
+    ; objc_property_attributes }
+
+
+  (* the SIL name of a class written as the text of a type argument *)
+  let type_name_of_text lang text =
+    match TypeNameBridge.parse_template_args text with
+    | Some [TemplateArg.Type typ] -> (
+      match (!TypeNameBridge.template_arg_typ_to_sil lang typ).desc with
+      | Tstruct name ->
+          Some name
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (* a protocol an Objective-C class adopts: the name of a class, or [protocol P], or else the text
+     of a type argument (TextualOfSil.StructBridge.objc_attributes) *)
+  let objc_protocol_to_sil lang text =
+    if String.is_prefix text ~prefix:"<" then type_name_of_text lang text
+    else
+      match String.chop_prefix text ~prefix:TypeNameBridge.objc_protocol_prefix with
+      | Some name ->
+          Some (SilTyp.Name.Objc.protocol_from_qual_name (qualified_cpp_name_of_plain_name name))
+      | None ->
+          Some (SilTyp.Name.Objc.from_qual_name (qualified_cpp_name_of_plain_name text))
+
+
+  (* a method an Objective-C interface declares (Attr.mk_objc_exported) *)
+  let objc_exported_to_sil lang values =
+    let open IOption.Let_syntax in
+    match values with
+    | kind :: method_name :: class_name :: parameters ->
+        let* kind : SilProcname.ObjC_Cpp.kind =
+          match kind with
+          | "instance" ->
+              Some SilProcname.ObjC_Cpp.ObjCInstanceMethod
+          | "class" ->
+              Some SilProcname.ObjC_Cpp.ObjCClassMethod
+          | _ ->
+              None
+        in
+        let* class_name = type_name_of_text lang class_name in
+        let+ parameters =
+          List.map parameters ~f:(fun parameter ->
+              if String.is_empty parameter then Some None
+              else Option.map (type_name_of_text lang parameter) ~f:Option.some )
+          |> Option.all
+        in
+        SilProcname.ObjC_Cpp
+          (SilProcname.ObjC_Cpp.make class_name method_name kind SilTyp.NoTemplate parameters)
+    | _ ->
+        None
+
+
   let to_sil lang decls_env tenv proc_entries source_file {name; supers; fields; attributes; loc} =
     let class_info =
       match lang with
@@ -1215,21 +1381,8 @@ module StructBridge = struct
       List.partition_tf fields ~f:(fun ({attributes} : FieldDecl.t) ->
           List.exists attributes ~f:Attr.is_static )
     in
-    let field_to_sil ({FieldDecl.typ; attributes} as fdecl : FieldDecl.t) =
-      let annot =
-        List.filter_map attributes ~f:(fun attr ->
-            if Attr.is_abstract attr then Some Annot.abstract
-            else if Attr.is_final attr then Some Annot.final
-            else None )
-        @ annotations_of lang attributes
-      in
-      { SilStruct.name= FieldDeclBridge.to_sil lang fdecl
-      ; typ= TypBridge.to_sil lang ~attrs:attributes typ
-      ; annot
-      ; objc_property_attributes= TextualNotCarried.kept [] }
-    in
-    let fields = List.map fields ~f:field_to_sil in
-    let statics = List.map statics ~f:field_to_sil in
+    let fields = List.map fields ~f:(field_to_sil lang) in
+    let statics = List.map statics ~f:(field_to_sil lang) in
     let annots =
       List.filter_map attributes ~f:(fun attr ->
           if Attr.is_final attr then Some Annot.final else None )
@@ -1241,6 +1394,9 @@ module StructBridge = struct
     let source_file =
       match lang with
       | Lang.Java ->
+          None
+      | _ when SilTyp.Name.is_objc_protocol name ->
+          (* nor for an Objective-C protocol (objcProtocol_decl.ml protocol_decl) *)
           None
       | _ ->
           List.find_map attributes ~f:(fun ({name; values} : Attr.t) ->
@@ -1258,9 +1414,14 @@ module StructBridge = struct
       { fields
       ; statics
       ; supers
-      ; objc_protocols= TextualNotCarried.kept []
+      ; objc_protocols=
+          List.find_map attributes ~f:Attr.find_objc_protocols
+          |> Option.value ~default:[]
+          |> List.filter_map ~f:(objc_protocol_to_sil lang)
       ; methods
-      ; exported_objc_methods= TextualNotCarried.kept []
+      ; exported_objc_methods=
+          List.filter_map attributes ~f:Attr.find_objc_exported
+          |> List.filter_map ~f:(objc_exported_to_sil lang)
       ; annots
       ; class_info= Option.value class_info ~default:SilStruct.ClassInfo.NoInfo
       ; dummy= false
@@ -1272,29 +1433,87 @@ end
 (* a variable a C++ lambda captures, from its [.captured] attribute: a variable of the procedure
    [pname], as the clang frontend names those of a closure (the procedure that builds it) and of
    the lambda's [operator()] *)
-let captured_var_of_attribute lang pname attr : CapturedVar.t option =
+let captured_name ~plain ~mangled =
+  match
+    String.chop_prefix mangled ~prefix:(plain ^ "{")
+    |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
+  with
+  | Some inner ->
+      Mangled.mangled plain inner
+  | None ->
+      Mangled.from_string plain
+
+
+(* the procedure a captured variable is of, when it is not the procedure described ([of=]) *)
+let captured_owner ~proc_of_name attr =
+  List.find_map (Attr.get_captured_extras attr) ~f:(fun (key, value) ->
+      if String.equal key "of" then Option.bind value ~f:proc_of_name else None )
+
+
+let captured_var_of_attribute ~proc_of_name ~file lang pname attr : CapturedVar.t option =
   let open IOption.Let_syntax in
   let* plain, mangled, by_ref, typ = Attr.get_captured attr in
-  let name =
-    match
-      String.chop_prefix mangled ~prefix:(plain ^ "{")
-      |> Option.bind ~f:(String.chop_suffix ~suffix:"}")
-    with
-    | Some inner ->
-        Mangled.mangled plain inner
-    | None ->
-        Mangled.from_string plain
+  let pname = Option.value (captured_owner ~proc_of_name attr) ~default:pname in
+  (* what an Objective-C block's capture also records (Attr.get_captured_extras) *)
+  let extras = Attr.get_captured_extras attr in
+  let find key = List.find_map extras ~f:(fun (k, v) -> Option.some_if (String.equal k key) v) in
+  let value key = Option.join (find key) in
+  let type_of_text text =
+    match TypeNameBridge.parse_template_args text with
+    | Some [TemplateArg.Type typ] ->
+        Some (!TypeNameBridge.template_arg_typ_to_sil lang typ)
+    | _ ->
+        None
   in
+  let captured_from : CapturedVar.captured_info option =
+    let* line_col = value "from" in
+    let* line, col = String.lsplit2 line_col ~on:':' in
+    let* line = Int.of_string_opt line in
+    let+ col = Int.of_string_opt col in
+    let file =
+      Option.value_map (value "from_file") ~default:file
+        ~f:(SilSourceFile.create ~check_abs_path:false)
+    in
+    let macro_file_opt, macro_line =
+      match Option.bind (value "from_macro") ~f:(String.rsplit2 ~on:':') with
+      | Some (macro_file, macro_line) ->
+          ( Some (SilSourceFile.create ~check_abs_path:false macro_file)
+          , Int.of_string_opt macro_line |> Option.value ~default:(-1) )
+      | None ->
+          (None, -1)
+    in
+    { CapturedVar.loc= {BaseLocation.line; col; file; macro_file_opt; macro_line}
+    ; is_formal= Option.bind (value "formal") ~f:proc_of_name }
+  in
+  let context_info : CapturedVar.context_info option =
+    Option.map (find "context") ~f:(fun _ ->
+        { CapturedVar.is_checked_for_null= Option.is_some (find "checked_for_null")
+        ; is_internal_pointer_of= Option.bind (value "internal_pointer_of") ~f:type_of_text } )
+  in
+  let name = captured_name ~plain ~mangled in
   match TypeNameBridge.parse_template_args typ with
   | Some [TemplateArg.Type typ] ->
       Some
         { CapturedVar.pvar= SilPvar.mk name pname
         ; typ= !TypeNameBridge.template_arg_typ_to_sil lang typ
         ; capture_mode= (if by_ref then ByReference else ByValue)
-        ; captured_from= None
-        ; context_info= None }
+        ; captured_from
+        ; context_info }
   | _ ->
       None
+
+
+(* the procedure a module declares or defines of the printed name [name] (an Objective-C block's
+   [.block_passed_to], the [formal=] of its capture) *)
+let proc_of_name ~decls_env lang sourcefile name =
+  TextualDecls.fold_procdecls decls_env ~init:None ~f:(fun found (decl : ProcDecl.t) ->
+      match found with
+      | Some _ ->
+          found
+      | None when String.equal (F.asprintf "%a" QualifiedProcName.pp decl.qualified_name) name ->
+          Some (ProcDeclBridge.to_sil ~decls_env lang sourcefile decl)
+      | None ->
+          None )
 
 
 module ExpBridge = struct
@@ -1314,7 +1533,26 @@ module ExpBridge = struct
                 GlobalBridge.to_sil ~lang global
             | None ->
                 let mangled = VarName.to_mangled name in
-                let pname = ProcDeclBridge.to_sil ~decls_env lang sourcefile procname in
+                (* a variable an Objective-C block captures is of the procedure that builds it *)
+                let owner =
+                  List.find_map procname.ProcDecl.attributes ~f:(fun attr ->
+                      match Attr.get_captured attr with
+                      | Some (plain, captured_mangled, _, _)
+                        when Mangled.equal (captured_name ~plain ~mangled:captured_mangled) mangled
+                        ->
+                          captured_owner
+                            ~proc_of_name:(proc_of_name ~decls_env lang sourcefile)
+                            attr
+                      | _ ->
+                          None )
+                in
+                let pname =
+                  match owner with
+                  | Some owner ->
+                      owner
+                  | None ->
+                      ProcDeclBridge.to_sil ~decls_env lang sourcefile procname
+                in
                 SilPvar.mk mangled pname
           in
           Lvar pvar
@@ -1443,7 +1681,11 @@ module ExpBridge = struct
           in
           let caller = ProcDeclBridge.to_sil ~decls_env lang sourcefile procname in
           let captured_var exp attr =
-            match captured_var_of_attribute lang caller attr with
+            match
+              captured_var_of_attribute
+                ~proc_of_name:(proc_of_name ~decls_env lang sourcefile)
+                ~file:(SourceFile.file sourcefile) lang caller attr
+            with
             | Some captured_var ->
                 (aux exp, captured_var)
             | None ->
@@ -2739,12 +2981,58 @@ module ProcDescBridge = struct
           List.findi formals_types ~f:(fun _ typ -> Typ.is_annotated typ ~f:Attr.is_variadic)
           |> Option.map ~f:fst )
     in
+    (* the clang frontend gives an Objective-C method and a block the kind its name says
+       (CMethodProperties.get_method_kind, CType_decl.objc_method_procname, cTrans.ml
+       get_callee_objc_method, cTrans_utils.ml objc_new_trans) *)
     let clang_method_kind : ClangMethodKind.t =
       match sil_procname with
       | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} ->
           if is_cpp_instance_method sil_procname procdecl then CPP_INSTANCE else CPP_CLASS
+      | ObjC_Cpp {kind= ObjCInstanceMethod} ->
+          OBJC_INSTANCE
+      | ObjC_Cpp {kind= ObjCClassMethod} ->
+          OBJC_CLASS
+      | Block _ ->
+          BLOCK
       | _ ->
           C_FUNCTION
+    in
+    let proc_of_name = proc_of_name ~decls_env lang sourcefile in
+    (* the callee an Objective-C block is passed to *)
+    let block_as_arg_attributes : ProcAttributes.block_as_arg_attributes option =
+      let open IOption.Let_syntax in
+      let* callee = List.find_map procdecl.attributes ~f:Attr.find_block_passed_to in
+      let+ passed_to = proc_of_name callee in
+      { ProcAttributes.passed_to
+      ; passed_as_noescape_block= List.exists procdecl.attributes ~f:Attr.is_noescape
+      ; in_outer_block= List.exists procdecl.attributes ~f:Attr.is_in_outer_block }
+    in
+    (* the field of the Objective-C property a method is the accessor of, as its class declares it
+       (the clang frontend takes it from the class's tenv entry: cMethod_trans.ml
+       get_objc_property_accessor) *)
+    let objc_accessor : ProcAttributes.objc_accessor_type option =
+      let open IOption.Let_syntax in
+      let* kind, class_text, field_name =
+        List.find_map procdecl.attributes ~f:Attr.find_objc_accessor
+      in
+      let* class_name =
+        match TypeNameBridge.parse_template_args class_text with
+        | Some [TemplateArg.Type {typ= Struct tname}] ->
+            Some tname
+        | _ ->
+            None
+      in
+      let* {Struct.fields} = TextualDecls.get_struct decls_env class_name in
+      let+ fdecl =
+        List.find fields ~f:(fun ({qualified_name} : FieldDecl.t) ->
+            String.equal qualified_name.name.value field_name )
+      in
+      let field = StructBridge.field_to_sil lang fdecl in
+      match kind with
+      | `Getter ->
+          ProcAttributes.Objc_getter field
+      | `Setter ->
+          ProcAttributes.Objc_setter field
     in
     let reference_formals, const_formals, unused_formals = formal_flags lang procdecl in
     (* the record a method returning a reference to one of its elements indexes; the element type
@@ -2776,8 +3064,11 @@ module ProcDescBridge = struct
     let default = ProcAttributes.default (SourceFile.file sourcefile) sil_procname in
     { ProcAttributes.access
     ; captured=
-        (* the variables a C++ lambda's [operator()] captures *)
-        List.filter_map procdecl.attributes ~f:(captured_var_of_attribute lang sil_procname)
+        (* the variables a C++ lambda's [operator()] or an Objective-C block captures *)
+        List.filter_map procdecl.attributes
+          ~f:
+            (captured_var_of_attribute ~proc_of_name ~file:definition_loc.BaseLocation.file lang
+               sil_procname )
     ; changed= TextualNotCarried.kept default.changed
     ; exceptions=
         (* the classes a Java method's [throws] clause names *)
@@ -2808,9 +3099,9 @@ module ProcDescBridge = struct
     ; is_closure_wrapper
     ; swift_captures_self_weakly
     ; is_hack_wrapper
-    ; block_as_arg_attributes= TextualNotCarried.kept default.block_as_arg_attributes
+    ; block_as_arg_attributes
     ; is_no_return
-    ; is_objc_arc_on= TextualNotCarried.kept default.is_objc_arc_on
+    ; is_objc_arc_on= has Objc_arc
     ; is_specialized= TextualNotCarried.kept default.is_specialized
     ; is_synthetic_method= has Synthetic
     ; is_clang_variadic= ProcDecl.is_c_variadic procdecl
@@ -2824,7 +3115,7 @@ module ProcDescBridge = struct
     ; locals
     ; globals= (* added by Procdesc.add_global as the body is read *) default.globals
     ; has_added_return_param
-    ; objc_accessor= TextualNotCarried.kept default.objc_accessor
+    ; objc_accessor
     ; proc_name= default.proc_name
     ; ret_type= sil_ret_type
     ; ret_annots= annotations_of lang procdecl.result_type.attributes
@@ -3432,10 +3723,13 @@ let is_cpp_module (lang : Lang.t) (module_ : Module.t) =
       | _ ->
           false )
   in
+  (* an Objective-C method is also named by its unique id in its class *)
   let is_cpp_method ({qualified_name; attributes} : ProcDecl.t) =
     ( match qualified_name.enclosing_class with
-      | QualifiedProcName.Enclosing _ ->
-          true
+      | QualifiedProcName.Enclosing {name= {value}} ->
+          not
+            ( IString.Set.mem value !TypeNameBridge.objc_classes
+            || IString.Set.mem value !TypeNameBridge.objc_protocols )
       | QualifiedProcName.TopLevel ->
           false )
     && List.exists attributes ~f:(fun attr -> Option.is_some (Attr.get_plain_name attr))
@@ -3463,12 +3757,13 @@ let specialization_mangled (module_ : Module.t) =
           acc )
 
 
-(* the names of the unions a C module declares *)
-let unions lang (module_ : Module.t) =
+(* the names of the structs a C module declares with an attribute: unions, Objective-C classes,
+   Objective-C protocols *)
+let declared_with is_kind lang (module_ : Module.t) =
   if Lang.equal lang C then
     List.filter_map module_.decls ~f:(function
       | Module.Struct {name= {name= {value}; args= []}; attributes}
-        when List.exists attributes ~f:Attr.is_union ->
+        when List.exists attributes ~f:is_kind ->
           Some value
       | Module.Struct _ | Module.Global _ | Module.Procdecl _ | Module.Proc _ ->
           None )
@@ -3476,8 +3771,12 @@ let unions lang (module_ : Module.t) =
   else IString.Set.empty
 
 
+let unions = declared_with Attr.is_union
+
 let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) lang
     (module_ : Module.t) decls_env =
+  TypeNameBridge.objc_classes := declared_with Attr.is_objc_class lang module_ ;
+  TypeNameBridge.objc_protocols := declared_with Attr.is_objc_protocol lang module_ ;
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
   TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
   TypeNameBridge.unions := unions lang module_ ;
@@ -3489,7 +3788,9 @@ let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) la
       ~finally:(fun () ->
         TypeNameBridge.cpp_module := false ;
         TypeNameBridge.specialization_mangled := TypeName.Map.empty ;
-        TypeNameBridge.unions := IString.Set.empty )
+        TypeNameBridge.unions := IString.Set.empty ;
+        TypeNameBridge.objc_classes := IString.Set.empty ;
+        TypeNameBridge.objc_protocols := IString.Set.empty )
   in
   match result with
   | (cfgs, tenv), [] ->

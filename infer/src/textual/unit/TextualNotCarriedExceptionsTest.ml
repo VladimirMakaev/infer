@@ -11,10 +11,10 @@
    - an unsigned integer literal ([IntLit.signedness] [Unsigned]): no IntLit constructor or
      operation yields one, so reading every literal back as signed is exact (TextualNotCarried lists
      both as derived);
-   - the type of a C function's closure ([Typ.Name.CFunction]): only Pulse builds it, TextualOfSil
-     refuses the body of a procedure that has it and writes the procedure as a declaration, and
-     [Cfg.has_closure_type] finds it, which [Cfg.store] counts in Textual mode (TextualNotCarried
-     lists it as not applicable). *)
+   - the type of a C function's or an Objective-C block's closure ([Typ.Name.CFunction],
+     [Typ.Name.ObjcBlock]): only Pulse builds them, TextualOfSil refuses the body of a procedure
+     that has one and writes the procedure as a declaration, and [Cfg.has_closure_type] finds it,
+     which [Cfg.store] counts in Textual mode (TextualNotCarried lists them as not applicable). *)
 
 open! IStd
 module F = Format
@@ -164,6 +164,10 @@ let closure_of_g =
     )
 
 
+let closure_of_block =
+  Typ.mk_struct (ObjcBlock {class_name= None; name= "objc_block_f.m:3"; mangled= "1a2b3c4d"})
+
+
 (* [f] loads a value of type [typ] from the local [x] of that type *)
 let define cfg name typ =
   let pname = Procname.from_string_c_fun name in
@@ -193,12 +197,15 @@ let define cfg name typ =
   pdesc
 
 
-let%expect_test "the type of a C function's closure: refused by the export, found by has_closure_type" =
+let%expect_test
+    "the type of a C function's or a block's closure: refused by the export, found by has_closure_type" =
   let lines =
     List.map
       [ ("an int", StdTyp.int)
       ; ("the closure of g", closure_of_g)
-      ; ("a pointer to it", Typ.mk_ptr closure_of_g) ]
+      ; ("a pointer to it", Typ.mk_ptr closure_of_g)
+      ; ("the closure of a block", closure_of_block)
+      ; ("a pointer to it", Typ.mk_ptr closure_of_block) ]
       ~f:(fun (what, typ) ->
         let cfg = Cfg.create () in
         let pdesc = define cfg "f" typ in
@@ -223,5 +230,7 @@ let%expect_test "the type of a C function's closure: refused by the export, foun
     {|
     an int: f is defined; has_closure_type false
     the closure of g: the body of f is refused, f is only declared; has_closure_type true
+    a pointer to it: the body of f is refused, f is only declared; has_closure_type true
+    the closure of a block: the body of f is refused, f is only declared; has_closure_type true
     a pointer to it: the body of f is refused, f is only declared; has_closure_type true
     |}]
