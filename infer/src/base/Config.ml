@@ -2658,7 +2658,13 @@ and pulse_model_return_nonnull =
 and pulse_model_return_nonnull_list =
   CLOpt.mk_string_list ~long:"pulse-model-return-nonnull-list"
     ~in_help:InferCommand.[(Analyze, manual_pulse)]
-    "Regex of methods that should be modelled as returning non-null in Pulse"
+    "Regex of methods that should be modelled as returning non-null in Pulse. An entry \
+     $(i,regex)@receiver-field:$(i,class)::$(i,field) only applies to a C++ method called on the \
+     object that field designates: the object it holds, the object a pointer stored there points \
+     to, or the object a pointer wrapper stored there gives through $(b,operator->) or \
+     $(b,operator*), when all the dereference operators of the wrapper are analysed and return the \
+     same object. On that receiver the call is analysed as usual, then its posts that return null \
+     are dropped, unless that leaves it no normal post. Calls on any other receiver are unchanged."
 
 
 and pulse_model_return_nullable =
@@ -4191,6 +4197,44 @@ let join_patterns ~pattern_opt ~pattern_list =
   join_patterns_list (Option.to_list !pattern_opt @ RevList.to_list !pattern_list)
 
 
+let receiver_field_qualifier = "@receiver-field:"
+
+(** split the entries of [--pulse-model-return-nonnull-list] into the plain ones, joined with
+    [--pulse-model-return-nonnull] as usual, and the ones qualified with
+    [@receiver-field:<class>::<field>], joined per field *)
+let return_nonnull_patterns ~pattern_opt ~pattern_list =
+  let split entry =
+    match String.substr_index entry ~pattern:receiver_field_qualifier with
+    | None ->
+        Either.First entry
+    | Some i ->
+        let procedure = String.prefix entry i in
+        let field = String.drop_prefix entry (i + String.length receiver_field_qualifier) in
+        let is_class_and_field =
+          match List.last (String.substr_index_all field ~may_overlap:false ~pattern:"::") with
+          | Some j ->
+              let name = String.drop_prefix field (j + 2) in
+              j > 0 && (not (String.is_empty name)) && not (String.mem name ':')
+          | None ->
+              false
+        in
+        if String.is_empty procedure || not is_class_and_field then
+          L.die UserError
+            "Ill-formed entry '%s' of --pulse-model-return-nonnull-list: expected '<procedure \
+             regex>%s<class>::<field>'"
+            entry receiver_field_qualifier ;
+        Either.Second (field, procedure)
+  in
+  let plain, qualified = List.partition_map ~f:split (RevList.to_list !pattern_list) in
+  let qualified =
+    String.Map.of_alist_multi qualified
+    |> Map.to_alist
+    |> List.filter_map ~f:(fun (field, procedures) ->
+        join_patterns_list procedures |> Option.map ~f:(fun regexp -> (field, regexp)) )
+  in
+  (join_patterns_list (Option.to_list !pattern_opt @ plain), qualified)
+
+
 let command =
   let command_opt, _usage_exit =
     CLOpt.parse ?config_file:inferconfig_file ~usage:exe_usage startup_action initial_command
@@ -4888,8 +4932,8 @@ and pulse_model_release_pattern = Option.map ~f:regexp !pulse_model_release_patt
 
 and pulse_model_return_first_arg = Option.map ~f:regexp !pulse_model_return_first_arg
 
-and pulse_model_return_nonnull =
-  join_patterns ~pattern_opt:pulse_model_return_nonnull
+and pulse_model_return_nonnull, pulse_model_return_nonnull_receiver_fields =
+  return_nonnull_patterns ~pattern_opt:pulse_model_return_nonnull
     ~pattern_list:pulse_model_return_nonnull_list
 
 

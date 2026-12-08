@@ -1005,6 +1005,205 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
+(** [--pulse-model-return-nonnull-list] entries qualified with [@receiver-field:<class>::<field>]: a
+    C++ method listed with a field returns non-null when called on the object that field designates:
+    the object it holds, the object a pointer stored there points to, or the object a pointer
+    wrapper stored there gives through its [operator->] or [operator*] ([f->m], [( *f).m]). A
+    wrapper's operators are no evidence by their names alone, as they may give different objects:
+    they count only when they are all analysed and return the same place from [this]. *)
+let is_dereference_operator procname =
+  List.mem ["operator->"; "operator*"] (Procname.get_method procname) ~equal:String.equal
+  && List.is_empty (Procname.get_parameters procname)
+
+
+(** the access path, in the pre of a summary of [procname], from the formal [this] to the value the
+    summary returns, if there is one within a few steps *)
+let returned_access_path_from_this procname ~this summary =
+  let pre = AbductiveDomain.Summary.get_pre summary in
+  let post = AbductiveDomain.Summary.get_post summary in
+  let find_var_value var (domain : BaseDomain.t) =
+    UnsafeStack.find_opt var domain.stack |> Option.map ~f:ValueOrigin.value
+  in
+  let open IOption.Let_syntax in
+  let* returned_addr = find_var_value (Var.of_pvar (Pvar.get_ret_pvar procname)) post in
+  let* returned, _ = UnsafeMemory.find_edge_opt returned_addr Dereference post.heap in
+  let* this_addr = find_var_value (Var.of_pvar this) pre in
+  let max_depth = 8 in
+  (* breadth first: the path found is a shortest one, and the same for the same pre *)
+  let rec search seen = function
+    | [] ->
+        None
+    | (addr, rev_path) :: queue ->
+        if AbstractValue.equal addr returned then Some (List.rev rev_path)
+        else if List.length rev_path >= max_depth then search seen queue
+        else
+          let next =
+            UnsafeMemory.find_opt addr pre.heap
+            |> Option.value_map ~default:[] ~f:(fun edges ->
+                UnsafeMemory.Edges.fold edges ~init:[] ~f:(fun next (access, (dst, _)) ->
+                    match (access : UnsafeMemory.Access.t) with
+                    | (FieldAccess _ | Dereference) when not (AbstractValue.Set.mem dst seen) ->
+                        (dst, access :: rev_path) :: next
+                    | FieldAccess _ | Dereference | ArrayAccess _ ->
+                        next ) )
+            |> List.rev
+          in
+          let seen =
+            List.fold next ~init:seen ~f:(fun seen (dst, _) -> AbstractValue.Set.add dst seen)
+          in
+          search seen (queue @ next)
+  in
+  search (AbstractValue.Set.singleton this_addr) [(this_addr, [])]
+
+
+(** whether the dereference operators of [class_name] that are used here, [step] among them, are all
+    analysed and return the same place from [this] on every normal path *)
+let dereference_operators_agree {InterproceduralAnalysis.tenv; analyze_dependency} ~step class_name
+    =
+  let operators =
+    Tenv.lookup tenv class_name
+    |> Option.value_map ~default:[] ~f:(fun {Struct.methods} ->
+        List.filter_map methods ~f:(fun {Struct.name} ->
+            Option.some_if (is_dereference_operator name) name ) )
+    |> List.cons step
+    |> List.dedup_and_sort ~compare:Procname.compare
+  in
+  let returned_paths operator =
+    match IRAttributes.load operator with
+    | None ->
+        (* not used in this translation unit *)
+        Some []
+    | Some {is_defined= true; formals= (this, _, _) :: _} when Mangled.is_this this -> (
+      match analyze_dependency operator with
+      | Ok {PulseSummary.main= {pre_post_list}} ->
+          let this = Pvar.mk this operator in
+          List.fold_until pre_post_list ~init:[] ~finish:Option.some ~f:(fun paths exec ->
+              match (exec : ExecutionDomain.summary) with
+              | ContinueProgram summary -> (
+                match returned_access_path_from_this operator ~this summary with
+                | Some path ->
+                    Continue (path :: paths)
+                | None ->
+                    Stop None )
+              | ExceptionRaised _ | Stopped _ ->
+                  Continue paths )
+      | Error _ ->
+          None )
+    | Some _ ->
+        None
+  in
+  match Option.all (List.map operators ~f:returned_paths) |> Option.map ~f:List.concat with
+  | Some (path :: paths) ->
+      List.for_all paths ~f:(List.equal PulseAccess.equal path)
+  | Some [] | None ->
+      false
+
+
+(** whether a source expression, its last access first, designates the object of [field] *)
+let designates_object_of_field analysis_data field (accesses : DecompilerExpr.access list) =
+  let rec steps_from_field steps (accesses : DecompilerExpr.access list) =
+    match accesses with
+    | Dereference :: accesses ->
+        steps_from_field steps accesses
+    | MethodCall call :: accesses ->
+        steps_from_field (call :: steps) accesses
+    | FieldAccess fieldname :: _ when String.equal (Fieldname.to_full_string fieldname) field ->
+        Some steps
+    | (FieldAccess _ | CaptureFieldAccess _ | ArrayAccess _) :: _ | [] ->
+        None
+  in
+  steps_from_field [] accesses
+  |> Option.exists
+       ~f:
+         (List.for_all ~f:(fun (call : CallEvent.t) ->
+              match call with
+              | Call procname ->
+                  is_dereference_operator procname
+                  && Option.exists
+                       (Procname.get_class_type_name procname)
+                       ~f:(dereference_operators_agree analysis_data ~step:procname)
+              | Model _ | ModelName _ | SkippedKnownCall _ | SkippedUnknownCall _ ->
+                  false ) )
+
+
+(** the field of a qualified entry for [callee_pname] whose object the receiver of the call is *)
+let listed_receiver_field analysis_data callee_pname ~formals ~actuals astate =
+  match (Config.pulse_model_return_nonnull_receiver_fields, formals, actuals) with
+  | [], _, _ | _, _, [] ->
+      None
+  | fields, Some ((this, _) :: _), ((receiver, _), _) :: _
+    when Procname.is_cpp_method callee_pname && Pvar.is_this this -> (
+      let callee = Procname.to_string callee_pname in
+      match List.filter fields ~f:(fun (_, procedures) -> Str.string_match procedures callee 0) with
+      | [] ->
+          None
+      | fields -> (
+        match Decompiler.find receiver astate with
+        | SourceExpr ((_, accesses), _) ->
+            List.find_map fields ~f:(fun (field, _) ->
+                Option.some_if (designates_object_of_field analysis_data field accesses) field )
+        | Unknown _ ->
+            None ) )
+  | _ ->
+      None
+
+
+let is_normal_result (result : ExecutionDomain.t AccessResult.t) =
+  match result with
+  | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+      true
+  | Ok (ExceptionRaised _ | Stopped _)
+  | Recoverable ((ExceptionRaised _ | Stopped _), _)
+  | FatalError _ ->
+      false
+
+
+(** [Some refine] when the receiver of the call is listed for the callee: there, a post of the call
+    where the callee returns null is impossible, and [refine] maps such a post to [None] and any
+    other to itself with its return value assumed non-null. The callers apply it to each post as the
+    call produces it, so that the posts it drops do not count towards the disjuncts the call may
+    keep. When it leaves no normal post, the callers keep the posts the call would have had without
+    it: the callee's summary may have lost its other paths, or the entry is wrong for it. [None]
+    otherwise, and then the call is not touched at all. *)
+let assume_nonnull_return_on_listed_receiver analysis_data callee_pname ~ret ~formals ~actuals
+    astate_caller =
+  let open IOption.Let_syntax in
+  let+ field =
+    if Typ.is_pointer (snd ret) then
+      listed_receiver_field analysis_data callee_pname ~formals ~actuals astate_caller
+    else None
+  in
+  L.d_printfln "receiver of %a designated by %s: it does not return null" Procname.pp callee_pname
+    field ;
+  fun (result : ExecutionDomain.t AccessResult.t) ->
+    let assume_nonnull astate ~errors =
+      match PulseOperations.read_id (fst ret) astate with
+      | None ->
+          Some result
+      | Some (ret_val, _) -> (
+        match
+          PulseArithmetic.and_not_equal (AbstractValueOperand ret_val)
+            (ConstOperand (Cint IntLit.zero)) astate
+        with
+        | Unsat unsat_info ->
+            SatUnsat.log_unsat unsat_info ;
+            None
+        | Sat refined ->
+            Some
+              ( PulseResult.map refined ~f:(fun astate -> ExecutionDomain.ContinueProgram astate)
+              |> PulseResult.append_errors errors ) )
+    in
+    match result with
+    | Ok (ContinueProgram astate) ->
+        assume_nonnull astate ~errors:[]
+    | Recoverable (ContinueProgram astate, errors) ->
+        assume_nonnull astate ~errors
+    | Ok (ExceptionRaised _ | Stopped _)
+    | Recoverable ((ExceptionRaised _ | Stopped _), _)
+    | FatalError _ ->
+        Some result
+
+
 let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
@@ -1029,6 +1228,17 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   if should_keep_at_most_one_disjunct then
     L.d_printfln "Will keep at most one disjunct because %a is in block list" Procname.pp
       callee_pname ;
+  let assume_nonnull_return =
+    assume_nonnull_return_on_listed_receiver analysis_data callee_pname ~ret ~formals:(Some formals)
+      ~actuals astate_caller
+  in
+  let refine_over_approximation ((result, contradiction) as applied) =
+    match (assume_nonnull_return, result) with
+    | Some assume_nonnull_return, Sat post ->
+        (Sat (Option.value (assume_nonnull_return post) ~default:post), contradiction)
+    | _, _ ->
+        applied
+  in
   (* we propagate transitive accesses from callee to caller using *)
   let skip_transitive_accesses = PulseTransitiveAccessChecker.should_skip_call tenv callee_pname in
   let implicit_copy = get_implicit_copy tenv callee_pname callee_proc_attrs in
@@ -1048,31 +1258,63 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  let limit_reached posts =
+    (not path.PathContext.is_non_disj)
+    && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
+       || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
+  in
+  let apply_pre_post callee_exec_state =
+    (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee *)
+    Timer.check_timeout () ;
+    apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
+      ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret astate
+  in
   let posts, contradiction =
-    List.fold ~init:([], None) exec_states_callee
-      ~f:(fun (posts, contradiction) callee_exec_state ->
-        if
-          (not path.PathContext.is_non_disj)
-          && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
-             || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
-        then (
-          L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
-          (posts, contradiction) )
-        else (
-          (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
-              *)
-          Timer.check_timeout () ;
-          match
-            apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
-              ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret
-              astate
-          with
-          | Unsat unsat_info, new_contradiction ->
-              SatUnsat.log_unsat unsat_info ;
-              (* couldn't apply pre/post pair *)
-              (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
-          | Sat post, new_contradiction ->
-              (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+    match assume_nonnull_return with
+    | None ->
+        List.fold ~init:([], None) exec_states_callee
+          ~f:(fun (posts, contradiction) callee_exec_state ->
+            if limit_reached posts then (
+              L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
+              (posts, contradiction) )
+            else
+              match apply_pre_post callee_exec_state with
+              | Unsat unsat_info, new_contradiction ->
+                  SatUnsat.log_unsat unsat_info ;
+                  (* couldn't apply pre/post pair *)
+                  (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              | Sat post, new_contradiction ->
+                  ( post :: posts
+                  , PulseInterproc.merge_contradictions contradiction new_contradiction ) )
+    | Some assume_nonnull_return ->
+        (* keep both the refined posts, where the impossible null returns do not take the place of
+           other posts, and the posts the call has without refining, within the same limit *)
+        let (refined, original), contradiction =
+          List.fold
+            ~init:(([], []), None)
+            exec_states_callee
+            ~f:(fun ((refined, original), contradiction) callee_exec_state ->
+              if limit_reached refined && limit_reached original then (
+                L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
+                ((refined, original), contradiction) )
+              else
+                match apply_pre_post callee_exec_state with
+                | Unsat unsat_info, new_contradiction ->
+                    SatUnsat.log_unsat unsat_info ;
+                    ( (refined, original)
+                    , PulseInterproc.merge_contradictions contradiction new_contradiction )
+                | Sat post, new_contradiction ->
+                    let refined =
+                      if limit_reached refined then refined
+                      else
+                        Option.fold (assume_nonnull_return post) ~init:refined
+                          ~f:(Fn.flip List.cons)
+                    in
+                    let original = if limit_reached original then original else post :: original in
+                    ( (refined, original)
+                    , PulseInterproc.merge_contradictions contradiction new_contradiction ) )
+        in
+        ((if List.exists refined ~f:is_normal_result then refined else original), contradiction)
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
@@ -1087,6 +1329,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
             apply_callee analysis_data path callee_pname call_loc call_flags
               (ContinueProgram callee_astate_over_approx) ~captured_formals ~captured_actuals
               ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret astate
+            |> refine_over_approximation
           with
           | Sat (Ok (ContinueProgram post)), _new_contradiction ->
               NonBottom (post, path)
@@ -1250,8 +1493,21 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
          ~default:([Ok (ContinueProgram astate_unknown)], (non_disj_caller, None))
          ~f:(unknown_objc_nil_messaging astate_unknown callee_pname)
   else
-    ( apply_return_nullability_annotation path call_loc callee_pname ~ret astate_unknown
-    , (non_disj_caller, None) )
+    let results =
+      apply_return_nullability_annotation path call_loc callee_pname ~ret astate_unknown
+    in
+    let results =
+      match
+        assume_nonnull_return_on_listed_receiver analysis_data callee_pname ~ret
+          ~formals:formals_opt ~actuals astate
+      with
+      | None ->
+          results
+      | Some assume_nonnull_return ->
+          let refined = List.filter_map results ~f:assume_nonnull_return in
+          if List.exists refined ~f:is_normal_result then refined else results
+    in
+    (results, (non_disj_caller, None))
 
 
 let add_need_dynamic_type_specialization needs execution_states =

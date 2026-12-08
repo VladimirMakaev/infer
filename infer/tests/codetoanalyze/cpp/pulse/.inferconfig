@@ -14,6 +14,21 @@
   "pulse-model-cheap-copy-type":  "my_proj::CheapToCopy",
   "pulse-model-returns-copy-pattern": "ns::creates_copy",
   "pulse-model-return-nonnull": "Handle::get",
+  "pulse-model-return-nonnull-list": [
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::raw_registry",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::value_registry",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::shared_registry",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::split_registry",
+    "receiver_field::Registry::find_or_end@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find_one_path_.*@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find_retired@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find_elsewhere@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find_or_stop_.*@receiver-field:receiver_field::Holder::registry",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::split_ops",
+    "receiver_field::Registry::find<receiver_field::Core>@receiver-field:receiver_field::Holder::shared_ref_registry"
+  ],
+  "pulse-cut-to-one-path-procedures-pattern": "receiver_field::Registry::find_one_path_.*",
   "pulse-model-skip-pattern": "skip_model::SkipAll::.*\\|.*SkipSome<.*>::skip_me",
   "pulse-taint-policies": [
     { "short_description": "Simple Test",

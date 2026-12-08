@@ -670,6 +670,11 @@ val pulse_model_return_first_arg : Str.regexp option
 
 val pulse_model_return_nonnull : Str.regexp option
 
+val pulse_model_return_nonnull_receiver_fields : (string * Str.regexp) list
+(** the entries of [--pulse-model-return-nonnull-list] qualified with
+    [@receiver-field:<class>::<field>], as [(<class>::<field>, procedures)]; they are not part of
+    [pulse_model_return_nonnull] *)
+
 val pulse_model_return_nullable : Str.regexp option
 
 val pulse_model_return_this : Str.regexp option
