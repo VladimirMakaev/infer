@@ -222,6 +222,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
      clear an invalidation that still stands on the other path *)
   | CSharpResourceReleased
   | DictContainConstKeys
+  (* what makes the descriptor owned on one side only would excuse a leak on the other *)
+  | DuplicatedDescriptor _
   | GlobalInitializerCalled
   | HackConstinitCalled
   | Initialized
@@ -346,6 +348,14 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | DerivedFrom base1, DerivedFrom base2 ->
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | ( DuplicatedDescriptor {source= source1; minimum= minimum1}
+    , DuplicatedDescriptor {source= source2; minimum= minimum2} ) ->
+      let join_value v1 v2 =
+        if AbstractValue.equal v1 v2 then Some v1
+        else Subst.find_opt (Some v1, Some v2) join_state.subst
+      in
+      Option.map2 (join_value source1 source2) (join_value minimum1 minimum2)
+        ~f:(fun source minimum -> Attribute.DuplicatedDescriptor {source; minimum} )
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}

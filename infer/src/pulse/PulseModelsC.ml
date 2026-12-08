@@ -1201,22 +1201,57 @@ include struct
     start_model @@ fun () -> unknown_call args @@> close_fd (FuncArg.arg_payload fd)
 
 
-  (* [F_DUPFD] is 0 wherever it is defined; [F_DUPFD_CLOEXEC] is 1030 on Linux and 67 on Darwin and
-     the BSDs. These two return a descriptor of their own, so the result is not a function of the
-     arguments: two calls hand back two different descriptors, and closing both is not a double
-     close. The other commands read or set flags, and leaving them alone keeps two reads of the
-     same flags equal to each other. *)
-  let returns_new_descriptor = function 0 | 67 | 1030 -> true | _ -> false
+  type fcntl_command = Duplicates | MaybeDuplicates | Other
 
+  (* [F_DUPFD] is 0 in every C library in use. [F_DUPFD_CLOEXEC] is 1030 in Linux's C libraries and
+     67 in Darwin's, and neither number is a command of the other system; the capture does not
+     record which system it was made for, so those two numbers keep the unknown result below. *)
+  let classify_fcntl_command = function
+    | 0 ->
+        Duplicates
+    | 67 | 1030 ->
+        MaybeDuplicates
+    | _ ->
+        Other
+
+
+  (* [F_DUPFD] returns [-1] or the lowest free descriptor at or above the minimum it is given. Both
+     outcomes are ONE value rather than a state each, as splitting would multiply the caller's states
+     before it tests anything, and nothing is assumed about the arguments, as a condition on them
+     would make the issues found after the call latent. The value is allocated and records the
+     source and the minimum, so that a leak is reported only on a path where a successful call can
+     have produced it ([AbductiveDomain.is_failed_or_standard_duplicate]). *)
+  let duplicate_fd fd minimum =
+    let* minimum = match minimum with Some minimum -> ret (to_aval minimum) | None -> fresh () in
+    let* {path; location; callee_procname} = get_data in
+    let new_fd =
+      ( AbstractValue.mk_fresh ()
+      , Hist.single_alloc path location (Procname.to_string callee_procname) )
+    in
+    let* allocator = file_descriptor_allocator in
+    let duplicate =
+      Attribute.DuplicatedDescriptor {source= fst (to_aval fd); minimum= fst minimum}
+    in
+    check_fd_not_closed fd @@> allocation allocator new_fd
+    @@> exec_command (AddressAttributes.add_one (fst new_fd) duplicate)
+    @@> assign_ret new_fd
+
+
+  (* The other commands read or set flags, and leaving them alone keeps two reads of the same flags
+     equal to each other. An unrecognised duplicating number keeps a result of its own, so two such
+     calls do not hand back the same descriptor. *)
   let fcntl fd (cmd : _ FuncArg.t) args : model =
     start_model
     @@ fun () ->
     let* cmd_value = as_constant_int (to_aval cmd.FuncArg.arg_payload) in
     let use = use_fd_dsl fd (cmd :: args) in
-    match cmd_value with
-    | Some command when returns_new_descriptor command ->
+    match Option.map cmd_value ~f:classify_fcntl_command with
+    | Some Duplicates ->
+        duplicate_fd (FuncArg.arg_payload fd)
+          (List.hd args |> Option.map ~f:(fun arg -> arg.FuncArg.arg_payload))
+    | Some MaybeDuplicates ->
         use @@> assign_ret @= fresh ()
-    | _ ->
+    | Some Other | None ->
         use
 
 

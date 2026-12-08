@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -331,6 +332,231 @@ void dup_does_not_close_argument_ok() {
     close(copy);
   }
   close(fd);
+}
+
+// fcntl's F_DUPFD duplicates a descriptor as dup() does
+void fcntl_dupfd_not_closed_bad(int fd) { int copy = fcntl(fd, F_DUPFD, 0); }
+
+int fcntl_dupfd_returned_ok(int fd) { return fcntl(fd, F_DUPFD, 3); }
+
+int fcntl_dupfd_closed_on_all_paths_ok(int fd) {
+  int copy = fcntl(fd, F_DUPFD, 3);
+  if (copy == -1) {
+    return -1;
+  }
+  if (fcntl(copy, F_SETFL, O_NONBLOCK) == -1) {
+    close(copy);
+    return -1;
+  }
+  close(copy);
+  return 0;
+}
+
+int fcntl_dupfd_not_closed_on_error_bad(int fd) {
+  int copy = fcntl(fd, F_DUPFD, 3);
+  if (copy == -1) {
+    return -1;
+  }
+  if (fcntl(copy, F_SETFL, O_NONBLOCK) == -1) {
+    return -1;
+  }
+  close(copy);
+  return 0;
+}
+
+// the number of F_DUPFD_CLOEXEC depends on the system the file is compiled
+// for, which Pulse does not know, so its result is not tracked
+void FN_fcntl_dupfd_cloexec_not_closed_bad(int fd) {
+  int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+}
+
+// the other commands return no descriptor
+void fcntl_setfd_result_not_closed_ok(int fd) {
+  int ret = fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+// 67 is F_DUPFD_CLOEXEC in Darwin's C library but no command in Linux's,
+// which this file is analysed with: the call fails
+void fcntl_darwin_dupfd_cloexec_number_ok(int fd) {
+  int copy = fcntl(fd, 67, 0);
+}
+
+// a negative descriptor or minimum, or a minimum above every descriptor,
+// makes the call fail
+void fcntl_dupfd_negative_minimum_ok(int fd) {
+  int copy = fcntl(fd, F_DUPFD, -1);
+}
+
+void fcntl_dupfd_negative_descriptor_ok(void) {
+  int copy = fcntl(-1, F_DUPFD, 0);
+}
+
+void fcntl_dupfd_maximum_minimum_ok(int fd) {
+  int copy = fcntl(fd, F_DUPFD, INT_MAX);
+}
+
+// the call can only have failed where the caller then finds the descriptor or
+// the minimum negative, or the result below the minimum
+void fcntl_dupfd_minimum_checked_after_ok(int minimum) {
+  int copy = fcntl(STDOUT_FILENO, F_DUPFD, minimum);
+  if (minimum < 0) {
+    return;
+  }
+  if (copy != -1) {
+    close(copy);
+  }
+}
+
+void fcntl_dupfd_descriptor_checked_after_ok(int fd) {
+  int copy = fcntl(fd, F_DUPFD, 3);
+  if (fd < 0) {
+    return;
+  }
+  if (copy != -1) {
+    close(copy);
+  }
+}
+
+void fcntl_dupfd_compared_to_minimum_ok(int minimum) {
+  if (minimum < 0) {
+    return;
+  }
+  int copy = fcntl(STDOUT_FILENO, F_DUPFD, minimum);
+  if (copy >= minimum) {
+    close(copy);
+  }
+}
+
+void fcntl_dupfd_unknown_minimum_not_closed_bad(int fd, int minimum) {
+  int copy = fcntl(fd, F_DUPFD, minimum);
+}
+
+// the same through a helper that returns the copy
+static int fcntl_dupfd_at_least_three(int fd) { return fcntl(fd, F_DUPFD, 3); }
+
+void fcntl_dupfd_helper_result_checked_ok(int fd) {
+  int copy = fcntl_dupfd_at_least_three(fd);
+  if (copy < 0) {
+    return;
+  }
+  close(copy);
+}
+
+void fcntl_dupfd_helper_result_not_closed_bad(int fd) {
+  int copy = fcntl_dupfd_at_least_three(fd);
+}
+
+// with a minimum of 0, the result can be descriptor 0, e.g. once standard
+// input is closed; kept as standard input, it is not leaked
+int fcntl_dupfd_returns_zero_bad(void) {
+  close(STDIN_FILENO);
+  int copy = fcntl(STDERR_FILENO, F_DUPFD, 0);
+  if (copy == STDIN_FILENO) {
+    int* p = NULL;
+    *p = 42;
+  }
+  return copy;
+}
+
+int fcntl_dupfd_cloexec_returns_zero_bad(void) {
+  close(STDIN_FILENO);
+  int copy = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 0);
+  if (copy == STDIN_FILENO) {
+    int* p = NULL;
+    *p = 42;
+  }
+  return copy;
+}
+
+void fcntl_dupfd_minimum_zero_closed_ok(int fd) {
+  int copy = fcntl(fd, F_DUPFD, 0);
+  if (copy != -1) {
+    close(copy);
+  }
+}
+
+void fcntl_dupfd_zero_kept_ok(void) {
+  close(STDIN_FILENO);
+  int copy = fcntl(STDOUT_FILENO, F_DUPFD, 0);
+  if (copy > 0) {
+    close(copy);
+  }
+}
+
+void fcntl_dupfd_closed_only_when_zero_bad(void) {
+  int copy = fcntl(STDOUT_FILENO, F_DUPFD, 3);
+  if (copy == 0) {
+    close(copy);
+  }
+}
+
+// the results are not split into outcomes before the caller tests them, so a
+// test of many calls keeps every combination
+void fcntl_dupfd_five_failures_bad(
+    int fd0, int fd1, int fd2, int fd3, int fd4) {
+  int copy0 = fcntl(fd0, F_DUPFD, 3);
+  int copy1 = fcntl(fd1, F_DUPFD, 3);
+  int copy2 = fcntl(fd2, F_DUPFD, 3);
+  int copy3 = fcntl(fd3, F_DUPFD, 3);
+  int copy4 = fcntl(fd4, F_DUPFD, 3);
+  if (copy0 == -1 && copy1 == -1 && copy2 == -1 && copy3 == -1 && copy4 == -1) {
+    int* p = NULL;
+    *p = 42;
+  }
+  if (copy0 >= 0) {
+    close(copy0);
+  }
+  if (copy1 >= 0) {
+    close(copy1);
+  }
+  if (copy2 >= 0) {
+    close(copy2);
+  }
+  if (copy3 >= 0) {
+    close(copy3);
+  }
+  if (copy4 >= 0) {
+    close(copy4);
+  }
+}
+
+// Two duplicates are two descriptors, unlike two reads of the same flags
+// (fcntl_twice_equal_ok): when both calls succeed the two can differ, and
+// closing both is no double close, for fcntl() as for dup()
+void dup_two_successes_can_differ_bad(int fd) {
+  int first = dup(fd);
+  if (first == -1) {
+    return;
+  }
+  int second = dup(fd);
+  if (second == -1) {
+    close(first);
+    return;
+  }
+  close(first);
+  close(second);
+  if (first != second) {
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void fcntl_dupfd_two_successes_can_differ_bad(int fd) {
+  int first = fcntl(fd, F_DUPFD, 3);
+  if (first == -1) {
+    return;
+  }
+  int second = fcntl(fd, F_DUPFD, 3);
+  if (second == -1) {
+    close(first);
+    return;
+  }
+  close(first);
+  close(second);
+  if (first != second) {
+    int* p = NULL;
+    *p = 42;
+  }
 }
 
 void epoll_create_not_closed_bad() { int fd = epoll_create(1); }

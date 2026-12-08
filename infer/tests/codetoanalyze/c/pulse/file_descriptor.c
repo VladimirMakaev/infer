@@ -60,6 +60,15 @@ int dup_after_close_bad() {
   return dup(fd);
 }
 
+int fcntl_dupfd_after_close_bad() {
+  int fd = open("hi.txt", O_RDONLY, 0);
+  if (fd == -1) {
+    return -1;
+  }
+  close(fd);
+  return fcntl(fd, F_DUPFD_CLOEXEC, 3);
+}
+
 int read_after_close_long_fd_bad() {
   long fd = open("hi.txt", O_RDONLY, 0);
   if (fd == -1) {

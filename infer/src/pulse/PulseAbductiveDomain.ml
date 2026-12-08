@@ -2433,6 +2433,43 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
       false
 
 
+(** A duplicated descriptor is one value for both outcomes of the call that made it: [-1], or the
+    lowest free descriptor at or above the minimum. It is owned only on a path where a successful
+    call can have produced it, and only then can it leak: the source and the minimum are
+    non-negative, the minimum is below 2^31 - 64 (no descriptor is that high on Linux, and a lower
+    descriptor limit only fails sooner), and the value is at or above the minimum. A value that can
+    only be 0, 1 or 2 there is a standard stream, as in [is_retained_standard_fd]. Asked of the path
+    condition at the leak, so that the caller's own tests after the call count. *)
+let is_failed_or_standard_duplicate (allocator : Attribute.allocator) attributes addr astate =
+  match (allocator, Attributes.get_duplicated_descriptor attributes) with
+  | FileDescriptor _, None ->
+      (* A value the path proves negative is no descriptor: a failed call's [-1]. Descriptor
+         allocators other than duplication only allocate positive values, so for them this never
+         holds; for a duplicate it is what remains once a summary has dropped the record of its
+         source and minimum, e.g. a constant minimum the summary does not keep. *)
+      Formula.prune_binop ~negated:false Ge
+        (AbstractValueOperand (downcast addr))
+        (ConstOperand (Const.Cint IntLit.zero)) astate.path_condition
+      |> SatUnsat.sat |> Option.is_none
+  | _, None ->
+      false
+  | _, Some (source, minimum) ->
+      let open SatUnsat.Import in
+      let v = downcast addr in
+      let int i = Formula.ConstOperand (Const.Cint (IntLit.of_int i)) in
+      let value x = Formula.AbstractValueOperand x in
+      let assert_ op lhs rhs pc = Formula.prune_binop ~negated:false op lhs rhs pc >>| fst in
+      let can_be_owned =
+        (let* pc = assert_ Binop.Ge (value source) (int 0) astate.path_condition in
+         let* pc = assert_ Binop.Ge (value minimum) (int 0) pc in
+         let* pc = assert_ Binop.Lt (value minimum) (int 2147483584) pc in
+         let* pc = assert_ Binop.Ge (value v) (value minimum) pc in
+         assert_ Binop.Ge (value v) (int 3) pc )
+        |> SatUnsat.sat |> Option.is_some
+      in
+      not can_be_owned
+
+
 let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
   let reaches_into addr addrs astate =
     CanonValue.Set.mem addr addrs
@@ -2469,6 +2506,12 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
     | Some (allocator, _trace) when is_retained_standard_fd allocator addr astate ->
         L.d_printfln ~color:Orange
           "not a leak: %a is one of the process's standard descriptors on this path" CanonValue.pp
+          addr ;
+        Ok ()
+    | Some (allocator, _trace) when is_failed_or_standard_duplicate allocator attributes addr astate
+      ->
+        L.d_printfln ~color:Orange
+          "not a leak: no successful duplication can have produced %a on this path" CanonValue.pp
           addr ;
         Ok ()
     | Some (allocator, trace) ->

@@ -1776,7 +1776,8 @@ let caller_effect_omitted (a : Attribute.t) =
   | FileDescriptorOwnershipTransferred _
   | FailureOutcome _
   | AddressOfAllocatedBlock
-  | CopiedSomewhereUnseen ->
+  | CopiedSomewhereUnseen
+  | DuplicatedDescriptor _ ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization), unknown effects (signalled
          by the skipped calls, section 8.5), or [CppLifetimeBegun], which only lifts an

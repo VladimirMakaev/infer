@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | DuplicatedDescriptor of {source: AbstractValue.t; minimum: AbstractValue.t}
+      (** [v] is the result of a call that duplicates the descriptor [source] into the lowest free
+          one at or above [minimum], or fails with [-1]. Kept as one value rather than one state per
+          outcome: the descriptor is owned only on a path that a successful call can reach, which a
+          leak is checked against. Post-only; appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -379,6 +384,9 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_duplicated_descriptor : t -> (AbstractValue.t * AbstractValue.t) option
+  (** the source and the minimum of a duplicated descriptor *)
 
   val get_last_lookup : t -> AbstractValue.t option
 

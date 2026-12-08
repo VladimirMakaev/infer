@@ -354,6 +354,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | DuplicatedDescriptor of {source: AbstractValue.t; minimum: AbstractValue.t}
+      (* [v -> DuplicatedDescriptor {source; minimum}]: [v] is [-1] or a new descriptor, a
+         duplicate of [source] at or above [minimum]. Post-only; appended to preserve existing
+         ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -405,6 +409,8 @@ module Attribute = struct
   let java_resource_released_rank = Variants.javaresourcereleased.rank
 
   let derived_from_rank = Variants.derivedfrom.rank
+
+  let duplicated_descriptor_rank = Variants.duplicateddescriptor.rank
 
   let last_lookup_rank = Variants.lastlookup.rank
 
@@ -471,6 +477,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | DuplicatedDescriptor {source; minimum} ->
+        F.fprintf f "DuplicatedDescriptor(%a, %a)" AbstractValue.pp source AbstractValue.pp minimum
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -621,6 +629,7 @@ module Attribute = struct
     | CopiedReturn _
     | DerivedFrom _
     | DictContainConstKeys
+    | DuplicatedDescriptor _
     | EndOfCollection
     | GlobalInitializerCalled
     | HackConstinitCalled
@@ -680,6 +689,7 @@ module Attribute = struct
     | CopiedReturn _
     | DerivedFrom _
     | DictContainConstKeys
+    | DuplicatedDescriptor _
     | EndOfCollection
     | GlobalInitializerCalled
     | HackConstinitCalled
@@ -737,6 +747,7 @@ module Attribute = struct
     | DerivedFrom _
     | DictContainConstKeys
     | DictReadConstKeys _
+    | DuplicatedDescriptor _
     | EndOfCollection
     | InReportedRetainCycle
     | Initialized
@@ -801,6 +812,8 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | DuplicatedDescriptor {source; minimum} ->
+        DuplicatedDescriptor {source= subst source; minimum= subst minimum}
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -978,6 +991,8 @@ module Attribute = struct
     match attr with
     | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
         Option.some_if (f_keep source) attr
+    | DuplicatedDescriptor {source; minimum} ->
+        Option.some_if (f_keep source && f_keep minimum) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
         |> Option.map ~f:(fun taints_in -> PropagateTaintFrom (reason, taints_in))
@@ -1317,6 +1332,11 @@ module Attributes = struct
   let get_derived_from =
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
         | DerivedFrom base -> base )
+
+
+  let get_duplicated_descriptor =
+    get_by_rank Attribute.duplicated_descriptor_rank ~dest:(function[@warning "-partial-match"]
+        | DuplicatedDescriptor {source; minimum} -> (source, minimum) )
 
 
   let get_last_lookup =
