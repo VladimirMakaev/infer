@@ -384,9 +384,18 @@ module TypBridge = struct
         Struct (TypeNameBridge.of_sil name)
     | TVar _ ->
         unsupported "type variable"
-    | Tarray {elt; length} ->
+    | Tarray {elt; length; stride} -> (
         let length = Option.bind length ~f:IntLit.to_int |> Option.filter ~f:(fun n -> n >= 0) in
-        Array (of_sil elt, length)
+        let elt = of_sil elt in
+        let array = Typ.Array (elt, length) in
+        (* the reader gives a C array the size of its element type as its stride: the stride is
+           written only when the element type does not give it, as for an array of structs *)
+        match Option.bind stride ~f:IntLit.to_int with
+        | Some stride
+          when stride >= 0 && not (Option.equal Int.equal (Some stride) (Typ.c_lp64_size elt)) ->
+            Typ.with_attrs [Attr.mk_stride stride] array
+        | _ ->
+            array )
 
 
   (* the type of an occurrence that is not a declaration, as the type of a load, with its own

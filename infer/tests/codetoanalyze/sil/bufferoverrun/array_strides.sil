@@ -1,0 +1,44 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C"
+
+type pair = {first: int; second: int}
+
+// struct pair a[10]; char buf[8]; char* x = (char*)&a[5]; char* y = (char*)&a[4]; buf[x - y] = 0;
+define pair_stride_bad() : void {
+  local a: .stride = "8" pair[10], buf: int<char>[8], x: *int<char>, y: *int<char>
+  #entry:
+      store &x <- __sil_cast(<*int<char>>, &a[5]):*int<char>
+      store &y <- __sil_cast(<*int<char>>, &a[4]):*int<char>
+      n0:*int<char> = load &x
+      n1:*int<char> = load &y
+      store &buf[__sil_minuspp(n0, n1)] <- 0:int<char>
+      ret null
+}
+
+// the same with buf[x - y - 1] = 0;
+define pair_stride_ok() : void {
+  local a: .stride = "8" pair[10], buf: int<char>[8], x: *int<char>, y: *int<char>
+  #entry:
+      store &x <- __sil_cast(<*int<char>>, &a[5]):*int<char>
+      store &y <- __sil_cast(<*int<char>>, &a[4]):*int<char>
+      n0:*int<char> = load &x
+      n1:*int<char> = load &y
+      store &buf[__sil_minusa(__sil_minuspp(n0, n1), 1)] <- 0:int<char>
+      ret null
+}
+
+// int a[10]; char buf[4]; ... buf[x - y] = 0; -- an array of ints has the stride of int, unwritten
+define int_stride_bad() : void {
+  local a: int[10], buf: int<char>[4], x: *int<char>, y: *int<char>
+  #entry:
+      store &x <- __sil_cast(<*int<char>>, &a[5]):*int<char>
+      store &y <- __sil_cast(<*int<char>>, &a[4]):*int<char>
+      n0:*int<char> = load &x
+      n1:*int<char> = load &y
+      store &buf[__sil_minuspp(n0, n1)] <- 0:int<char>
+      ret null
+}

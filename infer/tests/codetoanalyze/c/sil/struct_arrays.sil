@@ -1,0 +1,61 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "struct_arrays.c" @?
+
+type bag = {items: .stride = "8" pair[4]}
+
+type pair = .annot = "__infer_dense_scalar_layout" {first: int; second: int}
+
+define size_of_row(p: *.stride = "8" pair[3]) : int<unsigned long> { @[30:1]
+  #node_3 .stmt = "ReturnStmt": @[30:50]
+      ret __sil_sizeof(<.stride = "8" pair[3]>, 24) @[30:50]
+      
+} @[30:69]
+
+define rows(b: *bag) : int { @[24:1]
+  local `m{4bb4af68b2a70402fe93040a2abdba64}`: (.stride = "8" pair[3])[2]
+  #node_5 .stmt = "BinaryOperatorStmt", "Assign": @[26:3]
+      n1:*bag = load &b @[26:13]
+      n2:int = load n1.bag.items[3].pair.first @[26:3]
+      store &`m{4bb4af68b2a70402fe93040a2abdba64}`[1][2].pair.first <- n2:int @[26:3]
+      n3:int = load n1.bag.items[3].pair.second @[26:3]
+      store &`m{4bb4af68b2a70402fe93040a2abdba64}`[1][2].pair.second <- n3:int @[26:3]
+      jmp node_3 @[26:3]
+      
+  #node_3 .stmt = "ReturnStmt": @[27:3]
+      n0:int = load &`m{4bb4af68b2a70402fe93040a2abdba64}`[1][2].pair.first @[27:10]
+      jmp node_4 @[27:10]
+      
+  #node_4 .stmt = "ReturnStmt": @[27:3]
+      ret n0 @[27:3]
+      
+} @[28:1]
+
+define element_distance() : int<long> { @[17:1]
+  local `y{e0ffc521c69037daff3e8f26c29c3a1f}`: *int<char>, `x{11efc9051b9870635830b393a13e718f}`: *int<char>, `a{4e046805095cef8bb297aa1c92009628}`: .stride = "8" pair[10]
+  #node_6 .stmt = "DeclStmt": @[19:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`x{11efc9051b9870635830b393a13e718f}`, <*int<char>>) @[19:3]
+      store &`x{11efc9051b9870635830b393a13e718f}` <- __sil_cast(<*int<char>>, &`a{4e046805095cef8bb297aa1c92009628}`[5]):*int<char> @[19:3]
+      jmp node_5 @[19:3]
+      
+  #node_3 .stmt = "ReturnStmt": @[21:3]
+      n0:*int<char> = load &`x{11efc9051b9870635830b393a13e718f}` @[21:10]
+      n1:*int<char> = load &`y{e0ffc521c69037daff3e8f26c29c3a1f}` @[21:14]
+      jmp node_4 @[21:14]
+      
+  #node_4 .stmt = "ReturnStmt": @[21:3]
+      ret __sil_minuspp(n0, n1) @[21:3]
+      
+  #node_5 .stmt = "DeclStmt": @[20:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`y{e0ffc521c69037daff3e8f26c29c3a1f}`, <*int<char>>) @[20:3]
+      store &`y{e0ffc521c69037daff3e8f26c29c3a1f}` <- __sil_cast(<*int<char>>, &`a{4e046805095cef8bb297aa1c92009628}`[4]):*int<char> @[20:3]
+      jmp node_3 @[20:3]
+      
+} @[22:1]
+

@@ -1256,6 +1256,19 @@ module Attr = struct
     match values with [stamp] when String.equal name "tmp" -> Int.of_string_opt stamp | _ -> None
 
 
+  (* [.stride = "<bytes>"]: the stride of the array type written after it *)
+  let mk_stride bytes =
+    {name= "stride"; values= [Int.to_string bytes]; params= []; loc= Location.Unknown}
+
+
+  let find_stride {name; values} =
+    match values with
+    | [bytes] when String.equal name "stride" ->
+        Int.of_string_opt bytes |> Option.filter ~f:(fun n -> n >= 0)
+    | _ ->
+        None
+
+
   (* the name of a formal of a declaration, printed [name: typ] and never as an attribute *)
   let formal_name_attr = "formal_name"
 
@@ -1642,6 +1655,35 @@ module Typ = struct
         if phys_equal elt' elt then typ else Array (elt', length)
     | Qualified (inner, _) ->
         strip_qualifiers inner
+
+
+  (* the stride written before an array type, as in [.stride = "8" pair[10]] *)
+  let explicit_stride attributes = List.find_map attributes ~f:Attr.find_stride
+
+  let rec c_lp64_size (typ : t) =
+    match typ with
+    | Int | Float | IntKind UInt ->
+        Some 4
+    | IntKind (Char | SChar | UChar | Bool) ->
+        Some 1
+    | IntKind (Short | UShort) ->
+        Some 2
+    | IntKind (Long | ULong | LongLong | ULongLong) | FloatKind Double | Ptr _ ->
+        Some 8
+    | IntKind (I128 | U128) | FloatKind LongDouble ->
+        Some 16
+    | Array (elt, Some length) ->
+        Option.map (c_lp64_size elt) ~f:(fun size -> size * length)
+    | Qualified ((Array (_, Some length) as array), attributes) -> (
+      match explicit_stride attributes with
+      | Some stride ->
+          Some (stride * length)
+      | None ->
+          c_lp64_size array )
+    | Qualified (typ, _) ->
+        c_lp64_size typ
+    | Array (_, None) | Struct _ | Void | Null | Fun _ ->
+        None
 
 
   let any_type_llvm = Struct TypeName.{name= BaseTypeName.swift_any_type_name; args= []}

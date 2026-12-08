@@ -688,13 +688,6 @@ let all =
          TextualOfSil.ModuleBridge.declare_c_structs_named_by_type, \
          TextualOfSil.ModuleBridge.declare_java_classes"
     ; cite= "Typ.ml" }
-  ; { typ= "Typ.desc.Tarray"
-    ; member= "stride"
-    ; cls= Derived
-    ; reason=
-        "recomputed on read: a C array gets the stride of its element type (Textual has no layout \
-         syntax)"
-    ; cite= "TextualSil.ml@53309a915fd:512" }
   ; { typ= "Typ.name"
     ; member= "CSharpClass"
     ; cls= Not_applicable
@@ -849,8 +842,8 @@ let optional_argument_functions : (string * string) list =
     , "a Typ.t has two fields, its descriptor (required) and its qualifiers, which the reader \
        gives when a type has qualifier attributes (Typ.mk_type_quals_exhaustive)" )
   ; ( "Typ.mk_array"
-    , "an array's length is printed and given back; its stride is recomputed (Typ.desc.Tarray \
-       stride is Derived)" )
+    , "the array a Java allocation builtin makes, whose SIL type has no length and no stride, as \
+       the Java frontend gives it" )
   ; ("Typ.mk_ptr", "the pointer kind is printed as attributes and given back whenever it is not [*]")
   ; ("SourceFile.create", "builds a path, not a SIL record: [?check_abs_path] is a check")
   ; ("SourceFile.to_string", "not a constructor")

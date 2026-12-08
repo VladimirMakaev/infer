@@ -532,6 +532,13 @@ module Attr : sig
 
   val find_tmp : t -> int option
 
+  val mk_stride : int -> t
+  (** [.stride = "<bytes>"], written before an array type whose element type does not give its
+      stride, as an array of structs: the size in bytes of an element, which Textual has no layout
+      to compute *)
+
+  val find_stride : t -> int option
+
   val mk_formal_name : string -> t
   (** the name of a formal of a declaration, printed [name: typ] (never as an attribute) *)
 
@@ -752,6 +759,16 @@ module Typ : sig
   val strip_qualifiers : t -> t
   (** the type with no qualifiers, at any depth: types that differ only in their qualifiers are
       compatible *)
+
+  val explicit_stride : Attr.t list -> int option
+  (** the stride that the attributes written before an array type give it, see [Attr.mk_stride] *)
+
+  val c_lp64_size : t -> int option
+  (** the size in bytes of a value of the type on LP64 C targets (Linux, and macOS on x86_64), which
+      the C frontend records as the stride of an array of that type. Textual carries no layout for a
+      struct: the size of a struct, and of an array of unknown length, is unknown, and an array of
+      known length whose stride is written ([.stride = "8" pair[10]]) has [stride * length] bytes.
+  *)
 
   val any_type_llvm : t
 

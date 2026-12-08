@@ -8,9 +8,10 @@
 (* SIL array lengths survive the conversion of captured SIL to Textual and back: [typ[4]] has 4
    elements, [typ[]] an unknown number, and [typ[3][2]] is 2 arrays of [typ[3]]. A zero-length
    array ([int data[0]]) and a flexible array member ([int data[]]) stay apart. The arrays are
-   built as the C frontend builds them, with the size of their element as their stride: Textual
-   has no syntax for it, and a C array read back gets the size its element has on LP64 targets,
-   except for an array of structs, whose layout Textual does not carry. *)
+   built as the C frontend builds them, with the size of their element as their stride. A C array
+   read back gets the size its element has on LP64 targets; Textual carries no layout for a
+   struct, so an array whose element type does not give its stride, as an array of structs, has it
+   written before it: [.stride = "28" flex[2]]. *)
 
 open! IStd
 module F = Format
@@ -23,6 +24,8 @@ let pname = Procname.from_string_c_fun "arrays"
 
 let int = StdTyp.int
 
+let const = Typ.mk_type_quals ~is_const:true ()
+
 (* an array of [length] elements of [elt], whose size is [stride] bytes *)
 let arr ?length ~stride elt =
   Typ.mk_array ?length:(Option.map length ~f:IntLit.of_int) ~stride:(IntLit.of_int stride) elt
@@ -30,6 +33,11 @@ let arr ?length ~stride elt =
 
 (* struct flex { int n; int zero[0]; int nested[2][3]; int flexible[]; }, 28 bytes *)
 let flex = Typ.CStruct (QualifiedCppName.of_list ["flex"])
+
+(* struct bag { struct flex items[2]; } *)
+let bag = Typ.CStruct (QualifiedCppName.of_list ["bag"])
+
+let bag_fields = [("items", arr ~length:2 ~stride:28 (Typ.mk_struct flex))]
 
 let locals =
   [ ("sized", arr ~length:4 ~stride:4 int)
@@ -42,7 +50,11 @@ let locals =
   ; ("longs", arr ~length:3 ~stride:8 (Typ.mk (Tint ILong)))
   ; ("doubles", arr ~length:3 ~stride:8 (Typ.mk (Tfloat FDouble)))
   ; ("long_doubles", arr ~length:3 ~stride:16 (Typ.mk (Tfloat FLongDouble)))
-  ; ("structs", arr ~length:2 ~stride:28 (Typ.mk_struct flex)) ]
+  ; ("structs", arr ~length:2 ~stride:28 (Typ.mk_struct flex))
+  ; ("unsized_structs", arr ~stride:28 (Typ.mk_struct flex))
+  ; ("nested_structs", arr ~length:2 ~stride:84 (arr ~length:3 ~stride:28 (Typ.mk_struct flex)))
+  ; ("structs_ptr", Typ.mk_ptr (arr ~length:2 ~stride:28 (Typ.mk_struct flex)))
+  ; ("const_structs", arr ~length:2 ~stride:28 (Typ.mk ~quals:const (Tstruct flex))) ]
 
 
 let fields =
@@ -71,6 +83,11 @@ let make () =
   Tenv.mk_struct tenv ~source_file:sourcefile
     ~fields:(List.map fields ~f:(fun (name, typ) -> Struct.mk_field (Fieldname.make flex name) typ))
     flex
+  |> ignore ;
+  Tenv.mk_struct tenv ~source_file:sourcefile
+    ~fields:
+      (List.map bag_fields ~f:(fun (name, typ) -> Struct.mk_field (Fieldname.make bag name) typ))
+    bag
   |> ignore ;
   let cfg = Cfg.create () in
   let attrs =
@@ -138,7 +155,7 @@ let%expect_test "Textual prints the length of each array" =
   [%expect
     {|
     type flex = {n: int; zero: int[0]; nested: int[3][2]; flexible: int[]}
-    local sized: int[4], unsized: int[], nested: int[3][2], zero: int[0], chars: int<char>[16], pointers: (*int)[2], shorts: int<short>[3], longs: int<long>[3], doubles: float<double>[3], long_doubles: float<long double>[3], structs: flex[2]
+    local sized: int[4], unsized: int[], nested: int[3][2], zero: int[0], chars: int<char>[16], pointers: (*int)[2], shorts: int<short>[3], longs: int<long>[3], doubles: float<double>[3], long_doubles: float<long double>[3], structs: .stride = "28" flex[2], unsized_structs: .stride = "28" flex[], nested_structs: (.stride = "28" flex[3])[2], structs_ptr: *.stride = "28" flex[2], const_structs: .stride = "28" (.constant flex)[2]
     |}]
 
 
@@ -167,7 +184,11 @@ let%expect_test "sized, unsized, nested and zero-length locals read back with th
         longs: same
         doubles: same
         long_doubles: same
-        structs: flex[2*28] came back as flex[2*_]
+        structs: same
+        unsized_structs: same
+        nested_structs: same
+        structs_ptr: same
+        const_structs: same
         |}]
 
 
@@ -189,6 +210,58 @@ let%expect_test "a zero-length array and a flexible array member stay apart" =
         zero: same
         nested: same
         flexible: same
+        |}]
+
+
+let%expect_test "an array of structs in a struct reads back with its stride" =
+  let ((tenv, _) as sil) = make () in
+  let text = to_textual sil in
+  print_matching_lines text ~f:(fun l -> String.is_prefix l ~prefix:"type bag") ;
+  match to_sil text with
+  | Error errs ->
+      List.iter errs ~f:print_endline
+  | Ok (tenv', _) ->
+      let fields_of tenv =
+        (Tenv.lookup tenv bag |> Option.value_exn).fields
+        |> List.map ~f:(fun ({name; typ} : Struct.field) -> (Fieldname.get_field_name name, typ))
+      in
+      List.iter2_exn (fields_of tenv) (fields_of tenv') ~f:(fun (name, typ) (_, typ') ->
+          compare_typ name typ typ' ) ;
+      [%expect {|
+        type bag = {items: .stride = "28" flex[2]}
+        items: same
+        |}]
+
+
+(* a stride written in Textual is the one SIL gets, whatever the element type *)
+let%expect_test "a written stride is read back" =
+  let text =
+    ".source_language = \"C\"\n\
+     type pair = {a: int; b: int}\n\
+     define f() : void {\n\
+    \  local p: .stride = \"8\" pair[10], q: .stride = \"8\" pair[], r: *.stride = \"8\" pair[3], \
+     s: (.stride = \"8\" pair[3])[2], c: .stride = \"2\" int<char>[4]\n\
+    \  #b0:\n\
+    \      ret null\n\
+     }\n"
+  in
+  match to_sil text with
+  | Error errs ->
+      List.iter errs ~f:print_endline
+  | Ok (_, cfg) ->
+      Procname.Hash.iter
+        (fun _ pdesc ->
+          List.iter (Procdesc.get_attributes pdesc).locals
+            ~f:(fun ({name; typ} : ProcAttributes.var_data) ->
+              F.printf "%a: %a@\n" Mangled.pp name pp_typ typ ) )
+        cfg ;
+      [%expect
+        {|
+        p: pair[10*8]
+        q: pair[_*8]
+        r: pair[3*8](*)
+        s: pair[3*8][2*24]
+        c: char[4*2]
         |}]
 
 

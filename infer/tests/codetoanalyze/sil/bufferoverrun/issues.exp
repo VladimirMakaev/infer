@@ -2,6 +2,8 @@ array_lengths.sil, sized_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length t
 array_lengths.sil, nested_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Array declaration,Array access: Offset: 3 Size: 3]
 array_lengths.sil, field_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Parameter `g->name[*]`,Array access: Offset: 16 Size: 16]
 array_lengths.sil, zero_length_bad, 3, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Array declaration,Array access: Offset: 0 Size: 0]
+array_strides.sil, pair_stride_bad, 7, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Offset trace>,Array declaration,Assignment,<Length trace>,Array declaration,Array access: Offset: 8 Size: 8]
+array_strides.sil, int_stride_bad, 7, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Offset trace>,Array declaration,Assignment,<Length trace>,Array declaration,Array access: Offset: 4 Size: 4]
 array_unsized.sil, unsized_bad, 3, BUFFER_OVERRUN_L5, no_bucket, ERROR, [<Length trace>,Array declaration,Array access: Offset: 4 Size: [0, +oo]]
 integer_widths.sil, widths_char_buffer_bad, 6, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Array declaration,Assignment,Array access: Offset: 10 Size: 10]
 integer_widths.sil, widths_signed_char_index_bad, 6, BUFFER_OVERRUN_L1, no_bucket, ERROR, [<Length trace>,Array declaration,Assignment,Array access: Offset: -56 Size: 256]

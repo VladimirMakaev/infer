@@ -395,29 +395,6 @@ let wildcard_sil_fieldname lang name =
 module TypBridge = struct
   open Typ
 
-  (* the size in bytes of a value of [typ] on LP64 C targets (Linux, and macOS on x86_64), which
-     the C frontend records as the stride of an array of [typ]; Textual carries no layout for a
-     struct, so the size of a struct, and of an array of unknown length, is unknown *)
-  let rec c_lp64_size (typ : t) =
-    match typ with
-    | Int | Float | IntKind UInt ->
-        Some 4
-    | IntKind (Char | SChar | UChar | Bool) ->
-        Some 1
-    | IntKind (Short | UShort) ->
-        Some 2
-    | IntKind (Long | ULong | LongLong | ULongLong) | FloatKind Double | Ptr _ ->
-        Some 8
-    | IntKind (I128 | U128) | FloatKind LongDouble ->
-        Some 16
-    | Array (elt, Some length) ->
-        Option.map (c_lp64_size elt) ~f:(fun size -> size * length)
-    | Qualified (typ, _) ->
-        c_lp64_size typ
-    | Array (_, None) | Struct _ | Void | Null | Fun _ ->
-        None
-
-
   (* the C++ reference or ObjC pointer kind that the printer writes as a pointer attribute
      (TextualOfSil.TypBridge.annots_of_ptr_kind) *)
   let ptr_kind_of_attrs attrs : SilTyp.ptr_kind =
@@ -526,9 +503,16 @@ module TypBridge = struct
       | Struct name ->
           SilTyp.Tstruct (TypeNameBridge.to_sil lang name)
       | Array (t, length) ->
-          (* Textual has no syntax for the stride: a C array gets the one of its element type *)
+          (* the stride written before the array ([.stride = "8" pair[10]]), else a C array gets
+             the size of its element type, as the C frontend gives it *)
           let stride =
-            if Lang.is_c lang then Option.map (c_lp64_size t) ~f:IntLit.of_int else None
+            match explicit_stride attrs with
+            | Some stride ->
+                Some (IntLit.of_int stride)
+            | None when Lang.is_c lang ->
+                Option.map (c_lp64_size t) ~f:IntLit.of_int
+            | None ->
+                None
           in
           Tarray {elt= to_sil lang t; length= Option.map length ~f:IntLit.of_int; stride}
     in

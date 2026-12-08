@@ -2069,7 +2069,21 @@ module CGen = struct
              ~is_volatile:false ~is_weak:false ~is_thread_local ~translation_unit:(Some file)
              ~template_args:NoTemplate (Mangled.from_string "garray")
          in
-         let typ = Typ.mk_array ~length:(IntLit.of_int length) elt in
+         (* the stride clang records for a C array: the size of its element, on LP64 *)
+         let stride =
+           match elt.Typ.desc with
+           | Tint (IChar | ISChar | IUChar | IBool) ->
+               1
+           | Tint (IShort | IUShort) ->
+               2
+           | Tint (IInt | IUInt) | Tfloat FFloat ->
+               4
+           | Tint (I128 | IU128) | Tfloat FLongDouble ->
+               16
+           | _ ->
+               8
+         in
+         let typ = Typ.mk_array ~length:(IntLit.of_int length) ~stride:(IntLit.of_int stride) elt in
          let+ index = int_in 0 (length - 1) and+ value = value ~lang elt in
          (pvar, typ, elt, index, value) )
     in
@@ -3052,7 +3066,7 @@ let%expect_test "the generated programs give each member several values" =
   [%expect
     {|
     200 programs from each of C/C++, Java, Objective-C, seeds 0..199, size 30
-    members generated with at least two values: 176
+    members generated with at least two values: 177
     members generated with one value only (2):
       CallFlags.t.cf_caller_ret_annots
       Typ.type_quals.is_restrict

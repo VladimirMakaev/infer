@@ -318,7 +318,7 @@ let _typ_desc (x : Typ.desc) =
       ()
   | TVar _ (* not-applicable *) ->
       ()
-  | Tarray {elt= _elt; length= _length; stride= _} ->
+  | Tarray {elt= _elt; length= _length; stride= _stride} ->
       ()
 
 
