@@ -412,7 +412,52 @@ let cache_tests =
          in
          expect_unknown (View.find (cell dead 4) written) ;
          assert_bool "a dropped written view let the bytes count as unwritten"
-           (not (View.untouched key written)) ) ]
+           (not (View.untouched key written)) )
+       ; ( "filtering keeps a dropped write when nothing else is left"
+         >:: fun _ ->
+         let dead = Value.mk_fresh () in
+         let key = cell (Value.mk_fresh ()) 4 in
+         let is_live v = not (Value.equal v dead) in
+         let filter_to_empty views =
+           let views = View.filter ~is_live views in
+           assert_bool "fixture: something survived the filter" (View.is_empty views) ;
+           views
+         in
+         let read_only =
+           filter_to_empty (View.cache_read (cell dead 4) (contents (Value.mk_fresh ())) View.empty)
+         in
+         assert_bool "control: dropping the only read cache counted as a write"
+           (View.untouched key read_only) ;
+         let bound_only =
+           filter_to_empty
+             (View.bind ~pointer:dead {base= Value.mk_fresh (); byte_offset= bytes 0} View.empty)
+         in
+         assert_bool "control: dropping the only pointer binding counted as a write"
+           (View.untouched key bound_only) ;
+         let havocked = filter_to_empty (View.havoc ~may_alias:distinct dead View.empty) in
+         assert_bool
+           "a dropped havocked base that emptied the relation let the bytes count as unwritten"
+           (not (View.untouched key havocked)) ;
+         let written =
+           filter_to_empty
+             (View.write ~may_alias:distinct (cell dead 4)
+                (contents (Value.mk_fresh ()))
+                View.empty )
+         in
+         assert_bool
+           "a dropped written view that emptied the relation let the bytes count as unwritten"
+           (not (View.untouched key written)) ;
+         (* every later step returns an empty relation as it is *)
+         List.iter
+           [ ("filter", View.filter ~is_live:(fun _ -> false))
+           ; ("normalize", View.normalize ~get_repr:Fn.id ~as_int:(fun _ -> None))
+           ; ("map", fun views -> View.map ~f:Fn.id views) ]
+           ~f:(fun (what, f) ->
+             let views = f havocked in
+             assert_bool (what ^ " made an emptied relation nonempty") (View.is_empty views) ;
+             assert_bool
+               (what ^ " lost the write of an emptied relation")
+               (not (View.untouched key views)) ) ) ]
 
 
 module Domain = Pulselib.PulseAbductiveDomain
@@ -886,7 +931,7 @@ let derived_writer_summary ~tenv ~bound =
   let views = Domain.get_storage_views state `Post in
   assert_bool "fixture: the writer's relation became empty" (not (View.is_empty views)) ;
   assert_bool "fixture: the write went to the flag, not the relation"
-    (Format.asprintf "%a" View.pp views |> String.is_substring ~substring:"unrecorded_writes=false") ;
+    (View.untouched (cell base 4) (View.keep_unrecorded_writes ~from:views View.empty)) ;
   assert_bool "fixture: inside the writer the write was not recorded"
     (not (View.untouched (cell base 4) views)) ;
   (attrs, base, summarize attrs state)
@@ -895,6 +940,101 @@ let derived_writer_summary ~tenv ~bound =
 let call_derived_writer ~tenv ~proc_desc ~bound _caller_attrs base caller =
   let attrs, _, summary = derived_writer_summary ~tenv ~bound in
   fst (apply tenv proc_desc attrs summary [base; Value.mk_fresh (); Value.mk_fresh ()] caller)
+
+
+(** the callee [writer(data, offset, width)]: its relation holds only a binding of a pointer that no
+    live value reaches. With [~write:true] it then writes through [q = data + 1], which the relation
+    does not bind, so [q] is havocked. At summary creation the binding and [q] are both dropped: the
+    stored relation is empty, and only its unrecorded write can say that the bytes were written. *)
+let dead_binding_writer_summary ~tenv ~write =
+  let attrs =
+    fixture_attrs
+      (if write then "storage_dead_binding_writer" else "storage_dead_binding_no_write")
+      ~formals:view_formals
+  in
+  let state, _, base, _, _ = initial_view_state tenv attrs in
+  let q = Value.mk_fresh () in
+  let state =
+    match
+      Formula.and_equal_binop q PlusPI (AbstractValueOperand base) (ConstOperand (Cint IntLit.one))
+        state.Domain.path_condition
+    with
+    | Pulselib.PulseSatUnsat.Sat (formula, _) ->
+        Domain.set_path_condition formula state
+    | Pulselib.PulseSatUnsat.Unsat {reason} ->
+        assert_failure (reason ())
+  in
+  let views =
+    View.bind ~pointer:(Value.mk_fresh ())
+      {base= Value.mk_fresh (); byte_offset= bytes 0}
+      View.empty
+  in
+  let state = Domain.set_storage_views `Post views state in
+  let state =
+    if write then (
+      let state =
+        Domain.Memory.add_edge Path.initial (contents q) Pulselib.PulseAccess.Dereference
+          (contents (Value.mk_fresh ()))
+          attrs.loc state
+      in
+      let views = Domain.get_storage_views state `Post in
+      assert_bool "fixture: the writer's relation was empty at the write"
+        (not (View.is_empty views)) ;
+      let q = Formula.get_var_repr state.Domain.path_condition q in
+      assert_bool
+        (Format.asprintf "fixture: the write did not havoc exactly q; views=%a" View.pp views)
+        (List.equal Value.equal [q]
+           (View.fold_havocked views ~init:[] ~f:(fun bases v -> v :: bases)) ) ;
+      assert_bool "fixture: the write went to the flag, not to the relation"
+        (View.untouched (cell base 4) (View.keep_unrecorded_writes ~from:views View.empty)) ;
+      state )
+    else state
+  in
+  let summary = summarize attrs state in
+  let post = (Domain.Summary.get_post summary).storage_views in
+  assert_bool
+    (Format.asprintf "fixture: the stored relation is not empty; post=%a" View.pp post)
+    (View.is_empty post) ;
+  (attrs, base, summary)
+
+
+let call_dead_binding_writer ~tenv ~proc_desc ~write _caller_attrs base caller =
+  let attrs, _, summary = dead_binding_writer_summary ~tenv ~write in
+  fst (apply tenv proc_desc attrs summary [base; Value.mk_fresh (); Value.mk_fresh ()] caller)
+
+
+(** the callee [writer(data, offset, width)] stores into its own local [buf]; with [~read:true] it
+    first reads [(data, +8, 4 bytes)], so its relation is non-empty at the store. Returns the
+    summary's post relation and [data]. *)
+let local_writer_summary ~tenv ~read =
+  let attrs =
+    fixture_attrs
+      (if read then "storage_local_writer_after_read" else "storage_local_writer")
+      ~formals:view_formals
+  in
+  let state, _, base, _, _ = initial_view_state tenv attrs in
+  let entry_read = View.cache_read (cell ~offset:(bytes 8) base 4) (contents (Value.mk_fresh ())) in
+  let state =
+    if read then
+      state
+      |> Domain.set_storage_views `Pre (entry_read View.empty)
+      |> Domain.set_storage_views `Post (entry_read View.empty)
+    else state
+  in
+  let buf = Var.of_pvar (Pvar.mk (Mangled.from_string "buf") attrs.proc_name) in
+  let state, buf_origin = Domain.Stack.eval History.epoch buf state in
+  let state =
+    Domain.Memory.add_edge Path.initial (Origin.addr_hist buf_origin)
+      Pulselib.PulseAccess.Dereference
+      (contents (Value.mk_fresh ()))
+      attrs.loc state
+  in
+  let views = Domain.get_storage_views state `Post in
+  if read then
+    assert_bool "fixture: the store to buf forgot the read of data, which it cannot alias"
+      (Option.is_some (View.find (cell ~offset:(bytes 8) base 4) views))
+  else assert_bool "fixture: the store to buf left views" (View.is_empty views) ;
+  ((Domain.Summary.get_post (summarize attrs state)).storage_views, base)
 
 
 let state_tests =
@@ -1890,7 +2030,82 @@ let state_tests =
                 entry contents of (x,0,4)"
                (not
                   (grand_caller_binds ~tenv ~proc_desc run_full
-                     (call_derived_writer ~tenv ~proc_desc ~bound:false) ) ) ) ) ]
+                     (call_derived_writer ~tenv ~proc_desc ~bound:false) ) ) ) )
+       ; ( "control: dropping a dead binding at summary creation is not a write"
+         >:: fun _ ->
+         let attrs = fixture_attrs "storage_dead_binding_summary_control" ~formals:[] in
+         with_context attrs (fun tenv _ ->
+             let _, base, summary = dead_binding_writer_summary ~tenv ~write:false in
+             let post = (Domain.Summary.get_post summary).storage_views in
+             assert_bool
+               (Format.asprintf "control: dropping a dead binding flagged a write; post=%a" View.pp
+                  post )
+               (View.untouched (cell base 4) post) ) )
+       ; ( "control: a callee that only drops a dead binding lets a second callee read reuse the \
+            first"
+         >:: fun _ ->
+         assert_bool "control: the caller's cached bytes were not reused"
+           (reread "storage_dead_binding_reread_control" (fun ~tenv ~proc_desc ->
+                call_dead_binding_writer ~tenv ~proc_desc ~write:false ) ) )
+       ; ( "a write whose dropped havocked base empties the relation survives summary creation"
+         >:: fun _ ->
+         let attrs = fixture_attrs "storage_dead_binding_summary" ~formals:[] in
+         with_context attrs (fun tenv _ ->
+             let _, base, summary = dead_binding_writer_summary ~tenv ~write:true in
+             let post = (Domain.Summary.get_post summary).storage_views in
+             assert_bool
+               (Format.asprintf
+                  "writer(data) wrote *(data+1) while its relation held only a dead binding; its \
+                   summary's empty relation says (data,0,4) is untouched; post=%a"
+                  View.pp post )
+               (not (View.untouched (cell base 4) post)) ) )
+       ; ( "a write that only an empty summary relation records invalidates the caller's cached \
+            bytes"
+         >:: fun _ ->
+         assert_bool
+           "writer(data) wrote *(data+1) while its relation held only a dead binding, between two \
+            callee reads of (data,0,4), yet the second read reused the first read's value"
+           (not
+              (reread "storage_dead_binding_reread" (fun ~tenv ~proc_desc ->
+                   call_dead_binding_writer ~tenv ~proc_desc ~write:true ) ) ) )
+       ; ( "after a write that only an empty summary relation records a callee read does not \
+            extend the caller pre"
+         >:: fun _ ->
+         with_read_summary "storage_dead_binding_pre" (fun ~tenv ~proc_desc run _ ->
+             let _, extended = run (call_dead_binding_writer ~tenv ~proc_desc ~write:true) in
+             assert_bool
+               "writer(data) wrote *(data+1) while its relation held only a dead binding; a later \
+                callee read of (data,0,4) was recorded in the caller pre as entry contents"
+               (not extended) ) )
+       ; ( "the grand-caller does not bind a read made after a write that only an empty summary \
+            relation records to its entry bytes"
+         >:: fun _ ->
+         with_read_summary "storage_dead_binding_consequence" (fun ~tenv ~proc_desc _ run_full ->
+             assert_bool
+               "the caller called writer(data), which wrote *(data+1) while its relation held only \
+                a dead binding, before its callee read (data,0,4), yet the grand-caller bound that \
+                read to its cached entry contents of (x,0,4)"
+               (not
+                  (grand_caller_binds ~tenv ~proc_desc run_full
+                     (call_dead_binding_writer ~tenv ~proc_desc ~write:true) ) ) ) )
+       ; ( "known imprecision: a store to a callee's own local counts as a write in its summary"
+         >:: fun _ ->
+         (* The store cannot reach the caller's storage: inside the callee, [havoc_storage_views]
+            knows that [buf] is local and keeps the read of [data]. The summary loses that: on an
+            empty relation the store is only marked, and on a non-empty one [filter] drops [buf],
+            which is dead, and keeps the write. Either way a caller of the summary forgets its cached
+            bytes. Sound, but skipping writes to local storage where they are recorded would be more
+            precise. *)
+         let attrs = fixture_attrs "storage_local_writer_summary" ~formals:[] in
+         with_context attrs (fun tenv _ ->
+             List.iter [false; true] ~f:(fun read ->
+                 let post, base = local_writer_summary ~tenv ~read in
+                 assert_bool
+                   (Format.asprintf
+                      "read=%b: the summary no longer counts writer(data)'s store into its own \
+                       local as a write; if that is intended, make this a precision test; post=%a"
+                      read View.pp post )
+                   (not (View.untouched (cell base 4) post)) ) ) ) ]
 
 
 let tests = "PulseStorageViewTests" >::: [cache_tests; state_tests]
