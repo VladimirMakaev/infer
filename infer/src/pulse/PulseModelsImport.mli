@@ -153,9 +153,52 @@ module Basic : sig
 
   val id_first_arg : desc:string -> AbstractValue.t * ValueHistory.t -> model_no_non_disj
 
-  val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  (** How the storage of an object is released after its destructor ran. *)
+  type deallocation =
+    | GlobalDeallocation
+        (** the standard global [operator delete]: releasing the storage has no other effect *)
+    | SelectedDeallocation of
+        {deallocator: Procname.t; destroying: bool; size: int option; alignment: int option}
+        (** the deallocation function of the class that clang selected, called after the destructor
+            with the [size] and [alignment] of the object when known; a destroying [operator delete]
+            runs instead of the destructor and owns the destruction *)
 
-  val begin_cpp_lifetime_in_storage : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
+  val class_deallocation : Tenv.t -> array:bool -> Typ.Name.t -> deallocation
+  (** the deallocation function clang selected for a [delete] (or, with [array], a [delete[]]) of an
+      object of the class, as the capture recorded it on the class: [GlobalDeallocation] when the
+      class has no deallocation function of its own, or when the capture recorded nothing *)
+
+  val virtual_deallocation :
+       Tenv.t
+    -> array:bool
+    -> static_class:Typ.Name.t
+    -> static:(unit -> deallocation)
+    -> AbstractValue.t
+    -> AbductiveDomain.t
+    -> deallocation
+  (** how a [delete] of the object at the address releases it when the destructor of [static_class]
+      is virtual: the deallocation function of its dynamic type, [static ()] when that type is
+      [static_class], and [GlobalDeallocation] when the dynamic type is not known *)
+
+  val free_or_delete :
+       ?deallocation:deallocation
+    -> [< `Delete | `Free]
+    -> Invalidation.t
+    -> ValueOrigin.t FuncArg.t
+    -> model
+  (** [deallocation] defaults to [GlobalDeallocation]. A call to a selected deallocation function
+      that leaves an unknown effect on a value the caller reaches, when that reaches what the caller
+      knows, has two outcomes: the one of [GlobalDeallocation], and the call. A new object the call
+      begins in the storage keeps it. One of the deleted object's class keeps its subobjects too;
+      for any other the old subobjects are released and the storage gets fresh ones. *)
+
+  val release_storage : Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  (** a call to the global [operator delete] function itself: the storage is released and no
+      destructor runs, the object may already have been destroyed in place *)
+
+  val begin_cpp_lifetime_in_storage :
+    ?constructed:Typ.Name.t -> AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
+  (** [constructed] is the class of the new object, when known *)
 
   val alloc_not_null :
        ?desc:string

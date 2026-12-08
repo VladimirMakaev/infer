@@ -228,6 +228,15 @@ module AddressAttributes : sig
     -> t
     -> (t, Invalidation.t * Trace.t) result
 
+  val check_not_end_of_collection :
+       PathContext.t
+    -> Location.t
+    -> Trace.t
+    -> AbstractValue.t
+    -> t
+    -> (t, Invalidation.t * Trace.t) result
+  (** Check the post end fact and abduce a non-end requirement for an incoming value. *)
+
   val check_non_null :
        PathContext.t
     -> Trace.t
@@ -255,6 +264,10 @@ module AddressAttributes : sig
   (** forget that a new lifetime began in the storage at this address, because something has since
       ended one there. [invalidate] does this for an invalidation of this procedure's own; applying
       a summary has to do it for a callee's. *)
+
+  val remove_unknown_effect : AbstractValue.t -> t -> t
+  (** forget the unknown effect recorded on this address, so that a later one is recorded instead of
+      being ignored as a second one *)
 
   val initialize : AbstractValue.t -> t -> t
   (** Remove "Uninitialized" attribute of the given address *)

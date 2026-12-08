@@ -178,6 +178,32 @@ let pointer_type_and_delete (elem_typ : Typ.t) =
       (Typ.mk_ptr elem_typ, Invalidation.CppDelete)
 
 
+(** how [delete p] releases the object at [value_addr] when [p] points to [static_class]: with the
+    deallocation function of that class, or, when its destructor is virtual, of the dynamic type
+    ([Basic.virtual_deallocation]); containers, which destroy objects without deleting them, never
+    come here *)
+let class_deallocation tenv ~array static_class value_addr astate =
+  let has_virtual_destructor () =
+    Tenv.find_cpp_destructor tenv static_class
+    |> Option.bind ~f:IRAttributes.load
+    |> Option.exists ~f:(fun {ProcAttributes.is_cpp_virtual} -> is_cpp_virtual)
+  in
+  let static () = Basic.class_deallocation tenv ~array static_class in
+  if (not array) && has_virtual_destructor () then
+    Basic.virtual_deallocation tenv ~array ~static_class ~static value_addr astate
+  else static ()
+
+
+(** the default deleter of a [unique_ptr<T>] deletes a [T*] *)
+let default_deallocation tenv ~pointer_typ (invalidation : Invalidation.t) value_addr astate =
+  match pointer_typ.Typ.desc with
+  | Tptr ({desc= Tstruct static_class}, _) ->
+      let array = Invalidation.equal invalidation CppDeleteArray in
+      class_deallocation tenv ~array static_class value_addr astate
+  | _ ->
+      Basic.GlobalDeallocation
+
+
 (** the call operator of [class_name], or of one of its superclasses, to call on a pointer of type
     [pointer_typ]: the only one, or the one taking exactly that type if it is overloaded *)
 let find_call_operator tenv class_name ~pointer_typ =
@@ -354,6 +380,38 @@ module SharedPtr = struct
     PulseOperations.write_field path location ~ref:control managed_field ~obj:value astate
 
 
+  (* The default deleter of a control block made from a raw pointer is [delete p] on a pointer of
+     the type the constructor, or [reset], received, whatever the type of the [shared_ptr]. The
+     control block keeps that class as the dynamic type of a value only it holds. *)
+  let deleted_class_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_shared_deleted_class"
+
+
+  let record_deleted_class path location this (pointer_typ : Typ.t) ~desc astate =
+    match pointer_typ.desc with
+    | Tptr ({desc= Tstruct class_name}, _) ->
+        let* astate, control = to_internal_count_deref path Read location this astate in
+        let marker = (AbstractValue.mk_fresh (), Hist.single_call path location desc) in
+        let astate =
+          PulseArithmetic.and_dynamic_type_is_unsafe (fst marker) (Typ.mk_struct class_name)
+            location astate
+        in
+        PulseOperations.write_field path location ~ref:control deleted_class_field ~obj:marker
+          astate
+    | _ ->
+        Ok astate
+
+
+  let recorded_deleted_class control astate =
+    Memory.find_edge_opt control (FieldAccess deleted_class_field) astate
+    |> Option.bind ~f:(fun (marker, _) ->
+        match PulseArithmetic.get_dynamic_type marker astate with
+        | Some {typ= {desc= Tstruct class_name}} ->
+            Some class_name
+        | _ ->
+            None )
+
+
   (* weak pointers sharing the count see that the object has expired *)
   let expire_count path location this ~desc astate =
     let=* astate, pointer = to_internal_count_deref path Read location this astate in
@@ -485,8 +543,19 @@ module SharedPtr = struct
             let astate =
               AbductiveDomain.add_need_dynamic_type_specialization (fst deleter) astate
             in
-            Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data
-              astate non_disj
+            (* without the class the constructor received, as for [make_shared], which never calls
+               a deallocation function, or a control block from elsewhere, the storage is released
+               as by the global function *)
+            let deallocation =
+              match recorded_deleted_class (fst pointer) astate with
+              | Some static_class ->
+                  let array = Invalidation.equal invalidation CppDeleteArray in
+                  class_deallocation tenv ~array static_class value_addr astate
+              | None ->
+                  Basic.GlobalDeallocation
+            in
+            Basic.free_or_delete ~deallocation `Delete invalidation (mk_fake_arg value pointer_typ)
+              model_data astate non_disj
       | None ->
           (* the element type comes from the capture, which may not have it; leaving the object
              alive loses a use-after-free but costs no more than the call to an uncaptured
@@ -514,11 +583,12 @@ module SharedPtr = struct
     (SatUnsat.to_list ref_count_gt_one @ SatUnsat.to_list ref_count_zero @ ref_count_one, non_disj)
 
 
-  let assign_raw_pointer this value ~desc : model_no_non_disj =
+  let assign_raw_pointer this value ~pointer_typ ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<*> astate, _ = write_value path location this ~value ~desc astate in
     let initialize astate =
-      let<++> astate = assign_count path location this ~constant:IntLit.one ~desc astate in
+      let<**> astate = assign_count path location this ~constant:IntLit.one ~desc astate in
+      let<+> astate = record_deleted_class path location this pointer_typ ~desc astate in
       astate
     in
     let nonnull =
@@ -541,7 +611,7 @@ module SharedPtr = struct
         assign_count model_data.path model_data.location this ~constant:IntLit.zero ~desc astate
       in
       astate
-    else assign_raw_pointer this value ~desc model_data astate
+    else assign_raw_pointer this value ~pointer_typ:typ ~desc model_data astate
 
 
   (* old versions of libc++ add a defaulted parameter of type [__nat] to some constructors *)
@@ -749,7 +819,8 @@ module SharedPtr = struct
     , non_disj )
 
 
-  let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
+  let reset (FuncArg.{arg_payload= this} as arg) FuncArg.{arg_payload= value; typ= pointer_typ}
+      ~desc : model =
    fun ({path; location} as model_data) astate non_disj ->
     let astates, non_disj = destructor arg ~desc model_data astate non_disj in
     let astates =
@@ -758,7 +829,8 @@ module SharedPtr = struct
           match exec_state with
           | ContinueProgram astate ->
               let<*> astate, _ = write_value path location this ~value ~desc astate in
-              let<++> astate = assign_count path location this ~constant:IntLit.one ~desc astate in
+              let<**> astate = assign_count path location this ~constant:IntLit.one ~desc astate in
+              let<+> astate = record_deleted_class path location this pointer_typ ~desc astate in
               astate
           | _ ->
               [Ok exec_state] )
@@ -1330,8 +1402,9 @@ module UniquePtr = struct
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     match get_pointer_type_and_deleter_kind tenv typ with
     | Some (pointer_typ, DefaultDelete invalidation) ->
-        Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data astate
-          non_disj
+        let deallocation = default_deallocation tenv ~pointer_typ invalidation value_addr astate in
+        Basic.free_or_delete ~deallocation `Delete invalidation (mk_fake_arg value pointer_typ)
+          model_data astate non_disj
     | Some (pointer_typ, FunctionPointer) ->
         let<*> astate, function_pointer = read_deleter path location this astate in
         if_non_null value_addr
@@ -1727,7 +1800,7 @@ let matchers : matcher list =
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "use_count" $ capt_arg_payload
     $--> SharedPtr.use_count ~access:SharedPtr.count_access ~desc:"std::shared_ptr::use_count()"
     |> with_non_disj
-  ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg $+ capt_arg_payload
+  ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg $+ capt_arg
     $--> SharedPtr.reset ~desc:"std::shared_ptr::reset(T*)"
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg
     $--> SharedPtr.default_reset ~desc:"std::shared_ptr::reset()"

@@ -509,15 +509,15 @@ module Internal = struct
         | _ ->
             false
       in
-      let is_must_be_valid_on_unknown_effect =
+      let is_access_requirement_on_unknown_effect =
         match (attribute : Attribute.t) with
-        | MustBeValid _ ->
+        | MustBeValid _ | MustNotBeEndOfCollection _ ->
             BaseAddressAttributes.has_unknown_effect address (astate.post :> base_domain).attrs
         | _ ->
             false
       in
       let new_pre =
-        if is_must_be_initialized_on_written || is_must_be_valid_on_unknown_effect then (
+        if is_must_be_initialized_on_written || is_access_requirement_on_unknown_effect then (
           L.d_printfln "No abducing %a:%a, the address has been written" CanonValue.pp address
             Attribute.pp attribute ;
           astate.pre )
@@ -831,6 +831,16 @@ module Internal = struct
       abduce_one addr
         (MustBeValid (path.PathContext.timestamp, access_trace, must_be_valid_reason))
         astate
+
+
+    let check_not_end_of_collection path location access_trace addr astate =
+      if is_end_of_collection addr astate then
+        Error (Invalidation.EndIterator, Trace.Immediate {location; history= ValueHistory.epoch})
+      else
+        Ok
+          (abduce_one addr
+             (MustNotBeEndOfCollection (path.PathContext.timestamp, access_trace))
+             astate )
 
 
     let check_non_null path access_trace callee position addr astate =
@@ -3392,6 +3402,11 @@ module AddressAttributes = struct
     SafeAttributes.check_non_null path trace callee position (CanonValue.canon' astate v) astate
 
 
+  let check_not_end_of_collection path location trace v astate =
+    SafeAttributes.check_not_end_of_collection path location trace (CanonValue.canon' astate v)
+      astate
+
+
   let check_initialized path trace v astate =
     SafeAttributes.check_initialized path trace (CanonValue.canon' astate v) astate
 
@@ -3411,7 +3426,9 @@ module AddressAttributes = struct
   let remove_cpp_lifetime_begun_canon v astate =
     match SafeAttributes.find_opt `Post v astate with
     | Some attrs when Attributes.is_cpp_lifetime_begun attrs ->
-        let attrs = Attributes.filter attrs ~f:(function CppLifetimeBegun -> false | _ -> true) in
+        let attrs =
+          Attributes.filter attrs ~f:(function CppLifetimeBegun _ -> false | _ -> true)
+        in
         SafeAttributes.map_post_attrs astate ~f:(fun memory ->
             BaseAddressAttributes.add v Attributes.empty memory |> BaseAddressAttributes.add v attrs )
     | _ ->
@@ -3431,6 +3448,17 @@ module AddressAttributes = struct
 
   let remove_cpp_lifetime_begun v astate =
     remove_cpp_lifetime_begun_canon (CanonValue.canon' astate v) astate
+
+
+  let remove_unknown_effect v astate =
+    let v = CanonValue.canon' astate v in
+    match SafeAttributes.find_opt `Post v astate with
+    | Some attrs when Option.is_some (Attributes.get_unknown_effect attrs) ->
+        let attrs = Attributes.filter attrs ~f:(function UnknownEffect _ -> false | _ -> true) in
+        SafeAttributes.map_post_attrs astate ~f:(fun memory ->
+            BaseAddressAttributes.add v Attributes.empty memory |> BaseAddressAttributes.add v attrs )
+    | _ ->
+        astate
 
 
   (* Which invalidations end a lifetime in storage a new one may begin in. [CppDelete] frees the

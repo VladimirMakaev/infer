@@ -964,10 +964,10 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
-          @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
-          else []
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
+          @ Option.to_list (deallocation_annot tenv cxx_record_decl_info)
         in
         let class_info =
           let is_trivially_copyable =
@@ -992,6 +992,29 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
         ignore (Tenv.mk_struct tenv ~dummy:true sil_typename) ;
         CAst_utils.update_sil_types_map type_ptr sil_desc ;
         sil_desc )
+
+
+(* what clang selected for a [delete] expression on an object of the class, when it is a member *)
+and deallocation_annot tenv cxx_record_decl_info =
+  let open IOption.Let_syntax in
+  let* {Clang_ast_t.xrdi_deallocation} = cxx_record_decl_info in
+  let+ { Clang_ast_t.xrddi_operator_delete
+       ; xrddi_array_operator_delete
+       ; xrddi_size
+       ; xrddi_alignment
+       ; xrddi_is_standard_layout } =
+    xrdi_deallocation
+  in
+  let unique_id (decl_ref : Clang_ast_t.decl_ref) =
+    CAst_utils.get_decl decl_ref.dr_decl_pointer
+    |> Option.map ~f:(fun decl -> procname_from_decl ~tenv decl |> Procname.to_unique_id)
+  in
+  Struct.deallocation_annot
+    { operator_delete= Option.bind xrddi_operator_delete ~f:unique_id
+    ; array_operator_delete= Option.bind xrddi_array_operator_delete ~f:unique_id
+    ; size= xrddi_size
+    ; alignment= xrddi_alignment
+    ; standard_layout= xrddi_is_standard_layout }
 
 
 and get_record_struct_type tenv definition_decl : Typ.desc =

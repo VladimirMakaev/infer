@@ -399,6 +399,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -1260,6 +1261,7 @@
             "is_inline" : true
           },
           {
+            "is_trivial_destructor" : true
           }
         ]]
       ],
@@ -2673,12 +2675,26 @@
               {
                 "destroyed_type" : {
                   "type_ptr" : 103
-                }
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 104,
+                  "name" : {
+                    "name" : "operator delete",
+                    "qual_name" : [
+                      "operator delete"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 105
+                  }
+                },
+                "object_size" : 4
               }
             ]],
             ["CXXDeleteExpr" , [
               {
-                "pointer" : 104,
+                "pointer" : 106,
                 "source_range" : [
                   {
                     "line" : 30,
@@ -2692,7 +2708,7 @@
               [
                 ["ImplicitCastExpr" , [
                   {
-                    "pointer" : 105,
+                    "pointer" : 107,
                     "source_range" : [
                       {
                       },
@@ -2703,7 +2719,7 @@
                   [
                     ["DeclRefExpr" , [
                       {
-                        "pointer" : 106,
+                        "pointer" : 108,
                         "source_range" : [
                           {
                           },
@@ -2758,12 +2774,25 @@
                 "is_array" : true,
                 "destroyed_type" : {
                   "type_ptr" : 103
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 109,
+                  "name" : {
+                    "name" : "operator delete[]",
+                    "qual_name" : [
+                      "operator delete[]"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 110
+                  }
                 }
               }
             ]],
             ["CXXDeleteExpr" , [
               {
-                "pointer" : 107,
+                "pointer" : 111,
                 "source_range" : [
                   {
                     "line" : 31,
@@ -2777,7 +2806,7 @@
               [
                 ["ImplicitCastExpr" , [
                   {
-                    "pointer" : 108,
+                    "pointer" : 112,
                     "source_range" : [
                       {
                       },
@@ -2788,7 +2817,7 @@
                   [
                     ["DeclRefExpr" , [
                       {
-                        "pointer" : 109,
+                        "pointer" : 113,
                         "source_range" : [
                           {
                           },
@@ -2841,13 +2870,27 @@
               },
               {
                 "destroyed_type" : {
-                  "type_ptr" : 110
-                }
+                  "type_ptr" : 114
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 104,
+                  "name" : {
+                    "name" : "operator delete",
+                    "qual_name" : [
+                      "operator delete"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 105
+                  }
+                },
+                "object_size" : 4
               }
             ]],
             ["CXXDeleteExpr" , [
               {
-                "pointer" : 111,
+                "pointer" : 115,
                 "source_range" : [
                   {
                     "line" : 32,
@@ -2861,7 +2904,7 @@
               [
                 ["ImplicitCastExpr" , [
                   {
-                    "pointer" : 112,
+                    "pointer" : 116,
                     "source_range" : [
                       {
                       },
@@ -2872,7 +2915,7 @@
                   [
                     ["DeclRefExpr" , [
                       {
-                        "pointer" : 113,
+                        "pointer" : 117,
                         "source_range" : [
                           {
                           },
@@ -2926,13 +2969,26 @@
               {
                 "is_array" : true,
                 "destroyed_type" : {
-                  "type_ptr" : 110
+                  "type_ptr" : 114
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 109,
+                  "name" : {
+                    "name" : "operator delete[]",
+                    "qual_name" : [
+                      "operator delete[]"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 110
+                  }
                 }
               }
             ]],
             ["CXXDeleteExpr" , [
               {
-                "pointer" : 114,
+                "pointer" : 118,
                 "source_range" : [
                   {
                     "line" : 33,
@@ -2946,7 +3002,7 @@
               [
                 ["ImplicitCastExpr" , [
                   {
-                    "pointer" : 115,
+                    "pointer" : 119,
                     "source_range" : [
                       {
                       },
@@ -2957,7 +3013,7 @@
                   [
                     ["DeclRefExpr" , [
                       {
-                        "pointer" : 116,
+                        "pointer" : 120,
                         "source_range" : [
                           {
                           },
@@ -3010,13 +3066,27 @@
               },
               {
                 "destroyed_type" : {
-                  "type_ptr" : 117
-                }
+                  "type_ptr" : 121
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 104,
+                  "name" : {
+                    "name" : "operator delete",
+                    "qual_name" : [
+                      "operator delete"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 105
+                  }
+                },
+                "object_size" : 12
               }
             ]],
             ["CXXDeleteExpr" , [
               {
-                "pointer" : 118,
+                "pointer" : 122,
                 "source_range" : [
                   {
                     "line" : 34,
@@ -3030,7 +3100,7 @@
               [
                 ["ImplicitCastExpr" , [
                   {
-                    "pointer" : 119,
+                    "pointer" : 123,
                     "source_range" : [
                       {
                       },
@@ -3041,7 +3111,7 @@
                   [
                     ["DeclRefExpr" , [
                       {
-                        "pointer" : 120,
+                        "pointer" : 124,
                         "source_range" : [
                           {
                           },
@@ -3095,7 +3165,20 @@
               {
                 "is_array" : true,
                 "destroyed_type" : {
-                  "type_ptr" : 117
+                  "type_ptr" : 121
+                },
+                "operator_delete" : {
+                  "kind" : "Function",
+                  "decl_pointer" : 109,
+                  "name" : {
+                    "name" : "operator delete[]",
+                    "qual_name" : [
+                      "operator delete[]"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 110
+                  }
                 }
               }
             ]]
@@ -3105,7 +3188,7 @@
     ]],
     ["FunctionDecl" , [
       {
-        "pointer" : 121,
+        "pointer" : 125,
         "source_range" : [
           {
           },
@@ -3118,7 +3201,7 @@
         "attributes" : [
           ["VisibilityAttr" , [
             {
-              "pointer" : 122,
+              "pointer" : 126,
               "source_range" : [
                 {
                 },
@@ -3130,7 +3213,7 @@
           ]],
           ["ReturnsNonNullAttr" , [
             {
-              "pointer" : 123,
+              "pointer" : 127,
               "source_range" : [
                 {
                 },
@@ -3141,7 +3224,7 @@
           ]],
           ["AllocSizeAttr" , [
             {
-              "pointer" : 124,
+              "pointer" : 128,
               "source_range" : [
                 {
                 },
@@ -3159,7 +3242,7 @@
         ]
       },
       {
-        "type_ptr" : 125
+        "type_ptr" : 129
       },
       {
         "mangled_name" : "5103882463850428890",
@@ -3167,8 +3250,8 @@
         "parameters" : [
           ["ParmVarDecl" , [
             {
-              "pointer" : 126,
-              "parent_pointer" : 121,
+              "pointer" : 130,
+              "parent_pointer" : 125,
               "source_range" : [
                 {
                 },
@@ -3195,7 +3278,7 @@
     ]],
     ["FunctionDecl" , [
       {
-        "pointer" : 127,
+        "pointer" : 131,
         "source_range" : [
           {
           },
@@ -3208,7 +3291,7 @@
         "attributes" : [
           ["VisibilityAttr" , [
             {
-              "pointer" : 128,
+              "pointer" : 132,
               "source_range" : [
                 {
                 },
@@ -3220,7 +3303,7 @@
           ]],
           ["ReturnsNonNullAttr" , [
             {
-              "pointer" : 129,
+              "pointer" : 133,
               "source_range" : [
                 {
                 },
@@ -3231,7 +3314,7 @@
           ]],
           ["AllocSizeAttr" , [
             {
-              "pointer" : 130,
+              "pointer" : 134,
               "source_range" : [
                 {
                 },
@@ -3249,7 +3332,7 @@
         ]
       },
       {
-        "type_ptr" : 125
+        "type_ptr" : 129
       },
       {
         "mangled_name" : "5124988689061404296",
@@ -3257,8 +3340,8 @@
         "parameters" : [
           ["ParmVarDecl" , [
             {
-              "pointer" : 131,
-              "parent_pointer" : 127,
+              "pointer" : 135,
+              "parent_pointer" : 131,
               "source_range" : [
                 {
                 },
@@ -3285,7 +3368,7 @@
     ]],
     ["FunctionDecl" , [
       {
-        "pointer" : 132,
+        "pointer" : 136,
         "source_range" : [
           {
           },
@@ -3296,7 +3379,7 @@
         "attributes" : [
           ["VisibilityAttr" , [
             {
-              "pointer" : 133,
+              "pointer" : 137,
               "source_range" : [
                 {
                 },
@@ -3315,16 +3398,17 @@
         ]
       },
       {
-        "type_ptr" : 134
+        "type_ptr" : 110
       },
       {
         "mangled_name" : "9332647001762808742",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
-              "pointer" : 135,
-              "parent_pointer" : 132,
+              "pointer" : 138,
+              "parent_pointer" : 136,
               "source_range" : [
                 {
                 },
@@ -3340,7 +3424,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 0
@@ -3351,7 +3435,7 @@
     ]],
     ["FunctionDecl" , [
       {
-        "pointer" : 137,
+        "pointer" : 104,
         "source_range" : [
           {
           },
@@ -3364,7 +3448,7 @@
         "attributes" : [
           ["VisibilityAttr" , [
             {
-              "pointer" : 138,
+              "pointer" : 140,
               "source_range" : [
                 {
                 },
@@ -3383,16 +3467,17 @@
         ]
       },
       {
-        "type_ptr" : 139
+        "type_ptr" : 105
       },
       {
         "mangled_name" : "4859567291822092785",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
-              "pointer" : 140,
-              "parent_pointer" : 137,
+              "pointer" : 141,
+              "parent_pointer" : 104,
               "source_range" : [
                 {
                 },
@@ -3408,7 +3493,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 0
@@ -3416,8 +3501,8 @@
           ]],
           ["ParmVarDecl" , [
             {
-              "pointer" : 141,
-              "parent_pointer" : 137,
+              "pointer" : 142,
+              "parent_pointer" : 104,
               "source_range" : [
                 {
                 },
@@ -3444,7 +3529,7 @@
     ]],
     ["FunctionDecl" , [
       {
-        "pointer" : 142,
+        "pointer" : 109,
         "source_range" : [
           {
           },
@@ -3476,16 +3561,17 @@
         ]
       },
       {
-        "type_ptr" : 134
+        "type_ptr" : 110
       },
       {
         "mangled_name" : "12453587667872411061",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
               "pointer" : 144,
-              "parent_pointer" : 142,
+              "parent_pointer" : 109,
               "source_range" : [
                 {
                 },
@@ -3501,7 +3587,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 0
@@ -3544,11 +3630,12 @@
         ]
       },
       {
-        "type_ptr" : 139
+        "type_ptr" : 105
       },
       {
         "mangled_name" : "7257393423842453000",
         "is_cpp" : true,
+        "is_replaceable_global_deallocation" : true,
         "parameters" : [
           ["ParmVarDecl" , [
             {
@@ -3569,7 +3656,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 0
@@ -5163,7 +5250,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 1
@@ -5191,7 +5278,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 2
@@ -5252,7 +5339,7 @@
                       ],
                       {
                         "qual_type" : {
-                          "type_ptr" : 136
+                          "type_ptr" : 139
                         },
                         "value_kind" : "LValue"
                       },
@@ -5267,7 +5354,7 @@
                             ]
                           },
                           "qual_type" : {
-                            "type_ptr" : 136
+                            "type_ptr" : 139
                           }
                         }
                       }
@@ -5275,7 +5362,7 @@
                   ],
                   {
                     "qual_type" : {
-                      "type_ptr" : 136
+                      "type_ptr" : 139
                     }
                   },
                   {
@@ -5354,7 +5441,7 @@
               ]
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "parm_index_in_function" : 0
@@ -5555,7 +5642,7 @@
                           ],
                           {
                             "qual_type" : {
-                              "type_ptr" : 136
+                              "type_ptr" : 139
                             },
                             "value_kind" : "LValue"
                           },
@@ -5570,7 +5657,7 @@
                                 ]
                               },
                               "qual_type" : {
-                                "type_ptr" : 136
+                                "type_ptr" : 139
                               }
                             }
                           }
@@ -5578,7 +5665,7 @@
                       ],
                       {
                         "qual_type" : {
-                          "type_ptr" : 136
+                          "type_ptr" : 139
                         }
                       },
                       {
@@ -5661,7 +5748,7 @@
                       ],
                       {
                         "qual_type" : {
-                          "type_ptr" : 136
+                          "type_ptr" : 139
                         }
                       },
                       {
@@ -5783,7 +5870,7 @@
                               ],
                               {
                                 "qual_type" : {
-                                  "type_ptr" : 136
+                                  "type_ptr" : 139
                                 },
                                 "value_kind" : "LValue"
                               },
@@ -5798,7 +5885,7 @@
                                     ]
                                   },
                                   "qual_type" : {
-                                    "type_ptr" : 136
+                                    "type_ptr" : 139
                                   }
                                 }
                               }
@@ -5806,7 +5893,7 @@
                           ],
                           {
                             "qual_type" : {
-                              "type_ptr" : 136
+                              "type_ptr" : 139
                             }
                           },
                           {
@@ -5889,7 +5976,7 @@
                           ],
                           {
                             "qual_type" : {
-                              "type_ptr" : 136
+                              "type_ptr" : 139
                             }
                           },
                           {
@@ -6319,7 +6406,7 @@
       ]],
       ["PointerType" , [
         {
-          "pointer" : 136
+          "pointer" : 139
         },
         {
           "type_ptr" : 102
@@ -6621,11 +6708,11 @@
       ]],
       ["FunctionProtoType" , [
         {
-          "pointer" : 125
+          "pointer" : 129
         },
         {
           "return_type" : {
-            "type_ptr" : 136
+            "type_ptr" : 139
           }
         },
         {
@@ -6648,14 +6735,14 @@
         {
           "params_type" : [
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             }
           ]
         }
       ]],
       ["FunctionProtoType" , [
         {
-          "pointer" : 134
+          "pointer" : 110
         },
         {
           "return_type" : {
@@ -6665,7 +6752,7 @@
         {
           "params_type" : [
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             }
           ]
         }
@@ -6682,7 +6769,7 @@
         {
           "params_type" : [
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "type_ptr" : 68
@@ -6692,7 +6779,7 @@
       ]],
       ["FunctionProtoType" , [
         {
-          "pointer" : 139
+          "pointer" : 105
         },
         {
           "return_type" : {
@@ -6702,7 +6789,7 @@
         {
           "params_type" : [
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
               "type_ptr" : 68
@@ -6808,7 +6895,7 @@
       ]],
       ["AutoType" , [
         {
-          "pointer" : 110,
+          "pointer" : 114,
           "desugared_type" : 8
         }
       ]],
@@ -6817,7 +6904,7 @@
           "pointer" : 75
         },
         {
-          "type_ptr" : 110
+          "type_ptr" : 114
         }
       ]],
       ["ConstantArrayType" , [
@@ -7038,7 +7125,7 @@
       ]],
       ["AutoType" , [
         {
-          "pointer" : 117,
+          "pointer" : 121,
           "desugared_type" : 25
         }
       ]],
@@ -7047,7 +7134,7 @@
           "pointer" : 91
         },
         {
-          "type_ptr" : 117
+          "type_ptr" : 121
         }
       ]],
       ["ConstantArrayType" , [
@@ -7220,7 +7307,7 @@
         },
         {
           "return_type" : {
-            "type_ptr" : 136
+            "type_ptr" : 139
           }
         },
         {
@@ -7229,10 +7316,10 @@
               "type_ptr" : 68
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             }
           ]
         }
@@ -7243,7 +7330,7 @@
         },
         {
           "return_type" : {
-            "type_ptr" : 136
+            "type_ptr" : 139
           }
         },
         {
@@ -7252,10 +7339,10 @@
               "type_ptr" : 68
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             }
           ]
         }
@@ -7280,13 +7367,13 @@
         {
           "params_type" : [
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             },
             {
-              "type_ptr" : 136
+              "type_ptr" : 139
             }
           ]
         }

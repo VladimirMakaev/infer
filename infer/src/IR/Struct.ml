@@ -64,6 +64,51 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+type deallocation =
+  { operator_delete: string option
+  ; array_operator_delete: string option
+  ; size: int
+  ; alignment: int
+  ; standard_layout: bool }
+
+let deallocation_annot_name = "__infer_deallocation"
+
+let deallocation_annot {operator_delete; array_operator_delete; size; alignment; standard_layout} =
+  let str name value = {Annot.name= Some name; value= Annot.Str value} in
+  { Annot.class_name= deallocation_annot_name
+  ; parameters=
+      Option.to_list (Option.map operator_delete ~f:(str "operator_delete"))
+      @ Option.to_list (Option.map array_operator_delete ~f:(str "array_operator_delete"))
+      @ [ str "size" (Int.to_string size)
+        ; str "alignment" (Int.to_string alignment)
+        ; {Annot.name= Some "standard_layout"; value= Annot.Bool standard_layout} ] }
+
+
+let get_deallocation (struct_ : t) =
+  List.find_map struct_.annots ~f:(fun (annot : Annot.t) ->
+      if String.equal annot.class_name deallocation_annot_name then
+        let str name =
+          match Annot.find_parameter annot ~name with
+          | Some (Annot.Str value) ->
+              Some value
+          | _ ->
+              None
+        in
+        let int name = Option.bind (str name) ~f:Int.of_string_opt |> Option.value ~default:0 in
+        Some
+          { operator_delete= str "operator_delete"
+          ; array_operator_delete= str "array_operator_delete"
+          ; size= int "size"
+          ; alignment= int "alignment"
+          ; standard_layout=
+              ( match Annot.find_parameter annot ~name:"standard_layout" with
+              | Some (Annot.Bool standard_layout) ->
+                  standard_layout
+              | _ ->
+                  false ) }
+      else None )
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

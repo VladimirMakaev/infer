@@ -217,7 +217,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
   | Closure _
-  | CppLifetimeBegun
+  | CppLifetimeBegun _
   (* one branch renewed the storage and the other did not, so the caller must not be told to
      clear an invalidation that still stands on the other path *)
   | CSharpResourceReleased
@@ -265,6 +265,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | MustBeInitialized _
   | MustBeNonNull _
   | MustBeValid _
+  | MustNotBeEndOfCollection _
   | MustNotBeTainted _
   | PropagateTaintFrom _
   | Tainted _
@@ -289,7 +290,6 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   match (attr1, attr2) with
   | AbsentFromContainer, AbsentFromContainer
   | AlwaysReachable, AlwaysReachable
-  | CppLifetimeBegun, CppLifetimeBegun
   | CSharpResourceReleased, CSharpResourceReleased
   | DictContainConstKeys, DictContainConstKeys
   | EndOfCollection, EndOfCollection
@@ -301,6 +301,9 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | StdMoved, StdMoved
   | StdVectorReserve, StdVectorReserve ->
       Some attr1
+  | CppLifetimeBegun class1, CppLifetimeBegun class2 ->
+      (* both paths began a lifetime; the class of the new object only when they agree on it *)
+      Some (CppLifetimeBegun (if Option.equal Typ.Name.equal class1 class2 then class1 else None))
   | Attribute.StdVectorCapacity capacity1, Attribute.StdVectorCapacity capacity2 ->
       let capacity =
         Option.both capacity1 capacity2
@@ -379,6 +382,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       (* arbitrary, doesn't matter much which side *) Some attr1
   | MustBeValid _, MustBeValid _ ->
       (* TODO: join must_be_valid_reason *) Some attr1
+  | MustNotBeEndOfCollection (timestamp1, _), MustNotBeEndOfCollection (timestamp2, _) ->
+      Some (if Int.(Timestamp.compare timestamp1 timestamp2 <= 0) then attr1 else attr2)
   | MustNotBeTainted sinks1, MustNotBeTainted sinks2 ->
       let sinks = Attribute.TaintSinkMap.union (fun _ sink1 _sink2 -> Some sink1) sinks1 sinks2 in
       Some (MustNotBeTainted sinks)

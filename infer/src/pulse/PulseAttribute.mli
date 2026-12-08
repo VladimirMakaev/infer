@@ -233,14 +233,14 @@ type t =
           [UnknownEffect] it makes no claim about the VALUES reachable from the pointer: a callee
           can adopt a pointer it only ever reads, so nothing is havoc'd and no write is recorded.
           Deliberately LAST, for the rank reason above. *)
-  | CppLifetimeBegun
+  | CppLifetimeBegun of Typ.Name.t option
       (** a new C++ object's lifetime began in the storage at this address, e.g. by placement new,
           so a [CppDelete] that the previous occupant left there is stale. Clearing an invalidation
           is a REMOVAL, which a summary cannot express, so the removal is recorded as this positive
           attribute and the caller redoes it on its own state when it applies the summary -- where
           the fields of the destroyed object exist and the callee's state has none of them.
-          [invalidate] drops it again, so whichever of the two happened last wins. ALSO LAST, for
-          the rank reason above. *)
+          [invalidate] drops it again, so whichever of the two happened last wins. It carries the
+          class of the new object when known. ALSO LAST, for the rank reason above. *)
   | FileDescriptorOwnershipTransferred of CallEvent.t * ValueHistory.t
       (** an unknown constructor adopted this integral value's descriptor. Reapplied to descriptor
           allocations in callers, preserving cast memory obligations. Appended to preserve existing
@@ -260,6 +260,10 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | MustNotBeEndOfCollection of Timestamp.t * Trace.t
+      (** an iterator operation requires this incoming value not to be past the end; copying or
+          comparing an end iterator imposes no such requirement. Appended to preserve existing ranks
+          and serialized attribute tags. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -316,6 +320,9 @@ module Attributes : sig
 
   val is_cpp_lifetime_begun : t -> bool
 
+  val get_cpp_lifetime_begun : t -> Typ.Name.t option option
+  (** [Some class] when a lifetime began: [class] is the new object's class, if known *)
+
   val get_hack_builder : t -> Builder.t option
 
   val remove_hack_builder : t -> t
@@ -354,6 +361,8 @@ module Attributes : sig
     t -> (Timestamp.t * Trace.t * Invalidation.must_be_valid_reason option) option
 
   val remove_must_be_valid : t -> t
+
+  val get_must_not_be_end_of_collection : t -> (Timestamp.t * Trace.t) option
 
   val get_must_be_non_null : t -> (Timestamp.t * Trace.t * CallEvent.t * int) option
 

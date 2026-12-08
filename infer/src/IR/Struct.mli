@@ -69,6 +69,22 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+(** What clang selected for a [delete] expression on an object of a C++ class whose deallocation
+    function is a member of the class or of a base, kept in the annotations of the class so that the
+    layout of the type environment does not change: captures without it have no annotation. *)
+type deallocation =
+  { operator_delete: string option
+        (** unique id of the [operator delete] a [delete] expression, or the deleting destructor
+            when the destructor is virtual, calls *)
+  ; array_operator_delete: string option  (** same for [delete[]] *)
+  ; size: int  (** in bytes, as a sized deallocation function receives it *)
+  ; alignment: int  (** in bytes, as an alignment-aware deallocation function receives it *)
+  ; standard_layout: bool  (** a standard-layout class *) }
+
+val deallocation_annot : deallocation -> Annot.t
+
+val get_deallocation : t -> deallocation option
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

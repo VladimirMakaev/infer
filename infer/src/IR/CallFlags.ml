@@ -35,8 +35,69 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also carries the facts
+            below that the clang frontend knows about the expression a call comes from. *) }
 [@@deriving compare, equal, hash, normalize]
+
+let destroying_delete = {Annot.class_name= "__infer_destroying_delete"; parameters= []}
+
+let virtual_delete = {Annot.class_name= "__infer_virtual_delete"; parameters= []}
+
+let standard_deallocation = {Annot.class_name= "__infer_standard_deallocation"; parameters= []}
+
+let trivial_destructor = {Annot.class_name= "__infer_trivial_destructor"; parameters= []}
+
+let call_facts =
+  [ ("destroying_delete", destroying_delete)
+  ; ("virtual_delete", virtual_delete)
+  ; ("standard_deallocation", standard_deallocation)
+  ; ("trivial_destructor", trivial_destructor) ]
+
+
+let has_annot annot {cf_caller_ret_annots} = List.exists cf_caller_ret_annots ~f:(Annot.equal annot)
+
+let is_destroying_delete = has_annot destroying_delete
+
+let is_virtual_delete = has_annot virtual_delete
+
+let is_standard_deallocation = has_annot standard_deallocation
+
+let deallocation_layout_name = "__infer_deallocation_layout"
+
+let deallocation_layout ~size ~alignment =
+  let int name =
+    Option.map ~f:(fun n -> {Annot.name= Some name; value= Annot.Str (Int.to_string n)})
+  in
+  if Option.is_none size && Option.is_none alignment then None
+  else
+    Some
+      { Annot.class_name= deallocation_layout_name
+      ; parameters= Option.to_list (int "size" size) @ Option.to_list (int "alignment" alignment) }
+
+
+let deallocation_layout_of_annots annots =
+  match
+    List.find annots ~f:(fun (annot : Annot.t) ->
+        String.equal annot.class_name deallocation_layout_name )
+  with
+  | None ->
+      (None, None)
+  | Some annot ->
+      let int name =
+        match Annot.find_parameter annot ~name with
+        | Some (Annot.Str n) ->
+            Int.of_string_opt n
+        | _ ->
+            None
+      in
+      (int "size", int "alignment")
+
+
+let get_deallocation_layout {cf_caller_ret_annots} =
+  deallocation_layout_of_annots cf_caller_ret_annots
+
+
+let is_trivial_destructor_call = has_annot trivial_destructor
 
 let pp f
     ({ cf_assign_last_arg
@@ -57,8 +118,25 @@ let pp f
   if cf_virtual then F.pp_print_string f " virtual" ;
   if cf_return_null_checked then F.pp_print_string f " return_null_checked" ;
   if cf_optional_value_caught then F.pp_print_string f " optional_value_caught" ;
-  if not (List.is_empty cf_caller_ret_annots) then
-    F.fprintf f " caller_ret_annots=%a" Annot.Item.pp cf_caller_ret_annots ;
+  let caller_ret_annots =
+    List.fold call_facts ~init:cf_caller_ret_annots ~f:(fun annots (name, fact) ->
+        if List.mem annots fact ~equal:Annot.equal then (
+          F.fprintf f " %s" name ;
+          List.filter annots ~f:(fun annot -> not (Annot.equal annot fact)) )
+        else annots )
+  in
+  let caller_ret_annots =
+    match deallocation_layout_of_annots caller_ret_annots with
+    | None, None ->
+        caller_ret_annots
+    | size, alignment ->
+        let pp_opt name f = Option.iter ~f:(F.fprintf f " %s=%d" name) in
+        F.fprintf f " deallocation_layout%a%a" (pp_opt "size") size (pp_opt "alignment") alignment ;
+        List.filter caller_ret_annots ~f:(fun (annot : Annot.t) ->
+            not (String.equal annot.class_name deallocation_layout_name) )
+  in
+  if not (List.is_empty caller_ret_annots) then
+    F.fprintf f " caller_ret_annots=%a" Annot.Item.pp caller_ret_annots ;
   ()
 
 

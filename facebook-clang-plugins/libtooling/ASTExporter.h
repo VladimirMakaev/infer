@@ -31,12 +31,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <set>
 
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Attr.h>
 #include <clang/AST/AttrVisitor.h>
+#include <clang/AST/CXXInheritance.h>
 #include <clang/AST/CommentVisitor.h>
 #include <clang/AST/DeclCXX.h>
 #include <clang/AST/DeclLookups.h>
@@ -301,6 +303,11 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   const ASTExporterOptions &Options;
 
   std::unique_ptr<MangleContext> Mangler;
+
+  // per class, whether it or a base declares operator delete (resp. operator
+  // delete[]): see selectClassDeallocation
+  llvm::DenseMap<const CXXRecordDecl *, bool> DeclaresDelete;
+  llvm::DenseMap<const CXXRecordDecl *, bool> DeclaresArrayDelete;
 
   // Encoding of NULL pointers into suitable empty nodes
   // This is a hack but using option types in children lists would make the Json
@@ -1794,6 +1801,7 @@ int ASTExporter<ATDWriter>::FunctionDeclTupleSize() {
 //@atd   ~is_constexpr : bool;
 //@atd   ~is_variadic : bool;
 //@atd   ~is_static : bool;
+//@atd   ~is_replaceable_global_deallocation : bool;
 //@atd   ~parameters : decl list;
 //@atd   ?decl_ptr_with_body : pointer option;
 //@atd   ?body : stmt option;
@@ -1821,6 +1829,13 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   }
   auto IsNoReturn = D->isNoReturn();
   bool IsConstexpr = D->isConstexpr();
+  // one of the global operator delete and operator delete[] that a program may
+  // replace (the forms after the pointer: none, size, alignment, nothrow), as
+  // opposed to a placement form, which is an ordinary function
+  bool IsReplaceableGlobalDeallocation =
+      (D->getOverloadedOperator() == OO_Delete ||
+       D->getOverloadedOperator() == OO_Array_Delete) &&
+      D->isReplaceableGlobalAllocationFunction();
   bool HasParameters = !D->param_empty();
   const FunctionDecl *DeclWithBody = D;
   // FunctionDecl::hasBody() will set DeclWithBody pointer to decl that
@@ -1855,7 +1870,8 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   bool IsValidPointOfInstantiation = PointOfInstantiation.isValid();
   int size = ShouldMangleName + IsCpp + IsInlineSpecified + IsModulePrivate +
              IsPure + IsDeleted + IsNoReturn + IsConstexpr + IsVariadic +
-             IsStatic + HasParameters + (bool)DeclWithBody +
+             IsStatic + IsReplaceableGlobalDeallocation + HasParameters +
+             (bool)DeclWithBody +
              HasDeclarationBody + (bool)TemplateDecl +
              IsValidPointOfInstantiation;
   ObjectScope Scope(OF, size);
@@ -1886,6 +1902,8 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   OF.emitFlag("is_constexpr", IsConstexpr);
   OF.emitFlag("is_variadic", IsVariadic);
   OF.emitFlag("is_static", IsStatic);
+  OF.emitFlag("is_replaceable_global_deallocation",
+              IsReplaceableGlobalDeallocation);
 
   //  if (const FunctionProtoType *FPT =
   //  D->getType()->getAs<FunctionProtoType>()) {
@@ -2226,6 +2244,148 @@ void ASTExporter<ATDWriter>::dumpClassLambdaCapture(const LambdaCapture *C) {
   OF.emitFlag("is_pack_expansion", IsPackExpansion);
 }
 
+// Whether [Record] or one of its bases declares [Name]. Memoized per class, so
+// that each class of a hierarchy is visited once however many paths lead to it
+// through shared bases, and the member lookup below runs only for hierarchies
+// that can find something.
+static bool hierarchyDeclares(
+    const CXXRecordDecl *Record,
+    DeclarationName Name,
+    llvm::DenseMap<const CXXRecordDecl *, bool> &Memo) {
+  Record = Record->getCanonicalDecl();
+  auto Known = Memo.find(Record);
+  if (Known != Memo.end()) {
+    return Known->second;
+  }
+  Memo[Record] = false;
+  const CXXRecordDecl *Definition = Record->getDefinition();
+  bool Declares = false;
+  if (Definition) {
+    Declares = !Definition->lookup(Name).empty();
+    for (const CXXBaseSpecifier &Base : Definition->bases()) {
+      if (Declares) {
+        break;
+      }
+      const CXXRecordDecl *BaseRecord = Base.getType()->getAsCXXRecordDecl();
+      Declares = BaseRecord && hierarchyDeclares(BaseRecord, Name, Memo);
+    }
+  }
+  Memo[Record] = Declares;
+  return Declares;
+}
+
+// The functions that member name lookup of [Name] in [Record] finds, as
+// clang's own member lookup does: those of the class itself,
+// else those of its bases, where a declaration reached through a shared
+// virtual base is hidden by one in a class derived from that base
+// (CXXRecordDecl::lookupInBases removes such paths). Empty when nothing is
+// found or when what remains comes from more than one class: such a lookup is
+// ambiguous, and the caller then records no selection.
+static SmallVector<const FunctionDecl *, 4> lookupClassMember(
+    const CXXRecordDecl *Record, DeclarationName Name) {
+  SmallVector<const FunctionDecl *, 4> Found;
+  auto Collect = [&Found](DeclContext::lookup_iterator Decls) {
+    for (auto I = Decls, E = Decls.end(); I != E; ++I) {
+      if (const auto *Function =
+              dyn_cast<FunctionDecl>((*I)->getUnderlyingDecl())) {
+        Found.push_back(Function);
+      }
+    }
+  };
+  DeclContext::lookup_result Direct = Record->lookup(Name);
+  if (!Direct.empty()) {
+    Collect(Direct.begin());
+    return Found;
+  }
+  CXXBasePaths Paths(/*FindAmbiguities=*/true,
+                     /*RecordPaths=*/true,
+                     /*DetectVirtual=*/false);
+  auto InBase = [Name](const CXXBaseSpecifier *Specifier, CXXBasePath &Path) {
+    const CXXRecordDecl *Base = Specifier->getType()->getAsCXXRecordDecl();
+    if (!Base || !Base->hasDefinition()) {
+      return false;
+    }
+    Path.Decls = Base->getDefinition()->lookup(Name).begin();
+    return Path.Decls != Path.Decls.end();
+  };
+  if (!Record->lookupInBases(InBase, Paths)) {
+    return Found;
+  }
+  const CXXRecordDecl *Declaring = nullptr;
+  for (const CXXBasePath &Path : Paths) {
+    const CXXRecordDecl *Class =
+        Path.back().Base->getType()->getAsCXXRecordDecl()->getCanonicalDecl();
+    if (Declaring && Declaring != Class) {
+      return {};
+    }
+    Declaring = Class;
+  }
+  Collect(Paths.front().Decls);
+  return Found;
+}
+
+// The usual deallocation function that a delete expression on an object of
+// class [Record] selects, as Sema::FindDeallocationFunction does: member lookup
+// in the class; among the usual deallocation functions found, a destroying
+// operator delete is preferred, then the alignment-aware form exactly when the
+// class has new-extended alignment, then the form without a size. Null when
+// lookup finds none, or is ambiguous.
+static const FunctionDecl *selectClassDeallocation(
+    ASTContext &Context,
+    const CXXRecordDecl *Record,
+    OverloadedOperatorKind Kind,
+    llvm::DenseMap<const CXXRecordDecl *, bool> &Memo) {
+  DeclarationName Name = Context.DeclarationNames.getCXXOperatorName(Kind);
+  if (!hierarchyDeclares(Record, Name, Memo)) {
+    return nullptr;
+  }
+  SmallVector<const FunctionDecl *, 4> Found = lookupClassMember(Record, Name);
+  std::optional<bool> WantAlignCache;
+  auto WantAlign = [&]() {
+    if (!WantAlignCache) {
+      WantAlignCache =
+          Context.getLangOpts().AlignedAllocation &&
+          Context.getTypeAlignIfKnown(Context.getRecordType(Record)) >
+              Context.getTargetInfo().getNewAlign();
+    }
+    return *WantAlignCache;
+  };
+  const FunctionDecl *Best = nullptr;
+  bool BestDestroying = false, BestAlign = false, BestSize = false;
+  for (const FunctionDecl *Function : Found) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    SmallVector<const FunctionDecl *, 2> PreventedBy;
+    if (!Method || !Method->isUsualDeallocationFunction(PreventedBy)) {
+      continue;
+    }
+    bool Destroying = Function->isDestroyingOperatorDelete();
+    unsigned Param = Destroying ? 2 : 1;
+    bool HasSize = false, HasAlign = false;
+    if (Param < Function->getNumParams() &&
+        Context.hasSameUnqualifiedType(
+            Function->getParamDecl(Param)->getType(), Context.getSizeType())) {
+      HasSize = true;
+      ++Param;
+    }
+    if (Param < Function->getNumParams() &&
+        Function->getParamDecl(Param)->getType()->isAlignValT()) {
+      HasAlign = true;
+    }
+    bool Better = Best == nullptr ||
+                  (Destroying != BestDestroying
+                       ? Destroying
+                       : HasAlign != BestAlign ? HasAlign == WantAlign()
+                                               : HasSize != BestSize && !HasSize);
+    if (Better) {
+      Best = Function;
+      BestDestroying = Destroying;
+      BestAlign = HasAlign;
+      BestSize = HasSize;
+    }
+  }
+  return Best;
+}
+
 template <class ATDWriter>
 int ASTExporter<ATDWriter>::CXXRecordDeclTupleSize() {
   return RecordDeclTupleSize() + 1;
@@ -2240,7 +2400,15 @@ int ASTExporter<ATDWriter>::CXXRecordDeclTupleSize() {
 //@atd   ?destructor : decl_ref option;
 //@atd   ?lambda_call_operator : decl_ref option;
 //@atd   ~lambda_captures : lambda_capture_info list;
+//@atd   ?deallocation : record_deallocation_info option;
 //@atd } <ocaml field_prefix="xrdi_">
+//@atd type record_deallocation_info = {
+//@atd   ?operator_delete : decl_ref option;
+//@atd   ?array_operator_delete : decl_ref option;
+//@atd   size : int;
+//@atd   alignment : int;
+//@atd   ~is_standard_layout : bool;
+//@atd } <ocaml field_prefix="xrddi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   VisitRecordDecl(D);
@@ -2274,11 +2442,30 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   const CXXDestructorDecl *DestructorDecl = D->getDestructor();
   const CXXMethodDecl *LambdaCallOperator = D->getLambdaCallOperator();
 
+  // the deallocation functions that a delete expression, or the deleting
+  // destructor when the destructor is virtual, calls for an object of this
+  // class, when it is a member of the class or of a base
+  const FunctionDecl *OperatorDelete = nullptr;
+  const FunctionDecl *ArrayOperatorDelete = nullptr;
+  if (!D->isDependentType() && !D->isInvalidDecl()) {
+    OperatorDelete = DestructorDecl && DestructorDecl->isVirtual() &&
+                             DestructorDecl->getOperatorDelete()
+                         ? DestructorDecl->getOperatorDelete()
+                         : selectClassDeallocation(
+                               Context, D, OO_Delete, DeclaresDelete);
+    ArrayOperatorDelete = selectClassDeallocation(
+        Context, D, OO_Array_Delete, DeclaresArrayDelete);
+    if (OperatorDelete && !isa<CXXMethodDecl>(OperatorDelete)) {
+      OperatorDelete = nullptr;
+    }
+  }
+  bool HasDeallocation = OperatorDelete || ArrayOperatorDelete;
+
   auto I = D->captures_begin(), E = D->captures_end();
   ObjectScope Scope(OF,
                     0 + HasNonVBases + HasVBases + HasTransitiveVBases + IsPOD +
                         IsTriviallyCopyable + (bool)DestructorDecl +
-                        (bool)LambdaCallOperator + (I != E));
+                        (bool)LambdaCallOperator + (I != E) + HasDeallocation);
 
   if (HasNonVBases) {
     OF.emitTag("bases");
@@ -2320,6 +2507,27 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
     for (; I != E; ++I) {
       dumpClassLambdaCapture(I);
     }
+  }
+  if (HasDeallocation) {
+    OF.emitTag("deallocation");
+    QualType RecordType = Context.getRecordType(D);
+    bool IsStandardLayout = D->isStandardLayout();
+    ObjectScope Scope(OF,
+                      2 + (OperatorDelete != nullptr) +
+                          (ArrayOperatorDelete != nullptr) + IsStandardLayout);
+    if (OperatorDelete) {
+      OF.emitTag("operator_delete");
+      dumpDeclRef(*OperatorDelete);
+    }
+    if (ArrayOperatorDelete) {
+      OF.emitTag("array_operator_delete");
+      dumpDeclRef(*ArrayOperatorDelete);
+    }
+    OF.emitTag("size");
+    OF.emitInteger(Context.getTypeSizeInChars(RecordType).getQuantity());
+    OF.emitTag("alignment");
+    OF.emitInteger(Context.getTypeAlignInChars(RecordType).getQuantity());
+    OF.emitFlag("is_standard_layout", IsStandardLayout);
   }
 }
 
@@ -2540,6 +2748,7 @@ int ASTExporter<ATDWriter>::CXXMethodDeclTupleSize() {
 //@atd   ~is_copy_assignment : bool;
 //@atd   ~is_copy_constructor : bool;
 //@atd   ~is_move_constructor : bool;
+//@atd   ~is_trivial_destructor : bool;
 //@atd   ?constructor_is_nothrow : bool option;
 //@atd   ~cxx_ctor_initializers : cxx_ctor_initializer list;
 //@atd   ~overriden_methods : decl_ref list;
@@ -2553,6 +2762,10 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   const CXXConstructorDecl *C = dyn_cast<CXXConstructorDecl>(D);
   bool isCopyConstructor = C && C->isCopyConstructor();
   bool isMoveConstructor = C && C->isMoveConstructor();
+  // A trivial destructor does nothing. Clang gives it no body, also when it is
+  // declared as defaulted on its first declaration.
+  const auto *Dtor = dyn_cast<CXXDestructorDecl>(D);
+  bool IsTrivialDestructor = Dtor && Dtor->isTrivial();
   bool HasConstructorExceptionSpec = false;
   bool ConstructorIsNothrow = false;
   if (isCopyConstructor || isMoveConstructor) {
@@ -2581,7 +2794,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   auto OE = D->end_overridden_methods();
   ObjectScope Scope(OF,
                     IsVirtual + IsStatic + isConst + isCopyAssignment +
-                        isCopyConstructor + isMoveConstructor +
+                        isCopyConstructor + isMoveConstructor + IsTrivialDestructor +
                         HasCtorInitializers + (OB != OE) +
                         HasConstructorExceptionSpec);
 
@@ -2591,6 +2804,7 @@ void ASTExporter<ATDWriter>::VisitCXXMethodDecl(const CXXMethodDecl *D) {
   OF.emitFlag("is_copy_assignment", isCopyAssignment);
   OF.emitFlag("is_copy_constructor", isCopyConstructor);
   OF.emitFlag("is_move_constructor", isMoveConstructor);
+  OF.emitFlag("is_trivial_destructor", IsTrivialDestructor);
   if (HasConstructorExceptionSpec) {
     OF.emitTag("constructor_is_nothrow");
     OF.emitBoolean(ConstructorIsNothrow);
@@ -4774,19 +4988,81 @@ int ASTExporter<ATDWriter>::CXXDeleteExprTupleSize() {
 //@atd #define cxx_delete_expr_tuple expr_tuple * cxx_delete_expr_info
 //@atd type cxx_delete_expr_info = {
 //@atd   ~is_array : bool;
+//@atd   ~is_global_delete : bool;
+//@atd   ~is_destroying_delete : bool;
+//@atd   ~has_virtual_destructor : bool;
 //@atd   destroyed_type : qual_type;
+//@atd   ?operator_delete : decl_ref option;
+//@atd   ?object_size : int option;
+//@atd   ?object_alignment : int option;
 //@atd } <ocaml field_prefix="xdei_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitCXXDeleteExpr(const CXXDeleteExpr *Node) {
   VisitExpr(Node);
 
   bool IsArray = Node->isArrayForm();
-  ObjectScope Scope(OF, 1 + IsArray);
+  // [::delete p]: the global deallocation function, whatever the dynamic type
+  bool IsGlobalDelete = Node->isGlobalDelete();
+  // the deallocation function selected by clang's lookup in the static type
+  const FunctionDecl *OperatorDelete = Node->getOperatorDelete();
+  bool IsDestroyingDelete =
+      OperatorDelete && OperatorDelete->isDestroyingOperatorDelete();
+  // with a virtual destructor the deallocation function of the dynamic type
+  // runs instead of [OperatorDelete]
+  bool HasVirtualDestructor = false;
+  QualType DestroyedType = Node->getDestroyedType();
+  if (const CXXRecordDecl *Record = DestroyedType.isNull()
+                                        ? nullptr
+                                        : DestroyedType->getAsCXXRecordDecl()) {
+    if (Record->hasDefinition()) {
+      const CXXDestructorDecl *Destructor = Record->getDestructor();
+      HasVirtualDestructor = Destructor && Destructor->isVirtual();
+    }
+  }
+  // what clang passes to the size and alignment parameters of [OperatorDelete]
+  // when it has them: the size and alignment of the destroyed type, except the
+  // size of an array, which includes the cookie clang allocates in front of it
+  std::optional<int64_t> ObjectSize, ObjectAlignment;
+  if (OperatorDelete && !DestroyedType.isNull() &&
+      !DestroyedType->isDependentType() &&
+      !DestroyedType->isIncompleteType()) {
+    unsigned Param = IsDestroyingDelete ? 2 : 1;
+    for (; Param < OperatorDelete->getNumParams(); ++Param) {
+      QualType ParamType = OperatorDelete->getParamDecl(Param)->getType();
+      if (!IsArray &&
+          Context.hasSameUnqualifiedType(ParamType, Context.getSizeType())) {
+        ObjectSize = Context.getTypeSizeInChars(DestroyedType).getQuantity();
+      } else if (ParamType->isAlignValT()) {
+        ObjectAlignment =
+            Context.getTypeAlignInChars(DestroyedType).getQuantity();
+      }
+    }
+  }
+  ObjectScope Scope(OF,
+                    1 + IsArray + IsGlobalDelete + IsDestroyingDelete +
+                        HasVirtualDestructor + (OperatorDelete != nullptr) +
+                        ObjectSize.has_value() + ObjectAlignment.has_value());
 
   OF.emitFlag("is_array", IsArray);
+  OF.emitFlag("is_global_delete", IsGlobalDelete);
+  OF.emitFlag("is_destroying_delete", IsDestroyingDelete);
+  OF.emitFlag("has_virtual_destructor", HasVirtualDestructor);
 
   OF.emitTag("destroyed_type");
   dumpQualType(Node->getDestroyedType());
+
+  if (OperatorDelete) {
+    OF.emitTag("operator_delete");
+    dumpDeclRef(*OperatorDelete);
+  }
+  if (ObjectSize) {
+    OF.emitTag("object_size");
+    OF.emitInteger(*ObjectSize);
+  }
+  if (ObjectAlignment) {
+    OF.emitTag("object_alignment");
+    OF.emitInteger(*ObjectAlignment);
+  }
 }
 
 template <class ATDWriter>

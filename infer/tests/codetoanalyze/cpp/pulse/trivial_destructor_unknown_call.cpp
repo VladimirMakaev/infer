@@ -8,13 +8,12 @@
 #include <map>
 
 // A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
-// implicit, and its call is kept and treated as a call to an unknown function: everything
-// reachable from the destroyed object is havocked. An iterator that points back to its owner and
-// is returned by copy from the owner's lookups is destroyed after each lookup, so the owner's
-// fields are forgotten and the `it != end()` check no longer separates the end iterator from a
-// found one. Every dereference here goes through DocIter::operator*, a callee, and a past-end
-// iterator is not checked across a call, so the guarded _ok reads are silent, and so are the FN_
-// controls that do dereference the end iterator. A cross-call check must keep the _ok reads silent.
+// implicit, and its call is kept. Calling it does nothing: it must not havoc what is reachable
+// from the destroyed object. An iterator that points back to its owner and is returned by copy
+// from the owner's lookups is destroyed after each lookup; the owner's fields stay known, so the
+// `it != end()` check still separates the end iterator from a found one and the guarded
+// dereference is not reported. The _bad controls, which dereference the end iterator, stay
+// reported.
 
 namespace trivial_destructor_unknown_call {
 
@@ -49,7 +48,7 @@ struct Doc {
     }
     return result;
   }
-  // A cross-call check that loses the end discriminator reports here, latent until a caller.
+  // The FP surfaces here as a latent issue, made manifest in its caller.
   int value(int key, const int& fallback) const {
     if (is_map()) {
       const auto& it = find(key);
@@ -86,13 +85,13 @@ int find_or_end_short_circuit_ok() {
   return 1;
 }
 
-int FN_end_deref_bad() {
+int end_deref_bad() {
   Doc doc;
   fill_doc(&doc);
   return *doc.end();
 }
 
-int FN_deref_on_end_branch_bad() {
+int deref_on_end_branch_bad() {
   Doc doc;
   fill_doc(&doc);
   DocIter it = doc.find(2);
@@ -114,7 +113,7 @@ struct Resetter {
   ~Resetter();
 };
 
-void FP_defaulted_destructor_keeps_pointee_ok() {
+void defaulted_destructor_keeps_pointee_ok() {
   int x = 0;
   { Holder holder{&x}; }
   if (x != 0) {

@@ -330,13 +330,14 @@ module Attribute = struct
          this attribute no longer has to. Unlike [UnknownEffect] it says nothing about
          the VALUES reachable from [v]: a callee can adopt a pointer it only ever reads,
          so the contents are not havoc'd and no write is recorded. *)
-    | CppLifetimeBegun
-      (* [v -> CppLifetimeBegun] records that a new C++ object's lifetime began in the
+    | CppLifetimeBegun of Typ.Name.t option
+      (* [v -> CppLifetimeBegun class] records that a new C++ object's lifetime began in the
        storage at [v], e.g. by placement new, so a [CppDelete] left there by whoever
        occupied it before is stale. Clearing that invalidation is a REMOVAL, which a
        summary cannot express, so the removal is recorded as this positive attribute and
        the caller redoes it on its own state when it applies the summary. Dropped again
-       by [invalidate]: whichever of the two happened last wins.
+       by [invalidate]: whichever of the two happened last wins. [class] is the class of the
+       new object when known, which tells whether it transparently replaced the old one.
        ALSO LAST ON PURPOSE, for the rank reason above. *)
     | FileDescriptorOwnershipTransferred of CallEvent.t * ValueHistory.t
       (* An unknown constructor adopted this integral value's descriptor. Reapply the effect
@@ -354,6 +355,9 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | MustNotBeEndOfCollection of Timestamp.t * Trace.t
+      (* An iterator use requires a non-end value. Appended to preserve existing ranks and
+         serialized attribute tags. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -422,6 +426,8 @@ module Attribute = struct
 
   let must_be_valid_rank = Variants.mustbevalid.rank
 
+  let must_not_be_end_of_collection_rank = Variants.mustnotbeendofcollection.rank
+
   let must_not_be_tainted_rank = Variants.mustnotbetainted.rank
 
   let propagate_taint_from_rank = Variants.propagatetaintfrom.rank
@@ -475,8 +481,10 @@ module Attribute = struct
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
         F.pp_print_string f "AlwaysReachable"
-    | CppLifetimeBegun ->
+    | CppLifetimeBegun None ->
         F.pp_print_string f "CppLifetimeBegun"
+    | CppLifetimeBegun (Some class_name) ->
+        F.fprintf f "CppLifetimeBegun(%a)" Typ.Name.pp class_name
     | Closure pname ->
         Procname.pp f pname
     | ConfigUsage config ->
@@ -541,6 +549,11 @@ module Attribute = struct
           (timestamp :> int)
     | MustNotBeTainted sinks ->
         F.fprintf f "MustNotBeTainted%a" (TaintSinkMap.pp ~pp_value:TaintSink.pp) sinks
+    | MustNotBeEndOfCollection (timestamp, trace) ->
+        F.fprintf f "MustNotBeEndOfCollection(@[@[%a@],@;t=%d@])"
+          (Trace.pp ~pp_immediate:(pp_string_if_debug "access"))
+          trace
+          (timestamp :> int)
     | JavaResourceReleased ->
         F.pp_print_string f "Released"
     | CSharpResourceReleased ->
@@ -600,6 +613,7 @@ module Attribute = struct
     | MustBeAwaited
     | MustBeNonNull _
     | MustBeValid _
+    | MustNotBeEndOfCollection _
     | MustBeInitialized _
     | MustNotBeTainted _
     | UsedAsBranchCond _ ->
@@ -645,7 +659,7 @@ module Attribute = struct
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
-    | CppLifetimeBegun
+    | CppLifetimeBegun _
     | UnknownEffect _
     | UnreachableAt _
     | WrittenTo _ ->
@@ -662,6 +676,7 @@ module Attribute = struct
     | MustBeNonNull _
     | MustNotBeTainted _
     | MustBeValid _
+    | MustNotBeEndOfCollection _
     | UnreachableAt _
     | UsedAsBranchCond _ ->
         false
@@ -705,7 +720,7 @@ module Attribute = struct
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
-    | CppLifetimeBegun
+    | CppLifetimeBegun _
     | UnknownEffect _
     | WrittenTo _ ->
         true
@@ -733,7 +748,7 @@ module Attribute = struct
     | ConfigUsage _
     | ContentsOverwritten _
     | CopiedReturn _
-    | CppLifetimeBegun
+    | CppLifetimeBegun _
     | DerivedFrom _
     | DictContainConstKeys
     | DictReadConstKeys _
@@ -753,6 +768,7 @@ module Attribute = struct
     | MustBeInitialized _
     | MustBeNonNull _
     | MustBeValid _
+    | MustNotBeEndOfCollection _
     | MustNotBeTainted _
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
@@ -814,6 +830,8 @@ module Attribute = struct
         MustBeNonNull (timestamp, add_call_to_trace trace, callee, position)
     | MustBeValid (_timestamp, trace, reason) ->
         MustBeValid (timestamp, add_call_to_trace trace, reason)
+    | MustNotBeEndOfCollection (_timestamp, trace) ->
+        MustNotBeEndOfCollection (timestamp, add_call_to_trace trace)
     | MustBeInitialized (_timestamp, trace) ->
         MustBeInitialized (timestamp, add_call_to_trace trace)
     | MustNotBeTainted sinks ->
@@ -877,7 +895,7 @@ module Attribute = struct
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
-      | CppLifetimeBegun
+      | CppLifetimeBegun _
       | CSharpResourceReleased
       | DictContainConstKeys
       | EndOfCollection
@@ -1001,7 +1019,7 @@ module Attribute = struct
       | ConfigUsage (ConfigName _)
       | ContentsOverwritten _
       | CopiedInto _
-      | CppLifetimeBegun
+      | CppLifetimeBegun _
       | CSharpResourceReleased
       | DictContainConstKeys
       | DictReadConstKeys _
@@ -1020,6 +1038,7 @@ module Attribute = struct
       | MustBeInitialized _
       | MustBeNonNull _
       | MustBeValid _
+      | MustNotBeEndOfCollection _
       | MustNotBeTainted _
       | SourceOriginOfCopy _
       | StaticType _
@@ -1207,6 +1226,11 @@ module Attributes = struct
 
   let is_cpp_lifetime_begun = mem_by_rank Attribute.cpp_lifetime_begun_rank
 
+  let get_cpp_lifetime_begun =
+    get_by_rank Attribute.cpp_lifetime_begun_rank ~dest:(function[@warning "-partial-match"]
+        | Attribute.CppLifetimeBegun class_name -> class_name )
+
+
   let is_awaited_awaitable = mem_by_rank Attribute.awaited_awaitable_rank
 
   let get_hack_builder =
@@ -1248,6 +1272,12 @@ module Attributes = struct
 
 
   let remove_must_be_valid = remove_by_rank Attribute.must_be_valid_rank
+
+  let get_must_not_be_end_of_collection =
+    get_by_rank Attribute.must_not_be_end_of_collection_rank
+      ~dest:(function[@warning "-partial-match"]
+        | Attribute.MustNotBeEndOfCollection (timestamp, trace) -> (timestamp, trace) )
+
 
   let get_must_be_non_null =
     get_by_rank Attribute.must_be_non_null_rank ~dest:(function[@warning "-partial-match"]

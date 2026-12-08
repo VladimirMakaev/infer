@@ -792,6 +792,7 @@
                 "is_inline" : true
               },
               {
+                "is_trivial_destructor" : true
               }
             )>,
             <"CXXConstructorDecl" : (
