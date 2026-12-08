@@ -27,16 +27,16 @@ default: test
 
 capture: $(SOURCES:.c=.test.sil)
 
-# Verify that the dumped textual can be parsed back (dump-parse roundtrip).
+# Verify that the dumped textual can be parsed back (dump-parse roundtrip): the
+# re-capture must exit 0 and report no syntax error.
 .PHONY: parse
 parse: capture
 	$(QUIET)error=0; for file in $(SOURCES) ; do \
 	  base=$$(basename $$file .c) ; \
-	  if $(INFER_BIN) --capture-textual "$$base.test.sil" 2>&1 \
-	       | grep -q "syntax error" ; then \
-	    echo "PARSE ERROR in $$base.test.sil:" ; \
-	    $(INFER_BIN) --capture-textual "$$base.test.sil" 2>&1 \
-	      | grep "syntax error" ; \
+	  status=0 ; out=$$($(INFER_BIN) --capture-textual "$$base.test.sil" 2>&1) || status=$$? ; \
+	  if [ $$status != 0 ] || grep -q "syntax error" <<< "$$out" ; then \
+	    echo "PARSE ERROR in $$base.test.sil (exit status $$status):" ; \
+	    echo "$$out" ; \
 	    error=1 ; \
 	  fi ; \
 	done ; \
