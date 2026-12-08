@@ -466,6 +466,11 @@ val reachable_addresses_from :
   -> AbstractValue.Set.t
 (** Compute the set of abstract addresses that are reachable from given abstract addresses. *)
 
+val storage_addresses_from : AbstractValue.t Seq.t -> t -> AbstractValue.Set.t
+(** The storage of the objects at the given addresses in the post: the addresses and what they reach
+    through field and array accesses. Not through a dereference, since what an object points to is
+    not its storage, and not the indices of the array accesses, since an index is not storage. *)
+
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
 

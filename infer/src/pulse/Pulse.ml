@@ -2529,10 +2529,7 @@ module PulseTransferFunctions = struct
                             [] )
                   in
                   let owned =
-                    AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq local_roots)
-                      ~edge_filter:(function
-                        | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                      astate `Post
+                    AbductiveDomain.storage_addresses_from (Stdlib.List.to_seq local_roots) astate
                   in
                   not (AbstractValue.Set.mem lhs_addr owned)
             in

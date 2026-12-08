@@ -1459,10 +1459,7 @@ let elements_of_reallocated_arrays call_state =
                     let destroyed =
                       match Attributes.get_invalid callee_attrs with
                       | Some (StdVector Destructor, _) ->
-                          AbductiveDomain.reachable_addresses_from
-                            ~edge_filter:(function
-                              | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                            (Seq.return elem) call_state.astate `Post
+                          AbductiveDomain.storage_addresses_from (Seq.return elem) call_state.astate
                       | _ ->
                           AbstractValue.Set.singleton elem
                     in

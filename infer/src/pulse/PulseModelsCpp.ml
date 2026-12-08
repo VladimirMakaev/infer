@@ -1705,12 +1705,7 @@ module Vector = struct
 
 
   let invalidate_element path location cause element astate =
-    let addresses =
-      AbductiveDomain.reachable_addresses_from
-        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-        (Seq.return (fst element))
-        astate `Post
-    in
+    let addresses = AbductiveDomain.storage_addresses_from (Seq.return (fst element)) astate in
     AbstractValue.Set.fold
       (fun addr astate ->
         PulseOperations.invalidate path UntraceableAccess location cause (addr, snd element) astate )

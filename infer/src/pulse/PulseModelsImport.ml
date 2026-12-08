@@ -383,12 +383,7 @@ module Basic = struct
       are not. So the storage is also MARKED: see [CppLifetimeBegun] and its use in
       [PulseAbductiveDomain]'s [eval_edge]. *)
   let begin_cpp_lifetime_in_storage address astate =
-    let seeds = Seq.return address in
-    let storage =
-      AbductiveDomain.reachable_addresses_from
-        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-        seeds astate `Post
-    in
+    let storage = AbductiveDomain.storage_addresses_from (Seq.return address) astate in
     AbstractValue.Set.fold
       (fun address astate -> AddressAttributes.begin_cpp_lifetime address astate)
       storage astate
@@ -404,9 +399,7 @@ module Basic = struct
     (* NOTE: freeing 0 is a no-op so we introduce a case split *)
     let astates_alloc, non_disj =
       let addrs_to_invalidate =
-        AbductiveDomain.reachable_addresses_from
-          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-          (Seq.return deleted_addr) astate `Post
+        AbductiveDomain.storage_addresses_from (Seq.return deleted_addr) astate
       in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in

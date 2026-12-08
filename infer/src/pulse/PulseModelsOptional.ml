@@ -194,12 +194,7 @@ let storage_access = Access.FieldAccess storage_field
 
 let renew_storage path location address astate =
   let astate = Basic.begin_cpp_lifetime_in_storage (fst address) astate in
-  let storage =
-    AbductiveDomain.reachable_addresses_from
-      ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-      (Seq.return (fst address))
-      astate `Post
-  in
+  let storage = AbductiveDomain.storage_addresses_from (Seq.return (fst address)) astate in
   let fresh_field vector field astate =
     let pointer = (AbstractValue.mk_fresh (), snd address) in
     let value = (AbstractValue.mk_fresh (), snd address) in

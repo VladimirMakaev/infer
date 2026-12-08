@@ -1668,6 +1668,7 @@ module Internal = struct
 
     val fold_from_addresses :
          ?edge_filter:(SafeMemory.Access.t -> bool)
+      -> ?visit_array_indices:bool
       -> already_visited:CanonValue.Set.t
       -> init:'accum
       -> f:('accum -> CanonValue.t -> RawMemory.Access.t list -> ('accum, 'final) Continue_or_stop.t)
@@ -1678,7 +1679,9 @@ module Internal = struct
       -> [`Pre | `Post]
       -> CanonValue.Set.t * 'final
     (** Similar to [fold], but start from given addresses, instead of stack variables. Use
-        already_visited as initial set of visited values. *)
+        already_visited as initial set of visited values. With [~visit_array_indices:false] the
+        index of an array access is not visited: it is a value the memory depends on, not memory
+        reached from the addresses. *)
   end = struct
     open Continue_or_stop
 
@@ -1689,8 +1692,8 @@ module Internal = struct
         `NotAlreadyVisited visited
 
 
-    let rec visit_address ~edge_filter address ~f ~f_revisit rev_accesses astate heap
-        (visited, accum) =
+    let rec visit_address ~edge_filter ~visit_array_indices address ~f ~f_revisit rev_accesses
+        astate heap (visited, accum) =
       match visit address visited with
       | `AlreadyVisited ->
           let accum =
@@ -1709,14 +1712,15 @@ module Internal = struct
               heap ~init:visited_accum ~finish ~f:(fun visited_accum (access, (address, _trace)) ->
                 if edge_filter access then
                   match
-                    visit_access ~edge_filter ~f ~f_revisit access astate heap visited_accum
+                    visit_access ~edge_filter ~visit_array_indices ~f ~f_revisit access astate heap
+                      visited_accum
                   with
                   | Stop fin ->
                       Stop (Stop fin)
                   | Continue visited_accum -> (
                     match
-                      visit_address ~edge_filter address ~f ~f_revisit (access :: rev_accesses)
-                        astate heap visited_accum
+                      visit_address ~edge_filter ~visit_array_indices address ~f ~f_revisit
+                        (access :: rev_accesses) astate heap visited_accum
                     with
                     | Continue _ as cont ->
                         cont
@@ -1727,18 +1731,19 @@ module Internal = struct
             Stop (visited, fin) )
 
 
-    and visit_access ~edge_filter ~f ~f_revisit (access : SafeMemory.Access.t) astate heap
-        visited_accum =
+    and visit_access ~edge_filter ~visit_array_indices ~f ~f_revisit (access : SafeMemory.Access.t)
+        astate heap visited_accum =
       match access with
-      | ArrayAccess (_, addr) ->
-          visit_address ~edge_filter addr ~f ~f_revisit [] astate heap visited_accum
-      | FieldAccess _ | Dereference ->
+      | ArrayAccess (_, addr) when visit_array_indices ->
+          visit_address ~edge_filter ~visit_array_indices addr ~f ~f_revisit [] astate heap
+            visited_accum
+      | ArrayAccess _ | FieldAccess _ | Dereference ->
           Continue visited_accum
 
 
     let visit_address_from_var ~edge_filter (orig_var, vo) ~f ~f_revisit rev_accesses astate heap
         visited_accum =
-      visit_address ~edge_filter (ValueOrigin.value vo) ~f:(f orig_var)
+      visit_address ~edge_filter ~visit_array_indices:true (ValueOrigin.value vo) ~f:(f orig_var)
         ~f_revisit:(f_revisit orig_var) rev_accesses astate heap visited_accum
 
 
@@ -1769,14 +1774,16 @@ module Internal = struct
         ~already_visited:CanonValue.Set.empty ~init ~f ~f_revisit ~finish
 
 
-    let fold_from_addresses ?(edge_filter = fun _ -> true) ~already_visited ~init ~f
-        ?(f_revisit = fun accum _ _ -> accum) ~finish from astate pre_or_post =
+    let fold_from_addresses ?(edge_filter = fun _ -> true) ?(visit_array_indices = true)
+        ~already_visited ~init ~f ?(f_revisit = fun accum _ _ -> accum) ~finish from astate
+        pre_or_post =
       let seq_fold seq ~init ~f = Seq.fold_left f init seq in
       fold_common from astate
         (pre_or_post_heap astate pre_or_post)
         ~fold:seq_fold
         ~filter:(fun _ -> true)
-        ~visit:(visit_address ~edge_filter) ~already_visited ~init ~f ~f_revisit ~finish
+        ~visit:(visit_address ~edge_filter ~visit_array_indices)
+        ~already_visited ~init ~f ~f_revisit ~finish
   end
 
   let reachable_addresses ?(var_filter = fun _ -> true) ?edge_filter astate pre_or_post =
@@ -1785,10 +1792,10 @@ module Internal = struct
     |> fst
 
 
-  let reachable_addresses_from ?(already_visited = CanonValue.Set.empty) ?edge_filter addresses
-      astate pre_or_post =
-    GraphVisit.fold_from_addresses ?edge_filter addresses astate pre_or_post ~init:()
-      ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
+  let reachable_addresses_from ?(already_visited = CanonValue.Set.empty) ?edge_filter
+      ?visit_array_indices addresses astate pre_or_post =
+    GraphVisit.fold_from_addresses ?edge_filter ?visit_array_indices addresses astate pre_or_post
+      ~init:() ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
     |> fst
 end
 
@@ -3253,6 +3260,18 @@ let fold_all ?(var_filter = fun _ -> true) ~init ~finish ~f ?f_revisit astate pr
       (Option.map f_revisit ~f:(fun f_revisit root_var acc v_canon accesses_from_root ->
            f_revisit root_var acc (downcast v_canon) accesses_from_root ) )
   |> snd
+
+
+(* An index is a number the location depends on, not storage of the object, and it is shared:
+   all the zeros of a path are one value, which is also every null pointer of the path. *)
+let storage_addresses_from addresses astate =
+  let is_storage_edge (access : Access.t) =
+    match access with FieldAccess _ | ArrayAccess _ -> true | Dereference -> false
+  in
+  reachable_addresses_from ~visit_array_indices:false ~edge_filter:(downcast_filter is_storage_edge)
+    (Seq.map (CanonValue.canon' astate) addresses)
+    astate `Post
+  |> CanonValue.downcast_set
 
 
 let reachable_addresses_from ?edge_filter addresses astate pre_or_post =
