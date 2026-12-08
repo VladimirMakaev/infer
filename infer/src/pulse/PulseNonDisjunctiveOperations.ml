@@ -49,8 +49,9 @@ let is_thrift_field_copy_assignment =
 
 
 let copies_rather_than_transfers (attrs : ProcAttributes.t) =
-  (* Keep compiler-generated assignments as copies. For user-declared assignments, a non-const
-     reference can transfer ownership. The declaration and signature avoid body dependence. *)
+  (* Keep compiler-generated copy constructors and assignments as copies. For user-declared ones, a
+     non-const reference can transfer ownership, as in [auto_ptr(auto_ptr&)]. The declaration and
+     signature avoid body dependence. *)
   attrs.is_cpp_implicit
   ||
   match attrs.formals with
@@ -67,7 +68,8 @@ let copies_rather_than_transfers (attrs : ProcAttributes.t) =
 let get_copy_origin pname actuals =
   let open IOption.Let_syntax in
   let* attrs = IRAttributes.load pname in
-  if attrs.ProcAttributes.is_cpp_copy_ctor then Some Attribute.CopyOrigin.CopyCtor
+  if attrs.ProcAttributes.is_cpp_copy_ctor && copies_rather_than_transfers attrs then
+    Some Attribute.CopyOrigin.CopyCtor
   else if attrs.ProcAttributes.is_cpp_copy_assignment && copies_rather_than_transfers attrs then
     Some (Attribute.CopyOrigin.CopyAssignment Normal)
   else if is_thrift_field_copy_assignment pname actuals then

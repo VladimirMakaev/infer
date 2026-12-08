@@ -2232,3 +2232,129 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+namespace copy_ctor_signature {
+#if __cplusplus < 201703L
+// std::auto_ptr (removed in C++17) takes ownership when it is copy-constructed
+// and leaves its source empty: the construction is a transfer, not a copy.
+int auto_ptr_transfer_ok(int* pointer) {
+  std::auto_ptr<int> source(pointer);
+  std::auto_ptr<int> owner = source;
+  return *owner;
+}
+#endif
+
+// Shaped like std::auto_ptr, with a length so that the object is not cheap to
+// copy: constructing from a non-const reference takes the elements and leaves
+// the source empty.
+template <typename T>
+struct TransferArray {
+  T* elements;
+  int length;
+  TransferArray(T* elements, int length) : elements(elements), length(length) {}
+  TransferArray(TransferArray& source)
+      : elements(source.elements), length(source.length) {
+    source.elements = nullptr;
+    source.length = 0;
+  }
+  ~TransferArray() { delete[] elements; }
+};
+
+void transfer_ctor_ok(int* elements, int length) {
+  TransferArray<int> source(elements, length);
+  TransferArray<int> owner = source;
+}
+
+struct DeclaredTransfer {
+  std::set<int> values;
+  DeclaredTransfer();
+  DeclaredTransfer(DeclaredTransfer& source);
+};
+
+// The classification is the same when the constructor body is unavailable.
+void declared_transfer_ctor_ok() {
+  DeclaredTransfer source;
+  DeclaredTransfer owner = source;
+}
+
+struct ConstRefCopy {
+  std::set<int> values;
+  ConstRefCopy() = default;
+  ConstRefCopy(const ConstRefCopy& source) : values(source.values) {}
+};
+
+void const_ref_copy_ctor_bad() {
+  ConstRefCopy source;
+  ConstRefCopy duplicate = source;
+}
+
+struct DeclaredConstRefCopy {
+  std::set<int> values;
+  DeclaredConstRefCopy();
+  DeclaredConstRefCopy(const DeclaredConstRefCopy& source);
+};
+
+void declared_const_ref_copy_ctor_bad() {
+  DeclaredConstRefCopy source;
+  DeclaredConstRefCopy duplicate = source;
+}
+
+struct ImplicitCopy {
+  std::set<int> values;
+};
+
+void implicit_copy_ctor_bad() {
+  ImplicitCopy source;
+  ImplicitCopy duplicate = source;
+}
+
+struct NonConstRefCopy {
+  std::set<int> values;
+  NonConstRefCopy() = default;
+  NonConstRefCopy(NonConstRefCopy& source) : values(source.values) {}
+};
+
+// The member forces a non-const source reference for the enclosing implicit
+// constructor, which is compiler-generated and so still a copy.
+struct ImplicitNonConstCopy {
+  NonConstRefCopy member;
+};
+
+void implicit_nonconst_copy_ctor_bad() {
+  ImplicitNonConstCopy source;
+  ImplicitNonConstCopy duplicate = source;
+}
+
+// Known limitation: a user-declared constructor taking a non-const reference
+// is treated as a transfer, so one that really copies is not reported.
+void FN_nonconst_ref_ctor_that_really_copies() {
+  NonConstRefCopy source;
+  NonConstRefCopy duplicate = source;
+}
+
+struct DefaultedNonConstCopy {
+  NonConstRefCopy member;
+  DefaultedNonConstCopy() = default;
+  DefaultedNonConstCopy(DefaultedNonConstCopy&) = default;
+};
+
+// Known limitation: a written '= default' declaration is user-declared, so the
+// same applies although its body is generated and copies.
+void FN_defaulted_nonconst_copy_ctor() {
+  DefaultedNonConstCopy source;
+  DefaultedNonConstCopy duplicate = source;
+}
+
+struct ImplicitTransfer {
+  TransferArray<int> member;
+  ImplicitTransfer(int* elements, int length) : member(elements, length) {}
+};
+
+// Known limitation: the compiler-generated constructor keeps the copy
+// classification although the constructor of its member transfers ownership.
+// This is not a new warning.
+void FP_implicit_transferring_member_ctor(int* elements, int length) {
+  ImplicitTransfer source(elements, length);
+  ImplicitTransfer owner = source;
+}
+} // namespace copy_ctor_signature
