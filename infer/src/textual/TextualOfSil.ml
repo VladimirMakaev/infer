@@ -1480,11 +1480,12 @@ module InstrBridge = struct
         let procdecl = ProcDeclBridge.of_sil ~call_site:true pname ret_typ args_typ in
         let () = TextualDecls.declare_proc decls (Decl procdecl) in
         let proc = procdecl.qualified_name in
-        (* in C, each argument keeps its type in the call; [written_arg_types] keeps those the
-           reader cannot give back *)
+        (* in C and Java, each argument keeps its type in the call; [written_arg_types] keeps
+           those the reader cannot give back *)
         let arg_types =
-          if Lang.is_c (TextualDecls.lang decls) then
-            List.map args_typ ~f:(fun typ ->
+          let lang = TextualDecls.lang decls in
+          if Lang.is_c lang || Lang.equal lang Java then
+            List.map args ~f:(fun (_, typ) ->
                 match TypBridge.qualified_of_sil typ with
                 | typ ->
                     Some typ
@@ -2498,7 +2499,10 @@ module ModuleBridge = struct
      converts [__placement_new]'s storage to; a callee with formals where only the qualifiers or
      the pointer kinds differ, as when a copy constructor's [const T&] formal is given a non-const
      actual, which Pulse would read as a copy from const, or a [T&&] cast. Every other written
-     type is dropped. *)
+     C type is dropped. A Java argument is written with any native type that differs: the Java
+     frontend types an argument by its own expression, so a [char] formal is given an [int]
+     constant (the JVM has no smaller constants), which the models of [String.replace(char,char)]
+     match on. *)
   let written_arg_types env (pdesc : ProcDesc.t) =
     let read_back = lazy (TextualSil.call_arg_types env pdesc) in
     let lang = TextualDecls.lang env in
@@ -2516,12 +2520,16 @@ module ModuleBridge = struct
             match Lazy.force read_back exp with
             | Some read_types when Int.equal (List.length read_types) (List.length arg_types) ->
                 let differs =
-                  if has_unknown_formals proc (List.length args) then fun native read ->
-                    not (SilTyp.equal native read)
+                  if Lang.equal lang Java || has_unknown_formals proc (List.length args) then
+                    fun native read -> not (SilTyp.equal native read)
                   else differ_only_in_qualifiers_or_kinds
                 in
-                List.map2_exn arg_types read_types ~f:(fun typ read ->
-                    Option.filter typ ~f:(fun typ -> differs (TextualSil.typ_to_sil lang typ) read) )
+                List.mapi (List.zip_exn arg_types read_types) ~f:(fun index (typ, read) ->
+                    (* a virtual call's receiver is written without a type *)
+                    if Int.equal index 0 && Exp.equal_call_kind call.kind Virtual then None
+                    else
+                      Option.filter typ ~f:(fun typ ->
+                          differs (TextualSil.typ_to_sil lang typ) read ) )
             | Some _ | None ->
                 []
           in

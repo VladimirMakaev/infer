@@ -9,7 +9,8 @@
    [__unwrap_exception(n)], whose argument and result the frontend types with the procedure's result
    type. Two procedures of one module with handlers and different result types call it with
    different types, so the declaration of its first call alone made the module reject the other
-   procedure. It is declared [__unwrap_exception(void) : void], which accepts every call. *)
+   procedure. It is declared [__unwrap_exception(void) : void], which accepts every call; each call
+   writes the type of its argument, which the native call has. *)
 
 open! IStd
 module F = Format
@@ -245,9 +246,9 @@ let%expect_test "handlers with different result types in one module read back" =
     -- written
     declare __unwrap_exception(void) : void
     define .static C.name_java::lang::Object(o: *java::lang::Object) : *java::lang::String {
-    n3 = __unwrap_exception(n2) @?
+    n3 = __unwrap_exception(n2 : *java::lang::String) @?
     define .static C.count_java::lang::Object(o: *java::lang::Object) : int {
-    n3 = __unwrap_exception(n2) @?
+    n3 = __unwrap_exception(n2 : int) @?
     -- read back
     C.count(java.lang.Object):int: same instructions and successors
     C.name(java.lang.Object):java.lang.String: same instructions and successors
