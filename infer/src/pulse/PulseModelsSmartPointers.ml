@@ -13,7 +13,7 @@ open PulseDomainInterface
 open PulseOperationResult.Import
 open PulseModelsImport
 
-let value = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_pointer"
+let value = PulseOperations.smart_pointer_value_field
 
 let value_access = Access.FieldAccess value
 

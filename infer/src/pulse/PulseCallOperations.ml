@@ -254,6 +254,27 @@ let is_by_value_owning_formal callee_attrs index formal_typ_opt =
       not (List.mem attrs.ProcAttributes.reference_formals index ~equal:Int.equal) )
 
 
+let default_delete = QualifiedCppName.Match.of_fuzzy_qual_names ["std::default_delete"]
+
+(** Is [typ] the formal type of a [std::unique_ptr] parameter with the default deleter? That deleter
+    is the one whose disposal is known: it deletes the managed pointer. A custom deleter may do
+    anything, nothing included. *)
+let is_unique_ptr_with_default_delete (typ : Typ.t) =
+  match typ.desc with
+  | Tptr
+      ( { desc=
+            Tstruct
+              (CppClass
+                 { name
+                 ; template_spec_info=
+                     Template {args= [_; TType {desc= Tstruct (CppClass {name= deleter})}]} } ) }
+      , Pk_lvalue_reference ) ->
+      QualifiedCppName.Match.match_qualifiers transfers_ownership_by_value name
+      && QualifiedCppName.Match.match_qualifiers default_delete deleter
+  | _ ->
+      false
+
+
 let matches_iter =
   QualifiedCppName.Match.of_fuzzy_qual_names
     [ "std::__detail::_Node_iterator"
@@ -501,6 +522,43 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
         havoc_actual_if_ptr ~index actual_typ None astate )
   in
+  (* An unknown constructor havocs only the object being constructed. A by-value [std::unique_ptr]
+     parameter with the default deleter still deletes what it manages when it is destroyed, unless
+     the constructor moved it elsewhere, whatever the body does: the pointer behind the model's
+     ownership edge is no longer this procedure's to free. Nothing else changes owner. What the
+     managed object reaches through its own fields stays allocated (a raw member is not deleted
+     with it), so no [OwnershipTransferred] is recorded either: callers would release everything
+     reachable from the argument, and the argument is a temporary of this procedure anyway. *)
+  let release_pointers_managed_by_constructor_params astate =
+    let release_if_managed_by_value_param index astate (((actual, _), _), (_, formal_typ)) =
+      if
+        is_unique_ptr_with_default_delete formal_typ
+        && is_by_value_owning_formal (Lazy.force callee_attrs) index (Some formal_typ)
+      then
+        match
+          Memory.find_edge_opt actual (Access.FieldAccess PulseOperations.smart_pointer_value_field)
+            astate
+          |> Option.bind ~f:(fun (field, _) -> Memory.find_edge_opt field Dereference astate)
+        with
+        | Some (managed, _) ->
+            AddressAttributes.remove_allocation_attr managed astate
+        | None ->
+            astate
+      else astate
+    in
+    match formals_opt with
+    | Some formals
+      when Config.pulse_havoc_arguments
+           && List.exists formals ~f:(fun (_, typ) -> is_unique_ptr_with_default_delete typ) -> (
+        let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+        match List.zip actuals formals with
+        | Ok actuals_formals ->
+            List.foldi actuals_formals ~init:astate ~f:release_if_managed_by_value_param
+        | Unequal_lengths ->
+            astate )
+    | _ ->
+        astate
+  in
   let forget_file_descriptors_owned_by_result astate =
     (* an object returned by the callee may own the descriptors passed to it, as with
        [BIO_new_socket(fd, BIO_CLOSE)], unlike raw memory such as the result of [mmap] *)
@@ -564,6 +622,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
          only *)
           let formal_opt = Option.bind formals_opt ~f:List.hd in
           havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
+          |> release_pointers_managed_by_constructor_params
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (

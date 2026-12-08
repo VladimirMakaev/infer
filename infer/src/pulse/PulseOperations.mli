@@ -49,6 +49,9 @@ end
 val pulse_model_type : Typ.name
 (** Struct type name of "__infer_pulse_model" *)
 
+val smart_pointer_value_field : Fieldname.t
+(** the field in which the models of smart pointers keep the managed pointer *)
+
 val invalidate_string_contents_proofs : AbductiveDomain.t -> AbductiveDomain.t
 
 module ModeledField : sig

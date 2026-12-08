@@ -104,4 +104,137 @@ void plain_leak_bad() { new Thing(); }
 // a non-const pointer escapes to a callee with no body: unchanged by this commit
 void mut_ptr_to_unknown_ok() { take_mut(new Thing()); }
 
+// ------------------------- constructors with no body -------------------------
+
+// none of these constructors has a body in this translation unit
+struct AdoptByValue {
+  explicit AdoptByValue(std::unique_ptr<Thing> t);
+};
+
+struct AdoptSecondByValue {
+  AdoptSecondByValue(int n, std::unique_ptr<Thing> t);
+};
+
+struct BorrowUniqueRefCtor {
+  explicit BorrowUniqueRefCtor(std::unique_ptr<Thing>& t);
+};
+
+struct StealUniqueRvalueRefCtor {
+  explicit StealUniqueRvalueRefCtor(std::unique_ptr<Thing>&& t);
+};
+
+struct BorrowConstCtor {
+  explicit BorrowConstCtor(const Thing* t);
+};
+
+struct TakeMutCtor {
+  explicit TakeMutCtor(Thing* t);
+};
+
+struct KeepAlive {
+  void operator()(Thing* t) const {}
+};
+
+struct AdoptKeptAlive {
+  explicit AdoptKeptAlive(std::unique_ptr<Thing, KeepAlive> t);
+};
+
+struct Box {
+  Thing* contents;
+};
+
+struct AdoptBox {
+  explicit AdoptBox(std::unique_ptr<Box> b);
+};
+
+struct InheritsAdopter : AdoptByValue {
+  using AdoptByValue::AdoptByValue;
+};
+
+// A by-value unique_ptr with the default deleter deletes the Thing when the parameter is destroyed,
+// whatever the constructor does with it.
+void ctor_sink_temporary_ok() { AdoptByValue a(std::unique_ptr<Thing>(new Thing())); }
+
+// a deleter that does not delete: the Thing leaks whatever the constructor does
+void ctor_sink_keep_alive_deleter_bad() {
+  AdoptKeptAlive a(std::unique_ptr<Thing, KeepAlive>(new Thing()));
+}
+
+// Deleting the Box does not delete what its raw member points to: that Thing still leaks.
+void ctor_sink_box_raw_member_bad() {
+  std::unique_ptr<Box> box(new Box());
+  box->contents = new Thing();
+  AdoptBox a(std::move(box));
+}
+
+void adopt_box(std::unique_ptr<Box> box) { AdoptBox a(std::move(box)); }
+
+void ctor_sink_box_raw_member_through_call_bad() {
+  std::unique_ptr<Box> box(new Box());
+  box->contents = new Thing();
+  adopt_box(std::move(box));
+}
+
+// KNOWN FALSE POSITIVE, still reported. The inheriting constructor is given a body that forwards
+// its own by-value parameter, the caller's object, to the base one, and the caller is never told
+// that the Thing was released there.
+void FP_ctor_inherited_sink_ok() { InheritsAdopter a(std::unique_ptr<Thing>(new Thing())); }
+
+void ctor_sink_moved_local_ok() {
+  std::unique_ptr<Thing> t(new Thing());
+  AdoptByValue a(std::move(t));
+}
+
+void ctor_sink_second_arg_ok() {
+  AdoptSecondByValue a(1, std::unique_ptr<Thing>(new Thing()));
+}
+
+struct HoldsAdopter {
+  AdoptByValue a;
+  HoldsAdopter() : a(std::unique_ptr<Thing>(new Thing())) {}
+};
+
+void ctor_sink_member_init_ok() { HoldsAdopter h; }
+
+// a reference parameter is not a transfer: the caller's local unique_ptr frees the Thing
+void ctor_borrow_ref_ok() {
+  std::unique_ptr<Thing> t(new Thing());
+  BorrowUniqueRefCtor b(t);
+}
+
+// KNOWN FALSE POSITIVE, still reported. A reference parameter is not a transfer, and the temporary
+// bound to it is never destroyed in the model, so nothing releases the Thing. The same call to a
+// function is silent only because the function havocs what the reference points to.
+void FP_ctor_steal_rvalue_ref_ok() {
+  StealUniqueRvalueRefCtor s(std::unique_ptr<Thing>(new Thing()));
+}
+
+// Only the pointer the argument manages changes owner: another allocation still leaks.
+int ctor_sink_then_leak_other_bad() {
+  Thing* other = new Thing();
+  AdoptByValue a(std::unique_ptr<Thing>(new Thing()));
+  return other->v;
+}
+
+// A raw pointer handed to a constructor with no body is still not taken to escape, whether it
+// points to const or not: only a by-value owner says who owns the Thing.
+void ctor_const_ptr_to_unknown_bad() { BorrowConstCtor b(new Thing()); }
+
+void ctor_mut_ptr_to_unknown_bad() { TakeMutCtor t(new Thing()); }
+
+// constructors with a body are analyzed as before
+struct DropsPtr {
+  explicit DropsPtr(Thing* t) {}
+};
+
+Thing* global_thing;
+
+struct StoresPtr {
+  explicit StoresPtr(Thing* t) { global_thing = t; }
+};
+
+void ctor_visible_drop_bad() { DropsPtr d(new Thing()); }
+
+void ctor_visible_store_ok() { StoresPtr s(new Thing()); }
+
 } // namespace unknown_call_ownership

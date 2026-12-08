@@ -229,6 +229,8 @@ end
 
 let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
 
+let smart_pointer_value_field = Fieldname.make pulse_model_type "__infer_backing_pointer"
+
 module ModeledField = struct
   let string_length = Fieldname.make pulse_model_type "__infer_model_string_length"
 
