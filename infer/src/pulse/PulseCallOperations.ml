@@ -1408,6 +1408,16 @@ let check_uninit_method ({InterproceduralAnalysis.tenv} as analysis_data) call_l
         ()
 
 
+(** The destructor of a trivially copyable class is trivial: it does nothing. When it has no body,
+    treating its call as unknown would havoc everything reachable from the object. A destructor
+    defaulted on its first declaration is such a destructor, and unlike an implicit one its call is
+    kept at the end of the object's scope. *)
+let is_trivial_destructor tenv callee_pname =
+  Procname.is_destructor callee_pname
+  && Option.exists (Procname.get_class_type_name callee_pname) ~f:(fun name ->
+      Tenv.is_trivially_copyable tenv (Typ.mk_struct name) )
+
+
 let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags astate non_disj_caller =
   let res, (non_disj, contradiction) =
@@ -1775,6 +1785,11 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         else (res, non_disj)
       in
       (res, non_disj, contradiction, resolution_status)
+  | Error UnknownProcedure
+    when is_trivial_destructor analysis_data.InterproceduralAnalysis.tenv callee_pname ->
+      L.d_printfln_escaped "%a is the trivial destructor of a trivially copyable class: no effect"
+        Procname.pp callee_pname ;
+      ([Ok (ContinueProgram astate)], non_disj_caller, None, `KnownCall)
   | Error no_summary ->
       (* no spec found for some reason (unknown function, ...) *)
       L.d_printfln_escaped "No spec found for %a: %a@\n" Procname.pp callee_pname

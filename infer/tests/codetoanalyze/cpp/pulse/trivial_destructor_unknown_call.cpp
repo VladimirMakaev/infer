@@ -7,14 +7,14 @@
 
 #include <map>
 
-// A destructor defaulted on its first declaration is trivial, so it has no body, but it is not
-// implicit, and its call is kept and treated as a call to an unknown function: everything
-// reachable from the destroyed object is havocked. An iterator that points back to its owner and
-// is returned by copy from the owner's lookups is destroyed after each lookup, so the owner's
-// fields are forgotten and the `it != end()` check no longer separates the end iterator from a
-// found one. Every dereference here goes through DocIter::operator*, a callee, and a past-end
-// iterator is not checked across a call, so the guarded _ok reads are silent, and so are the FN_
-// controls that do dereference the end iterator. A cross-call check must keep the _ok reads silent.
+// A destructor defaulted on its first declaration is trivial and has no body, but its call is kept.
+// DocIter's user copy constructor makes it not trivially copyable, so that call is still treated as
+// a call to an unknown function that havocs everything reachable from the destroyed object. An
+// iterator pointing back to its owner, returned by copy from the owner's lookups, is destroyed after
+// each lookup, so the owner's fields are forgotten and `it != end()` no longer separates the end
+// iterator from a found one. Every dereference goes through DocIter::operator*, a callee, and a
+// past-end iterator is not checked across a call, so the guarded _ok reads are silent, and so are
+// the FN_ controls that do dereference it. A cross-call check must keep the _ok reads silent.
 
 namespace trivial_destructor_unknown_call {
 
@@ -102,7 +102,8 @@ int FN_deref_on_end_branch_bad() {
   return 0;
 }
 
-// The same no-op on a plain holder: destroying it must not forget what it points to.
+// The same no-op on a plain holder, which is trivially copyable: destroying it must not forget what
+// it points to.
 struct Holder {
   int* target;
   ~Holder() = default;
@@ -114,7 +115,7 @@ struct Resetter {
   ~Resetter();
 };
 
-void FP_defaulted_destructor_keeps_pointee_ok() {
+void defaulted_destructor_keeps_pointee_ok() {
   int x = 0;
   { Holder holder{&x}; }
   if (x != 0) {
@@ -131,5 +132,21 @@ void unknown_destructor_may_write_pointee_bad() {
     *p = 1;
   }
 }
+
+// the holder's trivial destructor frees nothing, so the int leaks at the end of its scope
+void defaulted_destructor_leaks_pointee_bad() { Holder holder{new int(1)}; }
+
+void defaulted_destructor_pointee_deleted_ok() {
+  Holder holder{new int(1)};
+  delete holder.target;
+}
+
+struct FreeingHolder {
+  int* target;
+  ~FreeingHolder() { delete target; }
+};
+
+// control: a user destructor that frees the pointee
+void user_destructor_frees_pointee_ok() { FreeingHolder holder{new int(1)}; }
 
 } // namespace trivial_destructor_unknown_call
