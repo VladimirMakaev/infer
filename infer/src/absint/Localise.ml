@@ -94,14 +94,13 @@ let at_line_tag tags tag loc = "at " ^ line_tag_ tags tag loc
 
 let at_line tags loc = at_line_tag tags Tags.line loc
 
-let desc_condition_always_true_false i cond_str_opt loc =
+let desc_condition_always_true_false always cond_str_opt loc =
   let tags = Tags.create () in
   let value = match cond_str_opt with None -> "" | Some s -> s in
-  let tt_ff = if IntLit.iszero i then "false" else "true" in
   Tags.update tags Tags.value value ;
   let description =
-    Format.sprintf "Boolean condition %s is always %s %s"
+    Format.sprintf "Boolean condition%s is always %b %s"
       (if String.equal value "" then "" else " " ^ MF.monospaced_to_string value)
-      tt_ff (at_line tags loc)
+      always (at_line tags loc)
   in
   {no_desc with descriptions= [description]; tags= !tags}

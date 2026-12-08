@@ -41,4 +41,6 @@ val error_desc_get_dotty : error_desc -> string option
 
 (** Description functions for error messages *)
 
-val desc_condition_always_true_false : IntLit.t -> string option -> Location.t -> error_desc
+val desc_condition_always_true_false : bool -> string option -> Location.t -> error_desc
+(** [desc_condition_always_true_false value cond_str_opt loc]: the condition [cond_str_opt] at [loc]
+    always evaluates to [value] *)

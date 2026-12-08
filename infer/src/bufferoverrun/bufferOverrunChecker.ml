@@ -21,14 +21,13 @@ module Sem = BufferOverrunSemantics
 module Trace = BufferOverrunTrace
 
 module UnusedBranch = struct
-  type t = {node: CFG.Node.t; location: Location.t; condition: Exp.t; true_branch: bool}
+  type t = {node: CFG.Node.t; location: Location.t; true_branch: bool}
 
-  let report {InterproceduralAnalysis.proc_desc; err_log} {location; condition; true_branch} =
+  let report {InterproceduralAnalysis.proc_desc; err_log} {location; true_branch} =
     let desc =
-      let err_desc =
-        let i = match condition with Exp.Const (Const.Cint i) -> i | _ -> IntLit.zero in
-        Localise.desc_condition_always_true_false i None location
-      in
+      (* the prune of the branch never taken is on [true_branch]: the condition is always the other
+         way (on the false branch, the pruned expression is the negated condition) *)
+      let err_desc = Localise.desc_condition_always_true_false (not true_branch) None location in
       F.asprintf "%a" Localise.pp_error_desc err_desc
     in
     let issue_type =
@@ -100,8 +99,8 @@ let add_unreachable_code (cfg : CFG.t) (node : CFG.Node.t) instr rem_instrs (che
   match instr with
   | Sil.Prune (_, _, _, (Ik_land_lor | Ik_bexp)) ->
       checks
-  | Sil.Prune (condition, location, true_branch, _) ->
-      let unused_branch = UnusedBranch.{node; location; condition; true_branch} in
+  | Sil.Prune (_, location, true_branch, _) ->
+      let unused_branch = UnusedBranch.{node; location; true_branch} in
       {checks with unused_branches= unused_branch :: checks.unused_branches}
   (* special case for `exit` when we're at the end of a block / procedure *)
   | Sil.Call (_, Const (Cfun pname), _, _, _)

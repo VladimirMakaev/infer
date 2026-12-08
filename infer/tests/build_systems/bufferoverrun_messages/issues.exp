@@ -1,0 +1,5 @@
+build_systems/bufferoverrun_messages/conditions.c, condition_always_true_bad, 13, CONDITION_ALWAYS_TRUE, Boolean condition is always true at line 13, column 7.
+build_systems/bufferoverrun_messages/conditions.c, condition_always_false_bad, 23, CONDITION_ALWAYS_FALSE, Boolean condition is always false at line 23, column 7.
+build_systems/bufferoverrun_messages/conditions.c, negated_condition_always_true_bad, 32, CONDITION_ALWAYS_TRUE, Boolean condition is always true at line 32, column 9.
+build_systems/bufferoverrun_messages/conditions.c, negated_condition_always_false_bad, 41, CONDITION_ALWAYS_FALSE, Boolean condition is always false at line 41, column 9.
+build_systems/bufferoverrun_messages/conditions.c, loop_condition_always_true_bad, 50, CONDITION_ALWAYS_TRUE, Boolean condition is always true at line 50, column 10.
