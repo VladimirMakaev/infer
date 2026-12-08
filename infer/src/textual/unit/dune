@@ -7,7 +7,8 @@
  (name TextuallibTest)
  (flags
   (:standard -open IR -open Textuallib -open IStdlib -open IStd -open IBase))
- (libraries IStdlib Textuallib ocaml-compiler-libs.common)
+ (libraries IStdlib Textuallib ocaml-compiler-libs.common base_quickcheck
+  splittable_random)
  (preprocess
   (pps ppx_expect ppx_inline_test))
  (inline_tests
