@@ -51,6 +51,25 @@ double bit_cast_struct_to_scalar_ok() { return __builtin_bit_cast(double, psrc()
 // scalar in, struct out: SIL carries a struct as its address, so no load here
 Pair bit_cast_scalar_to_struct_ok() { return __builtin_bit_cast(Pair, src()); }
 
+// same size as Pair, with a field Pair does not have
+struct Word {
+  unsigned long long w;
+};
+
+// struct in, struct out of another type: the result is a Word, so reading its only field reads
+// the bits of the Pair operand
+unsigned long long bit_cast_struct_to_struct_ok() {
+  Word word = __builtin_bit_cast(Word, psrc());
+  return word.w;
+}
+
+// the same with a named operand
+unsigned long long bit_cast_local_struct_to_struct_ok() {
+  Pair p = psrc();
+  Word word = __builtin_bit_cast(Word, p);
+  return word.w;
+}
+
 // chained, the way the intrinsics chain them
 double bit_cast_chained_ok() {
   return __builtin_bit_cast(double,
@@ -79,6 +98,12 @@ long address_of_local_as_integer_bad() {
 
 long address_of_temporary_as_integer_bad() {
   return (long)&(const int&)42;
+}
+
+// the struct a struct-to-struct bit_cast produces is still a local object
+const Word* address_of_bit_cast_struct_bad() {
+  Word word = __builtin_bit_cast(Word, psrc());
+  return &word;
 }
 
 } // namespace builtin_bit_cast

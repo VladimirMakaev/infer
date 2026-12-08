@@ -658,10 +658,12 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
        as its address, so a bit_cast whose result is a struct keeps the address, but one whose
        result is a scalar must load -- including when the operand is a struct, which is the
        [struct -> double] shape. Keying this on the operand's type instead would leave a struct
-       address standing in for a scalar, which is the bug this case exists to fix. *)
+       address standing in for a scalar, which is the bug this case exists to fix. The address kept
+       for a struct result is typed as the TARGET, as [BitCast] does: in [struct A -> struct B]
+       the consumer reads [B]'s fields, not [A]'s. *)
     match cast_typ with
     | {Typ.desc= Tstruct _} ->
-        ([], exp_typ)
+        ([], (exp, cast_typ))
     | _ ->
         let instr, deref_exp = dereference_var_sil (exp, cast_typ) sil_loc in
         ([instr], (deref_exp, cast_typ)) )
