@@ -2974,21 +2974,22 @@ module ModuleBridge = struct
           declare_objc_names () )
       in
       declare_objc_names () ) ;
+    (* the procedures the module defines or declares so far *)
+    let known_names () =
+      TextualDecls.fold_procdecls env
+        ~init:
+          (List.fold decls ~init:IString.Set.empty ~f:(fun known decl ->
+               match[@warning "-fragile-match"] decl with
+               | Proc (pdesc : ProcDesc.t) ->
+                   IString.Set.add (name_of pdesc.procdecl) known
+               | _ ->
+                   known ) )
+        ~f:(fun known procdecl -> IString.Set.add (name_of procdecl) known)
+    in
     (* the bodiless destructors and constructors of a class the module declares and its tenv entry
        lists (see [bodiless_members]), unless the module already declares or defines them *)
     ( if Lang.is_c lang && not (List.is_empty bodiless) then
-        let known =
-          TextualDecls.fold_procdecls env
-            ~init:
-              (List.fold decls ~init:IString.Set.empty ~f:(fun known decl ->
-                   match[@warning "-fragile-match"] decl with
-                   | Proc (pdesc : ProcDesc.t) ->
-                       IString.Set.add (name_of pdesc.procdecl) known
-                   | _ ->
-                       known ) )
-            ~f:(fun known procdecl -> IString.Set.add (name_of procdecl) known)
-          |> ref
-        in
+        let known = ref (known_names ()) in
         let is_listed class_name pname =
           match Tenv.lookup tenv class_name with
           | Some {SilStruct.methods} ->
@@ -3017,6 +3018,48 @@ module ModuleBridge = struct
                 | exception Unsupported _ ->
                     () )
             | Block _ | C _ | CSharp _ | Erlang _ | Hack _ | Java _ | Python _ | Rust _ | Swift _ ->
+                () ) ) ;
+    (* clang lists every method of a class in its tenv entry, but records attributes only for those
+       it translates or that are called. The analyses find a class's destructor from the class
+       (Tenv.find_cpp_destructor: [delete] and std::optional's destructor call it, and a
+       std::unique_ptr's is a model), so a class the module declares lists its destructor too: one
+       not declared yet has no attributes, and is declared [.stored = "none"]: the reader lists it among
+       the class's methods, as every C++ declaration, and gives it no attributes, as natively. A destructor's only formal is [this]. *)
+    ( if Lang.is_c lang then
+        let known = ref (known_names ()) in
+        let scratch = Cfg.create () in
+        (* the class names first: Tenv.find_cpp_destructor looks the tenv up, which [Tenv.fold]
+           holds *)
+        Tenv.fold tenv ~init:[] ~f:(fun class_name _ classes -> class_name :: classes)
+        |> List.sort ~compare:SilTyp.Name.compare
+        |> List.iter ~f:(fun class_name ->
+            match TypeNameBridge.of_sil class_name with
+            | tname when Option.is_some (TextualDecls.get_struct env tname) -> (
+              match Tenv.find_cpp_destructor tenv class_name with
+              | Some destructor when not (SilProcname.Hash.mem scratch destructor) ->
+                  let attrs =
+                    { (ProcAttributes.default
+                         (Option.value sil_source_file ~default:(SilSourceFile.invalid __FILE__))
+                         destructor )
+                      with
+                      formals=
+                        [ ( Mangled.from_string "this"
+                          , SilTyp.mk_ptr (SilTyp.mk_struct class_name)
+                          , Annot.Item.empty ) ] }
+                  in
+                  let pdesc = Cfg.create_proc_desc scratch attrs in
+                  Option.iter (declaration_of pdesc) ~f:(fun (procdecl : ProcDecl.t) ->
+                      if not (IString.Set.mem (name_of procdecl) !known) then (
+                        known := IString.Set.add (name_of procdecl) !known ;
+                        TextualDecls.declare_proc env
+                          (Decl
+                             {procdecl with attributes= Attr.mk_stored_none :: procdecl.attributes}
+                          ) ) )
+              | _ ->
+                  () )
+            | _ ->
+                ()
+            | exception Unsupported _ ->
                 () ) ) ;
     let globals =
       TextualDecls.fold_globals env ~init:[] ~f:(fun acc _ pvar -> Global pvar :: acc)

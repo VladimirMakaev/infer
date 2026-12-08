@@ -1,0 +1,163 @@
+//
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// The Textual export of a C++ file (trivial_destructor.cpp) whose objects are deleted. The
+// destructors of both deleted classes are trivial, and clang translates no body for them:
+// RoundtripPod's has attributes, _IO_FILE's has none and is declared with .stored = "none". Both
+// are found as their class's destructor. Calling either would be an unknown call that releases
+// what the object points to, so the deleted FILE, which is never closed, and the int a deleted
+// RoundtripPod points to are reported leaked only because the destructor of a trivially copyable
+// class is not called, as natively.
+//
+// void roundtrip_delete_fopen_file_bad(const char* path) {
+//   FILE* f = fopen(path, "r");
+//   delete f;
+// }
+// void roundtrip_delete_pod_leaks_member_bad() { delete new RoundtripPod{new int(1)}; }
+
+.source_language = "C" @?
+
+.source_file = "trivial_destructor.cpp" @?
+
+declare __delete(...) : void
+
+declare __new(...) : *void
+
+declare fclose(__stream: *_IO_FILE) : int
+
+declare fopen(__filename: .const_pointee *.constant int<char>, __modes: .const_pointee *.constant int<char>) : *_IO_FILE
+
+declare .plain_name = "~RoundtripPod" .implicit .access = "public" RoundtripPod.`~RoundtripPod(13008726341085440894)`(this: *RoundtripPod) : void
+
+declare .stored = "none" .plain_name = "~_IO_FILE" _IO_FILE.`~_IO_FILE(11328369540700570543)`(this: *_IO_FILE) : void
+
+type RoundtripPod = .annot = "Cpp-Class" .annot = "__infer_dense_scalar_layout" .trivially_copyable {
+p: *int}
+
+type _IO_FILE = .annot = "Cpp-Class" .source_file = "/usr/include/bits/types/struct_FILE.h" .trivially_copyable {
+_flags: int; _IO_read_ptr: *int<char>; _IO_read_end: *int<char>;
+_IO_read_base: *int<char>; _IO_write_base: *int<char>;
+_IO_write_ptr: *int<char>; _IO_write_end: *int<char>;
+_IO_buf_base: *int<char>; _IO_buf_end: *int<char>; _IO_save_base: *int<char>;
+_IO_backup_base: *int<char>; _IO_save_end: *int<char>; _markers: *_IO_marker;
+_chain: *_IO_FILE; _fileno: int; _flags2: int; _old_offset: int<long>;
+_cur_column: int<unsigned short>; _vtable_offset: int<signed char>;
+_shortbuf: int<char>[1]; _lock: *void; _offset: int<long>;
+_codecvt: *_IO_codecvt; _wide_data: *_IO_wide_data; _freeres_list: *_IO_FILE;
+_freeres_buf: *void; __pad5: int<unsigned long>; _mode: int;
+_unused2: int<char>[20]}
+
+define .plain_name = "roundtrip_fclose_fopen_file_ok" `roundtrip_fclose_fopen_file_ok{16815443077888912660}`(path: .const_pointee *.constant int<char>) : void { @[17:1]
+  local `f{4e046805095cef8bb297aa1c92009628}`: *_IO_FILE
+  #node_9 .stmt = "DeclStmt": @[18:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`f{4e046805095cef8bb297aa1c92009628}`, <*_IO_FILE>) @[18:3]
+      n5:*.constant int<char> = load &path @[18:19]
+      n6 = fopen(n5, "r") @[18:13]
+      store &`f{4e046805095cef8bb297aa1c92009628}` <- n6:*_IO_FILE @[18:3]
+      jmp node_5 @[18:3]
+
+  #node_3 .join: @[19:3]
+      jmp node_4 @[19:3]
+
+  #node_4 .stmt = "BetweenJoinAndExit": @[19:3]
+      ret null @[19:3]
+
+  #node_5 .stmt = "BinaryOperatorStmt", "NE": @[19:7]
+      n0:*_IO_FILE = load &`f{4e046805095cef8bb297aa1c92009628}` @[19:7]
+      jmp node_6, node_7 @[19:7]
+
+  #node_6: @[19:7]
+      prune __sil_ne(n0, null) @[19:7]
+      jmp node_8 @[19:7]
+
+  #node_8 .stmt = "Call", "_fun_fclose": @[20:5]
+      n1:*_IO_FILE = load &`f{4e046805095cef8bb297aa1c92009628}` @[20:12]
+      n2 = fclose(n1) @[20:5]
+      jmp node_3 @[20:5]
+
+  #node_7: @[19:7]
+      prune .false __sil_lnot(__sil_ne(n0, null)) @[19:7]
+      jmp node_3 @[19:7]
+
+} @[22:1]
+
+define .plain_name = "roundtrip_delete_pod_leaks_member_bad" `roundtrip_delete_pod_leaks_member_bad{2819619025825545249}`() : void { @[28:1]
+  #node_3 .stmt = "CXXNewExpr": @[29:10]
+      n0 = __sil_allocate(<RoundtripPod>) @[29:10]
+      jmp node_4 @[29:10]
+
+  #node_4 .stmt = "CXXNewExpr": @[29:27]
+      n1 = __new(__sil_sizeof(<int>, 4) : int<unsigned long>) @[29:27]
+      jmp node_5 @[29:27]
+
+  #node_5 .stmt = "CXXNewExpr": @[29:27]
+      store n1 <- 1:int @[29:27]
+      jmp node_6 @[29:27]
+
+  #node_6 .stmt = "CXXNewExpr": @[29:10]
+      store n0.RoundtripPod.p <- n1:*int @[29:26]
+      jmp node_7 @[29:26]
+
+  #node_7 .stmt = "Call", "delete": @[29:3]
+      n2 = __delete(n0 : *RoundtripPod) @[29:3]
+      ret null @[29:3]
+
+} @[30:1]
+
+define .plain_name = "roundtrip_delete_pod_and_member_ok" `roundtrip_delete_pod_and_member_ok{3611126049884178594}`() : void { @[32:1]
+  local `o{ede59111f7377e9aa83d714791f673f9}`: *RoundtripPod
+  #node_9 .stmt = "DeclStmt": @[33:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`o{ede59111f7377e9aa83d714791f673f9}`, <*RoundtripPod>) @[33:3]
+      jmp node_5 @[33:3]
+
+  #node_3 .stmt = "Call", "delete": @[35:3]
+      n0:*RoundtripPod = load &`o{ede59111f7377e9aa83d714791f673f9}` @[35:10]
+      n1 = __delete(n0) @[35:3]
+      ret null @[35:3]
+
+  #node_4 .stmt = "Call", "delete": @[34:3]
+      n2:*RoundtripPod = load &`o{ede59111f7377e9aa83d714791f673f9}` @[34:10]
+      n3:*int = load n2.RoundtripPod.p @[34:10]
+      n4 = __delete(n3) @[34:3]
+      jmp node_3 @[34:3]
+
+  #node_5 .stmt = "CXXNewExpr": @[33:21]
+      n5 = __sil_allocate(<RoundtripPod>) @[33:21]
+      jmp node_6 @[33:21]
+
+  #node_6 .stmt = "CXXNewExpr": @[33:38]
+      n6 = __new(__sil_sizeof(<int>, 4) : int<unsigned long>) @[33:38]
+      jmp node_7 @[33:38]
+
+  #node_7 .stmt = "CXXNewExpr": @[33:38]
+      store n6 <- 1:int @[33:38]
+      jmp node_8 @[33:38]
+
+  #node_8 .stmt = "CXXNewExpr": @[33:21]
+      store n5.RoundtripPod.p <- n6:*int @[33:37]
+      jmp node_10 @[33:37]
+
+  #node_10 .stmt = "DeclStmt": @[33:3]
+      store &`o{ede59111f7377e9aa83d714791f673f9}` <- n5:*RoundtripPod @[33:3]
+      jmp node_4 @[33:3]
+
+} @[36:1]
+
+define .plain_name = "roundtrip_delete_fopen_file_bad" `roundtrip_delete_fopen_file_bad{8902969104863458065}`(path: .const_pointee *.constant int<char>) : void { @[12:1]
+  local `f{04ad9a08c3d197da75e27f3c3f079f93}`: *_IO_FILE
+  #node_4 .stmt = "DeclStmt": @[13:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`f{04ad9a08c3d197da75e27f3c3f079f93}`, <*_IO_FILE>) @[13:3]
+      n2:*.constant int<char> = load &path @[13:19]
+      n3 = fopen(n2, "r") @[13:13]
+      store &`f{04ad9a08c3d197da75e27f3c3f079f93}` <- n3:*_IO_FILE @[13:3]
+      jmp node_3 @[13:3]
+
+  #node_3 .stmt = "Call", "delete": @[14:3]
+      n0:*_IO_FILE = load &`f{04ad9a08c3d197da75e27f3c3f079f93}` @[14:10]
+      n1 = __delete(n0) @[14:3]
+      ret null @[14:3]
+
+} @[15:1]

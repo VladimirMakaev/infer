@@ -550,6 +550,8 @@ module Attr : sig
 
   val is_member : t -> bool
 
+  val is_stored_none : t -> bool
+
   val is_union : t -> bool
 
   val is_trivially_copyable : t -> bool
@@ -617,6 +619,10 @@ module Attr : sig
   val mk_member : t
   (** [.member] on a Java declaration: the method is one of its class's (a call site may declare its
       callee by the class of the receiver instead) *)
+
+  val mk_stored_none : t
+  (** [.stored = "none"] on a declaration, in any language: the procedure has no procdesc and no
+      attributes, as a method that clang lists in its class but records nothing for *)
 
   val mk_union : t
   (** [.kind = "union"] on a C/C++ type declaration: the type is a union, not a struct *)

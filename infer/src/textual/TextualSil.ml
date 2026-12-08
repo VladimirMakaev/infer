@@ -3144,8 +3144,11 @@ module ProcDescBridge = struct
      clang frontend does for the procedures a file calls but does not define; callers' analyses read
      these facts. In a C module so does every other declaration, as clang records every callee, except
      one naming a SIL builtin, which has no procdesc natively. With [attributes_only], one that no
-     procedure of the module calls goes there instead (see [ModuleBridge.to_sil]). *)
+     procedure of the module calls goes there instead (see [ModuleBridge.to_sil]). A declaration
+     with [.stored = "none"] gets none, in any language: a method clang lists in its class but records no
+     attributes for. *)
   let declaration_to_sil ~called ?attributes_only lang decls_env cfgs (procdecl : ProcDecl.t) =
+    let stored_none = List.exists procdecl.attributes ~f:Attr.is_stored_none in
     let reference_formals, const_formals, unused_formals = formal_flags lang procdecl in
     let has_facts () =
       Lang.is_c lang
@@ -3170,7 +3173,7 @@ module ProcDescBridge = struct
       || (not (List.is_empty unused_formals))
       || has_facts ()
     in
-    if says_more || Lang.is_c lang then
+    if (not stored_none) && (says_more || Lang.is_c lang) then
       let sourcefile = TextualDecls.source_file decls_env in
       let definition_loc = LocationBridge.to_sil sourcefile procdecl.qualified_name.name.loc in
       let names =
@@ -3293,11 +3296,13 @@ module ProcDescBridge = struct
   (* clang stores the attributes of a declared C function, and the Java frontend those of a callee
      it finds on the classpath; the analyses read the annotations of a declared callee from them
      (Pulse its nullability, RacerD and starvation its threading annotations): a declaration with
-     [.annot] attributes is read back as an undefined procedure carrying them *)
+     [.annot] attributes is read back as an undefined procedure carrying them, unless it has
+     [.stored = "none"] *)
   let annotated_declaration_to_sil lang decls_env cfgs (procdecl : ProcDecl.t) =
     let formals_types = Option.value procdecl.formals_types ~default:[] in
     if
       (Lang.is_c lang || Lang.equal lang Java)
+      && (not (List.exists procdecl.attributes ~f:Attr.is_stored_none))
       && List.exists (procdecl.result_type :: formals_types)
            ~f:(fun ({attributes} : Typ.annotated) ->
              List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
