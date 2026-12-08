@@ -1104,8 +1104,12 @@ module ConditionVariable = struct
       to the predicate. A captured object stays allocated, as the predicate still reads it, unless a
       captured object points to it, directly or not: that object may own it, and the havoc drops the
       reference. [this] is captured by reference, as the address of the [this] variable, which
-      cannot be re-bound: we start from the object it points to and keep the variable. *)
-  let havoc_predicate_state ~desc hist pred astate =
+      cannot be re-bound: we start from the object it points to and keep the variable.
+
+      [written_by_other_thread] is given when the released lock may be one that a caller holds: the
+      caller may rely on it to keep these objects and their owners stable, so it is recorded on each
+      captured object, and nothing reachable from them looks unchanged across the call. *)
+  let havoc_predicate_state ~desc ?written_by_other_thread hist pred astate =
     let closure = Memory.find_edge_opt pred Dereference astate |> Option.map ~f:fst in
     let kept, roots =
       List.fold (pred :: Option.to_list closure) ~init:(AbstractValue.Set.empty, [])
@@ -1143,8 +1147,12 @@ module ConditionVariable = struct
     in
     let astate =
       List.fold roots ~init:astate ~f:(fun astate root ->
-          AbductiveDomain.apply_unknown_effect ~havoc_filter hist root astate
-          |> AddressAttributes.add_one root unknown_effect )
+          let astate =
+            AbductiveDomain.apply_unknown_effect ~havoc_filter hist root astate
+            |> AddressAttributes.add_one root unknown_effect
+          in
+          Option.fold written_by_other_thread ~init:astate ~f:(fun astate attr ->
+              AddressAttributes.add_one root attr astate ) )
     in
     List.fold allocations ~init:astate ~f:(fun astate (root, allocated) ->
         AddressAttributes.add_one root allocated astate )
@@ -1215,7 +1223,8 @@ module ConditionVariable = struct
       is false, other threads may change what it reads while the lock is released, so we havoc that
       state and assume that [pred()] holds afterwards. The other overloads return the last value of
       [pred()] instead, as they can stop waiting (on timeout or stop request) at any point. *)
-  let wait_with_predicate ~desc ~returns_pred_value lock pred : model =
+  let wait_with_predicate ~desc ~returns_pred_value {FuncArg.arg_payload= lock; typ= lock_typ} pred
+      : model =
    fun ({path; location; ret= ret_id, _} as model_data) astate non_disj ->
     let hist = Hist.single_call path location desc in
     (* releasing and re-acquiring the lock writes to it, even though its state does not change *)
@@ -1226,8 +1235,38 @@ module ConditionVariable = struct
     in
     let continue = List.map ~f:Basic.map_continue in
     let outcomes holds fails = continue holds @ if returns_pred_value then continue fails else [] in
-    let wake_up astate non_disj =
-      let astate = havoc_predicate_state ~desc hist (fst pred.FuncArg.arg_payload) astate in
+    let other_threads =
+      Attribute.WrittenByOtherThread
+        (path.PathContext.timestamp, Trace.Immediate {location; history= hist})
+    in
+    let rec wake_up astate non_disj =
+      bind_sat_result non_disj
+        (Sat (PulseModelsLocks.acquired_state path location ~typ:lock_typ lock astate))
+        (fun (astate, state) ->
+          match state with
+          | `Acquired ->
+              wake_up_with None astate non_disj
+          | `NotAcquired ->
+              wake_up_with (Some other_threads) astate non_disj
+          | `Unknown mark ->
+              (* the lock comes from the caller, which may have acquired it: split on the mark, so
+                 that only the outcome without the attribute applies to such callers *)
+              let acquired = PulseArithmetic.prune_eq_one mark astate in
+              let not_acquired =
+                PulseArithmetic.prune_binop ~negated:true Eq
+                  (PulseArithmetic.AbstractValueOperand mark)
+                  (PulseArithmetic.ConstOperand (Cint IntLit.one)) astate
+              in
+              NonDisjDomain.bind
+                ([(None, acquired); (Some other_threads, not_acquired)], non_disj)
+                ~f:(fun (written_by_other_thread, pruned) non_disj ->
+                  bind_sat_result non_disj pruned (fun astate ->
+                      wake_up_with written_by_other_thread astate non_disj ) ) )
+    and wake_up_with written_by_other_thread astate non_disj =
+      let astate =
+        havoc_predicate_state ~desc ?written_by_other_thread hist (fst pred.FuncArg.arg_payload)
+          astate
+      in
       let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
       match call_predicate pred model_data astate non_disj with
       | None ->
@@ -5453,20 +5492,20 @@ let condition_variable_matchers =
       ~desc:(Printf.sprintf "std::%s::%s()" cv meth)
   in
   let any = "condition_variable_any" in
+  (* [condition_variable] waits on a [std::unique_lock], [condition_variable_any] on any lockable *)
   let stop_token_matchers =
-    [ -"std" &:: any &:: "wait" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
-      $--> wait any "wait"
-    ; -"std" &:: any &:: "wait_for" $ any_arg $+ capt_arg_payload $+ any_arg $+ any_arg $+ capt_arg
+    [ -"std" &:: any &:: "wait" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg $--> wait any "wait"
+    ; -"std" &:: any &:: "wait_for" $ any_arg $+ capt_arg $+ any_arg $+ any_arg $+ capt_arg
       $--> wait any "wait_for"
-    ; -"std" &:: any &:: "wait_until" $ any_arg $+ capt_arg_payload $+ any_arg $+ any_arg
-      $+ capt_arg $--> wait any "wait_until" ]
+    ; -"std" &:: any &:: "wait_until" $ any_arg $+ capt_arg $+ any_arg $+ any_arg $+ capt_arg
+      $--> wait any "wait_until" ]
   in
-  List.concat_map ["condition_variable"; any] ~f:(fun cv ->
-      [ -"std" &:: cv &:: "wait" $ any_arg $+ capt_arg_payload $+ capt_arg
+  List.concat_map [any; "condition_variable"] ~f:(fun cv ->
+      [ -"std" &:: cv &:: "wait" $ any_arg $+ capt_arg $+ capt_arg
         $--> wait cv "wait" ~returns_pred_value:false
-      ; -"std" &:: cv &:: "wait_for" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
+      ; -"std" &:: cv &:: "wait_for" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg
         $--> wait cv "wait_for"
-      ; -"std" &:: cv &:: "wait_until" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
+      ; -"std" &:: cv &:: "wait_until" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg
         $--> wait cv "wait_until" ] )
   @ stop_token_matchers
 

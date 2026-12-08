@@ -797,6 +797,10 @@ module Internal = struct
       BaseAddressAttributes.get_written_to addr (astate.post :> base_domain).attrs
 
 
+    let get_written_by_other_thread addr astate =
+      BaseAddressAttributes.get_written_by_other_thread addr (astate.post :> base_domain).attrs
+
+
     let is_copied_from_unmovable_source addr astate =
       BaseAddressAttributes.is_copied_from_unmovable_source addr (astate.post :> base_domain).attrs
 
@@ -3642,6 +3646,10 @@ module AddressAttributes = struct
 
 
   let get_written_to v astate = SafeAttributes.get_written_to (CanonValue.canon' astate v) astate
+
+  let get_written_by_other_thread v astate =
+    SafeAttributes.get_written_by_other_thread (CanonValue.canon' astate v) astate
+
 
   let is_copied_from_unmovable_source v astate =
     SafeAttributes.is_copied_from_unmovable_source (CanonValue.canon' astate v) astate

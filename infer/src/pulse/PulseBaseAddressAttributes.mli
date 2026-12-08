@@ -109,6 +109,8 @@ module type S = sig
 
   val get_written_to : key -> t -> (Timestamp.t * Trace.t) option
 
+  val get_written_by_other_thread : key -> t -> (Timestamp.t * Trace.t) option
+
   val std_vector_reserve : key -> t -> t
 
   val is_java_resource_released : key -> t -> bool

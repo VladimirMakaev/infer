@@ -61,6 +61,9 @@ module ModeledField : sig
   val string_contents_unknown : Fieldname.t
   (** Model-only uncertainty after character references escape. *)
 
+  val lock_acquired : Fieldname.t
+  (** Model-only state of a [std::unique_lock] or [std::shared_lock], see [PulseModelsLocks] *)
+
   val vector_search_index : Fieldname.t
 
   val internal_ref_count : Fieldname.t

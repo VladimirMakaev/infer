@@ -1726,13 +1726,20 @@ module PulseTransferFunctions = struct
           in
           ([result], non_disj, `UnknownCall)
       | NoModel ->
+          (* the lock() and unlock() of a lockable that no model covers lock it all the same *)
+          let after_lock_call =
+            PulseModelsLocks.after_lockable_method_call tenv path call_loc callee_pname
+              (List.map func_args ~f:(FuncArg.map_payload ~f:ValueOrigin.addr_hist))
+              ~ret astate
+          in
           PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse interproc call" ())) ;
-          let r =
+          let ((res, non_disj, is_known_call) as r) =
             interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
               ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
-          r
+          Option.value_map after_lock_call ~default:r ~f:(fun after ->
+              (List.take (after res) disjunct_limit, non_disj, is_known_call) )
     in
     ( if Config.pulse_test_observability then
         let route, reason =

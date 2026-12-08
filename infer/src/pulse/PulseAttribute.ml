@@ -354,6 +354,9 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | WrittenByOtherThread of Timestamp.t * Trace.t
+      (* Written by other threads during a wait that released a lock the procedure had not
+         acquired itself. Not a write by the procedure; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -453,6 +456,8 @@ module Attribute = struct
   let used_as_branch_cond_rank = Variants.usedasbranchcond.rank
 
   let written_to_rank = Variants.writtento.rank
+
+  let written_by_other_thread_rank = Variants.writtenbyotherthread.rank
 
   let pp f attribute =
     let pp_string_if_debug string fmt =
@@ -593,6 +598,11 @@ module Attribute = struct
           (timestamp :> int)
           (Trace.pp ~pp_immediate:(pp_string_if_debug "mutation"))
           trace
+    | WrittenByOtherThread (timestamp, trace) ->
+        F.fprintf f "WrittenByOtherThread (%d, %a)"
+          (timestamp :> int)
+          (Trace.pp ~pp_immediate:(pp_string_if_debug "wait"))
+          trace
 
 
   let is_suitable_for_pre = function
@@ -648,6 +658,7 @@ module Attribute = struct
     | CppLifetimeBegun
     | UnknownEffect _
     | UnreachableAt _
+    | WrittenByOtherThread _
     | WrittenTo _ ->
         false
 
@@ -707,6 +718,7 @@ module Attribute = struct
     | OwnershipTransferred _
     | CppLifetimeBegun
     | UnknownEffect _
+    | WrittenByOtherThread _
     | WrittenTo _ ->
         true
 
@@ -769,6 +781,7 @@ module Attribute = struct
     | UnreachableAt _
     | UsedAsBranchCond _
     | FailureOutcome _
+    | WrittenByOtherThread _
     | WrittenTo _ ->
         Some attr
 
@@ -864,6 +877,8 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
+    | WrittenByOtherThread (_timestamp, trace) ->
+        WrittenByOtherThread (timestamp, add_call_to_trace trace)
     | CopiedInto _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
@@ -1036,6 +1051,7 @@ module Attribute = struct
       | UnreachableAt _
       | UsedAsBranchCond _
       | FailureOutcome _
+      | WrittenByOtherThread _
       | WrittenTo _ ) as attr ->
         Some attr
 
@@ -1130,7 +1146,7 @@ module Attributes = struct
             update (FailureOutcome (FailureOriginSet.union_capped new_origins existing)) attrs
       | UnknownEffect _ when Option.is_some (find_rank attrs Attribute.std_vector_capacity_rank) ->
           add (update (StdVectorCapacity None) attrs) value
-      | Invalid (OptionalEmpty, _) | WrittenTo _ | StdVectorCapacity _ ->
+      | Invalid (OptionalEmpty, _) | WrittenTo _ | WrittenByOtherThread _ | StdVectorCapacity _ ->
           update value attrs
       | MustBeValid (_, _, Some Invalidation.FileDescriptorRelease)
         when Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
@@ -1258,6 +1274,11 @@ module Attributes = struct
   let get_written_to =
     get_by_rank Attribute.written_to_rank ~dest:(function[@warning "-partial-match"]
         | WrittenTo (timestamp, trace) -> (timestamp, trace) )
+
+
+  let get_written_by_other_thread =
+    get_by_rank Attribute.written_by_other_thread_rank ~dest:(function[@warning "-partial-match"]
+        | WrittenByOtherThread (timestamp, trace) -> (timestamp, trace) )
 
 
   let get_closure_proc_name =
