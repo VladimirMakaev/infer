@@ -714,7 +714,7 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     | None ->
         Ok (ExceptionRaised astate)
   in
-  let map_call_result callee_summary ~f =
+  let map_call_result ?callee_reports_invalid_access callee_summary ~f =
     let callee_summary =
       (* the reads of the fields of the source object are copies, not uses, of their values *)
       match (implicit_copy, formals) with
@@ -753,7 +753,7 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     in
     let sat_unsat, contradiction =
       PulseInterproc.apply_summary analysis_data path ~callee_proc_name call_loc ~callee_summary
-        ~source_actuals ~captured_formals ~captured_actuals ~formals
+        ~source_actuals ?callee_reports_invalid_access ~captured_formals ~captured_actuals ~formals
         ~actuals:(trim_actuals_if_var_arg (Some callee_proc_name) ~actuals ~formals)
         astate
     in
@@ -823,7 +823,17 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
           Sat (copy_to_caller_return_variable astate return_val_opt) )
   | Stopped exec ->
       let astate = ExecutionDomain.summary_of_stopped_execution exec in
-      map_call_result astate ~f:(fun _return_val_opt (subst, hist_map) astate_post_call ->
+      let callee_reports_invalid_access =
+        match exec with
+        | AbortProgram {diagnostic} ->
+            (* only an issue the callee reported itself; a latent one can stay latent in this
+               caller, and then nothing reports it *)
+            PulseReport.is_reported_invalid_access tenv callee_proc_name diagnostic
+        | _ ->
+            false
+      in
+      map_call_result ~callee_reports_invalid_access astate
+        ~f:(fun _return_val_opt (subst, hist_map) astate_post_call ->
           let** astate_summary =
             let open SatUnsat.Import in
             AbductiveDomain.Summary.of_post

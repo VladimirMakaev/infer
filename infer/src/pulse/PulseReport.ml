@@ -784,18 +784,32 @@ let should_skip_reporting_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr
   && is_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr_dereference jn
 
 
-let is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_without_invalidation
+let is_suppressed tenv proc_name ~is_nullptr_dereference ~is_constant_deref_without_invalidation
     ~is_optional_empty =
   if is_constant_deref_without_invalidation then (
     L.d_printfln ~color:Red
       "Dropping error: constant dereference with no invalidation in the access trace" ;
     true )
   else
-    match Procdesc.get_proc_name proc_desc with
+    match (proc_name : Procname.t) with
     | Procname.Java jn when is_nullptr_dereference ->
         should_skip_reporting_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr_dereference jn
     | pname ->
         Procname.is_cpp_lambda pname && is_optional_empty
+
+
+let is_reported_invalid_access tenv proc_name (diagnostic : Diagnostic.t) =
+  match diagnostic with
+  | AccessToInvalidAddress _ ->
+      (Diagnostic.get_issue_type ~latent:false diagnostic).IssueType.enabled
+      && (not (is_optional_empty diagnostic))
+      && not
+           (is_suppressed tenv proc_name ~is_nullptr_dereference:true
+              ~is_constant_deref_without_invalidation:
+                (is_constant_deref_without_invalidation_diagnostic diagnostic)
+              ~is_optional_empty:false )
+  | _ ->
+      false
 
 
 let summary_of_error_post proc_desc location mk_error astate =
@@ -841,8 +855,10 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
         is_constant_deref_without_invalidation invalidation access_trace
       in
       let is_suppressed =
-        is_suppressed tenv proc_desc ~is_nullptr_dereference:true
-          ~is_constant_deref_without_invalidation ~is_optional_empty:false
+        is_suppressed tenv
+          (Procdesc.get_proc_name proc_desc)
+          ~is_nullptr_dereference:true ~is_constant_deref_without_invalidation
+          ~is_optional_empty:false
       in
       if is_suppressed then L.d_printfln "suppressed error" ;
       if Config.pulse_report_latent_issues then
@@ -871,8 +887,9 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
       in
       let is_optional_empty = is_optional_empty diagnostic in
       let is_suppressed =
-        is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_without_invalidation
-          ~is_optional_empty
+        is_suppressed tenv
+          (Procdesc.get_proc_name proc_desc)
+          ~is_nullptr_dereference ~is_constant_deref_without_invalidation ~is_optional_empty
       in
       match LatentIssue.should_report summary diagnostic with
       | `ReportNow -> (

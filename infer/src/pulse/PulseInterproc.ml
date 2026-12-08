@@ -1549,7 +1549,8 @@ let decompile_invalid_address ~source_actuals call_state astate ~addr_pre ~addr_
         Decompiler.find addr_caller astate )
 
 
-let check_all_valid path ~source_actuals call_state =
+let check_all_valid path ~source_actuals ~caller_before ~actuals ~callee_reports_invalid_access
+    call_state =
   (* collect all the checks to perform then do each check in timestamp order to make sure we report
      the first issue if any *)
   let pre = call_state.callee_pre in
@@ -1627,24 +1628,62 @@ let check_all_valid path ~source_actuals call_state =
                 Invalidation.is_file_descriptor_reason reason
                 || Invalidation.equal_must_be_valid_reason reason CppStorageOnly )
           in
-          AddressAttributes.check_valid path ?must_be_valid_reason:caller_must_be_valid_reason
-            access_trace addr_caller astate
-          |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
-              L.d_printfln ~color:Red "ERROR: caller's %a invalid!" AbstractValue.pp addr_caller ;
-              AccessResult.ReportableError
-                { diagnostic=
-                    AccessToInvalidAddress
-                      { calling_context= []
-                      ; invalid_address=
-                          decompile_invalid_address ~source_actuals call_state astate ~addr_pre
-                            ~addr_caller ~hist_caller
-                      ; invalidation
-                      ; invalidation_trace
-                      ; access_trace
-                      ; may_depend_on_an_unknown_value=
-                          call_state.astate.AbductiveDomain.unknown_values
-                      ; must_be_valid_reason }
-                ; astate } )
+          (* Pulse has one null value per state: once the callee's precondition makes the caller's
+             value null, it is the caller's null, with whatever invalidation an unrelated null of
+             the caller carries. Such a failure is not reported here when the callee already
+             reported its own invalid access on the path being applied, as ordinary runs show it,
+             and stopped: reporting it again would blame the caller with the unrelated null's
+             invalidation. Every other failure is reported here: a value the call received was
+             invalid already, the callee's issue is latent (it can stay latent in this caller, and
+             then nothing else reports it), or ordinary runs filter the callee's diagnostic. *)
+          let passed_invalid_before_call () =
+            let canon v = AbductiveDomain.CanonValue.(canon' astate v |> downcast) in
+            let target = canon addr_caller in
+            let raw =
+              AddressMap.find_opt addr_pre (raw_map_of_to_caller_subst call_state.subst)
+              |> Option.map ~f:fst
+            in
+            Option.to_list raw @ List.map actuals ~f:(fun ((v, _), _) -> v)
+            |> List.exists ~f:(fun passed ->
+                AbstractValue.equal (canon passed) target
+                && AddressAttributes.check_valid path
+                     ?must_be_valid_reason:caller_must_be_valid_reason access_trace passed
+                     caller_before
+                   |> Result.is_error )
+          in
+          let checked =
+            AddressAttributes.check_valid path ?must_be_valid_reason:caller_must_be_valid_reason
+              access_trace addr_caller astate
+          in
+          if
+            Result.is_error checked
+            && PulseArithmetic.is_known_zero astate addr_caller
+            && callee_reports_invalid_access
+            && not (passed_invalid_before_call ())
+          then (
+            L.d_printfln
+              "caller's %a is null only through the callee's precondition; the callee's path \
+               reports its own invalid access"
+              AbstractValue.pp addr_caller ;
+            Ok astate )
+          else
+            checked
+            |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
+                L.d_printfln ~color:Red "ERROR: caller's %a invalid!" AbstractValue.pp addr_caller ;
+                AccessResult.ReportableError
+                  { diagnostic=
+                      AccessToInvalidAddress
+                        { calling_context= []
+                        ; invalid_address=
+                            decompile_invalid_address ~source_actuals call_state astate ~addr_pre
+                              ~addr_caller ~hist_caller
+                        ; invalidation
+                        ; invalidation_trace
+                        ; access_trace
+                        ; may_depend_on_an_unknown_value=
+                            call_state.astate.AbductiveDomain.unknown_values
+                        ; must_be_valid_reason }
+                  ; astate } )
       | `MustBeNonNull (_timestamp, callee_access_trace, callee, position) ->
           let access_trace = mk_access_trace callee_access_trace in
           AddressAttributes.check_non_null path access_trace callee position addr_caller astate
@@ -1715,7 +1754,8 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
 
    - if aliasing is introduced at any time then give up *)
 let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
-    ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
+    ?(source_actuals = lazy []) ?(callee_reports_invalid_access = false) ~captured_formals
+    ~captured_actuals ~formals ~actuals astate =
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
     let empty_call_state =
@@ -1771,7 +1811,9 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
           let* call_state = result in
           L.d_printfln "Pre applied successfully, call_state after = %a" pp_call_state call_state ;
           let* astate =
-            check_all_valid path ~source_actuals call_state |> AccessResult.of_result path
+            check_all_valid path ~source_actuals ~caller_before:astate ~actuals
+              ~callee_reports_invalid_access call_state
+            |> AccessResult.of_result path
           in
           (* if at that stage [call_state.first_error] is set but we haven't error'd then there is a
              problem; give up because something is wrong, except in over-approximation mode where we

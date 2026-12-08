@@ -61,6 +61,7 @@ val apply_summary :
   -> Location.t
   -> callee_summary:AbductiveDomain.Summary.t
   -> ?source_actuals:(Pvar.t * DecompilerExpr.t) list Lazy.t
+  -> ?callee_reports_invalid_access:bool
   -> captured_formals:(Pvar.t * Typ.t) list
   -> captured_actuals:((AbstractValue.t * ValueHistory.t) * Typ.t) list
   -> formals:(Pvar.t * Typ.t) list
@@ -79,4 +80,9 @@ val apply_summary :
     - otherwise, there can be an error detected
     - otherwise, the result is a new abstract state, an optional return value, and a substitution
       [callee_abstract_value -> caller_abstract_value] mapping callee's abstract values to what they
-      became in the new (caller) state *)
+      became in the new (caller) state
+
+    [callee_reports_invalid_access] (default [false]) says the callee reported its own invalid
+    access on this pair, as ordinary runs show it, and stopped; a latent issue does not count. A
+    requirement of the pair that fails only because the precondition made the caller's value equal
+    to an unrelated invalid null is then not reported again. *)

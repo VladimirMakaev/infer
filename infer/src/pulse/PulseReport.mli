@@ -16,6 +16,10 @@ val report :
 
 val report_if_entry_point : _ InterproceduralAnalysis.t -> Trace.t -> Diagnostic.t -> unit
 
+val is_reported_invalid_access : Tenv.t -> Procname.t -> Diagnostic.t -> bool
+(** the diagnostic, reported by the procedure, is an invalid access that ordinary runs show: its
+    issue type is enabled (whatever [--no-filtering] says) and nothing suppresses it *)
+
 val with_specialization :
   _ InterproceduralAnalysis.t -> Specialization.Pulse.t option -> f:(unit -> 'a) -> 'a
 
