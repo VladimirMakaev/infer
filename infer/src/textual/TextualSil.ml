@@ -230,6 +230,11 @@ module TypeNameBridge = struct
      ([.mangled] on their declaration), set by [module_to_sil] *)
   let specialization_mangled : string TypeName.Map.t ref = ref TypeName.Map.empty
 
+  (* the C++ class template specializations without arguments the module declares
+     ([.template_args = "<>"] on their declaration), the Textual name of which has none; set by
+     [module_to_sil] *)
+  let empty_specializations = ref IString.Set.empty
+
   (* Textual does not tell a C struct from a C++ class. Clang names every record of a C++
      translation unit a C++ class (unions aside), so a module read as one names its structs so too:
      see [is_cpp_module]. *)
@@ -268,6 +273,12 @@ module TypeNameBridge = struct
         L.die InternalError "to_sil conversion failed on Hack type name with non-empty args"
     | Python, _ ->
         PythonClass (to_python_class_name value args)
+    | C, [] when IString.Set.mem value !empty_specializations ->
+        CppClass
+          { name= qualified_cpp_name_of_plain_name value
+          ; template_spec_info=
+              Template {mangled= TypeName.Map.find_opt typ !specialization_mangled; args= []}
+          ; is_union= false }
     | C, [] when IString.Set.mem value !unions ->
         SilTyp.Name.C.union_from_qual_name (qualified_cpp_name_of_plain_name value)
     | C, [] when IString.Set.mem value !objc_classes ->
@@ -3836,6 +3847,16 @@ let declared_with is_kind lang (module_ : Module.t) =
 
 let unions = declared_with Attr.is_union
 
+let is_empty_template_args attr =
+  match Attr.get_template_args attr with
+  | Some text ->
+      Option.exists (TypeNameBridge.parse_template_args text) ~f:List.is_empty
+  | None ->
+      false
+
+
+let empty_specializations = declared_with is_empty_template_args
+
 let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) lang
     (module_ : Module.t) decls_env =
   TypeNameBridge.objc_classes := declared_with Attr.is_objc_class lang module_ ;
@@ -3843,6 +3864,7 @@ let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) la
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
   TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
   TypeNameBridge.unions := unions lang module_ ;
+  TypeNameBridge.empty_specializations := empty_specializations lang module_ ;
   let result =
     Exn.protect
       ~f:(fun () ->
@@ -3852,6 +3874,7 @@ let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) la
         TypeNameBridge.cpp_module := false ;
         TypeNameBridge.specialization_mangled := TypeName.Map.empty ;
         TypeNameBridge.unions := IString.Set.empty ;
+        TypeNameBridge.empty_specializations := IString.Set.empty ;
         TypeNameBridge.objc_classes := IString.Set.empty ;
         TypeNameBridge.objc_protocols := IString.Set.empty )
   in

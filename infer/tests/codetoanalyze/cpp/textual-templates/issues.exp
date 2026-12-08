@@ -1,0 +1,3 @@
+codetoanalyze/cpp/textual-templates/empty_spec.cpp, textual_templates::Box<>::read_null_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/textual-templates/empty_spec.cpp, textual_templates::deref_get_null_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `textual_templates::Box<>::get_null`,is assigned to the null pointer,returned,return from call to `textual_templates::Box<>::get_null`,invalid access occurs here]
+codetoanalyze/cpp/textual-templates/empty_spec.cpp, textual_templates::plain_null_deref_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

@@ -214,9 +214,10 @@ module TypeNameBridge = struct
      of a Textual name in the tenv *)
   let specializations : SilTyp.Name.t TypeName.Hashtbl.t = TypeName.Hashtbl.create 16
 
-  (* the Objective-C classes and protocols printed, which the module declares with their kind
-     ([ModuleBridge.declare_objc_names]) *)
-  let objc_names : SilTyp.Name.t TypeName.Hashtbl.t = TypeName.Hashtbl.create 16
+  (* the Objective-C classes and protocols printed, and the C++ class template specializations
+     without arguments, which the module declares with what they are
+     ([ModuleBridge.declare_kinded_names]): their Textual name does not tell them from a C struct *)
+  let kinded_names : SilTyp.Name.t TypeName.Hashtbl.t = TypeName.Hashtbl.create 16
 
   (* a class and a protocol may have the same name, as [NSObject] does: a protocol is named
      [protocol P] *)
@@ -225,7 +226,7 @@ module TypeNameBridge = struct
   let objc_of_sil tname name =
     let tname' = of_string_no_dot_escape name in
     TypeName.Hashtbl.replace specializations tname' tname ;
-    TypeName.Hashtbl.replace objc_names tname' tname ;
+    TypeName.Hashtbl.replace kinded_names tname' tname ;
     tname'
 
 
@@ -250,7 +251,13 @@ module TypeNameBridge = struct
         in
         TypeName.Hashtbl.replace specializations tname' tname ;
         tname'
-    | CppClass {name; template_spec_info= NoTemplate | Template {args= []}} ->
+    | CppClass {name; template_spec_info= Template {args= []}} ->
+        (* a specialization without arguments ([S<>] of a variadic template) has a plain Textual
+           name; its declaration says it is one ([template_attributes]) *)
+        let tname' = of_string_no_dot_escape (QualifiedCppName.to_qual_string name) in
+        TypeName.Hashtbl.replace kinded_names tname' tname ;
+        tname'
+    | CppClass {name; template_spec_info= NoTemplate} ->
         of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
     | CSharpClass _
     | ErlangType _
@@ -263,12 +270,15 @@ module TypeNameBridge = struct
         unsupported "type name %a" SilTyp.Name.pp tname
 
 
-  (* the [.mangled] of the declaration of a C++ class template specialization *)
-  let mangled_attribute (tname : SilTyp.Name.t) =
+  (* the [.mangled] of the declaration of a C++ class template specialization, and the
+     [.template_args = "<>"] of one without arguments, the name of which does not say so *)
+  let template_attributes (tname : SilTyp.Name.t) =
     match tname with
-    | CppClass {template_spec_info= Template {mangled= Some mangled; args= _ :: _}} ->
-        [Attr.mk_mangled mangled]
-    | CppClass {template_spec_info= NoTemplate | Template {mangled= None} | Template {args= []}}
+    | CppClass {template_spec_info= Template {mangled; args}} ->
+        ( if List.is_empty args then [Attr.mk_template_args (F.asprintf "%a" TemplateArg.pp_list [])]
+          else [] )
+        @ Option.to_list (Option.map mangled ~f:Attr.mk_mangled)
+    | CppClass {template_spec_info= NoTemplate}
     | CStruct _
     | CUnion _
     | CSharpClass _
@@ -1111,7 +1121,7 @@ module StructBridge = struct
     let attributes =
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
       @ (of_java_class_info sil_struct.class_info |> Option.to_list)
-      @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
+      @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.template_attributes
       @ annotations lang sil_struct.annots
       @ source_file_attribute lang sil_struct
       @ union_attribute sil_name
@@ -1253,7 +1263,9 @@ module ExpBridge = struct
               { name= tname
               ; supers= []
               ; fields= []
-              ; attributes= StructBridge.objc_kind_attribute (Some sil_tname)
+              ; attributes=
+                  TypeNameBridge.template_attributes sil_tname
+                  @ StructBridge.objc_kind_attribute (Some sil_tname)
               ; loc= Location.Unknown }
             in
             TextualDecls.declare_struct decls empty_struct
@@ -2030,7 +2042,7 @@ let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
    other arguments to the classes of their formals. *)
 let with_own_receiver_class tenv pname (own : ProcDecl.t) (site : ProcDecl.t) =
   let objc_class tname =
-    TypeName.Hashtbl.find_opt TypeNameBridge.objc_names tname
+    TypeName.Hashtbl.find_opt TypeNameBridge.kinded_names tname
     |> Option.filter ~f:SilTyp.Name.is_objc_class
   in
   let is_strict_subclass ~sub ~super =
@@ -2685,7 +2697,7 @@ module ModuleBridge = struct
 
   let of_sil ?sil_source_file ?(load_attributes = fun _ -> None) ~sourcefile ~lang tenv cfg =
     LocationBridge.macro_files := [] ;
-    TypeName.Hashtbl.clear TypeNameBridge.objc_names ;
+    TypeName.Hashtbl.clear TypeNameBridge.kinded_names ;
     let bodiless = List.rev !bodiless_members in
     bodiless_members := [] ;
     let bodiless_objc = List.rev !bodiless_objc_methods in
@@ -3056,30 +3068,30 @@ module ModuleBridge = struct
             | exception Unsupported msg ->
                 L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n"
                   SilTyp.Name.pp sil_tname msg ) ;
-    (* every Objective-C class and protocol the module names is declared, with its kind: a Textual
-       type name does not tell them from a C struct. A declaration names more of them (its
-       supertypes, the types of its fields). *)
+    (* every Objective-C class and protocol and every C++ specialization without arguments the module
+       names is declared, with what it is: a Textual type name does not tell them from a C struct. A
+       declaration names more of them (its supertypes, the types of its fields). *)
     ( if Lang.is_c lang then
         (* the Objective-C protocols of the type environment, which clang records whether a
            procedure names them or not, and which have no source file *)
         Tenv.fold tenv ~init:() ~f:(fun sil_tname (sil_struct : SilStruct.t) () ->
             if SilTyp.Name.is_objc_protocol sil_tname && not sil_struct.dummy then
               ignore (TypeNameBridge.of_sil sil_tname) ) ;
-      let rec declare_objc_names () =
+      let rec declare_kinded_names () =
         let undeclared =
           TypeName.Hashtbl.fold
             (fun tname sil_tname acc ->
               if Option.is_none (TextualDecls.get_struct env tname) then (tname, sil_tname) :: acc
               else acc )
-            TypeNameBridge.objc_names []
+            TypeNameBridge.kinded_names []
           |> List.sort ~compare:(fun (a, _) (b, _) -> TypeName.compare a b)
         in
         if not (List.is_empty undeclared) then (
           List.iter undeclared ~f:(fun (tname, sil_tname) ->
               ExpBridge.declare_struct_from_tenv ~sil_tname lang env tenv tname ) ;
-          declare_objc_names () )
+          declare_kinded_names () )
       in
-      declare_objc_names () ) ;
+      declare_kinded_names () ) ;
     (* the procedures the module defines or declares so far *)
     let known_names () =
       TextualDecls.fold_procdecls env
