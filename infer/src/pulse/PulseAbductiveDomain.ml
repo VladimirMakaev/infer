@@ -1967,7 +1967,11 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
       astate
 
 
-let set_uninitialized tenv timestamp src typ location astate =
+(* The cells the uninitialized-value check tracks: [fold_pointer_targets], stopping at unions,
+   [UninitBlocklist] structs and single-scalar-field wrappers. [set_uninitialized] marks exactly
+   these and [initialize_object] clears exactly these, so a model undoing a declaration's marks
+   reaches no other cell. *)
+let fold_uninit_tracked_targets tenv timestamp src typ location ~f astate =
   let filter_name (typ_name : Typ.name) =
     match typ_name with
     | CUnion _ | CppClass {is_union= true} ->
@@ -1987,6 +1991,10 @@ let set_uninitialized tenv timestamp src typ location astate =
     | {fields= [] | _ :: _ :: _} ->
         true
   in
+  fold_pointer_targets tenv timestamp src typ location astate ~filter_name ~filter_struct ~f
+
+
+let set_uninitialized tenv timestamp src typ location astate =
   match (typ.Typ.desc, src) with
   | ( Tarray {elt= {desc= Tint _ | Tfloat _ | Tptr _} as elt; length= Some length}
     , `LocalDecl (pvar, _) )
@@ -1998,8 +2006,13 @@ let set_uninitialized tenv timestamp src typ location astate =
       SafeAttributes.add_one (fst addr_hist) (Uninitialized Value) astate
       |> SafeAttributes.add_one (fst default) (Uninitialized (Array length))
   | _ ->
-      fold_pointer_targets tenv timestamp src typ location astate ~filter_name ~filter_struct
-        ~f:(fun (addr, _) astate -> SafeAttributes.add_one addr (Uninitialized Value) astate )
+      fold_uninit_tracked_targets tenv timestamp src typ location astate ~f:(fun (addr, _) astate ->
+          SafeAttributes.add_one addr (Uninitialized Value) astate )
+
+
+let initialize_object tenv timestamp addr_hist typ location astate =
+  fold_uninit_tracked_targets tenv timestamp (`Malloc addr_hist) typ location astate
+    ~f:(fun (addr, _) astate -> SafeAttributes.initialize addr astate )
 
 
 let initialize_array_after_store ?(initialize_backing = true) ~tenv ~element_typ ~get_struct_name
@@ -3471,6 +3484,10 @@ module AddressAttributes = struct
     if Language.curr_language_is Clang then
       set_uninitialized tenv timestamp (canon_pointer_source' astate src) typ location astate
     else astate
+
+
+  let initialize_object tenv {PathContext.timestamp} addr_hist typ location astate =
+    initialize_object tenv timestamp (CanonValue.canon_fst' astate addr_hist) typ location astate
 
 
   let absent_from_container v astate =

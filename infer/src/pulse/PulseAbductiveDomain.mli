@@ -276,6 +276,11 @@ module AddressAttributes : sig
   (** Add "Uninitialized" attributes when a variable is declared or a memory is allocated by malloc.
   *)
 
+  val initialize_object :
+    Tenv.t -> PathContext.t -> AbstractValue.t * ValueHistory.t -> Typ.t -> Location.t -> t -> t
+  (** Remove "Uninitialized" from the cells of the object of the given type at the given address
+      that [set_uninitialized] marks for such an object, and from no other cell *)
+
   val absent_from_container : AbstractValue.t -> t -> t
 
   val is_absent_from_container : AbstractValue.t -> t -> bool
