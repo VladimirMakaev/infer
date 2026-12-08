@@ -28,6 +28,6 @@ void DeepCreditedCrossTu::outer_ok(int x) { middle_ok(x); }
 void DeepCreditedCrossTu::middle_ok(int x) { helper_ok(x); }
 
 // The only caller the helper has anywhere.
-void CreditedOnlyCrossTu::middle_ok(int x) { FP_helper_ok(x); }
+void CreditedOnlyCrossTu::middle_ok(int x) { helper_ok(x); }
 
 } // namespace protected_cross_tu

@@ -176,6 +176,77 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** whether the procedure or a callee tested whether a guard holds its lock *)
+module TestsLockOwnership : AbstractDomain.S with type t = bool
+
+(** the evidence a new credit grant needs: the locks held on every path, as access paths, and per
+    callee the receiver's lock fields held at every call *)
+module GrantEvidence : sig
+  type t
+
+  include AbstractDomain.S with type t := t
+
+  val initial : t
+
+  val bottom : t
+
+  val unreachable : t -> t
+  (** a branch that never returns: what it recorded stays, nothing is held after it *)
+
+  val forget_all : t -> t
+  (** something may have released a lock this cannot attribute *)
+
+  val acquire : HilExp.t list -> t -> t
+
+  val acquire_conditionally : HilExp.t list -> t -> t
+  (** a lock taken only when a test succeeds: noted for the lock identity, never held *)
+
+  val release : t -> t
+  (** any release forgets every held lock *)
+
+  val construct_guard : guard:HilExp.t -> locks:HilExp.t list -> acquire_now:bool -> t -> t
+
+  val lock_guard : guard:HilExp.t -> t -> t
+
+  val lock_guard_conditionally : guard:HilExp.t -> t -> t
+
+  val destroy_guard : guard:HilExp.t -> t -> t
+
+  val transfer : guard:HilExp.t -> from:HilExp.t -> t -> t
+
+  val escape : HilExp.t list -> t -> t
+  (** a guard named in these expressions may be made to hold another mutex *)
+
+  val assign : lhs:HilExp.AccessExpression.t -> rhs:HilExp.t -> t -> t
+  (** a store to [lhs] invalidates what is known through it *)
+
+  val note_function_values : HilExp.t list -> t -> t
+  (** C++ methods taken as values in these expressions *)
+
+  val note_member_pointer_call : obj_class:Typ.Name.t option -> t -> t
+
+  val record_call : callee:Procname.t -> receiver:HilExp.AccessExpression.t option -> t -> t
+  (** the lock fields of [receiver] held now, intersected with those held at earlier calls *)
+
+  type call =
+    { held_fields: Fieldname.Set.t  (** the receiver's embedded lock fields held at every call *)
+    ; on_this: bool  (** every call is on [this] *) }
+
+  type indirect =
+    { function_values: Procname.Set.t  (** C++ methods taken as values, not called *)
+    ; member_pointer_classes: Typ.Name.Set.t
+          (** the static class of the object of each call through a pointer to member *)
+    ; member_pointer_unknown: bool  (** such a call on an object of unknown class *) }
+
+  type summary =
+    { call_locks: call Procname.Map.t  (** per protected or private callee, and lambda *)
+    ; lock_fields: Fieldname.Set.t  (** the fields of [this] locked here, maybe conditionally *)
+    ; other_locks: bool  (** a lock that is not a field of [this] was or may have been acquired *)
+    ; indirect: indirect }
+
+  val empty_summary : summary
+end
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +259,9 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; tests_lock_ownership: TestsLockOwnership.t
+  ; grants: GrantEvidence.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,7 +283,10 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; tests_lock_ownership: TestsLockOwnership.t
+        (** a call site in this procedure may be locked by a lock counted twice *)
+  ; grant_summary: GrantEvidence.summary }
 
 val empty_summary : summary
 
@@ -250,6 +326,9 @@ val mark_touches_locks : t -> t
 (** record that this procedure acquires or releases a lock, so it may not pass its callers' lock
     credit down a chain *)
 
+val mark_tests_lock_ownership : t -> t
+(** record a test of whether a guard holds its lock *)
+
 val acquire_lock : t -> t
 
 val release_lock : only_acquired:bool -> t -> t
@@ -260,4 +339,4 @@ val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 
 val lock_if_zero : HilExp.access_expression -> t -> t
 
-val branch_never_returns : unit -> t
+val branch_never_returns : t -> t

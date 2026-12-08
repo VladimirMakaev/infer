@@ -86,7 +86,7 @@ void CreditedOnlyCrossTu::set(int x) {
   middle_ok(x);
 }
 
-void CreditedOnlyCrossTu::FP_helper_ok(int x) {
+void CreditedOnlyCrossTu::helper_ok(int x) {
   last_ = x_;
   x_ = x;
 }

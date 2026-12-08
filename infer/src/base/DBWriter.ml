@@ -44,6 +44,10 @@ let shrink_analysis_db () = perform ShrinkAnalysisDB
 
 let start () = perform Start
 
+let store_caller_index ~rows = perform (StoreCallerIndex {clear= true; rows})
+
+let add_caller_index_rows ~rows = perform (StoreCallerIndex {clear= false; rows})
+
 let store_issue_log ~checker ~source_file ~issue_log =
   perform (StoreIssueLog {checker; source_file; issue_log})
 

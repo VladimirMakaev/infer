@@ -640,10 +640,40 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
+  (* The calls whose lock evidence a new credit grant reads: a protected or private method, or a
+     lambda -- a procedure whose lock question passes on to its callers. *)
+  let records_call_locks callee_pname =
+    match (callee_pname : Procname.t) with
+    | ObjC_Cpp {kind= CPPMethod _} ->
+        Procname.is_cpp_lambda callee_pname
+        || Attributes.load callee_pname
+           |> Option.exists ~f:(fun attrs ->
+               match ProcAttributes.get_access attrs with
+               | ProcAttributes.(Protected | Private) ->
+                   true
+               | _ ->
+                   false )
+    | _ ->
+        false
+
+
+  let with_grants (astate : Domain.t) ~f = {astate with grants= f astate.grants}
+
+  (* a callee, or code this analysis cannot see, may have released any lock held here *)
+  let forget_held astate = with_grants astate ~f:Domain.GrantEvidence.forget_all
+
   let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
       actuals loc astate =
+    let astate =
+      if records_call_locks callee_pname then
+        let receiver =
+          match actuals with HilExp.AccessExpression receiver :: _ -> Some receiver | _ -> None
+        in
+        with_grants astate ~f:(Domain.GrantEvidence.record_call ~callee:callee_pname ~receiver)
+      else astate
+    in
     match analyze_dependency callee_pname with
-    | Ok summary ->
+    | Ok (summary : Domain.summary) ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
         let callee_guard_evidence =
           ( match cpp_guard_role callee_pname with
@@ -659,6 +689,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
           ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+        |> fun astate -> if summary.touches_locks then forget_held astate else astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -666,7 +697,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            call lands: a [std::function], a function pointer, and a virtual call on an abstract
            base all reach here with no body to analyse. Marking costs credit, never soundness. *)
         process_call_without_summary tenv ret_access_exp callee_pname actuals astate
-        |> Domain.mark_touches_locks
+        |> Domain.mark_touches_locks |> forget_held
 
 
   (* A modelled call is not analysed, so its lock effect has to be recovered some other way. A
@@ -688,7 +719,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Ok (summary : Domain.summary) when not summary.touches_locks ->
         astate
     | _ ->
-        Domain.mark_touches_locks astate
+        Domain.mark_touches_locks astate |> forget_held
 
 
   (* Whether a guard owns a lock is not tracked (e.g. a [std::unique_lock] constructed with
@@ -720,21 +751,26 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
         Fn.apply_n_times ~n:(Int.max 1 (List.length locks)) Domain.acquire_lock astate
-    | GuardLock _ ->
-        Domain.acquire_lock astate
-    | GuardTransfer _ ->
+        |> with_grants ~f:(Domain.GrantEvidence.acquire locks)
+    | GuardLock guard ->
+        Domain.acquire_lock astate |> with_grants ~f:(Domain.GrantEvidence.lock_guard ~guard)
+    | GuardTransfer {guard; from} ->
         (* a move used to reach the case below with the source guard as its one lock;
            keep counting it the same way, so that the two destructors stay balanced *)
-        Domain.acquire_lock astate
-    | GuardConstruct {locks; acquire_now= true} ->
+        Domain.acquire_lock astate |> with_grants ~f:(Domain.GrantEvidence.transfer ~guard ~from)
+    | GuardConstruct {guard; locks; acquire_now= true} ->
         Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
+        |> with_grants ~f:(Domain.GrantEvidence.construct_guard ~guard ~locks ~acquire_now:true)
     | Unlock _ ->
         Domain.release_lock ~only_acquired:false astate
+        |> with_grants ~f:Domain.GrantEvidence.release
     | GuardUnlock guard ->
         Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
+        |> with_grants ~f:Domain.GrantEvidence.release
     | GuardDestroy guard ->
         (* a guard that is not a local variable is assumed to own a lock when destroyed, unless this
-           procedure has already released a lock held on entry, e.g. by unlocking the guard *)
+           procedure has already released a lock held on entry, e.g. by unlocking the guard; for the
+           new credit grant any release forgets every held lock *)
         let only_acquired =
           is_local_guard proc_desc formals guard || Domain.LockDomain.has_released astate.locks
         in
@@ -742,14 +778,20 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           ~n:(RacerDModels.get_guard_destructor_lock_count callee_pname)
           (Domain.release_lock ~only_acquired)
           astate
-    | LockedIfTrue _ ->
+        |> with_grants ~f:(Domain.GrantEvidence.destroy_guard ~guard)
+    | LockedIfTrue locks ->
         Domain.lock_if_true ~guard:false ret_access_exp astate
-    | GuardLockedIfTrue _ ->
+        |> with_grants ~f:(Domain.GrantEvidence.acquire_conditionally locks)
+    | GuardLockedIfTrue guard ->
         Domain.lock_if_true ~guard:true ret_access_exp astate
-    | LockedIfZero _ ->
+        |> Domain.mark_tests_lock_ownership
+        |> with_grants ~f:(Domain.GrantEvidence.lock_guard_conditionally ~guard)
+    | LockedIfZero locks ->
         Domain.lock_if_zero ret_access_exp astate
-    | GuardConstruct {acquire_now= false} ->
-        astate
+        |> with_grants ~f:(Domain.GrantEvidence.acquire_conditionally locks)
+    | GuardConstruct {guard; locks; acquire_now= false} ->
+        with_grants astate
+          ~f:(Domain.GrantEvidence.construct_guard ~guard ~locks ~acquire_now:false)
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
@@ -775,7 +817,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let process_for_noreturn callee_pname (astate : Domain.t) =
-    if Attributes.is_no_return callee_pname then Domain.branch_never_returns () else astate
+    if Attributes.is_no_return callee_pname then Domain.branch_never_returns astate else astate
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
@@ -881,11 +923,55 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
 
 
+  (* What a call tells the new credit grant beyond its lock effect: methods passed as values; the
+     class of the object of a call through a pointer to member, which may run any method of that
+     class; and, for a call that is not a lock operation, that a guard it is given may come back
+     holding another mutex. *)
+  let grant_evidence_before_call tenv callee_pname actuals astate =
+    let open Domain.GrantEvidence in
+    with_grants astate ~f:(fun grants ->
+        let grants = note_function_values actuals grants in
+        let grants =
+          if Procname.equal callee_pname BuiltinDecl.__infer_ptr_to_member_call then
+            let obj_class =
+              match actuals with
+              | HilExp.AccessExpression obj :: _ -> (
+                match AccessExpression.get_typ obj tenv with
+                | Some {Typ.desc= Tptr ({desc= Tstruct name}, _) | Tstruct name} ->
+                    Some name
+                | _ ->
+                    None )
+              | _ ->
+                  None
+            in
+            note_member_pointer_call ~obj_class grants
+          else grants
+        in
+        match ConcurrencyModels.get_lock_effect callee_pname actuals with
+        | NoEffect ->
+            escape actuals grants
+        | _ ->
+            grants )
+
+
+  (* a virtual call may run an override this analysis does not see, which may release any lock *)
+  let grant_evidence_after_call callee_pname (call_flags : CallFlags.t) astate =
+    if
+      call_flags.cf_virtual
+      || Attributes.load callee_pname
+         |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_virtual)
+    then forget_held astate
+    else astate
+
+
   let exec_instr astate
       ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
+        let astate = grant_evidence_before_call tenv callee_pname actuals astate in
+        grant_evidence_after_call callee_pname call_flags
+        @@
         (* The container branches model the call instead of analysing it, so neither reaches
            [process_call_summary]; they recover the callee's lock effect from its summary instead,
            because the element code a container runs is not visible here. The ownership branch
@@ -904,15 +990,21 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             astate
           |> join_modelled_callee_lock_effect analyze_dependency callee_pname
         else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
-    | Call (_, Indirect _, _, _, _) ->
+    | Call (_, Indirect _, actuals, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
         else
           (* a call through a value this analysis cannot name: nothing is known about it, least of
              all whether it touches a lock *)
-          Domain.mark_touches_locks astate
+          Domain.mark_touches_locks astate |> forget_held
+          |> with_grants ~f:(fun grants ->
+              Domain.GrantEvidence.note_function_values actuals grants
+              |> Domain.GrantEvidence.escape actuals )
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
+        |> with_grants ~f:(fun grants ->
+            Domain.GrantEvidence.note_function_values [rhs_exp] grants
+            |> Domain.GrantEvidence.assign ~lhs:lhs_access_expr ~rhs:rhs_exp )
     | Assume (assume_exp, _, _, loc) ->
         do_assume formals assume_exp loc tenv astate
     | Metadata _ ->

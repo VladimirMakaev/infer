@@ -681,6 +681,419 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** Whether the procedure, or a callee, tested whether a guard holds its lock ([owns_lock()],
+    [operator bool], a guard's [try_lock()]). [LockDomain] counts a successful test as an
+    acquisition, so where the guard's lock was counted already it is counted twice and outlives the
+    guard: a lock such a procedure seems to hold may be gone. *)
+module TestsLockOwnership = AbstractDomain.BooleanOr
+
+(** What a new credit grant needs to know, beyond the lock count. [LockDomain] counts locks, joins
+    by the maximum and does not say which lock is held, so a lock taken on one branch only, a guard
+    moved before it locked anything, or a lock of another object all look like "a lock is held".
+    This tracks the locks held on EVERY path, as the access paths they were acquired through, and
+    for each guard the lock paths it was constructed on. Only an acquisition adds a path: a test of
+    whether a lock is held adds none, so nothing is counted twice, and the end of a guard's scope
+    takes its paths away. A release it cannot attribute, and a callee or an unknown call that may
+    touch a lock, forget every path. At each call it records, per callee, the lock FIELDS of the
+    receiver held at every call so far; [other_locks] says whether a lock that is not a field of
+    [this] was ever acquired here or in a callee. *)
+module GrantEvidence = struct
+  module Path = struct
+    type t = AccessExpression.t [@@deriving compare]
+
+    let pp = AccessExpression.pp
+  end
+
+  module Paths = PrettyPrintable.MakePPSet (Path)
+  module PathMap = PrettyPrintable.MakePPMap (Path)
+
+  type held = Unreachable | Held of Paths.t
+
+  type call = {held_fields: Fieldname.Set.t; on_this: bool}
+
+  type indirect =
+    { function_values: Procname.Set.t
+    ; member_pointer_classes: Typ.Name.Set.t
+    ; member_pointer_unknown: bool }
+
+  type t =
+    { held: held
+    ; guards: Paths.t PathMap.t
+    ; call_locks: call Procname.Map.t
+    ; lock_fields: Fieldname.Set.t
+    ; other_locks: bool
+    ; indirect: indirect }
+
+  let empty_indirect =
+    { function_values= Procname.Set.empty
+    ; member_pointer_classes= Typ.Name.Set.empty
+    ; member_pointer_unknown= false }
+
+
+  let initial =
+    { held= Held Paths.empty
+    ; guards= PathMap.empty
+    ; call_locks= Procname.Map.empty
+    ; lock_fields= Fieldname.Set.empty
+    ; other_locks= false
+    ; indirect= empty_indirect }
+
+
+  let bottom = {initial with held= Unreachable}
+
+  (* a branch that does not return: what it already did stays recorded, nothing is held after it *)
+  let unreachable t = {t with held= Unreachable; guards= PathMap.empty}
+
+  let leq_call_locks ~lhs ~rhs =
+    Procname.Map.for_all
+      (fun callee lhs_call ->
+        Option.exists (Procname.Map.find_opt callee rhs) ~f:(fun rhs_call ->
+            Fieldname.Set.subset rhs_call.held_fields lhs_call.held_fields
+            && ((not rhs_call.on_this) || lhs_call.on_this) ) )
+      lhs
+
+
+  let join_call =
+    Procname.Map.union (fun _ lhs rhs ->
+        Some
+          { held_fields= Fieldname.Set.inter lhs.held_fields rhs.held_fields
+          ; on_this= lhs.on_this && rhs.on_this } )
+
+
+  let leq_indirect ~lhs ~rhs =
+    Procname.Set.subset lhs.function_values rhs.function_values
+    && Typ.Name.Set.subset lhs.member_pointer_classes rhs.member_pointer_classes
+    && ((not lhs.member_pointer_unknown) || rhs.member_pointer_unknown)
+
+
+  let join_indirect lhs rhs =
+    { function_values= Procname.Set.union lhs.function_values rhs.function_values
+    ; member_pointer_classes=
+        Typ.Name.Set.union lhs.member_pointer_classes rhs.member_pointer_classes
+    ; member_pointer_unknown= lhs.member_pointer_unknown || rhs.member_pointer_unknown }
+
+
+  let leq ~lhs ~rhs =
+    leq_call_locks ~lhs:lhs.call_locks ~rhs:rhs.call_locks
+    && Fieldname.Set.subset lhs.lock_fields rhs.lock_fields
+    && ((not lhs.other_locks) || rhs.other_locks)
+    && leq_indirect ~lhs:lhs.indirect ~rhs:rhs.indirect
+    &&
+    match (lhs.held, rhs.held) with
+    | Unreachable, _ ->
+        true
+    | _, Unreachable ->
+        false
+    | Held lhs_held, Held rhs_held ->
+        Paths.subset rhs_held lhs_held
+        && PathMap.for_all
+             (fun guard paths ->
+               Option.exists (PathMap.find_opt guard lhs.guards) ~f:(Paths.equal paths) )
+             rhs.guards
+
+
+  let join lhs rhs =
+    let call_locks = join_call lhs.call_locks rhs.call_locks in
+    let lock_fields = Fieldname.Set.union lhs.lock_fields rhs.lock_fields in
+    let other_locks = lhs.other_locks || rhs.other_locks in
+    let indirect = join_indirect lhs.indirect rhs.indirect in
+    match (lhs.held, rhs.held) with
+    | Unreachable, _ ->
+        {rhs with call_locks; lock_fields; other_locks; indirect}
+    | _, Unreachable ->
+        {lhs with call_locks; lock_fields; other_locks; indirect}
+    | Held lhs_held, Held rhs_held ->
+        { held= Held (Paths.inter lhs_held rhs_held)
+        ; guards=
+            PathMap.merge
+              (fun _ lhs_paths rhs_paths ->
+                match (lhs_paths, rhs_paths) with
+                | Some lhs_paths, Some rhs_paths when Paths.equal lhs_paths rhs_paths ->
+                    Some lhs_paths
+                | _ ->
+                    None )
+              lhs.guards rhs.guards
+        ; call_locks
+        ; lock_fields
+        ; other_locks
+        ; indirect }
+
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  let pp_call fmt {held_fields; on_this} =
+    F.fprintf fmt "%a%s" Fieldname.Set.pp held_fields (if on_this then " on this" else "")
+
+
+  let pp_indirect fmt {function_values; member_pointer_classes; member_pointer_unknown} =
+    F.fprintf fmt "function values %a, member pointer calls on %a%s" Procname.Set.pp function_values
+      Typ.Name.Set.pp member_pointer_classes
+      (if member_pointer_unknown then " and an unknown class" else "")
+
+
+  let pp fmt {held; call_locks; lock_fields; other_locks; indirect} =
+    F.fprintf fmt "held %a, call locks %a, lock fields %a%s, %a"
+      (fun fmt -> function
+        | Unreachable -> F.pp_print_string fmt "unreachable" | Held p -> Paths.pp fmt p )
+      held
+      (Procname.Map.pp ~pp_value:pp_call)
+      call_locks Fieldname.Set.pp lock_fields
+      (if other_locks then ", other locks" else "")
+      pp_indirect indirect
+
+
+  (* the lock path an argument names: [mu] and [&mu] alike *)
+  let path_of (exp : HilExp.t) =
+    match HilExp.get_access_exprs exp with [AddressOf path] | [path] -> Some path | _ -> None
+
+
+  let strip_dereference (path : AccessExpression.t) =
+    match path with Dereference inner | AddressOf inner -> inner | _ -> path
+
+
+  (* the field [f] when [path] is [receiver->f]: a mutex embedded in the receiver, which no store can
+     make another mutex -- unlike [*(receiver->f)], whose pointer may be reassigned *)
+  let field_on ~(receiver : AccessExpression.t) (path : AccessExpression.t) =
+    match path with
+    | FieldOffset (inner, field)
+      when AccessExpression.equal (strip_dereference inner) (strip_dereference receiver) ->
+        Some field
+    | _ ->
+        None
+
+
+  let is_this (path : AccessExpression.t) =
+    match strip_dereference path with
+    | Base (var, _) ->
+        Option.exists (Var.get_pvar var) ~f:Pvar.is_this
+    | _ ->
+        false
+
+
+  (* the field [f] when [path] is [this->f] or [*(this->f)] *)
+  let this_field (path : AccessExpression.t) =
+    match strip_dereference path with
+    | FieldOffset (inner, field) when is_this inner ->
+        Some field
+    | _ ->
+        None
+
+
+  (* a lock may be acquired at each of [exps]: note the fields of [this] among them, and whether any
+     is not one or cannot be named -- including a lock function with no lock argument *)
+  let note_acquired exps t =
+    let paths = List.filter_map exps ~f:path_of in
+    let t =
+      if List.is_empty exps || List.length paths < List.length exps then {t with other_locks= true}
+      else t
+    in
+    let t =
+      List.fold paths ~init:t ~f:(fun t path ->
+          match this_field path with
+          | Some field ->
+              {t with lock_fields= Fieldname.Set.add field t.lock_fields}
+          | None ->
+              {t with other_locks= true} )
+    in
+    (t, paths)
+
+
+  let map_held t ~f =
+    match t.held with Unreachable -> t | Held held -> {t with held= Held (f held)}
+
+
+  let forget_all t = map_held t ~f:(fun _ -> Paths.empty)
+
+  let acquire exps t =
+    let t, paths = note_acquired exps t in
+    map_held t ~f:(fun held -> List.fold paths ~init:held ~f:(Fn.flip Paths.add))
+
+
+  (* a lock acquired only when a test succeeds: it counts for the identity of the locks the class
+     uses, but is never held *)
+  let acquire_conditionally exps t = fst (note_acquired exps t)
+
+  (* Any release forgets every held lock: the released lock may be one of them under another name
+     ([alias.unlock()] releasing [object.mu_]). *)
+  let release t = forget_all t
+
+  let guard_paths guard t =
+    Option.bind (path_of guard) ~f:(fun key -> PathMap.find_opt key t.guards)
+
+
+  let construct_guard ~guard ~locks ~acquire_now t =
+    let paths = List.filter_map locks ~f:path_of in
+    let t =
+      match path_of guard with
+      | Some key when Int.equal (List.length paths) (List.length locks) ->
+          {t with guards= PathMap.add key (Paths.of_list paths) t.guards}
+      | Some key ->
+          {t with guards= PathMap.remove key t.guards}
+      | None ->
+          t
+    in
+    if acquire_now then acquire locks t else fst (note_acquired locks t)
+
+
+  let lock_guard ~guard t =
+    match guard_paths guard t with
+    | Some paths ->
+        acquire (Paths.elements paths |> List.map ~f:(fun path -> HilExp.AccessExpression path)) t
+    | None ->
+        {t with other_locks= true}
+
+
+  let lock_guard_conditionally ~guard t =
+    match guard_paths guard t with
+    | Some paths ->
+        acquire_conditionally
+          (Paths.elements paths |> List.map ~f:(fun path -> HilExp.AccessExpression path))
+          t
+    | None ->
+        {t with other_locks= true}
+
+
+  let destroy_guard ~guard t =
+    let t = release t in
+    match path_of guard with Some key -> {t with guards= PathMap.remove key t.guards} | None -> t
+
+
+  let transfer ~guard ~from t =
+    let moved = guard_paths from t in
+    let without key t = {t with guards= PathMap.remove key t.guards} in
+    let t = match path_of from with Some key -> without key t | None -> t in
+    match (path_of guard, moved) with
+    | Some key, Some paths ->
+        {t with guards= PathMap.add key paths t.guards}
+    | Some key, None ->
+        without key t
+    | None, _ ->
+        t
+
+
+  (* [exps] reach code this analysis does not follow (a call, a store): a guard named in them may be
+     made to hold another mutex, so it is no longer known which one it holds *)
+  let escape exps t =
+    let vars =
+      List.concat_map exps ~f:HilExp.get_access_exprs
+      |> List.map ~f:(fun exp -> fst (AccessExpression.get_base exp))
+    in
+    if List.is_empty vars then t
+    else
+      { t with
+        guards=
+          PathMap.filter
+            (fun key _ -> not (List.mem vars (fst (AccessExpression.get_base key)) ~equal:Var.equal))
+            t.guards }
+
+
+  let rec has_prefix ~prefix (path : AccessExpression.t) =
+    AccessExpression.equal path prefix
+    ||
+    match path with
+    | FieldOffset (inner, _) | ArrayOffset (inner, _, _) | AddressOf inner | Dereference inner ->
+        has_prefix ~prefix inner
+    | Base _ ->
+        false
+
+
+  (* a store to [lhs] may change what any path through it denotes *)
+  let assign ~lhs ~rhs t =
+    let t = map_held t ~f:(Paths.filter (fun path -> not (has_prefix ~prefix:lhs path))) in
+    let guards =
+      PathMap.filter
+        (fun key paths ->
+          (not (has_prefix ~prefix:lhs key))
+          && not (Paths.exists (fun path -> has_prefix ~prefix:lhs path) paths) )
+        t.guards
+    in
+    escape [rhs] {t with guards}
+
+
+  let rec function_values_of acc (exp : HilExp.t) =
+    match exp with
+    | Constant (Const.Cfun pname) -> (
+      match (pname : Procname.t) with
+      | ObjC_Cpp {kind= CPPMethod _} ->
+          Procname.Set.add pname acc
+      | _ ->
+          acc )
+    | Constant _ | AccessExpression _ | Sizeof (_, None) ->
+        acc
+    | UnaryOperator (_, exp, _) | Exception exp | Cast (_, exp) | Sizeof (_, Some exp) ->
+        function_values_of acc exp
+    | BinaryOperator (_, lhs, rhs) ->
+        function_values_of (function_values_of acc lhs) rhs
+    | Closure (_, captured) ->
+        List.fold captured ~init:acc ~f:(fun acc (_, exp) -> function_values_of acc exp)
+
+
+  (* methods taken as values in [exps]: they may be called without a recorded call *)
+  let note_function_values exps t =
+    let function_values = List.fold exps ~init:t.indirect.function_values ~f:function_values_of in
+    if phys_equal function_values t.indirect.function_values then t
+    else {t with indirect= {t.indirect with function_values}}
+
+
+  (* a call through a pointer to member, on an object of class [obj_class] when known *)
+  let note_member_pointer_call ~obj_class t =
+    let indirect =
+      match obj_class with
+      | Some name ->
+          { t.indirect with
+            member_pointer_classes= Typ.Name.Set.add name t.indirect.member_pointer_classes }
+      | None ->
+          {t.indirect with member_pointer_unknown= true}
+    in
+    {t with indirect}
+
+
+  let record_call ~callee ~receiver t =
+    match t.held with
+    | Unreachable ->
+        t
+    | Held held ->
+        let held_fields =
+          match receiver with
+          | None ->
+              Fieldname.Set.empty
+          | Some receiver ->
+              Paths.fold
+                (fun path fields ->
+                  Option.value_map (field_on ~receiver path) ~default:fields ~f:(fun field ->
+                      Fieldname.Set.add field fields ) )
+                held Fieldname.Set.empty
+        in
+        let call = {held_fields; on_this= Option.exists receiver ~f:is_this} in
+        (* every call to [callee] in this procedure, so the intersection *)
+        {t with call_locks= join_call (Procname.Map.singleton callee call) t.call_locks}
+
+
+  type summary =
+    { call_locks: call Procname.Map.t
+    ; lock_fields: Fieldname.Set.t
+    ; other_locks: bool
+    ; indirect: indirect }
+
+  let empty_summary =
+    { call_locks= Procname.Map.empty
+    ; lock_fields= Fieldname.Set.empty
+    ; other_locks= false
+    ; indirect= empty_indirect }
+
+
+  let to_summary ({call_locks; lock_fields; other_locks; indirect} : t) =
+    {call_locks; lock_fields; other_locks; indirect}
+
+
+  let pp_summary fmt ({call_locks; lock_fields; other_locks; indirect} : summary) =
+    F.fprintf fmt "call locks %a, lock fields %a%s, %a"
+      (Procname.Map.pp ~pp_value:pp_call)
+      call_locks Fieldname.Set.pp lock_fields
+      (if other_locks then ", other locks" else "")
+      pp_indirect indirect
+end
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -690,7 +1103,9 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; tests_lock_ownership: TestsLockOwnership.t
+  ; grants: GrantEvidence.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -703,6 +1118,8 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let tests_lock_ownership = false in
+  let grants = GrantEvidence.initial in
   { threads
   ; locks
   ; never_returns
@@ -711,7 +1128,9 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; tests_lock_ownership
+  ; grants }
 
 
 type summary =
@@ -724,7 +1143,9 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; tests_lock_ownership: TestsLockOwnership.t
+  ; grant_summary: GrantEvidence.summary }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +1157,9 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; tests_lock_ownership= false
+  ; grant_summary= GrantEvidence.empty_summary }
 
 
 let pp_summary fmt
@@ -749,7 +1172,9 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grant_summary } =
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +1183,13 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a, TestsLockOwnership: %a @\n\
+     Grants: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks TestsLockOwnership.pp tests_lock_ownership
+    GrantEvidence.pp_summary grant_summary
 
 
 let pp fmt
@@ -774,17 +1201,21 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grants } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a, TestsLockOwnership: %a @\n\
+     Grants: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks TestsLockOwnership.pp
+    tests_lock_ownership GrantEvidence.pp grants
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -806,7 +1237,9 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grants } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
@@ -862,7 +1295,12 @@ let astate_to_summary proc_desc formals
        type whose destructor unlocks is exactly the case where the effect is real and the procedure
        that scoped it must not be treated as lock-free. Positive lock-use evidence must also survive
        so that the caller retains the concurrent context established by that operation. *)
-    {empty_summary with locks; touches_locks; uses_locks}
+    { empty_summary with
+      locks
+    ; touches_locks
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grant_summary= GrantEvidence.to_summary grants }
   else
     { threads
     ; locks
@@ -873,7 +1311,9 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grant_summary= GrantEvidence.to_summary grants }
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
@@ -956,7 +1396,7 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
   {caller_astate with accesses}
 
 
-let branch_never_returns () =
+let branch_never_returns (astate : t) =
   (* Since this branch never returns but the successor node is the exit node as per [preanal.ml],
      we want to avoid changing the post at the exit node. Here we set all components to the appropriate
      identity element, except from those about not returning. *)
@@ -970,13 +1410,15 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; tests_lock_ownership= false
+  ; grants= GrantEvidence.unreachable astate.grants }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
     summary ret_access_exp callee_pname actuals loc astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
-  if never_returns then branch_never_returns ()
+  if never_returns then branch_never_returns astate
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
     let astate =
@@ -1005,10 +1447,28 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
        a pure forwarder. *)
     let touches_locks = TouchesLocks.join astate.touches_locks summary.touches_locks in
     let uses_locks = UsesLocks.join astate.uses_locks summary.uses_locks in
-    {astate with locks; never_returns; threads; ownership; attribute_map; touches_locks; uses_locks}
+    let tests_lock_ownership =
+      TestsLockOwnership.join astate.tests_lock_ownership summary.tests_lock_ownership
+    in
+    let grants =
+      { astate.grants with
+        other_locks= astate.grants.other_locks || summary.grant_summary.other_locks }
+    in
+    { astate with
+      locks
+    ; never_returns
+    ; threads
+    ; ownership
+    ; attribute_map
+    ; touches_locks
+    ; uses_locks
+    ; tests_lock_ownership
+    ; grants }
 
 
 let mark_touches_locks (astate : t) = {astate with touches_locks= true}
+
+let mark_tests_lock_ownership (astate : t) = {astate with tests_lock_ownership= true}
 
 let acquire_lock (astate : t) =
   { astate with

@@ -60,6 +60,8 @@ BUILD_SYSTEMS_TESTS += \
   incremental_analysis_change_tenv \
   incremental_analysis_file_level_change \
   incremental_analysis_invalidate_only \
+  incremental_analysis_racerd_caller_index \
+  incremental_analysis_racerd_cross_tu \
   incremental_analysis_remove_file \
   incremental_analysis_value_init_tenv \
 

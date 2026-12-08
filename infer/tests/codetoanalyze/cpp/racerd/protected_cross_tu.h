@@ -116,17 +116,16 @@ class DeepCreditedCrossTu {
   int last_ = 0;
 };
 
-// Known false positive. CreditedOnlyCrossTu: the helper has NO caller in the file that defines
-// it, only the credited one in the other translation unit, whose own caller holds the lock. Only
-// callers in the helper's own file can credit it, so the helper has no caller at all, is never
-// credited, and its accesses are reported.
+// CreditedOnlyCrossTu: the helper has NO caller in the file that defines it, only the credited one
+// in the other translation unit, whose own caller holds the lock. Every recorded call of the
+// helper is made with the lock held, so it is credited.
 class CreditedOnlyCrossTu {
  public:
   void set(int x);
 
  protected:
   void middle_ok(int x); // defined in protected_cross_tu_same_class.cpp
-  void FP_helper_ok(int x);
+  void helper_ok(int x);
 
  private:
   std::mutex mutex_;

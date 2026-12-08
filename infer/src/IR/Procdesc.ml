@@ -613,15 +613,44 @@ let fold_instrs pdesc ~init ~f =
   fold_nodes ~f:fold_node ~init pdesc
 
 
+(** The procedures called, plus two kinds of reference a checker asking "who may call this?" needs:
+    a C++ method taken as a value (it may be called through the value, out of sight), and the
+    builtin a call through a pointer to member becomes (its target is any method of the object's
+    class). *)
 let get_static_callees pdesc =
+  let rec add_method_values acc (exp : Exp.t) =
+    match exp with
+    | Const (Cfun (ObjC_Cpp {kind= CPPMethod _} as name)) ->
+        Procname.Set.add name acc
+    | Var _ | Lvar _ | Const _ | Sizeof {dynamic_length= None} ->
+        acc
+    | UnOp (_, exp, _)
+    | Exn exp
+    | Cast (_, exp)
+    | Lfield ({exp}, _, _)
+    | Sizeof {dynamic_length= Some exp} ->
+        add_method_values acc exp
+    | BinOp (_, exp1, exp2) | Lindex (exp1, exp2) ->
+        add_method_values (add_method_values acc exp1) exp2
+    | Closure {captured_vars} ->
+        List.fold captured_vars ~init:acc ~f:(fun acc (exp, _) -> add_method_values acc exp)
+  in
+  let add_values acc exps = List.fold exps ~init:acc ~f:add_method_values in
   let callees =
     fold_instrs pdesc ~init:Procname.Set.empty ~f:(fun acc _node instr ->
         match instr with
-        | Sil.Call (_, Exp.Const (Const.Cfun name), _, _, _)
-        | Sil.Call (_, Exp.Closure {name}, _, _, _)
-          when not (BuiltinDecl.is_declared name) ->
-            Procname.Set.add name acc
-        | _ ->
+        | Sil.Call (_, Exp.Const (Const.Cfun name), args, _, _)
+        | Sil.Call (_, Exp.Closure {name}, args, _, _)
+          when (not (BuiltinDecl.is_declared name))
+               || Procname.equal name BuiltinDecl.__infer_ptr_to_member_call ->
+            add_values (Procname.Set.add name acc) (List.map args ~f:fst)
+        | Sil.Call (_, _, args, _, _) ->
+            add_values acc (List.map args ~f:fst)
+        | Sil.Load {e} | Sil.Prune (e, _, _, _) ->
+            add_values acc [e]
+        | Sil.Store {e1; e2} ->
+            add_values acc [e1; e2]
+        | Sil.Metadata _ ->
             acc )
   in
   Procname.Set.remove (get_proc_name pdesc) callees |> Procname.Set.elements

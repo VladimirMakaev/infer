@@ -8,3 +8,7 @@
 open! IStd
 
 val analyze : RacerDDomain.summary InterproceduralAnalysis.file_t -> IssueLog.t
+
+val build_caller_index : unit -> unit
+(** write the callee-to-callers table the protected-helper credit reads; once per run, before the
+    analysis workers start *)

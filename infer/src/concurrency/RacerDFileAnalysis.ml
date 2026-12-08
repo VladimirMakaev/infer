@@ -884,6 +884,139 @@ let same_access_kind (access : RacerDDomain.Access.t) (access' : RacerDDomain.Ac
       false
 
 
+(** Which callees are worth an edge in the caller table. Deliberately the syntactic test: deciding
+    that a procedure is protected or private costs an attribute decode, and doing one per callee of
+    the whole program would put back the cost the table removes. The table is therefore wider than
+    the rule needs, and the rule narrows it at lookup time. *)
+let may_pass_lock_question_on proc_name =
+  match (proc_name : Procname.t) with ObjC_Cpp {kind= CPPMethod _} -> true | _ -> false
+
+
+(** The calls through a pointer to member are indexed too: such a call may run any method of its
+    object's class, so the procedures making one are asked before a helper gets new credit. *)
+let build_caller_index () =
+  CallerIndex.build
+    ~keep_callee:(fun proc_name ->
+      may_pass_lock_question_on proc_name
+      || Procname.equal proc_name BuiltinDecl.__infer_ptr_to_member_call )
+    ()
+
+
+(** [callee -> the procedures that call it], for the callees given, from the call edges recorded at
+    capture: an indexed lookup in the table built once before the analysis, or one pass over the
+    edges when there is no table (RacerD was not enabled when the analysis started). The pass
+    answers from the same rows, only slower. A self-call is left out. *)
+let callers_of callees =
+  match CallerIndex.callers_of callees with
+  | Some callers ->
+      callers
+  | None ->
+      Stats.incr_racerd_caller_table_scans () ;
+      let calls_one_of_them = List.exists ~f:(fun callee -> Procname.Set.mem callee callees) in
+      let callers = ref Procname.Map.empty in
+      Attributes.iter_procs_and_callees ~filter_callees:calls_one_of_them
+        (fun caller callees_of_caller ->
+          List.iter callees_of_caller ~f:(fun callee ->
+              if Procname.Set.mem callee callees && not (Procname.equal caller callee) then
+                callers :=
+                  Procname.Map.update callee
+                    (fun callers -> Some (caller :: Option.value callers ~default:[]))
+                    !callers ) ) ;
+      !callers
+
+
+(** A protected or private C++ method, or a lambda: whether it runs with a lock held is a question
+    about its own callers. *)
+let passes_lock_question_on proc_name =
+  match (proc_name : Procname.t) with
+  | ObjC_Cpp {kind= CPPMethod _} ->
+      Procname.is_cpp_lambda proc_name
+      || Attributes.load proc_name
+         |> Option.exists ~f:(fun attrs ->
+             match ProcAttributes.get_access attrs with
+             | ProcAttributes.(Protected | Private) ->
+                 true
+             | _ ->
+                 false )
+  | _ ->
+      false
+
+
+(** The transitive caller map over the recorded call edges, from [seed]. A round only asks about the
+    callers found in the previous one that pass the question on, so the number of rounds is the
+    depth of those chains. Memoised by [resolved], so a cycle terminates. *)
+let transitive_callers_of seed =
+  let rec loop frontier resolved acc =
+    if Procname.Set.is_empty frontier then acc
+    else
+      let found = callers_of frontier in
+      let resolved = Procname.Set.union resolved frontier in
+      let acc = Procname.Map.fold Procname.Map.add found acc in
+      let next =
+        Procname.Map.fold
+          (fun _ callers next ->
+            List.fold callers ~init:next ~f:(fun next caller ->
+                if (not (Procname.Set.mem caller resolved)) && passes_lock_question_on caller then
+                  Procname.Set.add caller next
+                else next ) )
+          found Procname.Set.empty
+      in
+      loop next resolved acc
+  in
+  loop seed Procname.Set.empty Procname.Map.empty
+
+
+(* A public or default-access method that is not a constructor, a destructor or a lambda: anyone may
+   call it, with no lock held. *)
+let is_cpp_entry_point proc_name =
+  match (proc_name : Procname.t) with
+  | ObjC_Cpp {kind= CPPMethod _}
+    when not
+           ( Procname.is_cpp_lambda proc_name || Procname.is_constructor proc_name
+           || Procname.is_destructor proc_name ) ->
+      Attributes.load proc_name
+      |> Option.exists ~f:(fun attrs ->
+          match ProcAttributes.get_access attrs with
+          | ProcAttributes.(Public | Default) ->
+              true
+          | _ ->
+              false )
+  | _ ->
+      false
+
+
+(** [entry -> the helpers among [helpers] it reaches], over the recorded call edges, for every entry
+    point that reaches one through procedures that pass the lock question on only. *)
+let entries_reaching helpers =
+  let callers = transitive_callers_of helpers in
+  let add_entry helper entry entries =
+    Procname.Map.update entry
+      (fun reached ->
+        Some (Procname.Set.add helper (Option.value reached ~default:Procname.Set.empty)) )
+      entries
+  in
+  let rec up helper visited entries = function
+    | [] ->
+        entries
+    | proc :: rest ->
+        let visited, entries, rest =
+          Procname.Map.find_opt proc callers
+          |> Option.value ~default:[]
+          |> List.fold ~init:(visited, entries, rest) ~f:(fun (visited, entries, rest) caller ->
+              if Procname.Set.mem caller visited then (visited, entries, rest)
+              else
+                let visited = Procname.Set.add caller visited in
+                if is_cpp_entry_point caller then (visited, add_entry helper caller entries, rest)
+                else if passes_lock_question_on caller then (visited, entries, caller :: rest)
+                else (visited, entries, rest) )
+        in
+        up helper visited entries rest
+  in
+  Procname.Set.fold
+    (fun helper entries -> up helper (Procname.Set.singleton helper) entries [helper])
+    helpers Procname.Map.empty
+
+
 (** [helper_exp], read from the helper's own formal or global, takes the same fields, indices and
     dereferences as the end of [caller_exp]: it can be the access that a call inlined into the
     caller as [caller_exp]. *)
@@ -912,6 +1045,43 @@ let rec count_dereferences (exp : HilExp.AccessExpression.t) =
       count_dereferences exp
   | Dereference exp ->
       1 + count_dereferences exp
+
+
+(** The lock-typed fields of the class and of its superclasses: a field whose type, or the type it
+    points to, has a lock model or is a [capability] class; and among them those that are pointers,
+    which a store can make denote another mutex. *)
+let lock_typed_fields tenv class_name =
+  let is_lock_class name =
+    Option.is_some (ConcurrencyModels.lock_type_recursion name)
+    || Tenv.lookup tenv name
+       |> Option.exists ~f:(fun {Struct.annots} ->
+           Annotations.ia_ends_with annots Annotations.capability )
+  in
+  let rec collect ((visited, fields, pointers) as acc) name =
+    if Typ.Name.Set.mem name visited then acc
+    else
+      let visited = Typ.Name.Set.add name visited in
+      match Tenv.lookup tenv name with
+      | None ->
+          (visited, fields, pointers)
+      | Some {Struct.fields= struct_fields; supers} ->
+          let fields, pointers =
+            List.fold struct_fields ~init:(fields, pointers)
+              ~f:(fun (fields, pointers) {Struct.name; typ} ->
+                match typ.desc with
+                | Tstruct lock when is_lock_class lock ->
+                    (Fieldname.Set.add name fields, pointers)
+                | Tptr ({desc= Tstruct lock}, _) when is_lock_class lock ->
+                    (Fieldname.Set.add name fields, Fieldname.Set.add name pointers)
+                | _ ->
+                    (fields, pointers) )
+          in
+          List.fold supers ~init:(visited, fields, pointers) ~f:collect
+  in
+  let _, fields, pointers =
+    collect (Typ.Name.Set.empty, Fieldname.Set.empty, Fieldname.Set.empty) class_name
+  in
+  (fields, pointers)
 
 
 (** The protected C++ methods of the class that are called by other methods of the class, and only
@@ -988,8 +1158,202 @@ let protected_methods_with_locked_callers ~analyze summaries =
       in
       loop initial
     in
+    (* New credit, beyond the per-file rule: a protected helper of this file is also credited when
+       every call to it recorded at capture, from any file and from any kind of caller, is made with
+       the helper's lock definitely held. The helper's lock is the one lock of its class: the class
+       has exactly one lock-typed field, and its methods in this file lock no other field and
+       nothing but fields of [this]; otherwise a lock held at a call need not be the one its
+       accesses race under. A call grants when its caller holds that field of the receiver on every
+       path to the call -- an entry contract, a lock taken under a condition, a moved guard or a
+       callee that may release a lock do not count -- or when the caller passes the question on to
+       its own callers, makes every such call on its own receiver, touches no lock and is itself
+       covered. Neither holds for a caller that tested whether a guard owns its lock. A recorded
+       caller with no summary, or whose summary records no call to the helper, vetoes: nothing
+       then shows what the call holds.
+
+       The held lock must also be the one at the helper's accesses, and the helper must have no
+       caller the table cannot see: a helper that touches a lock itself, or is virtual, gets no new
+       credit; nor does one taken as a value by this file or a recorded caller, or whose class (or a
+       base or derived class) is the object class of a call through a pointer to member anywhere,
+       or of one whose object class is unknown. *)
+    let extend_with_recorded_callers ~undermined per_file =
+      let in_file_summaries =
+        List.fold summaries ~init:Procname.Map.empty ~f:(fun acc (procname, summary) ->
+            Procname.Map.add procname summary acc )
+      in
+      let lock_free_and_not_virtual helper =
+        Procname.Map.find_opt helper in_file_summaries
+        |> Option.exists ~f:(fun (summary : summary) -> not summary.touches_locks)
+        && not
+             ( Attributes.load helper
+             |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_virtual) )
+      in
+      let candidates =
+        Procname.Set.diff (Procname.Set.diff protected_methods per_file) undermined
+        |> Procname.Set.filter lock_free_and_not_virtual
+      in
+      if Procname.Set.is_empty candidates then per_file
+      else
+        let recorded_callers = transitive_callers_of candidates in
+        let summary_of =
+          let memo = ref Procname.Map.empty in
+          fun procname ->
+            match Procname.Map.find_opt procname in_file_summaries with
+            | Some summary ->
+                Some summary
+            | None -> (
+              match Procname.Map.find_opt procname !memo with
+              | Some result ->
+                  result
+              | None ->
+                  let result = analyze procname |> AnalysisResult.to_option in
+                  memo := Procname.Map.add procname result !memo ;
+                  result )
+        in
+        let lock_of_class =
+          let memo = ref Typ.Name.Map.empty in
+          fun helper ->
+            Procname.get_class_type_name helper
+            |> Option.bind ~f:(fun class_name ->
+                match Typ.Name.Map.find_opt class_name !memo with
+                | Some lock ->
+                    lock
+                | None ->
+                    let methods =
+                      List.filter summaries ~f:(fun (procname, _) ->
+                          Procname.get_class_type_name procname
+                          |> Option.exists ~f:(Typ.Name.equal class_name) )
+                    in
+                    let lock =
+                      if
+                        List.exists methods ~f:(fun (_, {grant_summary}) ->
+                            grant_summary.GrantEvidence.other_locks )
+                      then None
+                      else
+                        (* the one lock must be a mutex embedded in the object: a held path cannot
+                           tell [o->mu] from [*(o->mu)], and a pointer can be made to denote another
+                           mutex while one is held *)
+                        let typed, pointers =
+                          lock_typed_fields (Exe_env.get_proc_tenv helper) class_name
+                        in
+                        List.fold methods ~init:typed ~f:(fun fields (_, {grant_summary}) ->
+                            Fieldname.Set.union fields grant_summary.GrantEvidence.lock_fields )
+                        |> Fieldname.Set.elements
+                        |> function
+                        | [field]
+                          when Fieldname.Set.mem field typed
+                               && not (Fieldname.Set.mem field pointers) ->
+                            Some field
+                        | _ ->
+                            None
+                    in
+                    memo := Typ.Name.Map.add class_name lock !memo ;
+                    lock )
+        in
+        let grants ~field ~covered ~callee caller =
+          match summary_of caller with
+          | None ->
+              false
+          | Some {touches_locks; tests_lock_ownership; grant_summary} -> (
+            match Procname.Map.find_opt callee grant_summary.GrantEvidence.call_locks with
+            | None ->
+                false
+            | Some {held_fields; on_this} ->
+                (not tests_lock_ownership)
+                && ( Fieldname.Set.mem field held_fields
+                   || (on_this && (not touches_locks) && Procname.Set.mem caller covered) ) )
+        in
+        let covered_under field =
+          let rec loop covered =
+            let covered' =
+              Procname.Map.fold
+                (fun callee callers acc ->
+                  if
+                    Procname.Set.mem callee acc
+                    || Procname.Set.mem callee undermined
+                    || List.is_empty callers
+                  then acc
+                  else if List.for_all callers ~f:(grants ~field ~covered:acc ~callee) then
+                    Procname.Set.add callee acc
+                  else acc )
+                recorded_callers covered
+            in
+            if Int.equal (Procname.Set.cardinal covered') (Procname.Set.cardinal covered) then
+              covered
+            else loop covered'
+          in
+          loop Procname.Set.empty
+        in
+        let covered =
+          let memo = ref Fieldname.Map.empty in
+          fun field ->
+            match Fieldname.Map.find_opt field !memo with
+            | Some covered ->
+                covered
+            | None ->
+                let covered = covered_under field in
+                memo := Fieldname.Map.add field covered !memo ;
+                covered
+        in
+        (* the methods taken as values by this file or by a recorded caller *)
+        let function_values =
+          let of_summary values (summary : summary) =
+            Procname.Set.union values summary.grant_summary.GrantEvidence.indirect.function_values
+          in
+          let values =
+            List.fold summaries ~init:Procname.Set.empty ~f:(fun values (_, s) ->
+                of_summary values s )
+          in
+          Procname.Map.fold
+            (fun _ callers values ->
+              List.fold callers ~init:values ~f:(fun values caller ->
+                  Option.fold (summary_of caller) ~init:values ~f:of_summary ) )
+            recorded_callers values
+        in
+        (* the object classes of every call through a pointer to member; [None] when one of them
+           is unknown or its procedure has no summary *)
+        let member_pointer_classes =
+          let builtin = BuiltinDecl.__infer_ptr_to_member_call in
+          callers_of (Procname.Set.singleton builtin)
+          |> Procname.Map.find_opt builtin |> Option.value ~default:[]
+          |> List.fold ~init:(Some Typ.Name.Set.empty) ~f:(fun classes caller ->
+              Option.bind classes ~f:(fun classes ->
+                  match summary_of caller with
+                  | Some
+                      { grant_summary=
+                          { GrantEvidence.indirect=
+                              {member_pointer_unknown= false; member_pointer_classes} } } ->
+                      Some (Typ.Name.Set.union classes member_pointer_classes)
+                  | _ ->
+                      None ) )
+        in
+        let reachable_through_member_pointer helper =
+          match (member_pointer_classes, Procname.get_class_type_name helper) with
+          | Some classes, _ when Typ.Name.Set.is_empty classes ->
+              false
+          | Some classes, Some helper_class ->
+              let tenv = Exe_env.get_proc_tenv helper in
+              Typ.Name.Set.exists
+                (fun name ->
+                  Typ.Name.equal name helper_class
+                  || PatternMatch.is_subtype tenv name helper_class
+                  || PatternMatch.is_subtype tenv helper_class name )
+                classes
+          | _ ->
+              true
+        in
+        Procname.Set.filter
+          (fun helper ->
+            (not (Procname.Set.mem helper function_values))
+            && (not (reachable_through_member_pointer helper))
+            && lock_of_class helper
+               |> Option.exists ~f:(fun field -> Procname.Set.mem helper (covered field)) )
+          candidates
+        |> Procname.Set.union per_file
+    in
     let locked_methods =
       close_under_locked_callers ~undermined:Procname.Set.empty Procname.Set.empty
+      |> extend_with_recorded_callers ~undermined:Procname.Set.empty
     in
     if Procname.Set.is_empty locked_methods then (locked_methods, Procname.Map.empty)
     else
@@ -1054,6 +1418,25 @@ let protected_methods_with_locked_callers ~analyze summaries =
                     Some (Option.value_map previous ~default:kept ~f:(AccessDomain.union kept)) )
                   !witnessed )
       in
+      (* A class object taken by value is a fresh copy: the frontend passes it as a reference, but
+         does not list it among the reference formals. An access owned unless such copies are
+         shared is private to the caller while it stays inside the copy, behind the one dereference
+         of that reference; a pointer read from the copy can lead to a shared object. *)
+      let stays_in_copy caller_attrs (snapshot : AccessSnapshot.t) =
+        let is_by_value_formal index =
+          (not (List.mem caller_attrs.ProcAttributes.reference_formals index ~equal:Int.equal))
+          && List.nth caller_attrs.ProcAttributes.formals index
+             |> Option.exists ~f:(fun (_, (typ : Typ.t), _) ->
+                 match typ.desc with Typ.Tptr (_, Typ.Pk_lvalue_reference) -> true | _ -> false )
+        in
+        match snapshot.elem.ownership_precondition with
+        | OwnershipAbstractValue.Unowned ->
+            false
+        | OwnershipAbstractValue.OwnedIf formals ->
+            (not (IInt.Set.is_empty formals))
+            && IInt.Set.for_all is_by_value_formal formals
+            && Int.equal 1 (count_dereferences (Access.get_access_exp snapshot.elem.access))
+      in
       let defined_here = List.map summaries ~f:fst |> Procname.Set.of_list in
       iter_captured_cpp_methods ~f:(fun caller caller_attrs ->
           match Procname.get_class_type_name caller with
@@ -1100,31 +1483,7 @@ let protected_methods_with_locked_callers ~analyze summaries =
                   |> List.length
                 else List.length snapshot.trace
               in
-              (* A class object taken by value is a fresh copy: the frontend passes it as a
-                 reference, but does not list it among the reference formals. An access owned
-                 unless such copies are shared is private to the caller while it stays inside the
-                 copy, behind the one dereference of that reference; a pointer read from the copy
-                 can lead to a shared object. *)
-              let is_by_value_formal index =
-                (not
-                   (List.mem caller_attrs.ProcAttributes.reference_formals index ~equal:Int.equal) )
-                && List.nth caller_attrs.ProcAttributes.formals index
-                   |> Option.exists ~f:(fun (_, (typ : Typ.t), _) ->
-                       match typ.desc with
-                       | Typ.Tptr (_, Typ.Pk_lvalue_reference) ->
-                           true
-                       | _ ->
-                           false )
-              in
-              let stays_in_copy (snapshot : AccessSnapshot.t) =
-                match snapshot.elem.ownership_precondition with
-                | OwnershipAbstractValue.Unowned ->
-                    false
-                | OwnershipAbstractValue.OwnedIf formals ->
-                    (not (IInt.Set.is_empty formals))
-                    && IInt.Set.for_all is_by_value_formal formals
-                    && Int.equal 1 (count_dereferences (Access.get_access_exp snapshot.elem.access))
-              in
+              let stays_in_copy = stays_in_copy caller_attrs in
               if (not (Procname.Set.is_empty checked_methods)) && should_report_on_proc caller then
                 match analyze caller |> AnalysisResult.to_option with
                 | None ->
@@ -1161,9 +1520,61 @@ let protected_methods_with_locked_callers ~analyze summaries =
                             in
                             visit (checked_positions snapshot) snapshot.trace )
                       accesses ) ) ;
+      (* The entry points of other classes, in any file: every one that reaches a credited helper
+         through protected or private methods and lambdas only, as the recorded call edges show --
+         e.g. a public method of a nested class holding a pointer to the object. The helper's own
+         class and its derived classes were asked above. An unprotected access through the helper,
+         not owned through another formal and not inside a copy taken by value, keeps that access
+         from being dropped. A missing summary takes the helper's credit away: nothing then shows
+         what the entry point does. This only withdraws credit, never grants it. *)
+      Procname.Map.iter
+        (fun entry reached ->
+          let asked_above helper =
+            match (Procname.get_class_type_name entry, Procname.get_class_type_name helper) with
+            | Some entry_class, Some helper_class ->
+                Typ.Name.equal entry_class helper_class
+                || PatternMatch.is_subtype (Exe_env.get_proc_tenv entry) entry_class helper_class
+            | _ ->
+                false
+          in
+          let reached = Procname.Set.filter (fun helper -> not (asked_above helper)) reached in
+          if (not (Procname.Set.is_empty reached)) && should_report_on_proc entry then
+            match (analyze entry |> AnalysisResult.to_option, Attributes.load entry) with
+            | Some {RacerDDomain.accesses; touches_locks}, Some entry_attrs ->
+                let locks_held_on_entry =
+                  RacerDModels.num_required_capabilities ~touches_locks entry
+                in
+                let receiver_index = cpp_receiver_index entry_attrs.ProcAttributes.formals in
+                AccessDomain.iter
+                  (fun snapshot ->
+                    let snapshot =
+                      AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
+                    in
+                    if
+                      AccessSnapshot.is_unprotected snapshot
+                      && (not
+                            (AccessSnapshot.is_conditionally_owned_excluding ~receiver_index
+                               snapshot ) )
+                      && not (stays_in_copy entry_attrs snapshot)
+                    then
+                      let rec visit = function
+                        | call_site :: rest ->
+                            let callee = CallSite.pname call_site in
+                            if Procname.Set.mem callee reached then witness callee ~rest snapshot ;
+                            if not (is_cpp_entry_point callee) then visit rest
+                        | [] ->
+                            ()
+                      in
+                      visit snapshot.trace )
+                  accesses
+            | _ ->
+                undermined := Procname.Set.union !undermined reached )
+        (entries_reaching locked_methods) ;
       let locked =
         if Procname.Set.is_empty !undermined then locked_methods
-        else close_under_locked_callers ~undermined:!undermined Procname.Set.empty
+        else
+          close_under_locked_callers ~undermined:!undermined Procname.Set.empty
+          |> extend_with_recorded_callers ~undermined:!undermined
       in
       (locked, !witnessed)
 
@@ -1172,11 +1583,12 @@ let protected_methods_with_locked_callers ~analyze summaries =
    may touch that memory loc. the abstraction of a location is an access
    path like x.f.g whose concretization is the set of memory cells
    that x.f.g may point to during execution *)
-let make_results_table ~analyze summaries =
+let make_results_table ~analyze ~on_credit summaries =
   let open RacerDDomain in
   let locked_protected_methods, witnessed_accesses =
     protected_methods_with_locked_callers ~analyze summaries
   in
+  if not (Procname.Set.is_empty locked_protected_methods) then on_credit () ;
   let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
@@ -1496,7 +1908,15 @@ let combine_call_site_reports issue_log =
 
 (** Gathers results by analyzing all the methods in a file, then post-processes the results to check
     an (approximation of) thread safety *)
-let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
+let analyze ({InterproceduralAnalysis.analyze_file_dependency; source_file} as file_t) =
+  (* a credited helper makes this file's results depend on other files: see
+     [CallerIndex.record_credit_file] *)
+  let recorded = ref false in
+  let on_credit () =
+    if not !recorded then (
+      recorded := true ;
+      CallerIndex.record_credit_file source_file )
+  in
   let synchronized_container_filter = function
     | Typ.JavaClass _ ->
         let tenv = Tenv.Global.load () |> Option.value_exn in
@@ -1508,7 +1928,7 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
   let class_map = aggregate_by_class file_t in
   Typ.Name.Map.fold
     (fun classname methods issue_log ->
-      make_results_table ~analyze:analyze_file_dependency methods
+      make_results_table ~analyze:analyze_file_dependency ~on_credit methods
       |> synchronized_container_filter classname
       |> report_unsafe_accesses ~issue_log classname )
     class_map IssueLog.empty

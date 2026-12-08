@@ -97,13 +97,14 @@ let register_active_checkers () =
   RegisterCheckers.get_active_checkers () |> RegisterCheckers.register
 
 
-let get_source_files_to_analyze ~no_file_means_all ~changed_files =
+let get_source_files_to_analyze ~no_file_means_all ~changed_files ~revisit =
   let n_all_source_files = ref 0 in
   let n_source_files_to_analyze = ref 0 in
   let filter sourcefile =
     let result =
       (Lazy.force Filtering.source_files_filter) sourcefile
-      && source_file_should_be_analyzed ~no_file_means_all ~changed_files sourcefile
+      && ( source_file_should_be_analyzed ~no_file_means_all ~changed_files sourcefile
+         || SourceFile.Set.mem sourcefile revisit )
     in
     incr n_all_source_files ;
     if result then incr n_source_files_to_analyze ;
@@ -269,8 +270,24 @@ let main ~changed_files =
       IssueLog.invalidate_all ~procedures ;
       L.progress "Done@." )
     else if not Config.incremental_analysis then DBWriter.delete_all_specs () ;
+  (* RacerD results of a file can credit a helper from callers in other files: an incremental
+     analysis, which analyses only the changed files, analyses again every file that did so last
+     time. Read before the table is rebuilt. *)
+  let revisit =
+    if Config.is_checker_enabled RacerD && (Config.incremental_analysis || Config.reactive_mode)
+    then SourceFile.Set.of_list (CallerIndex.credit_files ())
+    else SourceFile.Set.empty
+  in
+  if Config.is_checker_enabled RacerD then
+    (* Once, here, rather than once per analysed file inside the checker: the question "who calls
+       this?" is about the whole captured estate, and the estate does not change while the
+       analysis runs. It has to happen before the workers are created, since they are forked and
+       would otherwise each build their own copy. *)
+    RacerDFileAnalysis.build_caller_index () ;
   let no_file_means_all = Option.is_none Config.procs_to_analyze_index in
-  let source_files = lazy (get_source_files_to_analyze ~no_file_means_all ~changed_files) in
+  let source_files =
+    lazy (get_source_files_to_analyze ~no_file_means_all ~changed_files ~revisit)
+  in
   (* empty all caches to minimize the process heap to have less work to do when forking *)
   clear_caches () ;
   let initial_spec_count =

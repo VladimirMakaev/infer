@@ -403,22 +403,21 @@ class RacyDerived : public RacyStorage {
 };
 
 // A public nested struct's public method calls the helper without the lock. Any code holding the
-// object can call it, so the helper races with post(). Callers that are not methods of the class
-// take no part in the credit, so the race is missed.
+// object can call it, so the helper races with post().
 class PublicNested {
  public:
   struct Data {
-    void push(int x) { owner->FN_push_bad(x); }
+    void push(int x) { owner->push_bad(x); }
     PublicNested* owner;
   };
 
   void post(int x) {
     std::lock_guard<std::mutex> lock(mutex_);
-    FN_push_bad(x);
+    push_bad(x);
   }
 
  protected:
-  virtual void FN_push_bad(int x) {
+  virtual void push_bad(int x) {
     last_ = x_;
     x_ = x;
   }
@@ -431,24 +430,25 @@ class PublicNested {
   int last_ = 0;
 };
 
-// The same forwarder in a private nested struct, which only the class can name and which it never
-// calls.
+// Known false positive: the same forwarder in a private nested struct, which only the class can
+// name and which it never calls. The type environment does not record that the nested type is
+// private, so its public method counts as an entry point.
 class PrivateNested {
  public:
   void post(int x) {
     std::lock_guard<std::mutex> lock(mutex_);
-    push_ok(x);
+    FP_push_ok(x);
   }
 
  protected:
-  virtual void push_ok(int x) {
+  virtual void FP_push_ok(int x) {
     last_ = x_;
     x_ = x;
   }
 
  private:
   struct Data {
-    void push(int x) { owner->push_ok(x); }
+    void push(int x) { owner->FP_push_ok(x); }
     PrivateNested* owner;
   };
 
