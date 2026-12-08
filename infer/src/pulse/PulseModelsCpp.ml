@@ -2990,8 +2990,80 @@ module Vector = struct
                    arg.FuncArg.arg_payload ~desc )
                 model_data astate non_disj
               |> continue_with (place_in_vector dst)
-          | _ ->
-              fallback model_data astate non_disj
+          | _ -> (
+              (* libc++ does not expose [std::unique_ptr]'s adopting constructor [unique_ptr(T* )]
+                 either. Without it [fallback] ties the pointer to the element as if the element
+                 were that pointer, while the unique_ptr models keep the owned pointer in the
+                 element's backing pointer: the element is then a [T] rather than a
+                 [std::unique_ptr<T>], and a later [v.back().release()] hands back a pointer the
+                 element never held, so dropping it is not seen as a leak. Construct the element
+                 with the unique_ptr models instead, forwarding a reference to a pointer as the
+                 constructor receives it. *)
+              let forwarded_typ (source_typ : Typ.t) =
+                match source_typ.desc with
+                | Tptr
+                    ( ({desc= Tptr _ | Tint _ | Tfloat _} as scalar)
+                    , (Pk_lvalue_reference | Pk_rvalue_reference) ) ->
+                    Some scalar
+                | _ ->
+                    None
+              in
+              let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+              let unique_ptr_constructor this forwarded =
+                PulseModelsSmartPointers.unique_ptr_constructor tenv
+                  {FuncArg.arg_payload= ValueOrigin.unknown this; typ= pointer_typ; exp= fake_exp}
+                  forwarded ~desc
+              in
+              match List.zip args source_typs with
+              | Unequal_lengths | Ok [] ->
+                  (* a default construction ([emplace_back()]) is left to [fallback]: it ties
+                     nothing, so it does not have this problem *)
+                  fallback model_data astate non_disj
+              | Ok args_and_typs -> (
+                  (* whether this is unique_ptr's adopting constructor depends on the argument
+                     types alone, so ask before reading any argument *)
+                  let typed_only =
+                    List.map args_and_typs ~f:(fun ((arg : _ FuncArg.t), source_typ) ->
+                        { arg with
+                          FuncArg.arg_payload= ValueOrigin.unknown arg.FuncArg.arg_payload
+                        ; typ= Option.value (forwarded_typ source_typ) ~default:source_typ } )
+                  in
+                  match unique_ptr_constructor vector typed_only with
+                  | None ->
+                      fallback model_data astate non_disj
+                  | Some _ -> (
+                      let ( let<**> ) x f = bind_sat_result non_disj x f in
+                      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+                      let<*> astate, forwarded_rev =
+                        PulseResult.list_fold args_and_typs ~init:(astate, [])
+                          ~f:(fun (astate, acc) ((arg : _ FuncArg.t), source_typ) ->
+                            match forwarded_typ source_typ with
+                            | Some scalar ->
+                                let+ astate, value =
+                                  PulseOperations.eval_access path Read location
+                                    arg.FuncArg.arg_payload Dereference astate
+                                in
+                                ( astate
+                                , { arg with
+                                    FuncArg.arg_payload= ValueOrigin.unknown value
+                                  ; typ= scalar }
+                                  :: acc )
+                            | None ->
+                                Ok
+                                  ( astate
+                                  , { arg with
+                                      FuncArg.arg_payload=
+                                        ValueOrigin.unknown arg.FuncArg.arg_payload
+                                    ; typ= source_typ }
+                                    :: acc ) )
+                      in
+                      let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
+                      match unique_ptr_constructor dst (List.rev forwarded_rev) with
+                      | Some constructor ->
+                          lift_model constructor model_data astate non_disj
+                          |> continue_with (place_in_vector dst)
+                      | None ->
+                          fallback model_data astate non_disj ) ) )
         else
           let ( let<**> ) x f = bind_sat_result non_disj x f in
           let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
