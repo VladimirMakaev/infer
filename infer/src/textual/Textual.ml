@@ -916,15 +916,25 @@ module Attr = struct
 
 
   (* [.instantiated_at = "<file>:<line>:<column>"] on a template instantiation: where it is first
-     instantiated, which Pulse reports first in the trace of a copy it finds there *)
+     instantiated, which Pulse reports first in the trace of a copy it finds there. When that place
+     is in a macro expansion, a second value ["<macro file>:<macro line>"] names where the macro
+     is, which the report adds to the trace. *)
   let instantiated_at = "instantiated_at"
 
-  let mk_instantiated_at value =
-    {name= instantiated_at; values= [value]; params= []; loc= Location.Unknown}
+  let mk_instantiated_at ?macro value =
+    {name= instantiated_at; values= value :: Option.to_list macro; params= []; loc= Location.Unknown}
 
 
   let find_instantiated_at {name; values} =
-    match values with [value] when String.equal name instantiated_at -> Some value | _ -> None
+    if String.equal name instantiated_at then
+      match values with
+      | [value] ->
+          Some (value, None)
+      | [value; macro] ->
+          Some (value, Some macro)
+      | _ ->
+          None
+    else None
 
 
   (* [.nothrow] on a C++ constructor clang knows does not throw, [.nothrow = "false"] on one it

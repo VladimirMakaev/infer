@@ -1,2 +1,5 @@
+codetoanalyze/cpp/textual-locations/instantiations.cpp, copy_in_header_macro_bad<int>, 1, PULSE_UNNECESSARY_COPY, no_bucket, ERROR, [macro expanded here,first instantiated at,copied here (with type `std::vector<int,std::allocator<int>> const &`)]
+codetoanalyze/cpp/textual-locations/instantiations.cpp, copy_in_local_macro_bad<int>, 1, PULSE_UNNECESSARY_COPY, no_bucket, ERROR, [macro expanded here,first instantiated at,copied here (with type `std::vector<int,std::allocator<int>> const &`)]
+codetoanalyze/cpp/textual-locations/instantiations.cpp, copy_outside_macro_bad<int>, 1, PULSE_UNNECESSARY_COPY, no_bucket, ERROR, [first instantiated at,copied here (with type `std::vector<int,std::allocator<int>> const &`)]
 codetoanalyze/cpp/textual-locations/locations.cpp, deref_null_in_source_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/textual-locations/locations.h, deref_null_in_header_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

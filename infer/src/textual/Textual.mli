@@ -348,11 +348,12 @@ module Attr : sig
 
   val find_access : t -> string option
 
-  val mk_instantiated_at : string -> t
+  val mk_instantiated_at : ?macro:string -> string -> t
   (** [.instantiated_at = "<file>:<line>:<column>"] on a template instantiation: where it is first
-      instantiated ([ProcAttributes.loc_instantiated]) *)
+      instantiated ([ProcAttributes.loc_instantiated]); with [~macro], the second value
+      ["<macro file>:<macro line>"] of a place in a macro expansion *)
 
-  val find_instantiated_at : t -> string option
+  val find_instantiated_at : t -> (string * string option) option
 
   val mk_nothrow : bool -> t
   (** [.nothrow] on a C++ constructor clang knows does not throw, [.nothrow = "false"] on one it

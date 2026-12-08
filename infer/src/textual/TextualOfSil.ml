@@ -753,10 +753,21 @@ let proc_facts (attrs : ProcAttributes.t) =
     | Objc_arc ->
         attrs.is_objc_arc_on
   in
+  (* where a template instantiation is first instantiated, and, when that is in a macro expansion,
+     the file and line of the macro (no file is written as an empty one) *)
   let instantiated_at =
     Option.to_list attrs.loc_instantiated
-    |> List.map ~f:(fun ({file; line; col} : BaseLocation.t) ->
-        Attr.mk_instantiated_at (Printf.sprintf "%s:%d:%d" (SilSourceFile.to_string file) line col) )
+    |> List.map ~f:(fun ({file; line; col; macro_file_opt; macro_line} : BaseLocation.t) ->
+        let macro =
+          if Option.is_none macro_file_opt && Int.equal macro_line (-1) then None
+          else
+            Some
+              (Printf.sprintf "%s:%d"
+                 (Option.value_map macro_file_opt ~default:"" ~f:SilSourceFile.to_string)
+                 macro_line )
+        in
+        Attr.mk_instantiated_at ?macro
+          (Printf.sprintf "%s:%d:%d" (SilSourceFile.to_string file) line col) )
   in
   (* clang's facts on a C++ constructor that it knows does not throw, or may throw (Pulse models
      the allocation of a new object with them), on a C function with the [sentinel] attribute, and

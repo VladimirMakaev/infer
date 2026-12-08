@@ -3366,7 +3366,7 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
           else printf "  %s (%d programs)@\n" key n ) ) ;
   [%expect
     {|
-    C/C++: 25 of 200 programs read back the same; every other member is the same but:
+    C/C++: 36 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (7 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (5 programs)
@@ -3376,10 +3376,6 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_volatile (12 programs)
       [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (11 programs)
       [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (15 programs)
-      [textual_pt_c5_loc_inst_macro] declare: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_file_opt (18 programs)
-      [textual_pt_c5_loc_inst_macro] declare: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_line (18 programs)
-      [textual_pt_c5_loc_inst_macro] define: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_file_opt (58 programs)
-      [textual_pt_c5_loc_inst_macro] define: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_line (58 programs)
       [textual_pt_c6_cpp_class_info] type: Struct.t.class_info (46 programs)
       [textual_pt_c7_decl_ref_result] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr (2 programs)
       [textual_pt_c7_decl_ref_result] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_reference (2 programs)

@@ -2955,18 +2955,38 @@ module ProcDescBridge = struct
     |> snd |> List.rev
 
 
-  (* [.instantiated_at = "<file>:<line>:<column>"]; the file is what precedes the last two [:] *)
+  (* [.instantiated_at = "<file>:<line>:<column>"], the file being what precedes the last two [:],
+     then in a macro expansion ["<macro file>:<macro line>"], the macro file being what precedes the
+     last [:], none when empty *)
   let loc_instantiated (procdecl : ProcDecl.t) =
     let open IOption.Let_syntax in
-    let* value = List.find_map procdecl.attributes ~f:Attr.find_instantiated_at in
+    let* value, macro = List.find_map procdecl.attributes ~f:Attr.find_instantiated_at in
+    let file_of rev_parts = String.concat ~sep:":" (List.rev rev_parts) in
+    let* macro_file_opt, macro_line =
+      match macro with
+      | None ->
+          Some (None, -1)
+      | Some macro -> (
+        match List.rev (String.split macro ~on:':') with
+        | macro_line :: rev_file ->
+            let+ macro_line = Int.of_string_opt macro_line in
+            let macro_file =
+              match file_of rev_file with
+              | "" ->
+                  None
+              | macro_file ->
+                  Some (SilSourceFile.create ~check_abs_path:false macro_file)
+            in
+            (macro_file, macro_line)
+        | [] ->
+            None )
+    in
     match List.rev (String.split value ~on:':') with
     | col :: line :: (_ :: _ as rev_file) ->
         let* line = Int.of_string_opt line in
         let+ col = Int.of_string_opt col in
-        let file =
-          SilSourceFile.create ~check_abs_path:false (String.concat ~sep:":" (List.rev rev_file))
-        in
-        BaseLocation.{line; col; file; macro_file_opt= None; macro_line= -1}
+        let file = SilSourceFile.create ~check_abs_path:false (file_of rev_file) in
+        BaseLocation.{line; col; file; macro_file_opt; macro_line}
     | _ ->
         None
 
