@@ -1998,6 +1998,21 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
     {procdecl with formals_types}
 
 
+(* [typ] without the pointer kinds of its pointers, at any depth *)
+let rec without_ptr_kinds (typ : Typ.t) : Typ.t =
+  match[@warning "-fragile-match"] typ with
+  | Ptr (t, attrs) ->
+      Ptr
+        ( without_ptr_kinds t
+        , List.filter attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr)) )
+  | Qualified (t, attrs) ->
+      Typ.with_attrs attrs (without_ptr_kinds t)
+  | Array (t, length) ->
+      Array (without_ptr_kinds t, length)
+  | _ ->
+      typ
+
+
 (* a call site declares its callee with the types of its arguments, whose pointer kinds need not be
    those of the callee's formals: the argument of a move constructor is an lvalue reference there.
    A formal that is a reference gets the kind of the procedure's own formal, since TextualSil derives
@@ -2010,17 +2025,7 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
    [own] up to [const] and the pointer kind, with the [const] of [own] where the pointer kinds agree
    or both are references: the call site's pointer kinds stay, as [with_formal_kinds] expects *)
 let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
-  let rec key (typ : Typ.t) : Typ.t =
-    match[@warning "-fragile-match"] typ with
-    | Ptr (t, attrs) ->
-        Ptr (key t, List.filter attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr)))
-    | Qualified (t, attrs) ->
-        Typ.with_attrs attrs (key t)
-    | Array (t, length) ->
-        Array (key t, length)
-    | _ ->
-        typ
-  in
+  let key = without_ptr_kinds in
   let consts = List.filter ~f:Attr.is_const in
   (* a const pointee through a reference and through a pointer are not alike for Pulse, which leaves
      a const reference argument of an unknown callee untouched: where the call site's pointer kind
@@ -2137,6 +2142,42 @@ let with_own_receiver_class tenv pname (own : ProcDecl.t) (site : ProcDecl.t) =
       {site with formals_types= Some (receiver :: site_formals)}
   | _ ->
       site
+
+
+(* a call site's declaration [site] with the qualifiers clang gives the formals and the result of the
+   procedure's own declaration [own] themselves, [const volatile int g(const int a)]: a call passes
+   and gets values, which have none ([.constant], [.volatile], [.restrict] and [.reference], see
+   [TypBridge.quals_attributes]). A formal or a result whose type at the call site is not [own]'s up
+   to [const] and the pointer kind keeps the call site's. *)
+let with_own_quals (own : ProcDecl.t) (site : ProcDecl.t) =
+  let is_qual attr =
+    Attr.is_const attr || Attr.is_volatile attr || Attr.is_restrict attr || Attr.is_reference attr
+  in
+  let key typ = without_ptr_kinds (TypBridge.without_const typ) in
+  let take (own : Typ.annotated) (site : Typ.annotated) =
+    if Typ.equal (key own.typ) (key site.typ) then
+      let quals =
+        List.filter own.attributes ~f:(fun (qual : Attr.t) ->
+            is_qual qual
+            && not
+                 (List.exists site.attributes ~f:(fun (attr : Attr.t) ->
+                      String.equal attr.name qual.name ) ) )
+      in
+      {site with attributes= site.attributes @ quals}
+    else site
+  in
+  let formals_types =
+    match (own.formals_types, site.formals_types) with
+    | Some own_formals, Some site_formals -> (
+      match List.map2 own_formals site_formals ~f:take with
+      | Ok formals_types ->
+          Some formals_types
+      | Unequal_lengths ->
+          site.formals_types )
+    | _ ->
+        site.formals_types
+  in
+  {site with formals_types; result_type= take own.result_type site.result_type}
 
 
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
@@ -3057,11 +3098,12 @@ module ModuleBridge = struct
                    procedure and the pointer kinds of its formals; an Objective-C receiver that
                    points to a subclass of its own class takes that class; a formal that is the
                    call site's type up to [const] and the pointer kind takes the procedure's own,
-                   with its [const] *)
+                   with its [const] and the qualifiers of the formal itself, as does the result *)
                 let call_site_decl =
                   with_own_const procdecl
                     (with_own_receiver_class tenv (SilProcdesc.get_proc_name pdesc) procdecl
                        call_site_decl )
+                  |> with_own_quals procdecl
                 in
                 let attrs = SilProcdesc.get_attributes pdesc in
                 let facts = proc_facts attrs in

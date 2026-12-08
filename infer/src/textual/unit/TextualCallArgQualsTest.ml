@@ -185,7 +185,7 @@ let%expect_test "an argument whose type differs from its formal's in its qualifi
         {|
         declare keep(a: .reference .lvalue_reference *A) : void
         declare look(a: .reference .const_pointee .lvalue_reference *.constant A) : void
-        declare peek(a: .const_pointee .lvalue_reference *A) : void
+        declare peek(a: .reference .const_pointee .lvalue_reference *A) : void
         n0 = look(&x : .reference .lvalue_reference *A) @?
         n1 = look(&y) @?
         n2 = peek(&b) @?
@@ -194,7 +194,7 @@ let%expect_test "an argument whose type differs from its formal's in its qualifi
         n5 = keep(&x) @?
         look(x): A& (a reference)
         look(y): A const & (to const) (a reference)
-        peek(b): A& (native B*)
+        peek(b): A& (a reference) (native B*)
         peek(x): A*
         keep(x): A&
         keep(x): A& (a reference)

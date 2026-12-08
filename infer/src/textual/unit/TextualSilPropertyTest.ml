@@ -3331,15 +3331,6 @@ module Known = struct
 
   let clang = ["C/C++"; "Objective-C"]
 
-  let decl_quals where flag =
-    { task= "textual_pt_c3_decl_quals"
-    ; generators= clang
-    ; member=
-        F.sprintf "declare: Procdesc.t.attributes / %s / Typ.t.quals / Typ.type_quals.%s" where flag
-    ; values= is_true_to_false
-    ; where= anywhere }
-
-
   let call_ret_quals flag =
     { task= "textual_pt_c4_call_ret_quals"
     ; generators= clang
@@ -3370,12 +3361,7 @@ module Known = struct
 
 
   let families =
-    [ decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_const"
-    ; decl_quals "ProcAttributes.t.formals / ProcAttributes.formal.typ" "is_volatile"
-    ; decl_quals "ProcAttributes.t.ret_type" "is_const"
-    ; decl_quals "ProcAttributes.t.ret_type" "is_volatile"
-    ; call_ret_quals "is_const"
-    ; call_ret_quals "is_volatile" ]
+    [call_ret_quals "is_const"; call_ret_quals "is_volatile"]
     @ loc_instantiated_macro "define" @ loc_instantiated_macro "declare"
     @ [ { task= "textual_fields_java"
         ; generators= ["Java"]
@@ -3580,20 +3566,15 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
           else printf "  %s (%d programs)@\n" key n ) ) ;
   [%expect
     {|
-    C/C++: 51 of 200 programs read back the same; every other member is the same but:
+    C/C++: 53 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (7 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (5 programs)
-      [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.quals / Typ.type_quals.is_const (10 programs)
-      [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.quals / Typ.type_quals.is_volatile (16 programs)
-      [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_const (9 programs)
-      [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_volatile (12 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (11 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (15 programs)
+      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (20 programs)
+      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (27 programs)
       [textual_pt_c7_decl_ref_result] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr (2 programs)
-      [textual_pt_c7_decl_ref_result] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_reference (2 programs)
       [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr (3 programs)
-      [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_reference (3 programs)
+      [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_reference (5 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (32 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (78 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (42 programs)
