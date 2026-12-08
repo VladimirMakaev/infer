@@ -829,6 +829,31 @@ module IntraDomElt = struct
         closure_captures CapturedSources.empty
 
 
+  (* What the closure an address denotes (through dereferences only) captures by reference itself:
+     the targets of its own reference capture fields, read from the heap as record_closure_store
+     does. The sources filed under that address also include those of any closure it holds, as one
+     it captured by value, since storing a closure files everything reachable from it. *)
+  let own_reference_capture_targets address astate =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let closures =
+      AbductiveDomain.reachable_addresses_from (Seq.return address)
+        ~edge_filter:(function Access.Dereference -> true | FieldAccess _ | ArrayAccess _ -> false)
+        astate `Post
+    in
+    AbstractValue.Set.fold
+      (fun closure targets ->
+        AbductiveDomain.Memory.fold_edges closure astate ~init:targets
+          ~f:(fun targets (access, (field_addr, _)) ->
+            match access with
+            | Access.FieldAccess field when Fieldname.is_capture_field_in_closure_by_ref field ->
+                AbductiveDomain.Memory.find_edge_opt field_addr Dereference astate
+                |> Option.value_map ~default:targets ~f:(fun (target, _) ->
+                    AbstractValue.Set.add (get_repr target) targets )
+            | _ ->
+                targets ) )
+      closures AbstractValue.Set.empty
+
+
   let record_capture_uses loc (timestamp : Timestamp.t) ~escapes sources astate
       ({copy_map; loads; escaped_copies} as astate_n) =
     if CapturedSources.is_bottom sources then astate_n
@@ -919,7 +944,8 @@ module IntraDomElt = struct
       {astate_n with closure_captures}
 
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate astate_n =
+  let record_closure_call ?called_closure loc timestamp ~callee ~actuals ~has_new_unknown_effect
+      astate astate_n =
     if
       ClosureCaptures.is_bottom astate_n.closure_captures
       && CapturedSources.is_bottom astate_n.escaped_sources
@@ -963,10 +989,47 @@ module IntraDomElt = struct
                  (Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
                       attrs.ProcAttributes.is_defined ) ) )
       in
+      (* [called_closure] is an actual and whether the callee calls it before it returns and keeps
+         nothing of it, worked out only when that actual holds captures. If so, its captures are
+         used now, by [sources], and carry no obligation past the call. The other actuals are
+         treated as usual. *)
+      let called_closure =
+        Option.bind called_closure ~f:(fun (closure, is_called_only) ->
+            Option.some_if
+              ( (not is_copy_or_alias)
+              && (not (CapturedSources.is_bottom sources))
+              && (not
+                    (CapturedSources.is_bottom
+                       (captured_sources_of_addresses [closure] astate astate_n) ) )
+              && Lazy.force is_called_only )
+              closure )
+      in
       let escaping_sources =
         if is_copy_or_alias then CapturedSources.empty
-        else if is_opaque then sources
-        else captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+        else
+          match called_closure with
+          | None when is_opaque ->
+              sources
+          | None ->
+              captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+          | Some closure ->
+              let actuals =
+                List.filter actuals ~f:(fun actual -> not (AbstractValue.equal actual closure))
+              in
+              (* the proof covers the visitor's own reference captures only: the captures of
+                 closures it holds keep their obligation *)
+              let held_closures_sources =
+                let own = own_reference_capture_targets closure astate in
+                let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+                CapturedSources.filter
+                  (fun {CapturedSource.source} -> not (AbstractValue.Set.mem (get_repr source) own))
+                  (captured_sources_of_addresses [closure] astate astate_n)
+              in
+              CapturedSources.union held_closures_sources
+                ( if is_opaque then captured_sources_of_addresses actuals astate astate_n
+                  else
+                    captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate
+                      astate_n )
       in
       let escaping_sources = freeze_escaped_sources loc timestamp escaping_sources astate in
       let escaped_sources = CapturedSources.join astate_n.escaped_sources escaping_sources in
@@ -1092,9 +1155,11 @@ module IntraDom = struct
 
   let record_closure_load ~src ~dst astate = map (IntraDomElt.record_closure_load ~src ~dst astate)
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+  let record_closure_call ?called_closure loc timestamp ~callee ~actuals ~has_new_unknown_effect
+      astate =
     map
-      (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+      (IntraDomElt.record_closure_call ?called_closure loc timestamp ~callee ~actuals
+         ~has_new_unknown_effect astate )
 
 
   let set_locked = map IntraDomElt.set_locked
@@ -1331,9 +1396,11 @@ let record_closure_store loc timestamp ~rhs_addr ~is_escape astate =
 
 let record_closure_load ~src ~dst astate = map_intra (IntraDom.record_closure_load ~src ~dst astate)
 
-let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+let record_closure_call ?called_closure loc timestamp ~callee ~actuals ~has_new_unknown_effect
+    astate =
   map_intra
-    (IntraDom.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+    (IntraDom.record_closure_call ?called_closure loc timestamp ~callee ~actuals
+       ~has_new_unknown_effect astate )
 
 
 let set_locked = map_intra IntraDom.set_locked

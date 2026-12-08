@@ -168,7 +168,10 @@ val record_closure_store :
 val record_closure_load : src:AbstractValue.t -> dst:AbstractValue.t -> AbductiveDomain.t -> t -> t
 
 val record_closure_call :
-     Location.t
+     ?called_closure:AbstractValue.t * bool Lazy.t
+       (** an actual, and whether the callee calls it before it returns and keeps nothing of it;
+           forced only when that actual holds captures *)
+  -> Location.t
   -> Timestamp.t
   -> callee:Procname.t option
   -> actuals:AbstractValue.t list

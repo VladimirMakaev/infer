@@ -743,6 +743,294 @@ let report_unnecessary_parameter_copies ({InterproceduralAnalysis.proc_desc; ten
                 PulseReport.report analysis_data ~is_suppressed:false ~latent:false diagnostic ) )
 
 
+(* Proof that a closure's call operator keeps what it captures by reference to itself, used for the
+   visitor of [std::visit] below. A value derived from the address of a reference capture is
+   followed through loads, casts, arithmetic, call results and locals of any type, so an address
+   held in an integer is still followed. It must not be returned, stored outside the locals,
+   captured by a new closure or given to a callee, unless that callee is shown not to keep it:
+   - a defined, non-virtual callee whose own body passes this check for the parameters it gets the
+     values in; a derived value it returns makes the call's result derived;
+   - a member of [std::basic_string], which copies the characters it is given, or a member of a few
+     owning standard types called on the derived address, since these keep values and never the
+     address of the object they are called on. Their result can still point into the object
+     ([data], [begin], [operator->]), so a pointer, reference or aggregate result is derived.
+   Anything else, including any opaque callee, fails the proof. *)
+module CaptureContainment : sig
+  val call_operator_keeps_captures : Procdesc.t -> bool
+end = struct
+  let std_string = QualifiedCppName.Match.of_fuzzy_qual_names ["std::basic_string"]
+
+  let std_owning_types =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      ["std::basic_string"; "std::optional"; "std::shared_ptr"; "std::unique_ptr"; "std::variant"]
+
+
+  let is_member_of matcher callee =
+    Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+        QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name class_name) )
+
+
+  (* the object a member function or constructor of the actual's own class is called on *)
+  let is_receiver callee index (actual_typ : Typ.t) =
+    Int.equal index 0
+    && (Procname.is_cpp_method callee || Procname.is_constructor callee)
+    &&
+    match actual_typ.desc with
+    | Tptr (pointee, _) ->
+        Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+            Option.exists (Typ.name pointee) ~f:(Typ.Name.equal class_name) )
+    | _ ->
+        false
+
+
+  let is_kept_by_standard_member callee tainted =
+    is_member_of std_string callee
+    || is_member_of std_owning_types callee
+       && List.for_all tainted ~f:(fun (index, typ) -> is_receiver callee index typ)
+
+
+  type mode = CallOperator | Callee
+
+  type result = Leaks | Kept of {returns_derived: bool}
+
+  let max_depth = 3
+
+  let rec check ~depth ~mode cache proc_desc ~derived_formals =
+    let proc_name = Procdesc.get_proc_name proc_desc in
+    let attrs = Procdesc.get_attributes proc_desc in
+    if
+      (not attrs.ProcAttributes.is_defined)
+      || ( match mode with
+        | CallOperator ->
+            attrs.ProcAttributes.has_added_return_param
+        | Callee ->
+            false )
+      || depth > max_depth
+    then Leaks
+    else
+      let tainted_ids = ref Ident.Set.empty in
+      let tainted_pvars = ref (Pvar.Set.of_list derived_formals) in
+      (* in a callee, the object it constructs its result in, through its added return parameter *)
+      let result_param = Pvar.get_ret_param_pvar proc_name in
+      let result_ids = ref Ident.Set.empty in
+      let rec is_tainted (exp : Exp.t) =
+        match exp with
+        | Var id ->
+            Ident.Set.mem id !tainted_ids
+        | Lvar pvar ->
+            Pvar.Set.mem pvar !tainted_pvars
+        | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) | UnOp (_, exp, _) | Exn exp ->
+            is_tainted exp
+        | BinOp (_, exp1, exp2) ->
+            is_tainted exp1 || is_tainted exp2
+        | Closure {captured_vars} ->
+            List.exists captured_vars ~f:(fun (exp, _) -> is_tainted exp)
+        | Const _ | Sizeof _ ->
+            false
+      in
+      let rec is_in_result (exp : Exp.t) =
+        match exp with
+        | Var id ->
+            Ident.Set.mem id !result_ids
+        | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+            is_in_result exp
+        | _ ->
+            false
+      in
+      (* a derived local or parameter, or a field or element of one *)
+      let rec is_part_of_derived_var (exp : Exp.t) =
+        match exp with
+        | Lvar pvar ->
+            Pvar.Set.mem pvar !tainted_pvars
+        | Lfield ({exp}, _, _) | Lindex (exp, _) ->
+            is_part_of_derived_var exp
+        | _ ->
+            false
+      in
+      (* known before the first leak test, whatever order the nodes come in *)
+      Procdesc.iter_instrs
+        (fun _ (instr : Sil.instr) ->
+          match instr with
+          | Load {id; e= Lvar pvar} when Pvar.equal pvar result_param ->
+              result_ids := Ident.Set.add id !result_ids
+          | _ ->
+              () )
+        proc_desc ;
+      let changed = ref true in
+      let leaks = ref false in
+      let returns_derived = ref false in
+      let add_id ids id =
+        if not (Ident.Set.mem id !ids) then (
+          ids := Ident.Set.add id !ids ;
+          changed := true )
+      in
+      let taint_pvar pvar =
+        if not (Pvar.Set.mem pvar !tainted_pvars) then (
+          tainted_pvars := Pvar.Set.add pvar !tainted_pvars ;
+          changed := true )
+      in
+      let is_local pvar = Procdesc.is_local proc_desc pvar && not (Pvar.is_return pvar) in
+      let return_derived () =
+        match mode with CallOperator -> leaks := true | Callee -> returns_derived := true
+      in
+      let callee_keeps call_flags callee tainted ~ret_typ ~has_result_dest =
+        match
+          if call_flags.CallFlags.cf_virtual || call_flags.CallFlags.cf_interface then None
+          else Procdesc.load callee
+        with
+        | Some callee_desc when Procdesc.is_defined callee_desc -> (
+            let formals = Procdesc.get_formals callee_desc in
+            let derived_formals =
+              List.map tainted ~f:(fun (index, _) ->
+                  Option.map (List.nth formals index) ~f:(fun (name, _, _) -> Pvar.mk name callee) )
+            in
+            (* A lambda whose closure object is derived holds derived values in all its captures:
+               the objects it captured by value are part of it, and the ones it captured by
+               reference are reached from it. Its body sees them as captured variables. *)
+            let derived_captures =
+              if
+                Procname.is_cpp_lambda callee
+                && List.exists tainted ~f:(fun (i, _) -> Int.equal i 0)
+              then List.map (Procdesc.get_captured callee_desc) ~f:(fun {CapturedVar.pvar} -> pvar)
+              else []
+            in
+            match Option.all derived_formals with
+            | None ->
+                Leaks
+            | Some derived_formals -> (
+                let derived_formals = derived_formals @ derived_captures in
+                let indices = List.map tainted ~f:fst in
+                let same_key (callee', indices') =
+                  Procname.equal callee callee' && List.equal Int.equal indices indices'
+                in
+                match List.find !cache ~f:(fun (key, _) -> same_key key) with
+                | Some (_, result) ->
+                    result
+                | None ->
+                    (* a call back into a callee being checked is not proven *)
+                    cache := ((callee, indices), Leaks) :: !cache ;
+                    let result =
+                      check ~depth:(depth + 1) ~mode:Callee cache callee_desc ~derived_formals
+                    in
+                    cache := ((callee, indices), result) :: !cache ;
+                    result ) )
+        | _ ->
+            if is_kept_by_standard_member callee tainted then
+              Kept
+                {returns_derived= Typ.is_pointer ret_typ || Typ.is_struct ret_typ || has_result_dest}
+            else Leaks
+      in
+      while !changed && not !leaks do
+        changed := false ;
+        Procdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            match instr with
+            | Load {id; e} when is_part_of_derived_var e ->
+                (* a value held in a derived local or parameter, whatever its type *)
+                add_id tainted_ids id
+            | Load {id; e; typ} ->
+                if is_tainted e && Typ.is_pointer typ then add_id tainted_ids id
+            | Store {e1; e2} when is_tainted e2 -> (
+              match (e1, e2) with
+              | _, Closure _ ->
+                  leaks := true
+              | Lvar pvar, _ when Pvar.is_return pvar ->
+                  return_derived ()
+              | Lvar pvar, _ when is_local pvar ->
+                  taint_pvar pvar
+              | _ when is_in_result e1 ->
+                  return_derived ()
+              | _ ->
+                  leaks := true )
+            | Call ((ret_id, ret_typ), call_exp, actuals, _, call_flags)
+              when List.exists actuals ~f:(fun (exp, _) -> is_tainted exp) -> (
+              match call_exp with
+              | Const (Cfun callee)
+                when not (Procname.is_lambda callee && Procname.is_constructor callee) -> (
+                  (* a hidden result is written to the last actual, which is no argument *)
+                  let has_result_param =
+                    call_flags.CallFlags.cf_assign_last_arg
+                    || Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                        attrs.ProcAttributes.has_added_return_param )
+                  in
+                  let actuals, result_dest =
+                    match List.rev actuals with
+                    | (dest, _) :: rev_args when has_result_param ->
+                        (List.rev rev_args, Some dest)
+                    | _ ->
+                        (actuals, None)
+                  in
+                  let tainted =
+                    List.filter_mapi actuals ~f:(fun index (exp, typ) ->
+                        Option.some_if (is_tainted exp) (index, typ) )
+                  in
+                  if not (List.is_empty tainted) then
+                    match
+                      callee_keeps call_flags callee tainted ~ret_typ
+                        ~has_result_dest:(Option.is_some result_dest)
+                    with
+                    | Leaks ->
+                        leaks := true
+                    | Kept {returns_derived= false} ->
+                        ()
+                    | Kept {returns_derived= true} ->
+                        add_id tainted_ids ret_id ;
+                        Option.iter result_dest ~f:(fun (dest : Exp.t) ->
+                            match dest with
+                            | Lvar pvar when is_local pvar ->
+                                taint_pvar pvar
+                            | _ when is_in_result dest ->
+                                return_derived ()
+                            | _ ->
+                                leaks := true ) )
+              | _ ->
+                  leaks := true )
+            | Store _ | Prune _ | Metadata _ | Call _ ->
+                () )
+          proc_desc
+      done ;
+      if !leaks then Leaks else Kept {returns_derived= !returns_derived}
+
+
+  let call_operator_keeps_captures proc_desc =
+    match
+      check ~depth:0 ~mode:CallOperator (ref []) proc_desc
+        ~derived_formals:(Procdesc.get_captured_by_ref proc_desc)
+    with
+    | Leaks ->
+        false
+    | Kept _ ->
+        true
+end
+
+let std_visit = QualifiedCppName.Match.of_fuzzy_qual_names ["std::visit"]
+
+(* [std::visit] has no body here, but it calls its visitor before it returns and keeps no copy of
+   it. So when every call operator of the visitor keeps its captures to itself, the visitor (the
+   first actual) carries no escape obligation past the visit. *)
+let visit_calls_visitor_only tenv callee (actuals : (Exp.t * Typ.t) list) =
+  let qualifiers = Procname.get_qualifiers callee in
+  Option.exists (QualifiedCppName.extract_last qualifiers) ~f:(fun (last, _) ->
+      String.is_prefix last ~prefix:"visit" )
+  && QualifiedCppName.Match.match_qualifiers std_visit qualifiers
+  &&
+  match actuals with
+  | (_, typ) :: _ ->
+      let visitor_typ = match typ.Typ.desc with Tptr (typ, _) -> typ | _ -> typ in
+      Option.exists (Typ.name visitor_typ) ~f:(fun name ->
+          Option.exists (Tenv.lookup tenv name) ~f:(fun {Struct.methods} ->
+              let call_operators =
+                List.filter methods ~f:(fun ({name} : Struct.tenv_method) ->
+                    Procname.is_cpp_call_operator name )
+              in
+              (not (List.is_empty call_operators))
+              && List.for_all call_operators ~f:(fun ({name} : Struct.tenv_method) ->
+                  Option.exists (Procdesc.load name)
+                    ~f:CaptureContainment.call_operator_keeps_captures ) ) )
+  | [] ->
+      false
+
+
 let heap_size () = (Gc.quick_stat ()).heap_words
 
 (* for printing the session name only, promise! *)
@@ -2676,6 +2964,14 @@ module PulseTransferFunctions = struct
             PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path loc
               ~call_exp ~actuals ~astates_before astates astate_n
           in
+          let visit_calls_visitor_only =
+            lazy
+              ( match call_exp with
+              | Const (Cfun callee) ->
+                  visit_calls_visitor_only tenv callee actuals
+              | _ ->
+                  false )
+          in
           let astate_n =
             List.fold closure_calls ~init:astate_n
               ~f:(fun astate_n (astate, callee, actuals, afters) ->
@@ -2722,7 +3018,14 @@ module PulseTransferFunctions = struct
                     | _ ->
                         false )
                 in
-                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
+                let called_closure =
+                  match actuals with
+                  | visitor :: _ ->
+                      Some (visitor, visit_calls_visitor_only)
+                  | [] ->
+                      None
+                in
+                NonDisjDomain.record_closure_call ?called_closure loc timestamp ~callee ~actuals
                   ~has_new_unknown_effect astate astate_n )
           in
           let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
