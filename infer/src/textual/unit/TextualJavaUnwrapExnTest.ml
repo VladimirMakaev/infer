@@ -89,7 +89,8 @@ let add_proc cfg pname ~ret_type ~formals ~locals blocks =
   List.iter blocks ~f:(fun (label, _, _, normal, exn) ->
       Procdesc.node_set_succs pdesc (find label) ~normal:(List.map normal ~f:find)
         ~exn:(List.map exn ~f:find) ) ;
-  Procdesc.node_set_succs pdesc start ~normal:[snd (List.hd_exn nodes)] ~exn:[]
+  (* as JFrontend.add_edges: the start node's exceptional successor is the exit node *)
+  Procdesc.node_set_succs pdesc start ~normal:[snd (List.hd_exn nodes)] ~exn:[exit]
 
 
 let stmt = Procdesc.Node.Stmt_node MethodBody

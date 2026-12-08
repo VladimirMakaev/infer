@@ -134,5 +134,5 @@ define .static T.f() : void {
   [%expect
     {|
     f: 5:stmt 4:stmt 3:stmt(exn 5) 2:exit 1:start
-    void T.f(): 4:stmt(exn 3) 3:sink(exn 2) 2:exit 1:start
+    void T.f(): 4:stmt(exn 3) 3:sink(exn 2) 2:exit 1:start(exn 2)
     |}]

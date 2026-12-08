@@ -3635,6 +3635,9 @@ module ProcDescBridge = struct
                   ( lazy
                     (F.asprintf "no block %s closes the code block of %a" label NodeName.pp
                        node.label ) ) ) ) ;
+    (* the Java frontend gives the start node of every procedure the exit node as its exceptional
+       successor (JFrontend.add_edges, JTrans.create_empty_cfg) *)
+    let start_exn = if Lang.equal lang Java then [exit_node] else [] in
     ( match Hashtbl.find_opt node_map start.value with
     | _ when Option.is_some start_jumps ->
         let targets = Option.value_exn start_jumps in
@@ -3642,11 +3645,11 @@ module ProcDescBridge = struct
           ~normal:
             (List.map targets ~f:(fun ({label} : Terminator.node_call) ->
                  Hashtbl.find node_map label.value |> snd ) )
-          ~exn:[]
+          ~exn:start_exn
     | _ when empty_void_body ->
-        P.node_set_succs pdesc start_node ~normal:[exit_node] ~exn:[]
+        P.node_set_succs pdesc start_node ~normal:[exit_node] ~exn:start_exn
     | Some (_, first_node) ->
-        P.node_set_succs pdesc start_node ~normal:[first_node] ~exn:[]
+        P.node_set_succs pdesc start_node ~normal:[first_node] ~exn:start_exn
     | None ->
         L.die InternalError "start node %a npt found" NodeName.pp start ) ;
     (* TODO: register this exit node *)

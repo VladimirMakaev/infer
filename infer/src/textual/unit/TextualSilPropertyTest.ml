@@ -3421,17 +3421,6 @@ module Known = struct
         ; where= call_result } ]
 
 
-  (* the start node's exceptional edge to the exit (the first node of a body is its start node) *)
-  let start_exn_edge generator (diff : Tree.diff) =
-    String.equal generator "Java"
-    && String.equal (Tree.member_of_path diff.path)
-         "define: Procdesc.t.nodes / Procdesc.Node.t.exn / length"
-    (* the path is: the procedure, Procdesc.t.nodes, the node's position, ... *)
-    && List.nth diff.path 2 |> Option.exists ~f:(String.equal "[0]")
-    && starts "1, [0] = node" diff.native
-    && starts "0, " diff.read_back
-
-
   (* the modules the reader rejects, by the message of their first error *)
   let rejections =
     [ (* a C integer literal stored into a floating-point variable *)
@@ -3496,20 +3485,18 @@ module Known = struct
 
 
   let task ~generator (diff : Tree.diff) =
-    if start_exn_edge generator diff then Some "textual_pt_j3_java_start_exn"
-    else
-      let member = Tree.member_of_path diff.path in
-      match
-        List.find_map families ~f:(fun {task; generators; member= m; values; where} ->
-            Option.some_if
-              ( List.mem generators generator ~equal:String.equal
-              && String.equal m member && values diff.native diff.read_back && where diff.path )
-              task )
-      with
-      | Some task ->
-          Some task
-      | None ->
-          by_values generator diff
+    let member = Tree.member_of_path diff.path in
+    match
+      List.find_map families ~f:(fun {task; generators; member= m; values; where} ->
+          Option.some_if
+            ( List.mem generators generator ~equal:String.equal
+            && String.equal m member && values diff.native diff.read_back && where diff.path )
+            task )
+    with
+    | Some task ->
+        Some task
+    | None ->
+        by_values generator diff
 end
 
 let%expect_test "the SIL round trip carries every member TextualNotCarried does not list" =
@@ -3578,11 +3565,10 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (32 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (78 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (42 programs)
-    Java: 0 of 200 programs read back the same; every other member is the same but:
+    Java: 7 of 200 programs read back the same; every other member is the same but:
       [textual_fields_java] type: Struct.t.class_info (65 programs)
       [textual_java_class_decls] type: Struct.t.fields / length (163 programs)
       [textual_java_class_decls] type: Struct.t.statics / length (136 programs)
-      [textual_pt_j3_java_start_exn] define: Procdesc.t.nodes / Procdesc.Node.t.exn / length (200 programs)
       [textual_pt_j_instanceof_target] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc (143 programs)
       [textual_pt_j_unwrap_types] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc (93 programs)
       [textual_pt_j_void_locals] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc (93 programs)
