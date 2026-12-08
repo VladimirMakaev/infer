@@ -179,10 +179,9 @@ let%expect_test "a Java native method is read back without a location" =
     |}]
 
 
-(* the forms a native declaration takes in a hand-written module: no location, [@?] or a known
-   one, each with and without an annotated result. A written location is read back, except on a
-   Java declaration with annotations, which is read back with none whatever is written (as before
-   declarations were written with a location) *)
+(* the forms a native declaration takes in a printed module: no location, [@?] or a known one,
+   each with and without an annotated result. A written location is read back, with annotations
+   too, and one written without a known location has none *)
 let%expect_test "a Java native declaration reads back the location it is written with" =
   let text =
     {|
@@ -207,12 +206,40 @@ type C = {}
       Cfg.iter_sorted cfg ~f:(fun pdesc -> print_back_loc (Procdesc.get_attributes pdesc)) ) ;
   [%expect
     {|
-    annotated_located (native): C.java line -1 col -1
+    annotated_located (native): C.java line 7 col 5
     annotated_none (native): C.java line -1 col -1
     annotated_unknown (native): C.java line -1 col -1
     located (native): C.java line 7 col 5
     none (native): C.java line -1 col -1
     unknown (native): C.java line -1 col -1
+    |}]
+
+
+(* a module written without any location: an annotated Java declaration still has none, while one
+   without annotations has the position of its name in the .sil file, as a hand-written declaration
+   has (TextualDeclareLocationTest) *)
+let%expect_test "a Java declaration of a module without locations has none" =
+  let text =
+    {|
+.source_language = "java"
+.source_file = "C.java"
+
+declare .native C.plain(*C) : void
+declare .native C.annotated(*C) : .annot = "Test" void
+
+type C = {}
+|}
+  in
+  let textual_file = Textual.SourceFile.create "C.sil" in
+  ( match capture textual_file text with
+  | Error errs ->
+      List.iter errs ~f:(fun err -> printf "%a@\n" (TextualParser.pp_error textual_file) err)
+  | Ok cfg ->
+      Cfg.iter_sorted cfg ~f:(fun pdesc -> print_back_loc (Procdesc.get_attributes pdesc)) ) ;
+  [%expect
+    {|
+    annotated (native): C.sil line -1 col -1
+    plain (native): C.sil line 5 col 16
     |}]
 
 

@@ -3351,13 +3351,15 @@ module ProcDescBridge = struct
            ~f:(fun ({attributes} : Typ.annotated) ->
              List.exists attributes ~f:(fun attr -> Option.is_some (Attr.find_annot attr)) )
     then
-      (* a Java declaration carries no location: the Java frontend gives the abstract and native
-         methods of a class [Location.none] in their file, while the position of the name is one in
-         the .sil file; nor does a declaration of a printed module without a written location *)
+      (* a declaration of a printed module has the location written after it, and none without one
+         ([declaration_loc]). In a hand-written module a Java declaration has none either: the Java
+         frontend gives the abstract and native methods of a class [Location.none] in their file,
+         while the position of the name is one in the .sil file *)
+      let sourcefile = TextualDecls.source_file decls_env in
       let procdecl =
         if
-          Lang.equal lang Java
-          || is_unwritten_declaration_loc (TextualDecls.source_file decls_env) procdecl
+          is_unwritten_declaration_loc sourcefile procdecl
+          || (Lang.equal lang Java && not (SourceFile.has_annotations sourcefile))
         then
           let {qualified_name= {name} as qualified_name} : ProcDecl.t = procdecl in
           let name = {name with loc= Location.Unknown} in
