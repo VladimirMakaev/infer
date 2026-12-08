@@ -1,0 +1,106 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "inherited_receiver.m" @?
+
+declare .plain_name = "hop" Animal.`hop[instance]`(self: *Animal) : void @[14:1]
+
+declare .plain_name = "run:" Animal.`run:[instance]`(self: *Animal, x: int) : void @[13:1]
+
+declare .plain_name = "ping" Other.`ping[instance]`(self: *Other) : void @[24:1]
+
+type Animal = .annot = "ObjC-Class" .kind = "objc_class" .objc_exported = "instance", "hop", "<Animal>" .objc_exported = "instance", "run:", "<Animal>", "" {
+}
+
+type Bird extends Animal = .annot = "ObjC-Class" .kind = "objc_class" {
+}
+
+type Chick extends Bird = .annot = "ObjC-Class" .kind = "objc_class" {
+}
+
+type Other = .annot = "ObjC-Class" .kind = "objc_class" .objc_exported = "instance", "ping", "<Other>" {
+}
+
+define .plain_name = "noSuperclass_ok" Other.`noSuperclass_ok[instance]`(self: *Other) : void { @[66:1]
+  #node_3 .stmt = "MessageCall", "ping": @[67:3]
+      n0:*Other = load &self @[67:4]
+      n1 = n0.Other.`ping[instance]`() @[67:3]
+      ret null @[67:3]
+      
+} @[68:1]
+
+define .plain_name = "dealloc" .implicit .override .member = "no" Other.`dealloc[instance]`(self: *Other) : void { @[63:1]
+  #node_1: @[63:1]
+      ret null @[63:1]
+      
+} @[70:1]
+
+define .plain_name = "inheritedOnSubSubclass_bad" Chick.`inheritedOnSubSubclass_bad[instance]`(self: *Chick) : void { @[57:1]
+  #node_3 .stmt = "MessageCall", "hop": @[58:3]
+      n0:*Chick = load &self @[58:4]
+      n1 = n0.Animal.`hop[instance]`() @[58:3]
+      ret null @[58:3]
+      
+} @[59:1]
+
+define .plain_name = "dealloc" .implicit .override .member = "no" Chick.`dealloc[instance]`(self: *Chick) : void { @[53:1]
+  #node_1: @[53:1]
+      ret null @[53:1]
+      
+} @[61:1]
+
+define .plain_name = "nullDerefAfterInheritedCall_bad" Bird.`nullDerefAfterInheritedCall_bad[instance]`(self: *Bird) : int { @[45:1]
+  local `p{ec38b686090cc1158825bd648443f533}`: *int
+  #node_6 .stmt = "DeclStmt": @[46:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`p{ec38b686090cc1158825bd648443f533}`, <*int>) @[46:3]
+      store &`p{ec38b686090cc1158825bd648443f533}` <- null:*int @[46:3]
+      jmp node_5 @[46:3]
+      
+  #node_3 .stmt = "ReturnStmt": @[48:3]
+      n2:*int = load &`p{ec38b686090cc1158825bd648443f533}` @[48:11]
+      n3:int = load n2 @[48:10]
+      jmp node_4 @[48:10]
+      
+  #node_4 .stmt = "ReturnStmt": @[48:3]
+      ret n3 @[48:3]
+      
+  #node_5 .stmt = "MessageCall", "hop": @[47:3]
+      n4:*Bird = load &self @[47:4]
+      n5 = n4.Animal.`hop[instance]`() @[47:3]
+      jmp node_3 @[47:3]
+      
+} @[49:1]
+
+define .plain_name = "inheritedOnSubclass_bad" Bird.`inheritedOnSubclass_bad[instance]`(self: *Bird) : void { @[39:1]
+  #node_3 .stmt = "MessageCall", "run:": @[40:3]
+      n0:*Bird = load &self @[40:4]
+      n1 = n0.Animal.`run:[instance]`(2) @[40:3]
+      ret null @[40:3]
+      
+} @[41:1]
+
+define .plain_name = "dealloc" .implicit .override .member = "no" Bird.`dealloc[instance]`(self: *Bird) : void { @[36:1]
+  #node_1: @[36:1]
+      ret null @[36:1]
+      
+} @[51:1]
+
+define .plain_name = "ownClass_ok" Animal.`ownClass_ok[instance]`(self: *Animal) : void { @[30:1]
+  #node_3 .stmt = "MessageCall", "run:": @[31:3]
+      n0:*Animal = load &self @[31:4]
+      n1 = n0.Animal.`run:[instance]`(1) @[31:3]
+      ret null @[31:3]
+      
+} @[32:1]
+
+define .plain_name = "dealloc" .implicit .override .member = "no" Animal.`dealloc[instance]`(self: *Animal) : void { @[27:1]
+  #node_1: @[27:1]
+      ret null @[27:1]
+      
+} @[34:1]
+

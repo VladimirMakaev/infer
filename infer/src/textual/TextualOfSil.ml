@@ -2020,6 +2020,68 @@ let with_own_const (own : ProcDecl.t) (site : ProcDecl.t) =
       site
 
 
+(* the declaration [site] a call site makes of the Objective-C instance method [pname], with the
+   class of the method's own receiver in [own] where the call passes a strict subclass of it, in
+   [tenv]: a message to an inherited method passes the subclass receiver, while the method's own
+   receiver points to its class (CType_decl.get_class_param). Each call keeps its receiver's own
+   class, which TextualSil gives back from the supertypes the module declares. clang converts the
+   other arguments to the classes of their formals. *)
+let with_own_receiver_class tenv pname (own : ProcDecl.t) (site : ProcDecl.t) =
+  let objc_class tname =
+    TypeName.Hashtbl.find_opt TypeNameBridge.objc_names tname
+    |> Option.filter ~f:SilTyp.Name.is_objc_class
+  in
+  let is_strict_subclass ~sub ~super =
+    match (objc_class sub, objc_class super) with
+    | Some sub, Some super ->
+        (not (SilTyp.Name.equal sub super))
+        && Tenv.mem_supers tenv sub ~f:(fun name _ -> SilTyp.Name.equal name super)
+    | _ ->
+        false
+  in
+  let rec pointee_class (typ : Typ.t) =
+    match[@warning "-fragile-match"] typ with
+    | Qualified (t, _) ->
+        pointee_class t
+    | Struct tname ->
+        Some tname
+    | _ ->
+        None
+  in
+  let rec with_class tname (typ : Typ.t) : Typ.t =
+    match[@warning "-fragile-match"] typ with
+    | Qualified (t, attrs) ->
+        Qualified (with_class tname t, attrs)
+    | Struct _ ->
+        Struct tname
+    | _ ->
+        typ
+  in
+  let rec own_class ~(own : Typ.t) (site : Typ.t) : Typ.t =
+    match[@warning "-fragile-match"] (own, site) with
+    | Qualified (own, _), _ ->
+        own_class ~own site
+    | _, Qualified (site, attrs) ->
+        Qualified (own_class ~own site, attrs)
+    | Ptr (own_pointee, _), Ptr (site_pointee, attrs) -> (
+      match (pointee_class own_pointee, pointee_class site_pointee) with
+      | Some super, Some sub when is_strict_subclass ~sub ~super ->
+          Ptr (with_class super site_pointee, attrs)
+      | _ ->
+          site )
+    | _ ->
+        site
+  in
+  match (own.formals_types, site.formals_types) with
+  | Some (own_receiver :: own_formals), Some (site_receiver :: site_formals)
+    when SilProcname.is_objc_instance_method pname
+         && Int.equal (List.length own_formals) (List.length site_formals) ->
+      let receiver = {site_receiver with typ= own_class ~own:own_receiver.typ site_receiver.typ} in
+      {site with formals_types= Some (receiver :: site_formals)}
+  | _ ->
+      site
+
+
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
     (* only a reference formal written as a pointer changes; every other pair keeps its type *)
@@ -2865,14 +2927,17 @@ module ModuleBridge = struct
           IString.Map.add (name_of procdecl) procdecl decls )
     in
     (* a procedure defined in the module and called in it: the declaration its call site made
-       takes the [const] of its own formals, as the definition has it *)
+       takes the [const] of its own formals and the class of its own receiver, as the definition
+       has them *)
     Cfg.iter_sorted cfg ~f:(fun pdesc ->
         if SilProcdesc.is_defined pdesc then
           match procdecl_of_procdesc pdesc with
           | own -> (
             match IString.Map.find_opt (name_of own) call_site_decls with
             | Some call_site_decl ->
-                TextualDecls.declare_proc env (Decl (with_own_const own call_site_decl))
+                let pname = SilProcdesc.get_proc_name pdesc in
+                TextualDecls.declare_proc env
+                  (Decl (with_own_const own (with_own_receiver_class tenv pname own call_site_decl)))
             | None ->
                 () )
           | exception Unsupported _ ->
@@ -2888,10 +2953,15 @@ module ModuleBridge = struct
                 TextualDecls.declare_proc env (Decl procdecl)
             | Some call_site_decl ->
                 (* the call site's declaration is kept, with the annotations and the facts of the
-                   procedure and the pointer kinds of its formals; a formal that is the call site's
-                   type up to [const] and the pointer kind takes the procedure's own, with its
-                   [const] *)
-                let call_site_decl = with_own_const procdecl call_site_decl in
+                   procedure and the pointer kinds of its formals; an Objective-C receiver that
+                   points to a subclass of its own class takes that class; a formal that is the
+                   call site's type up to [const] and the pointer kind takes the procedure's own,
+                   with its [const] *)
+                let call_site_decl =
+                  with_own_const procdecl
+                    (with_own_receiver_class tenv (SilProcdesc.get_proc_name pdesc) procdecl
+                       call_site_decl )
+                in
                 let attrs = SilProcdesc.get_attributes pdesc in
                 let facts = proc_facts attrs in
                 if

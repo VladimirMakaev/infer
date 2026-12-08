@@ -126,6 +126,7 @@ DIRECT_TESTS += \
   cpp_summary-export \
   cpp_textual-locations \
   cpp_textual-names \
+  objc_sil \
 
 ifeq ($(BUILD_CPU),x86_64)
 DIRECT_TESTS += \

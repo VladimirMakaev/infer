@@ -3265,7 +3265,6 @@ module Known = struct
   let by_values generator (diff : Tree.diff) =
     let member = Tree.member_of_path diff.path in
     let native = diff.native and back = diff.read_back in
-    let objc = String.equal generator "Objective-C" in
     let c = List.mem clang generator ~equal:String.equal in
     if
       (* a unary operation is read back as an int whatever its type, or none *)
@@ -3280,17 +3279,6 @@ module Known = struct
       c && ends_with member "Typ.desc.Tfun" && starts "Some({params_type" native
       && String.equal back "None"
     then Some "textual_pt_o2_fun_prototype"
-    else if
-      objc
-      && ( String.equal member
-             "declare: Procdesc.t.attributes / ProcAttributes.t.formals / \
-              ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / \
-              Typ.desc.Tstruct / Typ.name.ObjcClass"
-         || String.equal member
-              "define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / \
-               Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass" )
-      && String.equal native "class OC0" && String.equal back "class OC1"
-    then Some "textual_pt_o3_objc_subclass_decl"
     else if
       (* C7: a declared reference result and its calls' result types *)
       c
@@ -3469,8 +3457,6 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o3_objc_subclass_decl] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (88 programs)
-      [textual_pt_o3_objc_subclass_decl] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.ObjcClass (44 programs)
       [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (54 programs)
       [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.pvar (57 programs)
       [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (125 programs)
