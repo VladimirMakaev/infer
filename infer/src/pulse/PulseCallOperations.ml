@@ -349,6 +349,22 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | _ ->
         `DoNotHavoc
   in
+  (* The arguments of an unknown C++ constructor other than the object it constructs are not
+     havoc'd: a constructor is not assumed to write through them. It may still ADOPT a raw pointer
+     to non-const that it is given, as a registrar object that keeps it in a registry does, so the
+     raw pointers that an unknown function would havoc have their ownership transferred instead:
+     only the leak obligation moves, every value and fact stays as it was. *)
+  let constructor_arg_effect ~index actual_typ formal_typ_opt =
+    match formal_typ_opt with
+    | Some {Typ.desc= Tptr (_, Pk_pointer)} -> (
+      match should_havoc ~index actual_typ formal_typ_opt with
+      | `ShouldHavoc ->
+          `ShouldTransferOwnership
+      | `DoNotHavoc | `ShouldOnlyHavocResources | `ShouldTransferOwnership ->
+          `DoNotHavoc )
+    | _ ->
+        `DoNotHavoc
+  in
   let pre_values =
     lazy
       (let roots =
@@ -358,7 +374,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
-  let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
+  let havoc_actual_if_ptr ?(decide = should_havoc) ~index ((actual, _), actual_typ) formal_opt
+      astate =
     let fold_on_reachable_from_arg astate f =
       let reachable_from_arg =
         AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Post
@@ -366,7 +383,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       AbstractValue.Set.fold f reachable_from_arg astate
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
-    match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
+    match decide ~index actual_typ (Option.map ~f:snd formal_opt) with
     | `ShouldTransferOwnership ->
         (* The callee is left owning everything the argument reaches, so this procedure no longer
            has to release it. Nothing else changes: the values are not havoc'd and no [WrittenTo]
@@ -501,6 +518,27 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
         havoc_actual_if_ptr ~index actual_typ None astate )
   in
+  (* only a constructor we know nothing about: one whose body we have but whose summary could not
+     be applied is visible, and does not get to adopt anything by guesswork *)
+  let transfer_raw_pointers_to_cpp_constructor astate =
+    match (reason, callee_pname_opt, formals_opt) with
+    | ( SkippedKnownCall (_, NoSummary)
+      , Some (Procname.ObjC_Cpp {kind= CPPConstructor _})
+      , Some formals ) -> (
+        let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+        match List.zip actuals formals with
+        | Ok actuals_formals ->
+            List.foldi actuals_formals ~init:astate ~f:(fun index astate (actual_typ, formal) ->
+                (* index 0 is the object being constructed *)
+                if Int.equal index 0 then astate
+                else
+                  havoc_actual_if_ptr ~decide:constructor_arg_effect ~index actual_typ (Some formal)
+                    astate )
+        | Unequal_lengths ->
+            astate )
+    | _ ->
+        astate
+  in
   let forget_file_descriptors_owned_by_result astate =
     (* an object returned by the callee may own the descriptors passed to it, as with
        [BIO_new_socket(fd, BIO_CLOSE)], unlike raw memory such as the result of [mmap] *)
@@ -561,9 +599,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     ( match (actuals, formals_opt) with
       | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
           (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
-         only *)
+             only; a C++ constructor may also adopt the raw pointers it is given *)
           let formal_opt = Option.bind formals_opt ~f:List.hd in
           havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
+          |> transfer_raw_pointers_to_cpp_constructor
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (
