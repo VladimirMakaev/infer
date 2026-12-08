@@ -670,6 +670,8 @@ let proc_facts (attrs : ProcAttributes.t) =
         not attrs.is_ret_type_pod
     | Static_ctor ->
         attrs.is_static_ctor
+    | Native ->
+        attrs.is_native
   in
   let instantiated_at =
     Option.to_list attrs.loc_instantiated
@@ -690,9 +692,11 @@ let proc_facts (attrs : ProcAttributes.t) =
              [TypeNameBridge.template_arg_of_sil (TType (SilTyp.mk_struct record_name))] ) )
     |> Option.to_list
   in
+  (* the classes a Java method's [throws] clause names *)
+  let throws = if List.is_empty attrs.exceptions then [] else [Attr.mk_throws attrs.exceptions] in
   List.filter_map Attr.all_of_proc_flag ~f:(fun flag ->
       Option.some_if (has flag) (Attr.mk_proc_flag flag) )
-  @ access @ instantiated_at @ nothrow @ sentinel @ scalar_indexed_return
+  @ access @ instantiated_at @ nothrow @ sentinel @ scalar_indexed_return @ throws
 
 
 (* the declaration of a procedure, from its procdesc: a C variadic procedure is [.variadic] *)
@@ -797,6 +801,17 @@ module StructBridge = struct
         None
 
 
+  (* a Java interface or abstract class says so; a normal class says nothing *)
+  let of_java_class_info class_info =
+    match (class_info : SilStruct.ClassInfo.t) with
+    | JavaClassInfo {kind= Interface} ->
+        Some Attr.mk_interface
+    | JavaClassInfo {kind= AbstractClass} ->
+        Some Attr.mk_abstract
+    | JavaClassInfo {kind= NormalClass} | NoInfo | CppClassInfo _ | HackClassInfo _ ->
+        None
+
+
   (* the SIL annotations of a C/C++ struct or field (a C++ class, a thread-safety capability, a
      dense scalar layout, [GuardedBy("mu")]) or of a Java class or field ([ThreadSafe], [UiThread],
      ...), as [.annot] attributes; read back by TextualSil *)
@@ -879,10 +894,16 @@ module StructBridge = struct
         fieldname typ (Annot.Item.is_final annot)
     in
     let supers = sil_struct.supers |> List.map ~f:TypeNameBridge.of_sil in
-    let fields = SilStruct.(sil_struct.fields @ sil_struct.statics) in
-    let fields = List.map ~f:of_sil_field fields in
+    (* a Java class's static fields follow its instance fields, each [.static] *)
+    let fields =
+      List.map ~f:of_sil_field sil_struct.fields
+      @ List.map sil_struct.statics ~f:(fun static ->
+          let field = of_sil_field static in
+          {field with FieldDecl.attributes= Attr.mk_static :: field.FieldDecl.attributes} )
+    in
     let attributes =
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
+      @ (of_java_class_info sil_struct.class_info |> Option.to_list)
       @ Option.value_map sil_name ~default:[] ~f:TypeNameBridge.mangled_attribute
       @ annotations lang sil_struct.annots
       @ source_file_attribute lang sil_struct
@@ -2498,12 +2519,29 @@ module ModuleBridge = struct
               () ) ;
       (* the methods of the classes the module declares that have a member's signature *)
       let members = !members in
-      if not (List.is_empty members) then
+      let declared_structs =
         TextualDecls.fold_structs env ~init:[] ~f:(fun acc tname _ -> tname :: acc)
-        |> List.iter ~f:(fun tname ->
+      in
+      if not (List.is_empty members) then
+        List.iter declared_structs ~f:(fun tname ->
             methods_of (ExpBridge.typename_to_sil Java tname) ~f:(fun m pname ->
                 if List.exists members ~f:(fun member -> same_signature member m) then
-                  declare_member pname ) )
+                  declare_member pname ) ) ;
+      (* a callee the module declares by the class that has the method: the class lists it, as
+         natively. Method resolution does not look into an interface, so a method its class does
+         not list is resolved to no method at all, for instance [ServerSocket.close], which only
+         the interface [Closeable] would list otherwise *)
+      List.iter declared_structs ~f:(fun tname ->
+          methods_of (ExpBridge.typename_to_sil Java tname) ~f:(fun _ pname ->
+              match ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] with
+              | procdecl -> (
+                match IString.Map.find_opt (name_of procdecl) !known with
+                | Some (`Declared declared) ->
+                    as_member declared
+                | Some `Member | None ->
+                    () )
+              | exception Unsupported _ ->
+                  () ) )
     in
     (* a call site declares its callee with the types of its arguments: a callee called with
        several numbers of arguments is declared with unknown formals instead, which accept every
@@ -2628,7 +2666,8 @@ module ModuleBridge = struct
        interface method, an Android lifecycle callback, a [@UiThread] interface), so the supertype
        methods a defined method overrides are declared as members, from their attributes. A class
        the module declares lists its own method of a member's signature too, as natively: a call
-       on that class would otherwise resolve to the supertype's member. *)
+       on that class would otherwise resolve to the supertype's member. It also lists the
+       declared callees that are its methods. *)
     if Lang.equal lang Java then declare_java_overridden_members ~load_attributes ;
     if Lang.is_c lang then declare_c_structs_named_by_type env tenv cfg ;
     (* Enumerate all structs from the Tenv that haven't been declared yet

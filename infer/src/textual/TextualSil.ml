@@ -1133,16 +1133,21 @@ module StructBridge = struct
      frontend cannot find (the parser keeps a struct's location only when one is written). Textual
      does not carry the kind of a Java class: it reads back as a normal class, which the readers of
      the kind do not tell apart from a class without information. *)
-  let to_java_class_info sourcefile (loc : Location.t) =
-    match loc with
-    | Known _ | Macro _ ->
+  let to_java_class_info sourcefile attributes (loc : Location.t) =
+    (* an interface is [.kind = "interface"] and an abstract class [.abstract] *)
+    let kind : SilStruct.java_class_kind =
+      if List.exists attributes ~f:Attr.is_interface then Interface
+      else if List.exists attributes ~f:Attr.is_abstract then AbstractClass
+      else NormalClass
+    in
+    match (loc, kind) with
+    | (Known _ | Macro _), _ ->
         Some
-          (SilStruct.ClassInfo.JavaClassInfo
-             { kind=
-                 (* interfaces and abstract classes are not marked *)
-                 TextualNotCarried.kept SilStruct.NormalClass
-             ; loc= Some (LocationBridge.to_sil sourcefile loc) } )
-    | Unknown ->
+          (SilStruct.ClassInfo.JavaClassInfo {kind; loc= Some (LocationBridge.to_sil sourcefile loc)}
+          )
+    | Unknown, (Interface | AbstractClass) ->
+        Some (SilStruct.ClassInfo.JavaClassInfo {kind; loc= None})
+    | Unknown, NormalClass ->
         None
 
 
@@ -1157,7 +1162,7 @@ module StructBridge = struct
       | Textual.Lang.Hack ->
           Some (to_hack_class_info decls_env name)
       | Textual.Lang.Java ->
-          to_java_class_info (TextualDecls.source_file decls_env) loc
+          to_java_class_info (TextualDecls.source_file decls_env) attributes loc
       | Textual.Lang.C ->
           (* what clang found about a C++ class, written only when it holds *)
           let is_trivially_copyable = List.exists attributes ~f:Attr.is_trivially_copyable in
@@ -1205,20 +1210,26 @@ module StructBridge = struct
           else (Procname.Set.add name seen, m :: rev_methods) )
       |> snd |> List.rev
     in
-    let fields =
-      List.map fields ~f:(fun ({FieldDecl.typ; attributes} as fdecl) ->
-          let annot =
-            List.filter_map attributes ~f:(fun attr ->
-                if Attr.is_abstract attr then Some Annot.abstract
-                else if Attr.is_final attr then Some Annot.final
-                else None )
-            @ annotations_of lang attributes
-          in
-          { SilStruct.name= FieldDeclBridge.to_sil lang fdecl
-          ; typ= TypBridge.to_sil lang ~attrs:attributes typ
-          ; annot
-          ; objc_property_attributes= TextualNotCarried.kept [] } )
+    (* a Java class's static fields are [.static] *)
+    let statics, fields =
+      List.partition_tf fields ~f:(fun ({attributes} : FieldDecl.t) ->
+          List.exists attributes ~f:Attr.is_static )
     in
+    let field_to_sil ({FieldDecl.typ; attributes} as fdecl : FieldDecl.t) =
+      let annot =
+        List.filter_map attributes ~f:(fun attr ->
+            if Attr.is_abstract attr then Some Annot.abstract
+            else if Attr.is_final attr then Some Annot.final
+            else None )
+        @ annotations_of lang attributes
+      in
+      { SilStruct.name= FieldDeclBridge.to_sil lang fdecl
+      ; typ= TypBridge.to_sil lang ~attrs:attributes typ
+      ; annot
+      ; objc_property_attributes= TextualNotCarried.kept [] }
+    in
+    let fields = List.map fields ~f:field_to_sil in
+    let statics = List.map statics ~f:field_to_sil in
     let annots =
       List.filter_map attributes ~f:(fun attr ->
           if Attr.is_final attr then Some Annot.final else None )
@@ -1245,7 +1256,7 @@ module StructBridge = struct
        from their own arguments. *)
     let struct_ : SilStruct.t =
       { fields
-      ; statics= (* FIXME: generate static fields *) TextualNotCarried.kept []
+      ; statics
       ; supers
       ; objc_protocols= TextualNotCarried.kept []
       ; methods
@@ -2768,7 +2779,9 @@ module ProcDescBridge = struct
         (* the variables a C++ lambda's [operator()] captures *)
         List.filter_map procdecl.attributes ~f:(captured_var_of_attribute lang sil_procname)
     ; changed= TextualNotCarried.kept default.changed
-    ; exceptions= TextualNotCarried.kept default.exceptions
+    ; exceptions=
+        (* the classes a Java method's [throws] clause names *)
+        List.find_map procdecl.attributes ~f:Attr.find_throws |> Option.value ~default:[]
     ; formals
     ; const_formals
     ; reference_formals
@@ -2788,7 +2801,7 @@ module ProcDescBridge = struct
     ; is_cpp_deleted= has Deleted
     ; is_cpp_implicit= has Implicit
     ; is_defined
-    ; is_native= TextualNotCarried.kept default.is_native
+    ; is_native= has Native
     ; is_java_synchronized_method
     ; is_csharp_synchronized_method= TextualNotCarried.kept default.is_csharp_synchronized_method
     ; is_async
@@ -2865,9 +2878,17 @@ module ProcDescBridge = struct
           Option.is_some (Attr.find_access attr)
           || List.exists Attr.all_of_proc_flag ~f:(fun flag -> Attr.is_proc_flag flag attr) )
     in
+    (* the Java frontend records the [throws] clause and the [native] flag of the methods it
+       declares *)
+    let has_java_facts () =
+      Lang.equal lang Java
+      && List.exists procdecl.attributes ~f:(fun attr ->
+          Attr.is_proc_flag Native attr || Option.is_some (Attr.find_throws attr) )
+    in
     let has_added_return_param = List.exists procdecl.attributes ~f:Attr.is_added_return_param in
     let says_more =
-      List.exists procdecl.attributes ~f:Attr.is_noreturn
+      has_java_facts ()
+      || List.exists procdecl.attributes ~f:Attr.is_noreturn
       || has_added_return_param
       || (not (List.is_empty reference_formals))
       || (not (List.is_empty const_formals))

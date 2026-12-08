@@ -929,6 +929,19 @@ module Attr = struct
     else None
 
 
+  (* [.throws = "java.io.IOException", ...] on a Java method with a [throws] clause, the classes as
+     the Java frontend names them *)
+  let throws = "throws"
+
+  let mk_throws exceptions = {name= throws; values= exceptions; params= []; loc= Location.Unknown}
+
+  let find_throws {name; values} = Option.some_if (String.equal name throws) values
+
+  (* a Java interface is [.kind = "interface"] and an abstract class [.abstract], as for Hack *)
+  let mk_interface = {name= "kind"; values= ["interface"]; params= []; loc= Location.Unknown}
+
+  let mk_abstract = mk "abstract"
+
   (* [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute *)
   let sentinel = "sentinel"
 
@@ -1080,6 +1093,7 @@ module Attr = struct
     | Override
     | Ret_not_pod
     | Static_ctor
+    | Native
 
   let all_of_proc_flag =
     [ Implicit
@@ -1096,7 +1110,8 @@ module Attr = struct
     ; Bridge
     ; Override
     ; Ret_not_pod
-    ; Static_ctor ]
+    ; Static_ctor
+    ; Native ]
 
 
   let proc_flag_name = function
@@ -1130,6 +1145,8 @@ module Attr = struct
         "ret_not_pod"
     | Static_ctor ->
         "static_ctor"
+    | Native ->
+        "native"
 
 
   let mk_proc_flag flag = mk (proc_flag_name flag)

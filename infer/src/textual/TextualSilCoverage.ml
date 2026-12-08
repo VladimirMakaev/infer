@@ -56,7 +56,7 @@ let _procattributes_t
     ({ ProcAttributes.access= _access
      ; captured= _captured
      ; changed= _
-     ; exceptions= _
+     ; exceptions= _exceptions
      ; formals= _formals
      ; const_formals= _const_formals
      ; reference_formals= _reference_formals
@@ -76,7 +76,7 @@ let _procattributes_t
      ; is_cpp_deleted= _is_cpp_deleted
      ; is_cpp_implicit= _is_cpp_implicit
      ; is_defined= _is_defined
-     ; is_native= _
+     ; is_native= _is_native
      ; is_java_synchronized_method= _is_java_synchronized_method
      ; is_csharp_synchronized_method= _
      ; is_async= _
@@ -122,7 +122,7 @@ let _weaktopologicalorder_partition_t (x : _ WeakTopologicalOrder.Partition.t) =
 
 let _struct_t
     ({ Struct.fields= _fields
-     ; statics= _
+     ; statics= _statics
      ; supers= _supers
      ; objc_protocols= _
      ; methods= _methods
@@ -258,7 +258,7 @@ let _struct_classinfo_t (x : Struct.ClassInfo.t) =
       { is_trivially_copyable= _is_trivially_copyable
       ; has_no_move_operations= _has_no_move_operations } ->
       ()
-  | JavaClassInfo {kind= _; loc= _loc} ->
+  | JavaClassInfo {kind= _kind; loc= _loc} ->
       ()
   | HackClassInfo _ ->
       ()
@@ -1032,13 +1032,7 @@ let _fieldname_captured_data
 
 
 let _struct_java_class_kind (x : Struct.java_class_kind) =
-  match x with
-  | Interface (* missing *) ->
-      ()
-  | AbstractClass (* missing *) ->
-      ()
-  | NormalClass (* derived *) ->
-      ()
+  match x with Interface -> () | AbstractClass -> () | NormalClass -> ()
 
 
 let _pythonclassname_builtin_type (x : PythonClassName.builtin_type) =

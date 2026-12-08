@@ -360,6 +360,18 @@ module Attr : sig
 
   val find_nothrow : t -> bool option
 
+  val mk_throws : string list -> t
+  (** [.throws = "java.io.IOException", ...] on a Java method with a [throws] clause
+      (ProcAttributes.exceptions) *)
+
+  val find_throws : t -> string list option
+
+  val mk_interface : t
+  (** [.kind = "interface"] on a Java interface (JavaClassInfo.kind), as on a Hack interface *)
+
+  val mk_abstract : t
+  (** [.abstract] on a Java abstract class (JavaClassInfo.kind), as on a Hack abstract class *)
+
   val mk_sentinel : int * int -> t
   (** [.sentinel = "<sentinel>", "<null position>"] on a C function with the [sentinel] attribute
       (ProcAttributes.sentinel_attr) *)
@@ -437,6 +449,7 @@ module Attr : sig
     | Ret_not_pod  (** [.ret_not_pod]: clang finds the return type not POD (is_ret_type_pod) *)
     | Static_ctor
         (** [.static_ctor]: a C function with the [constructor] attribute (is_static_ctor) *)
+    | Native  (** [.native]: a Java [native] method (ProcAttributes.is_native) *)
 
   val all_of_proc_flag : proc_flag list
 

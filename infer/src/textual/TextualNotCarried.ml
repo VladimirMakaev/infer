@@ -288,22 +288,12 @@ let all =
          (Procdesc.ml:995/1160), not source information"
     ; cite= "Procdesc.ml:995" }
   ; { typ= "ProcAttributes.t"
-    ; member= "exceptions"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by java/jTrans.ml:467,495,524 (throws clause)" }
-  ; { typ= "ProcAttributes.t"
     ; member= "is_abstract"
     ; cls= Not_applicable
     ; reason=
         "read from .abstract, written by Hack; the C/C++/ObjC/Java captures never set it (Java \
          abstractness is the class kind)"
     ; cite= "TextualSil.ml@53309a915fd:2660" }
-  ; { typ= "ProcAttributes.t"
-    ; member= "is_native"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by java/jTrans.ml:497" }
   ; { typ= "ProcAttributes.t"
     ; member= "is_csharp_synchronized_method"
     ; cls= Not_applicable
@@ -678,13 +668,6 @@ let all =
         "the reader writes NoInfo for a struct without class info; print side matches it under a \
          catch-all in TextualOfSil.StructBridge.of_hack_class_info"
     ; cite= "TextualSil.ml@53309a915fd:1118" }
-  ; { typ= "Struct.ClassInfo.t.JavaClassInfo"
-    ; member= "kind"
-    ; cls= Missing
-    ; reason=
-        "pending the owner's field-coverage card: always read back as NormalClass; \
-         Interface/AbstractClass dropped"
-    ; cite= "TextualSil.ml@53309a915fd StructBridge.to_java_class_info" }
   ; { typ= "Struct.field"
     ; member= "objc_property_attributes"
     ; cls= Missing
@@ -697,21 +680,6 @@ let all =
         "only the Python/Swift/Erlang/Hack/C# frontends build it; they are not C/C++/ObjC/Java \
          captures"
     ; cite= "hackc textual" }
-  ; { typ= "Struct.java_class_kind"
-    ; member= "Interface"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by java/jTransType.ml:212" }
-  ; { typ= "Struct.java_class_kind"
-    ; member= "AbstractClass"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card"
-    ; cite= "set by java/jTransType.ml" }
-  ; { typ= "Struct.java_class_kind"
-    ; member= "NormalClass"
-    ; cls= Derived
-    ; reason= "the reader always writes NormalClass (Interface/AbstractClass: MISSING)"
-    ; cite= "TextualSil.ml@53309a915fd StructBridge.to_java_class_info" }
   ; { typ= "Struct.objc_property_attribute"
     ; member= "Copy"
     ; cls= Missing
@@ -727,13 +695,6 @@ let all =
     ; cls= Missing
     ; reason= "pending the owner's field-coverage card"
     ; cite= "set by see Struct.field.objc_property_attributes" }
-  ; { typ= "Struct.t"
-    ; member= "statics"
-    ; cls= Missing
-    ; reason= "pending the owner's field-coverage card: printed but not read back"
-    ; cite=
-        "set by java/jTransType.ml:229,245 (Java static fields); clang/CType_decl.ml:947 (always \
-         [])" }
   ; { typ= "Struct.t"
     ; member= "objc_protocols"
     ; cls= Missing
