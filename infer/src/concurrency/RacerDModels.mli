@@ -63,8 +63,12 @@ val is_continuation_state_access : 'a MemoryAccess.t -> HilExp.AccessExpression.
 val is_kotlin_captured_local_cell_access :
   'a MemoryAccess.t -> HilExp.AccessExpression.t -> Tenv.t -> bool
 (** check if an access is to the [kotlin.jvm.internal.Ref$*] cell holding a local [var] that a
-    generated continuation captured. The cell is a local variable, not program state, and the
-    plain-lambda lowering of the same source passes it as a parameter where it is not reported. *)
+    generated continuation captured, or that a field of the [FlowCollector] generated for
+    [flow.collect { }] holds when the one method creating the collector keeps collector and cell to
+    itself, the collector's methods keep the cell, and every implementation of [Flow.collect] the
+    program shows calls [emit] one at a time. The cell is a local variable, not program state, and
+    the plain-lambda lowering of the same source passes it as a parameter where it is not reported.
+*)
 
 val should_flag_interface_call : Tenv.t -> HilExp.t list -> CallFlags.t -> Procname.t -> bool
 (** should an interface call be flagged as potentially non-thread safe? *)

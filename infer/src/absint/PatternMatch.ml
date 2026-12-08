@@ -249,6 +249,74 @@ module Java = struct
         false
 
 
+  let kotlin_flow_collector = Typ.Name.Java.from_string "kotlinx.coroutines.flow.FlowCollector"
+
+  let kotlin_continuation = Typ.Name.Java.from_string "kotlin.coroutines.Continuation"
+
+  let is_reference_to name (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct typename}, _) | Tstruct typename ->
+        Typ.Name.equal typename name
+    | _ ->
+        false
+
+
+  let has_collect_signature java_pname =
+    String.equal (Procname.Java.get_method java_pname) "collect"
+    &&
+    match Procname.Java.get_parameters java_pname with
+    | [collector; continuation] ->
+        is_reference_to kotlin_flow_collector collector
+        && is_reference_to kotlin_continuation continuation
+    | _ ->
+        false
+
+
+  (** Exactly [kotlinx.coroutines.flow.Flow.collect(FlowCollector, Continuation)], the member every
+      [collect] on a [Flow] compiles to; not any method named [collect]. *)
+  let is_kotlin_flow_collect = function
+    | Procname.Java java_pname ->
+        String.equal (Procname.Java.get_class_name java_pname) "kotlinx.coroutines.flow.Flow"
+        && has_collect_signature java_pname
+    | _ ->
+        false
+
+
+  let is_kotlin_flow_collect_override = function
+    | Procname.Java java_pname ->
+        (not (Procname.Java.is_static java_pname)) && has_collect_signature java_pname
+    | _ ->
+        false
+
+
+  let is_kotlin_flow_collector_emit = function
+    | Procname.Java java_pname -> (
+        String.equal (Procname.Java.get_method java_pname) "emit"
+        && String.equal
+             (Procname.Java.get_class_name java_pname)
+             "kotlinx.coroutines.flow.FlowCollector"
+        &&
+        match Procname.Java.get_parameters java_pname with
+        | [_value; continuation] ->
+            is_reference_to kotlin_continuation continuation
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  (** [kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable], which kotlinc calls on a
+      dead local it would otherwise spill across a suspension point. It returns null. *)
+  let is_kotlin_null_out_spilled_variable = function
+    | Procname.Java java_pname ->
+        String.equal (Procname.Java.get_method java_pname) "nullOutSpilledVariable"
+        && String.equal
+             (Procname.Java.get_class_name java_pname)
+             "kotlin.coroutines.jvm.internal.SpillingKt"
+    | _ ->
+        false
+
+
   (** Checks if the class name is a Java exception *)
   let is_throwable tenv typename = is_subtype_of_str tenv typename "java.lang.Throwable"
 

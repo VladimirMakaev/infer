@@ -627,11 +627,792 @@ let is_continuation_state_access (access : 'a MemoryAccess.t) prefix_exp tenv =
    program's own state, which is why this matches on the type of the prefix and not on the field
    name of the capture.
 
+   The body of [flow.collect { }] is lowered to neither: kotlinc generates a collector class
+   implementing [FlowCollector], holds the cell in a field of it named after the variable and reads
+   it in [emit]. Such a field holds a local only when the method creating the collector keeps
+   collector and cell to itself, the collector's own methods keep the cell, and every
+   implementation of [Flow.collect] the program shows calls [emit] one at a time, which
+   [KotlinFlowCollector] checks.
+
    Ordered so that the free tests come first. This runs on every field access the analysis sees,
    in every language, and both of the real tests cost a lookup: [is_kotlin_coroutine_continuation]
    walks the supers and [get_typ] walks the expression. Matching the receiver as a [JavaClass]
    first rules out every C/C++/ObjC access with a pattern match and no work at all, and [get_typ]
-   is reached only for an access whose receiver really is a generated continuation. *)
+   is reached only for an access whose receiver really is a generated continuation. A collector
+   is looked at only for a field named like a kotlinc capture ([$first]) of a class named like an
+   anonymous one ([...$2]), both read off the access without a lookup. *)
+module KotlinFlowCollector : sig
+  val is_anonymous : Typ.Name.t -> bool
+  (** the name of a Java class ends in [$N], as an anonymous class's does; allocates nothing. Only a
+      cheap filter: nothing is concluded from names. *)
+
+  val confines : Tenv.t -> Typ.Name.t -> Fieldname.t -> bool
+  (** [confines tenv collector field] holds when [field] of the [FlowCollector] class [collector]
+      holds a cell that is a local variable of the one method creating [collector]:
+
+      - [collector] is a final class with Kotlin's class metadata, from the same Kotlin source file
+        as that method, and its constructor is neither public nor protected;
+      - every method of every class of the package is captured and, together, they allocate and
+        construct [collector] exactly once: at that method, outside any loop, where the collector is
+        passed to [Flow.collect] once as the collector and otherwise only copied between local
+        variables;
+      - the constructor argument that becomes [field] is a cell the method allocates, that fills no
+        other argument, reaches no other call, is not read or written from the collector's creation
+        on, and is replaced by no other value on a path to the creation;
+      - the constructor stores that argument to [field] and does nothing else with it, and nothing
+        else stores to [field];
+      - in the collector's methods, a cell read from such a field is only read and written, copied
+        between local variables and spilled to the state machine of a suspending method, and [this]
+        is only used for its own fields, calls to the methods the class declares, [Object]'s
+        constructor and that state machine;
+      - every [collect(FlowCollector, Continuation)] that a [Flow] class outside kotlinx.coroutines
+        declares, in the whole program, is abstract or is captured and passes its collector
+        parameter only to [emit] and [Flow.collect], besides dereferencing it, copying it and
+        spilling it to the state machine of the method: then each implementation a call to
+        [Flow.collect] can reach calls [emit] one at a time, as kotlinx.coroutines documents for its
+        own.
+
+      Anything else -- a missing CFG, an uncaptured class in the package, a second construction, a
+      store to a field, an array or a global, a return, any other call, more than [max_copies] local
+      copies of one value, a creating method with more than [max_sites] collectors, a [Flow]
+      implementation without a body or giving its collector to anything else -- leaves [field]
+      unconfined. Computed once per class, from one scan of the package's methods that serves all of
+      its collectors, after one scan of the program's [Flow] implementations per process. *)
+end = struct
+  let max_copies = 4
+
+  type origin =
+    | Allocated of Procdesc.Node.id * Ident.t  (** [id = __new(...)] in that node *)
+    | Formal of Pvar.t  (** a formal of the procedure *)
+    | Loaded of (Fieldname.t -> bool)  (** whatever is read from a field satisfying this *)
+    | Resumed of Pvar.t * (Fieldname.t -> bool)
+        (** a formal, and whatever is read back from the spill slots satisfying this *)
+
+  (** a value of class [typename] tracked through one procedure *)
+  type value = {origin: origin; typename: Typ.Name.t}
+
+  let allocation (instr : Sil.instr) =
+    match instr with
+    | Call ((id, _), Const (Cfun callee), (Sizeof {typ= {desc= Tstruct typename}}, _) :: _, _, _)
+      when Procname.equal callee BuiltinDecl.__new ->
+        Some (id, typename)
+    | _ ->
+        None
+
+
+  let allocations proc_desc ~f =
+    Procdesc.fold_nodes proc_desc ~init:[] ~f:(fun acc node ->
+        Instrs.fold (Procdesc.Node.get_instrs node) ~init:acc ~f:(fun acc instr ->
+            match allocation instr with
+            | Some (id, typename) when f typename ->
+                (node, {origin= Allocated (Procdesc.Node.get_id node, id); typename}) :: acc
+            | _ ->
+                acc ) )
+
+
+  let is_local pvar = not (Pvar.is_global pvar || Pvar.is_return pvar)
+
+  let class_of callee ~f = Option.exists (Procname.get_class_type_name callee) ~f
+
+  let is_constructor_of typename callee =
+    Procname.is_constructor callee && class_of callee ~f:(Typ.Name.equal typename)
+
+
+  let is_object_constructor callee =
+    Procname.is_constructor callee
+    && class_of callee ~f:(Typ.Name.equal StdTyp.Name.Java.java_lang_object)
+
+
+  let continuation_impl =
+    Typ.Name.Java.from_string "kotlin.coroutines.jvm.internal.ContinuationImpl"
+
+
+  (** the state machine kotlinc generates for a suspending method of [owner], such as
+      [owner$emit$1]: a [ContinuationImpl], unlike the [SuspendLambda] of a suspending lambda, which
+      can be stored and run elsewhere *)
+  let is_state_machine tenv ~owner typename =
+    String.is_prefix (Typ.Name.name typename) ~prefix:(Typ.Name.name owner ^ "$")
+    && Tenv.lookup tenv typename
+       |> Option.exists ~f:(fun {Struct.supers} ->
+           List.mem supers continuation_impl ~equal:Typ.Name.equal )
+
+
+  let is_spill_slot tenv ~owner field =
+    String.is_prefix (Fieldname.get_field_name field) ~prefix:"L$"
+    && is_state_machine tenv ~owner (Fieldname.get_class_name field)
+
+
+  (** fold [f] over the instructions of [node] with the identifiers holding [value] before each one,
+      given the local variables [pvars] holding it; SIL identifiers do not outlive their node *)
+  let fold_held value ~pvars node ~init ~f =
+    let node_id = Procdesc.Node.get_id node in
+    Instrs.fold (Procdesc.Node.get_instrs node) ~init:(Ident.Set.empty, init)
+      ~f:(fun (held, acc) (instr : Sil.instr) ->
+        let acc = f held acc instr in
+        let held =
+          match (instr, value.origin) with
+          | Load {id; e= Lvar pvar}, _ when Pvar.Set.mem pvar pvars ->
+              Ident.Set.add id held
+          | Load {id; e= Lfield (_, field, _)}, (Loaded is_source | Resumed (_, is_source))
+            when is_source field ->
+              Ident.Set.add id held
+          | Call ((id, _), Const (Cfun callee), (Var copied, _) :: _, _, _), _
+            when Procname.equal callee BuiltinDecl.__cast && Ident.Set.mem copied held ->
+              Ident.Set.add id held
+          | Call ((id, _), _, _, _, _), Allocated (allocation_node, allocated)
+            when Procdesc.Node.equal_id node_id allocation_node
+                 && Ident.equal id allocated
+                 && Option.is_some (allocation instr) ->
+              Ident.Set.add id held
+          | _ ->
+              held
+        in
+        (held, acc) )
+    |> snd
+
+
+  (** the local variables [value] is stored to, or [None] beyond [max_copies] *)
+  let local_copies proc_desc value =
+    let rec grow pvars =
+      if Pvar.Set.cardinal pvars > max_copies then None
+      else
+        let pvars' =
+          Procdesc.fold_nodes proc_desc ~init:pvars ~f:(fun acc node ->
+              fold_held value ~pvars node ~init:acc ~f:(fun held acc (instr : Sil.instr) ->
+                  match instr with
+                  | Store {e1= Lvar pvar; e2= Var id} when Ident.Set.mem id held && is_local pvar ->
+                      Pvar.Set.add pvar acc
+                  | _ ->
+                      acc ) )
+        in
+        if Pvar.Set.equal pvars pvars' then Some pvars else grow pvars'
+    in
+    grow
+      ( match value.origin with
+      | Formal pvar | Resumed (pvar, _) ->
+          Pvar.Set.singleton pvar
+      | Allocated _ | Loaded _ ->
+          Pvar.Set.empty )
+
+
+  type role =
+    | Collector  (** the collector, in the method creating it *)
+    | Cell of (Typ.Name.t -> bool)
+        (** a cell in a method creating collectors, which are the classes satisfying this *)
+    | Argument of Typ.Name.t  (** a cell parameter of this collector's constructor *)
+    | Receiver of {collector: Typ.Name.t; is_declared: Procname.t -> bool}
+        (** [this], in a method of [collector], whose declared methods satisfy [is_declared] *)
+    | FieldCell of Typ.Name.t
+        (** a cell read from a field of this collector, in one of its methods *)
+    | Emitter of Typ.Name.t
+        (** the collector parameter of an implementation of [Flow.collect] in this class *)
+
+  type use =
+    | Unknown  (** anything not listed below *)
+    | Constructed of Procname.t  (** the receiver of this constructor of its own class *)
+    | Collected  (** the collector argument of [Flow.collect] *)
+    | Emitted  (** the receiver of [FlowCollector.emit] *)
+    | Captured of Typ.Name.t * int list
+        (** these argument positions of the constructor of this collector class *)
+    | Accessed of Procdesc.Node.t  (** a field of it read or written in this node *)
+    | Overwritten of Procdesc.Node.t  (** another value stored to one of its variables here *)
+    | Internal  (** [this] used on itself or given to the state machine of its method *)
+    | Stored of Fieldname.t  (** stored to this field of the collector *)
+    | Spilled of Fieldname.t  (** stored to this slot of the state machine of its method *)
+
+  let uses_of_instr tenv ~role value ~pvars node held (instr : Sil.instr) =
+    let mentions exp = Sequence.exists (Exp.free_vars exp) ~f:(fun id -> Ident.Set.mem id held) in
+    match instr with
+    | Load {e= Lvar _} | Metadata _ ->
+        []
+    | Load {e} ->
+        if mentions e then [Accessed node] else []
+    | Store {e1= Lvar pvar; e2= Var id} when Ident.Set.mem id held ->
+        if is_local pvar then [] else [Unknown]
+    | Store {e1= Lvar pvar; e2} ->
+        if mentions e2 then [Unknown]
+        else if Pvar.Set.mem pvar pvars then [Overwritten node]
+        else []
+    | Store {e1= Lfield ({exp= base; _}, field, _); e2= Var id}
+      when Ident.Set.mem id held && not (mentions base) -> (
+      match role with
+      | Argument collector when Typ.Name.equal (Fieldname.get_class_name field) collector ->
+          [Stored field]
+      | (FieldCell owner | Emitter owner) when is_spill_slot tenv ~owner field ->
+          [Spilled field]
+      | _ ->
+          [Unknown] )
+    | Store {e1; e2} ->
+        (if mentions e2 then [Unknown] else []) @ if mentions e1 then [Accessed node] else []
+    | Prune (e, _, _, _) ->
+        if mentions e then [Unknown] else []
+    | Call (_, callee_exp, actuals, _, _) -> (
+        let positions =
+          List.filter_mapi actuals ~f:(fun i (actual, _) -> Option.some_if (mentions actual) i)
+        in
+        let passed_as_is =
+          List.for_all actuals ~f:(fun (actual, _) ->
+              match (actual : Exp.t) with Var _ -> true | _ -> not (mentions actual) )
+        in
+        match (callee_exp, positions, role) with
+        | _, [], _ ->
+            []
+        | _ when not passed_as_is ->
+            [Unknown]
+        | Const (Cfun callee), [0], _
+          when Procname.equal callee BuiltinDecl.__cast
+               || PatternMatch.Java.is_kotlin_null_out_spilled_variable callee ->
+            []
+        | Const (Cfun callee), [0], (Collector | Cell _)
+          when is_constructor_of value.typename callee ->
+            [Constructed callee]
+        | Const (Cfun callee), [1], (Collector | Emitter _)
+          when PatternMatch.Java.is_kotlin_flow_collect callee ->
+            [Collected]
+        | Const (Cfun callee), [0], Emitter _
+          when PatternMatch.Java.is_kotlin_flow_collector_emit callee ->
+            [Emitted]
+        | Const (Cfun callee), [0], Receiver {is_declared}
+          when is_object_constructor callee || is_declared callee ->
+            [Internal]
+        | Const (Cfun callee), [1], Receiver {collector}
+          when Procname.is_constructor callee
+               && class_of callee ~f:(is_state_machine tenv ~owner:collector) ->
+            [Internal]
+        | Const (Cfun callee), _, Cell is_collector_class
+          when Procname.is_constructor callee && not (List.mem positions 0 ~equal:Int.equal) -> (
+          match Procname.get_class_type_name callee with
+          | Some captor when is_collector_class captor ->
+              [Captured (captor, positions)]
+          | _ ->
+              [Unknown] )
+        | _ ->
+            [Unknown] )
+
+
+  (** every use of [value] in [proc_desc], or [None] beyond [max_copies] *)
+  let uses tenv ~role proc_desc value =
+    local_copies proc_desc value
+    |> Option.map ~f:(fun pvars ->
+        Procdesc.fold_nodes proc_desc ~init:[] ~f:(fun acc node ->
+            fold_held value ~pvars node ~init:acc ~f:(fun held acc instr ->
+                List.rev_append (uses_of_instr tenv ~role value ~pvars node held instr) acc ) ) )
+
+
+  (** the nodes reached from [start] in one step or more along [next] *)
+  let reachable ~next start =
+    let rec visit seen = function
+      | [] ->
+          seen
+      | node :: todo ->
+          let fresh = List.filter (next node) ~f:(fun n -> not (Procdesc.NodeSet.mem n seen)) in
+          visit (List.fold fresh ~init:seen ~f:(Fn.flip Procdesc.NodeSet.add)) (fresh @ todo)
+    in
+    visit Procdesc.NodeSet.empty [start]
+
+
+  let successors node = Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node
+
+  let predecessors proc_desc =
+    let preds = Procdesc.NodeHash.create 16 in
+    Procdesc.iter_nodes
+      (fun node ->
+        List.iter (successors node) ~f:(fun succ ->
+            Procdesc.NodeHash.find_opt preds succ
+            |> Option.value ~default:[] |> List.cons node
+            |> Procdesc.NodeHash.replace preds succ ) )
+      proc_desc ;
+    fun node -> Procdesc.NodeHash.find_opt preds node |> Option.value ~default:[]
+
+
+  let count uses ~f = List.count uses ~f
+
+  let translation_unit proc_desc = (Procdesc.get_attributes proc_desc).translation_unit
+
+  let is_kotlin proc_desc =
+    let file = translation_unit proc_desc in
+    (not (SourceFile.is_invalid file)) && SourceFile.has_extension ~ext:".kt" file
+
+
+  (** what the creating method proves: the constructor argument positions it fills with a cell of
+      its own, and its source file *)
+  type site = {cell_positions: int list; file: SourceFile.t}
+
+  (** beyond this many collector allocations, or twice as many cells, in one method, nothing is
+      proved for its collectors: each value costs a walk of the method *)
+  let max_sites = 8
+
+  (** each allocation in [proc_desc] of a class satisfying [is_collector_class], with what the
+      method proves about it. The cells of the method are analysed once for all of them. *)
+  let method_sites tenv ~is_collector_class proc_desc =
+    let cell_allocations () =
+      allocations proc_desc ~f:PatternMatch.Java.is_kotlin_captured_var_cell
+    in
+    match allocations proc_desc ~f:is_collector_class with
+    | [] ->
+        []
+    | collectors
+      when List.length collectors > max_sites || List.length (cell_allocations ()) > 2 * max_sites
+      ->
+        List.map collectors ~f:(fun (_, {typename}) -> (typename, None))
+    | collectors ->
+        let cells =
+          cell_allocations ()
+          |> List.map ~f:(fun (_, cell) ->
+              uses tenv ~role:(Cell is_collector_class) proc_desc cell )
+        in
+        let predecessors = lazy (predecessors proc_desc) in
+        let site (creation, ({typename= collector} as collector_value)) =
+          let after = reachable ~next:successors creation in
+          let before = lazy (reachable ~next:(Lazy.force predecessors) creation) in
+          let cell_is_confined cell_uses =
+            count cell_uses ~f:(function Constructed _ -> true | _ -> false) <= 1
+            && List.for_all cell_uses ~f:(function
+              | Constructed _ | Captured _ ->
+                  true
+              | Accessed node ->
+                  not (Procdesc.Node.equal node creation || Procdesc.NodeSet.mem node after)
+              | Overwritten node ->
+                  not
+                    ( Procdesc.Node.equal node creation
+                    || Procdesc.NodeSet.mem node (Lazy.force before) )
+              | Unknown | Collected | Emitted | Internal | Stored _ | Spilled _ ->
+                  false )
+          in
+          (* the argument position each cell this collector captures fills: one per cell, and a
+             cell this collector captures is captured by nothing else *)
+          let rec cell_positions acc = function
+            | [] ->
+                Some acc
+            | None :: _ ->
+                None
+            | Some cell_uses :: cells -> (
+                let captures =
+                  List.filter_map cell_uses ~f:(function
+                    | Captured (captor, positions) ->
+                        Some (captor, positions)
+                    | _ ->
+                        None )
+                in
+                if not (List.exists captures ~f:(fun (captor, _) -> Typ.Name.equal captor collector))
+                then cell_positions acc cells
+                else
+                  match captures with
+                  | [(_, [position])] when cell_is_confined cell_uses ->
+                      cell_positions (position :: acc) cells
+                  | _ ->
+                      None )
+          in
+          let collector_is_kept collector_uses =
+            Int.equal (count collector_uses ~f:(function Constructed _ -> true | _ -> false)) 1
+            && Int.equal (count collector_uses ~f:(function Collected -> true | _ -> false)) 1
+            && List.for_all collector_uses ~f:(function
+              | Constructed _ | Collected | Overwritten _ ->
+                  true
+              | Unknown | Emitted | Captured _ | Accessed _ | Internal | Stored _ | Spilled _ ->
+                  false )
+          in
+          let proved =
+            if
+              is_kotlin proc_desc
+              && (not (Procdesc.NodeSet.mem creation after))
+              && Option.exists
+                   (uses tenv ~role:Collector proc_desc collector_value)
+                   ~f:collector_is_kept
+            then
+              cell_positions [] cells
+              |> Option.map ~f:(fun cell_positions ->
+                  {cell_positions; file= translation_unit proc_desc} )
+            else None
+          in
+          (collector, proved)
+        in
+        List.map collectors ~f:site
+
+
+  let is_anonymous (typename : Typ.Name.t) =
+    match typename with
+    | JavaClass java_class_name ->
+        let name = JavaClassName.classname java_class_name in
+        let length = String.length name in
+        let rec index i =
+          i >= 0
+          &&
+          if Char.is_digit name.[i] then index (i - 1)
+          else Char.equal name.[i] '$' && i < length - 1
+        in
+        index (length - 1)
+    | _ ->
+        false
+
+
+  let kotlin_flow_collector = Typ.Name.Java.from_string "kotlinx.coroutines.flow.FlowCollector"
+
+  (** a final class implementing [FlowCollector] directly and carrying the [kotlin.Metadata]
+      annotation kotlinc puts on every class it compiles *)
+  let is_candidate tenv typename =
+    is_anonymous typename
+    && Tenv.lookup tenv typename
+       |> Option.exists ~f:(fun {Struct.supers; annots; dummy} ->
+           (not dummy)
+           && List.mem supers kotlin_flow_collector ~equal:Typ.Name.equal
+           && Annot.Item.is_final annots
+           && List.exists annots ~f:(fun {Annot.class_name} ->
+               String.equal class_name "kotlin.Metadata" ) )
+
+
+  module Cache = Concurrent.MakeCache (Typ.Name)
+
+  let kotlin_flow = Typ.Name.Java.from_string "kotlinx.coroutines.flow.Flow"
+
+  let is_kotlinx_coroutines (typename : Typ.Name.t) =
+    match typename with
+    | JavaClass java_class_name ->
+        Option.exists (JavaClassName.package java_class_name) ~f:(fun package ->
+            String.equal package "kotlinx.coroutines"
+            || String.is_prefix package ~prefix:"kotlinx.coroutines." )
+    | _ ->
+        false
+
+
+  (** in an implementation of [Flow.collect] of class [owner], the collector parameter is only
+      dereferenced, receives [emit], is passed on to [Flow.collect], copied between local variables,
+      spilled to the state machine of the method and read back from it: it gets each [emit] from
+      this call of the method, one at a time *)
+  let keeps_collector tenv ~owner proc_desc =
+    match Procdesc.get_pvar_formals proc_desc with
+    | [_this; (collector, _); _continuation] ->
+        let rec kept slots round =
+          let is_slot field = List.mem slots field ~equal:Fieldname.equal in
+          let value = {origin= Resumed (collector, is_slot); typename= kotlin_flow_collector} in
+          match uses tenv ~role:(Emitter owner) proc_desc value with
+          | Some collector_uses
+            when List.for_all collector_uses ~f:(function
+                   | Emitted | Collected | Accessed _ | Overwritten _ | Spilled _ ->
+                       true
+                   | _ ->
+                       false ) ->
+              let spilled =
+                List.filter_map collector_uses ~f:(function Spilled slot -> Some slot | _ -> None)
+              in
+              let slots' = List.dedup_and_sort (spilled @ slots) ~compare:Fieldname.compare in
+              List.equal Fieldname.equal slots slots'
+              || (round < max_copies && kept slots' (round + 1))
+          | _ ->
+              false
+        in
+        kept [] 0
+    | _ ->
+        false
+
+
+  let is_interface ({class_info} : Struct.t) =
+    match class_info with JavaClassInfo {kind= Interface} -> true | _ -> false
+
+
+  (** every [collect(FlowCollector, Continuation)] a [Flow] class outside kotlinx.coroutines
+      declares is abstract or captured and [keeps_collector]: whatever implementation of
+      [Flow.collect] the program shows a call dispatches to calls [emit] one at a time.
+      kotlinx.coroutines documents its own implementations as sequential. *)
+  let compute_flow_collect_is_sequential tenv =
+    (* collected first: [Tenv.fold] holds the tenv, which the checks below look up *)
+    Tenv.fold tenv ~init:[] ~f:(fun owner ({Struct.methods} as struct_typ) acc ->
+        if is_kotlinx_coroutines owner then acc
+        else
+          List.fold methods ~init:acc ~f:(fun acc {Struct.name= collect} ->
+              if PatternMatch.Java.is_kotlin_flow_collect_override collect then
+                (owner, struct_typ, collect) :: acc
+              else acc ) )
+    |> List.for_all ~f:(fun (owner, struct_typ, collect) ->
+        (not (PatternMatch.is_subtype tenv owner kotlin_flow))
+        ||
+        match Procdesc.load collect with
+        | Some proc_desc when (Procdesc.get_attributes proc_desc).is_defined ->
+            keeps_collector tenv ~owner proc_desc
+        | _ ->
+            is_interface struct_typ
+            || Attributes.load collect
+               |> Option.exists ~f:(fun {ProcAttributes.is_abstract} -> is_abstract) )
+
+
+  let flow_collect : bool Cache.t = Cache.create ~name:"racerd_kotlin_flow_collect"
+
+  let flow_collect_is_sequential tenv =
+    match Cache.lookup flow_collect kotlin_flow with
+    | Some sequential ->
+        sequential
+    | None ->
+        let sequential = compute_flow_collect_is_sequential tenv in
+        Cache.add flow_collect kotlin_flow sequential ;
+        sequential
+
+
+  (** a package, as the cache key of its [package-info] class *)
+  let package_key package =
+    Typ.Name.Java.from_string
+      (Option.value_map package ~default:"package-info" ~f:(fun package ->
+           package ^ ".package-info" ) )
+
+
+  (** in the methods of a package: how often a collector class is allocated, how often its
+      constructor is called, and what each allocation proves *)
+  type constructions = {allocated: int; constructed: int; sites: site option list}
+
+  let no_constructions = {allocated= 0; constructed= 0; sites= []}
+
+  (** [None] when a class of the package is not captured or a method has no CFG *)
+  let packages : (Typ.Name.t * constructions) list option Cache.t =
+    Cache.create ~name:"racerd_kotlin_flow_collector_packages"
+
+
+  (** scan every method of every class of [package] once, for every construction of its collectors
+  *)
+  let index tenv package =
+    let classes =
+      Tenv.fold tenv ~init:[] ~f:(fun name struct_typ acc ->
+          match (name : Typ.Name.t) with
+          | JavaClass java_class_name
+            when Option.equal String.equal (JavaClassName.package java_class_name) package ->
+              struct_typ :: acc
+          | _ ->
+              acc )
+    in
+    let candidates = Typ.Name.Hash.create 8 in
+    let is_collector_class typename =
+      match Typ.Name.Hash.find_opt candidates typename with
+      | Some candidate ->
+          candidate
+      | None ->
+          let candidate = is_candidate tenv typename in
+          Typ.Name.Hash.replace candidates typename candidate ;
+          candidate
+    in
+    let found = Typ.Name.Hash.create 8 in
+    let update collector ~f =
+      Typ.Name.Hash.find_opt found collector
+      |> Option.value ~default:no_constructions
+      |> f
+      |> Typ.Name.Hash.replace found collector
+    in
+    let scan proc_desc =
+      Procdesc.iter_instrs
+        (fun _ (instr : Sil.instr) ->
+          match instr with
+          | Call (_, Const (Cfun callee), _, _, _) when Procname.is_constructor callee -> (
+            match Procname.get_class_type_name callee with
+            | Some collector when is_collector_class collector ->
+                update collector ~f:(fun c -> {c with constructed= c.constructed + 1})
+            | _ ->
+                () )
+          | _ -> (
+            match allocation instr with
+            | Some (_, collector) when is_collector_class collector ->
+                update collector ~f:(fun c -> {c with allocated= c.allocated + 1})
+            | _ ->
+                () ) )
+        proc_desc ;
+      method_sites tenv ~is_collector_class proc_desc
+      |> List.iter ~f:(fun (collector, site) ->
+          update collector ~f:(fun c -> {c with sites= site :: c.sites}) )
+    in
+    let complete =
+      List.for_all classes ~f:(fun {Struct.dummy; methods} ->
+          (not dummy)
+          && List.for_all methods ~f:(fun {Struct.name} ->
+              match Procdesc.load name with
+              | None ->
+                  false
+              | Some proc_desc ->
+                  scan proc_desc ;
+                  true ) )
+    in
+    Option.some_if complete
+      (Typ.Name.Hash.fold
+         (fun collector constructions acc -> (collector, constructions) :: acc)
+         found [] )
+
+
+  let constructions_of tenv package collector =
+    let table =
+      match Cache.lookup packages (package_key package) with
+      | Some table ->
+          table
+      | None ->
+          let table = index tenv package in
+          Cache.add packages (package_key package) table ;
+          table
+    in
+    Option.bind table ~f:(fun table -> List.Assoc.find table collector ~equal:Typ.Name.equal)
+
+
+  let methods_of tenv typename =
+    Tenv.lookup tenv typename
+    |> Option.bind ~f:(fun {Struct.methods} ->
+        List.fold_until methods ~init:[]
+          ~f:(fun acc {Struct.name} ->
+            match (Procname.is_static name, Procdesc.load name) with
+            | Some false, Some proc_desc ->
+                Continue_or_stop.Continue (proc_desc :: acc)
+            | _ ->
+                Continue_or_stop.Stop None )
+          ~finish:Option.some )
+
+
+  (** the fields the constructor stores one of its cell parameters to, each with the parameter's
+      position as an argument; a parameter used for anything else gives nothing *)
+  let initialized_fields tenv ~collector constructor =
+    match Procdesc.get_pvar_formals constructor with
+    | [] ->
+        []
+    | _this :: params ->
+        List.filter_mapi params ~f:(fun i (pvar, (typ : Typ.t)) ->
+            match typ.desc with
+            | Tptr ({desc= Tstruct cell}, _) when PatternMatch.Java.is_kotlin_captured_var_cell cell
+              ->
+                uses tenv ~role:(Argument collector) constructor
+                  {origin= Formal pvar; typename= cell}
+                |> Option.bind ~f:(fun param_uses ->
+                    match
+                      List.filter_map param_uses ~f:(function Stored f -> Some f | _ -> None)
+                    with
+                    | [field]
+                      when List.for_all param_uses ~f:(function
+                             | Stored _ | Overwritten _ ->
+                                 true
+                             | _ ->
+                                 false ) ->
+                        Some (field, i + 1)
+                    | _ ->
+                        None )
+            | _ ->
+                None )
+
+
+  let stores_to methods field =
+    List.sum
+      (module Int)
+      methods
+      ~f:(fun proc_desc ->
+        Procdesc.fold_instrs proc_desc ~init:0 ~f:(fun n _ (instr : Sil.instr) ->
+            match instr with
+            | Store {e1= Lfield (_, stored, _)} when Fieldname.equal stored field ->
+                n + 1
+            | _ ->
+                n ) )
+
+
+  (** in every method, [this] is used only on itself and the cells read from [fields] are only read,
+      written, copied and spilled to the state machine of the method, and read back from the slots
+      they were spilled to *)
+  let methods_keep tenv ~collector methods fields =
+    let uses_all ~role value_of =
+      List.fold_until methods ~init:[]
+        ~f:(fun acc proc_desc ->
+          match Option.bind (value_of proc_desc) ~f:(uses tenv ~role proc_desc) with
+          | Some method_uses ->
+              Continue_or_stop.Continue (method_uses @ acc)
+          | None ->
+              Continue_or_stop.Stop None )
+        ~finish:Option.some
+    in
+    let declared = List.map methods ~f:Procdesc.get_proc_name in
+    let is_declared callee = List.mem declared callee ~equal:Procname.equal in
+    let receiver proc_desc =
+      List.hd (Procdesc.get_pvar_formals proc_desc)
+      |> Option.map ~f:(fun (this, _) -> {origin= Formal this; typename= collector})
+    in
+    let rec cells_kept slots round =
+      let is_source field =
+        List.mem fields field ~equal:Fieldname.equal || List.mem slots field ~equal:Fieldname.equal
+      in
+      let cell _ = Some {origin= Loaded is_source; typename= collector} in
+      match uses_all ~role:(FieldCell collector) cell with
+      | Some cell_uses
+        when List.for_all cell_uses ~f:(function
+               | Accessed _ | Overwritten _ | Spilled _ ->
+                   true
+               | _ ->
+                   false ) ->
+          let spilled =
+            List.filter_map cell_uses ~f:(function Spilled slot -> Some slot | _ -> None)
+          in
+          let slots' = List.dedup_and_sort (spilled @ slots) ~compare:Fieldname.compare in
+          List.equal Fieldname.equal slots slots'
+          || (round < max_copies && cells_kept slots' (round + 1))
+      | _ ->
+          false
+    in
+    Option.exists
+      (uses_all ~role:(Receiver {collector; is_declared}) receiver)
+      ~f:
+        (List.for_all ~f:(function
+          | Constructed _ | Internal | Accessed _ | Overwritten _ ->
+              true
+          | Unknown | Collected | Emitted | Captured _ | Stored _ | Spilled _ ->
+              false ))
+    && cells_kept [] 0
+
+
+  let compute tenv (collector : Typ.Name.t) =
+    match collector with
+    | JavaClass java_class_name when is_candidate tenv collector && flow_collect_is_sequential tenv
+      -> (
+      match
+        Option.bind
+          (constructions_of tenv (JavaClassName.package java_class_name) collector)
+          ~f:(function
+            | {allocated= 1; constructed= 1; sites= [Some site]} ->
+                Option.map (methods_of tenv collector) ~f:(fun methods -> (site, methods))
+            | _ ->
+                None )
+      with
+      | Some ({cell_positions; file}, methods)
+        when List.for_all methods ~f:(fun proc_desc ->
+                 SourceFile.equal (translation_unit proc_desc) file ) -> (
+        match
+          List.filter methods ~f:(fun proc_desc ->
+              Procname.is_constructor (Procdesc.get_proc_name proc_desc) )
+        with
+        | [constructor]
+          when match (Procdesc.get_attributes constructor).access with
+               | Default | Private ->
+                   true
+               | Public | Protected ->
+                   false ->
+            let fields =
+              initialized_fields tenv ~collector constructor
+              |> List.filter_map ~f:(fun (field, position) ->
+                  Option.some_if
+                    ( List.mem cell_positions position ~equal:Int.equal
+                    && Int.equal (stores_to methods field) 1 )
+                    field )
+            in
+            if (not (List.is_empty fields)) && methods_keep tenv ~collector methods fields then
+              Fieldname.Set.of_list fields
+            else Fieldname.Set.empty
+        | _ ->
+            Fieldname.Set.empty )
+      | _ ->
+          Fieldname.Set.empty )
+    | _ ->
+        Fieldname.Set.empty
+
+
+  let confined : Fieldname.Set.t Cache.t = Cache.create ~name:"racerd_kotlin_flow_collector"
+
+  let confines tenv collector field =
+    let fields =
+      match Cache.lookup confined collector with
+      | Some fields ->
+          fields
+      | None ->
+          let fields = compute tenv collector in
+          Cache.add confined collector fields ;
+          fields
+    in
+    Fieldname.Set.mem field fields
+end
+
 let is_kotlin_captured_local_cell_access (access : 'a MemoryAccess.t) prefix_exp tenv =
   let prefix_is_captured_cell () =
     match HilExp.AccessExpression.get_typ prefix_exp tenv with
@@ -640,12 +1421,29 @@ let is_kotlin_captured_local_cell_access (access : 'a MemoryAccess.t) prefix_exp
     | _ ->
         false
   in
+  (* [*(base->$first)]: a field of the base itself, named as kotlinc names a captured variable *)
+  let captured_field () =
+    match (prefix_exp : HilExp.AccessExpression.t) with
+    | Dereference (FieldOffset ((Base _ | Dereference (Base _)), field))
+    | FieldOffset ((Base _ | Dereference (Base _)), field) ->
+        let name = Fieldname.get_field_name field in
+        Option.some_if (String.length name > 1 && Char.equal name.[0] '$') field
+    | _ ->
+        None
+  in
   match (access, snd (HilExp.AccessExpression.get_base prefix_exp)) with
   | ( MemoryAccess.FieldAccess _
     , ( {Typ.desc= Tstruct (JavaClass _ as base_typename)}
-      | {desc= Tptr ({desc= Tstruct (JavaClass _ as base_typename)}, _)} ) ) ->
-      PatternMatch.Java.is_kotlin_coroutine_continuation tenv base_typename
-      && prefix_is_captured_cell ()
+      | {desc= Tptr ({desc= Tstruct (JavaClass _ as base_typename)}, _)} ) ) -> (
+      if PatternMatch.Java.is_kotlin_coroutine_continuation tenv base_typename then
+        prefix_is_captured_cell ()
+      else
+        match captured_field () with
+        | Some field ->
+            KotlinFlowCollector.is_anonymous base_typename
+            && KotlinFlowCollector.confines tenv base_typename field
+        | None ->
+            false )
   | _ ->
       false
 

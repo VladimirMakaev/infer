@@ -362,6 +362,7 @@ DIRECT_TESTS += \
   kotlin_jar-capture \
   kotlin_pulse \
   kotlin_racerd \
+  kotlin_racerd-concurrent-flow \
   kotlin_resources \
   kotlin_scopeleakage \
 

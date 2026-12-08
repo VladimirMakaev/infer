@@ -94,6 +94,22 @@ module Java : sig
   (** Check whether the class is one of the [kotlin.jvm.internal.Ref$*] cells kotlinc allocates to
       hold a local [var] that a lambda captures *)
 
+  val is_kotlin_flow_collect : Procname.t -> bool
+  (** Check whether the procedure is exactly
+      [kotlinx.coroutines.flow.Flow.collect(FlowCollector, Continuation)] *)
+
+  val is_kotlin_flow_collect_override : Procname.t -> bool
+  (** Check whether the procedure is an instance method [collect(FlowCollector, Continuation)] of
+      any class: on a [Flow], an implementation of [Flow.collect] *)
+
+  val is_kotlin_flow_collector_emit : Procname.t -> bool
+  (** Check whether the procedure is exactly
+      [kotlinx.coroutines.flow.FlowCollector.emit(Object, Continuation)] *)
+
+  val is_kotlin_null_out_spilled_variable : Procname.t -> bool
+  (** Check whether the procedure is
+      [kotlin.coroutines.jvm.internal.SpillingKt.nullOutSpilledVariable], which returns null *)
+
   val is_kotlin_continuation_state : Tenv.t -> Typ.Name.t -> Fieldname.t -> bool
   (** [is_kotlin_continuation_state tenv typename fieldname] holds when the field is part of a
       Kotlin coroutine's compiler-generated state machine ([label], [result], or a spill slot such
