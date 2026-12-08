@@ -354,6 +354,14 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ExactUnsignedRange of PulseExactUnsignedRange.t
+      (* The value was born fresh as the value of an object of this unsigned kind and has been
+         neither converted nor used in arithmetic since; the payload is what comparisons of the
+         value itself with constants and other such values tell of it. Post-only, never carried
+         from a callee to its callers; appended to preserve existing ranks. *)
+    | UnsignedCellView of PulseExactUnsignedRange.view
+      (* On the address of a cell: how its current value was stored or first read. Post-only and
+         kept out of summaries; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -389,6 +397,10 @@ module Attribute = struct
   let dict_read_const_keys_rank = Variants.dictreadconstkeys.rank
 
   let end_of_collection_rank = Variants.endofcollection.rank
+
+  let exact_unsigned_range_rank = Variants.exactunsignedrange.rank
+
+  let unsigned_cell_view_rank = Variants.unsignedcellview.rank
 
   let global_initializer_called_rank = Variants.globalinitializercalled.rank
 
@@ -497,6 +509,10 @@ module Attribute = struct
         F.fprintf f "DictReadConstKeys(@[%a@])" ConstKeys.pp keys
     | EndOfCollection ->
         F.pp_print_string f "EndOfCollection"
+    | ExactUnsignedRange range ->
+        F.fprintf f "ExactUnsignedRange(%a)" PulseExactUnsignedRange.pp range
+    | UnsignedCellView view ->
+        F.fprintf f "UnsignedCellView(%a)" PulseExactUnsignedRange.pp_view view
     | GlobalInitializerCalled ->
         F.pp_print_string f "GlobalInitializerCalled"
     | HackBuilder builderstate ->
@@ -607,6 +623,8 @@ module Attribute = struct
     | FailureOutcome _
     (* a fact about what a call PRODUCED, so it says nothing about the caller's precondition *)
     | Invalid _
+    | ExactUnsignedRange _
+    | UnsignedCellView _
     | AbsentFromContainer
     | Allocated _
     | AddressOfAllocatedBlock
@@ -663,6 +681,7 @@ module Attribute = struct
     | MustNotBeTainted _
     | MustBeValid _
     | UnreachableAt _
+    | UnsignedCellView _ (* names a value of the procedure, which its callers do not use *)
     | UsedAsBranchCond _ ->
         false
     | FailureOutcome _
@@ -681,6 +700,7 @@ module Attribute = struct
     | DerivedFrom _
     | DictContainConstKeys
     | EndOfCollection
+    | ExactUnsignedRange _
     | GlobalInitializerCalled
     | HackConstinitCalled
     | InReportedRetainCycle
@@ -738,6 +758,8 @@ module Attribute = struct
     | DictContainConstKeys
     | DictReadConstKeys _
     | EndOfCollection
+    | ExactUnsignedRange _
+    | UnsignedCellView _
     | InReportedRetainCycle
     | Initialized
     | Invalid _
@@ -881,6 +903,8 @@ module Attribute = struct
       | CSharpResourceReleased
       | DictContainConstKeys
       | EndOfCollection
+      | ExactUnsignedRange _
+      | UnsignedCellView _
       | AwaitedAwaitable
       | HackBuilder _
       | GlobalInitializerCalled
@@ -1006,6 +1030,8 @@ module Attribute = struct
       | DictContainConstKeys
       | DictReadConstKeys _
       | EndOfCollection
+      | ExactUnsignedRange _
+      | UnsignedCellView _
       | AwaitedAwaitable
       | HackBuilder _
       | GlobalInitializerCalled
@@ -1130,7 +1156,11 @@ module Attributes = struct
             update (FailureOutcome (FailureOriginSet.union_capped new_origins existing)) attrs
       | UnknownEffect _ when Option.is_some (find_rank attrs Attribute.std_vector_capacity_rank) ->
           add (update (StdVectorCapacity None) attrs) value
-      | Invalid (OptionalEmpty, _) | WrittenTo _ | StdVectorCapacity _ ->
+      | Invalid (OptionalEmpty, _)
+      | WrittenTo _
+      | StdVectorCapacity _
+      | ExactUnsignedRange _
+      | UnsignedCellView _ ->
           update value attrs
       | MustBeValid (_, _, Some Invalidation.FileDescriptorRelease)
         when Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
@@ -1299,6 +1329,20 @@ module Attributes = struct
 
 
   let is_end_of_collection = mem_by_rank Attribute.end_of_collection_rank
+
+  let get_exact_unsigned_range =
+    get_by_rank Attribute.exact_unsigned_range_rank ~dest:(function[@warning "-partial-match"]
+        | ExactUnsignedRange range -> range )
+
+
+  let remove_exact_unsigned_range = remove_by_rank Attribute.exact_unsigned_range_rank
+
+  let get_unsigned_cell_view =
+    get_by_rank Attribute.unsigned_cell_view_rank ~dest:(function[@warning "-partial-match"]
+        | UnsignedCellView view -> view )
+
+
+  let remove_unsigned_cell_view = remove_by_rank Attribute.unsigned_cell_view_rank
 
   let is_std_moved = mem_by_rank Attribute.std_moved_rank
 

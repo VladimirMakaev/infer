@@ -319,6 +319,16 @@ module AddressAttributes : sig
 
   val remove_allocation_attr : AbstractValue.t -> t -> t
 
+  val get_exact_unsigned_range : AbstractValue.t -> t -> PulseExactUnsignedRange.t option
+  (** see {!Attribute.ExactUnsignedRange} *)
+
+  val remove_exact_unsigned_range : AbstractValue.t -> t -> t
+
+  val get_unsigned_cell_view : AbstractValue.t -> t -> PulseExactUnsignedRange.view option
+  (** see {!Attribute.UnsignedCellView} *)
+
+  val remove_unsigned_cell_view : AbstractValue.t -> t -> t
+
   val remove_taint_attrs : AbstractValue.t -> t -> t
 
   val get_allocation_attr : AbstractValue.t -> t -> (Attribute.allocator * Trace.t) option

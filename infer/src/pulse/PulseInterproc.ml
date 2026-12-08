@@ -706,6 +706,27 @@ let check_dict_keys {astate; callee_pre_dict_keys; callee_proc_name; call_locati
 
 (* {3 reading the pre from the current state} *)
 
+(** see {!Attribute.ExactUnsignedRange}: a caller cell that applying the summary brings into the
+    caller's state is first read by the callee, as the kind of the range the callee kept on what it
+    read, if it kept one; the fresh caller value then has the whole range of that kind and the cell
+    records that view, as when a load of the caller brings a cell into the state (and, as there, not
+    for a cell that overlaps others) *)
+let exact_unsigned_range_of_materialized_cell call_state ~addr_pre_dest ~addr_caller ~dest astate =
+  match
+    UnsafeAttributes.find_opt addr_pre_dest call_state.callee_post.BaseDomain.attrs
+    |> Option.bind ~f:Attributes.get_exact_unsigned_range
+    |> Option.bind ~f:(fun ({kind} : PulseExactUnsignedRange.t) ->
+        PulseExactUnsignedRange.full kind )
+  with
+  | Some range when not (PulseOperations.cell_is_overlapped astate addr_caller) ->
+      AddressAttributes.add_one dest (ExactUnsignedRange range) astate
+      |> AddressAttributes.add_one addr_caller
+           (UnsignedCellView
+              {view_kind= range.PulseExactUnsignedRange.kind; value= dest; literal= None} )
+  | _ ->
+      astate
+
+
 (** Materialize the (abstract memory) subgraph of [pre] reachable from [addr_pre] in
     [call_state.astate] starting from address [addr_caller]. Report an error if some invalid
     addresses are traversed in the process. *)
@@ -762,8 +783,24 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                 | FieldAccess _ | Dereference ->
                     (* only array accessess depend on abstract values and need translation *)
                     let access_caller = access_callee in
+                    let cell_is_new =
+                      match (access_callee : Access.t) with
+                      | Dereference ->
+                          Option.is_none
+                            (Memory.find_edge_opt (fst addr_hist_caller) Dereference
+                               call_state.astate )
+                      | _ ->
+                          false
+                    in
                     let astate, addr_hist_dest_caller =
                       Memory.eval_edge addr_hist_caller access_caller call_state.astate
+                    in
+                    let astate =
+                      if cell_is_new then
+                        exact_unsigned_range_of_materialized_cell call_state ~addr_pre_dest
+                          ~addr_caller:(fst addr_hist_caller) ~dest:(fst addr_hist_dest_caller)
+                          astate
+                      else astate
                     in
                     let call_state = {call_state with astate} in
                     let path = LazyHeapPath.push access_callee path in
@@ -867,6 +904,63 @@ let materialize_pre_for_globals path call_state =
         ~addr_hist_caller path call_state )
 
 
+(** {!Attribute.ExactUnsignedRange} is lost when its value is found equal to another value (see
+    [BaseAddressAttributes.merge]). A fresh value that the callee's path condition introduces names
+    a value of the callee, not a value of the caller's that could have been converted, and the
+    attribute's bounds come from comparisons only, never from the path condition. This gives, for
+    each class of [new_eqs] made of one value with the attribute and of such fresh values, that
+    value and its range, so that the attribute can be put back once the merge is done. Uses [astate]
+    from before the merge. *)
+let exact_unsigned_ranges_merged_with_fresh astate ~fresh new_eqs =
+  let exact v = AddressAttributes.get_exact_unsigned_range v astate in
+  if
+    not
+      (RevList.exists new_eqs ~f:(fun (new_eq : Formula.new_eq) ->
+           match new_eq with
+           | Equal (v1, v2) ->
+               Option.is_some (exact v1) || Option.is_some (exact v2)
+           | EqZero _ ->
+               false ) )
+  then []
+  else
+    let pairs =
+      RevList.to_list new_eqs
+      |> List.filter_map ~f:(fun (new_eq : Formula.new_eq) ->
+          match new_eq with Equal (v1, v2) -> Some (v1, v2) | EqZero _ -> None )
+    in
+    let classes =
+      List.fold pairs ~init:AddressMap.empty ~f:(fun classes (v1, v2) ->
+          match (AddressMap.find_opt v1 classes, AddressMap.find_opt v2 classes) with
+          | None, None ->
+              AddressMap.add v1 v1 classes |> AddressMap.add v2 v1
+          | Some c, None ->
+              AddressMap.add v2 c classes
+          | None, Some c ->
+              AddressMap.add v1 c classes
+          | Some c1, Some c2 ->
+              if AbstractValue.equal c1 c2 then classes
+              else AddressMap.map (fun c -> if AbstractValue.equal c c2 then c1 else c) classes )
+    in
+    let members =
+      AddressMap.fold
+        (fun v c members ->
+          AddressMap.update c (fun vs -> Some (v :: Option.value vs ~default:[])) members )
+        classes AddressMap.empty
+    in
+    AddressMap.fold
+      (fun _ vs restore ->
+        match
+          List.filter_map vs ~f:(fun v -> exact v |> Option.map ~f:(fun range -> (v, range)))
+        with
+        | [(v, range)]
+          when List.for_all vs ~f:(fun v' ->
+                   AbstractValue.equal v v' || AddressSet.mem v' (Lazy.force fresh) ) ->
+            (v, range) :: restore
+        | _ ->
+            restore )
+      members []
+
+
 let conjoin_callee_arith callee_path_condition call_state =
   L.d_printfln "applying callee path condition: (%a)[%a]" Formula.pp callee_path_condition
     pp_to_caller_subst call_state.subst ;
@@ -876,9 +970,27 @@ let conjoin_callee_arith callee_path_condition call_state =
       call_state.astate.path_condition ~callee:callee_path_condition
     |> raise_if_unsat
   in
+  let exact_to_restore =
+    let fresh =
+      lazy
+        (AddressMap.fold
+           (fun addr_callee (addr_caller, _) fresh ->
+             if AddressMap.mem addr_callee (raw_map_of_to_caller_subst call_state.subst) then fresh
+             else AddressSet.add addr_caller fresh )
+           subst AddressSet.empty )
+    in
+    exact_unsigned_ranges_merged_with_fresh call_state.astate ~fresh new_eqs
+  in
   let astate = AbductiveDomain.set_path_condition path_condition call_state.astate in
   let call_state = {call_state with astate; subst= to_caller_subst_of_raw_map subst} in
-  incorporate_new_eqs new_eqs call_state |> raise_if_unsat
+  let+ call_state = incorporate_new_eqs new_eqs call_state |> raise_if_unsat in
+  if List.is_empty exact_to_restore then call_state
+  else
+    let astate =
+      List.fold exact_to_restore ~init:call_state.astate ~f:(fun astate (v, range) ->
+          AddressAttributes.add_one v (ExactUnsignedRange range) astate )
+    in
+    {call_state with astate}
 
 
 let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs =
@@ -902,6 +1014,8 @@ let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_st
     let call_state, attrs_caller =
       caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs
     in
+    (* the callee's values are not the caller's, see [apply_exact_unsigned_ranges] *)
+    let attrs_caller = Attributes.remove_exact_unsigned_range attrs_caller in
     let astate = call_state.astate in
     let astate =
       match pre_or_post with
@@ -1008,6 +1122,172 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
+(** What the callee learnt of a value it read applies to the caller's value only if the callee read
+    that very number: through a formal whose kind contains the caller's value, or through a caller
+    cell whose {!Attribute.UnsignedCellView} holds the value at the kind the callee read it as, and
+    only if the callee kept {!Attribute.ExactUnsignedRange} on it (it did not convert it or use it
+    in arithmetic). Otherwise the caller's value loses the attribute, which is never carried from
+    the callee to the caller as such. A kept value's range is narrowed by the callee's, whose
+    symbolic bounds are resolved in the caller: on another value kept exact, or on the literal that
+    a caller cell the callee read holds. An empty range refutes the application. *)
+let apply_exact_unsigned_ranges call_state =
+  let astate = call_state.astate in
+  let subst = raw_map_of_to_caller_subst call_state.subst in
+  let callee_post_attrs = call_state.callee_post.BaseDomain.attrs in
+  let callee_range v_callee =
+    UnsafeAttributes.find_opt v_callee callee_post_attrs
+    |> Option.bind ~f:Attributes.get_exact_unsigned_range
+  in
+  let to_caller v_callee =
+    AddressMap.find_opt v_callee subst
+    |> Option.map ~f:(fun (v, _) -> (AbductiveDomain.CanonValue.canon' astate v :> AbstractValue.t))
+  in
+  let caller_cell src_callee = AddressMap.find_opt src_callee subst |> Option.map ~f:fst in
+  (* the callee's values whose caller value is exact, with that value and its range: often none,
+     and then the callee's pre need not be looked at *)
+  let exact_in_caller =
+    AddressMap.fold
+      (fun v_callee (v, _) exact_in_caller ->
+        match AddressAttributes.get_exact_unsigned_range v astate with
+        | Some range_v ->
+            let v = (AbductiveDomain.CanonValue.canon' astate v :> AbstractValue.t) in
+            AddressMap.add v_callee (v, range_v) exact_in_caller
+        | None ->
+            exact_in_caller )
+      subst AddressMap.empty
+  in
+  (* for each exact caller value the callee read: the ranges the callee has of it, or [None] when
+     one read of it does not carry the attribute over *)
+  let reads =
+    if AddressMap.is_empty exact_in_caller then AbstractValue.Map.empty
+    else
+      UnsafeMemory.fold
+        (fun src_callee edges reads ->
+          UnsafeMemory.Edges.fold edges ~init:reads ~f:(fun reads edge ->
+              match edge with
+              | Dereference, (v_callee, _) -> (
+                match AddressMap.find_opt v_callee exact_in_caller with
+                | None ->
+                    reads
+                | Some (v, range_v) ->
+                    let carried =
+                      let open IOption.Let_syntax in
+                      let* range_callee = callee_range v_callee in
+                      let+ () =
+                        match caller_cell src_callee with
+                        | Some src ->
+                            PulseOperations.unsigned_cell_view_holding astate src v
+                            |> Option.bind ~f:(fun ({view_kind} : PulseExactUnsignedRange.view) ->
+                                Option.some_if
+                                  (PulseExactUnsignedRange.same_range view_kind
+                                     range_callee.PulseExactUnsignedRange.kind )
+                                  () )
+                        | None ->
+                            (* a formal: the caller's value converted to the formal's type *)
+                            Option.some_if
+                              (PulseExactUnsignedRange.contains
+                                 ~outer:range_callee.PulseExactUnsignedRange.kind
+                                 ~inner:range_v.PulseExactUnsignedRange.kind )
+                              ()
+                      in
+                      range_callee
+                    in
+                    AbstractValue.Map.update v
+                      (fun previous ->
+                        match (previous, carried) with
+                        | Some (Some ranges), Some range ->
+                            Some (Some (range :: ranges))
+                        | None, Some range ->
+                            Some (Some [range])
+                        | Some None, _ | _, None ->
+                            Some None )
+                      reads )
+              | _ ->
+                  reads ) )
+        call_state.callee_pre.BaseDomain.heap AbstractValue.Map.empty
+  in
+  (* the cell of the callee's pre holding each value it read, for the literal bounds *)
+  let callee_cells =
+    lazy
+      (UnsafeMemory.fold
+         (fun src_callee edges callee_cells ->
+           UnsafeMemory.Edges.fold edges ~init:callee_cells ~f:(fun callee_cells edge ->
+               match edge with
+               | Dereference, (v_callee, _) ->
+                   AddressMap.add v_callee src_callee callee_cells
+               | _ ->
+                   callee_cells ) )
+         call_state.callee_pre.BaseDomain.heap AddressMap.empty )
+  in
+  if AbstractValue.Map.is_empty reads then call_state
+  else
+    let astate =
+      AbstractValue.Map.fold
+        (fun v carried astate ->
+          if Option.is_none carried then AddressAttributes.remove_exact_unsigned_range v astate
+          else astate )
+        reads astate
+    in
+    let resolve (w_callee, k) =
+      let open IOption.Let_syntax in
+      let* w = to_caller w_callee in
+      if Option.is_some (AddressAttributes.get_exact_unsigned_range w astate) then
+        Some (`Exact (w, k))
+      else
+        (* a literal the callee read as such from a cell of the caller *)
+        let* range_w_callee = callee_range w_callee in
+        let* src_callee = AddressMap.find_opt w_callee (Lazy.force callee_cells) in
+        let* src = caller_cell src_callee in
+        let* ({view_kind; literal} : PulseExactUnsignedRange.view) =
+          PulseOperations.unsigned_cell_view_holding astate src w
+        in
+        let* literal = literal in
+        let+ () =
+          Option.some_if
+            (PulseExactUnsignedRange.same_range view_kind
+               range_w_callee.PulseExactUnsignedRange.kind )
+            ()
+        in
+        `Number (Z.add (IntLit.to_big_int literal) (IntLit.to_big_int k))
+    in
+    let narrow (range : PulseExactUnsignedRange.t) (range_callee : PulseExactUnsignedRange.t) =
+      let range =
+        PulseExactUnsignedRange.at_most (PulseExactUnsignedRange.upper range_callee) range
+        |> PulseExactUnsignedRange.at_least (PulseExactUnsignedRange.lower range_callee)
+      in
+      let range =
+        List.fold range_callee.at_most ~init:range ~f:(fun range bound ->
+            match resolve bound with
+            | Some (`Exact bound) ->
+                PulseExactUnsignedRange.add_at_most bound range
+            | Some (`Number z) ->
+                PulseExactUnsignedRange.at_most z range
+            | None ->
+                range )
+      in
+      List.fold range_callee.at_least ~init:range ~f:(fun range bound ->
+          match resolve bound with
+          | Some (`Exact bound) ->
+              PulseExactUnsignedRange.add_at_least bound range
+          | Some (`Number z) ->
+              PulseExactUnsignedRange.at_least z range
+          | None ->
+              range )
+    in
+    let astate =
+      AbstractValue.Map.fold
+        (fun v carried astate ->
+          match (carried, AddressAttributes.get_exact_unsigned_range v astate) with
+          | Some ranges_callee, Some range ->
+              let range = List.fold ranges_callee ~init:range ~f:narrow in
+              PulseArithmetic.set_exact_unsigned_range v range astate |> raise_if_unsat
+          | _ ->
+              astate )
+        reads astate
+    in
+    {call_state with astate}
+
+
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
   let r =
@@ -1019,7 +1299,8 @@ let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals c
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
     conjoin_callee_arith (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
-    >>= materialize_pre_from_array_indices >>| forget_must_be_initialized_below_unknown_effects
+    >>= materialize_pre_from_array_indices >>| apply_exact_unsigned_ranges
+    >>| forget_must_be_initialized_below_unknown_effects
     >>| fun call_state -> add_attributes `Pre path call_state.callee_pre.attrs call_state
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;

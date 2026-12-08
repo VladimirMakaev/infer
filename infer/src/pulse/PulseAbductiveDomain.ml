@@ -704,6 +704,22 @@ module Internal = struct
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_allocation_attr address)
 
 
+    let get_exact_unsigned_range addr astate =
+      BaseAddressAttributes.get_exact_unsigned_range addr (astate.post :> base_domain).attrs
+
+
+    let remove_exact_unsigned_range address astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_exact_unsigned_range address)
+
+
+    let get_unsigned_cell_view addr astate =
+      BaseAddressAttributes.get_unsigned_cell_view addr (astate.post :> base_domain).attrs
+
+
+    let remove_unsigned_cell_view address astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_unsigned_cell_view address)
+
+
     let remove_taint_attrs address astate =
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_taint_attrs address)
 
@@ -3558,6 +3574,22 @@ module AddressAttributes = struct
 
   let remove_allocation_attr v astate =
     SafeAttributes.remove_allocation_attr (CanonValue.canon' astate v) astate
+
+
+  let get_exact_unsigned_range v astate =
+    SafeAttributes.get_exact_unsigned_range (CanonValue.canon' astate v) astate
+
+
+  let remove_exact_unsigned_range v astate =
+    SafeAttributes.remove_exact_unsigned_range (CanonValue.canon' astate v) astate
+
+
+  let get_unsigned_cell_view v astate =
+    SafeAttributes.get_unsigned_cell_view (CanonValue.canon' astate v) astate
+
+
+  let remove_unsigned_cell_view v astate =
+    SafeAttributes.remove_unsigned_cell_view (CanonValue.canon' astate v) astate
 
 
   let remove_taint_attrs v astate =

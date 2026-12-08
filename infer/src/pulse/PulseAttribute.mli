@@ -260,6 +260,25 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ExactUnsignedRange of PulseExactUnsignedRange.t
+      (** the value was born fresh as the value of an object of this unsigned integer kind -- read
+          from a cell that the read itself brought into the state, returned by an unknown function,
+          or written by a model -- so it lies in the range of the kind. A conversion, an arithmetic
+          operation (which Pulse computes without wrapping), a read through a cell written at
+          another kind, or being found equal to another value removes the attribute. The payload is
+          what comparisons of the value itself with constants and with other such values tell of it,
+          and an empty interval refutes the path; the path condition, which also holds facts about
+          values that wrap, is never consulted. Post-only, and never carried from a callee to its
+          callers, whose values are their own. Appended to preserve existing ranks. *)
+  | UnsignedCellView of PulseExactUnsignedRange.view
+      (** on the address of a cell: the cell's current value was stored, or read when the read
+          brought the cell into the state, as this kind (from this literal). A read keeps
+          [ExactUnsignedRange] only through a view of its value at the kind read, so a value written
+          as a byte and read as a wider integer, or stored into a bit-field, loses it. A cell that
+          shares its storage with cells Pulse keeps apart (a union member, a scalar over the fields
+          or elements of an object) has no view that counts. Writers other than a store leave a view
+          whose value no longer matches the cell, which is ignored. Post-only and kept out of
+          summaries; appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -329,6 +348,14 @@ module Attributes : sig
   val is_csharp_resource_released : t -> bool
 
   val is_end_of_collection : t -> bool
+
+  val get_exact_unsigned_range : t -> PulseExactUnsignedRange.t option
+
+  val remove_exact_unsigned_range : t -> t
+
+  val get_unsigned_cell_view : t -> PulseExactUnsignedRange.view option
+
+  val remove_unsigned_cell_view : t -> t
 
   val get_invalid : t -> (Invalidation.t * Trace.t) option
 

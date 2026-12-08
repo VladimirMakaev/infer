@@ -37,6 +37,10 @@ val volatile : t
 val final : t
 (** annotation for fields marked with the "final" keyword *)
 
+val bit_field : t
+(** annotation for C and C++ bit-field members, a store into which truncates the value stored
+    without a conversion in SIL *)
+
 val notnull : t
 (** annotation for fields/params marked as "never null" *)
 
@@ -70,6 +74,9 @@ module Item : sig
 
   val is_final : t -> bool
   (** Check if final annotation is included in. *)
+
+  val is_bit_field : t -> bool
+  (** Check if bit-field annotation is included in. *)
 
   val is_notnull : t -> bool
   (** Check if notnull annotation is included in. *)

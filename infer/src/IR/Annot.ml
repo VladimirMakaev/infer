@@ -34,6 +34,8 @@ let volatile = {class_name= "volatile"; parameters= []}
 
 let final = {class_name= "final"; parameters= []}
 
+let bit_field = {class_name= "bit_field"; parameters= []}
+
 let notnull = {class_name= "notnull"; parameters= []}
 
 let nullable = {class_name= "Nullable"; parameters= []}
@@ -41,6 +43,8 @@ let nullable = {class_name= "Nullable"; parameters= []}
 let is_abstract x = equal abstract x
 
 let is_final x = equal final x
+
+let is_bit_field x = equal bit_field x
 
 let is_notnull x = equal notnull x
 
@@ -113,6 +117,8 @@ module Item = struct
   let is_empty ia = List.is_empty ia
 
   let is_final ia = List.exists ia ~f:is_final
+
+  let is_bit_field ia = List.exists ia ~f:is_bit_field
 
   let is_notnull ia = List.exists ia ~f:is_notnull
 end

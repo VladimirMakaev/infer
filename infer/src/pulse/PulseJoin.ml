@@ -222,6 +222,9 @@ let join_one_sided_attribute (attr : Attribute.t) =
      clear an invalidation that still stands on the other path *)
   | CSharpResourceReleased
   | DictContainConstKeys
+  (* the other side may be a value converted since, or a cell written some other way *)
+  | ExactUnsignedRange _
+  | UnsignedCellView _
   | GlobalInitializerCalled
   | HackConstinitCalled
   | Initialized
@@ -325,6 +328,16 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       if Attribute.ConfigUsage.equal cu1 cu2 then Some attr1 else None
   | ContentsOverwritten hist1, ContentsOverwritten hist2 ->
       Some (ContentsOverwritten (join_histories hist1 hist2))
+  | ExactUnsignedRange range1, ExactUnsignedRange range2 ->
+      (* the joined value is in one interval or the other; the symbolic bounds name values of
+         each side *)
+      PulseExactUnsignedRange.wider range1.PulseExactUnsignedRange.kind
+        range2.PulseExactUnsignedRange.kind
+      |> Option.map ~f:(fun kind ->
+          Attribute.ExactUnsignedRange (PulseExactUnsignedRange.hull ~kind range1 range2) )
+  | UnsignedCellView _, UnsignedCellView _ ->
+      (* names a value of one side *)
+      None
   | CopiedInto ci1, CopiedInto ci2 ->
       if Attribute.CopiedInto.equal ci1 ci2 then Some attr1 else None
   | ( CopiedReturn {source= source1; is_const_ref= is_const_ref1; from= from1; copied_location}

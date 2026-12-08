@@ -140,6 +140,14 @@ module type S = sig
 
   val remove_allocation_attr : key -> t -> t
 
+  val get_exact_unsigned_range : key -> t -> PulseExactUnsignedRange.t option
+
+  val remove_exact_unsigned_range : key -> t -> t
+
+  val get_unsigned_cell_view : key -> t -> PulseExactUnsignedRange.view option
+
+  val remove_unsigned_cell_view : key -> t -> t
+
   val remove_taint_attrs : key -> t -> t
 
   val remove_all_must_not_be_tainted : ?kinds:TaintConfig.Kind.Set.t -> t -> t

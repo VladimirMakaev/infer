@@ -133,6 +133,19 @@ val eval_var : PathContext.t -> Location.t -> Pvar.t -> t -> t * (AbstractValue.
 
 val eval_ident : Ident.t -> t -> t * (AbstractValue.t * ValueHistory.t)
 
+val unsigned_cell_view_holding :
+  t -> AbstractValue.t -> AbstractValue.t -> PulseExactUnsignedRange.view option
+(** [unsigned_cell_view_holding astate src v] is the {!Attribute.UnsignedCellView} of the cell at
+    [src] if it still holds [v] and overlaps no other cell (see [cell_is_overlapped]) *)
+
+val cell_is_overlapped : t -> AbstractValue.t -> bool
+(** [cell_is_overlapped astate src]: the cell at [src] shares its storage with the cells of fields
+    or elements of an object at [src] *)
+
+val forget_unsigned_cell_views_within : AbstractValue.t -> t -> t
+(** forgets the {!Attribute.UnsignedCellView} of the cell at the address and of the cells of the
+    fields and elements of the object there, transitively *)
+
 val va_args_global : int -> Pvar.t
 (** [va_args_global n] is the global through which the [n]th variadic argument of a call to a C
     variadic function is passed to the callee's [va_arg] *)

@@ -235,6 +235,14 @@ let remove_attribute remover address attrs =
 
 let remove_allocation_attr = remove_attribute Attributes.remove_allocation
 
+let get_exact_unsigned_range = get_attribute Attributes.get_exact_unsigned_range
+
+let remove_exact_unsigned_range = remove_attribute Attributes.remove_exact_unsigned_range
+
+let get_unsigned_cell_view = get_attribute Attributes.get_unsigned_cell_view
+
+let remove_unsigned_cell_view = remove_attribute Attributes.remove_unsigned_cell_view
+
 let remove_tainted = remove_attribute Attributes.remove_tainted
 
 let remove_taint_sanitizer = remove_attribute Attributes.remove_taint_sanitized
@@ -425,11 +433,29 @@ let is_hack_constinit_called address attrs =
   Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_hack_constinit_called
 
 
+(** [ExactUnsignedRange] and [UnsignedCellView] do not survive two values being found equal: the
+    equality may follow from facts about values that wrap, and a view names the value of one side *)
+let forget_exact_unsigned attrs =
+  let attrs =
+    if Option.is_some (Attributes.get_exact_unsigned_range attrs) then
+      Attributes.remove_exact_unsigned_range attrs
+    else attrs
+  in
+  if Option.is_some (Attributes.get_unsigned_cell_view attrs) then
+    Attributes.remove_unsigned_cell_view attrs
+  else attrs
+
+
+let has_exact_unsigned attrs =
+  Option.is_some (Attributes.get_exact_unsigned_range attrs)
+  || Option.is_some (Attributes.get_unsigned_cell_view attrs)
+
+
 let merge attrs attrs' =
   (* "merge" attributes if two different values ([addr] and [addr']) are found to be
      equal after attributes of the same kind were recorded for them. This arbitrarily
      keeps one of them, with unclear but likely benign consequences. *)
-  Attributes.union_prefer_left attrs' attrs
+  Attributes.union_prefer_left attrs' attrs |> forget_exact_unsigned
 
 
 let canonicalize_post ~get_var_repr attrs_map =
@@ -438,21 +464,44 @@ let canonicalize_post ~get_var_repr attrs_map =
       if Attributes.is_empty attrs then g
       else
         let addr' = get_var_repr addr in
-        let attrs' = Graph.find_opt addr' g |> Option.fold ~init:attrs ~f:merge in
-        add addr' attrs' g )
+        let attrs =
+          if AbstractValue.equal addr addr' then attrs
+          else (* merged into another value, see [merge] *)
+            forget_exact_unsigned attrs
+        in
+        match Graph.find_opt addr' g with
+        | None ->
+            add addr' attrs g
+        | Some attrs_g ->
+            (* [add] would keep an attribute of [attrs_g] that [merge] drops *)
+            let attrs' = merge attrs attrs_g in
+            if Attributes.is_empty attrs' then Graph.remove addr' g else Graph.add addr' attrs' g )
     (make_suitable_for_post_summary attrs_map)
     Graph.empty
 
 
 let subst_var (v, v') attrs_map =
+  (* [add] would keep the attributes [v'] already has, among them one [merge] drops *)
+  let replace addr attributes attrs =
+    if Attributes.is_empty attributes then Graph.remove addr attrs
+    else Graph.add addr attributes attrs
+  in
   match Graph.find_opt v attrs_map with
-  | None ->
-      attrs_map
+  | None -> (
+    match Graph.find_opt v' attrs_map with
+    | Some attrs' when has_exact_unsigned attrs' ->
+        replace v' (forget_exact_unsigned attrs') attrs_map
+    | _ ->
+        attrs_map )
   | Some attrs ->
       let attrs_to_add =
-        match Graph.find_opt v' attrs_map with None -> attrs | Some attrs' -> merge attrs attrs'
+        match Graph.find_opt v' attrs_map with
+        | None ->
+            forget_exact_unsigned attrs
+        | Some attrs' ->
+            merge attrs attrs'
       in
-      add v' attrs_to_add attrs_map
+      replace v' attrs_to_add attrs_map
 
 
 (* copied verbatim from .mli, has to be kept in sync because ocaml *)
@@ -587,6 +636,14 @@ module type S = sig
   val get_used_as_branch_cond : key -> t -> (Procname.t * Location.t * Trace.t) option
 
   val remove_allocation_attr : key -> t -> t
+
+  val get_exact_unsigned_range : key -> t -> PulseExactUnsignedRange.t option
+
+  val remove_exact_unsigned_range : key -> t -> t
+
+  val get_unsigned_cell_view : key -> t -> PulseExactUnsignedRange.view option
+
+  val remove_unsigned_cell_view : key -> t -> t
 
   val remove_taint_attrs : key -> t -> t
 

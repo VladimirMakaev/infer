@@ -72,10 +72,32 @@ val prune_binop :
   -> negated:bool
   -> Binop.t
   -> ?ifkind:bool
+  -> ?lhs_literal:IntLit.t
+  -> ?rhs_literal:IntLit.t
   -> operand
   -> operand
   -> AbductiveDomain.t
   -> AbductiveDomain.t AccessResult.t SatUnsat.t
+(** also narrows the {!Attribute.ExactUnsignedRange} of a side compared with a constant or with
+    another exact value, and refutes the result when that range becomes empty. [lhs_literal] and
+    [rhs_literal] give the concrete value of a side read from a cell that was stored from a literal
+    (see {!Attribute.UnsignedCellView}). *)
+
+val forget_exact_unsigned_range_unless_preserved :
+  Typ.t -> AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
+(** [v] is converted to, or accessed as, a [typ]: unless every value of its kind is also a value of
+    [typ], Pulse keeps treating the result as [v] although it can be another number, so
+    {!Attribute.ExactUnsignedRange} no longer holds *)
+
+val set_exact_unsigned_range :
+     ?previous:PulseExactUnsignedRange.t
+  -> AbstractValue.t
+  -> PulseExactUnsignedRange.t
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t SatUnsat.t
+(** records the range of an exact value after the symbolic bounds on other exact values have been
+    applied to it; unsatisfiable when it is empty, and left as it is when it is still (physically)
+    [previous] *)
 
 val prune_eq_zero :
   AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t

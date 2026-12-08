@@ -537,8 +537,23 @@ include struct
         match (src, typ.desc) with
         | Some src, Tptr _ ->
             access NoAccess src Dereference
-        | _ ->
-            fresh ()
+        | _ -> (
+            let* value = fresh () in
+            match
+              PulseExactUnsignedRange.kind_of_typ typ |> Option.bind ~f:PulseExactUnsignedRange.full
+            with
+            | Some range ->
+                (* a fresh value of the type of the cell, written as one *)
+                exec_command (fun astate ->
+                    AddressAttributes.add_one (fst value) (ExactUnsignedRange range) astate
+                    |> AddressAttributes.add_one (fst dest)
+                         (UnsignedCellView
+                            { view_kind= range.PulseExactUnsignedRange.kind
+                            ; value= fst value
+                            ; literal= None } ) )
+                @@> ret value
+            | None ->
+                ret value )
       in
       store ?must_be_valid_reason ~ref:dest value @@> ret visited
     in

@@ -675,6 +675,10 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
+      let astate =
+        PulseArithmetic.forget_exact_unsigned_range_unless_preserved typ
+          (ValueOrigin.value value_origin) astate
+      in
       eval_integral_cast typ value_origin astate
   | Const (Cint i) ->
       Sat (Ok (constant_address path location i (PulseArithmetic.absval_of_int astate i)))
@@ -723,6 +727,73 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
            ( astate
            , ValueOrigin.Unknown (AbstractValue.mk_fresh (), (* TODO history *) ValueHistory.epoch)
            ) )
+
+
+(** whether the cell at [src] shares its storage with cells that Pulse keeps apart from it: a scalar
+    accessed over the fields or the elements of an object, as a struct or byte-array pun does *)
+let cell_is_overlapped astate src =
+  Memory.exists_edge src astate ~f:(fun ((access : Access.t), _) ->
+      match access with Dereference -> false | FieldAccess _ | ArrayAccess _ -> true )
+
+
+(** the view of the cell at [src] if it still holds [v] and the cell overlaps no other cell: a
+    writer other than a store leaves the view of the value it overwrote, see
+    {!Attribute.UnsignedCellView} *)
+let unsigned_cell_view_holding astate src v =
+  AddressAttributes.get_unsigned_cell_view src astate
+  |> Option.filter ~f:(fun ({value} : PulseExactUnsignedRange.view) ->
+      AbductiveDomain.CanonValue.equal
+        (AbductiveDomain.CanonValue.canon' astate value)
+        (AbductiveDomain.CanonValue.canon' astate v)
+      && not (cell_is_overlapped astate src) )
+
+
+(** forgets the {!Attribute.UnsignedCellView} of the cell at [addr] and of the cells of the fields
+    and elements of the object at [addr], transitively: a write over that object changes them all *)
+let forget_unsigned_cell_views_within addr astate =
+  AbductiveDomain.reachable_addresses_from (Seq.return addr)
+    ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+    astate `Post
+  |> fun cells ->
+  AbstractValue.Set.fold
+    (fun cell astate ->
+      if Option.is_some (AddressAttributes.get_unsigned_cell_view cell astate) then
+        AddressAttributes.remove_unsigned_cell_view cell astate
+      else astate )
+    cells astate
+
+
+(** the value of an integer constant expression such as [UINT_MAX], which the frontend leaves as
+    arithmetic on literals, when no step of it can wrap: every intermediate result is in the range
+    of the kind of its operation ([int] when the operation has none, as C computes at least in
+    [int]) *)
+let rec closed_integer_constant (exp : Exp.t) =
+  let open IOption.Let_syntax in
+  let in_kind ikind z =
+    let* widths = PulseContext.integer_widths () in
+    let lower, upper = IntegerWidths.range_of_ikind widths ikind in
+    Option.some_if (Z.leq lower z && Z.leq z upper) z
+  in
+  let arith ikind_opt op e1 e2 =
+    let* z1 = closed_integer_constant e1 in
+    let* z2 = closed_integer_constant e2 in
+    in_kind (Option.value ikind_opt ~default:Typ.IInt) (op z1 z2)
+  in
+  match exp with
+  | Const (Cint i) ->
+      Some (IntLit.to_big_int i)
+  | Cast ({desc= Tint ikind}, e) ->
+      closed_integer_constant e >>= in_kind ikind
+  | BinOp (PlusA ikind_opt, e1, e2) ->
+      arith ikind_opt Z.add e1 e2
+  | BinOp (MinusA ikind_opt, e1, e2) ->
+      arith ikind_opt Z.sub e1 e2
+  | BinOp (Mult ikind_opt, e1, e2) ->
+      arith ikind_opt Z.mul e1 e2
+  | UnOp (Neg, e, _) ->
+      closed_integer_constant e >>| Z.neg >>= in_kind IInt
+  | _ ->
+      None
 
 
 let eval_to_operand path location exp astate =
@@ -874,9 +945,35 @@ let prune pdesc path location ~condition astate =
             | `ValueOrigin vo ->
                 ValueOrigin.hist vo
           in
+          (* the concrete value of a side: a constant expression, or a read of a cell stored from a
+             literal *)
+          let literal_of (exp : Exp.t) =
+            match exp with
+            | Const _ ->
+                None
+            | Var id -> (
+              match Stack.find_opt (Var.of_id id) astate with
+              | Some (ValueOrigin.InMemory {src= src, _; access= Dereference; dest= dest, _}) ->
+                  unsigned_cell_view_holding astate src dest
+                  |> Option.bind ~f:(fun ({literal} : PulseExactUnsignedRange.view) -> literal)
+              | _ ->
+                  None )
+            | _ ->
+                closed_integer_constant exp |> Option.map ~f:IntLit.of_big_int
+          in
+          (* only worth it against an exact value *)
+          let is_exact = function
+            | `ValueOrigin vo ->
+                Option.is_some
+                  (AddressAttributes.get_exact_unsigned_range (ValueOrigin.value vo) astate)
+            | `Constant _ ->
+                false
+          in
+          let lhs_literal = if is_exact rhs_op then literal_of exp_lhs else None in
+          let rhs_literal = if is_exact lhs_op then literal_of exp_rhs else None in
           let++ astate =
-            PulseArithmetic.prune_binop ~negated bop ~ifkind:true (to_op lhs_op) (to_op rhs_op)
-              astate
+            PulseArithmetic.prune_binop ~negated bop ~ifkind:true ?lhs_literal ?rhs_literal
+              (to_op lhs_op) (to_op rhs_op) astate
           in
           let hist =
             match (to_hist lhs_op, to_hist rhs_op) with

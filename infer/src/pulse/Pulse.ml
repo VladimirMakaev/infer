@@ -2371,6 +2371,161 @@ module PulseTransferFunctions = struct
     >>|| PulseOperations.add_static_type_objc_swift_class tenv typ rhs_addr loc
 
 
+  (** whether the lvalue is, or is inside, a member of a union: the other members share its storage
+      while Pulse keeps them in separate cells *)
+  let rec lvalue_in_union (exp : Exp.t) =
+    match exp with
+    | Lfield (_, _, {desc= Tstruct name}) when Typ.Name.is_union name ->
+        true
+    | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+        lvalue_in_union exp
+    | _ ->
+        false
+
+
+  (** the address that the lvalue [exp] denotes, looked up without evaluating anything *)
+  let rec lvalue_address astate (exp : Exp.t) =
+    let open IOption.Let_syntax in
+    match exp with
+    | Var id ->
+        Stack.find_opt (Var.of_id id) astate >>| ValueOrigin.value
+    | Lvar pvar ->
+        Stack.find_opt (Var.of_pvar pvar) astate >>| ValueOrigin.value
+    | Cast (_, exp) ->
+        lvalue_address astate exp
+    | Lfield ({exp}, fieldname, _) ->
+        let* addr = lvalue_address astate exp in
+        Memory.find_edge_opt addr (FieldAccess fieldname) astate >>| fst
+    | _ ->
+        None
+
+
+  (** the address of the outermost union whose member the lvalue [exp] is in *)
+  let rec union_object_address astate (exp : Exp.t) =
+    match exp with
+    | Lfield ({exp= obj}, _, {desc= Tstruct name}) when Typ.Name.is_union name ->
+        Option.first_some (union_object_address astate obj) (lvalue_address astate obj)
+    | Lfield ({exp}, _, _) | Cast (_, exp) ->
+        union_object_address astate exp
+    | _ ->
+        None
+
+
+  (** see {!Attribute.ExactUnsignedRange}: a read that brings its cell into the state gives the
+      fresh value it read the range of the type read, and records how the cell was read; otherwise
+      the value stays exact only if the cell was written with that value at a kind with the range of
+      the type read (see {!Attribute.UnsignedCellView}), so that a value written as a byte and read
+      as a wider integer, or stored into a bit-field, is not taken for what is read. A cell that
+      shares its storage with other cells (a union member, a scalar over the fields or elements of
+      an object) gives nothing exact. A literal read at a type without the range of the kind it was
+      stored as is not the value read: the cell forgets it. *)
+  let exact_unsigned_range_on_load ~astate_before typ ~rhs_exp rhs_vo astate =
+    match (rhs_vo : ValueOrigin.t) with
+    | InMemory {src= src, _; access= Dereference; dest= dest, _}
+      when Option.is_some (PulseExactUnsignedRange.kind_of_typ typ)
+           && Option.is_none (Memory.find_edge_opt src Dereference astate_before) -> (
+      match
+        PulseExactUnsignedRange.kind_of_typ typ |> Option.bind ~f:PulseExactUnsignedRange.full
+      with
+      | Some range
+        when not (lvalue_in_union rhs_exp || PulseOperations.cell_is_overlapped astate src) ->
+          AddressAttributes.add_one dest (ExactUnsignedRange range) astate
+          |> AddressAttributes.add_one src
+               (UnsignedCellView
+                  {view_kind= range.PulseExactUnsignedRange.kind; value= dest; literal= None} )
+      | _ ->
+          astate )
+    | _ -> (
+        let astate =
+          match (rhs_vo, typ.Typ.desc) with
+          | ValueOrigin.InMemory {src= src, _; access= Dereference}, Tint ikind -> (
+            match AddressAttributes.get_unsigned_cell_view src astate with
+            | Some ({view_kind; literal= Some _} : PulseExactUnsignedRange.view)
+              when not (PulseExactUnsignedRange.same_range view_kind ikind) ->
+                AddressAttributes.remove_unsigned_cell_view src astate
+            | _ ->
+                astate )
+          | _ ->
+              astate
+        in
+        let v = ValueOrigin.value rhs_vo in
+        match AddressAttributes.get_exact_unsigned_range v astate with
+        | None ->
+            astate
+        | Some _ ->
+            let read_through_view =
+              match (rhs_vo, PulseExactUnsignedRange.view_kind_of_typ typ) with
+              | ValueOrigin.InMemory {src= src, _; access= Dereference}, Some kind ->
+                  (not (lvalue_in_union rhs_exp))
+                  && PulseOperations.unsigned_cell_view_holding astate src v
+                     |> Option.exists ~f:(fun ({view_kind} : PulseExactUnsignedRange.view) ->
+                         PulseExactUnsignedRange.same_range view_kind kind )
+              | _ ->
+                  false
+            in
+            if read_through_view then astate
+            else AddressAttributes.remove_exact_unsigned_range v astate )
+
+
+  let is_bit_field tenv (lhs_exp : Exp.t) =
+    match lhs_exp with
+    | Lfield (_, fieldname, struct_typ) ->
+        Struct.get_field_info ~lookup:(Tenv.lookup tenv) fieldname struct_typ
+        |> Option.exists ~f:(fun ({annotations} : Struct.field_info) ->
+            Annot.Item.is_bit_field annotations )
+    | _ ->
+        false
+
+
+  (** records in the cell stored into how its value was stored, see {!Attribute.UnsignedCellView}:
+      only an exact value, or a literal stored at an unsigned type, is worth it, and a bit-field,
+      which truncates what is stored without a conversion in SIL, or a union member, whose storage
+      the other members share, records nothing. A write over an object changes the cells of its
+      fields and elements, and one into a union member changes the other members: their views go. *)
+  let unsigned_cell_view_on_store tenv typ ~lhs_exp ~rhs_exp lhs_addr rhs_addr astate =
+    let in_union = lvalue_in_union lhs_exp in
+    let astate =
+      if PulseOperations.cell_is_overlapped astate lhs_addr then
+        PulseOperations.forget_unsigned_cell_views_within lhs_addr astate
+      else astate
+    in
+    let astate =
+      match if in_union then union_object_address astate lhs_exp else None with
+      | Some union_addr ->
+          PulseOperations.forget_unsigned_cell_views_within union_addr astate
+      | None ->
+          astate
+    in
+    let view =
+      let open IOption.Let_syntax in
+      let* view_kind = PulseExactUnsignedRange.view_kind_of_typ typ in
+      let* () = Option.some_if (not in_union) () in
+      let literal =
+        match (rhs_exp : Exp.t) with
+        | (Const (Cint i) | Cast (_, Const (Cint i)))
+          when Option.is_some (PulseExactUnsignedRange.kind_of_typ typ) ->
+            Option.some_if (PulseExactUnsignedRange.literal_in view_kind i) i
+        | _ ->
+            None
+      in
+      let* () =
+        Option.some_if
+          ( Option.is_some literal
+          || Option.is_some (AddressAttributes.get_exact_unsigned_range rhs_addr astate) )
+          ()
+      in
+      if is_bit_field tenv lhs_exp then None
+      else Some {PulseExactUnsignedRange.view_kind; value= rhs_addr; literal}
+    in
+    match view with
+    | Some view ->
+        AddressAttributes.add_one lhs_addr (UnsignedCellView view) astate
+    | None ->
+        if Option.is_some (AddressAttributes.get_unsigned_cell_view lhs_addr astate) then
+          AddressAttributes.remove_unsigned_cell_view lhs_addr astate
+        else astate
+
+
   let exec_instr_aux limit ({PathContext.timestamp} as path) (astate : ExecutionDomain.t)
       (astate_n : NonDisjDomain.t) ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       cfg_node (instr : Sil.instr) : ExecutionDomain.t list * PathContext.t * NonDisjDomain.t =
@@ -2397,6 +2552,7 @@ module PulseTransferFunctions = struct
           let load_non_disj = ref astate_n in
           let model_opt = PulseLoadInstrModels.dispatch ~load:rhs_exp in
           let deref_rhs astate =
+            let astate_before = astate in
             (let** astate, rhs_vo =
                match model_opt with
                | None ->
@@ -2415,6 +2571,7 @@ module PulseTransferFunctions = struct
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
              | _ ->
                  () ) ;
+             let astate = exact_unsigned_range_on_load ~astate_before typ ~rhs_exp rhs_vo astate in
              and_type_info tenv path loc typ rhs_exp rhs_vo astate
              >>|| PulseOperations.write_load_id lhs_id rhs_vo )
             |> SatUnsat.to_list
@@ -2542,6 +2699,11 @@ module PulseTransferFunctions = struct
             | _ ->
                 () ) ;
             let hist = ValueHistory.sequence event rhs_history in
+            let astate =
+              (* a store narrows the value to the type stored without any conversion in SIL *)
+              PulseArithmetic.forget_exact_unsigned_range_unless_preserved typ rhs_addr astate
+              |> unsigned_cell_view_on_store tenv typ ~lhs_exp ~rhs_exp lhs_addr rhs_addr
+            in
             let** astate = and_is_int_if_integer_type typ rhs_addr astate in
             let** astate =
               PulseOperations.cleanup_attribute_store proc_desc path loc astate ~lhs_exp ~rhs_exp
@@ -3090,6 +3252,32 @@ let tree_borrows_init_formals proc_attrs specialization astate =
   else astate
 
 
+(** the value of a formal of an unsigned type is the argument converted to that type: see
+    {!Attribute.ExactUnsignedRange}. The formals have been read already, eg by
+    [PulseTaintOperations.taint_initial], so the read that brings their cell into the state is not
+    the first [Load] of the body. *)
+let exact_unsigned_range_of_formals (proc_attrs : ProcAttributes.t) astate =
+  List.fold (ProcAttributes.get_pvar_formals proc_attrs) ~init:astate ~f:(fun astate (pvar, typ) ->
+      match PulseExactUnsignedRange.kind_of_typ typ with
+      | None ->
+          astate
+      | Some ikind -> (
+          let cell_opt =
+            let open IOption.Let_syntax in
+            let* formal_addr = AbductiveDomain.Stack.find_opt (Var.of_pvar pvar) astate in
+            let formal_addr = ValueOrigin.value formal_addr in
+            let+ value, _ = AbductiveDomain.Memory.find_edge_opt formal_addr Dereference astate in
+            (formal_addr, value)
+          in
+          match (cell_opt, PulseExactUnsignedRange.full ikind) with
+          | Some (formal_addr, value), Some range ->
+              AbductiveDomain.AddressAttributes.add_one value (ExactUnsignedRange range) astate
+              |> AbductiveDomain.AddressAttributes.add_one formal_addr
+                   (UnsignedCellView {view_kind= ikind; value; literal= None})
+          | _ ->
+              astate ) )
+
+
 let initial tenv proc_attrs specialization location =
   let path = PathContext.initial in
   let initial_astate =
@@ -3103,6 +3291,7 @@ let initial tenv proc_attrs specialization location =
     |> assume_this_differs_from_reference_params proc_attrs
     |> add_dynamic_type_on_params_with_final_type tenv proc_attrs
     |> tree_borrows_init_formals proc_attrs specialization
+    |> exact_unsigned_range_of_formals proc_attrs
   in
   [(ContinueProgram initial_astate, path)]
 
