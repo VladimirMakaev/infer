@@ -86,6 +86,24 @@ let is_java_array_supertype ({name} : TypeName.t) =
       false
 
 
+(* the struct [objc_class] of the Objective-C builtin [Class], [objc_class*] (cType_to_sil_type.ml
+   get_builtin_objc_type): exactly that name, not a specialization [objc_class<int>] of a C++
+   template of that name *)
+let is_objc_class ({name; args} : TypeName.t) =
+  String.equal name.value "objc_class" && List.is_empty args
+
+
+(* a pointer, at any depth, to [objc_class] *)
+let rec points_to_objc_class (typ : Typ.t) =
+  match typ with
+  | Ptr (Struct name, _) ->
+      is_objc_class name
+  | Ptr (typ, _) | Qualified (typ, _) ->
+      points_to_objc_class typ
+  | _ ->
+      false
+
+
 let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   let compat = compat_unqualified in
   match (as_int_or_float t1, as_int_or_float t2) with
@@ -117,6 +135,13 @@ let rec compat_unqualified lang ~assigned:(t1 : Typ.t) ~given:(t2 : Typ.t) =
   | Ptr (t1, _), Ptr (t2, _) ->
       if is_any_type_llvm lang t1 || is_any_type_llvm lang t2 then true
       else compat lang ~assigned:t1 ~given:t2
+  | (Struct name, (Ptr _ as typ) | (Ptr _ as typ), Struct name)
+    when Textual.Lang.is_c lang && is_objc_class name && points_to_objc_class typ ->
+      (* the clang frontend gives a pointer to [Class] the type of [Class] itself, [objc_class*],
+         but a pointer to a nullability-qualified [Class] all its levels ([Class _Nonnull*
+         _Nullable] is [objc_class***]), so a [Class*] cell is loaded, stored and returned at
+         another depth of pointers to [objc_class] than its own *)
+      true
   | Ptr _, Null ->
       true
   | Null, Null when Textual.Lang.is_c lang ->

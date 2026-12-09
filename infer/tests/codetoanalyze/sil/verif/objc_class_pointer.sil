@@ -1,0 +1,65 @@
+// The clang frontend types a pointer to the Objective-C builtin Class ([objc_class*]) as Class
+// itself, but a pointer to a nullability-qualified Class with all its levels, so a Class* cell is
+// loaded, stored and returned at another depth of pointers to objc_class. As exported from
+//   Class _Nonnull* _Nullable find_classes(void);
+//   Class* find_classes_plain(void);
+// these are verified; first_bad's shape with a pointer to another struct is not.
+
+.source_language = "C"
+
+declare find_classes() : .annot = "Nullable" ***objc_class
+
+declare find_classes_plain() : *objc_class
+
+declare find_as() : ***A
+
+type objc_class = {}
+
+type A = {}
+
+// Class first_class_ok(void) { return find_classes()[0]; }
+define first_class_ok() : *objc_class {
+  #entry:
+      n0 = find_classes()
+      n1:**objc_class = load n0[0]
+      ret n1
+}
+
+// int local_class_ok(void) { Class* classes = find_classes(); return classes != 0; }
+define local_class_ok() : int {
+  local classes: *objc_class
+  #entry:
+      n1 = find_classes()
+      store &classes <- n1:***objc_class
+      n0:*objc_class = load &classes
+      ret 0
+}
+
+// Class first_plain_class_ok(void) { return find_classes_plain()[0]; }
+define first_plain_class_ok() : *objc_class {
+  #entry:
+      n0 = find_classes_plain()
+      n1:*objc_class = load n0[0]
+      ret n1
+}
+
+// the same shape as first_class_ok with a pointer to the struct A: still a type error
+define first_struct_bad() : *A {
+  #entry:
+      n0 = find_as()
+      n1:**A = load n0[0]
+      ret n1
+}
+
+// a specialization of a C++ template named objc_class is not the builtin: still type errors
+type objc_class<int> = {}
+
+define template_deeper_given_bad(p: **objc_class<int>) : *objc_class<int> {
+  #entry:
+      ret p
+}
+
+define template_deeper_expected_bad(p: *objc_class<int>) : ***objc_class<int> {
+  #entry:
+      ret p
+}
