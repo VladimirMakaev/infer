@@ -3,6 +3,8 @@ This is an error reported on C++ and Objective C classes whenever:
 - Some class method directly uses locking primitives (not transitively), or a
   defined method writes while protected by a required receiver-field capability.
 - It has a public method which writes to some member `x` while holding a lock.
+  In C++, a write without a lock counts as well when the writing method or the
+  reading method takes a lock, directly or through a callee.
 - It has a public method which reads `x` without holding a lock.
 
 The above may happen through a chain of calls. Above, `x` may also be a

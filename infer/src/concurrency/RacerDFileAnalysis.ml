@@ -653,11 +653,27 @@ let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported
         (* Do not report unprotected writes for ObjC_Cpp *)
         acc
     | (Read _ | ContainerRead _) when AccessSnapshot.is_unprotected snapshot ->
-        (* unprotected read. for c++ filter out unprotected writes *)
-        let is_conflict {snapshot} =
+        (* unprotected read. A write under a lock shows that the location is meant to be guarded, so
+           it races with the read whatever the threads. In C++, an unprotected write races with it
+           too when one of the two methods runs in a concurrent context, as in Java; two methods
+           that never touch a lock give no evidence that they run concurrently. Writes themselves
+           are not reported: the read names the write. A write under a lock is named first, so that
+           the races it already explains keep their partner. Objective-C keeps the narrower rule. *)
+        let is_protected_write {snapshot} =
           AccessSnapshot.is_write snapshot && not (AccessSnapshot.is_unprotected snapshot)
         in
-        List.find ~f:is_conflict accesses
+        let is_concurrent_unprotected_write {snapshot= other; threads= other_threads} =
+          AccessSnapshot.is_write other
+          && AccessSnapshot.is_unprotected other
+          && (ThreadsDomain.is_any reported_access.threads || ThreadsDomain.is_any other_threads)
+        in
+        ( match List.find ~f:is_protected_write accesses with
+          | Some _ as conflict ->
+              conflict
+          | None when Procname.is_objc_method procname ->
+              None
+          | None ->
+              List.find ~f:is_concurrent_unprotected_write accesses )
         |> Option.value_map ~default:acc ~f:(fun conflict ->
             let make_description = make_read_write_race_description ~read_is_sync:false conflict in
             let report_kind = ReadWriteRace conflict.snapshot in
