@@ -38,3 +38,17 @@ val append_args : string list -> t -> t
 val get_orig_argv : t -> string list
 
 val pp : Format.formatter -> t -> unit
+
+(** the target a unit is analysed for (TargetInfo), from its -cc1 command *)
+module Target : sig
+  val macro_args : baseline:bool -> string list -> string list
+  (** the arguments of a [-cc1] command (without the program) that preprocess an empty input with
+      the command's flags and print every macro ([-E -dM]): the main input, the output, the action
+      and the files the command would write or force-include are dropped. With [~baseline:true] the
+      [-D] and [-U] flags are dropped too. *)
+
+  val of_command : t -> TargetInfo.t option
+  (** the target facts of a normalized [-cc1] command, as Infer's clang sees them: its [-triple],
+      and the macros of [macro_args], each preprocessing run once per distinct flag set in a capture
+      (cached in the results directory). [None], with a warning, when a run fails. *)
+end

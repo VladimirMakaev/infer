@@ -147,7 +147,7 @@ let%test_module "canonical serialization (RFC 8785)" =
       F.printf "%d records, unsorted: [%s]@\n"
         (List.length (Lazy.force Schema.records))
         (String.concat ~sep:"; " unsorted) ;
-      [%expect {| 38 records, unsorted: [] |}]
+      [%expect {| 40 records, unsorted: [] |}]
   end )
 
 
@@ -897,7 +897,9 @@ let%test_module "a fully populated document" =
             C.object_members
               [("pulse", {J.major= 1; minor= 0}); ("bufferoverrun", {J.major= 1; minor= 0})]
         ; translation_units=
-            [{J.file= "f.cpp"; int_widths= Some (C.object_members [("int", 32); ("char", 8)])}]
+            [ { J.file= "f.cpp"
+              ; int_widths= Some (C.object_members [("int", 32); ("char", 8)])
+              ; target= None } ]
         ; types=
             [ { J.c_name= Some "C"
               ; constructors= [signature]

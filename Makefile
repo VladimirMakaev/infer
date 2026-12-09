@@ -87,6 +87,7 @@ DIRECT_TESTS += \
   c_starvation-per-file \
   c_summary-export \
   c_summary-export-recency \
+  c_summary-export-target \
   c_topl \
   cpp_annotreach \
   cpp_bufferoverrun \

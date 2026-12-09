@@ -126,9 +126,162 @@ let recursive_response_terminates _ =
       assert_filtered [file] [file] )
 
 
+let assert_args expected actual =
+  OUnit2.assert_equal ~cmp:(List.equal String.equal) ~printer:(String.concat ~sep:" ") expected
+    actual
+
+
+let cc1 =
+  [ "-cc1"
+  ; "-triple"
+  ; "aarch64-unknown-linux-android24"
+  ; "-emit-obj"
+  ; "-main-file-name"
+  ; "a.c"
+  ; "-D"
+  ; "FOO=1"
+  ; "-DBAR"
+  ; "-U"
+  ; "NDEBUG"
+  ; "-include"
+  ; "pre.h"
+  ; "-dependency-file"
+  ; "a.d"
+  ; "-MT"
+  ; "a.o"
+  ; "-sys-header-deps"
+  ; "-o"
+  ; "a.o"
+  ; "-x"
+  ; "c"
+  ; "a.c" ]
+
+
+(* the input, the output, the action, the dependency outputs and the forced include go; the target
+   flags and the language stay *)
+let macro_args_keep_flags _ =
+  assert_args
+    [ "-cc1"
+    ; "-triple"
+    ; "aarch64-unknown-linux-android24"
+    ; "-main-file-name"
+    ; "a.c"
+    ; "-D"
+    ; "FOO=1"
+    ; "-DBAR"
+    ; "-U"
+    ; "NDEBUG"
+    ; "-x"
+    ; "c"
+    ; "-E"
+    ; "-dM"
+    ; "/dev/null" ]
+    (ClangCommand.Target.macro_args ~baseline:false cc1)
+
+
+(* the baseline drops the -D and -U flags, joined or separate, and nothing else *)
+let macro_args_baseline _ =
+  assert_args
+    [ "-cc1"
+    ; "-triple"
+    ; "aarch64-unknown-linux-android24"
+    ; "-main-file-name"
+    ; "a.c"
+    ; "-x"
+    ; "c"
+    ; "-E"
+    ; "-dM"
+    ; "/dev/null" ]
+    (ClangCommand.Target.macro_args ~baseline:true cc1)
+
+
+let parse_defines _ =
+  OUnit2.assert_equal
+    ~cmp:(List.equal (fun (a, b) (c, d) -> String.equal a c && String.equal b d))
+    [("__x86_64__", "1"); ("EMPTY", ""); ("F(x,y)", "((x) + (y))"); ("S", "\"a b\"")]
+    (TargetInfo.parse_defines
+       [ "#define __x86_64__ 1"
+       ; "#define EMPTY"
+       ; "#define F(x,y) ((x) + (y))"
+       ; "#define S \"a b\""
+       ; "not a define" ] )
+
+
+let pp_macros macros =
+  List.map macros ~f:(fun (n, v) -> n ^ "=" ^ Option.value v ~default:"<undef>")
+  |> String.concat ~sep:" "
+
+
+(* allowlisted predefined macros, plus what the -D/-U changed against the baseline *)
+let make_diff _ =
+  let baseline =
+    [ ("__clang__", "1")
+    ; ("__clang_major__", "18")
+    ; ("__clang_minor__", "1")
+    ; ("__clang_patchlevel__", "8")
+    ; ("__aarch64__", "1")
+    ; ("__ANDROID__", "1")
+    ; ("__ANDROID_API__", "24")
+    ; ("NDEBUG", "1")
+    ; ("__SOME_UNLISTED__", "1") ]
+  in
+  let defined =
+    ("FOO", "1") :: ("BAR", "1")
+    :: List.filter baseline ~f:(fun (n, _) -> not (String.equal n "NDEBUG"))
+  in
+  let t =
+    TargetInfo.make ~triple:"aarch64-unknown-linux-android24" ~defined ~baseline
+      ~undefined_by_command_line:["NDEBUG"]
+  in
+  OUnit2.assert_equal ~cmp:String.equal "18.1.8" t.compiler.version ;
+  OUnit2.assert_equal ~cmp:String.equal ~printer:Fn.id
+    "BAR=1 FOO=1 NDEBUG=<undef> __ANDROID_API__=24 __ANDROID__=1 __aarch64__=1 __clang__=1 \
+     __clang_major__=18 __clang_minor__=1 __clang_patchlevel__=8"
+    (pp_macros t.macros)
+
+
+(* two units with different -D sets get different command-line macros *)
+let make_two_units _ =
+  let baseline = [("__x86_64__", "1")] in
+  let a =
+    TargetInfo.make ~triple:"x86_64-unknown-linux-gnu" ~defined:(("A", "1") :: baseline) ~baseline
+      ~undefined_by_command_line:[]
+  in
+  let b =
+    TargetInfo.make ~triple:"x86_64-unknown-linux-gnu" ~defined:(("B", "2") :: baseline) ~baseline
+      ~undefined_by_command_line:[]
+  in
+  OUnit2.assert_equal ~cmp:String.equal ~printer:Fn.id "A=1 __x86_64__=1" (pp_macros a.macros) ;
+  OUnit2.assert_equal ~cmp:String.equal ~printer:Fn.id "B=2 __x86_64__=1" (pp_macros b.macros)
+
+
+(* -DX -UX: clang's last flag wins, X is not defined at the end, and the name is only in
+   [undefined] although the baseline does not define it either; -UY -DY=1: only in [macros] *)
+let make_last_flag_wins _ =
+  let baseline = [("__x86_64__", "1")] in
+  let t =
+    TargetInfo.make ~triple:"x86_64-unknown-linux-gnu" ~defined:(("Y", "1") :: baseline) ~baseline
+      ~undefined_by_command_line:["X"; "Y"]
+  in
+  OUnit2.assert_equal ~cmp:String.equal ~printer:Fn.id "X=<undef> Y=1 __x86_64__=1"
+    (pp_macros t.macros)
+
+
+let target_tests =
+  let open OUnit2 in
+  "clang_target"
+  >::: [ "macro_args_keep_flags" >:: macro_args_keep_flags
+       ; "macro_args_baseline" >:: macro_args_baseline
+       ; "parse_defines" >:: parse_defines
+       ; "make_diff" >:: make_diff
+       ; "make_two_units" >:: make_two_units
+       ; "make_last_flag_wins" >:: make_last_flag_wins ]
+
+
 let tests =
   let open OUnit2 in
   [ QualifiedCppNameTests.tests
+  ; target_tests
   ; "biniou_input"
     >::: [ "growth_preserves_bytes" >:: buffer_growth
          ; "truncated_large_token" >:: truncated_large_token ]

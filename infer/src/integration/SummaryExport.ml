@@ -23,6 +23,7 @@ type source =
   ; procdesc: Procname.t -> Procdesc.t option
   ; unit_procedures: SourceFile.t -> Procname.t list
   ; int_widths: SourceFile.t -> IntegerWidths.t option
+  ; target: SourceFile.t -> TargetInfo.t option
   ; end_of_unit: unit -> unit  (** nothing the unit read is read again *)
   ; created: string -> unit
         (** called with the file being written, in its staging directory, once it is created and
@@ -53,6 +54,7 @@ let results_dir =
   ; procdesc= Procdesc.load
   ; unit_procedures= SourceFiles.proc_names_of_source
   ; int_widths= IntegerWidths.load
+  ; target= TargetInfo.load
   ; end_of_unit=
       (fun () ->
         Summary.OnDisk.clear_cache () ;
@@ -477,6 +479,31 @@ let split_envelope export =
   (String.prefix s (i + open_len), String.drop_prefix s (i + open_len))
 
 
+(* a macro the format can write: an ASCII name (object member names are ASCII, section 3) and a
+   value that is valid UTF-8 without control characters; any other is left out *)
+let writable_macro (name, value) =
+  let printable s =
+    String.for_all s ~f:(fun c -> Char.to_int c >= 0x20 && not (Char.equal c '\x7f'))
+    && Stdlib.String.is_valid_utf_8 s
+  in
+  String.for_all name ~f:(fun c -> Char.to_int c < 0x80)
+  && printable name && Option.for_all value ~f:printable
+
+
+let target_of ({triple; compiler= {id; version}; macros} : TargetInfo.t) : J.target =
+  let macros = List.filter macros ~f:writable_macro in
+  { J.triple
+  ; compiler= {J.id; version}
+  ; macros=
+      C.object_members
+        (List.filter_map macros ~f:(fun (name, value) ->
+             Option.map value ~f:(fun value -> (name, value)) ) )
+  ; undefined=
+      List.filter_map macros ~f:(fun (name, value) ->
+          if Option.is_none value then Some name else None )
+      |> List.sort ~compare:String.compare }
+
+
 let envelope ~translation_units ~types ~unexported =
   { J.format= "infer-summary-export"
   ; infer_version= Version.versionString
@@ -486,7 +513,7 @@ let envelope ~translation_units ~types ~unexported =
   ; translation_units
   ; types
   ; unexported
-  ; version= {major= 1; minor= 0} }
+  ; version= {major= 1; minor= 1} }
 
 
 (** the procedure's text in the file, or [Error what] when it would leave the JSON subset of section
@@ -590,7 +617,8 @@ let write_document (source : source) ~unexported by_unit oc =
                 ; ("long long", w.longlong_width)
                 ; ("short", w.short_width) ] )
         in
-        {J.file= SourceFile.to_string tu; int_widths} )
+        let target = Option.map (source.target tu) ~f:target_of in
+        {J.file= SourceFile.to_string tu; int_widths; target} )
   in
   let types =
     Hashtbl.data records
@@ -672,14 +700,15 @@ let write ~path proc_names = write_from results_dir ~path proc_names
 module Testing = struct
   type nonrec source = source
 
-  let source ?(created = fun _ -> ()) ~attributes ~sections ~tenv ~procdesc ~unit_procedures
-      ~int_widths () =
+  let source ?(created = fun _ -> ()) ?(target = fun _ -> None) ~attributes ~sections ~tenv
+      ~procdesc ~unit_procedures ~int_widths () =
     { attributes
     ; sections
     ; tenv
     ; procdesc
     ; unit_procedures
     ; int_widths
+    ; target
     ; end_of_unit= (fun () -> ())
     ; created }
 

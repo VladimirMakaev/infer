@@ -92,7 +92,8 @@ let do_source_file (translation_unit_context : CFrontend_config.translation_unit
       Some (TextualOfSil.to_string ~lang:C ~sil_source_file:source_file ~filename tenv cfg) )
     else None
   in
-  SourceFiles.add ?textual source_file cfg (Tenv.FileLocal tenv) (Some integer_type_widths) ;
+  SourceFiles.add ?textual ?target:translation_unit_context.CFrontend_config.target source_file cfg
+    (Tenv.FileLocal tenv) (Some integer_type_widths) ;
   if Config.debug_mode then Tenv.store_debug_file_for_source source_file tenv ;
   if
     Config.debug_mode || Config.testing_mode || Config.frontend_tests

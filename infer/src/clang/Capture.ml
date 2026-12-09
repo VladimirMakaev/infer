@@ -48,7 +48,7 @@ let init_global_state_for_capture_and_linters source_file =
   CFrontend_config.reset_global_state ()
 
 
-let run_clang_frontend ast_source =
+let run_clang_frontend ?target ast_source =
   let init_time = Mtime_clock.counter () in
   let print_elapsed () =
     L.(debug Capture Quiet) "Elapsed: %a.@\n" Mtime.Span.pp (Mtime_clock.count init_time)
@@ -87,7 +87,7 @@ let run_clang_frontend ast_source =
           ; longlong_width= widths.itw_longlong_type }
         in
         let is_objc_arc_on = info.Clang_ast_t.tudi_is_objc_arc_on in
-        {CFrontend_config.source_file; lang; integer_type_widths; is_objc_arc_on}
+        {CFrontend_config.source_file; lang; integer_type_widths; is_objc_arc_on; target}
     | _ ->
         assert false
   in
@@ -109,11 +109,11 @@ let run_clang_frontend ast_source =
   print_elapsed ()
 
 
-let run_clang_frontend ast_source =
+let run_clang_frontend ?target ast_source =
   PerfEvent.(
     log (fun logger ->
         PerfEvent.log_begin_event logger ~categories:["frontend"] ~name:"clang frontend" () ) ) ;
-  run_clang_frontend ast_source ;
+  run_clang_frontend ?target ast_source ;
   PerfEvent.(log (fun logger -> PerfEvent.log_end_event logger ()))
 
 
@@ -214,15 +214,17 @@ let cc1_capture clang_cmd =
     | Some fname ->
         run_and_validate_clang_frontend (`File fname)
     | None -> (
-      match
-        run_plugin_and_frontend source_path
-          (fun chan_in -> run_clang_frontend (`BiniouPipe chan_in))
-          clang_cmd
-      with
-      | Ok () ->
-          ()
-      | Error (exc, backtrace) ->
-          handle_capture_exception exc backtrace )
+        (* the unit's target as Infer's clang sees it, for the summary export *)
+        let target = ClangCommand.Target.of_command clang_cmd in
+        match
+          run_plugin_and_frontend source_path
+            (fun chan_in -> run_clang_frontend ?target (`BiniouPipe chan_in))
+            clang_cmd
+        with
+        | Ok () ->
+            ()
+        | Error (exc, backtrace) ->
+            handle_capture_exception exc backtrace )
 
 
 let capture clang_cmd =

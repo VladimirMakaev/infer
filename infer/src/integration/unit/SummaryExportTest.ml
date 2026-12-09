@@ -149,7 +149,7 @@ let%expect_test "the empty document: the envelope around an empty list of proced
   in
   F.printf "%s|%s@\n" prefix suffix ;
   [%expect
-    {| {"format":"infer-summary-export","infer_version":"...","procedures":[|],"sections":{"bufferoverrun":{"major":1,"minor":0},"pulse":{"major":1,"minor":0}},"translation_units":[],"types":[],"version":{"major":1,"minor":0}} |}]
+    {| {"format":"infer-summary-export","infer_version":"...","procedures":[|],"sections":{"bufferoverrun":{"major":1,"minor":0},"pulse":{"major":1,"minor":0}},"translation_units":[],"types":[],"version":{"major":1,"minor":1}} |}]
 
 
 let%test_module "record definitions (section 5.3)" =
@@ -1055,7 +1055,7 @@ let%expect_test "the writer, end to end" =
       print_files dir ) ;
   [%expect
     {|
-    infer-summary-export 1.0, sections bufferoverrun 1.0, pulse 1.0
+    infer-summary-export 1.1, sections bufferoverrun 1.0, pulse 1.0
     procedures:
       {"id":"get_a","kind":"function","language":"c","loc":{"col":5,"file":"a.c","line":1},"name":"get_a","signature":{"formals":[{"name":"s","type":{"desc":{"ptr":{"desc":{"record":"struct state@a.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"a.c"}
       {"id":"get_b","kind":"function","language":"c","loc":{"col":5,"file":"b.c","line":1},"name":"get_b","signature":{"formals":[{"name":"s","type":{"desc":{"ptr":{"desc":{"record":"struct state@b.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"b.c"}

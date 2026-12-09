@@ -17,10 +17,10 @@ module Implementation : DBWriterS.S = struct
       Database.register_statement CaptureDatabase
         {|
           INSERT OR REPLACE INTO source_files
-          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual)
+          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target)
         |}
     in
-    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ->
+    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
       Database.with_registered_statement source_file_store_statement ~f:(fun db store_stmt ->
           Sqlite3.bind store_stmt 1 source_file
           (* :source *)
@@ -40,6 +40,9 @@ module Implementation : DBWriterS.S = struct
           Sqlite3.bind store_stmt 6 textual
           (* :textual *)
           |> SqliteUtils.check_result_code db ~log:"store bind textual" ;
+          Sqlite3.bind store_stmt 7 target
+          (* :target *)
+          |> SqliteUtils.check_result_code db ~log:"store bind target" ;
           SqliteUtils.result_unit ~finalize:false ~log:"Cfg.store" db store_stmt )
 
 
@@ -135,7 +138,7 @@ module Implementation : DBWriterS.S = struct
            ~stmt:
              {|
               INSERT OR REPLACE INTO memdb.source_files
-              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual
+              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target
               FROM attached.source_files
             |}
     in
@@ -494,7 +497,8 @@ type t =
       ; tenv: Sqlite3.Data.t
       ; integer_type_widths: Sqlite3.Data.t
       ; proc_names: Sqlite3.Data.t
-      ; textual: Sqlite3.Data.t }
+      ; textual: Sqlite3.Data.t
+      ; target: Sqlite3.Data.t }
   | Checkpoint
   | DeleteAllSpecs
   | DeleteAttributes of {proc_uid: string}
@@ -565,8 +569,9 @@ let to_string = function
 let pp fmt cmd = F.pp_print_string fmt (to_string cmd)
 
 let perform = function
-  | AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual} ->
+  | AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual; target} ->
       Implementation.add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual
+        ~target
   | Checkpoint ->
       Implementation.canonicalize ()
   | DeleteAllSpecs ->

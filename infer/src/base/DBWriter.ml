@@ -15,8 +15,8 @@ let perform cmd =
   else DBWriterCommand.perform cmd
 
 
-let add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual =
-  perform (AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual})
+let add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target =
+  perform (AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual; target})
 
 
 let canonicalize () = perform Checkpoint

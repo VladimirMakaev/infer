@@ -43,9 +43,17 @@ test replace print analyze:
 
 else
 
+# CAPTURE, when set, replaces the one capture-and-analysis command (for units compiled with
+# different flags)
+ifeq ($(CAPTURE),)
 $(INFER_OUT)/report.json: $(CLANG_DEPS) $(SOURCES) $(HEADERS) $(TESTS_DIR)/.inferconfig $(MAKEFILE_LIST)
 	$(QUIET)$(call silent_on_success,Testing the summary export in $(TEST_REL_DIR),\
 	  $(INFER_BIN) --results-dir $(@D) $(INFER_OPTIONS) -- clang $(CLANG_OPTIONS) $(SOURCES))
+else
+$(INFER_OUT)/report.json: $(CLANG_DEPS) $(SOURCES) $(HEADERS) $(TESTS_DIR)/.inferconfig $(MAKEFILE_LIST)
+	$(QUIET)$(REMOVE_DIR) $(@D)
+	$(QUIET)$(call silent_on_success,Testing the summary export in $(TEST_REL_DIR),$(CAPTURE))
+endif
 
 # the same export with every raw value-id ordering reversed, then the export (the second overwrites
 # the first's file, so one recipe makes both)

@@ -34,7 +34,8 @@ let source_files_schema prefix =
         , integer_type_widths BLOB
         , procedure_names BLOB NOT NULL
         , freshly_captured INT NOT NULL
-        , textual TEXT )
+        , textual TEXT
+        , target BLOB )
     |}
     prefix
 

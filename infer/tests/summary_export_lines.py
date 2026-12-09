@@ -5,7 +5,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """The summary export (infer/src/atd/jsonsummary.atd) as one line per item, for golden tests: a
-change in one disjunct changes one line.
+change in one disjunct changes one line. A unit's line does not name the analysing clang: the
+version, the triple's vendor and OS and the clang version macros of its target are placeholders.
 
   summary_export_lines.py lines EXPORT            print the lines
   summary_export_lines.py wire EXPORT1 EXPORT2    exit 1 unless both files are in canonical form
@@ -258,12 +259,46 @@ def jcs(x):
     return "".join(out)
 
 
+CLANG_VERSION_MACROS = ("__clang_major__", "__clang_minor__", "__clang_patchlevel__")
+
+
+def without_compiler_identity(unit):
+    """[unit] with what names the analysing clang replaced by placeholders: target.compiler.version,
+    the vendor and OS parts of target.triple and the clang version macros. They come from the clang
+    the Infer build bundles, not from the test; their shape is still checked, and a malformed one
+    raises."""
+    target = unit.get("target")
+    if target is None:
+        return unit
+    compiler = target["compiler"]
+    version = compiler.get("version", "")
+    if sorted(compiler) != ["id", "version"] or not re.fullmatch(r"\d+(\.\d+)*", version):
+        raise ValueError(f"malformed target.compiler {compiler!r}")
+    parts = target["triple"].split("-")
+    if len(parts) < 3 or not all(parts):
+        raise ValueError(f"malformed target.triple {target['triple']!r}")
+    target = dict(
+        target,
+        compiler=dict(compiler, version="<version>"),
+        triple="-".join([parts[0], "<vendor>", "<os>"] + parts[3:]),
+    )
+    if "macros" in target:
+        macros = dict(target["macros"])
+        for m in CLANG_VERSION_MACROS:
+            if m in macros:
+                if not re.fullmatch(r"\d+", macros[m]):
+                    raise ValueError(f"malformed macro {m}={macros[m]!r}")
+                macros[m] = "<n>"
+        target["macros"] = macros
+    return dict(unit, target=target)
+
+
 def lines(doc):
     out = [
         "version " + jcs({k: doc[k] for k in ("format", "sections", "version")}),
         "unexported " + jcs(doc.get("unexported", {})),
     ]
-    out += ["unit " + jcs(u) for u in doc["translation_units"]]
+    out += ["unit " + jcs(without_compiler_identity(u)) for u in doc["translation_units"]]
     out += ["type " + jcs(t) for t in doc["types"]]
     for p in doc["procedures"]:
         pid = p["id"]
@@ -475,7 +510,8 @@ def selftest():
     """same() catches a changed line, a vanished flagged disjunct and a flag that moved; wire()
     catches reordered members, whitespace, a duplicate key, a flag, a byte difference, what
     section 3 excludes anywhere in the tree, a wrongly typed envelope member and members sorted by
-    code points instead of UTF-16 code units"""
+    code points instead of UTF-16 code units; a unit's line is the same under another clang, still
+    changes with a -D macro, and rejects a malformed version or triple"""
     import copy
 
     d = {
@@ -588,7 +624,53 @@ def selftest():
         got, msg = wire(a, b)
         bad += got != want
         print(f"{'ok ' if got == want else 'BAD'} {name:30} {msg}")
-    total = len(cases) + len(raw_cases)
+    # the unit lines do not name the analysing clang, and still check its shape
+    unit = {
+        "file": "a.c",
+        "target": {
+            "compiler": {"id": "clang", "version": "21.1.6"},
+            "macros": {"LEVEL": "1", "__clang_major__": "21", "__clang_patchlevel__": "6"},
+            "triple": "x86_64-unknown-linux-gnu",
+            "undefined": ["GONE"],
+        },
+    }
+    other_clang = copy.deepcopy(unit)
+    other_clang["target"].update(
+        compiler={"id": "clang", "version": "21.1.0"}, triple="x86_64-redhat-linux-gnu"
+    )
+    other_clang["target"]["macros"]["__clang_patchlevel__"] = "0"
+    other_macro = copy.deepcopy(unit)
+    other_macro["target"]["macros"]["LEVEL"] = "2"
+    bad_version = copy.deepcopy(unit)
+    bad_version["target"]["compiler"]["version"] = "21.x"
+    bad_triple = copy.deepcopy(unit)
+    bad_triple["target"]["triple"] = "x86_64"
+
+    def unit_line(u):
+        try:
+            return jcs(without_compiler_identity(u))
+        except ValueError:
+            return None
+
+    shown = unit_line(unit)
+    unit_cases = [
+        ("another clang, same line", unit_line(other_clang) == shown),
+        (
+            "placeholders",
+            '"triple":"x86_64-<vendor>-<os>-gnu"' in shown
+            and '"version":"<version>"' in shown
+            and '"__clang_major__":"<n>"' in shown,
+        ),
+        ("a -D macro still counts", unit_line(other_macro) != shown),
+        ("undefined still counts", '"undefined":["GONE"]' in shown),
+        ("a malformed version raises", unit_line(bad_version) is None),
+        ("a malformed triple raises", unit_line(bad_triple) is None),
+        ("no target, unchanged", unit_line({"file": "b.c"}) == jcs({"file": "b.c"})),
+    ]
+    for name, ok in unit_cases:
+        bad += not ok
+        print(f"{'ok ' if ok else 'BAD'} {name:30}")
+    total = len(cases) + len(raw_cases) + len(unit_cases)
     print(f"lines self-test: {total - bad}/{total} as expected")
     sys.exit(1 if bad else 0)
 

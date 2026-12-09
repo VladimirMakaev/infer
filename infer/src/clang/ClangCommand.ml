@@ -430,3 +430,143 @@ let prepend_arg arg clang_args = {clang_args with argv= arg :: clang_args.argv}
 let append_args args clang_args = {clang_args with argv= clang_args.argv @ args}
 
 let get_orig_argv {exec; orig_argv} = exec :: orig_argv
+
+let get_exec {exec} = exec
+
+let with_args cmd args = {cmd with argv= args; orig_argv= args}
+
+(** the target a unit is analysed for (TargetInfo), from its -cc1 command *)
+module Target = struct
+  (* flags followed by a value that name the input, an output, or a file the command would write or
+     force-include (the macros of a forced include are a header's, not the target's) *)
+  let dropped_with_value =
+    [ "-o"
+    ; "-dependency-file"
+    ; "-MT"
+    ; "-MQ"
+    ; "-MF"
+    ; "-include"
+    ; "-include-pch"
+    ; "-imacros"
+    ; "-serialize-diagnostic-file" ]
+
+
+  (* the command's action and its dependency outputs; [-emit-*] actions are matched by prefix *)
+  let dropped_alone =
+    [ "-fsyntax-only"
+    ; "-S"
+    ; "-E"
+    ; "-Eonly"
+    ; "-c"
+    ; "-dM"
+    ; "-sys-header-deps"
+    ; "-MD"
+    ; "-MMD"
+    ; "-MG"
+    ; "-MP"
+    ; "-module-file-deps" ]
+
+
+  let is_macro_flag arg =
+    String.length arg > 2 && (String.is_prefix arg ~prefix:"-D" || String.is_prefix arg ~prefix:"-U")
+
+
+  let macro_args ~baseline args =
+    (* the main input is the last argument that is not a flag, as [Capture.cc1_capture] takes it *)
+    let without_input =
+      match List.rev args with
+      | [] ->
+          []
+      | rev_args -> (
+        match List.findi rev_args ~f:(fun _ arg -> not (String.is_prefix arg ~prefix:"-")) with
+        | Some (i, _) ->
+            List.rev (List.filteri rev_args ~f:(fun j _ -> j <> i))
+        | None ->
+            args )
+    in
+    let rec drop acc = function
+      | [] ->
+          List.rev acc
+      | flag :: _ :: tl when List.mem dropped_with_value flag ~equal:String.equal ->
+          drop acc tl
+      | ("-D" | "-U") :: _ :: tl when baseline ->
+          drop acc tl
+      | arg :: tl when baseline && is_macro_flag arg ->
+          drop acc tl
+      | arg :: tl
+        when List.mem dropped_alone arg ~equal:String.equal || String.is_prefix arg ~prefix:"-emit-"
+        ->
+          drop acc tl
+      | arg :: tl ->
+          drop (arg :: acc) tl
+    in
+    drop [] without_input @ ["-E"; "-dM"; "/dev/null"]
+
+
+  let cache_dir =
+    lazy
+      (let dir = ResultsDir.get_path Temporary ^/ "clang-target" in
+       Utils.create_dir dir ;
+       dir )
+
+
+  (* the [-E -dM] output of [cmd]'s program run with [args], read from the capture's cache when
+     another unit already ran the same flag set *)
+  let defines cmd args =
+    let key =
+      String.concat ~sep:"\000" (get_exec cmd :: args)
+      |> Stdlib.Digest.string |> Stdlib.Digest.to_hex
+    in
+    let cached = Lazy.force cache_dir ^/ key in
+    if ISys.file_exists cached then Some (In_channel.read_lines cached)
+    else
+      let run = with_args cmd args in
+      match Utils.with_process_in (command_to_run run) In_channel.input_lines with
+      | lines, Ok () ->
+          (* written to a temporary file and renamed, so a unit captured concurrently reads all of
+             it or none *)
+          Utils.with_intermediate_temp_file_out cached ~f:(fun oc ->
+              Out_channel.output_lines oc lines ) ;
+          Some lines
+      | _, Error _ ->
+          L.external_warning "Could not read the predefined macros of: %a@\n" pp run ;
+          None
+
+
+  (* the names of the command's -U flags, separate or joined *)
+  let undefined_names args =
+    let rec go acc = function
+      | "-U" :: name :: tl ->
+          go (name :: acc) tl
+      | arg :: tl when String.length arg > 2 && String.is_prefix arg ~prefix:"-U" ->
+          go (String.drop_prefix arg 2 :: acc) tl
+      | _ :: tl ->
+          go acc tl
+      | [] ->
+          acc
+    in
+    go [] args
+
+
+  let of_command cmd =
+    let args = List.tl (get_orig_argv cmd) |> Option.value ~default:[] in
+    let triple =
+      List.find_mapi args ~f:(fun i arg ->
+          if String.equal arg "-triple" then List.nth args (i + 1) else None )
+    in
+    match triple with
+    | None ->
+        None
+    | Some triple -> (
+      match
+        (defines cmd (macro_args ~baseline:false args), defines cmd (macro_args ~baseline:true args))
+      with
+      | Some defined, Some baseline ->
+          Some
+            (TargetInfo.make ~triple
+               ~defined:(TargetInfo.parse_defines defined)
+               ~baseline:(TargetInfo.parse_defines baseline)
+               ~undefined_by_command_line:(undefined_names args) )
+      | _ ->
+          None )
+end

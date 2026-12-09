@@ -8,9 +8,16 @@
 open! IStd
 
 val add :
-  ?textual:string -> SourceFile.t -> Cfg.t -> Tenv.per_file -> IntegerWidths.t option -> unit
+     ?textual:string
+  -> ?target:TargetInfo.t
+  -> SourceFile.t
+  -> Cfg.t
+  -> Tenv.per_file
+  -> IntegerWidths.t option
+  -> unit
 (** Add or replace the row corresponding to the source file into the database. When [textual] is
-    provided, also stores the textual SIL representation. *)
+    provided, also stores the textual SIL representation. When [target] is provided (the clang
+    frontend), also stores the unit's target facts. *)
 
 val get_textual : SourceFile.t -> string option
 (** Get stored textual SIL for the given source file, if any. *)

@@ -27,6 +27,7 @@ module Testing : sig
 
   val source :
        ?created:(string -> unit)
+    -> ?target:(SourceFile.t -> TargetInfo.t option)
     -> attributes:(Procname.t -> ProcAttributes.t option)
     -> sections:(Procname.t -> (SummaryExportCommon.ctx -> Jsonsummary_t.summaries) option)
     -> tenv:(SourceFile.t -> Tenv.t option)

@@ -51,7 +51,24 @@ type translation_unit = {
   file: string;
   ?int_widths: (string * int) list <json repr="object"> option;
     (** bits of "char", "int", "long", "long long", "short", as captured *)
+  ?target: target option;
+    (** since 1.1: the target the unit was analysed for, as Infer's clang saw it *)
 }
+
+type target = {
+  compiler: compiler;
+    (** the analysing compiler (Infer's clang), not necessarily the build's *)
+  ~macros: (string * string) list <json repr="object">;
+    (** name -> replacement text: the defined predefined target macros of the list in section 5.1,
+        and every macro the command line defined *)
+  triple: string;
+    (** clang's target triple, e.g. "x86_64-unknown-linux-gnu" *)
+  ~undefined: string list;
+    (** the names the command line undefined (-U) after the predefined set; a name is in at most
+        one of macros and undefined *)
+}
+
+type compiler = { id: string; version: string }
 
 type procedure = {
   id: string;

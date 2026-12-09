@@ -50,7 +50,7 @@ let proc_names_of_source =
         procs
 
 
-let add ?textual source_file cfg tenv integer_type_widths =
+let add ?textual ?target source_file cfg tenv integer_type_widths =
   let tenv, proc_names =
     (* The same source file may get captured several times in a single capture event, for instance
        because it is compiled with different options, or from different symbolic links. This may
@@ -127,7 +127,10 @@ let add ?textual source_file cfg tenv integer_type_widths =
       | Some s ->
           Sqlite3.Data.TEXT s
       | None ->
-          Sqlite3.Data.NULL ) ;
+          Sqlite3.Data.NULL )
+    ~target:
+      (* the clang frontend's target facts of the unit (TargetInfo); NULL for other frontends *)
+      (serialize_or_empty "target" TargetInfo.SQLite.serialize target ~empty:(fun () -> None) ) ;
   (* The procedures go in only once the file they belong to is recorded. Each of them is
      attributed to this file, so storing them first leaves every one of them without a type
      environment if the capture of a large file dies in between, and the analysis of a procedure
