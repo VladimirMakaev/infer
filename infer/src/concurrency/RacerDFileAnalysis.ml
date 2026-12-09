@@ -894,10 +894,14 @@ let protected_methods_with_locked_callers ~analyze summaries =
     (* Each call site is kept with the caller it came from, not collapsed to a boolean. A helper
        reached only from another protected helper is locked exactly when that one is, and that is
        a question about the caller which cannot be answered until the caller has been decided. *)
+    (* The call sites are exactly the ones accesses gave before captured objects were resolved: an
+       access resolved to the object a closure captured exists only where the closure was created,
+       and says nothing about the receiver of a helper it went through. *)
     let add_call_site caller ({elem; trace} : AccessSnapshot.t) call_sites =
       match trace with
       | call_site :: _
-        when Procname.Set.mem (CallSite.pname call_site) protected_methods
+        when (not elem.resolved_capture)
+             && Procname.Set.mem (CallSite.pname call_site) protected_methods
              && not (Procname.equal (CallSite.pname call_site) caller) ->
           let is_locked = LockDomain.is_locked elem.lock in
           Procname.Map.update (CallSite.pname call_site)
@@ -983,7 +987,10 @@ let protected_methods_with_locked_callers ~analyze summaries =
                         let snapshot =
                           AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
                         in
-                        if AccessSnapshot.is_unprotected snapshot then
+                        if
+                          AccessSnapshot.is_unprotected snapshot
+                          && not (AccessSnapshot.is_resolved_capture snapshot)
+                        then
                           List.iter snapshot.trace ~f:(fun call_site ->
                               let callee = CallSite.pname call_site in
                               if Procname.Set.mem callee derived_methods then

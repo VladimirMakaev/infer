@@ -822,6 +822,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       ReturnAliasDomain.assign formals ~lhs:lhs_access_exp ~rhs:rhs_exp astate.return_alias
     in
     {astate with ownership; attribute_map; return_alias}
+    |> assign_closure_origin lhs_access_exp rhs_exp
 
 
   let do_assume formals assume_exp loc tenv (astate : Domain.t) =
@@ -893,24 +894,25 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
            and run no user code -- the constructor is a separate call that is analysed normally.
            (In Java it also matches [clone] and [newInstance], which can run user code, but the
            chain credit this feeds is C++-only.) *)
-        if RacerDModels.acquires_ownership callee_pname tenv then
-          do_call_acquiring_ownership (AccessExpression.base ret_base) astate
-        else if RacerDModels.is_container_write tenv callee_pname then
-          Domain.add_container_access tenv formals ~is_write:true ret_base callee_pname actuals loc
-            astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else if RacerDModels.is_container_read tenv callee_pname then
-          Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
-            astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
-    | Call (_, Indirect _, _, _, _) ->
+        ( if RacerDModels.acquires_ownership callee_pname tenv then
+            do_call_acquiring_ownership (AccessExpression.base ret_base) astate
+          else if RacerDModels.is_container_write tenv callee_pname then
+            Domain.add_container_access tenv formals ~is_write:true ret_base callee_pname actuals
+              loc astate
+            |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          else if RacerDModels.is_container_read tenv callee_pname then
+            Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals
+              loc astate
+            |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate )
+        |> Domain.call_closure_origins ~callee_pname actuals
+    | Call (_, Indirect _, actuals, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
         else
           (* a call through a value this analysis cannot name: nothing is known about it, least of
              all whether it touches a lock *)
-          Domain.mark_touches_locks astate
+          Domain.mark_touches_locks astate |> Domain.call_closure_origins actuals
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
@@ -1013,7 +1015,8 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let uses_locks =
       Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc
     in
-    let initial = {initial with ownership; threads; locks; uses_locks} in
+    let intact_closures = intact_closures_on_entry proc_desc in
+    let initial = {initial with ownership; threads; locks; uses_locks; intact_closures} in
     let formals = FormalMap.make proc_attrs in
     let analysis_data = {interproc; formals} in
     Analyzer.compute_post analysis_data ~initial proc_desc

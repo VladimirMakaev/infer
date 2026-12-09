@@ -106,7 +106,11 @@ module AccessSnapshot : sig
       { access: Access.t
       ; thread: ThreadsDomain.t
       ; lock: LockDomain.t
-      ; ownership_precondition: OwnershipAbstractValue.t }
+      ; ownership_precondition: OwnershipAbstractValue.t
+      ; resolved_capture: bool
+            (** made by a lambda on the object it captured as [this], and put on that object where
+                the closure was created: an access no procedure reported before, made on an object
+                that need not be the receiver of the procedures it went through *) }
   end
 
   include ExplicitTrace.TraceElem with type elem_t = AccessSnapshotElem.t
@@ -129,6 +133,8 @@ module AccessSnapshot : sig
 
   val is_unprotected : t -> bool
   (** return true if not protected by lock, thread, or ownership *)
+
+  val is_resolved_capture : t -> bool
 end
 
 module AccessDomain : AbstractDomain.FiniteSetS with type elt = AccessSnapshot.t
@@ -168,6 +174,16 @@ module AttributeMapDomain : sig
   (** propagate attributes from the leaves to the root of an RHS Hil expression *)
 end
 
+(** the object captured as [this] by the closure each local holds, where every path agrees on it *)
+module ClosureOrigins : sig
+  type t
+end
+
+(** the formals pointing to a closure that nothing could have replaced since the procedure began *)
+module IntactClosures : sig
+  type t
+end
+
 module NeverReturns : AbstractDomain.S with type t = bool
 
 (** whether the procedure acquires or releases any lock at all *)
@@ -186,6 +202,10 @@ type t =
   ; ownership: OwnershipDomain.t  (** map of access paths to ownership predicates *)
   ; attribute_map: AttributeMapDomain.t
         (** map of access paths to attributes such as owned, functional, ... *)
+  ; closure_origins: ClosureOrigins.t
+        (** what the closures held in locals captured as [this], where that is still known *)
+  ; intact_closures: IntactClosures.t
+        (** the formals still pointing to the closure they pointed to on entry, unchanged *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
   ; uses_locks: UsesLocks.t }
@@ -232,6 +252,18 @@ val add_container_access :
   -> t
 
 val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t -> t -> t
+
+val intact_closures_on_entry : Procdesc.t -> IntactClosures.t
+(** the formals pointing to a closure, but for the receiver of a lambda's call operator *)
+
+val assign_closure_origin : HilExp.access_expression -> HilExp.t -> t -> t
+(** track the closures created in or copied between locals, and forget a local's closure on any
+    other write to it or when its address is taken; a formal's closure stops being intact when the
+    formal is written or its pointer copied *)
+
+val call_closure_origins : ?callee_pname:Procname.t -> HilExp.t list -> t -> t
+(** forget the closures of the locals whose address the callee receives, and the intact closures of
+    the formals it receives, but for the receiver of a lambda's call operator *)
 
 val integrate_summary :
      FormalMap.t

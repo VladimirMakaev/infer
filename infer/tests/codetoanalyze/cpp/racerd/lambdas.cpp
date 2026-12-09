@@ -18,8 +18,8 @@ class Lambdas {
     };
   }
 
-  // access propagation to callees does not currently work
-  int FN_race_in_lambda_bad() {
+  // the lambda's access to the captured object is reported at the method calling it
+  int race_in_lambda_bad() {
     auto lambda_with_sync = [&]() { return g; };
 
     return lambda_with_sync();
