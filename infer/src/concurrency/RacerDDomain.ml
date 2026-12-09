@@ -681,6 +681,88 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** The lock operation of a C or C++ procedure, when it is a single one that its callers can name.
+    [Op] means that every path through the procedure performs exactly one lock or unlock call on the
+    mutex at [fields] in the object that [root] points to, [root] being a formal the procedure never
+    assigns, and no other lock operation, guard operation, try-lock or call that may touch a lock.
+    [Many] is every other lock effect, and gives no evidence. *)
+module LockOp = struct
+  type target = {root: AccessPath.base; fields: Fieldname.t list} [@@deriving compare, equal]
+
+  type t = Unreachable | NoOp | Op of {acquire: bool; target: target} | Many
+  [@@deriving compare, equal]
+
+  let pp fmt = function
+    | Unreachable ->
+        F.pp_print_string fmt "unreachable"
+    | NoOp ->
+        F.pp_print_string fmt "none"
+    | Op {acquire; target= {root; fields}} ->
+        F.fprintf fmt "%s *%a" (if acquire then "acquires" else "releases") AccessPath.pp_base root ;
+        List.iter fields ~f:(fun field -> F.fprintf fmt ".%a" Fieldname.pp field)
+    | Many ->
+        F.pp_print_string fmt "many"
+
+
+  let leq ~lhs ~rhs =
+    equal lhs rhs || match (lhs, rhs) with Unreachable, _ | _, Many -> true | _ -> false
+
+
+  (* a path without the operation, or with another one, makes it ambiguous *)
+  let join lhs rhs =
+    match (lhs, rhs) with
+    | Unreachable, other | other, Unreachable ->
+        other
+    | _ ->
+        if equal lhs rhs then lhs else Many
+
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  (** one more lock operation: [None] for one the procedure cannot name to its callers *)
+  let add ~acquire target state =
+    match (state, target) with
+    | Unreachable, _ ->
+        Unreachable
+    | NoOp, Some target ->
+        Op {acquire; target}
+    | NoOp, None | Op _, _ | Many, _ ->
+        Many
+
+
+  let rec object_path (exp : AccessExpression.t) =
+    match exp with
+    | Dereference (Base root) ->
+        Some (root, [])
+    | FieldOffset (prefix, field) ->
+        Option.map (object_path prefix) ~f:(fun (root, fields) -> (root, fields @ [field]))
+    | _ ->
+        None
+
+
+  (** the mutex whose address is [exp]: the object a variable points to, or a field embedded in it
+  *)
+  let target_of_address (exp : AccessExpression.t) =
+    match exp with
+    | Base root ->
+        Some {root; fields= []}
+    | AddressOf obj ->
+        Option.map (object_path obj) ~f:(fun (root, fields) -> {root; fields})
+    | _ ->
+        None
+
+
+  (** the target of a callee's operation in the caller's terms, when the argument for its root is
+      itself the address of an object the caller can name *)
+  let substitute ~callee_formals actuals {root; fields} =
+    let open IOption.Let_syntax in
+    let* index = FormalMap.get_formal_index root callee_formals in
+    let* actual = List.nth actuals index in
+    let* actual = accexp_of_hilexp actual in
+    let+ outer = target_of_address actual in
+    {outer with fields= outer.fields @ fields}
+end
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -690,7 +772,8 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_op: LockOp.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -703,6 +786,7 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let lock_op = LockOp.NoOp in
   { threads
   ; locks
   ; never_returns
@@ -711,7 +795,8 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; lock_op }
 
 
 type summary =
@@ -724,7 +809,8 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_op: LockOp.t }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +822,8 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; lock_op= LockOp.NoOp }
 
 
 let pp_summary fmt
@@ -749,7 +836,8 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_op } =
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +846,11 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a, LockOp: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks LockOp.pp lock_op
 
 
 let pp fmt
@@ -774,17 +862,18 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_op } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a, LockOp: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks LockOp.pp lock_op
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -806,7 +895,8 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_op } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
@@ -856,13 +946,14 @@ let astate_to_summary proc_desc formals
     ReturnAliasDomain.to_summary proc_desc return_alias
     |> Option.filter ~f:(fun alias -> not (is_read_under_lock alias))
   in
+  let lock_op = match (lock_op : LockOp.t) with Unreachable -> LockOp.NoOp | _ -> lock_op in
   if Procname.is_destructor proc_name then
     (* destructors seldom run concurrently with other methods, so only keep the effect on locks, e.g.
        a RAII guard releasing its lock. [touches_locks] has to survive with it: a hand-written RAII
        type whose destructor unlocks is exactly the case where the effect is real and the procedure
        that scoped it must not be treated as lock-free. Positive lock-use evidence must also survive
        so that the caller retains the concurrent context established by that operation. *)
-    {empty_summary with locks; touches_locks; uses_locks}
+    {empty_summary with locks; touches_locks; uses_locks; lock_op}
   else
     { threads
     ; locks
@@ -873,7 +964,8 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; lock_op }
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
@@ -970,11 +1062,12 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; lock_op= LockOp.Unreachable }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+    ~stable_lock_root summary ret_access_exp callee_pname actuals loc astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
   if never_returns then branch_never_returns ()
   else
@@ -994,9 +1087,34 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
       else astate.attribute_map
     in
     let attribute_map = AttributeMapDomain.add ret_access_exp return_attribute attribute_map in
+    (* A callee whose only lock effect is one lock or unlock call on a mutex embedded in an object
+       that one of the caller's formals points to on entry is a lock operation of the caller, as a
+       modelled [lock()] or [unlock()] call is: a lock function defined in the code, a mutex
+       wrapper's [lock()] for instance, has no model, so its effect only reaches the caller through
+       this summary. Any other lock effect gives no evidence, and leaves the caller's own lock
+       operation unnamed too. *)
+    let callee_op : (bool * LockOp.target option) option =
+      match ((summary.lock_op : LockOp.t), stable_lock_root) with
+      | Unreachable, _ | NoOp, _ ->
+          None
+      | Op {acquire; target}, Some is_stable ->
+          let in_caller = LockOp.substitute ~callee_formals actuals target in
+          Some (acquire, Option.filter in_caller ~f:(fun {LockOp.root} -> is_stable root))
+      | Op {acquire}, None ->
+          Some (acquire, None)
+      | Many, _ ->
+          Some (true, None)
+    in
+    let callee_lock_operation =
+      match callee_op with Some (_, Some _) -> true | Some (_, None) | None -> false
+    in
+    let lock_op =
+      Option.value_map callee_op ~default:astate.lock_op ~f:(fun (acquire, target) ->
+          LockOp.add ~acquire target astate.lock_op )
+    in
     let threads =
       ThreadsDomain.integrate_summary ~caller_astate:astate.threads ~callee_astate:threads
-        ~callee_uses_lock:(callee_guard_evidence || callee_critical_helper)
+        ~callee_uses_lock:(callee_guard_evidence || callee_critical_helper || callee_lock_operation)
     in
     (* A lock touched inside the callee is still a lock this procedure touched: the chain credit
        asks whether the caller held its own callers' lock for the whole of its body, and
@@ -1005,10 +1123,25 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
        a pure forwarder. *)
     let touches_locks = TouchesLocks.join astate.touches_locks summary.touches_locks in
     let uses_locks = UsesLocks.join astate.uses_locks summary.uses_locks in
-    {astate with locks; never_returns; threads; ownership; attribute_map; touches_locks; uses_locks}
+    { astate with
+      locks
+    ; never_returns
+    ; threads
+    ; ownership
+    ; attribute_map
+    ; touches_locks
+    ; uses_locks
+    ; lock_op }
 
 
-let mark_touches_locks (astate : t) = {astate with touches_locks= true}
+(* a lock effect the procedure cannot name to its callers *)
+let mark_touches_locks (astate : t) =
+  {astate with touches_locks= true; lock_op= LockOp.add ~acquire:true None astate.lock_op}
+
+
+let add_lock_operation ~acquire target (astate : t) =
+  {astate with touches_locks= true; lock_op= LockOp.add ~acquire target astate.lock_op}
+
 
 let acquire_lock (astate : t) =
   { astate with

@@ -57,4 +57,36 @@ class WrongReleaseOwner {
   int FP_wrong_release_read_ok() { return value_; }
 };
 
+// The guard of InternalMutexOwner, created and destroyed through helper functions: the lock effect
+// they forward is still the guard's own storage.
+InternalGuard* make_internal_guard(std::mutex& mutex) { return new InternalGuard(mutex); }
+void drop_internal_guard(InternalGuard* guard) { delete guard; }
+
+class IndirectInternalGuard {
+  std::mutex mutex_;
+  int value_{0};
+
+ public:
+  void write() {
+    InternalGuard* guard = make_internal_guard(mutex_);
+    ++value_;
+    drop_internal_guard(guard);
+  }
+  int read_ok() { return value_; }
+};
+
+class MemberInternalGuard {
+  std::mutex mutex_;
+  InternalGuard* guard_{nullptr};
+  int value_{0};
+
+ public:
+  void write() {
+    guard_ = make_internal_guard(mutex_);
+    ++value_;
+    drop_internal_guard(guard_);
+  }
+  int read_ok() { return value_; }
+};
+
 } // namespace guard_identity

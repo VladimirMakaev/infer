@@ -68,4 +68,26 @@ public class Inference {
   void write5OutsideSyncOk() {
     mField5 = 5; // don't report
   }
+
+  // Known limitation: a helper that returns holding a lock does not establish its caller's
+  // concurrency in Java; a callee's single lock operation is passed to callers in C and C++ only.
+  int mField6;
+
+  private static void acquireHelperLock(java.util.concurrent.locks.ReentrantLock lock) {
+    lock.lock();
+  }
+
+  private static void releaseHelperLock(java.util.concurrent.locks.ReentrantLock lock) {
+    lock.unlock();
+  }
+
+  void writeUnderHelperLock(java.util.concurrent.locks.ReentrantLock lock) {
+    acquireHelperLock(lock);
+    mField6 = 6;
+    releaseHelperLock(lock);
+  }
+
+  int FN_readAfterHelperLockWriteBad() {
+    return mField6;
+  }
 }

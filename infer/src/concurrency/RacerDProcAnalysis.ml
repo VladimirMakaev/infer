@@ -11,7 +11,12 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; stable_lock_root: (AccessPath.base -> bool) option
+        (** for C functions and C++ methods, whether a variable is a formal the procedure never
+            assigns, so that the object it points to on entry is the one it points to throughout *)
+  }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -640,8 +645,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
-  let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+  let process_call_summary analyze_dependency proc_desc tenv formals stable_lock_root ret_access_exp
+      callee_pname actuals loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
@@ -658,7 +663,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           && critical_guard_helper analyze_dependency tenv callee_pname summary callee_proc_attrs
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
-          ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+          ~callee_critical_helper ~stable_lock_root summary ret_access_exp callee_pname actuals loc
+          astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -707,13 +713,39 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals stable_lock_root
+      ret_access_exp callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
-       callers' lock credit down a chain: see [TouchesLocks] *)
+       callers' lock credit down a chain: see [TouchesLocks]. Only a plain lock or unlock call on one
+       mutex in an object that a stable formal points to is a lock operation its callers can name;
+       guard operations stay with the guard identity proof. *)
     let astate =
-      match lock_effect with NoEffect -> astate | _ -> Domain.mark_touches_locks astate
+      let rec access_expression (exp : HilExp.t) =
+        match exp with
+        | AccessExpression exp ->
+            Some exp
+        | Cast (_, exp) ->
+            access_expression exp
+        | _ ->
+            None
+      in
+      let named lock =
+        let open IOption.Let_syntax in
+        let* is_stable = stable_lock_root in
+        let* exp = access_expression lock in
+        let* target = Domain.LockOp.target_of_address exp in
+        Option.some_if (is_stable target.Domain.LockOp.root) target
+      in
+      match lock_effect with
+      | NoEffect ->
+          astate
+      | Lock [lock] ->
+          Domain.add_lock_operation ~acquire:true (named lock) astate
+      | Unlock [lock] ->
+          Domain.add_lock_operation ~acquire:false (named lock) astate
+      | _ ->
+          Domain.mark_touches_locks astate
     in
     match lock_effect with
     | Lock locks ->
@@ -753,8 +785,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
-        process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+        process_call_summary analyze_dependency proc_desc tenv formals stable_lock_root
+          ret_access_exp callee_pname actuals loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -779,12 +811,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; stable_lock_root}
+      (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals stable_lock_root
+         ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -1015,7 +1048,27 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    (* C functions and C++ methods only; not constructors and destructors, whose lock effect belongs
+       to the object they build or destroy *)
+    let stable_lock_root =
+      if Procname.is_cpp_method proc_name || Procname.is_c proc_name then
+        let assigned =
+          lazy
+            (Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun assigned _ instr ->
+                 match (instr : Sil.instr) with
+                 | Store {e1= Lvar pvar} ->
+                     Pvar.Set.add pvar assigned
+                 | _ ->
+                     assigned ) )
+        in
+        Some
+          (fun ((var, _) as base : AccessPath.base) ->
+            FormalMap.is_formal base formals
+            && Option.exists (Var.get_pvar var) ~f:(fun pvar ->
+                not (Pvar.Set.mem pvar (Lazy.force assigned)) ) )
+      else None
+    in
+    let analysis_data = {interproc; formals; stable_lock_root} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

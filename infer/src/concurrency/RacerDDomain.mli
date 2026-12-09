@@ -176,6 +176,20 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** the single lock or unlock call of a C or C++ procedure, when its callers can name its mutex *)
+module LockOp : sig
+  (** the mutex at [fields] in the object that [root] points to *)
+  type target = {root: AccessPath.base; fields: Fieldname.t list}
+
+  type t
+
+  include AbstractDomain.S with type t := t
+
+  val target_of_address : HilExp.access_expression -> target option
+  (** the mutex whose address is the given expression, if it is a variable or the address of a field
+      embedded in the object a variable points to *)
+end
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +202,8 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_op: LockOp.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,7 +225,8 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_op: LockOp.t }
 
 val empty_summary : summary
 
@@ -238,6 +254,7 @@ val integrate_summary :
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
+  -> stable_lock_root:(AccessPath.base -> bool) option
   -> summary
   -> HilExp.access_expression
   -> Procname.t
@@ -248,7 +265,10 @@ val integrate_summary :
 
 val mark_touches_locks : t -> t
 (** record that this procedure acquires or releases a lock, so it may not pass its callers' lock
-    credit down a chain *)
+    credit down a chain, nor name its lock operation to them *)
+
+val add_lock_operation : acquire:bool -> LockOp.target option -> t -> t
+(** record a lock or unlock call of this procedure on a mutex its callers can name, or [None] *)
 
 val acquire_lock : t -> t
 
