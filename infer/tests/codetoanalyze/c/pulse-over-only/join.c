@@ -42,6 +42,20 @@ int join_two_invalid_pointers(int* p) {
   return *p;
 }
 
+// Only the branch that writes requires p to be valid, but the over-approximate state keeps that
+// requirement after the join, so freeing must still let p be null.
+void maybe_write_then_free(int* p, int write) {
+  if (write) {
+    *p = 0;
+  }
+  free(p);
+}
+
+void skipped_write_null_ok() { maybe_write_then_free(NULL, 0); }
+
+// FN: the joined state cannot tell the caller whose branch writes through null from the other
+void FN_write_null_bad() { maybe_write_then_free(NULL, 1); }
+
 struct node {
   int data;
   struct node* next;

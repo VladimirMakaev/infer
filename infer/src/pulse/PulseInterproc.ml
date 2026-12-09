@@ -1008,13 +1008,39 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
-let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
+(** The callee's [MustBeValid] requirements on the addresses mapped to the caller so far. A latent
+    invalid access of the callee is a disjunct that is feasible only with such an address null, so
+    its path condition makes a materialized address zero. Without the requirement
+    [incorporate_new_eqs] takes that for a contradiction and drops the disjunct, and the latent
+    issue was lost one call up, eg a callee dereferencing then deleting a pointer that its caller
+    only forwards; with it, the caller gets the latent issue on its own value. *)
+let abduce_callee_must_be_valid path call_state =
+  let must_be_valid_of_mapped =
+    UnsafeAttributes.fold
+      (fun addr_callee callee_attrs acc ->
+        match Attributes.get_must_be_valid callee_attrs with
+        | Some (timestamp, trace, reason)
+          when Option.is_some (to_caller_value call_state addr_callee) ->
+            UnsafeAttributes.add_one addr_callee
+              (Attribute.MustBeValid (timestamp, trace, reason))
+              acc
+        | _ ->
+            acc )
+      call_state.callee_pre.BaseDomain.attrs UnsafeAttributes.empty
+  in
+  add_attributes `Pre path must_be_valid_of_mapped call_state
+
+
+let materialize_pre path ~latent_invalid_access ~captured_formals ~captured_actuals ~formals
+    ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
     >>= materialize_pre_for_globals path
+    >>| (fun call_state ->
+    if latent_invalid_access then abduce_callee_must_be_valid path call_state else call_state )
     >>=
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
@@ -1715,7 +1741,8 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
 
    - if aliasing is introduced at any time then give up *)
 let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
-    ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
+    ?(latent_invalid_access = false) ?(source_actuals = lazy []) ~captured_formals ~captured_actuals
+    ~formals ~actuals astate =
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
     let empty_call_state =
@@ -1736,7 +1763,8 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
     in
     (* read the precondition *)
     match
-      materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals empty_call_state
+      materialize_pre path ~latent_invalid_access ~captured_formals ~captured_actuals ~formals
+        ~actuals empty_call_state
     with
     | exception Contradiction contradiction ->
         (* can't make sense of the pre-condition in the current context: give up on that particular

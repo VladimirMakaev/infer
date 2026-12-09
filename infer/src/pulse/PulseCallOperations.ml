@@ -751,9 +751,12 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     let astate, variadic_globals =
       bind_variadic_actuals path call_loc (Some callee_proc_name) ~formals ~actuals astate
     in
+    let latent_invalid_access =
+      match callee_exec_state with Stopped (LatentInvalidAccess _) -> true | _ -> false
+    in
     let sat_unsat, contradiction =
       PulseInterproc.apply_summary analysis_data path ~callee_proc_name call_loc ~callee_summary
-        ~source_actuals ~captured_formals ~captured_actuals ~formals
+        ~latent_invalid_access ~source_actuals ~captured_formals ~captured_actuals ~formals
         ~actuals:(trim_actuals_if_var_arg (Some callee_proc_name) ~actuals ~formals)
         astate
     in

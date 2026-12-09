@@ -60,6 +60,9 @@ val apply_summary :
   -> callee_proc_name:Procname.t
   -> Location.t
   -> callee_summary:AbductiveDomain.Summary.t
+  -> ?latent_invalid_access:bool
+       (** the pre/post pair is a latent invalid access of the callee: its validity requirements are
+           abduced before its path condition, see [materialize_pre] *)
   -> ?source_actuals:(Pvar.t * DecompilerExpr.t) list Lazy.t
   -> captured_formals:(Pvar.t * Typ.t) list
   -> captured_actuals:((AbstractValue.t * ValueHistory.t) * Typ.t) list
