@@ -309,8 +309,9 @@ let%test_module "obligations through the export, with Inferbo's own state" =
     let%expect_test "an overflow with distinct operands of a non-commutative operator" =
       let n_pure = pure (Itv.of_normal_path ~unsigned:false (path_of "n")) in
       PO.ConditionSet.empty
-      |> PO.ConditionSet.add_binary_operation c_widths (loc 4) proc (MinusA (Some IInt)) ~lhs:x_pure
-           ~rhs:n_pure ~lhs_traces:traces ~rhs_traces:traces ~latest_prune:Dom.LatestPrune.top
+      |> PO.ConditionSet.add_binary_operation IntegerWidths.java (loc 4) proc (MinusA (Some IInt))
+           ~lhs:x_pure ~rhs:n_pure ~lhs_traces:traces ~rhs_traces:traces
+           ~latest_prune:Dom.LatestPrune.top
       |> export ctx |> F.printf "%s@\n" ;
       [%expect
         {| {"obligations":[{"condition":{"integer_overflow":{"kind":"int","lhs":[{"value":{"root":{"formal":0},"steps":[{"deref":true}]}}],"op":"sub","rhs":[{"value":{"root":{"formal":2},"steps":[{"deref":true}]}}]}},"location":{"col":2,"file":"f.c","line":4}}]} |}]
