@@ -1,0 +1,13 @@
+{
+  "force-delete-results-dir": true,
+  "lock-model": [
+    {
+      "classname": "lock_model_config::ConfiguredMutex",
+      "lock": ["acquire"],
+      "unlock": ["release"],
+      "trylock": ["try_acquire"],
+      "trylock_zero": ["timed_acquire"],
+      "recursive": false
+    }
+  ]
+}
