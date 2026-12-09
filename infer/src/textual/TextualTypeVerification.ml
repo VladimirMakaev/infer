@@ -799,6 +799,16 @@ let class_value_for_by_value_formal lang ~(formal : Typ.annotated) ~(given : Typ
       false
 
 
+(* clang translates an empty initializer of an array, [static int a[] = {};], as the zero
+   initialization of a primitive type (cTrans.ml initListExpr_trans_aux): the integer [0] stored at
+   the array type, [store &a <- 0:int[0]]. Textual reads it back as that same store, so in C the
+   literal [0] is accepted where an array is stored; any other value is not. *)
+let is_c_zero_for_array lang ~(assigned : Typ.t) (exp : Exp.t) =
+  Textual.Lang.is_c lang
+  && (match exp with Const (Int z) -> Z.equal z Z.zero | _ -> false)
+  && match assigned with Array _ -> true | _ -> false
+
+
 let skip_type_verification lang proc =
   QualifiedProcName.contains_wildcard proc
   || QualifiedProcName.is_python_builtin proc
@@ -1293,6 +1303,7 @@ let typecheck_instr (instr : Instr.t) : Instr.t monad =
                 || aggregate_by_address lang ~assigned:typ ~given
                 || closure_store || is_c_arithmetic_call lang exp2
                 || is_c_string_literal_for_struct lang ~assigned:typ exp2
+                || is_c_zero_for_array lang ~assigned:typ exp2
                 || sizeof_value lang exp2 ~given )
               ~expected:(SubTypeOf typ) ~loc
           in

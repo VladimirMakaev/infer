@@ -27,6 +27,8 @@ Textual: Type Error: variable x has not been declared in basic.sil at line 125, 
 Textual: Type Error: branch at location line 132, column 2 is given the type int, but the other branch is given a different type float in basic.sil at line 132, column 2
 Textual: Type Error: expression n0 has type int, while a subtype of float was expected in basic.sil at line 133, column 2
 Textual: Transformation Error: to_sil conversion failed on Java type name with non-empty args in basic.sil at <unknown location>
+Textual: Type Error: expression 1 has type int, while a subtype of int[2] was expected in c_empty_array_init.sil at line 29, column 6
+Textual: procedure store_one_at_array_bad is captured as a declaration in c_empty_array_init.sil at line 27, column 7
 error1.sil, line 14, column 4: SIL syntax error: unexpected token x
 SIL: Consistency Error: field cell.n is not declared in error2.sil at line 19, column 13
 SIL: Consistency Error: function g which can be called with 0 arguments is not declared in error2.sil at line 20, column 9

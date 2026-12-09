@@ -1,0 +1,31 @@
+// clang translates an empty initializer of an array, [static int array2[] = {};], as the zero
+// initialization of a primitive type: the integer 0 stored at the array type. As exported, that
+// store is verified; another value stored at an array type is not.
+
+.source_language = "C"
+
+global array1: .static_global .constant_array int[2]
+
+global array2: .static_global .constant_array int[0]
+
+// static int array2[] = {};
+define init_empty_array_ok() : void {
+  #entry:
+      store &array2 <- 0:int[0]
+      ret null
+}
+
+// static int array1[] = {1, 2};
+define init_array_ok() : void {
+  #entry:
+      store &array1[0] <- 1:int
+      store &array1[1] <- 2:int
+      ret null
+}
+
+// a non-zero integer stored at an array type: still a type error
+define store_one_at_array_bad() : void {
+  #entry:
+      store &array1 <- 1:int[2]
+      ret null
+}
