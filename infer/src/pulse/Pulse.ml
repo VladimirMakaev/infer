@@ -290,6 +290,23 @@ let () =
               (loop_nodes, declared) ) ) )
 
 
+(** each iteration of a loop may get other answers from the unknown methods it calls: renew the
+    world epoch (see [AbductiveDomain.materialize_world_epoch]) before the first instruction of a
+    loop head *)
+let renew_world_epoch_at_loop_head path proc_desc cfg_node (instr : Sil.instr)
+    (exec_state : ExecutionDomain.t) =
+  match exec_state with
+  | ContinueProgram astate
+    when (let instrs = Procdesc.Node.get_instrs cfg_node in
+          if Instrs.is_empty instrs then phys_equal instr Sil.skip_instr
+          else phys_equal instr (Instrs.nth_exn instrs 0) )
+         && Procdesc.is_loop_head proc_desc cfg_node ->
+      ContinueProgram
+        (AbductiveDomain.renew_world_epoch path (Procdesc.Node.get_loc cfg_node) astate |> fst)
+  | _ ->
+      exec_state
+
+
 (** Pulse may miss that a copy made in a loop is made again in the next iterations, for instance
     when it drops the disjuncts that come back to the head of the loop. Do not report copies into
     intermediates made in a loop, nor copies of a variable into a field made in a loop that the
@@ -2875,6 +2892,10 @@ module PulseTransferFunctions = struct
         raise_notrace AboutToOOM
     | _ ->
         () ) ;
+    let astate =
+      renew_world_epoch_at_loop_head path analysis_data.InterproceduralAnalysis.proc_desc cfg_node
+        instr astate
+    in
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in

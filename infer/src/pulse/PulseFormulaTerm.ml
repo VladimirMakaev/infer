@@ -16,7 +16,7 @@ module Z = ZSafe
 module LinArith = PulseFormulaLinArit
 open SatUnsat.Import
 
-type function_symbol = Unknown of Var.t | Procname of Procname.t
+type function_symbol = Unknown of Var.t | Procname of Procname.t | NonNullResult of Procname.t
 [@@deriving compare, equal, yojson_of]
 
 let pp_function_symbol fmt = function
@@ -25,6 +25,8 @@ let pp_function_symbol fmt = function
   | Procname proc_name ->
       (* templates mess up HTML debug output and are too much info most of the time *)
       Procname.pp_without_templates fmt proc_name
+  | NonNullResult proc_name ->
+      F.fprintf fmt "nonnull<%a>" Procname.pp_without_templates proc_name
 
 
 type operand =
@@ -87,6 +89,9 @@ type t =
   | IsInstanceOf of {var: Var.t; typ: Typ.t; nullable: bool}
   | IsInt of t * (Typ.ikind[@ignore])
   | Opaque of t
+  | NonNullResult of Procname.t
+      (** only as the head of a [FunctionApplication]: see {!PulseFormula.function_symbol}; last so
+          that the representation of the other terms does not change *)
 [@@deriving compare, equal, yojson_of]
 
 let equal_syntax = equal
@@ -103,7 +108,7 @@ let needs_paren = function
       false
   | Linear _ ->
       false
-  | Procname _ ->
+  | Procname _ | NonNullResult _ ->
       false
   | FunctionApplication _ ->
       false
@@ -148,6 +153,8 @@ and pp_no_paren pp_var fmt = function
   | Procname proc_name ->
       (* templates mess up HTML debug output and are too much info most of the time *)
       Procname.pp_without_templates fmt proc_name
+  | NonNullResult proc_name ->
+      F.fprintf fmt "nonnull<%a>" Procname.pp_without_templates proc_name
   | FunctionApplication {f; actuals} ->
       F.fprintf fmt "%a(%a)" (pp_paren pp_var ~needs_paren) f
         (Pp.seq ~sep:"," (pp_paren pp_var ~needs_paren))
@@ -233,7 +240,15 @@ let of_operand = function
   | ConstOperand c ->
       of_const c
   | FunctionApplicationOperand {f; actuals} ->
-      let f = match f with Unknown v -> Var v | Procname proc_name -> Procname proc_name in
+      let f =
+        match f with
+        | Unknown v ->
+            Var v
+        | Procname proc_name ->
+            Procname proc_name
+        | NonNullResult proc_name ->
+            NonNullResult proc_name
+      in
       FunctionApplication {f; actuals= List.map actuals ~f:(fun v -> Var v)}
 
 
@@ -322,6 +337,7 @@ let rec has_known_non_boolean_type = function
       not Q.(c = zero || c = one)
   | String _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Add _
   | Minus _
@@ -343,7 +359,8 @@ let rec has_known_non_boolean_type = function
 let fold_map_direct_subterms t ~init ~f =
   match t with
   (* no sub-terms *)
-  | Var _ | Const _ | String _ | Procname _ | Linear _ | IsInstanceOf _ | Opaque _ ->
+  | Var _ | Const _ | String _ | Procname _ | NonNullResult _ | Linear _ | IsInstanceOf _ | Opaque _
+    ->
       (init, t)
   (* list of sub-terms *)
   | FunctionApplication {f= t_f; actuals} ->
@@ -554,6 +571,7 @@ let rec fold_subst_variables ~init ~f_subst ?(f_post = fun ~prev:_ acc t -> (acc
   | Const _
   | String _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Add _
   | Minus _
@@ -624,6 +642,16 @@ let has_var_notin vars t =
   Container.exists t ~iter:iter_variables ~f:(fun v -> not (Var.Set.mem v vars))
 
 
+let rec has_nonnull_result_application t =
+  match t with
+  | FunctionApplication {f= NonNullResult _} ->
+      true
+  | _ ->
+      fold_map_direct_subterms t ~init:false ~f:(fun found sub ->
+          (found || has_nonnull_result_application sub, sub) )
+      |> fst
+
+
 (** reduce to a constant when the direct sub-terms are constants *)
 let eval_const_shallow_ t0 =
   let check_constant q = if not (Q.is_rational q) then raise_notrace LinArith.NotRepresentable in
@@ -665,7 +693,14 @@ let eval_const_shallow_ t0 =
   let or_raise = function Some q -> q | None -> raise_notrace LinArith.NotRepresentable in
   let eval_const_shallow_or_raise t0 =
     match t0 with
-    | Const _ | Var _ | IsInstanceOf _ | String _ | Procname _ | FunctionApplication _ | Opaque _ ->
+    | Const _
+    | Var _
+    | IsInstanceOf _
+    | String _
+    | Procname _
+    | NonNullResult _
+    | FunctionApplication _
+    | Opaque _ ->
         t0
     | Linear l ->
         LinArith.get_as_const l |> Option.value_map ~default:t0 ~f:(fun c -> Const c)
@@ -992,6 +1027,7 @@ let linearize t =
         let+ l = aux_linearize t in
         LinArith.mult c l
     | Procname _
+    | NonNullResult _
     | String _
     | FunctionApplication _
     | Opaque _
@@ -1050,6 +1086,7 @@ let get_as_var = function
   | Const _
   | String _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Opaque _
   | Add _
@@ -1085,6 +1122,7 @@ let get_as_const = function
   | Var _
   | String _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Opaque _
   | Add _
@@ -1119,6 +1157,7 @@ let is_non_numeric_constant = function
   | Linear _
   | Var _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Opaque _
   | Add _
@@ -1155,6 +1194,7 @@ let get_as_linear = function
       Some (LinArith.of_var x)
   | String _
   | Procname _
+  | NonNullResult _
   | FunctionApplication _
   | Opaque _
   | Add _

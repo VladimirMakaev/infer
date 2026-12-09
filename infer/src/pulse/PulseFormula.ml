@@ -764,8 +764,11 @@ module DeadVariables = struct
       - for a term equality [t = v] where [t] is the application of an uninterpreted function and
         some variables of [t] are not in [ground_vars phi], there are edges from each of these to
         [v] and to the ground variables of [t], and no other edges: if they are not live otherwise
-        then callers cannot refer to them, nor use the equality. *)
-  let build_var_graph phi =
+        then callers cannot refer to them, nor use the equality.
+
+      With [~prunable_only:true], term equalities and atoms that mention a [NonNullResult]
+      application add no edges: they do not make values prunable by callers. *)
+  let build_var_graph ?(prunable_only = false) phi =
     (* a map where a vertex maps to the set of destination vertices *)
     (* unused but can be useful for debugging *)
     let _pp_graph fmt graph =
@@ -814,9 +817,12 @@ module DeadVariables = struct
       union_vars_of_term t1 Var.Set.empty |> union_vars_of_term t2 |> add_all
     in
     let ground_vars = ground_vars phi in
+    let skip t = prunable_only && Term.has_nonnull_result_application t in
     Formula.term_eqs_iter
       (fun t v ->
         match (t : Term.t) with
+        | _ when skip t ->
+            ()
         | FunctionApplication _ when Term.has_var_notin ground_vars t ->
             let v_and_ground_vars =
               Term.fold_variables t ~init:(Var.Set.singleton v) ~f:(fun vs x ->
@@ -830,7 +836,7 @@ module DeadVariables = struct
     Atom.Set.iter
       (fun atom ->
         let t1, t2 = Atom.get_terms atom in
-        add_from_terms t1 t2 )
+        if not (skip t1 || skip t2) then add_from_terms t1 t2 )
       phi.Formula.atoms ;
     graph
 
@@ -939,10 +945,22 @@ module DeadVariables = struct
     let conditions =
       (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
          contain variables related to variables in the pre *)
-      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
+      let has_nonnull_results =
+        Formula.term_eqs_exists (fun t _ -> Term.has_nonnull_result_application t) formula.phi
+      in
+      let prunable_graph =
+        if has_nonnull_results then build_var_graph ~prunable_only:true formula.phi else var_graph
+      in
+      let closed_prunable_vars = get_reachable_from prunable_graph precondition_vocabulary in
       L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
       Atom.Map.filter
-        (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
+        (fun atom _depth ->
+          (not (Atom.has_var_notin closed_prunable_vars atom))
+          && not
+               ( has_nonnull_results
+               &&
+               let t1, t2 = Atom.get_terms atom in
+               Term.has_nonnull_result_application t1 || Term.has_nonnull_result_application t2 ) )
         formula.conditions
     in
     Sat ({conditions; phi}, vars_to_keep)
@@ -1499,7 +1517,10 @@ let pp_path_stamp fmt {path_cond; atom_set; term_set} =
     atom_set pp_term_set term_set
 
 
-type function_symbol = Term.function_symbol = Unknown of Var.t | Procname of Procname.t
+type function_symbol = Term.function_symbol =
+  | Unknown of Var.t
+  | Procname of Procname.t
+  | NonNullResult of Procname.t
 [@@deriving compare, equal]
 
 type operand = Term.operand =

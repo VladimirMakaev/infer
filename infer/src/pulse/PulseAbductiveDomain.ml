@@ -866,6 +866,9 @@ module Internal = struct
       BaseAddressAttributes.is_hack_constinit_called addr (astate.post :> base_domain).attrs
   end
 
+  (** a ghost global, see [materialize_world_epoch] in the .mli *)
+  let world_epoch_var = Var.of_pvar (Pvar.mk_global (Mangled.from_string "__infer_world_epoch"))
+
   module SafeMemory = struct
     module Access = BaseMemory.Access
 
@@ -883,12 +886,60 @@ module Internal = struct
       if phys_equal new_post astate.post then astate else {astate with post= new_post}
 
 
-    let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
+    let write_edge ~timestamp (addr, history) access new_addr_hist location astate =
       map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
       |> SafeAttributes.map_post_attrs
            ~f:
              (BaseAddressAttributes.add_one addr
                 (WrittenTo (timestamp, Trace.Immediate {location; history})) )
+
+
+    (** the cell of the world epoch, once something has read it *)
+    let world_epoch_cell astate =
+      SafeStack.find_opt `Post world_epoch_var astate |> Option.map ~f:ValueOrigin.value
+
+
+    (** the cell of a local variable or of a formal while it is on the stack; with [~unseen_only],
+        only of one whose address the procedure never lets go, so that nothing else can reach it *)
+    let is_local_variable_cell ?(unseen_only = false) astate addr =
+      SafeStack.exists
+        (fun var vo ->
+          match (var : Var.t) with
+          | ProgramVar pvar ->
+              (not (Pvar.is_global pvar))
+              && CanonValue.equal (ValueOrigin.value vo) addr
+              && not (unseen_only && PulseContext.is_address_taken pvar)
+          | LogicalVar _ ->
+              false )
+        astate
+
+
+    let renew_world_epoch ~timestamp location astate =
+      match world_epoch_cell astate with
+      | None ->
+          (astate, None)
+      | Some cell ->
+          let epoch = CanonValue.mk_fresh () in
+          let astate =
+            write_edge ~timestamp (cell, ValueHistory.epoch) Dereference
+              (downcast epoch, ValueHistory.epoch)
+              location astate
+          in
+          (astate, Some epoch)
+
+
+    let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
+      let astate = write_edge ~timestamp (addr, history) access new_addr_hist location astate in
+      match world_epoch_cell astate with
+      | Some cell
+        when not (CanonValue.equal cell addr || is_local_variable_cell ~unseen_only:true astate addr)
+        ->
+          (* a store that an unknown method may read, or that may change something it reads, may
+             change its answer: only the cell of a variable whose address never escapes is out of
+             its reach *)
+          renew_world_epoch ~timestamp location astate |> fst
+      | _ ->
+          astate
 
 
     let find_edge_opt pre_or_post address access astate =
@@ -1067,6 +1118,58 @@ module Internal = struct
     let exists_edge pre_or_post v astate ~f =
       Container.exists ~iter:(iter_edges pre_or_post v) astate ~f
   end
+
+  (** whether the procedure may have changed what an unknown method called by its caller returns: an
+      unknown call, or a change recorded on memory or a resource that is not its own (see
+      [Attribute.records_state_change]), also by a callee or a model. Its own variables do not
+      count, also once out of scope: they did not exist when the caller called, and they are gone
+      when it calls again. *)
+  let has_non_local_writes astate =
+    (not (SkippedCalls.is_empty astate.skipped_calls))
+    ||
+    let world_cell = SafeMemory.world_epoch_cell astate in
+    BaseAddressAttributes.fold
+      (fun addr attrs found ->
+        found
+        || Attributes.exists attrs ~f:Attribute.records_state_change
+           && (not (Option.exists world_cell ~f:(CanonValue.equal addr)))
+           && Option.is_none (Attributes.get_address_of_stack_variable attrs)
+           && not (SafeMemory.is_local_variable_cell astate addr) )
+      (astate.post :> base_domain).attrs false
+
+
+  let materialize_world_epoch path location astate =
+    match SafeMemory.world_epoch_cell astate with
+    | Some cell ->
+        let astate, (epoch, _) =
+          SafeMemory.eval_edge (cell, ValueHistory.epoch) Dereference astate
+        in
+        (astate, epoch)
+    | None -> (
+        let is_dirty = has_non_local_writes astate in
+        let astate, vo = SafeStack.eval ValueHistory.epoch world_epoch_var astate in
+        let astate, (epoch, _) =
+          SafeMemory.eval_edge (ValueOrigin.value vo, ValueHistory.epoch) Dereference astate
+        in
+        if not is_dirty then (astate, epoch)
+        else
+          (* the epoch at the start of the procedure is not the current one *)
+          match
+            SafeMemory.renew_world_epoch ~timestamp:path.PathContext.timestamp location astate
+          with
+          | astate, Some epoch ->
+              (astate, epoch)
+          | astate, None ->
+              (astate, epoch) )
+
+
+  (** a change made by a model with no path at hand, such as a free, a close or a copy into memory,
+      renews the epoch like a store does in [SafeMemory.add_edge]; the epoch's own write is never
+      shown, so its time does not matter *)
+  let renew_world_epoch_on_change ~changes location astate =
+    if changes then fst (SafeMemory.renew_world_epoch ~timestamp:Timestamp.t0 location astate)
+    else astate
+
 
   let add_static_type tenv typ_name addr location astate =
     let is_final =
@@ -2828,17 +2931,21 @@ let overwrite_contents ?(havoc_filter = fun _ -> true) ?keep_allocations_within 
     if copied_away || Option.is_none keep_allocations_within then old_values
     else CanonValue.Set.diff old_values written
   in
-  if CanonValue.Set.is_empty give_up then astate
-  else
-    let post = (astate.post :> BaseDomain.t) in
-    let attrs =
-      GraphVisit.fold_from_addresses (CanonValue.Set.to_seq give_up) astate `Post ~init:post.attrs
-        ~already_visited:CanonValue.Set.empty
-        ~f:(fun attrs addr _ -> Continue (BaseAddressAttributes.remove_allocation_attr addr attrs))
-        ~finish:Fn.id
-      |> snd
-    in
-    {astate with post= PostDomain.update ~attrs astate.post}
+  let astate =
+    if CanonValue.Set.is_empty give_up then astate
+    else
+      let post = (astate.post :> BaseDomain.t) in
+      let attrs =
+        GraphVisit.fold_from_addresses (CanonValue.Set.to_seq give_up) astate `Post ~init:post.attrs
+          ~already_visited:CanonValue.Set.empty
+          ~f:(fun attrs addr _ -> Continue (BaseAddressAttributes.remove_allocation_attr addr attrs))
+          ~finish:Fn.id
+        |> snd
+      in
+      {astate with post= PostDomain.update ~attrs astate.post}
+  in
+  (* the cells get new contents without going through [SafeMemory.add_edge] *)
+  renew_world_epoch_on_change ~changes:true Location.dummy astate
 
 
 (** [x] is the address of an object a copy read out wholesale into a destination that got unknown
@@ -3176,6 +3283,34 @@ let add_skipped_calls new_skipped_calls astate =
   if phys_equal skipped_calls astate.skipped_calls then astate else {astate with skipped_calls}
 
 
+let materialize_world_epoch path location astate =
+  let astate, epoch = materialize_world_epoch path location astate in
+  (astate, downcast epoch)
+
+
+let renew_world_epoch {PathContext.timestamp} location astate =
+  let astate, epoch_opt = SafeMemory.renew_world_epoch ~timestamp location astate in
+  (astate, Option.map epoch_opt ~f:downcast)
+
+
+let is_world_epoch_var var = Var.equal var world_epoch_var
+
+let has_world_epoch_in_pre astate = SafeStack.mem `Pre world_epoch_var astate
+
+let materialize_world_epoch_for_call path location ~callee astate =
+  if has_world_epoch_in_pre callee then fst (materialize_world_epoch path location astate)
+  else astate
+
+
+let renew_world_epoch_after_call {PathContext.timestamp} location ~callee astate =
+  if
+    Option.is_none (SafeMemory.world_epoch_cell astate)
+    || has_world_epoch_in_pre callee
+    || not (has_non_local_writes callee)
+  then astate
+  else fst (SafeMemory.renew_world_epoch ~timestamp location astate)
+
+
 let declare_unknown_values astate = {astate with unknown_values= true}
 
 let transfer_transitive_info_to_caller callee_pname call_loc summary caller_astate =
@@ -3435,6 +3570,7 @@ module AddressAttributes = struct
     let addr_hist = CanonValue.canon_fst' astate addr_hist in
     let astate = remove_cpp_lifetime_begun_canon (fst addr_hist) astate in
     SafeAttributes.invalidate addr_hist invalidation location astate
+    |> renew_world_epoch_on_change ~changes:(Invalidation.changes_state invalidation) location
 
 
   let remove_cpp_lifetime_begun v astate =
@@ -3496,6 +3632,7 @@ module AddressAttributes = struct
 
   let allocate allocator v location astate =
     SafeAttributes.allocate allocator (CanonValue.canon' astate v) location astate
+    |> renew_world_epoch_on_change ~changes:(Attribute.acquires_system_resource allocator) location
 
 
   let java_resource_release v astate =

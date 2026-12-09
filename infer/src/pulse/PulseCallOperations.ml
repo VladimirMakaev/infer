@@ -425,6 +425,50 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | _ ->
         `DoNotHavoc
   in
+  (* An unknown virtual method that may modify its receiver and returns a pointer is assumed to
+     return null either at every call or at none with the same arguments, as long as nothing else
+     happens that could change its answer: the nullness of its result, and only that so that the
+     results of a factory stay distinct objects, is tied to the receiver, to the other arguments and
+     to the world epoch (see [AbductiveDomain.materialize_world_epoch]), which every other effect
+     renews. The other arguments must be scalars passed by value: what a pointer or a reference
+     argument points to is an input too, and the key would only record its address. *)
+  let astate, nonnull_result =
+    let is_havoc ~index (_, actual_typ) (_, formal_typ) =
+      match should_havoc ~index actual_typ (Some formal_typ) with
+      | `ShouldHavoc ->
+          true
+      | `DoNotHavoc | `ShouldTransferOwnership | `ShouldShareOwnership | `ShouldOnlyHavocResources
+        ->
+          false
+    in
+    let is_scalar_by_value (_, {Typ.desc}) =
+      match desc with
+      | Tint _ | Tfloat _ ->
+          true
+      | Tvoid | Tfun _ | Tptr _ | Tstruct _ | TVar _ | Tarray _ ->
+          false
+    in
+    match (reason, (snd ret).Typ.desc, formals_opt) with
+    | SkippedKnownCall (callee, _), Tptr (_, Pk_pointer), Some formals
+      when (not force_pure)
+           && Option.exists (Lazy.force callee_attrs) ~f:(fun attrs ->
+               (* the arguments in [...] would not be part of the memo *)
+               attrs.ProcAttributes.is_cpp_virtual && not attrs.ProcAttributes.is_clang_variadic )
+           && not (Procname.is_constructor callee || Procname.is_destructor callee) -> (
+      match List.zip actuals formals with
+      | Ok ((this_actual, this_formal) :: others)
+        when Pvar.is_this (fst this_formal)
+             && is_havoc ~index:0 this_actual this_formal
+             && List.for_all others ~f:(fun (_, formal) -> is_scalar_by_value formal) ->
+          let astate, epoch = AbductiveDomain.materialize_world_epoch path call_loc astate in
+          let this = fst (fst this_actual) in
+          let other_actuals = List.map others ~f:(fun (((v, _), _), _) -> v) in
+          (astate, Some (callee, epoch, this, other_actuals))
+      | _ ->
+          (astate, None) )
+    | _ ->
+        (astate, None)
+  in
   let pre_values =
     lazy
       (let roots =
@@ -565,7 +609,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           let++ astate, (v, _) = PulseOperations.eval path Read call_loc e astate in
           (astate, Some (PulseFormula.Unknown v))
     in
-    let++ astate =
+    let** astate =
       match f with
       | Some f when !is_pure || force_pure ->
           let ret_val =
@@ -580,6 +624,28 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
             (FunctionApplicationOperand
                {f; actuals= List.map ~f:(fun ((actual_val, _hist), _typ) -> actual_val) actuals} )
             astate
+      | _ ->
+          Sat (Ok astate)
+    in
+    (* any unknown call may change what an unknown method returns, but a call does not change its
+       own answer: the getter assumption above *)
+    let astate, new_epoch = AbductiveDomain.renew_world_epoch path call_loc astate in
+    let++ astate =
+      match (nonnull_result, new_epoch) with
+      | Some (callee, epoch, this, other_actuals), Some new_epoch ->
+          (* [(ret ≠ 0) = nonnull<callee>(this, epoch, other actuals)], also with the new epoch *)
+          let nonnull_at epoch =
+            PulseArithmetic.FunctionApplicationOperand
+              {f= PulseFormula.NonNullResult callee; actuals= this :: epoch :: other_actuals}
+          in
+          let** astate, non_null =
+            PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Binop.Ne
+              (AbstractValueOperand ret_val) (ConstOperand (Const.Cint IntLit.zero)) astate
+          in
+          let** astate =
+            PulseArithmetic.and_equal (AbstractValueOperand non_null) (nonnull_at epoch) astate
+          in
+          PulseArithmetic.and_equal (AbstractValueOperand non_null) (nonnull_at new_epoch) astate
       | _ ->
           Sat (Ok astate)
     in

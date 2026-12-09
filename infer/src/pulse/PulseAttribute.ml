@@ -953,6 +953,84 @@ module Attribute = struct
         false
 
 
+  let acquires_system_resource allocator =
+    match allocator with
+    | FileDescriptor _ ->
+        true
+    | CMalloc
+    | CustomMalloc _
+    | CRealloc
+    | CustomRealloc _
+    | CppNew
+    | CppNewArray
+    | ObjCAlloc
+    | JavaResource _
+    | CSharpResource _
+    | HackBuilderResource _
+    | Awaitable
+    | SwiftAlloc ->
+        false
+
+
+  let records_state_change attr =
+    match attr with
+    | Allocated (allocator, _) ->
+        acquires_system_resource allocator
+    | Invalid (invalidation, _) ->
+        Invalidation.changes_state invalidation
+    | AwaitedAwaitable
+    | ContentsOverwritten _
+    | CppLifetimeBegun
+    | CSharpResourceReleased
+    | FileDescriptorOwnershipTransferred _
+    | HackBuilder _
+    | JavaResourceReleased
+    | OwnershipTransferred _
+    | StdMoved
+    | StdVectorCapacity _
+    | StdVectorErased _
+    | StdVectorReserve
+    | UnknownEffect _
+    | WrittenTo _ ->
+        true
+    | AbsentFromContainer
+    | AddressOfAllocatedBlock
+    | AddressOfCppTemporary _
+    | AddressOfStackVariable _
+    | AlwaysReachable
+    | Closure _
+    | ConfigUsage _
+    | CopiedInto _
+    | CopiedReturn _
+    | CopiedSomewhereUnseen
+    | DerivedFrom _
+    | DictContainConstKeys
+    | DictReadConstKeys _
+    | EndOfCollection
+    | FailureOutcome _
+    | GlobalInitializerCalled
+    | HackConstinitCalled
+    | InReportedRetainCycle
+    | Initialized
+    | LastLookup _
+    | LastLookupValue _
+    | MustBeAwaited
+    | MustBeInitialized _
+    | MustBeNonNull _
+    | MustBeValid _
+    | MustNotBeTainted _
+    | PropagateTaintFrom _
+    | ReturnedFromUnknown _
+    | SourceOriginOfCopy _
+    | StaticType _
+    | Tainted _
+    | TaintSanitized _
+    | Uninitialized _
+    | UnreachableAt _
+    | UsedAsBranchCond _ ->
+        false
+
+
   let filter_unreachable subst f_keep attr =
     let filter_aux things ~get_addr ~set_addr =
       let module Hashtbl = Stdlib.Hashtbl in

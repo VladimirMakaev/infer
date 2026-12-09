@@ -477,6 +477,29 @@ val add_skipped_call : Procname.t -> Trace.t -> t -> t
 
 val add_skipped_calls : SkippedCalls.t -> t -> t
 
+val materialize_world_epoch : PathContext.t -> Location.t -> t -> t * AbstractValue.t
+(** The world epoch is the value of a ghost global that changes at every effect that may change what
+    a method returns: every store, except to a local variable or formal whose address the procedure
+    never lets go; every change a model records without a store (a free, a close, contents
+    overwritten, a file descriptor acquired); every unknown call; every call to a procedure that did
+    one of these without tracking the epoch itself; and every loop head. It is only kept once
+    something has read it, which this function does. If the procedure may already have changed
+    anything but its own variables, the epoch read is a fresh one, unrelated to the one at the
+    start. It is internal to Pulse: the summary export does not show it. *)
+
+val renew_world_epoch : PathContext.t -> Location.t -> t -> t * AbstractValue.t option
+(** the new epoch, if the epoch is tracked *)
+
+val is_world_epoch_var : Var.t -> bool
+(** the ghost global that holds the epoch, which no program has *)
+
+val materialize_world_epoch_for_call : PathContext.t -> Location.t -> callee:t -> t -> t
+(** before applying the summary [callee]: read the epoch if the callee reads it *)
+
+val renew_world_epoch_after_call : PathContext.t -> Location.t -> callee:t -> t -> t
+(** after applying the summary [callee]: renew the epoch if the callee may have changed memory
+    without tracking the epoch *)
+
 val add_missed_captures : Typ.Name.Set.t -> t -> t
 
 val declare_unknown_values : t -> t

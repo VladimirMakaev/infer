@@ -138,6 +138,11 @@ val releases_resource : t -> bool
 (** whether the invalidation gives the memory or file descriptor back to the system, which can then
     hand out the same value again *)
 
+val changes_state : t -> bool
+(** whether the invalidation records something the program did to the object or resource (freed,
+    closed, modified a container), as opposed to a fact about the value (null, out of scope, past
+    the end); implied by [releases_resource] *)
+
 type must_be_valid_reason =
   | BlockCall
   | InsertionIntoCollectionKey

@@ -289,6 +289,27 @@ let releases_resource = function
       false
 
 
+let changes_state = function
+  | CFree
+  | CppDelete
+  | CppDeleteArray
+  | CppDestructedInPlace
+  | FClose _
+  | HandedOverToStream _
+  | OptionalEmpty
+  | StdVector _
+  | StdString _
+  | StdContainer _
+  | CppMap _ ->
+      true
+  | ComparedToNullInThisProcedure _
+  | ConstantDereference _
+  | EndIterator
+  | GoneOutOfScope _
+  | OutOfBounds _ ->
+      false
+
+
 type must_be_valid_reason =
   | BlockCall
   | InsertionIntoCollectionKey
