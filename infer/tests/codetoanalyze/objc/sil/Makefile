@@ -16,13 +16,14 @@ default: test
 # As in cpp/sil, each source file is copied to a temporary directory before
 # capture, so that --dump-textual writes <name>.sil there and the dump names
 # the file relative to that project root. The sources declare their own root
-# classes and include no header, so no SDK is needed.
+# classes and include no header, so no SDK is needed; -fobjc-weak gives
+# __weak its meaning without ARC.
 %.test.sil: %.m
 	$(QUIET)$(call silent_on_success,Testing infer/clang textual in $(TEST_REL_DIR),\
 	  tmpdir=$$(mktemp -d) && \
 	  cp $< $$tmpdir/ && \
 	  $(INFER_BIN) capture --dump-textual --project-root $$tmpdir -- \
-	    clang -x objective-c -fblocks -fobjc-runtime=macosx-10.15 -c $$tmpdir/$< && \
+	    clang -x objective-c -fblocks -fobjc-weak -fobjc-runtime=macosx-10.15 -c $$tmpdir/$< && \
 	  cp $$tmpdir/$*.sil $*.test.sil && \
 	  rm -rf $$tmpdir)
 

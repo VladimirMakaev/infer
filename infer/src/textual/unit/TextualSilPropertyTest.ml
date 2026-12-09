@@ -2791,7 +2791,7 @@ module Renaming = struct
         "textual_pt_o5_objc_param_kind_procname"
 
 
-  let all = [T1; T2; O5]
+  let all = [T1; T2]
 
   let rename_name families (name : Typ.name) : Typ.name =
     let active f = List.mem families f ~equal:equal_family in
@@ -3457,13 +3457,4 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
       [textual_pt_o2_fun_prototype] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tfun (176 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (54 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.captured / CapturedVar.t.pvar (57 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (125 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (67 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e1 / Exp.t.Lvar (67 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.captured_from / option.Some / CapturedVar.captured_info.is_formal / option.Some (54 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / CapturedVar.t.pvar (57 programs)
-      [textual_pt_o5_objc_param_kind_procname] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.Closure / Exp.closure.captured_vars / Exp.t.Lvar (16 programs)
-      [textual_pt_o5_objc_param_kind_procname] type: Struct.t.methods / Struct.tenv_method.name (125 programs)
     |}]

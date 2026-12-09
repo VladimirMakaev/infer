@@ -749,6 +749,13 @@ module ProcDeclBridge = struct
         NoTemplate
 
 
+  (* the procname parameter of a formal, as [Procname.Parameter.of_typ] makes it of the formal's
+     type: its pointer kind, which a declaration writes as its own attribute ([p: .weak *A]), is
+     part of it, and only a plain pointer to a class gives the class *)
+  let parameter_of_formal lang ({typ; attributes} : Typ.annotated) =
+    SilProcname.Parameter.of_typ (TypBridge.to_sil lang ~attrs:attributes typ)
+
+
   (* an Objective-C method, [plain(parameters)[instance]] or [plain(parameters)[class]]: its
      parameters are the classes of its formals but [self], the first formal of an instance method;
      take the reading of the formals that prints as [parameters_string] *)
@@ -756,9 +763,7 @@ module ProcDeclBridge = struct
       parameters_string =
     let class_name = TypeNameBridge.to_sil lang class_name in
     let formals =
-      Option.value t.formals_types ~default:[]
-      |> List.map ~f:(fun (formal : Typ.annotated) ->
-          SilProcname.Parameter.of_typ (TypBridge.to_sil lang formal.typ) )
+      Option.value t.formals_types ~default:[] |> List.map ~f:(parameter_of_formal lang)
     in
     let without_first = match formals with _ :: parameters -> [parameters] | [] -> [] in
     let candidates =
@@ -850,7 +855,8 @@ module ProcDeclBridge = struct
         let formals_types = Option.value t.formals_types ~default:[] in
         let formals =
           List.map formals_types ~f:(fun formal ->
-              if is_reference formal then None else class_of formal )
+              if is_reference formal then None
+              else parameter_of_formal lang formal |> Option.map ~f:TypeNameBridge.cpp_class_name )
         in
         (* the receiver of a call may be a reference, as in [m.find(k)] with [m] a reference: the
            first formal is the receiver by its class, reference or not *)

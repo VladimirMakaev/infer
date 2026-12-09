@@ -1946,7 +1946,9 @@ let with_formal_flags lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
 (* a call site declares its callee with the types of its arguments, whose pointer kinds need not be
    those of the callee's formals: the argument of a move constructor is an lvalue reference there.
    A formal that is a reference gets the kind of the procedure's own formal, since TextualSil derives
-   [reference_formals] and the formal types from them; the others keep the call site's type, which
+   [reference_formals] and the formal types from them; so does an Objective-C [__weak] formal, whose
+   kind keeps its class out of the procname ([Procname.Parameter.of_typ]), while its calls pass a
+   plain pointer; the others keep the call site's type, which
    is the type of the argument in the native calls (a receiver typed as a reference is then
    [.by_value], see [with_formal_flags]). *)
 (* the formals of a call site's declaration [site] that are those of the procedure's own declaration
@@ -2084,9 +2086,11 @@ let with_own_receiver_class tenv pname (own : ProcDecl.t) (site : ProcDecl.t) =
 
 let with_formal_kinds lang (attrs : ProcAttributes.t) (procdecl : ProcDecl.t) =
   let with_kind (annotated : Typ.annotated) (_, (sil_typ : SilTyp.t), _) =
-    (* only a reference formal written as a pointer changes; every other pair keeps its type *)
+    (* only a reference or [__weak] formal written as another pointer changes; every other pair
+       keeps its type *)
     match[@warning "-fragile-match"] (annotated.typ, sil_typ.desc) with
-    | Typ.Ptr (t, ptr_attrs), Tptr (_, ((Pk_lvalue_reference | Pk_rvalue_reference) as kind)) ->
+    | ( Typ.Ptr (t, ptr_attrs)
+      , Tptr (_, ((Pk_lvalue_reference | Pk_rvalue_reference | Pk_objc_weak) as kind)) ) ->
         let ptr_attrs =
           List.filter ptr_attrs ~f:(fun attr -> not (TypBridge.is_ptr_kind_attr attr))
           @ TypBridge.annots_of_ptr_kind kind

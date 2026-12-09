@@ -1,0 +1,77 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+.source_file = "weak_param.m" @?
+
+declare .plain_name = "declaredWeakParam_bad:" Holder.`declaredWeakParam_bad:[instance]`(self: *Holder, item: .weak *Item) : void @[16:1]
+
+declare .plain_name = "nullDerefWeakParam_bad:" Holder.`nullDerefWeakParam_bad:[instance]`(*Holder, .weak *Item) : int @[40:1]
+
+declare .plain_name = "strongParam_ok:" Holder.`strongParam_ok:(class Item)[instance]`(*Holder, *Item) : void @[35:1]
+
+declare .plain_name = "callDeclaredWeakParam_bad:" Holder.`callDeclaredWeakParam_bad:(class Item)[instance]`(*Holder, *Item) : void @[30:1]
+
+declare .plain_name = "classWeakParam_bad:" Holder.`classWeakParam_bad:[class]`(.weak *Item) : void @[26:1]
+
+declare .plain_name = "weakParam_bad:" Holder.`weakParam_bad:[instance]`(*Holder, .weak *Item) : void @[22:1]
+
+type Holder = .annot = "ObjC-Class" .kind = "objc_class" .objc_exported = "instance", "declaredWeakParam_bad:", "<Holder>", "" {
+}
+
+type Item = .annot = "ObjC-Class" .kind = "objc_class" {}
+
+define .plain_name = "weakParam_bad:" Holder.`weakParam_bad:[instance]`(self: *Holder, item: .weak *Item) : void { @[22:1]
+  #node_1: @[22:1]
+      ret null @[22:1]
+      
+} @[23:1]
+
+define .plain_name = "strongParam_ok:" Holder.`strongParam_ok:(class Item)[instance]`(self: *Holder, item: *Item) : void { @[35:1]
+  #node_1: @[35:1]
+      ret null @[35:1]
+      
+} @[36:1]
+
+define .plain_name = "nullDerefWeakParam_bad:" Holder.`nullDerefWeakParam_bad:[instance]`(self: *Holder, item: .weak *Item) : int { @[40:1]
+  local `p{b0db42c36df356e005eb0e3050ed866d}`: *int
+  #node_5 .stmt = "DeclStmt": @[41:3]
+      _ = __sil_metadata_variable_lifetime_begins(&`p{b0db42c36df356e005eb0e3050ed866d}`, <*int>) @[41:3]
+      store &`p{b0db42c36df356e005eb0e3050ed866d}` <- null:*int @[41:3]
+      jmp node_3 @[41:3]
+      
+  #node_3 .stmt = "ReturnStmt": @[42:3]
+      n6:*int = load &`p{b0db42c36df356e005eb0e3050ed866d}` @[42:11]
+      n7:int = load n6 @[42:10]
+      jmp node_4 @[42:10]
+      
+  #node_4 .stmt = "ReturnStmt": @[42:3]
+      ret n7 @[42:3]
+      
+} @[43:1]
+
+define .plain_name = "dealloc" .implicit .override .member = "no" Holder.`dealloc[instance]`(self: *Holder) : void { @[19:1]
+  #node_1: @[19:1]
+      ret null @[19:1]
+      
+} @[45:1]
+
+define .plain_name = "callDeclaredWeakParam_bad:" Holder.`callDeclaredWeakParam_bad:(class Item)[instance]`(self: *Holder, item: *Item) : void { @[30:1]
+  #node_3 .stmt = "MessageCall", "declaredWeakParam_bad:": @[31:3]
+      n3:*Holder = load &self @[31:4]
+      n2:*Item = load &item @[31:31]
+      n4 = n3.Holder.`declaredWeakParam_bad:[instance]`(n2 : *Item) @[31:3]
+      ret null @[31:3]
+      
+} @[32:1]
+
+define .plain_name = "classWeakParam_bad:" Holder.`classWeakParam_bad:[class]`(item: .weak *Item) : void { @[26:1]
+  #node_1: @[26:1]
+      ret null @[26:1]
+      
+} @[27:1]
+
