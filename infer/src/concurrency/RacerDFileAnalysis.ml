@@ -854,6 +854,31 @@ let is_protected_cpp_method proc_name =
       false
 
 
+(** A protected C++ method that clang says overrides one it inherits. *)
+let is_protected_cpp_override proc_name =
+  match (proc_name : Procname.t) with
+  | ObjC_Cpp {kind= CPPMethod _} ->
+      Attributes.load proc_name
+      |> Option.exists ~f:(fun attrs ->
+          attrs.ProcAttributes.is_override
+          && ProcAttributes.(equal_access (get_access attrs) Protected) )
+  | _ ->
+      false
+
+
+(** The methods of the strict supertypes of [class_name] with the name and parameter types of
+    [proc_name], which it overrides; [None] if a supertype is not in [tenv]. *)
+let overridden_methods tenv class_name proc_name =
+  let same_signature = Staged.unstage (PatternMatch.has_same_signature proc_name) in
+  Tenv.fold_supers tenv class_name ~init:(Some Procname.Set.empty) ~f:(fun super struct_opt acc ->
+      if Typ.Name.equal super class_name then acc
+      else
+        Option.both acc struct_opt
+        |> Option.map ~f:(fun (acc, {Struct.methods}) ->
+            List.fold methods ~init:acc ~f:(fun acc ({name} : Struct.tenv_method) ->
+                if same_signature name then Procname.Set.add name acc else acc ) ) )
+
+
 let iter_captured_cpp_methods ~f =
   SourceFiles.get_all ~filter:(fun _ -> true) ()
   |> List.concat_map ~f:SourceFiles.proc_names_of_source
@@ -953,44 +978,88 @@ let protected_methods_with_locked_callers ~analyze summaries =
          was credited only because its caller was credited has to lose the lock too when the
          caller turns out to have an unprotected derived caller. Removing from the finished set
          would leave the dependent behind. *)
-      let undermined = ref Procname.Set.empty in
+      (* A protected override that touches no lock is exempt while what it overrides keeps the
+         credit. A derived class can only name a protected method through its own type, so the
+         override's named callers carry its accesses in their traces, like a private method's; it
+         is otherwise reached by dispatch from calls to the methods it overrides, which hold the
+         lock. A super call in it therefore runs under that lock. Every method it overrides must
+         be a credited helper, or an override that is exempt on the same terms and reaches a
+         credited helper, so that a call naming it leaves a trace here. One that loses its credit
+         may dispatch to the override with no lock, and the override then counts like any other
+         derived caller, hence the loop below. *)
+      let derived_callers = ref [] in
       iter_captured_cpp_methods ~f:(fun caller ->
           match Procname.get_class_type_name caller with
           | None ->
               ()
           | Some caller_class -> (
+              let tenv = Exe_env.get_proc_tenv caller in
               let derived_methods =
                 Procname.Set.filter
                   (fun callee ->
                     Procname.get_class_type_name callee
                     |> Option.exists ~f:(fun callee_class ->
                         (not (Typ.Name.equal caller_class callee_class))
-                        && PatternMatch.is_subtype (Exe_env.get_proc_tenv caller) caller_class
-                             callee_class ) )
+                        && PatternMatch.is_subtype tenv caller_class callee_class ) )
                   locked_methods
               in
               if (not (Procname.Set.is_empty derived_methods)) && should_report_on_proc caller then
                 match analyze caller |> AnalysisResult.to_option with
                 | None ->
                     (* A missing caller summary cannot establish the lock precondition. *)
-                    undermined := Procname.Set.union !undermined derived_methods
+                    derived_callers := (caller, derived_methods, None) :: !derived_callers
                 | Some {RacerDDomain.accesses; touches_locks} ->
                     let locks_held_on_entry =
                       RacerDModels.num_required_capabilities ~touches_locks caller
                     in
-                    AccessDomain.iter
-                      (fun snapshot ->
-                        let snapshot =
-                          AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
-                        in
-                        if AccessSnapshot.is_unprotected snapshot then
-                          List.iter snapshot.trace ~f:(fun call_site ->
-                              let callee = CallSite.pname call_site in
-                              if Procname.Set.mem callee derived_methods then
-                                undermined := Procname.Set.add callee !undermined ) )
-                      accesses ) ) ;
-      if Procname.Set.is_empty !undermined then locked_methods
-      else close_under_locked_callers ~undermined:!undermined Procname.Set.empty
+                    let reached =
+                      AccessDomain.fold
+                        (fun snapshot reached ->
+                          let snapshot =
+                            AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
+                          in
+                          if AccessSnapshot.is_unprotected snapshot then
+                            List.fold snapshot.trace ~init:reached ~f:(fun reached call_site ->
+                                let callee = CallSite.pname call_site in
+                                if Procname.Set.mem callee derived_methods then
+                                  Procname.Set.add callee reached
+                                else reached )
+                          else reached )
+                        accesses Procname.Set.empty
+                    in
+                    let overridden =
+                      if touches_locks || not (is_protected_cpp_override caller) then None
+                      else overridden_methods tenv caller_class caller
+                    in
+                    if not (Procname.Set.is_empty reached) then
+                      derived_callers := (caller, reached, overridden) :: !derived_callers ) ) ;
+      let may_stand_in =
+        List.filter_map !derived_callers ~f:(fun (caller, _, overridden) ->
+            Option.some_if (Option.is_some overridden) caller )
+        |> Procname.Set.of_list
+      in
+      let is_exempt locked = function
+        | None ->
+            false
+        | Some overridden ->
+            (not (Procname.Set.is_empty (Procname.Set.inter overridden locked)))
+            && Procname.Set.for_all
+                 (fun pname -> Procname.Set.mem pname locked || Procname.Set.mem pname may_stand_in)
+                 overridden
+      in
+      let rec settle locked =
+        let undermined =
+          List.fold !derived_callers ~init:Procname.Set.empty
+            ~f:(fun undermined (_, reached, overridden) ->
+              if is_exempt locked overridden then undermined
+              else Procname.Set.union reached undermined )
+        in
+        if Procname.Set.is_empty undermined then locked
+        else
+          let locked' = close_under_locked_callers ~undermined Procname.Set.empty in
+          if Procname.Set.equal locked' locked then locked else settle locked'
+      in
+      settle locked_methods
 
 
 (* create a map from [abstraction of a memory loc] -> accesses that
