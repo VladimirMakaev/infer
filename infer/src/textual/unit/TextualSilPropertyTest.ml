@@ -2773,31 +2773,20 @@ let capture textual_file text =
   |> Result.map_error ~f:snd
 
 
-(** The names the reader gives a native object, where they differ: the documented renamings. A union
-    template specialization reads back as a non-union (T2); an Objective-C method a parameter of
-    which has a pointer kind names that parameter by its class (O5). *)
+(** The names the reader gives a native object, where they differ: the documented renamings. An
+    Objective-C method a parameter of which has a pointer kind names that parameter by its class
+    (O5). *)
 module Renaming = struct
-  type family = T2 | O5
+  type family = O5
 
   let equal_family (a : family) b = Poly.equal a b
 
-  let task = function
-    | T2 ->
-        "textual_pt_t2_union_template_spec"
-    | O5 ->
-        "textual_pt_o5_objc_param_kind_procname"
+  let task = function O5 -> "textual_pt_o5_objc_param_kind_procname"
 
+  let all = []
 
-  let all = [T2]
-
-  let rename_name families (name : Typ.name) : Typ.name =
-    let active f = List.mem families f ~equal:equal_family in
-    match name with
-    | CppClass ({template_spec_info= Template _; is_union= true} as cpp) when active T2 ->
-        CppClass {cpp with is_union= false}
-    | _ ->
-        name
-
+  (* every class reads back as itself: no family renames a class *)
+  let rename_name (_ : family list) (name : Typ.name) : Typ.name = name
 
   (* a procedure's expected name: its class renamed, and (O5) a parameter of an Objective-C
      method that is a [__weak], [__unsafe_unretained] or [__autoreleasing] pointer to a class named
@@ -3366,7 +3355,7 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
           else printf "  %s (%d programs)@\n" key n ) ) ;
   [%expect
     {|
-    C/C++: 36 of 200 programs read back the same; every other member is the same but:
+    C/C++: 37 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (7 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (5 programs)
@@ -3384,24 +3373,6 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (32 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (78 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (42 programs)
-      [textual_pt_t2_union_template_spec] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (4 programs)
-      [textual_pt_t2_union_template_spec] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (13 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (11 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (8 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (13 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (2 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (5 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (6 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.UnevaluatedMention / Sil.instr_metadata.UnevaluatedMention.pvars (8 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.VariableLifetimeBegins / Sil.instr_metadata.VariableLifetimeBegins.pvar (6 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.VariableLifetimeBegins / Sil.instr_metadata.VariableLifetimeBegins.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.VariableLifetimeBegins / Sil.instr_metadata.VariableLifetimeBegins.typ / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (2 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e1 / Exp.t.Lvar (6 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (5 programs)
-      [textual_pt_t2_union_template_spec] type: Struct.t.fields / Struct.field.name (10 programs)
-      [textual_pt_t2_union_template_spec] type: Struct.t.methods / Struct.tenv_method.name (13 programs)
     Java: 0 of 200 programs read back the same; every other member is the same but:
       [textual_fields_java] type: Struct.t.class_info (55 programs)
       [textual_java_class_decls] type: Struct.t.fields / length (170 programs)

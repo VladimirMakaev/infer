@@ -242,14 +242,16 @@ module TypeNameBridge = struct
        when needed *)
     | CStruct name | CUnion name ->
         of_string_no_dot_escape (QualifiedCppName.to_qual_string name)
-    | CppClass {name; template_spec_info= Template {args= _ :: _ as args}} ->
-        (* a class template specialization: [X<int, 3>] *)
+    | CppClass {name; template_spec_info= Template {args= _ :: _ as args}; is_union} ->
+        (* a class template specialization: [X<int, 3>]; a union one is declared as a union
+           ([StructBridge.union_attribute]) *)
         let tname' =
           { (of_string_no_dot_escape (QualifiedCppName.to_qual_string name)) with
             args= List.map args ~f:(fun arg -> template_arg_of_sil arg |> TemplateArg.to_type_name)
           }
         in
         TypeName.Hashtbl.replace specializations tname' tname ;
+        if is_union then TypeName.Hashtbl.replace kinded_names tname' tname ;
         tname'
     | CppClass {name; template_spec_info= Template {args= []}} ->
         (* a specialization without arguments ([S<>] of a variadic template) has a plain Textual
@@ -984,11 +986,13 @@ module StructBridge = struct
   (* a C union is declared like a struct, with [.kind = "union"]; read back by TextualSil *)
   let union_attribute (sil_name : SilTyp.Name.t option) =
     match sil_name with
-    | Some (CUnion _) ->
+    | Some (CUnion _) | Some (CppClass {template_spec_info= Template _; is_union= true}) ->
+        (* a C union, or the specialization of a union template (clang names a plain C++ union a
+           [CUnion], a specialization a [CppClass] that says it is a union) *)
         [Attr.mk_union]
     | Some
         ( CStruct _
-        | CppClass _
+        | CppClass {template_spec_info= NoTemplate | Template _}
         | CSharpClass _
         | ErlangType _
         | HackClass _
@@ -1276,6 +1280,7 @@ module ExpBridge = struct
               ; fields= []
               ; attributes=
                   TypeNameBridge.template_attributes sil_tname
+                  @ StructBridge.union_attribute (Some sil_tname)
                   @ StructBridge.objc_kind_attribute (Some sil_tname)
               ; loc= Location.Unknown }
             in

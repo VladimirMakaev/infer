@@ -244,6 +244,11 @@ module TypeNameBridge = struct
      name does not tell a struct from a union, its declaration does. Set by [module_to_sil]. *)
   let unions = ref IString.Set.empty
 
+  (* the C++ class template specializations with arguments the module declares as unions
+     ([.kind = "union"] on their declaration, which a specialization's type name does not tell);
+     set by [module_to_sil] *)
+  let union_specializations = ref TypeName.Set.empty
+
   (* the Objective-C classes and protocols the module declares ([.kind = "objc_class"] and
      [.kind = "objc_protocol"]); a protocol's Textual name is [protocol P]
      (TextualOfSil.TypeNameBridge.objc_protocol_prefix). Set by [module_to_sil]. *)
@@ -278,7 +283,7 @@ module TypeNameBridge = struct
           { name= qualified_cpp_name_of_plain_name value
           ; template_spec_info=
               Template {mangled= TypeName.Map.find_opt typ !specialization_mangled; args= []}
-          ; is_union= false }
+          ; is_union= IString.Set.mem value !unions }
     | C, [] when IString.Set.mem value !unions ->
         SilTyp.Name.C.union_from_qual_name (qualified_cpp_name_of_plain_name value)
     | C, [] when IString.Set.mem value !objc_classes ->
@@ -299,7 +304,7 @@ module TypeNameBridge = struct
             { name= qualified_cpp_name_of_plain_name value
             ; template_spec_info=
                 Template {mangled; args= List.map template_args ~f:(template_arg_to_sil lang)}
-            ; is_union= false }
+            ; is_union= TypeName.Set.mem typ !union_specializations }
       | None ->
           L.die InternalError "to_sil conversion failed on the template arguments of %a" TypeName.pp
             typ )
@@ -3890,6 +3895,19 @@ let is_empty_template_args attr =
 
 let empty_specializations = declared_with is_empty_template_args
 
+(* the specializations with template arguments a C module declares as unions *)
+let union_specializations lang (module_ : Module.t) =
+  if Lang.equal lang C then
+    List.filter_map module_.decls ~f:(function
+      | Module.Struct {name= {args= _ :: _} as name; attributes}
+        when List.exists attributes ~f:Attr.is_union ->
+          Some name
+      | Module.Struct _ | Module.Global _ | Module.Procdecl _ | Module.Proc _ ->
+          None )
+    |> TypeName.Set.of_list
+  else TypeName.Set.empty
+
+
 let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) lang
     (module_ : Module.t) decls_env =
   TypeNameBridge.objc_classes := declared_with Attr.is_objc_class lang module_ ;
@@ -3897,6 +3915,7 @@ let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) la
   TypeNameBridge.cpp_module := is_cpp_module lang module_ ;
   TypeNameBridge.specialization_mangled := specialization_mangled module_ ;
   TypeNameBridge.unions := unions lang module_ ;
+  TypeNameBridge.union_specializations := union_specializations lang module_ ;
   TypeNameBridge.empty_specializations := empty_specializations lang module_ ;
   let result =
     Exn.protect
@@ -3907,6 +3926,7 @@ let module_to_sil ?locate_proc_errors ?attributes_only ?(external_procs = []) la
         TypeNameBridge.cpp_module := false ;
         TypeNameBridge.specialization_mangled := TypeName.Map.empty ;
         TypeNameBridge.unions := IString.Set.empty ;
+        TypeNameBridge.union_specializations := TypeName.Set.empty ;
         TypeNameBridge.empty_specializations := IString.Set.empty ;
         TypeNameBridge.objc_classes := IString.Set.empty ;
         TypeNameBridge.objc_protocols := IString.Set.empty )
