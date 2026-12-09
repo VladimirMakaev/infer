@@ -9,6 +9,10 @@ open! IStd
 
 val proc_desc : unit -> Procdesc.t option
 
+val is_address_taken : Pvar.t -> bool
+(** whether the procedure being analyzed lets the address of the variable go anywhere: stores it,
+    passes it to a call or captures it; true when no procedure is being analyzed *)
+
 val tenv : unit -> Tenv.t option [@@warning "-unused-value-declaration"]
 
 val tenv_exn : unit -> Tenv.t

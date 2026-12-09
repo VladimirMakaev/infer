@@ -51,6 +51,7 @@ module Term : sig
     | IsInstanceOf of {var: Var.t; typ: Typ.t; nullable: bool}
     | IsInt of t * Typ.ikind
     | Opaque of t
+    | NonNullResult of Procname.t
   [@@deriving compare, equal, yojson_of]
 
   module Set : Stdlib.Set.S
@@ -87,7 +88,15 @@ val pp_with_pp_var : (F.formatter -> Var.t -> unit) -> F.formatter -> t -> unit
 [@@warning "-unused-value-declaration"]
 (** only used for unit tests *)
 
-type function_symbol = Unknown of Var.t | Procname of Procname.t [@@deriving compare, equal]
+type function_symbol =
+  | Unknown of Var.t
+  | Procname of Procname.t
+  | NonNullResult of Procname.t
+      (** [NonNullResult p] applied to the arguments of a call to [p] is [1] when that call returns
+          a non-null value and [0] otherwise. Callers cannot prune the values it relates: summaries
+          keep the equality, but not the path conditions that only it connects to the precondition.
+      *)
+[@@deriving compare, equal]
 
 type operand =
   | AbstractValueOperand of Var.t

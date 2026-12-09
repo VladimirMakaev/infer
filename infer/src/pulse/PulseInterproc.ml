@@ -1469,6 +1469,15 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+let renew_world_epoch_after_call path call_state =
+  let astate =
+    AbductiveDomain.renew_world_epoch_after_call path call_state.call_location
+      ~callee:(call_state.callee_summary : AbductiveDomain.Summary.t :> AbductiveDomain.t)
+      call_state.astate
+  in
+  {call_state with astate}
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
@@ -1478,7 +1487,7 @@ let apply_post analysis_data path call_state =
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| record_recursive_calls analysis_data
-    >>| record_skipped_calls
+    >>| renew_world_epoch_after_call path >>| record_skipped_calls
     >>| record_transitive_info analysis_data
     >>| read_return_value path
   in
@@ -1718,6 +1727,11 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
     ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
+    let astate =
+      AbductiveDomain.materialize_world_epoch_for_call path call_location
+        ~callee:(callee_summary : AbductiveDomain.Summary.t :> AbductiveDomain.t)
+        astate
+    in
     let empty_call_state =
       { astate
       ; subst= empty_to_caller_subst

@@ -149,13 +149,18 @@ let rec term ~name (t : Term.t) : J.term =
       {C.empty_term with not= Some (term ~name x)}
   | FunctionApplication {f= Procname pname; actuals} ->
       {C.empty_term with app= Some (Procname.to_string pname, List.map actuals ~f:(term ~name))}
+  | FunctionApplication {f= NonNullResult pname; actuals} ->
+      (* an uninterpreted function too, named so that no procedure has its name and two overloads
+         do not share one *)
+      { C.empty_term with
+        app= Some ("nonnull " ^ Procname.to_unique_id pname, List.map actuals ~f:(term ~name)) }
   | FunctionApplication {f; actuals} ->
       {C.empty_term with app_fn= Some (term ~name f, List.map actuals ~f:(term ~name))}
   | DivF _ ->
       unexportable "float_division"
   | String _ | StringConcat _ ->
       unexportable "string"
-  | Procname _ ->
+  | Procname _ | NonNullResult _ ->
       unexportable "procedure_value"
   | IsInstanceOf _ ->
       unexportable "instanceof"
@@ -680,7 +685,7 @@ let rec term_vars acc (t : Term.t) =
   match t with
   | Var v ->
       VSet.add v acc
-  | Const _ | String _ | Procname _ ->
+  | Const _ | String _ | Procname _ | NonNullResult _ ->
       acc
   | Linear l ->
       List.fold (fst (linarith_parts l)) ~init:acc ~f:(fun acc (v, _) -> VSet.add v acc)
@@ -842,7 +847,7 @@ let rec integer_operand_rules ~rule (t : Term.t) =
       integer_operand_rules ~rule x
   | FunctionApplication {actuals} ->
       List.iter actuals ~f:(integer_operand_rules ~rule)
-  | Var _ | Const _ | Linear _ | String _ | Procname _ | IsInstanceOf _ ->
+  | Var _ | Const _ | Linear _ | String _ | Procname _ | NonNullResult _ | IsInstanceOf _ ->
       ()
 
 
@@ -1041,10 +1046,25 @@ let heap_of (heap : UnsafeMemory.t) =
     heap VMap.empty
 
 
+(** The cells of Pulse's ghost world epoch ([AbductiveDomain.materialize_world_epoch]): no program
+    has them, so they are not roots and their edges are not in the graph, and the epochs they hold
+    stay internal values of the facts that compare calls made in one epoch. Nothing is lost for a
+    consumer: no code can read or write the epoch. *)
+let ghost_cells stacks =
+  List.filter_map stacks ~f:(fun (stack : UnsafeStack.t) ->
+      UnsafeStack.fold
+        (fun var vo found ->
+          if AbductiveDomain.is_world_epoch_var var then Some (ValueOrigin.value vo) else found )
+        stack None )
+
+
 let stack_roots (ctx : C.ctx) state (stack : UnsafeStack.t) =
   UnsafeStack.fold
     (fun var vo acc ->
       match (var : Var.t) with
+      | ProgramVar _ when AbductiveDomain.is_world_epoch_var var ->
+          (* Pulse's ghost global: no program has it, see [ghost_cells] *)
+          acc
       | ProgramVar pvar -> (
         match C.root_of_pvar ctx pvar with
         | Some root ->
@@ -2661,6 +2681,11 @@ let export_disjunct (ctx : C.ctx) ~section_omitted (exec : ExecutionDomain.summa
         pre_roots @ post_roots
       in
       let facts, rules = facts_of_formula ~omitted formula in
+      let heap_of =
+        let ghosts = ghost_cells [pre.stack; post.stack] in
+        fun heap ->
+          List.fold ghosts ~init:(heap_of heap) ~f:(fun heap cell -> VMap.remove cell heap)
+      in
       let graph0 =
         {pre_heap= heap_of pre.heap; post_heap= heap_of post.heap; roots; facts; consts= VMap.empty}
       in

@@ -39,6 +39,10 @@ val is_hack_resource : allocator -> bool
 
 val is_python_resource : allocator -> bool
 
+val acquires_system_resource : allocator -> bool
+(** whether the allocation takes a resource from the system, which an unknown method may query by
+    its number, rather than fresh memory *)
+
 (** Describes the source of taint in taint propagation.
 
     NOTE: [history] is ignored in equality and comparison. *)
@@ -263,6 +267,11 @@ type t =
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
+
+val records_state_change : t -> bool
+(** whether the attribute records that the program changed what is stored at the address or the
+    system resource it names (a write, a free, a close, an unknown effect, ...), as opposed to a
+    fact about the value or an obligation *)
 
 val filter_unreachable :
   AbstractValue.Set.t AbstractValue.Map.t -> (AbstractValue.t -> bool) -> t -> t option
