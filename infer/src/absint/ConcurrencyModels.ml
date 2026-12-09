@@ -157,6 +157,19 @@ end = struct
     let lock_type = {c_rec with recursive= Some false} in
     let config_locks = lock_model_cfg_of_yojson Config.lock_model in
     [ {c_rec with lock= ["pthread_mutex_lock"]; unlock= ["pthread_mutex_unlock"]}
+    ; (* read and write locks of a [pthread_rwlock_t] are not told apart, like [lock_shared]; one
+         function releases either. The try and timed forms return zero on success. No class entry:
+         a thread may take a read lock again, so the type is not known to be non-recursive. *)
+      { c_rec with
+        lock= ["pthread_rwlock_rdlock"; "pthread_rwlock_wrlock"]
+      ; trylock_zero=
+          [ "pthread_rwlock_tryrdlock"
+          ; "pthread_rwlock_trywrlock"
+          ; "pthread_rwlock_timedrdlock"
+          ; "pthread_rwlock_timedwrlock"
+          ; "pthread_rwlock_clockrdlock"
+          ; "pthread_rwlock_clockwrlock" ]
+      ; unlock= ["pthread_rwlock_unlock"] }
     ; (* see [RecursiveMutexInit] for recursive ones; [_opaque_pthread_mutex_t] is the Darwin name *)
       {lock_type with classname= "pthread_mutex_t"}
     ; {lock_type with classname= "_opaque_pthread_mutex_t"}
