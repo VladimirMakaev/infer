@@ -67,6 +67,40 @@ let rec breaks_control_flow = function
 
 
 module CXXTemporaries = struct
+  let add_temporary (context : CContext.t) ~marker pvar typ qual_type temporaries =
+    L.debug Capture Verbose "+%a:%a@," (Pvar.pp Pp.text) pvar (Typ.pp Pp.text) typ ;
+    let marker =
+      Option.map marker ~f:(fun if_kind ->
+          let marker_pvar = Pvar.mk_tmp "_temp_marker_" (Procdesc.get_proc_name context.procdesc) in
+          L.debug Capture Verbose "Attaching marker %a to %a@," (Pvar.pp Pp.text) marker_pvar
+            (Pvar.pp Pp.text) pvar ;
+          (marker_pvar, if_kind) )
+    in
+    CContext.CXXTemporarySet.add {CContext.pvar; typ; qual_type; marker} temporaries
+
+
+  (** Whether the value of [stmt] is a C++ temporary that the full-expression destroys, possibly
+      behind parentheses, casts and the branches of a conditional. Except for a load, these pass
+      their destination on, so with one the temporary is constructed in it rather than on its own.
+  *)
+  let rec is_bound_temporary (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `CXXBindTemporaryExpr _ ->
+        true
+    | `ConditionalOperator (_, [_; then_; else_], _) ->
+        is_bound_temporary then_ || is_bound_temporary else_
+    | `ParenExpr (_, [sub], _) ->
+        is_bound_temporary sub
+    | _ -> (
+      match (Clang_ast_proj.get_cast_kind stmt, Clang_ast_proj.get_stmt_tuple stmt) with
+      | Some (`LValueToRValue | `LValueToRValueBitCast), _ ->
+          false
+      | Some _, (_, [sub]) ->
+          is_bound_temporary sub
+      | _ ->
+          false )
+
+
   (** This function has basically two modes depending on whether [bound_to_decl] is set or not. If
       set, we look for temporaries bound to the decl passed as argument. If not set, we look for
       temporaries not bound to any decls. *)
@@ -110,24 +144,22 @@ module CXXTemporaries = struct
                  copy-elision happens, so which resulted in FPs of use after lifetime after
                  injecting destructor calls at incorrect places. *)
               temporaries
-            else (
-              L.debug Capture Verbose "+%a:%a@," (Pvar.pp Pp.text) pvar (Typ.pp Pp.text) typ ;
-              let marker =
-                Option.map marker ~f:(fun if_kind ->
-                    let marker_pvar =
-                      Pvar.mk_tmp "_temp_marker_" (Procdesc.get_proc_name context.procdesc)
-                    in
-                    L.debug Capture Verbose "Attaching marker %a to %a@," (Pvar.pp Pp.text)
-                      marker_pvar (Pvar.pp Pp.text) pvar ;
-                    (marker_pvar, if_kind) )
-              in
-              CContext.CXXTemporarySet.add
-                {CContext.pvar; typ; qual_type= expr_info.ei_qual_type; marker}
-                temporaries )
+            else add_temporary context ~marker pvar typ expr_info.ei_qual_type temporaries
           else temporaries
         in
         visit_stmt_list ~bound_to_decl context stmt_list ~marker temporaries
-    | `ConditionalOperator (_, [cond; then_; else_], _) ->
+    | `ConditionalOperator (stmt_info, [cond; then_; else_], expr_info) ->
+        let temporaries =
+          if Option.is_none bound_to_decl && (is_bound_temporary then_ || is_bound_temporary else_)
+          then
+            (* Without a destination, a class-typed conditional constructs the selected branch in
+               a temporary of its own (see [conditionalOperator_trans]). That object is the C++
+               temporary its branches bind, so it is the one to destroy. *)
+            let pvar, typ = CVar_decl.conditional_cpp_temporary context stmt_info expr_info in
+            if Typ.is_unique_pointer typ then (* see the [unique_ptr] HACK above *) temporaries
+            else add_temporary context ~marker pvar typ expr_info.ei_qual_type temporaries
+          else temporaries
+        in
         (* temporaries created in branches need instrumentation markers to remember if they have
            been created or not during the evaluation of the expression *)
         visit_stmt ~bound_to_decl context cond ~marker temporaries

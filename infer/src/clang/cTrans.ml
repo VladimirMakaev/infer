@@ -2768,7 +2768,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     else res_trans
 
 
-  and conditionalOperator_trans trans_state stmt_info stmt_list expr_info =
+  and conditionalOperator_trans ?(is_binary = false) trans_state stmt_info stmt_list expr_info =
     let context = trans_state.context in
     let succ_nodes = trans_state.succ_nodes in
     let procdesc = context.CContext.procdesc in
@@ -2783,6 +2783,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         | `ParentExp ((exp, _typ) as exp_typ)
           when List.mem ~equal:Exp.equal res_trans_b.control.initd_exps exp ->
             ([res_trans_b], exp_typ)
+        | `Temp pvar when List.mem ~equal:Exp.equal res_trans_b.control.initd_exps (Exp.Lvar pvar)
+          ->
+            ([res_trans_b], (Exp.Lvar pvar, var_typ))
         | _ ->
             let exp_to_init =
               match set_pvar with `ParentExp (exp, _) -> exp | `Temp pvar -> Exp.Lvar pvar
@@ -2830,12 +2833,23 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       Procdesc.create_node trans_state.context.CContext.procdesc sil_loc Join_node []
     in
     Procdesc.node_set_succs context.procdesc join_node ~normal:succ_nodes ~exn:[] ;
+    (* Like the destination of the parent, the temporary holding a class-typed result is
+       initialized by the branch itself: the selected operand initializes the result object of a
+       prvalue conditional directly (guaranteed copy elision). Constructing each branch in a
+       temporary of its own and copying it over member by member would read every member, even
+       those a model of the constructor does not write. [CScope.CXXTemporaries] destroys that
+       temporary when its branches bind one. *)
+    let construct_in_place = (not is_binary) && Typ.is_struct var_typ in
     let var_exp_typ =
       match trans_state.var_exp_typ with
       | Some var_exp_typ ->
           `ParentExp var_exp_typ
       | None ->
-          let pvar = CVar_decl.mk_temp_sil_var procdesc ~name:"SIL_temp_conditional___" in
+          let pvar =
+            if construct_in_place then
+              fst (CVar_decl.conditional_cpp_temporary context stmt_info expr_info)
+            else CVar_decl.mk_temp_sil_var procdesc ~name:"SIL_temp_conditional___"
+          in
           let var_data = ProcAttributes.default_var_data pvar var_typ in
           Procdesc.append_locals procdesc [var_data] ;
           `Temp pvar
@@ -2848,7 +2862,16 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       exec_with_priority_exception trans_state' cond
         (cond_trans ~if_kind:Sil.Ik_bexp ~negate_cond:false)
     in
-    let trans_state = {trans_state with succ_nodes= [join_node]} in
+    let trans_state =
+      let var_exp_typ =
+        match var_exp_typ with
+        | `Temp pvar when construct_in_place ->
+            Some (Exp.Lvar pvar, var_typ)
+        | _ ->
+            trans_state.var_exp_typ
+      in
+      {trans_state with succ_nodes= [join_node]; var_exp_typ}
+    in
     (* Note: by contruction prune nodes are leafs_nodes_cond *)
     let res_then_branch =
       do_branch trans_state true exp1 var_typ res_trans_cond.control.leaf_nodes var_exp_typ
@@ -2911,7 +2934,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let opaque_exp = init_res_trans.return in
         let trans_state' = {trans_state_pri with opaque_exp= Some opaque_exp} in
         let op_res_trans =
-          conditionalOperator_trans trans_state' stmt_info [ostmt1; ostmt2; stmt2] expr_info
+          conditionalOperator_trans ~is_binary:true trans_state' stmt_info [ostmt1; ostmt2; stmt2]
+            expr_info
         in
         L.debug Capture Verbose "op_res_trans.control=%a@\n" pp_control op_res_trans.control ;
         let init_res_trans =

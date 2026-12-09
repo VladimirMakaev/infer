@@ -397,3 +397,8 @@ let materialize_cpp_temporary context stmt_info expr_info =
      later *)
   mk_temp_sil_var_for_expr context ~name:Pvar.materialized_cpp_temporary
     ~clang_pointer:stmt_info.Clang_ast_t.si_pointer expr_info
+
+
+let conditional_cpp_temporary context stmt_info expr_info =
+  mk_temp_sil_var_for_expr context ~name:"SIL_temp_conditional___"
+    ~clang_pointer:stmt_info.Clang_ast_t.si_pointer expr_info

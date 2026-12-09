@@ -44,6 +44,11 @@ val mk_temp_sil_var_for_expr :
 val materialize_cpp_temporary :
   CContext.t -> Clang_ast_t.stmt_info -> Clang_ast_t.expr_info -> Pvar.t * Typ.t
 
+val conditional_cpp_temporary :
+  CContext.t -> Clang_ast_t.stmt_info -> Clang_ast_t.expr_info -> Pvar.t * Typ.t
+(** the object a class-typed [ConditionalOperator] with no destination initializes: the selected
+    branch constructs it in place *)
+
 val mk_sil_global_var :
      Tenv.t
   -> CFrontend_config.translation_unit_context
