@@ -1,7 +1,21 @@
 {
   "force-delete-results-dir": true,
   "lock-model": [
-    {"classname": "std::timed_mutex", "trylock": ["try_lock_for", "try_lock_until"]}
+    {"classname": "std::timed_mutex", "trylock": ["try_lock_for", "try_lock_until"]},
+    {
+      "classname": "lock_model_config::ConfiguredMutex",
+      "lock": ["acquire"],
+      "unlock": ["release"],
+      "trylock": ["try_acquire"],
+      "trylock_zero": ["timed_acquire"],
+      "recursive": false
+    },
+    {
+      "classname": "lock_model_config::ConfiguredRecursiveMutex",
+      "lock": ["acquire"],
+      "unlock": ["release"],
+      "recursive": true
+    }
   ],
   "starvation-skip-analysis" : [ 
     { "classname": "skipped::Skip", "methods": ["skipped_ok"] },
