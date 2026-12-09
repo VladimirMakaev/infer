@@ -53,8 +53,8 @@ class UniqueLock {
       not_guarded2 = new_value;
       return 0;
     } else {
-      std::unique_lock<std::mutex> g(mutex_);
-      g.unlock();
+      // the write above follows unlock(), so it is not guarded and this read
+      // races with no guarded write
       return not_guarded2;
     }
   }
