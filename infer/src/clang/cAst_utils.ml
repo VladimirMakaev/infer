@@ -400,6 +400,9 @@ let sil_annot_of_class_attributes attributes =
         Some {Annot.class_name= Annotations.capability; parameters= []}
     | `ScopedLockableAttr _ ->
         Some {Annot.class_name= Annotations.scoped_lockable; parameters= []}
+    | `FinalAttr _ ->
+        (* the class has no subclass, so an object of its static type is of that dynamic type *)
+        Some {Annot.class_name= Annotations.cpp_final; parameters= []}
     | _ ->
         None )
 

@@ -63,6 +63,9 @@ val try_acquire_capability : string
 val capability : string
 (** annotation of a clang class with a [capability] attribute, ie one that is itself a lock *)
 
+val cpp_final : string
+(** annotation of a C++ class declared [final] *)
+
 val scoped_lockable : string
 (** annotation of a clang class with a [scoped_lockable] attribute, ie one that holds a capability
     for its lifetime, such as a lock guard *)

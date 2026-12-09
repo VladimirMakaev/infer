@@ -168,7 +168,15 @@ module AttributeMapDomain : sig
   (** propagate attributes from the leaves to the root of an RHS Hil expression *)
 end
 
-module NeverReturns : AbstractDomain.S with type t = bool
+(** whether every path has gone through a call that never returns: [Certainly] whichever
+    implementation each call runs, [Possibly] only for the implementations the calls name *)
+module NeverReturns : sig
+  type t = Certainly | Possibly | Returns
+
+  include AbstractDomain.S with type t := t
+
+  val may_not_return : t -> bool
+end
 
 (** whether the procedure acquires or releases any lock at all *)
 module TouchesLocks : AbstractDomain.S with type t = bool
@@ -179,8 +187,7 @@ module UsesLocks : AbstractDomain.S with type t = bool
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
-  ; never_returns: NeverReturns.t
-        (** boolean which is true if a [noreturn] call is always reached *)
+  ; never_returns: NeverReturns.t  (** whether a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
         (** read and writes accesses performed without ownership permissions *)
   ; ownership: OwnershipDomain.t  (** map of access paths to ownership predicates *)
@@ -238,6 +245,7 @@ val integrate_summary :
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
+  -> call_runs_callee:(unit -> bool)
   -> summary
   -> HilExp.access_expression
   -> Procname.t
@@ -260,4 +268,4 @@ val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 
 val lock_if_zero : HilExp.access_expression -> t -> t
 
-val branch_never_returns : unit -> t
+val branch_never_returns : certainly:bool -> unit -> t

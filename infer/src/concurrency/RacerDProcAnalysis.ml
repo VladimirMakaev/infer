@@ -417,7 +417,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | None ->
         false
     | Some (role, class_name) ->
-        summary.uses_locks && (not summary.never_returns)
+        summary.uses_locks
+        && (not (Domain.NeverReturns.may_not_return summary.never_returns))
         && Option.exists (Tenv.lookup tenv class_name) ~f:(fun ({methods} : Struct.t) ->
             List.exists methods ~f:(fun method_info ->
                 let other_pname = Struct.name_of_tenv_method method_info in
@@ -426,7 +427,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
                   when (not (Poly.equal role other_role)) && Typ.Name.equal class_name other_class
                   -> (
                   match analyze_dependency other_pname with
-                  | Ok (other : Domain.summary) when other.uses_locks && not other.never_returns ->
+                  | Ok (other : Domain.summary)
+                    when other.uses_locks
+                         && not (Domain.NeverReturns.may_not_return other.never_returns) ->
                       let constructor, destructor =
                         match role with
                         | `Acquire ->
@@ -531,7 +534,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       (not is_private_method)
       || (not attrs.ProcAttributes.is_defined)
       || (not (Int.equal (FormalMap.cardinal helper_formals) 1))
-      || (not receiver_field_accesses) || (not has_guarded_access) || summary.never_returns
+      || (not receiver_field_accesses) || (not has_guarded_access)
+      || Domain.NeverReturns.may_not_return summary.never_returns
       || Domain.LockDomain.is_locked summary.locks
       || Domain.LockDomain.has_released summary.locks
     then false
@@ -640,11 +644,56 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
+  (** Does the call certainly run the callee? Only then does its summary saying that it never
+      returns make the code after the call certainly dead. An Objective-C message may go to [nil],
+      which returns, and its method is looked up at run time, where it may have been replaced. A
+      virtual C++ call runs the callee if that cannot be overridden, or if the receiver's dynamic
+      type is its static type: a local object or member, or an object of a [final] class, where the
+      method that name lookup found is the final overrider. *)
+  let call_runs_callee tenv formals ({cf_virtual; cf_interface} : CallFlags.t) callee_pname
+      (callee_proc_attrs : ProcAttributes.t) actuals =
+    let is_final_class (typ : Typ.t) =
+      match typ.desc with
+      | Tstruct name ->
+          Tenv.lookup tenv name
+          |> Option.exists ~f:(fun {Struct.annots} ->
+              Annotations.ia_ends_with annots Annotations.cpp_final )
+      | _ ->
+          false
+    in
+    let receiver_has_exact_type () =
+      match actuals with
+      | HilExp.AccessExpression (AddressOf object_exp) :: _ -> (
+        (* the receiver is the address of the object itself, not a pointer loaded from memory *)
+        match (object_exp : AccessExpression.t) with
+        | Base ((var, _) as base) ->
+            (not (FormalMap.is_formal base formals)) && not (Var.is_global var)
+        | FieldOffset _ ->
+            true
+        | _ ->
+            AccessExpression.get_typ object_exp tenv |> Option.exists ~f:is_final_class )
+      | HilExp.AccessExpression receiver :: _ -> (
+        match AccessExpression.get_typ receiver tenv with
+        | Some {desc= Tptr (pointee, _)} ->
+            is_final_class pointee
+        | _ ->
+            false )
+      | _ ->
+          false
+    in
+    (not (Procname.is_objc_method callee_pname))
+    && ( (not (cf_virtual || cf_interface))
+       || callee_proc_attrs.is_cpp_final || receiver_has_exact_type () )
+
+
   let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+      actuals call_flags loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
+        let call_runs_callee () =
+          call_runs_callee tenv formals call_flags callee_pname callee_proc_attrs actuals
+        in
         let callee_guard_evidence =
           ( match cpp_guard_role callee_pname with
             | Some (`Acquire, _) ->
@@ -658,7 +707,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           && critical_guard_helper analyze_dependency tenv callee_pname summary callee_proc_attrs
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
-          ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+          ~callee_critical_helper ~call_runs_callee summary ret_access_exp callee_pname actuals loc
+          astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -708,7 +758,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+      callee_pname actuals call_flags loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
@@ -754,7 +804,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
     | NoEffect ->
         process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+          actuals call_flags loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -775,7 +825,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let process_for_noreturn callee_pname (astate : Domain.t) =
-    if Attributes.is_no_return callee_pname then Domain.branch_never_returns () else astate
+    if Attributes.is_no_return callee_pname then Domain.branch_never_returns ~certainly:true ()
+    else astate
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
@@ -784,7 +835,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
     |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+         callee_pname actuals call_flags loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname

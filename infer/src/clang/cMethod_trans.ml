@@ -303,6 +303,7 @@ let create_attributes_helper ?loc_instantiated ?(set_objc_accessor_attr = false)
   ; is_cpp_coroutine= ms.CMethodSignature.is_cpp_coroutine
   ; cpp_scalar_indexed_return= scalar_indexed_return tenv ms fbody
   ; is_cpp_virtual= ms.CMethodSignature.is_cpp_virtual
+  ; is_cpp_final= ms.CMethodSignature.is_cpp_final
   ; is_override= ms.CMethodSignature.is_override
   ; cpp_constructor_is_nothrow= ms.CMethodSignature.cpp_constructor_is_nothrow
   ; is_cpp_move_ctor= ms.CMethodSignature.is_cpp_move_ctor

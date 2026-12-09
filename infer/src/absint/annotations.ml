@@ -93,6 +93,8 @@ let try_acquire_capability = "TryAcquireCapability"
 
 let capability = "Capability"
 
+let cpp_final = "CppFinal"
+
 let scoped_lockable = "ScopedLockable"
 
 let fails_on_true = "fails_on_true"

@@ -62,6 +62,8 @@ type t =
   ; cpp_scalar_indexed_return: (Typ.Name.t * Typ.t) option
         (** capture proof of a scalar subscript reference returned from a whole-record view *)
   ; is_cpp_virtual: bool  (** true if the procedure is a virtual C++ method *)
+  ; is_cpp_final: bool
+        (** true if the C++ method cannot be overridden: it or its class is declared [final] *)
   ; is_override: bool
         (** clang says this method overrides one it inherits: a non-empty [xmdi_overriden_methods]
             in C++, or [omdi_is_overriding] in Objective-C. Hiding a NON-virtual base method is not

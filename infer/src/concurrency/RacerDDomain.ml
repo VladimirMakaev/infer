@@ -669,7 +669,35 @@ module AttributeMapDomain = struct
     add lhs_access_expression rhs_attribute attribute_map
 end
 
-module NeverReturns = AbstractDomain.BooleanAnd
+(** Whether every path to a point has gone through a call that never returns. [Certainly] when that
+    holds whichever implementation each call runs: the code is dead and its accesses are not
+    recorded. [Possibly] when it holds only for the implementation a call names, eg a virtual call
+    or an Objective-C message, which may run one that returns: then, as for a call known not to
+    return before, the state is cut (see [branch_never_returns]) but the accesses that follow are
+    kept, lock state bottom, and a caller holding a lock gives them its own. *)
+module NeverReturns = struct
+  type t = Certainly | Possibly | Returns [@@deriving compare, equal]
+
+  (* [Certainly] < [Possibly] < [Returns]: a path that returns makes the procedure return *)
+  let rank = function Certainly -> 0 | Possibly -> 1 | Returns -> 2
+
+  let leq ~lhs ~rhs = rank lhs <= rank rhs
+
+  let join lhs rhs = if rank lhs >= rank rhs then lhs else rhs
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  let pp fmt = function
+    | Certainly ->
+        F.pp_print_string fmt "certainly"
+    | Possibly ->
+        F.pp_print_string fmt "possibly"
+    | Returns ->
+        F.pp_print_string fmt "false"
+
+
+  let may_not_return = function Certainly | Possibly -> true | Returns -> false
+end
 
 (** Whether the procedure acquires or releases any lock at all. A helper that touches no lock cannot
     have disturbed the lock its callers hold, which is what lets it pass their credit down a chain;
@@ -696,7 +724,7 @@ type t =
 let initial =
   let threads = ThreadsDomain.bottom in
   let locks = LockDomain.initial in
-  let never_returns = false in
+  let never_returns = NeverReturns.Returns in
   let accesses = AccessDomain.empty in
   let ownership = OwnershipDomain.empty in
   let attribute_map = AttributeMapDomain.empty in
@@ -729,7 +757,7 @@ type summary =
 let empty_summary =
   { threads= ThreadsDomain.bottom
   ; locks= LockDomain.initial
-  ; never_returns= false
+  ; never_returns= NeverReturns.Returns
   ; accesses= AccessDomain.bottom
   ; return_ownership= OwnershipAbstractValue.unowned
   ; return_attribute= Attribute.top
@@ -786,6 +814,9 @@ let pp fmt
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
     return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
 
+
+(* code after a call that certainly never returns is never executed: record none of its accesses *)
+let is_dead (astate : t) = NeverReturns.equal astate.never_returns NeverReturns.Certainly
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
   apply_to_first_actual actuals astate ~f:(fun receiver ->
@@ -899,15 +930,19 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
           add_field_accesses prefix_path' access_acc' access_list
   in
   let accesses =
-    List.fold (HilExp.get_access_exprs exp) ~init:astate.accesses ~f:(fun acc access_expr ->
-        let base, accesses = AccessExpression.to_accesses access_expr in
-        add_field_accesses base acc accesses )
+    if is_dead astate then astate.accesses
+    else
+      List.fold (HilExp.get_access_exprs exp) ~init:astate.accesses ~f:(fun acc access_expr ->
+          let base, accesses = AccessExpression.to_accesses access_expr in
+          add_field_accesses base acc accesses )
   in
   {astate with accesses}
 
 
 let add_container_access tenv formals ~is_write ret_base callee_pname actuals loc (astate : t) =
   match accexp_of_first_hilexp actuals with
+  | _ when is_dead astate ->
+      astate
   | None ->
       L.internal_error "Call to %a is marked as a container access, but has no receiver@\n"
         Procname.pp callee_pname ;
@@ -952,17 +987,19 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
       caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
     |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
-  let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
-  {caller_astate with accesses}
+  if is_dead caller_astate then caller_astate
+  else
+    let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
+    {caller_astate with accesses}
 
 
-let branch_never_returns () =
+let branch_never_returns ~certainly () =
   (* Since this branch never returns but the successor node is the exit node as per [preanal.ml],
      we want to avoid changing the post at the exit node. Here we set all components to the appropriate
      identity element, except from those about not returning. *)
   { threads= ThreadsDomain.bottom
   ; locks= LockDomain.bottom
-  ; never_returns= true
+  ; never_returns= (if certainly then NeverReturns.Certainly else NeverReturns.Possibly)
   ; accesses= AccessDomain.bottom
   ; ownership= OwnershipDomain.empty
   ; attribute_map=
@@ -974,10 +1011,19 @@ let branch_never_returns () =
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+    ~call_runs_callee summary ret_access_exp callee_pname actuals loc astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
-  if never_returns then branch_never_returns ()
+  if NeverReturns.may_not_return never_returns then
+    (* the code after the call is certainly dead only if it is already, or if the callee certainly
+       never returns and the call certainly runs it *)
+    let certainly =
+      is_dead astate
+      || (NeverReturns.equal never_returns NeverReturns.Certainly && call_runs_callee ())
+    in
+    branch_never_returns ~certainly ()
   else
+    (* dead code stays dead past a call that returns *)
+    let never_returns = if is_dead astate then NeverReturns.Certainly else NeverReturns.Returns in
     let callee_formals = FormalMap.make callee_proc_attrs in
     let astate =
       add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses

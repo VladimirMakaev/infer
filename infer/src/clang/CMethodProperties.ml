@@ -148,6 +148,26 @@ let is_cpp_virtual method_decl =
       false
 
 
+(** clang keeps [final] as an attribute, of the method or of its class *)
+let is_cpp_final method_decl =
+  let open Clang_ast_t in
+  let has_final_attr decl =
+    List.exists (Clang_ast_proj.get_decl_tuple decl).di_attributes ~f:(function
+      | `FinalAttr _ ->
+          true
+      | _ ->
+          false )
+  in
+  match method_decl with
+  | CXXMethodDecl (di, _, _, _, _)
+  | CXXConversionDecl (di, _, _, _, _)
+  | CXXDestructorDecl (di, _, _, _, _) ->
+      has_final_attr method_decl
+      || CAst_utils.get_decl_opt di.di_parent_pointer |> Option.exists ~f:has_final_attr
+  | _ ->
+      false
+
+
 (* Does this method override one it inherits? Clang has already decided, and asking it is the
    only way to get the answer right: the relation is not recoverable downstream, because it
    depends on declarations a translation unit need not have translated.
