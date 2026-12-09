@@ -238,6 +238,11 @@ val absval_of_int : t -> IntLit.t -> t * Var.t
     is equal to the given integer. If the same integer is queried later on then this module will
     return the same abstract variable. *)
 
+val is_zero_constant : t -> Var.t -> bool
+(** whether [v] is equal to the abstract value of the constant [0] (see [absval_of_int]). Unlike
+    [is_known_zero], this also holds in the formula of a summary, which keeps such equalities only
+    as term equalities. *)
+
 val absval_of_string : t -> string -> t * Var.t
 
 type term

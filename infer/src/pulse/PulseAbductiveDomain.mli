@@ -635,7 +635,8 @@ module Summary : sig
       0) or there is sharing in the heap. Both represent implicit assumptions that the program must
       have made. Sharing of a value that a condition makes equal to a constant is not an assumption:
       the cells are equal to the same constant, and summary creation makes the conditions on that
-      value as latent as the conditions on each of the cells. *)
+      value as latent as the conditions on each of the cells. Neither is an array access at index
+      [0] from a value to itself: the first element of an array is at the address of the array. *)
 
   val reads_global : f:(Pvar.t -> bool) -> summary -> bool
   (** whether the pre reads the contents of a global variable that satisfies [f] *)

@@ -270,7 +270,7 @@ int iterate_copy_of_data_after_scope_ok() {
   return n;
 }
 
-// operator[] is not tied to the modelled buffer
+// the first character is the modelled buffer itself
 char subscript_then_append_bad(std::string& s) {
   const char* p = &s[0];
   s.append(1000, 'x');

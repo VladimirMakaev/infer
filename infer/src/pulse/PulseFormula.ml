@@ -1334,6 +1334,14 @@ let absval_of_int formula i =
       (formula, v)
 
 
+let is_zero_constant formula v =
+  match Formula.get_term_eq formula.phi (Term.of_intlit IntLit.zero) with
+  | Some zero ->
+      Var.equal (get_var_repr formula zero) (get_var_repr formula v)
+  | None ->
+      false
+
+
 let absval_of_string formula s =
   match Formula.get_term_eq formula.phi (String s) with
   | Some v ->

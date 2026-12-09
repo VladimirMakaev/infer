@@ -3082,8 +3082,17 @@ module Summary = struct
         raise_notrace AssumptionDetected )
       else AbstractValue.Set.add addr seen
     in
-    let visit_edge seen (_access, (addr, _history)) = visit_addr seen addr in
-    let visit_binding _addr edges seen = RawMemory.Edges.fold edges ~init:seen ~f:visit_edge in
+    let visit_edge src seen ((access : Access.t), (addr, _history)) =
+      match access with
+      | ArrayAccess (_, index)
+        when AbstractValue.equal addr src && Formula.is_zero_constant astate.path_condition index ->
+          (* the first element of an array is at the address of the array: this edge is pointer
+             arithmetic, not a second path to [src] *)
+          seen
+      | _ ->
+          visit_addr seen addr
+    in
+    let visit_binding src edges seen = RawMemory.Edges.fold edges ~init:seen ~f:(visit_edge src) in
     try
       RawMemory.fold visit_binding (astate.pre :> BaseDomain.t).heap AbstractValue.Set.empty
       |> ignore ;

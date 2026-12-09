@@ -50,4 +50,6 @@ let set_tenv_global_for_testing tenv =
   DLS.set integer_width_key (Some IntegerWidths.java)
 
 
+let set_proc_desc_for_testing proc_desc = DLS.set proc_desc_key (Some proc_desc)
+
 let integer_widths () = DLS.get integer_width_key
