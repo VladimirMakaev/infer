@@ -139,9 +139,10 @@ let join summary1 summary2 =
   {pre_post_list; non_disj; exit_conditions}
 
 
-let exec_summary_of_post_common ({InterproceduralAnalysis.proc_desc} as analysis_data) ~ignore_leaks
-    ~continue_program ~exception_raised specialization path location
-    (exec_astate : ExecutionDomain.t) : _ ExecutionDomain.base_t SatUnsat.t =
+let exec_summary_of_post_common ?(note_escapes = true)
+    ({InterproceduralAnalysis.proc_desc} as analysis_data) ~ignore_leaks ~continue_program
+    ~exception_raised specialization path location (exec_astate : ExecutionDomain.t) :
+    _ ExecutionDomain.base_t SatUnsat.t =
   let summarize (astate : AbductiveDomain.t)
       ~(exec_domain_of_summary : AbductiveDomain.Summary.summary -> 'a ExecutionDomain.base_t)
       ~(is_exceptional_state : bool) : _ ExecutionDomain.base_t SatUnsat.t =
@@ -154,7 +155,7 @@ let exec_summary_of_post_common ({InterproceduralAnalysis.proc_desc} as analysis
     in
     match (summary_result : _ result) with
     | Ok summary ->
-        PulseReport.note_summary_escapes analysis_data summary ;
+        if note_escapes then PulseReport.note_summary_escapes analysis_data summary ;
         exec_domain_of_summary summary
     | Error (`MemoryLeak (summary, astate, allocator, allocation_trace, location)) ->
         PulseReport.report_summary_error analysis_data path
@@ -401,6 +402,17 @@ let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specializati
   { pre_post_list
   ; non_disj= NonDisjDomain.make_summary (Procdesc.get_attributes proc_desc) location non_disj
   ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list }
+
+
+let report_on_posts analysis_data specialization location posts =
+  List.iter posts ~f:(fun (exec_state, path) ->
+      let (_ : _ SatUnsat.t) =
+        exec_summary_of_post_common ~note_escapes:false analysis_data specialization path location
+          exec_state ~ignore_leaks:false
+          ~continue_program:(fun astate -> ContinueProgram astate)
+          ~exception_raised:(fun astate -> ExceptionRaised astate)
+      in
+      () )
 
 
 let mk_objc_self_pvar proc_name = Pvar.mk Mangled.self proc_name

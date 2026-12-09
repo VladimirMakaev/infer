@@ -62,3 +62,11 @@ let get_remaining_disjuncts () = (DLS.get gs).remaining_disjuncts
 
 let set_remaining_disjuncts remaining_disjuncts =
   (DLS.get gs).remaining_disjuncts <- Some remaining_disjuncts
+
+
+let save () =
+  let gs = DLS.get gs in
+  {gs with last_instr= gs.last_instr}
+
+
+let restore saved = DLS.set gs {saved with last_instr= saved.last_instr}

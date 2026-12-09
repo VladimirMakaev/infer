@@ -11,6 +11,10 @@ module L = Logging
 
 type exec_node_schedule_result = ReachedFixPoint | DidNotReachFixPoint
 
+(** raised when the recovery of the loops of a procedure has used up its budget, see
+    [MakeDisjunctiveTransferFunctions.with_loop_recovery] *)
+exception LoopRecoveryBudgetExhausted
+
 module VisitCount : sig
   type t = private int
 
@@ -120,6 +124,64 @@ module type NodeTransferFunctions = sig
 
   val pp_domain : Pp.print_kind -> F.formatter -> Domain.t -> unit
   (** some checkers may want to do custom pretty printing for HTML debug *)
+
+  (** {2 Recovery of the loops that the iteration bound cut off before their exit}
+
+      See {!TransferFunctions.loop_exit_seeding}. The analysis of a procedure runs as usual and only
+      records which loops to recover; the recovery runs afterwards, on a copy of the result where
+      only the states of recovered paths are executed. *)
+
+  val start_loop_recovery_bookkeeping : unit -> unit
+  (** called before the analysis of a procedure *)
+
+  val recover_interrupted_loop :
+       analysis_data
+    -> CFG.t
+    -> head:CFG.Node.t
+    -> component:(CFG.Node.t list * (CFG.Node.t -> bool)) Lazy.t
+    -> post_of:(CFG.Node.t -> Domain.t option)
+    -> pre:Domain.t
+    -> run_iteration:(Domain.t -> CFG.Node.t -> Domain.t option)
+    -> (CFG.Node.t * Domain.t) list
+  (** called when the loop at [head] has just reached its fixpoint during widening, with the current
+      pre of [head]; [component] gives the nodes of the loop and membership in them;
+      [run_iteration pre'] executes the nodes of the loop once from [pre'] at its head, apart from
+      the invariant map, and gives the posts this computes. During the analysis it only records
+      whether to recover the loop and returns [[]]; during the recovery, the result lists states to
+      add to the posts of some nodes of the loop. *)
+
+  val loop_recovery_pending : unit -> bool
+  (** after the analysis of a procedure: whether it recorded loops to recover *)
+
+  val with_loop_recovery : f:(unit -> 'a) -> 'a option
+  (** run [f] as the recovery of the loops of the procedure just analyzed; [None] when it ran out of
+      its budget or of time, in which case nothing it computed is kept *)
+
+  val is_recovering_loops : unit -> bool
+
+  val restrict_to_recovered_paths : old:Domain.t option -> Domain.t -> Domain.t
+  (** during the recovery, what is executed at a node from the pre computed for it, given the pre
+      [old] of the node so far: only the states of recovered paths are new, and the parts of the
+      state that recovered paths do not contribute to stay as in [old] *)
+
+  val keep_parts_of_post_not_recovered : old:Domain.t -> Domain.t -> Domain.t
+  (** the same for the post of a node *)
+end
+
+module NoLoopRecovery = struct
+  let start_loop_recovery_bookkeeping () = ()
+
+  let recover_interrupted_loop _ _ ~head:_ ~component:_ ~post_of:_ ~pre:_ ~run_iteration:_ = []
+
+  let loop_recovery_pending () = false
+
+  let with_loop_recovery ~f:_ = None
+
+  let is_recovering_loops () = false
+
+  let restrict_to_recovered_paths ~old:_ pre = pre
+
+  let keep_parts_of_post_not_recovered ~old:_ post = post
 end
 
 (** most transfer functions will use this simple [Instrs.fold] approach *)
@@ -127,6 +189,8 @@ module SimpleNodeTransferFunctions (T : TransferFunctions.SIL) = struct
   include T
 
   let pp_domain = Pp.escape_xml Domain.pp
+
+  include NoLoopRecovery
 
   let join_all x ~into =
     List.fold x ~init:into ~f:(fun acc astate ->
@@ -150,6 +214,8 @@ module BackwardNodeTransferFunction (T : TransferFunctions) = struct
   include T
 
   let pp_domain = Pp.escape_xml Domain.pp
+
+  include NoLoopRecovery
 
   (*
      In a backward block, each instruction should receive the normal states from is successor instr,
@@ -194,14 +260,21 @@ module DisjunctiveMetadata = struct
      update it whenever a relevant action is taken (eg dropping a disjunct). *)
   let proc_metadata = AnalysisGlobalState.make_dls ~init:(fun () -> empty)
 
+  (* whether the analysis is recovering the loops of the procedure, see
+     [MakeDisjunctiveTransferFunctions.with_loop_recovery]: nothing done then is part of the
+     analysis' own metadata *)
+  let recovering_loops = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
   let add_dropped_disjuncts dropped_disjuncts =
-    Utils.with_dls proc_metadata ~f:(fun proc_metadata ->
-        {proc_metadata with dropped_disjuncts= proc_metadata.dropped_disjuncts + dropped_disjuncts} )
+    if not (DLS.get recovering_loops) then
+      Utils.with_dls proc_metadata ~f:(fun proc_metadata ->
+          {proc_metadata with dropped_disjuncts= proc_metadata.dropped_disjuncts + dropped_disjuncts} )
 
 
   let incr_interrupted_loops () =
-    Utils.with_dls proc_metadata ~f:(fun proc_metadata ->
-        {proc_metadata with interrupted_loops= proc_metadata.interrupted_loops + 1} )
+    if not (DLS.get recovering_loops) then
+      Utils.with_dls proc_metadata ~f:(fun proc_metadata ->
+          {proc_metadata with interrupted_loops= proc_metadata.interrupted_loops + 1} )
 
 
   let record_cfg_stats {dropped_disjuncts; interrupted_loops} =
@@ -227,9 +300,97 @@ struct
     List.exists disjs ~f:(fun disj' -> leq ~lhs:disj ~rhs:disj')
 
 
+  (* Loop exit seeds, see [TransferFunctions.loop_exit_seeding]. A seed and the disjuncts computed
+     from it come after every other disjunct at each disjunct limit, so that they only ever use
+     room the other disjuncts leave; one that does not fit is dropped as if it had never existed:
+     it is neither counted nor remembered as a dropped disjunct. Seeds do not contribute to the
+     non-disjunctive state either. Until a procedure has a seed, and for every analysis but the
+     ones that ask for seeds, every function below behaves exactly as it does without the hook. *)
+  let is_seed disj = match T.loop_exit_seeding with Some {is_seed} -> is_seed disj | None -> false
+
+  (* whether the analysis of the current procedure has started a seed *)
+  let procedure_has_seeds = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
+  let has_seed disjs = DLS.get procedure_has_seeds && List.exists disjs ~f:is_seed
+
+  let non_seeds disjs = if has_seed disjs then List.filter disjs ~f:(Fn.non is_seed) else disjs
+
   let add_dropped_disjuncts dropped non_disj =
+    let dropped = non_seeds dropped in
     DisjunctiveMetadata.add_dropped_disjuncts (List.length dropped) ;
     T.remember_dropped_disjuncts dropped non_disj
+
+
+  (** with seeds last, in the order in which the disjuncts of a pre are executed *)
+  let baseline_first disjs =
+    if has_seed disjs then
+      let seeds, others = List.partition_tf disjs ~f:is_seed in
+      others @ seeds
+    else disjs
+
+
+  let count_non_seeds disjs = List.length (non_seeds disjs)
+
+  (* the pre of the loop head that last reached the iteration bound, and the state that reached it
+     then; set by [Domain.widen] and consumed by [recover_interrupted_loop] right after *)
+  let interruption :
+      ((T.DisjDomain.t list * T.NonDisjDomain.t) * (T.DisjDomain.t list * T.NonDisjDomain.t)) option
+      DLS.key =
+    AnalysisGlobalState.make_dls ~init:(fun () -> None)
+
+
+  (* The bookkeeping of the recovery of the loops of the current procedure, reset before each
+     analysis of a procedure and saved and restored around the analysis of another procedure. *)
+
+  (* the loop heads whose exit recovery has been decided *)
+  let decided_loop_heads = AnalysisGlobalState.make_dls ~init:(fun () -> CFG.Node.IdSet.empty)
+
+  (* the loops to recover, with their seeds and exits, as decided during the analysis *)
+  let loops_to_recover :
+      (CFG.Node.id * (T.DisjDomain.t * (CFG.Node.t * CFG.Node.t) list)) list DLS.key =
+    AnalysisGlobalState.make_dls ~init:(fun () -> [])
+
+
+  (* whether a seed is being taken through the extra iterations of its loop: no other loop is
+     recovered then *)
+  let in_extra_iterations = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
+  (* the work done by the analysis of the procedure and by the recovery of its loops, in transfers
+     weighted by the number of states they give, see [charge_transfer] *)
+  let analysis_work = AnalysisGlobalState.make_dls ~init:(fun () -> 0)
+
+  let recovery_work = AnalysisGlobalState.make_dls ~init:(fun () -> 0)
+
+  let recovery_budget = AnalysisGlobalState.make_dls ~init:(fun () -> 0)
+
+  let is_recovering_loops () = DLS.get DisjunctiveMetadata.recovering_loops
+
+  let start_loop_recovery_bookkeeping () =
+    if Option.is_some T.loop_exit_seeding then (
+      DLS.set procedure_has_seeds false ;
+      DLS.set interruption None ;
+      DLS.set decided_loop_heads CFG.Node.IdSet.empty ;
+      DLS.set loops_to_recover [] ;
+      DLS.set in_extra_iterations false ;
+      DLS.set analysis_work 0 ;
+      DLS.set recovery_work 0 ;
+      DLS.set recovery_budget 0 ;
+      DLS.set DisjunctiveMetadata.recovering_loops false )
+
+
+  let charge_recovery cost =
+    let spent = DLS.get recovery_work + cost in
+    DLS.set recovery_work spent ;
+    if spent > DLS.get recovery_budget then raise LoopRecoveryBudgetExhausted
+
+
+  (** A transfer that gives [n] states costs [1 + n]: applying a callee's summary costs more when it
+      has more cases. Repeated visits of a node are charged each time. *)
+  let charge_transfer disjuncts =
+    if Option.is_some T.loop_exit_seeding then
+      let cost = 1 + List.length disjuncts in
+      if is_recovering_loops () then charge_recovery cost
+      else DLS.set analysis_work (DLS.get analysis_work + cost)
 
 
   module Domain = struct
@@ -275,9 +436,7 @@ struct
       (kept, dropped, min length n)
 
 
-    (** Ignore states in [lhs] that are over-approximated in [rhs] according to [leq] and
-        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. *)
-    let join_up_to_with_leq ~limit leq ~into:lhs rhs =
+    let join_up_to_with_leq_no_seeds ~limit leq ~into:lhs rhs =
       let lhs, dropped_from_lhs, lhs_length = length_and_cap_to_limit limit lhs in
       if phys_equal lhs rhs || lhs_length >= limit then (lhs, lhs_length, dropped_from_lhs)
       else
@@ -286,6 +445,25 @@ struct
           append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
         in
         (kept, kept_length, dropped_from_lhs @ dropped)
+
+
+    (** Ignore states in [lhs] that are over-approximated in [rhs] according to [leq] and
+        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. Loop
+        exit seeds only fill the room the other disjuncts of [lhs] and [rhs] leave, and are not part
+        of the dropped disjuncts returned. *)
+    let join_up_to_with_leq ~limit leq ~into:lhs rhs =
+      if not (has_seed lhs || has_seed rhs) then
+        join_up_to_with_leq_no_seeds ~limit leq ~into:lhs rhs
+      else
+        let lhs_seeds, lhs_others = List.partition_tf lhs ~f:is_seed in
+        let rhs_seeds, rhs_others = List.partition_tf rhs ~f:is_seed in
+        let others, _, dropped =
+          join_up_to_with_leq_no_seeds ~limit leq ~into:lhs_others rhs_others
+        in
+        let kept, kept_length, _dropped_seeds =
+          join_up_to_with_leq_no_seeds ~limit leq ~into:others (rhs_seeds @ lhs_seeds)
+        in
+        (kept, kept_length, dropped)
 
 
     let join_up_to ~limit ~into:lhs rhs =
@@ -334,6 +512,7 @@ struct
       else if num_iters > max_iter then (
         L.d_printfln "Iteration %d is greater than max iter %d, stopping." num_iters max_iter ;
         DisjunctiveMetadata.incr_interrupted_loops () ;
+        if Option.is_some T.loop_exit_seeding then DLS.set interruption (Some (prev, next)) ;
         prev )
       else
         let into = fst prev in
@@ -370,30 +549,53 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
-    let rec join_hd res nd res_n to_join =
+    let rec join_hd ~remember_dropped res nd res_n to_join =
       if res_n >= disjunct_limit then
         let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
+          if remember_dropped then
+            Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
+                DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+                T.remember_dropped_disjuncts disjuncts nd )
+          else nd
         in
-        (res, nd)
+        (res, nd, res_n)
       else
         match Fqueue.dequeue to_join with
         | None ->
-            (res, nd)
+            (res, nd, res_n)
         | Some ([], to_join) ->
-            join_hd res nd res_n to_join
+            join_hd ~remember_dropped res nd res_n to_join
         | Some (hd :: tl, to_join) ->
             let res, res_n =
               if has_geq_disj ~leq ~than:hd res then (res, res_n) else (hd :: res, res_n + 1)
             in
-            join_hd res nd res_n (Fqueue.enqueue to_join tl)
+            join_hd ~remember_dropped res nd res_n (Fqueue.enqueue to_join tl)
     in
-    let to_join =
-      List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
+    let to_join ~f =
+      List.map astates ~f:(fun (disjuncts, _) -> List.rev (f disjuncts)) |> Fqueue.of_list
     in
-    join_hd disjs_into nd_into (List.length disjs_into) to_join
+    if not (has_seed disjs_into || List.exists astates ~f:(fun (disjuncts, _) -> has_seed disjuncts))
+    then
+      let res, nd, _ =
+        join_hd ~remember_dropped:true disjs_into nd_into (List.length disjs_into)
+          (to_join ~f:Fn.id)
+      in
+      (res, nd)
+    else
+      (* the same join over the disjuncts that do not come from loop exit seeds, then the seeds in
+         whatever room is left *)
+      let seeds_into, others_into = List.partition_tf disjs_into ~f:is_seed in
+      let res, nd, res_n =
+        join_hd ~remember_dropped:true others_into nd_into (List.length others_into)
+          (to_join ~f:(List.filter ~f:(Fn.non is_seed)))
+      in
+      let seeds =
+        List.rev seeds_into
+        :: List.map astates ~f:(fun (disjuncts, _) -> List.rev (List.filter disjuncts ~f:is_seed))
+        |> Fqueue.of_list
+      in
+      let res, nd, _ = join_hd ~remember_dropped:false res nd res_n seeds in
+      (res, nd)
 
 
   let join_all astates ~into =
@@ -420,14 +622,16 @@ struct
 
   let filter_disjuncts ~f ((l, nd) : Domain.t) =
     let filtered = List.filter l ~f in
+    (* loop exit seeds do not decide what becomes of [nd] *)
+    let others = non_seeds l in
     if
-      List.is_empty filtered
+      List.is_empty (non_seeds filtered)
       &&
       (* TODO(non-disj): once [nd] detects unreachability accurately we can replace the last
             condition with something like [not (T.NonDisjDomain.is_executable nd)] that tests if we
             can carry on executing using the non-disjunctive state *)
-      not (no_disjunct_carries_on l)
-    then ([], T.NonDisjDomain.bottom)
+      not (no_disjunct_carries_on others)
+    then (filtered, T.NonDisjDomain.bottom)
     else (filtered, nd)
 
 
@@ -449,7 +653,9 @@ struct
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
     let nb_pre = List.length pre_disjuncts in
     let (disjuncts, non_disj_astates), dropped, _, _ =
-      List.foldi (List.rev pre_disjuncts)
+      (* loop exit seeds last, so that they only get the budget the other disjuncts leave *)
+      List.foldi
+        (baseline_first (List.rev pre_disjuncts))
         ~init:(([], []), [], 0, 0)
         ~f:(fun
             i
@@ -472,6 +678,7 @@ struct
                 let disjuncts', non_disj' =
                   T.exec_instr ~limit (pre_disjunct, pre_non_disj) analysis_data node instr
                 in
+                charge_transfer disjuncts' ;
                 ( if Config.write_html then
                     let n = List.length disjuncts' in
                     L.d_printfln "@[Got %d disjunct%s back@]" n (if Int.equal n 1 then "" else "s")
@@ -480,11 +687,14 @@ struct
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                let non_disj_astates =
+                  if is_seed pre_disjunct then non_disj_astates else non_disj' :: non_disj_astates
+                in
+                ((post_disj', non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
-      if no_disjunct_carries_on disjuncts then post_non_disj
+      if no_disjunct_carries_on (non_seeds disjuncts) then post_non_disj
       else List.fold ~init:post_non_disj ~f:T.NonDisjDomain.join non_disj_astates
     in
     let non_disj = add_dropped_disjuncts dropped non_disj in
@@ -509,7 +719,8 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
+    (* loop exit seeds already in the post do not reduce the budget of the other disjuncts *)
+    let limit = disjunct_limit - count_non_seeds (fst current_post) in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
@@ -519,13 +730,15 @@ struct
     in
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in
+    (* loop exit seeds do not decide what becomes of the non-disjunctive state *)
+    let disjuncts_for_non_disj = non_seeds disjuncts in
     let non_disjunct =
       if
         Config.pulse_prevent_non_disj_top
-        || List.exists disjuncts ~f:T.DisjDomain.is_executable
-        || no_disjunct_carries_on disjuncts
+        || List.exists disjuncts_for_non_disj ~f:T.DisjDomain.is_executable
+        || no_disjunct_carries_on disjuncts_for_non_disj
       then
-        if not (List.is_empty old_pre) then
+        if not (List.is_empty (non_seeds old_pre)) then
           (* HACK: When we drop disjuncts due to the disjunct limit, we may lose some information on
              the non-disjunctive abstract state, i.e. [pre_non_disj], which can result in false
              positives.  To mitigate the issue, join [pre_non_disj] when dropping disjuncts even
@@ -539,9 +752,174 @@ struct
            is fine for disjunctive abstract states, it is not for non-disjunctive abstract state,
            e.g. the unnecessary copy checker since it may miss some modifications of copied values.
            To mitigate the issue, return top when all disjuncts are non-executable. *)
-        T.non_disj_of_non_executable disjuncts non_disj_astates
+        T.non_disj_of_non_executable disjuncts_for_non_disj non_disj_astates
     in
     (disjuncts, non_disjunct)
+
+
+  let disjuncts_of post_of node = Option.value_map (post_of node) ~default:[] ~f:fst
+
+  (** At most one decision per loop head and procedure analysis. The head must have just reached the
+      iteration bound ([interruption] holds the pre it kept, which is still its pre) while some
+      state that reached it was new. Gives the seed and the exits of the loop. *)
+  let decide_loop_recovery analysis_data cfg ~head ~component ~post_of ~pre =
+    let interrupted = DLS.get interruption in
+    DLS.set interruption None ;
+    match (T.loop_exit_seeding, interrupted) with
+    | Some {start}, Some (prev, next) when phys_equal prev pre ->
+        let head_id = CFG.Node.id head in
+        let decided = DLS.get decided_loop_heads in
+        if CFG.Node.IdSet.mem head_id decided || use_balanced_disjunct_strategy () then None
+        else (
+          DLS.set decided_loop_heads (CFG.Node.IdSet.add head_id decided) ;
+          let component, in_component = Lazy.force component in
+          let rejected =
+            lazy
+              (List.filter (fst next) ~f:(fun disj ->
+                   not (has_geq_disj ~leq:T.DisjDomain.leq ~than:disj (fst pre)) ) )
+          in
+          let exits =
+            List.concat_map component ~f:(fun node ->
+                CFG.fold_normal_succs cfg node ~init:[] ~f:(fun exits succ ->
+                    if in_component succ then exits else (node, succ) :: exits )
+                |> List.rev )
+          in
+          start analysis_data ~loop_nodes:component ~exits ~post_of:(disjuncts_of post_of) ~rejected
+          |> Option.map ~f:(fun seed -> (seed, exits)) )
+    | _ ->
+        None
+
+
+  (** The seed goes through at most [max_extra_iterations] iterations of the loop, one state at a
+      time; the states it brings to an edge leaving the loop are returned with the source of that
+      edge. No other loop is recovered in the meantime. *)
+  let run_extra_iterations analysis_data cfg ~head ~component ~pre ~run_iteration ~exits seed =
+    match T.loop_exit_seeding with
+    | None ->
+        []
+    | Some {continue_with; leaves; max_extra_iterations} ->
+        L.d_printfln "Taking a loop exit seed past the bound of loop head %a" CFG.Node.pp_id
+          (CFG.Node.id head) ;
+        DLS.set procedure_has_seeds true ;
+        let nodes, in_component = Lazy.force component in
+        let back_edge_sources =
+          CFG.fold_normal_preds cfg head ~init:[] ~f:(fun sources pred ->
+              if in_component pred then pred :: sources else sources )
+        in
+        let rec iterate iteration state leaving =
+          if iteration > max_extra_iterations then leaving
+          else
+            (* setting up an iteration and testing its exits is work too *)
+            let () = charge_recovery (List.length nodes) in
+            let post_of = run_iteration ([state], snd pre) in
+            let leaving =
+              List.fold exits ~init:leaving ~f:(fun leaving (source, target) ->
+                  match
+                    List.filter (disjuncts_of post_of source) ~f:(fun disj ->
+                        is_seed disj
+                        &&
+                        ( charge_recovery 1 ;
+                          leaves analysis_data target disj ) )
+                  with
+                  | [] ->
+                      leaving
+                  | states ->
+                      (source, states) :: leaving )
+            in
+            let back = List.concat_map back_edge_sources ~f:(disjuncts_of post_of) in
+            match continue_with (List.filter back ~f:is_seed) with
+            | None ->
+                leaving
+            | Some state ->
+                iterate (iteration + 1) state leaving
+        in
+        DLS.set in_extra_iterations true ;
+        Exception.try_finally
+          ~f:(fun () -> iterate 1 seed [])
+          ~finally:(fun () -> DLS.set in_extra_iterations false)
+        |> List.rev_map ~f:(fun (source, states) -> (source, (states, T.NonDisjDomain.bottom)))
+
+
+  (** During the analysis, only record the loops to recover. During the recovery, run the loop
+      recorded for [head], or else one that only recovered paths have taken to the bound. *)
+  let recover_interrupted_loop analysis_data cfg ~head ~component ~post_of ~pre ~run_iteration =
+    if Option.is_none T.loop_exit_seeding || DLS.get in_extra_iterations then (
+      DLS.set interruption None ;
+      [] )
+    else if not (is_recovering_loops ()) then (
+      decide_loop_recovery analysis_data cfg ~head ~component ~post_of ~pre
+      |> Option.iter ~f:(fun seed_and_exits ->
+          DLS.set loops_to_recover ((CFG.Node.id head, seed_and_exits) :: DLS.get loops_to_recover) ) ;
+      [] )
+    else
+      let head_id = CFG.Node.id head in
+      let recorded, others =
+        List.partition_tf (DLS.get loops_to_recover) ~f:(fun (id, _) ->
+            CFG.Node.equal_id id head_id )
+      in
+      let to_run =
+        match recorded with
+        | (_, seed_and_exits) :: _ ->
+            DLS.set loops_to_recover others ;
+            DLS.set interruption None ;
+            Some seed_and_exits
+        | [] ->
+            decide_loop_recovery analysis_data cfg ~head ~component ~post_of ~pre
+      in
+      match to_run with
+      | None ->
+          []
+      | Some (seed, exits) ->
+          run_extra_iterations analysis_data cfg ~head ~component ~pre ~run_iteration ~exits seed
+
+
+  let loop_recovery_pending () = not (List.is_empty (DLS.get loops_to_recover))
+
+  (** The recovery may do as much work as the analysis of the procedure did, and at least
+      [recovery_work_floor]. Running out of it, or of the time of the procedure, drops what the
+      recovery computed and nothing else. *)
+  let with_loop_recovery ~f =
+    match T.loop_exit_seeding with
+    | None ->
+        None
+    | Some {recovery_work_floor} -> (
+        (* what the analysis left there, such as its last node, is what it left *)
+        let analysis_state = AnalysisState.save () in
+        DLS.set DisjunctiveMetadata.recovering_loops true ;
+        DLS.set recovery_work 0 ;
+        DLS.set recovery_budget (max recovery_work_floor (DLS.get analysis_work)) ;
+        match
+          Exception.try_finally ~f ~finally:(fun () ->
+              DLS.set DisjunctiveMetadata.recovering_loops false ;
+              DLS.set in_extra_iterations false ;
+              AnalysisState.restore analysis_state )
+        with
+        | result ->
+            Some result
+        | exception LoopRecoveryBudgetExhausted ->
+            L.d_printfln "The recovery of the loops ran out of its budget of %d"
+              (DLS.get recovery_budget) ;
+            None
+        | exception Timer.Timeout _ ->
+            L.d_printfln "The recovery of the loops ran out of time" ;
+            None )
+
+
+  let restrict_to_recovered_paths ~old (disjuncts, non_disj) =
+    let seeds = List.filter disjuncts ~f:is_seed in
+    match old with
+    | None ->
+        (seeds, non_disj)
+    | Some (old_disjuncts, old_non_disj) ->
+        let new_seeds =
+          List.filter seeds ~f:(fun disj ->
+              not (List.mem ~equal:T.DisjDomain.equal_fast old_disjuncts disj) )
+        in
+        (new_seeds @ old_disjuncts, old_non_disj)
+
+
+  let keep_parts_of_post_not_recovered ~old:(_, old_non_disj) (disjuncts, _) =
+    (disjuncts, old_non_disj)
 
 
   let pp_session_name node f = T.pp_session_name node f
@@ -659,6 +1037,7 @@ module AbstractInterpreterCommon (TransferFunctions : NodeTransferFunctions) = s
           | RecursiveCycleException.RecursiveCycle _
           | RestartSchedulerException.ProcnameAlreadyLocked _
           | MissingDependencyException.MissingDependencyException
+          | LoopRecoveryBudgetExhausted
           | Timer.Timeout _
           | Timer.TotalTimeout _ ->
               (* this isn't an error; don't log it *)
@@ -680,8 +1059,23 @@ module AbstractInterpreterCommon (TransferFunctions : NodeTransferFunctions) = s
      So, as of now, the termination of narrowing is not guaranteed in general. *)
   let exec_node ~pp_instr analysis_data node ~is_loop_head ~is_narrowing astate_pre inv_map =
     let node_id = Node.id node in
+    let recovering = TransferFunctions.is_recovering_loops () in
+    let astate_pre =
+      if recovering then
+        TransferFunctions.restrict_to_recovered_paths
+          ~old:(InvariantMap.find_opt node_id inv_map |> Option.map ~f:State.pre)
+          astate_pre
+      else astate_pre
+    in
     let update_inv_map inv_map new_pre old_state_opt =
       let new_post = exec_node_instrs old_state_opt ~pp_instr analysis_data node new_pre in
+      let new_post =
+        match old_state_opt with
+        | Some {State.post= old_post} when recovering ->
+            TransferFunctions.keep_parts_of_post_not_recovered ~old:old_post new_post
+        | _ ->
+            new_post
+      in
       let new_visit_count =
         match old_state_opt with
         | None ->
@@ -882,9 +1276,69 @@ module MakeWTONode (TransferFunctions : NodeTransferFunctions) = struct
     | inv_map, ReachedFixPoint ->
         if is_narrowing && is_first_visit then
           exec_wto_rest ~pp_instr cfg proc_data inv_map head ~mode ~is_first_visit rest
+        else if is_loop_head && not is_narrowing then
+          recover_interrupted_loop ~pp_instr cfg proc_data inv_map head rest
         else inv_map
     | inv_map, DidNotReachFixPoint ->
         exec_wto_rest ~pp_instr cfg proc_data inv_map head ~mode ~is_first_visit rest
+
+
+  (** see [NodeTransferFunctions.recover_interrupted_loop]: an extra iteration runs the loop's nodes
+      on a copy of [inv_map] where none of them has a state yet, and the states it returns join the
+      posts of [inv_map] *)
+  and recover_interrupted_loop ~pp_instr cfg proc_data inv_map head rest =
+    match InvariantMap.find_opt (Node.id head) inv_map with
+    | None ->
+        inv_map
+    | Some head_state ->
+        let component =
+          lazy
+            (let nodes =
+               head
+               :: List.rev
+                    (WeakTopologicalOrder.Partition.fold_nodes rest ~init:[] ~f:(Fn.flip List.cons))
+             in
+             let ids =
+               List.fold nodes ~init:Node.IdSet.empty ~f:(fun ids node ->
+                   Node.IdSet.add (Node.id node) ids )
+             in
+             (nodes, fun node -> Node.IdSet.mem (Node.id node) ids) )
+        in
+        let run_iteration pre =
+          let scratch =
+            List.fold
+              (fst (Lazy.force component))
+              ~init:inv_map
+              ~f:(fun scratch node -> InvariantMap.remove (Node.id node) scratch)
+          in
+          let post =
+            AnalysisCallbacks.html_debug_new_node_session (Node.underlying_node head)
+              ~kind:`ExecNode ~pp_name:(TransferFunctions.pp_session_name head) ~f:(fun () ->
+                exec_node_instrs None ~pp_instr proc_data head pre )
+          in
+          let scratch =
+            InvariantMap.add (Node.id head)
+              {State.pre; post; visit_count= VisitCount.first_time}
+              scratch
+          in
+          let scratch =
+            exec_wto_partition ~pp_instr cfg proc_data ~mode:Widen ~is_first_visit:true scratch rest
+          in
+          fun node -> extract_post (Node.id node) scratch
+        in
+        TransferFunctions.recover_interrupted_loop proc_data cfg ~head ~component
+          ~post_of:(fun node -> extract_post (Node.id node) inv_map)
+          ~pre:head_state.State.pre ~run_iteration
+        |> List.fold ~init:inv_map ~f:(fun inv_map (source, states) ->
+            match InvariantMap.find_opt (Node.id source) inv_map with
+            | None ->
+                inv_map
+            | Some source_state ->
+                let post =
+                  TransferFunctions.join_all [states] ~into:(Some source_state.State.post)
+                  |> Option.value ~default:source_state.State.post
+                in
+                InvariantMap.add (Node.id source) {source_state with State.post} inv_map )
 
 
   and exec_wto_rest ~pp_instr cfg proc_data inv_map head ~mode ~is_first_visit rest =
@@ -945,6 +1399,7 @@ module MakeWTONode (TransferFunctions : NodeTransferFunctions) = struct
       | Component _ ->
           L.(die InternalError) "Did not expect the start node to be part of a loop"
     in
+    TransferFunctions.start_loop_recovery_bookkeeping () ;
     if do_narrowing then exec_cfg ~mode:WidenThenNarrow InvariantMap.empty |> exec_cfg ~mode:Narrow
     else exec_cfg ~mode:Widen InvariantMap.empty
 
@@ -954,6 +1409,25 @@ module MakeWTONode (TransferFunctions : NodeTransferFunctions) = struct
   let exec_pdesc ?(do_narrowing = false) = make_exec_pdesc ~exec_cfg_internal ~do_narrowing
 
   let compute_post ?(do_narrowing = false) = make_compute_post ~exec_cfg_internal ~do_narrowing
+
+  (** see [NodeTransferFunctions.with_loop_recovery]: the procedure is gone through again from
+      [inv_map], the result of its analysis, where only the states of recovered paths are executed;
+      the loops recorded during the analysis are recovered when their head is reached *)
+  let recover_loops ~pp_instr cfg proc_data inv_map =
+    if not (TransferFunctions.loop_recovery_pending ()) then None
+    else
+      TransferFunctions.with_loop_recovery ~f:(fun () ->
+          let inv_map =
+            InvariantMap.map
+              (fun state -> {state with State.visit_count= VisitCount.first_time})
+              inv_map
+          in
+          match CFG.wto cfg with
+          | Node {next} ->
+              exec_wto_partition ~pp_instr cfg proc_data ~mode:Widen ~is_first_visit:true inv_map
+                next
+          | Empty | Component _ ->
+              inv_map )
 end
 
 module MakeWTO (T : TransferFunctions.SIL) = MakeWTONode (SimpleNodeTransferFunctions (T))
@@ -964,6 +1438,14 @@ module MakeDisjunctive
 struct
   module DisjunctiveTransferFunctions = MakeDisjunctiveTransferFunctions (T) (DConfig)
   include MakeWTONode (DisjunctiveTransferFunctions)
+
+  let exec_pdesc_recovering_loops analysis_data ~initial proc_desc =
+    let cfg = CFG.from_pdesc proc_desc in
+    let inv_map =
+      exec_cfg_internal ~pp_instr:pp_sil_instr cfg analysis_data ~do_narrowing:false ~initial
+    in
+    (inv_map, recover_loops ~pp_instr:pp_sil_instr cfg analysis_data inv_map)
+
 
   let get_cfg_metadata () =
     let metadata = DLS.get DisjunctiveMetadata.proc_metadata in

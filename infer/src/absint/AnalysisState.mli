@@ -38,3 +38,10 @@ val set_active_loops : Procdesc.IdSet.t -> unit
 
 val set_active_loop : Procdesc.Node.id -> unit
 (** Declare an other active loop header *)
+
+type t
+
+val save : unit -> t
+(** a copy of the whole state, for [restore] *)
+
+val restore : t -> unit

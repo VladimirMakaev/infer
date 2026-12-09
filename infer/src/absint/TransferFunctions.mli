@@ -62,6 +62,41 @@ module type DisjunctiveConfig = sig
   val widen_policy : widen_policy_t
 end
 
+(** Recovery of the exit of a loop that [UnderApproximateAfterNumIterations] cut before any state
+    could leave it. When a loop head reaches the iteration bound while it still receives new states,
+    [start] may pick one of the states kept out, the seed. This is asked at most once per loop head
+    in the analysis of a procedure, and the analysis itself goes on unchanged. Once it is complete,
+    the recovery goes through the procedure again, executing only the seeds and the states computed
+    from them: at the head of its loop, a seed goes on through the loop, one state per extra
+    iteration, for at most [max_extra_iterations] iterations; the states it reaches on an edge
+    leaving the loop are added to the post of that edge's source and carry on from there. A loop
+    that only these states take to the bound is asked about then. The recovery may execute as many
+    transfers as the analysis did, and at least [recovery_work_floor]; when it runs out of that or
+    of time, the result of the analysis is kept and the recovery is dropped. *)
+type ('disjunct, 'analysis_data, 'node) loop_exit_seeding =
+  { start:
+         'analysis_data
+      -> loop_nodes:'node list
+      -> exits:('node * 'node) list
+      -> post_of:('node -> 'disjunct list)
+      -> rejected:'disjunct list Lazy.t
+      -> 'disjunct option
+        (** [loop_nodes] are the nodes of the loop, its head first; [exits] the normal edges from a
+            node of the loop to a node outside it; [post_of] the disjuncts currently in the post of
+            a node; [rejected] the disjuncts that reached the head at this iteration and were kept
+            out of it, most recent first *)
+  ; continue_with: 'disjunct list -> 'disjunct option
+        (** the state to take into the next extra iteration, among those coming back to the head at
+            the end of one *)
+  ; leaves: 'analysis_data -> 'node -> 'disjunct -> bool
+        (** whether a disjunct of the post of an exit edge's source can go into its target *)
+  ; is_seed: 'disjunct -> bool
+        (** whether a disjunct is a seed or was computed from one: such a disjunct never takes the
+            place of another one at the disjunct limit, is the first one dropped there, and does not
+            contribute to the non-disjunctive state *)
+  ; max_extra_iterations: int
+  ; recovery_work_floor: int }
+
 module type DisjReady = sig
   module CFG : ProcCfg.S
 
@@ -87,6 +122,9 @@ module type DisjReady = sig
   val non_disj_of_non_executable : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
   (** the non-disjunctive state after a node where none of the given disjuncts is executable, given
       the one computed for that node; usually [NonDisjDomain.top] *)
+
+  val loop_exit_seeding : (DisjDomain.t, analysis_data, CFG.Node.t) loop_exit_seeding option
+  (** [None] keeps the iteration bound as it is *)
 
   val pp_session_name : CFG.Node.t -> Format.formatter -> unit
 

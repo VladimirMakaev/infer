@@ -2924,6 +2924,16 @@ module PulseTransferFunctions = struct
     else NonDisjDomain.top
 
 
+  let loop_exit_seeding =
+    Some
+      { TransferFunctions.start= PulseLoopExitSeed.start
+      ; continue_with= PulseLoopExitSeed.continue_with
+      ; leaves= PulseLoopExitSeed.leaves
+      ; is_seed= PulseLoopExitSeed.is_seed
+      ; max_extra_iterations= PulseLoopExitSeed.max_extra_iterations
+      ; recovery_work_floor= PulseLoopExitSeed.recovery_work_floor }
+
+
   let pp_session_name _node fmt = F.fprintf fmt "Pulse%t" pp_space_specialization
 
   let pp_disjunct kind fmt (exec_astate, path) =
@@ -3307,12 +3317,20 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
         in
         (initial_disjuncts, initial_non_disj) )
   in
-  let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
+  let invariant_map, recovered_map =
+    DisjunctiveAnalyzer.exec_pdesc_recovering_loops analysis_data ~initial proc_desc
+  in
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+  let recovered_posts node =
+    Option.bind recovered_map ~f:(fun recovered_map ->
+        DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id node) recovered_map )
+    |> Option.value_map ~default:[] ~f:(fun (posts, _) ->
+        List.filter posts ~f:PulseLoopExitSeed.is_seed )
+  in
   let has_0_continue_program {PulseSummary.pre_post_list} =
     let f one_result = match one_result with ContinueProgram _astate -> false | _ -> true in
     List.for_all pre_post_list ~f
@@ -3327,15 +3345,28 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
              Forget path contexts on the way, we don't propagate them across functions *)
           exit_function limit analysis_data node_loc posts non_disj_astate
         in
-        let posts =
+        let to_exceptional posts =
           if convert_normal_to_exceptional then
             List.map posts ~f:(fun ((exec_state, path) as post) ->
                 match exec_state with ContinueProgram x -> (ExceptionRaised x, path) | _ -> post )
           else posts
         in
+        let posts = to_exceptional posts in
         let summary =
           PulseSummary.of_posts analysis_data specialization node_loc posts non_disj_astate
         in
+        (* the recovered paths of the loops that the iteration bound cut off get the same reports as
+           the others at the end of the procedure, such as the leaks found then, but stay out of the
+           summary: callers see what they would see without them *)
+        ( match recovered_posts node with
+        | [] ->
+            ()
+        | recovered_posts ->
+            let recovered_posts, _non_disj =
+              exit_function limit analysis_data node_loc recovered_posts non_disj_astate
+            in
+            PulseSummary.report_on_posts analysis_data specialization node_loc
+              (to_exceptional recovered_posts) ) ;
         let is_exit_node =
           Procdesc.Node.equal_id node_id (Procdesc.Node.get_id (Procdesc.get_exit_node proc_desc))
         in

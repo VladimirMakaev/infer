@@ -97,6 +97,16 @@ module MakeDisjunctive
        and module TransferFunctions.CFG = T.CFG
        and type TransferFunctions.Domain.t = T.DisjDomain.t list * T.NonDisjDomain.t
 
+  val exec_pdesc_recovering_loops :
+       T.analysis_data
+    -> initial:TransferFunctions.Domain.t
+    -> Procdesc.t
+    -> invariant_map * invariant_map option
+  (** [exec_pdesc], then the recovery of the loops that the iteration bound cut off before any state
+      could leave them, see {!TransferFunctions.loop_exit_seeding}. The first map is the result of
+      [exec_pdesc]. The second one, when the recovery completed within its budget, is the same with
+      the states of the recovered paths added. *)
+
   val get_cfg_metadata : unit -> DisjunctiveMetadata.t
   (** return CFG-wide metadata about the analysis *)
 end

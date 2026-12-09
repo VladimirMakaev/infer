@@ -47,6 +47,20 @@ module type DisjunctiveConfig = sig
   val widen_policy : widen_policy_t
 end
 
+type ('disjunct, 'analysis_data, 'node) loop_exit_seeding =
+  { start:
+         'analysis_data
+      -> loop_nodes:'node list
+      -> exits:('node * 'node) list
+      -> post_of:('node -> 'disjunct list)
+      -> rejected:'disjunct list Lazy.t
+      -> 'disjunct option
+  ; continue_with: 'disjunct list -> 'disjunct option
+  ; leaves: 'analysis_data -> 'node -> 'disjunct -> bool
+  ; is_seed: 'disjunct -> bool
+  ; max_extra_iterations: int
+  ; recovery_work_floor: int }
+
 module type DisjReady = sig
   module CFG : ProcCfg.S
 
@@ -70,6 +84,8 @@ module type DisjReady = sig
   val remember_dropped_disjuncts : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 
   val non_disj_of_non_executable : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+
+  val loop_exit_seeding : (DisjDomain.t, analysis_data, CFG.Node.t) loop_exit_seeding option
 
   val pp_session_name : CFG.Node.t -> Format.formatter -> unit
 

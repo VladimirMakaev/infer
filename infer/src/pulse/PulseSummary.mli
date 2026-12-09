@@ -46,6 +46,15 @@ val of_posts :
   -> NonDisjDomain.t
   -> summary
 
+val report_on_posts :
+     t InterproceduralAnalysis.t
+  -> Specialization.Pulse.t option
+  -> Location.t
+  -> (ExecutionDomain.t * PathContext.t) list
+  -> unit
+(** the issues that {!of_posts} reports on [posts], such as leaks at the end of the procedure,
+    without making a summary of them *)
+
 val add_disjunctive_pre_post : ExecutionDomain.summary -> summary -> summary
 
 val empty : summary
