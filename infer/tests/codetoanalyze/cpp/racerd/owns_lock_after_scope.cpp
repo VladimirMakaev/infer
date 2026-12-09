@@ -56,7 +56,7 @@ class AfterWaitScope {
   std::thread thread_;
 };
 
-// Control: the same loop without the wait is reported.
+// Control: the same loop without the wait is reported, on the helper and on the thread's lambda.
 class AfterScope {
  public:
   void start() {

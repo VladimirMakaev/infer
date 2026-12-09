@@ -24,11 +24,15 @@ let pp_access fmt (t : RacerDDomain.AccessSnapshot.t) =
       RacerDDomain.Access.pp fmt access
 
 
+(** Where the closure of a lambda reported as a stored callback is created. *)
+type creation = {creator: Procname.t; excused: Location.t list}
+
 type reported_access =
   { threads: RacerDDomain.ThreadsDomain.t
   ; snapshot: RacerDDomain.AccessSnapshot.t
   ; tenv: Tenv.t
-  ; procname: Procname.t }
+  ; procname: Procname.t
+  ; stored: creation option  (** when [procname] is a lambda reported as a stored callback *) }
 
 (* the accesses come in an order that involves the mangled names of callees, which differ between
    standard libraries, so deduplication goes by source position instead *)
@@ -375,19 +379,28 @@ let get_reporting_explanation_java report_kind tenv pname thread =
 
 
 (** Explain why we are reporting this access, in C++ *)
-let get_reporting_explanation_cpp = function
+let get_reporting_explanation_cpp ~stored = function
   | GuardedByViolation ->
       ( IssueType.guardedby_violation
       , F.asprintf "@\n Reporting because field is annotated %a" MF.pp_monospaced "guarded_by" )
-  | WriteWriteRace _ | ReadWriteRace _ | UnannotatedInterface ->
-      (IssueType.lock_consistency_violation, "")
+  | WriteWriteRace _ | ReadWriteRace _ | UnannotatedInterface -> (
+    match stored with
+    | None ->
+        (IssueType.lock_consistency_violation, "")
+    | Some {creator} ->
+        ( IssueType.lock_consistency_violation
+        , F.asprintf
+            "@\n\
+            \ Reporting because %a starts a thread with the lambda or publishes it as a callback, \
+             so it may run in parallel with the methods of the class."
+            describe_pname creator ) )
 
 
 (** Explain why we are reporting this access *)
-let get_reporting_explanation report_kind tenv pname thread =
+let get_reporting_explanation ~stored report_kind tenv pname thread =
   if Procname.is_java pname || Procname.is_csharp pname then
     get_reporting_explanation_java report_kind tenv pname thread
-  else get_reporting_explanation_cpp report_kind
+  else get_reporting_explanation_cpp ~stored report_kind
 
 
 (** The field a reported access touches, as structured data rather than only as text inside the
@@ -468,7 +481,7 @@ let log_issue current_pname ~issue_log ~loc ~ltr ~access ?extras issue_type erro
 
 
 let report_thread_safety_violation ~make_description ~report_kind
-    ({threads; snapshot; tenv; procname= pname} : reported_access) issue_log =
+    ({threads; snapshot; tenv; procname= pname; stored} : reported_access) issue_log =
   let open RacerDDomain in
   let final_pname = List.last snapshot.trace |> Option.value_map ~default:pname ~f:CallSite.pname in
   let final_sink_site = CallSite.make final_pname snapshot.loc in
@@ -478,7 +491,7 @@ let report_thread_safety_violation ~make_description ~report_kind
   (* what the potential bug is *)
   let description = make_description pname final_sink_site initial_sink_site snapshot in
   (* why we are reporting it *)
-  let issue_type, explanation = get_reporting_explanation report_kind tenv pname threads in
+  let issue_type, explanation = get_reporting_explanation ~stored report_kind tenv pname threads in
   let error_message = F.sprintf "%s%s" description explanation in
   let end_locs = Option.to_list original_end @ Option.to_list conflict_end in
   let access = IssueAuxData.encode end_locs in
@@ -515,15 +528,21 @@ let report_unannotated_interface_violation ~acc reported_pname reported_access =
     ~f:(report_unannotated_interface_violation reported_pname)
 
 
+(* only a lambda stored as a callback is reported on *)
+let describe_reported_procedure fmt pname =
+  F.fprintf fmt "%s %a"
+    (if Procname.is_cpp_lambda pname then "Lambda" else "Non-private method")
+    describe_pname pname
+
+
 let make_read_write_race_description ~read_is_sync (conflict : reported_access) pname
     final_sink_site initial_sink_site final_sink =
   let pp_conflict fmt {procname} =
     F.pp_print_string fmt (Procname.to_simplified_string ~withclass:true procname)
   in
   Format.asprintf
-    "Read/Write race. Non-private method %a%s reads%s from %a, which races with the%s write in \
-     method %a."
-    describe_pname pname
+    "Read/Write race. %a%s reads%s from %a, which races with the%s write in method %a."
+    describe_reported_procedure pname
     (if CallSite.equal final_sink_site initial_sink_site then "" else " indirectly")
     (if read_is_sync then " with synchronization" else " without synchronization")
     pp_access final_sink
@@ -532,16 +551,15 @@ let make_read_write_race_description ~read_is_sync (conflict : reported_access) 
 
 
 let make_guardedby_violation_description pname final_sink_site initial_sink_site final_sink =
-  Format.asprintf
-    "GuardedBy violation. Non-private method %a%s accesses %a outside of synchronization."
-    describe_pname pname
+  Format.asprintf "GuardedBy violation. %a%s accesses %a outside of synchronization."
+    describe_reported_procedure pname
     (if CallSite.equal final_sink_site initial_sink_site then "" else " indirectly")
     pp_access final_sink
 
 
 let make_unprotected_write_description pname final_sink_site initial_sink_site final_sink =
-  Format.asprintf "Unprotected write. Non-private method %a%s %s %a outside of synchronization."
-    describe_pname pname
+  Format.asprintf "Unprotected write. %a%s %s %a outside of synchronization."
+    describe_reported_procedure pname
     (if CallSite.equal final_sink_site initial_sink_site then "" else " indirectly")
     ( if RacerDDomain.AccessSnapshot.is_container_write final_sink then "mutates"
       else "writes to field" )
@@ -654,8 +672,18 @@ let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported
         acc
     | (Read _ | ContainerRead _) when AccessSnapshot.is_unprotected snapshot ->
         (* unprotected read. for c++ filter out unprotected writes *)
-        let is_conflict {snapshot} =
-          AccessSnapshot.is_write snapshot && not (AccessSnapshot.is_unprotected snapshot)
+        (* A callback is reported on for its own accesses only: its writes race with nothing here,
+           as the only writer it may well run under a lock of its own. Neither do the writes its
+           creator makes where every execution runs them before creating its closure and never
+           after: they happen before it can run. *)
+        let is_conflict {snapshot= other; procname= writer; stored= writer_stored} =
+          AccessSnapshot.is_write other
+          && (not (AccessSnapshot.is_unprotected other))
+          && Option.is_none writer_stored
+          && not
+               (Option.exists reported_access.stored ~f:(fun {creator; excused} ->
+                    Procname.equal writer creator
+                    && List.mem excused (AccessSnapshot.get_loc other) ~equal:Location.equal ) )
         in
         List.find ~f:is_conflict accesses
         |> Option.value_map ~default:acc ~f:(fun conflict ->
@@ -705,20 +733,31 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
     The above is tempered at the moment by abstractions of "same lock" and "same thread": we are
     currently not distinguishing different locks, and are treating "known to be confined to a
     thread" as if "known to be confined to UI thread". *)
-let report_unsafe_accesses ~issue_log classname aggregated_access_map =
+let report_unsafe_accesses ~issue_log ~methods_reported classname aggregated_access_map =
   let open RacerDDomain in
   let report_accesses_on_location ~sorted reportable_accesses init =
-    (* Don't report on location if all accesses are on non-concurrent contexts *)
-    if
-      List.for_all reportable_accesses ~f:(fun ({threads} : reported_access) ->
-          ThreadsDomain.is_any threads |> not )
-    then init
-    else List.fold sorted ~init ~f:(report_unsafe_access reportable_accesses)
+    (* The methods of the class are reported as if there were no callback, a callback (which is
+       concurrent by itself) for its own accesses, which race with the writes of the methods. *)
+    let is_method ({stored} : reported_access) = Option.is_none stored in
+    let methods = List.filter reportable_accesses ~f:is_method in
+    let init =
+      if
+        (not methods_reported)
+        ||
+        (* Don't report on location if all accesses are on non-concurrent contexts *)
+        List.for_all methods ~f:(fun ({threads} : reported_access) ->
+            ThreadsDomain.is_any threads |> not )
+      then init
+      else List.fold (List.filter sorted ~f:is_method) ~init ~f:(report_unsafe_access methods)
+    in
+    List.fold
+      (List.filter sorted ~f:(fun access -> not (is_method access)))
+      ~init ~f:(report_unsafe_access methods)
   in
   let report_guardedby_violations_on_location sorted init =
-    if Config.racerd_guardedby then
-      List.fold sorted ~init ~f:(fun acc r ->
-          if should_report_guardedby_violation classname r then
+    if Config.racerd_guardedby && methods_reported then
+      List.fold sorted ~init ~f:(fun acc ({stored} as r) ->
+          if Option.is_none stored && should_report_guardedby_violation classname r then
             report_thread_safety_violation ~acc ~report_kind:GuardedByViolation
               ~make_description:make_guardedby_violation_description r
           else acc )
@@ -993,13 +1032,609 @@ let protected_methods_with_locked_callers ~analyze summaries =
       else close_under_locked_callers ~undermined:!undermined Procname.Set.empty
 
 
+(** A lambda capturing [this] by reference that runs as a callback, in parallel with the methods of
+    the class whose [this] it captures, although no analysed procedure calls it. The procedure that
+    creates its closure gives the evidence:
+    - it passes the closure, or an object built from it, to a thread's constructor; or
+    - it publishes it: stores it, directly or through an object built from it (a [std::function],
+      the [std::unique_ptr] of a [std::make_unique]), in a field of an object reached through a
+      pointer or reference parameter, the receiver included, or through a global. Not when the
+      procedure overwrites that field before anything can see it, nor when the methods of the class
+      visible here only call it with a lock held and never hand it out.
+
+    The lambda is then reported on for its own accesses, like a method that may run in parallel with
+    the others. The reporting on the methods of the class stays as it was. *)
+module StoredLambda = struct
+  type t = {owner: Typ.Name.t; creation: creation}
+
+  (* [[*this]] captures a copy of the object, which nothing else can reach *)
+  let owner_of_lambda lambda =
+    if not (Procname.is_cpp_lambda lambda) then None
+    else
+      Attributes.load lambda
+      |> Option.bind ~f:(fun {ProcAttributes.captured} ->
+          List.find_map captured ~f:(fun {CapturedVar.pvar; typ; capture_mode} ->
+              match (capture_mode, typ.Typ.desc) with
+              | ByReference, Tptr ({desc= Tstruct owner}, _) when Pvar.is_this pvar ->
+                  Some owner
+              | _ ->
+                  None ) )
+
+
+  (** A step from a variable to the memory an expression designates. *)
+  type step = Deref | Field of Fieldname.t | Index [@@deriving equal]
+
+  let rec is_prefix ~prefix steps =
+    match (prefix, steps) with
+    | [], _ ->
+        true
+    | p :: prefix, s :: steps ->
+        equal_step p s && is_prefix ~prefix steps
+    | _ :: _, [] ->
+        false
+
+
+  let fields steps = List.filter_map steps ~f:(function Field f -> Some f | Deref | Index -> None)
+
+  let without_derefs steps =
+    List.filter steps ~f:(function Deref -> false | Field _ | Index -> true)
+
+
+  (** Where an expression of a procedure points. [Own] is a local variable, or a class parameter
+      passed by value, which is the procedure's own copy, with what is selected in it. [Shared] is
+      reached through a pointer or a reference parameter, the receiver included, or a global: it
+      outlives the call. *)
+  type place = Own of Pvar.t * step list | Shared of Pvar.t * step list
+
+  type resolver = {resolve: Exp.t -> (Pvar.t * step list) option; place: Exp.t -> place option}
+
+  let resolver proc_desc =
+    let formals = Procdesc.get_pvar_formals proc_desc in
+    let reference_formals = (Procdesc.get_attributes proc_desc).ProcAttributes.reference_formals in
+    let is_formal pvar = List.exists formals ~f:(fun (formal, _) -> Pvar.equal formal pvar) in
+    let is_reference (typ : Typ.t) =
+      match typ.desc with
+      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          true
+      | _ ->
+          false
+    in
+    (* the clang frontend passes a class parameter by value as a reference to the callee's copy *)
+    let is_by_value_formal pvar =
+      List.findi formals ~f:(fun _ (formal, _) -> Pvar.equal formal pvar)
+      |> Option.exists ~f:(fun (index, (_, typ)) ->
+          is_reference typ && not (List.mem reference_formals index ~equal:Int.equal) )
+    in
+    let reference_locals =
+      List.filter_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name; typ} ->
+          Option.some_if (is_reference typ) name )
+    in
+    let loads = ref Ident.Map.empty in
+    let moves = ref Ident.Map.empty in
+    (* a reference is bound once, to what its only store gives it *)
+    let bound = ref Pvar.Map.empty in
+    Procdesc.iter_instrs
+      (fun _ (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e} ->
+            loads := Ident.Map.add id e !loads
+        | Call ((id, _), Exp.Const (Const.Cfun callee), [(arg, _)], _, _)
+          when Procname.is_std_move callee || Procname.is_std_forward callee ->
+            moves := Ident.Map.add id arg !moves
+        | Store {e1= Lvar pvar; e2}
+          when (not (is_formal pvar))
+               && List.mem reference_locals (Pvar.get_name pvar) ~equal:Mangled.equal ->
+            bound :=
+              Pvar.Map.update pvar (function None -> Some (Some e2) | Some _ -> Some None) !bound
+        | _ ->
+            () )
+      proc_desc ;
+    let rec resolve fuel (exp : Exp.t) =
+      if fuel <= 0 then None
+      else
+        match exp with
+        | Lvar pvar ->
+            Some (pvar, [])
+        | Lfield ({exp}, field, _) ->
+            resolve (fuel - 1) exp
+            |> Option.map ~f:(fun (pvar, steps) -> (pvar, steps @ [Field field]))
+        | Lindex (exp, _) ->
+            resolve (fuel - 1) exp |> Option.map ~f:(fun (pvar, steps) -> (pvar, steps @ [Index]))
+        | Cast (_, exp) ->
+            resolve (fuel - 1) exp
+        | Var id -> (
+          match Ident.Map.find_opt id !moves with
+          | Some moved ->
+              (* [std::move(x)] is [x] *)
+              resolve (fuel - 1) moved
+          | None -> (
+            match Ident.Map.find_opt id !loads with
+            | Some (Exp.Lvar pvar) when Option.is_some (Pvar.Map.find_opt pvar !bound |> Option.join)
+              ->
+                (* loading a reference gives the address of what it is bound to *)
+                Pvar.Map.find_opt pvar !bound |> Option.join |> Option.bind ~f:(resolve (fuel - 1))
+            | Some loaded ->
+                resolve (fuel - 1) loaded
+                |> Option.map ~f:(fun (pvar, steps) -> (pvar, steps @ [Deref]))
+            | None ->
+                None ) )
+        | _ ->
+            None
+    in
+    let resolve = resolve 32 in
+    let place exp =
+      resolve exp
+      |> Option.bind ~f:(fun (pvar, steps) ->
+          if Pvar.is_global pvar then Some (Shared (pvar, steps))
+          else if is_by_value_formal pvar then
+            match steps with
+            | Deref :: steps ->
+                Some (Own (pvar, steps))
+            | _ ->
+                Some (Own (pvar, steps))
+          else if is_formal pvar then
+            (* a member of an object the caller shares, not the parameter's own slot *)
+            Option.some_if
+              ( List.mem steps Deref ~equal:equal_step
+              && List.exists steps ~f:(function Field _ -> true | Deref | Index -> false) )
+              (Shared (pvar, steps))
+          else if List.mem steps Deref ~equal:equal_step then (* through a local pointer *) None
+          else Some (Own (pvar, steps)) )
+    in
+    {resolve; place}
+
+
+  let thread_constructors =
+    QualifiedCppName.Match.of_fuzzy_qual_names ["std::thread::thread"; "std::jthread::jthread"]
+
+
+  (* the result of these factories is built from their arguments *)
+  let factories =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      ["std::make_unique"; "std::make_shared"; "std::allocate_shared"]
+
+
+  (* the name of a template's instance carries its arguments, as in [std::function]'s
+     [operator=<F>] taking any callable *)
+  let is_assignment (callee : Procname.t) =
+    match callee with
+    | ObjC_Cpp {method_name} ->
+        String.equal method_name "operator=" || String.is_prefix method_name ~prefix:"operator=<"
+    | _ ->
+        false
+
+
+  (** What a constructor, an assignment or a factory fills, and from what. *)
+  let into_from callee (call_flags : CallFlags.t) args =
+    if Procname.is_constructor callee || is_assignment callee then
+      match args with into :: from -> Some (into, from) | [] -> None
+    else if
+      call_flags.cf_assign_last_arg
+      && QualifiedCppName.Match.match_qualifiers factories (Procname.get_qualifiers callee)
+    then match List.rev args with into :: from -> Some (into, from) | [] -> None
+    else None
+
+
+  type position = {node: Procdesc.Node.t; index: int}
+
+  let iter_positions proc_desc ~f =
+    Procdesc.iter_nodes
+      (fun node ->
+        Instrs.foldi (Procdesc.Node.get_instrs node) ~init:() ~f:(fun index () instr ->
+            f {node; index} instr ) )
+      proc_desc
+
+
+  (** [reaches p1 p2]: an execution can go from the instruction at [p1] to the one at [p2]. *)
+  let reachability () =
+    let memo = Procdesc.NodeHash.create 16 in
+    let successors node =
+      match Procdesc.NodeHash.find_opt memo node with
+      | Some reached ->
+          reached
+      | None ->
+          let rec close reached = function
+            | [] ->
+                reached
+            | next :: todo ->
+                if Procdesc.NodeSet.mem next reached then close reached todo
+                else close (Procdesc.NodeSet.add next reached) (Procdesc.Node.get_succs next @ todo)
+          in
+          let reached = close Procdesc.NodeSet.empty (Procdesc.Node.get_succs node) in
+          Procdesc.NodeHash.add memo node reached ;
+          reached
+    in
+    fun p1 p2 ->
+      (Procdesc.Node.equal p1.node p2.node && p1.index < p2.index)
+      || Procdesc.NodeSet.mem p2.node (successors p1.node)
+
+
+  (** What a procedure creating closures shows: the lambdas whose closure goes to a thread; the
+      publications (lambda, variable, steps to the field) nothing overwrites before they can be
+      seen; and, for a lambda, the locations of the instructions every execution runs before it
+      creates the closure and never after. *)
+  type evidence =
+    { launched: Procname.Set.t
+    ; published: (Procname.t * Pvar.t * step list) list
+    ; excused: Procname.t -> Location.t list }
+
+  let scan proc_desc lambdas =
+    let {resolve; place} = resolver proc_desc in
+    let holders = ref [] in
+    let launched = ref Procname.Set.empty in
+    let published = ref [] in
+    let changed = ref false in
+    let held (exp : Exp.t) =
+      match exp with
+      | Closure {name} ->
+          if Procname.Set.mem name lambdas then Procname.Set.singleton name else Procname.Set.empty
+      | _ -> (
+        (* the value of a local is what it holds *)
+        match resolve exp with
+        | Some (pvar, steps) when not (Pvar.is_global pvar) ->
+            let key = without_derefs steps in
+            List.fold !holders ~init:Procname.Set.empty ~f:(fun acc ((holder, held_at), names) ->
+                if
+                  Pvar.equal holder pvar
+                  && (is_prefix ~prefix:held_at key || is_prefix ~prefix:key held_at)
+                then Procname.Set.union names acc
+                else acc )
+        | _ ->
+            Procname.Set.empty )
+    in
+    let equal_key = [%equal: Pvar.t * step list] in
+    let hold key names =
+      match List.Assoc.find !holders key ~equal:equal_key with
+      | Some old when Procname.Set.subset names old ->
+          ()
+      | old ->
+          changed := true ;
+          let names = Option.fold old ~init:names ~f:Procname.Set.union in
+          holders := (key, names) :: List.Assoc.remove !holders key ~equal:equal_key
+    in
+    let publish position (pvar, steps) names =
+      Procname.Set.iter
+        (fun lambda ->
+          let same (other, pvar', steps', position') =
+            Procname.equal lambda other && Pvar.equal pvar pvar'
+            && [%equal: step list] steps steps'
+            && Procdesc.Node.equal position.node position'.node
+            && Int.equal position.index position'.index
+          in
+          if not (List.exists !published ~f:same) then (
+            changed := true ;
+            published := (lambda, pvar, steps, position) :: !published ) )
+        names
+    in
+    let flow position ~into names =
+      if not (Procname.Set.is_empty names) then
+        match place into with
+        | Some (Own (pvar, steps)) ->
+            hold (pvar, without_derefs steps) names
+        | Some (Shared (pvar, steps)) ->
+            publish position (pvar, steps) names
+        | None ->
+            ()
+    in
+    let step position (instr : Sil.instr) =
+      match instr with
+      | Store {e1; e2} ->
+          flow position ~into:e1 (held e2)
+      | Call (_, Exp.Const (Const.Cfun callee), args, _, call_flags) -> (
+          let args = List.map args ~f:fst in
+          ( if
+              Procname.is_constructor callee
+              && QualifiedCppName.Match.match_qualifiers thread_constructors
+                   (Procname.get_qualifiers callee)
+            then
+              let names =
+                List.fold
+                  (List.tl args |> Option.value ~default:[])
+                  ~init:Procname.Set.empty
+                  ~f:(fun acc arg -> Procname.Set.union acc (held arg))
+              in
+              if not (Procname.Set.subset names !launched) then (
+                changed := true ;
+                launched := Procname.Set.union names !launched ) ) ;
+          match into_from callee call_flags args with
+          | Some (into, from) ->
+              flow position ~into
+                (List.fold from ~init:Procname.Set.empty ~f:(fun acc exp ->
+                     Procname.Set.union acc (held exp) ) )
+          | None ->
+              () )
+      | _ ->
+          ()
+    in
+    (* the frontend does not number the nodes in execution order *)
+    let rec fixpoint fuel =
+      changed := false ;
+      iter_positions proc_desc ~f:step ;
+      if !changed && fuel > 0 then fixpoint (fuel - 1)
+    in
+    fixpoint 8 ;
+    (* Overwritten before anything can see it: on the straight-line run of instructions after the
+       store, the field is assigned again from something else before any instruction touches it or
+       the object holding it, and before the run ends. *)
+    let killed (lambda, pvar, steps, position) =
+      let touches ~inside exp =
+        match resolve exp with
+        | Some (pvar', steps') when Pvar.equal pvar pvar' ->
+            is_prefix ~prefix:steps steps' || ((not inside) && is_prefix ~prefix:steps' steps)
+        | _ ->
+            false
+      in
+      let same exp =
+        match place exp with
+        | Some (Shared (pvar', steps')) ->
+            Pvar.equal pvar pvar' && [%equal: step list] steps steps'
+        | _ ->
+            false
+      in
+      let rec walk node index =
+        let instrs = Procdesc.Node.get_instrs node in
+        if Instrs.nth_exists instrs index then
+          match (Instrs.nth_exn instrs index : Sil.instr) with
+          | Call (_, Exp.Const (Const.Cfun callee), args, _, call_flags) -> (
+              let args = List.map args ~f:fst in
+              match into_from callee call_flags args with
+              | Some (into, from) when same into ->
+                  not (List.exists from ~f:(fun exp -> Procname.Set.mem lambda (held exp)))
+              | _ ->
+                  (not (List.exists args ~f:(touches ~inside:false))) && walk node (index + 1) )
+          | Call _ ->
+              false
+          | Load {e} ->
+              (not (touches ~inside:true e)) && walk node (index + 1)
+          | Store {e1; e2} ->
+              (not (touches ~inside:false e1 || touches ~inside:false e2)) && walk node (index + 1)
+          | Prune _ | Metadata _ ->
+              walk node (index + 1)
+        else
+          match Procdesc.Node.get_succs node with
+          | [next] when Int.equal (List.length (Procdesc.Node.get_preds next)) 1 ->
+              walk next 0
+          | _ ->
+              false
+      in
+      walk position.node (position.index + 1)
+    in
+    let published =
+      List.filter_map !published ~f:(fun ((lambda, pvar, steps, _) as publication) ->
+          Option.some_if (not (killed publication)) (lambda, pvar, steps) )
+    in
+    let created = ref [] in
+    let positions = ref [] in
+    iter_positions proc_desc ~f:(fun position (instr : Sil.instr) ->
+        positions := (position, Sil.location_of_instr instr) :: !positions ;
+        let create (exp : Exp.t) =
+          match exp with
+          | Closure {name} when Procname.Set.mem name lambdas ->
+              created := (name, position) :: !created
+          | _ ->
+              ()
+        in
+        match instr with
+        | Store {e2} ->
+            create e2
+        | Call (_, _, args, _, _) ->
+            List.iter args ~f:(fun (arg, _) -> create arg)
+        | _ ->
+            () ) ;
+    let reaches = reachability () in
+    let excused lambda =
+      let creations =
+        List.filter_map !created ~f:(fun (name, position) ->
+            Option.some_if (Procname.equal name lambda) position )
+      in
+      if List.is_empty creations then []
+      else
+        let before position =
+          List.for_all creations ~f:(fun creation ->
+              reaches position creation && not (reaches creation position) )
+        in
+        List.fold !positions ~init:Location.Map.empty ~f:(fun acc (position, loc) ->
+            Location.Map.update loc
+              (fun excused -> Some (before position && Option.value excused ~default:true))
+              acc )
+        |> fun excused ->
+        Location.Map.fold (fun loc excused acc -> if excused then loc :: acc else acc) excused []
+    in
+    {launched= !launched; published; excused}
+
+
+  let is_query (callee : Procname.t) =
+    match callee with
+    | ObjC_Cpp {method_name} ->
+        List.mem
+          ["operator_bool"; "operator bool"; "operator!"; "operator=="; "operator!="]
+          method_name ~equal:String.equal
+    | _ ->
+        false
+
+
+  (* the read of the field the frontend records for passing it to the call at [loc] *)
+  let locked_at ~analyze member loc fields =
+    match analyze member |> AnalysisResult.to_option with
+    | None ->
+        false
+    | Some {RacerDDomain.accesses} ->
+        RacerDDomain.AccessDomain.exists
+          (fun (snapshot : RacerDDomain.AccessSnapshot.t) ->
+            List.is_empty snapshot.trace && Location.equal snapshot.loc loc
+            && RacerDDomain.LockDomain.is_locked snapshot.elem.lock
+            &&
+            let base, accesses =
+              HilExp.AccessExpression.to_accesses
+                (RacerDDomain.Access.get_access_exp snapshot.elem.access)
+            in
+            Var.is_this (fst (HilExp.AccessExpression.get_base base))
+            && [%equal: Fieldname.t list]
+                 (List.filter_map accesses ~f:(function
+                   | MemoryAccess.FieldAccess field ->
+                       Some field
+                   | _ ->
+                       None ))
+                 fields )
+          accesses
+
+
+  (** The methods of the class seen here call the callback held in the field of [this] at [fields],
+      all with a lock held, and never hand it, or the object holding it, out: it runs on their
+      callers' threads, under the lock. *)
+  let called_only_under_lock ~analyze ~members owner held_in =
+    let invocations = ref [] in
+    let escapes = ref false in
+    List.iter members ~f:(fun (member, proc_desc) ->
+        let {resolve} = resolver proc_desc in
+        let fields_of exp =
+          match resolve exp with
+          | Some (pvar, steps) when Pvar.is_this pvar ->
+              Some (fields steps)
+          | _ ->
+              None
+        in
+        let equal_fields = [%equal: Fieldname.t list] in
+        let strictly_inside ~outer inner =
+          List.is_prefix inner ~prefix:outer ~equal:Fieldname.equal
+          && not (equal_fields inner outer)
+        in
+        Procdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            match instr with
+            | Call (_, Exp.Const (Const.Cfun callee), args, loc, _) ->
+                List.iteri args ~f:(fun index (arg, _) ->
+                    match fields_of arg with
+                    | Some found when equal_fields found held_in ->
+                        if Int.equal index 0 && Procname.is_cpp_call_operator callee then
+                          invocations := (member, loc) :: !invocations
+                        else if
+                          Int.equal index 0
+                          && ( Procname.is_constructor callee || is_assignment callee
+                             || Procname.is_destructor callee || is_query callee )
+                        then ()
+                        else escapes := true
+                    | Some found when strictly_inside ~outer:found held_in ->
+                        (* a method of the class is seen here itself *)
+                        let own_method =
+                          Int.equal index 0
+                          && Procname.get_class_type_name callee
+                             |> Option.exists ~f:(Typ.Name.equal owner)
+                        in
+                        if not own_method then escapes := true
+                    | _ ->
+                        () )
+            | Load {e} -> (
+              match fields_of e with
+              | Some found when strictly_inside ~outer:held_in found ->
+                  escapes := true
+              | _ ->
+                  () )
+            | _ ->
+                () )
+          proc_desc ) ;
+    (not !escapes)
+    && (not (List.is_empty !invocations))
+    && List.for_all !invocations ~f:(fun (member, loc) -> locked_at ~analyze member loc held_in)
+
+
+  (** The callbacks among the lambdas of [procedures], which hold their creators too: a closure
+      capturing [this] is created in a method of the class of [this], or in a lambda nested in one.
+  *)
+  let find ~analyze procedures =
+    let owners =
+      List.filter_map procedures ~f:(fun lambda ->
+          owner_of_lambda lambda |> Option.map ~f:(fun owner -> (lambda, owner)) )
+    in
+    if List.is_empty owners then Procname.Map.empty
+    else
+      let lambdas = Procname.Set.of_list (List.map owners ~f:fst) in
+      let owner_of = Procname.Map.of_seq (Stdlib.List.to_seq owners) in
+      let class_of procname =
+        match Procname.Map.find_opt procname owner_of with
+        | Some owner ->
+            Some owner
+        | None ->
+            Procname.get_class_type_name procname
+      in
+      let owner_classes = Typ.Name.Set.of_list (List.map owners ~f:snd) in
+      (* the procedures of the owner classes, with their bodies, by class *)
+      let members =
+        List.fold procedures ~init:Typ.Name.Map.empty ~f:(fun acc procname ->
+            match class_of procname with
+            | Some owner when Typ.Name.Set.mem owner owner_classes -> (
+              match Procdesc.load procname with
+              | Some proc_desc ->
+                  Typ.Name.Map.update owner
+                    (fun others -> Some ((procname, proc_desc) :: Option.value others ~default:[]))
+                    acc
+              | None ->
+                  acc )
+            | _ ->
+                acc )
+      in
+      let concurrent_in owner (creator, (evidence : evidence)) lambda =
+        let members = Typ.Name.Map.find_opt owner members |> Option.value ~default:[] in
+        let concurrent =
+          Procname.Set.mem lambda evidence.launched
+          || List.exists evidence.published ~f:(fun (published, pvar, steps) ->
+              Procname.equal published lambda
+              && not
+                   ( Pvar.is_this pvar
+                   && called_only_under_lock ~analyze ~members owner (fields steps) ) )
+        in
+        Option.some_if concurrent creator
+      in
+      Typ.Name.Map.fold
+        (fun owner owner_members acc ->
+          let evidences =
+            List.map owner_members ~f:(fun (creator, proc_desc) ->
+                (creator, scan proc_desc lambdas) )
+          in
+          List.fold owners ~init:acc ~f:(fun acc (lambda, lambda_owner) ->
+              if not (Typ.Name.equal owner lambda_owner) then acc
+              else
+                (* the least creator, so that the result does not depend on the order *)
+                List.filter_map evidences ~f:(fun evidence -> concurrent_in owner evidence lambda)
+                |> List.min_elt ~compare:Procname.compare
+                |> Option.value_map ~default:acc ~f:(fun creator ->
+                    let evidence = List.Assoc.find_exn evidences creator ~equal:Procname.equal in
+                    let creation = {creator; excused= evidence.excused lambda} in
+                    Procname.Map.add lambda {owner; creation} acc ) ) )
+        members Procname.Map.empty
+
+
+  (** The summary of a callback as a method that may run in parallel with the others. A thread the
+      lambda itself confines an access to is kept. *)
+  let as_concurrent_entry (summary : RacerDDomain.summary) =
+    let open RacerDDomain in
+    let concurrent : ThreadsDomain.t -> ThreadsDomain.t = function
+      | AnyThreadButSelf ->
+          AnyThreadButSelf
+      | NoThread | AnyThread ->
+          AnyThread
+    in
+    let accesses =
+      AccessDomain.map
+        (AccessSnapshot.map ~f:(fun (elem : AccessSnapshot.AccessSnapshotElem.t) ->
+             {elem with thread= concurrent elem.thread} ) )
+        summary.accesses
+    in
+    {summary with threads= concurrent summary.threads; accesses}
+end
+
 (* create a map from [abstraction of a memory loc] -> accesses that
    may touch that memory loc. the abstraction of a location is an access
    path like x.f.g whose concretization is the set of memory cells
    that x.f.g may point to during execution *)
-let make_results_table ~analyze summaries =
+let make_results_table ~analyze ~stored_lambdas summaries =
   let open RacerDDomain in
-  let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
+  let locked_protected_methods =
+    (* the credit stays a matter of the methods of the class: a stored lambda calling a protected
+       helper without the lock is reported itself, at the call *)
+    List.filter summaries ~f:(fun (procname, _) -> not (Procname.Map.mem procname stored_lambdas))
+    |> protected_methods_with_locked_callers ~analyze
+  in
   let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
@@ -1011,15 +1646,19 @@ let make_results_table ~analyze summaries =
     in
     (* like a private method, since its callers carry its accesses with their lock held *)
     let drop_unprotected = Procname.Set.mem procname locked_protected_methods in
+    let stored =
+      Procname.Map.find_opt procname stored_lambdas
+      |> Option.map ~f:(fun {StoredLambda.creation} -> creation)
+    in
     AccessDomain.fold
       (fun snapshot acc ->
         let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
         if drop_unprotected && AccessSnapshot.is_unprotected snapshot then acc
-        else ReportMap.add {threads; snapshot; tenv; procname} acc )
+        else ReportMap.add {threads; snapshot; tenv; procname; stored} acc )
       accesses acc
   in
   List.fold summaries ~init:ReportMap.empty ~f:(fun acc (procname, summary) ->
-      if should_report_on_proc procname then
+      if should_report_on_proc procname || Procname.Map.mem procname stored_lambdas then
         let tenv = Exe_env.get_proc_tenv procname in
         aggregate_post tenv procname acc summary
       else acc )
@@ -1100,19 +1739,37 @@ let should_report_on_class (classname : Typ.Name.t) class_summaries =
 
 
 (** aggregate all of the procedures in the file env by their declaring class. this lets us analyze
-    each class individually *)
-let aggregate_by_class {InterproceduralAnalysis.procedures; analyze_file_dependency} =
+    each class individually. A callback goes with the class whose [this] it captures, which is kept
+    for it; whether the methods of the class are reported is decided without it. *)
+let aggregate_by_class ~stored_lambdas {InterproceduralAnalysis.procedures; analyze_file_dependency}
+    =
   List.fold procedures ~init:Typ.Name.Map.empty ~f:(fun acc procname ->
-      Procname.get_class_type_name procname
+      let stored = Procname.Map.find_opt procname stored_lambdas in
+      ( match stored with
+        | Some {StoredLambda.owner} ->
+            Some owner
+        | None ->
+            Procname.get_class_type_name procname )
       |> Option.bind ~f:(fun classname ->
           analyze_file_dependency procname |> AnalysisResult.to_option
           |> Option.map ~f:(fun summary ->
+              let summary =
+                if Option.is_some stored then StoredLambda.as_concurrent_entry summary else summary
+              in
               Typ.Name.Map.update classname
                 (fun summaries_opt ->
                   Some ((procname, summary) :: Option.value ~default:[] summaries_opt) )
                 acc ) )
       |> Option.value ~default:acc )
-  |> Typ.Name.Map.filter should_report_on_class
+  |> Typ.Name.Map.filter_map (fun classname summaries ->
+      let is_callback (procname, _) = Procname.Map.mem procname stored_lambdas in
+      let methods_reported =
+        should_report_on_class classname
+          (List.filter summaries ~f:(fun summary -> not (is_callback summary)))
+      in
+      Option.some_if
+        (methods_reported || List.exists summaries ~f:is_callback)
+        (summaries, methods_reported) )
 
 
 let get_synchronized_container_fields_of analyze tenv classname =
@@ -1315,7 +1972,7 @@ let combine_call_site_reports issue_log =
 
 (** Gathers results by analyzing all the methods in a file, then post-processes the results to check
     an (approximation of) thread safety *)
-let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
+let analyze ({InterproceduralAnalysis.procedures; analyze_file_dependency} as file_t) =
   let synchronized_container_filter = function
     | Typ.JavaClass _ ->
         let tenv = Tenv.Global.load () |> Option.value_exn in
@@ -1324,11 +1981,12 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
     | _ ->
         Fn.id
   in
-  let class_map = aggregate_by_class file_t in
+  let stored_lambdas = StoredLambda.find ~analyze:analyze_file_dependency procedures in
+  let class_map = aggregate_by_class ~stored_lambdas file_t in
   Typ.Name.Map.fold
-    (fun classname methods issue_log ->
-      make_results_table ~analyze:analyze_file_dependency methods
+    (fun classname (methods, methods_reported) issue_log ->
+      make_results_table ~analyze:analyze_file_dependency ~stored_lambdas methods
       |> synchronized_container_filter classname
-      |> report_unsafe_accesses ~issue_log classname )
+      |> report_unsafe_accesses ~issue_log ~methods_reported classname )
     class_map IssueLog.empty
   |> combine_call_site_reports

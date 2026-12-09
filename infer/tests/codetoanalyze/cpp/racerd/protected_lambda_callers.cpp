@@ -13,8 +13,8 @@
 // not stop the credit.
 namespace protected_lambda_callers {
 
-// Known false negative: the thread's lambda calls the helper without the lock, racing with set(),
-// but the only method that calls the helper holds the lock, so its read is not reported.
+// The thread's lambda calls the helper unlocked, racing with set(), and is reported at the call.
+// Known false negative: the only method calling the helper holds the lock, so the helper is not.
 class LambdaCallerUnlocked {
  public:
   void start() {
