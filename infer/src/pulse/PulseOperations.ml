@@ -523,23 +523,143 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
+let int_range () =
+  Option.map (PulseContext.integer_widths ()) ~f:(fun widths ->
+      IntegerWidths.range_of_ikind widths IInt )
+
+
+let tracks_reduction () = Language.curr_language_is Clang && Option.is_some (int_range ())
+
+let is_unreduced v astate =
+  AddressAttributes.find_opt `Post v astate |> Option.exists ~f:Attributes.is_unreduced_integer
+
+
+let mark_unreduced v astate = AddressAttributes.add_one v UnreducedInteger astate
+
+let as_integer astate v =
+  match PulseArithmetic.as_constant_q astate v with
+  | Some q when Z.equal (Q.den q) Z.one ->
+      Some (Q.num q)
+  | _ ->
+      None
+
+
+(** casts of values not known to be constants are the identity, which leaves them unreduced *)
+let convert_into_range (lower, upper) value_origin astate =
+  let v, hist = ValueOrigin.addr_hist value_origin in
+  match as_integer astate v with
+  | Some z when Z.(leq lower z && leq z upper) ->
+      (astate, value_origin)
+  | Some z ->
+      let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
+      let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
+      let astate = if is_unreduced v astate then mark_unreduced v' astate else astate in
+      (astate, ValueOrigin.Unknown (v', hist))
+  | None ->
+      (mark_unreduced v astate, value_origin)
+
+
 let eval_integral_cast typ value_origin astate =
   match integral_cast_range typ with
   | None ->
       (astate, value_origin)
-  | Some (lower, upper) -> (
-      let v, hist = ValueOrigin.addr_hist value_origin in
-      match PulseArithmetic.as_constant_q astate v with
-      | Some q when Z.equal (Q.den q) Z.one ->
-          let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
-          else
-            let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
-            let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
-            (astate, ValueOrigin.Unknown (v', hist))
+  | Some range ->
+      convert_into_range range value_origin astate
+
+
+(** the kind and range of an arithmetic [bop] annotated with an integer kind whose conversions are
+    modelled *)
+let arithmetic_kind_range (bop : Binop.t) =
+  match bop with
+  | PlusA (Some ikind) | MinusA (Some ikind) | Mult (Some ikind) ->
+      integral_cast_range (Typ.mk (Tint ikind)) |> Option.map ~f:(fun range -> (ikind, range))
+  | _ ->
+      None
+
+
+(** the range into which the result of [bop] is converted: unsigned [+], [-] and [*] compute modulo
+    [2^n], and the frontend gives a compound assignment or an increment the kind of its lvalue, so a
+    narrower unsigned result is converted back to that type *)
+let wrapping_range bop =
+  match arithmetic_kind_range bop with
+  | Some (ikind, range) when Typ.ikind_is_unsigned ikind ->
+      Some range
+  | _ ->
+      None
+
+
+(** Wraps the result of unsigned arithmetic on reduced constants. Pulse computes any other integer
+    result exactly, which is unreduced when the program's can differ: when it is computed from an
+    unreduced value; unsigned arithmetic on a value not known yet; signed arithmetic out of its
+    kind, or on a value not known yet when the kind is narrower than [int] (the frontend gives a
+    compound assignment the kind of its lvalue, and the conversion back to it is
+    implementation-defined); a left shift past [int], whose type Pulse does not know. Wider signed
+    overflow is undefined. *)
+let reduce_binop_result (bop : Binop.t) ~lhs ~rhs value_origin astate =
+  let result = ValueOrigin.value value_origin in
+  let in_range (lower, upper) v =
+    as_integer astate v |> Option.exists ~f:(fun z -> Z.(leq lower z && leq z upper))
+  in
+  let mark () = (mark_unreduced result astate, value_origin) in
+  match (bop, int_range ()) with
+  | (PlusPI | MinusPI), _ | _, None ->
+      (astate, value_origin)
+  | _ when not (tracks_reduction ()) ->
+      (astate, value_origin)
+  | _ when is_unreduced lhs astate || is_unreduced rhs astate ->
+      mark ()
+  | _, Some (int_lower, int_upper) -> (
+    match arithmetic_kind_range bop with
+    | Some (ikind, range) when Typ.ikind_is_unsigned ikind ->
+        if Option.is_some (as_integer astate lhs) && Option.is_some (as_integer astate rhs) then
+          convert_into_range range value_origin astate
+        else mark ()
+    | Some (_, ((lower, _) as range)) ->
+        if in_range range result then (astate, value_origin)
+        else if Z.gt lower int_lower || Option.is_some (as_integer astate result) then mark ()
+        else (astate, value_origin)
+    | None -> (
+      match bop with
+      | Shiftlt when not (in_range (Z.zero, int_upper) result) ->
+          mark ()
       | _ ->
-          (astate, value_origin) )
+          (astate, value_origin) ) )
+
+
+(** an unsigned negation computes modulo [2^n] too *)
+let reduce_unop_result (unop : Unop.t) (typ : Typ.t option) ~operand result astate =
+  let unsigned_negation =
+    match (unop, typ) with
+    | (Neg | BNot), Some {desc= Tint ikind} ->
+        Typ.ikind_is_unsigned ikind
+    | _ ->
+        false
+  in
+  if tracks_reduction () && (unsigned_negation || is_unreduced operand astate) then
+    mark_unreduced result astate
+  else astate
+
+
+(** The frontend leaves implicit the conversion of a value stored into a [bool], a floating-point
+    lvalue, or a narrower integer one by a compound assignment that is not unsigned [+], [-] or [*],
+    so a known integer that this conversion changes is unreduced. *)
+let reduce_stored_value (typ : Typ.t) v astate =
+  let converted z =
+    match typ.desc with
+    | Tint IBool ->
+        not Z.(equal z zero || equal z one)
+    | Tint _ ->
+        integral_cast_range typ
+        |> Option.exists ~f:(fun (lower, upper) -> not Z.(leq lower z && leq z upper))
+    | Tfloat _ ->
+        (* every integer of at most 24 bits is a [float] *)
+        Z.(gt (abs z) (shift_left one 24))
+    | _ ->
+        false
+  in
+  if tracks_reduction () && Option.exists (as_integer astate v) ~f:converted then
+    mark_unreduced v astate
+  else astate
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -690,10 +810,11 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate = PulseArithmetic.and_eq_const v c astate in
       ( astate
       , ValueOrigin.Unknown (v, ValueHistory.singleton (Assignment (location, path.timestamp))) )
-  | UnOp (unop, exp, _typ) ->
+  | UnOp (unop, exp, typ) ->
       let** astate, (addr, hist) = eval path Read location exp astate in
       let unop_addr = AbstractValue.mk_fresh () in
       let++ astate, unop_addr = PulseArithmetic.eval_unop unop_addr unop addr astate in
+      let astate = reduce_unop_result unop typ ~operand:addr unop_addr astate in
       (astate, ValueOrigin.Unknown (unop_addr, hist))
   | BinOp (bop, e_lhs, e_rhs) ->
       let** astate, (addr_lhs, hist_lhs) = eval path Read location e_lhs astate in
@@ -712,7 +833,10 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         | _ ->
             astate
       in
-      (astate, ValueOrigin.Unknown (binop_addr, ValueHistory.binary_op bop hist_lhs hist_rhs))
+      let value_origin =
+        ValueOrigin.Unknown (binop_addr, ValueHistory.binary_op bop hist_lhs hist_rhs)
+      in
+      reduce_binop_result bop ~lhs:addr_lhs ~rhs:addr_rhs value_origin astate
   | Exn exp ->
       eval_to_value_origin path Read location exp astate
   | Sizeof {nbytes= Some n} ->
@@ -826,6 +950,9 @@ let unsigned_comparison_cases condition : Exp.t list list =
 let prune pdesc path location ~condition astate =
   let rec prune_aux ~negated exp astate =
     match (exp : Exp.t) with
+    | BinOp (bop, _, _) when Option.is_some (wrapping_range bop) ->
+        (* C's [++u] as a condition: evaluate the arithmetic, which may wrap, then test it *)
+        prune_aux ~negated (Exp.BinOp (Ne, exp, Exp.zero)) astate
     | BinOp (bop, exp_lhs, exp_rhs) ->
         (* TODO: eval to value origin and place an Invalidation event in the corresponding value history *)
         let** astate, lhs_op = eval_to_operand path location exp_lhs astate in

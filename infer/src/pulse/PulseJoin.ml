@@ -250,6 +250,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | StdMoved
   | StdVectorErased _
   | UsedAsBranchCond _
+  (* a value that may differ from the program's on one path may on the joined one *)
+  | UnreducedInteger
   | WrittenTo _ ->
       Some attr
   | LastLookupValue {key; first_key; _} ->

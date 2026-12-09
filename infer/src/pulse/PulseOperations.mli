@@ -128,6 +128,10 @@ val eval_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) PulseOperationResult.t
 
+val reduce_stored_value : Typ.t -> AbstractValue.t -> t -> t
+(** [reduce_stored_value typ v astate] marks [v] as [UnreducedInteger] when it is a known integer
+    that the program, but not the frontend, converts on storing it into an lvalue of type [typ] *)
+
 val eval_var : PathContext.t -> Location.t -> Pvar.t -> t -> t * (AbstractValue.t * ValueHistory.t)
 (** Similar to eval but for pvar only. Always succeeds. *)
 

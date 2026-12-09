@@ -15,14 +15,22 @@ let div_of_operand_types t1 t2 : Binop.t =
 
 let compound_assignment_binary_operation_instruction boi_kind (e1, t1) typ (e2, t2) loc =
   let instrs =
+    let ikind =
+      (* the arithmetic is in floating point when the right operand is, whatever the lvalue *)
+      match t2.Typ.desc with
+      | Tfloat _ ->
+          None
+      | _ ->
+          Typ.get_ikind_opt typ
+    in
     let bop =
       match boi_kind with
       | `AddAssign ->
-          if Typ.is_pointer t1 then Binop.PlusPI else Binop.PlusA (Typ.get_ikind_opt typ)
+          if Typ.is_pointer t1 then Binop.PlusPI else Binop.PlusA ikind
       | `SubAssign ->
-          if Typ.is_pointer t1 then Binop.MinusPI else Binop.MinusA (Typ.get_ikind_opt typ)
+          if Typ.is_pointer t1 then Binop.MinusPI else Binop.MinusA ikind
       | `MulAssign ->
-          Binop.Mult (Typ.get_ikind_opt typ)
+          Binop.Mult ikind
       | `DivAssign ->
           div_of_operand_types t1 t2
       | `ShlAssign ->

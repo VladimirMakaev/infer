@@ -2500,6 +2500,7 @@ module PulseTransferFunctions = struct
               PulseOperations.eval_to_value_origin path NoAccess loc rhs_exp astate
             in
             let rhs_addr, rhs_history = ValueOrigin.addr_hist rhs_value_origin in
+            let astate = PulseOperations.reduce_stored_value typ rhs_addr astate in
             let** astate, lhs_value_origin =
               PulseOperations.eval_to_value_origin path ~volatile_access Write loc lhs_exp astate
             in

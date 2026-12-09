@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | UnreducedInteger
+      (** an integer Pulse computed exactly where the program reduces it modulo [2^n] or converts it
+          (for instance unsigned arithmetic on a value not known yet, or a summary's result), so it
+          can differ from the program's value: unsigned arithmetic must not wrap it. Post-only and
+          payload-free; joins and summaries keep it. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +298,8 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val is_unreduced_integer : t -> bool
 
   val remove_allocation : t -> t
 

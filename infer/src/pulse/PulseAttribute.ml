@@ -354,6 +354,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | UnreducedInteger
+      (* An integer Pulse computed exactly where the program reduces it modulo [2^n] or converts
+         it, so it can differ from the program's value; unsigned arithmetic must not wrap it.
+         Post-only, payload-free, kept by joins and summaries; appended to preserve ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +475,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | UnreducedInteger ->
+        F.pp_print_string f "UnreducedInteger"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +617,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnreducedInteger
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +679,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnreducedInteger
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +736,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UnreducedInteger
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -871,6 +880,7 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | UnreducedInteger
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -996,6 +1006,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | UnreducedInteger
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1364,6 +1375,10 @@ module Attributes = struct
 
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
+
+
+  let is_unreduced_integer attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.unreducedinteger.rank)
 
 
   let get_allocation =
