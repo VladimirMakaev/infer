@@ -178,9 +178,9 @@ type C = {}
     |}]
 
 
-(* the control: the class location is Java's; a C struct with an annotation keeps no class
-   information, as before *)
-let%expect_test "a C struct keeps no class information" =
+(* the control: the class location is Java's; a C struct with an annotation gets no Java class
+   information, only the C/C++ class information clang gives every struct it defines *)
+let%expect_test "a C struct gets no Java class information" =
   read_back {|
 .source_language = "c"
 .source_file = "s.c"
@@ -188,7 +188,7 @@ let%expect_test "a C struct keeps no class information" =
 type S = {x: int} @[3:8]
 |}
     [Typ.Name.C.from_string "S"] ;
-  [%expect {| struct S: no class information |}]
+  [%expect {| struct S: another language's class information |}]
 
 
 (* the written form parses and prints back; a struct without a written location gets none (not

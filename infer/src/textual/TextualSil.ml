@@ -1341,24 +1341,41 @@ module StructBridge = struct
         None
 
 
+  (* the records clang predefines for [id] and [Class] (CType_decl.add_predefined_objc_types),
+     which an Objective-C++ module reads back as C++ classes *)
+  let is_builtin_objc_record ({name= {value}; args} : Textual.TypeName.t) =
+    List.is_empty args && List.mem ["objc_object"; "objc_class"] value ~equal:String.equal
+
+
   let to_sil lang decls_env tenv proc_entries source_file {name; supers; fields; attributes; loc} =
+    let textual_name = name in
+    let name = TypeNameBridge.to_sil lang name in
     let class_info =
       match lang with
       | Textual.Lang.Hack ->
-          Some (to_hack_class_info decls_env name)
+          Some (to_hack_class_info decls_env textual_name)
       | Textual.Lang.Java ->
           to_java_class_info (TextualDecls.source_file decls_env) attributes loc
-      | Textual.Lang.C ->
-          (* what clang found about a C++ class, written only when it holds *)
+      | Textual.Lang.C -> (
+          (* what clang found about a class, written only when it holds *)
           let is_trivially_copyable = List.exists attributes ~f:Attr.is_trivially_copyable in
           let has_no_move_operations = List.exists attributes ~f:Attr.is_no_move_operations in
-          if is_trivially_copyable || has_no_move_operations then
+          let cpp_class_info =
             Some (SilStruct.ClassInfo.CppClassInfo {is_trivially_copyable; has_no_move_operations})
-          else None
+          in
+          if is_trivially_copyable || has_no_move_operations then cpp_class_info
+          else
+            (* when neither holds, clang still gives every C struct, union and C++ class it defines
+               a class info; Objective-C classes and protocols, and the records it predefines for
+               [id] and [Class], get none *)
+            match name with
+            | (CStruct _ | CUnion _ | CppClass _) when not (is_builtin_objc_record textual_name) ->
+                cpp_class_info
+            | _ ->
+                None )
       | _ ->
           None
     in
-    let name = TypeNameBridge.to_sil lang name in
     let supers = rev_hack_supers lang supers in
     let supers = List.map supers ~f:(TypeNameBridge.to_sil lang) in
     (* the methods of a class, in the order the module names them. In C++ a declared method is a
