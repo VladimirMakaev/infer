@@ -2783,7 +2783,36 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         | `ParentExp ((exp, _typ) as exp_typ)
           when List.mem ~equal:Exp.equal res_trans_b.control.initd_exps exp ->
             ([res_trans_b], exp_typ)
-        | _ ->
+        | `Branch_object (pointer, storage) -> (
+            let store_address exp =
+              Sil.Store
+                {e1= Lvar pointer; typ= CType.add_pointer_to_typ var_typ; e2= exp; loc= sil_loc}
+            in
+            match (res_trans_b.return, var_typ) with
+            | (exp, _), _ when List.mem ~equal:Exp.equal res_trans_b.control.initd_exps exp ->
+                (* the branch constructed this object itself: it is the result object *)
+                let return = (exp, var_typ) in
+                ( [ res_trans_b
+                  ; mk_trans_result return {empty_control with instrs= [store_address exp]} ]
+                , return )
+            | (_, {Typ.desc= Tvoid}), _ ->
+                (* e.g. [throw]: no object *)
+                ([res_trans_b], res_trans_b.return)
+            | (init_exp, _), {Typ.desc= Tstruct struct_name} ->
+                (* not an object of the branch's own: copy it into one, as for other conditionals *)
+                let storage = Exp.Lvar (Lazy.force storage) in
+                let copy =
+                  CStructUtils.struct_copy context.CContext.tenv sil_loc storage init_exp
+                    ~typ:var_typ ~struct_name
+                in
+                let return = (storage, var_typ) in
+                ( [ res_trans_b
+                  ; mk_trans_result return
+                      {empty_control with instrs= copy @ [store_address storage]} ]
+                , return )
+            | _ ->
+                L.die InternalError "the result object of a conditional must be of class type" )
+        | (`ParentExp _ | `Temp _) as set_pvar ->
             let exp_to_init =
               match set_pvar with `ParentExp (exp, _) -> exp | `Temp pvar -> Exp.Lvar pvar
             in
@@ -2830,15 +2859,25 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       Procdesc.create_node trans_state.context.CContext.procdesc sil_loc Join_node []
     in
     Procdesc.node_set_succs context.procdesc join_node ~normal:succ_nodes ~exn:[] ;
+    let mk_temp typ =
+      let pvar = CVar_decl.mk_temp_sil_var procdesc ~name:"SIL_temp_conditional___" in
+      Procdesc.append_locals procdesc [ProcAttributes.default_var_data pvar typ] ;
+      pvar
+    in
     let var_exp_typ =
-      match trans_state.var_exp_typ with
-      | Some var_exp_typ ->
+      match (trans_state.var_exp_typ, var_typ.Typ.desc) with
+      | Some var_exp_typ, _ ->
           `ParentExp var_exp_typ
-      | None ->
-          let pvar = CVar_decl.mk_temp_sil_var procdesc ~name:"SIL_temp_conditional___" in
-          let var_data = ProcAttributes.default_var_data pvar var_typ in
-          Procdesc.append_locals procdesc [var_data] ;
-          `Temp pvar
+      | None, Tstruct _ when CGeneral_utils.is_cpp_translation context.translation_unit_context ->
+          (* The result object of a C++ prvalue conditional of class type is the object that the
+             taken branch constructs. Without a destination for it, e.g. for a by-value argument,
+             each branch constructs its own temporary as usual, cleanup included, and the
+             conditional yields the address of the one constructed, held in a pointer temporary.
+             Copying that object member by member into another one would bypass the copy
+             constructor and read the members that the constructor of the branch leaves alone. *)
+          `Branch_object (mk_temp (CType.add_pointer_to_typ var_typ), lazy (mk_temp var_typ))
+      | None, _ ->
+          `Temp (mk_temp var_typ)
     in
     let continuation' = mk_cond_continuation trans_state.continuation in
     let res_trans_cond =
@@ -2864,6 +2903,12 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           let id = Ident.create_fresh Ident.knormal in
           let instrs = [Sil.Load {id; e= Lvar pvar; typ= var_typ; loc= sil_loc}] in
           (instrs, (Exp.Var id, typ))
+      | `Branch_object (pointer, _) ->
+          let id = Ident.create_fresh Ident.knormal in
+          let instrs =
+            [Sil.Load {id; e= Lvar pointer; typ= CType.add_pointer_to_typ var_typ; loc= sil_loc}]
+          in
+          (instrs, (Exp.Var id, typ))
     in
     let initd_exps =
       (* Intersect initialized expressions in [then] branch with those in [else] branch. To
@@ -2873,7 +2918,15 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let both_branches_initd_exps =
         List.filter res_else_branch.control.initd_exps ~f:(fun e -> Exp.Set.mem e then_initd_exps)
       in
-      res_trans_cond.control.initd_exps @ both_branches_initd_exps
+      let constructed_object =
+        (* an enclosing conditional can take the result object as constructed by this one *)
+        match var_exp_typ with
+        | `Branch_object _ ->
+            [fst return]
+        | `ParentExp _ | `Temp _ ->
+            []
+      in
+      res_trans_cond.control.initd_exps @ both_branches_initd_exps @ constructed_object
     in
     let cxx_temporary_markers_set =
       res_trans_cond.control.cxx_temporary_markers_set

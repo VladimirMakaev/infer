@@ -1,0 +1,1151 @@
+/* @generated */
+digraph cfg {
+"binary_conditional#conditional_cl.80a1c56d6a181f53_1" [label="1: Start conditional_class_prvalue::binary_conditional\nFormals:  d:conditional_class_prvalue::B const &\nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B 0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::B const * 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B const  0$?%__sil_tmpSIL_materialize_temp__n$3:conditional_class_prvalue::B const  \n  " color=yellow style=filled]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_1" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_3" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_2" [label="2: Exit conditional_class_prvalue::binary_conditional \n  " color=yellow style=filled]
+	
+
+"binary_conditional#conditional_cl.80a1c56d6a181f53_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B); [line 52, column 46]\n  n$5=_fun_conditional_class_prvalue::make_b(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B*) assign_last [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_3" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_5" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_4" [label="4: + \n  " ]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_4" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_12" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_5" [label="5:  Call _fun_conditional_class_prvalue::B::operator_bool \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B [line 52, column 46]\n  n$8=_fun_conditional_class_prvalue::B::operator_bool(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B&) [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_5" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_6" ;
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_5" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_7" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_6" [label="6: Prune (true branch, boolean exp) \n   PRUNE(n$8, true); [line 52, column 46]\n " shape="invhouse"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_6" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_8" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_7" [label="7: Prune (false branch, boolean exp) \n   PRUNE(!n$8, false); [line 52, column 46]\n " shape="invhouse"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_7" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_10" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B const ); [line 52, column 46]\n  n$9=_fun_conditional_class_prvalue::B::B(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B const *,&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B&) [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_8" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_9" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_9" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_4" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$3:conditional_class_prvalue::B const ); [line 52, column 58]\n  n$10=*&d:conditional_class_prvalue::B const & [line 52, column 58]\n  n$11=_fun_conditional_class_prvalue::B::B(&0$?%__sil_tmpSIL_materialize_temp__n$3:conditional_class_prvalue::B const *,n$10:conditional_class_prvalue::B const &) [line 52, column 58]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_10" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_11" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_11" [label="11:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$3 [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_11" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_4" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_12" [label="12:  BinaryConditionalStmt Init \n   n$12=*&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::B const * [line 52, column 46]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_12" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_13" ;
+"binary_conditional#conditional_cl.80a1c56d6a181f53_13" [label="13:  Destruction(temporaries cleanup) \n   n$13=_fun_conditional_class_prvalue::take_b(n$12:conditional_class_prvalue::B const ) [line 52, column 39]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B [line 52, column 59]\n  n$19=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B*) injected [line 52, column 59]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B const  [line 52, column 59]\n  n$17=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B const *) injected [line 52, column 59]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$3:conditional_class_prvalue::B const  [line 52, column 59]\n  n$15=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$3:conditional_class_prvalue::B const *) injected [line 52, column 59]\n " shape="box"]
+	
+
+	 "binary_conditional#conditional_cl.80a1c56d6a181f53_13" -> "binary_conditional#conditional_cl.80a1c56d6a181f53_2" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_1" [label="1: Start conditional_class_prvalue::binary_conditionals_in_branches\nFormals:  b:_Bool d:conditional_class_prvalue::B const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$8:conditional_class_prvalue::B const * 0$?%__sil_tmpSIL_temp_conditional___n$11:conditional_class_prvalue::B const * 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B const  0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B 0$?%__sil_tmpSIL_temp_conditional___n$19:conditional_class_prvalue::B const * 0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::B const  0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::B 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool 0$?%__sil_tmp_temp_marker_n$7:_Bool 0$?%__sil_tmp_temp_marker_n$5:_Bool \n  " color=yellow style=filled]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_1" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_28" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_2" [label="2: Exit conditional_class_prvalue::binary_conditionals_in_branches \n  " color=yellow style=filled]
+	
+
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_3" [label="3: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_3" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_29" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_4" [label="4: Prune (true branch, boolean exp) \n   n$9=*&b:_Bool [line 67, column 10]\n  PRUNE(n$9, true); [line 67, column 10]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_4" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_14" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_5" [label="5: Prune (false branch, boolean exp) \n   n$9=*&b:_Bool [line 67, column 10]\n  PRUNE(!n$9, false); [line 67, column 10]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_5" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_25" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_6" [label="6: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_6" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_15" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_7" [label="7:  Call _fun_conditional_class_prvalue::B::operator_bool \n   _=*n$10:conditional_class_prvalue::B const  [line 67, column 15]\n  n$13=_fun_conditional_class_prvalue::B::operator_bool(n$10:conditional_class_prvalue::B const &) [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_7" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_8" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_7" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_9" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_8" [label="8: Prune (true branch, boolean exp) \n   PRUNE(n$13, true); [line 67, column 15]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_8" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_10" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_9" [label="9: Prune (false branch, boolean exp) \n   PRUNE(!n$13, false); [line 67, column 15]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_9" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_12" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B const ); [line 67, column 15]\n  n$14=_fun_conditional_class_prvalue::B::B(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B const *,n$10:conditional_class_prvalue::B const &) [line 67, column 15]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_10" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_11" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_11" [label="11:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$11:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_11" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_6" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B); [line 67, column 20]\n  n$16=_fun_conditional_class_prvalue::make_b(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B*) assign_last [line 67, column 20]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 67, column 20]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_12" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_13" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_13" [label="13:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$11:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_13" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_6" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_14" [label="14:  BinaryConditionalStmt Init \n   n$10=*&d:conditional_class_prvalue::B const & [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_14" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_7" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_15" [label="15:  BinaryConditionalStmt Init \n   n$17=*&0$?%__sil_tmpSIL_temp_conditional___n$11:conditional_class_prvalue::B const * [line 67, column 15]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_15" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_16" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_16" [label="16:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$8:conditional_class_prvalue::B const *=n$17 [line 67, column 10]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_16" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_3" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_17" [label="17: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_17" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_26" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_18" [label="18:  Call _fun_conditional_class_prvalue::B::operator_bool \n   _=*n$18:conditional_class_prvalue::B const  [line 67, column 33]\n  n$21=_fun_conditional_class_prvalue::B::operator_bool(n$18:conditional_class_prvalue::B const &) [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_18" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_19" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_18" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_20" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_19" [label="19: Prune (true branch, boolean exp) \n   PRUNE(n$21, true); [line 67, column 33]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_19" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_21" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_20" [label="20: Prune (false branch, boolean exp) \n   PRUNE(!n$21, false); [line 67, column 33]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_20" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_23" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_21" [label="21:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::B const ); [line 67, column 33]\n  n$22=_fun_conditional_class_prvalue::B::B(&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::B const *,n$18:conditional_class_prvalue::B const &) [line 67, column 33]\n  *&0$?%__sil_tmp_temp_marker_n$5:_Bool=1 [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_21" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_22" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_22" [label="22:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$19:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$4 [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_22" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_17" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_23" [label="23:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::B); [line 67, column 38]\n  n$24=_fun_conditional_class_prvalue::make_b(&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::B*) assign_last [line 67, column 38]\n  *&0$?%__sil_tmp_temp_marker_n$7:_Bool=1 [line 67, column 38]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_23" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_24" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_24" [label="24:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$19:conditional_class_prvalue::B const *=&0$?%__sil_tmpSIL_materialize_temp__n$6 [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_24" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_17" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_25" [label="25:  BinaryConditionalStmt Init \n   n$18=*&d:conditional_class_prvalue::B const & [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_25" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_18" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_26" [label="26:  BinaryConditionalStmt Init \n   n$25=*&0$?%__sil_tmpSIL_temp_conditional___n$19:conditional_class_prvalue::B const * [line 67, column 33]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_26" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_27" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_27" [label="27:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$8:conditional_class_prvalue::B const *=n$25 [line 67, column 10]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_27" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_3" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_28" [label="28:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 67, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 67, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 67, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 67, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$7:_Bool); [line 67, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$7:_Bool=0 [line 67, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$5:_Bool); [line 67, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$5:_Bool=0 [line 67, column 3]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_28" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_4" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_28" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_5" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_29" [label="29:  ExprWithCleanups \n   n$26=*&0$?%__sil_tmpSIL_temp_conditional___n$8:conditional_class_prvalue::B const * [line 67, column 10]\n  n$27=_fun_conditional_class_prvalue::take_b(n$26:conditional_class_prvalue::B const ) [line 67, column 3]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_29" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_48" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_29" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_49" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_30" [label="30: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_30" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_31" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_31" [label="31:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_31" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_2" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_32" [label="32:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::B const  [line 67, column 47]\n  n$29=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::B const *) injected [line 67, column 47]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_32" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_30" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_33" [label="33: Prune (true branch, boolean exp) \n   n$30=*&0$?%__sil_tmp_temp_marker_n$5:_Bool [line 67, column 47]\n  PRUNE(n$30, true); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_33" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_32" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_34" [label="34: Prune (false branch, boolean exp) \n   n$30=*&0$?%__sil_tmp_temp_marker_n$5:_Bool [line 67, column 47]\n  PRUNE(!n$30, false); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_34" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_30" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_35" [label="35: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_35" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_33" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_35" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_34" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_36" [label="36:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_36" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_2" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_37" [label="37:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::B [line 67, column 47]\n  n$32=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::B*) injected [line 67, column 47]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_37" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_35" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_38" [label="38: Prune (true branch, boolean exp) \n   n$33=*&0$?%__sil_tmp_temp_marker_n$7:_Bool [line 67, column 47]\n  PRUNE(n$33, true); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_38" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_37" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_39" [label="39: Prune (false branch, boolean exp) \n   n$33=*&0$?%__sil_tmp_temp_marker_n$7:_Bool [line 67, column 47]\n  PRUNE(!n$33, false); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_39" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_35" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_40" [label="40: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_40" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_38" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_40" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_39" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_41" [label="41:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_41" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_2" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_42" [label="42:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B [line 67, column 47]\n  n$35=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::B*) injected [line 67, column 47]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_42" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_40" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_43" [label="43: Prune (true branch, boolean exp) \n   n$36=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 67, column 47]\n  PRUNE(n$36, true); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_43" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_42" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_44" [label="44: Prune (false branch, boolean exp) \n   n$36=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 67, column 47]\n  PRUNE(!n$36, false); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_44" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_40" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_45" [label="45: + \n  " ]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_45" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_43" ;
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_45" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_44" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_46" [label="46:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_46" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_2" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_47" [label="47:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B const  [line 67, column 47]\n  n$38=_fun_conditional_class_prvalue::B::~B(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::B const *) injected [line 67, column 47]\n " shape="box"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_47" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_45" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_48" [label="48: Prune (true branch, boolean exp) \n   n$39=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 67, column 47]\n  PRUNE(n$39, true); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_48" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_47" ;
+"binary_conditionals_in_branches#c.79ec3bb7ff37ea79_49" [label="49: Prune (false branch, boolean exp) \n   n$39=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 67, column 47]\n  PRUNE(!n$39, false); [line 67, column 47]\n " shape="invhouse"]
+	
+
+	 "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_49" -> "binary_conditionals_in_branches#c.79ec3bb7ff37ea79_45" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_1" [label="1: Start conditional_class_prvalue::c_style_cast_branches\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool \n  " color=yellow style=filled]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_1" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_10" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_2" [label="2: Exit conditional_class_prvalue::c_style_cast_branches \n  " color=yellow style=filled]
+	
+
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_3" [label="3: + \n  " ]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_3" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_11" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_4" [label="4: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 60, column 61]\n  PRUNE(n$5, true); [line 60, column 61]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_4" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_6" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_5" [label="5: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 60, column 61]\n  PRUNE(!n$5, false); [line 60, column 61]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_5" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_8" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X); [line 60, column 65]\n  n$6=*&x:conditional_class_prvalue::X const & [line 60, column 68]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*,n$6:conditional_class_prvalue::X const &) [line 60, column 65]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 60, column 65]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_6" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_7" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 60, column 61]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_7" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_3" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 60, column 72]\n  n$8=*&x:conditional_class_prvalue::X const & [line 60, column 75]\n  n$9=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*,n$8:conditional_class_prvalue::X const &) [line 60, column 72]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 60, column 72]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_8" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_9" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 60, column 61]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_9" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_3" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_10" [label="10:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 60, column 50]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 60, column 50]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 60, column 50]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 60, column 50]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_10" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_4" ;
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_10" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_5" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_11" [label="11:  ExprWithCleanups \n   n$10=*&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* [line 60, column 61]\n  n$11=_fun_conditional_class_prvalue::take_value(n$10:conditional_class_prvalue::X) [line 60, column 50]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_11" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_20" ;
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_11" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_21" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_12" [label="12: + \n  " ]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_12" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_13" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_13" [label="13:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_13" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_2" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_14" [label="14:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 60, column 76]\n  n$13=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 60, column 76]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_14" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_12" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_15" [label="15: Prune (true branch, boolean exp) \n   n$14=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 60, column 76]\n  PRUNE(n$14, true); [line 60, column 76]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_15" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_14" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_16" [label="16: Prune (false branch, boolean exp) \n   n$14=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 60, column 76]\n  PRUNE(!n$14, false); [line 60, column 76]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_16" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_12" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_17" [label="17: + \n  " ]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_17" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_15" ;
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_17" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_16" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_18" [label="18:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_18" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_2" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_19" [label="19:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X [line 60, column 76]\n  n$16=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*) injected [line 60, column 76]\n " shape="box"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_19" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_17" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_20" [label="20: Prune (true branch, boolean exp) \n   n$17=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 60, column 76]\n  PRUNE(n$17, true); [line 60, column 76]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_20" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_19" ;
+"c_style_cast_branches#conditional.e7ce71d40d5d76de_21" [label="21: Prune (false branch, boolean exp) \n   n$17=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 60, column 76]\n  PRUNE(!n$17, false); [line 60, column 76]\n " shape="invhouse"]
+	
+
+	 "c_style_cast_branches#conditional.e7ce71d40d5d76de_21" -> "c_style_cast_branches#conditional.e7ce71d40d5d76de_17" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_1" [label="1: Start conditional_class_prvalue::call_or_default_nested\nFormals:  b1:_Bool b2:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::X const * 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  0$?%__sil_tmpSIL_temp_conditional___n$10:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool 0$?%__sil_tmp_temp_marker_n$5:_Bool \n  " color=yellow style=filled]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_1" -> "call_or_default_nested#conditiona.21974a396fe392f2_16" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_2" [label="2: Exit conditional_class_prvalue::call_or_default_nested \n  " color=yellow style=filled]
+	
+
+"call_or_default_nested#conditiona.21974a396fe392f2_3" [label="3: + \n  " ]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_3" -> "call_or_default_nested#conditiona.21974a396fe392f2_17" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_4" [label="4: Prune (true branch, boolean exp) \n   n$7=*&b1:_Bool [line 43, column 14]\n  PRUNE(n$7, true); [line 43, column 14]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_4" -> "call_or_default_nested#conditiona.21974a396fe392f2_6" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_5" [label="5: Prune (false branch, boolean exp) \n   n$7=*&b1:_Bool [line 43, column 14]\n  PRUNE(!n$7, false); [line 43, column 14]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_5" -> "call_or_default_nested#conditiona.21974a396fe392f2_9" ;
+	 "call_or_default_nested#conditiona.21974a396fe392f2_5" -> "call_or_default_nested#conditiona.21974a396fe392f2_10" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const ); [line 43, column 19]\n  n$8=*&x:conditional_class_prvalue::X const & [line 43, column 19]\n  n$9=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *,n$8:conditional_class_prvalue::X const &) [line 43, column 19]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 43, column 19]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_6" -> "call_or_default_nested#conditiona.21974a396fe392f2_7" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::X const *=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 43, column 14]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_7" -> "call_or_default_nested#conditiona.21974a396fe392f2_3" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_8" [label="8: + \n  " ]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_8" -> "call_or_default_nested#conditiona.21974a396fe392f2_15" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_9" [label="9: Prune (true branch, boolean exp) \n   n$11=*&b2:_Bool [line 43, column 23]\n  PRUNE(n$11, true); [line 43, column 23]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_9" -> "call_or_default_nested#conditiona.21974a396fe392f2_11" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_10" [label="10: Prune (false branch, boolean exp) \n   n$11=*&b2:_Bool [line 43, column 23]\n  PRUNE(!n$11, false); [line 43, column 23]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_10" -> "call_or_default_nested#conditiona.21974a396fe392f2_13" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 43, column 28]\n  n$13=_fun_conditional_class_prvalue::make(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) assign_last [line 43, column 28]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 43, column 28]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_11" -> "call_or_default_nested#conditiona.21974a396fe392f2_12" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_12" [label="12:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$10:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 43, column 23]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_12" -> "call_or_default_nested#conditiona.21974a396fe392f2_8" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_13" [label="13:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::X); [line 43, column 37]\n  n$14=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::X*) [line 43, column 37]\n  *&0$?%__sil_tmp_temp_marker_n$5:_Bool=1 [line 43, column 37]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_13" -> "call_or_default_nested#conditiona.21974a396fe392f2_14" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_14" [label="14:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$10:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$4 [line 43, column 23]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_14" -> "call_or_default_nested#conditiona.21974a396fe392f2_8" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_15" [label="15:  ConditionalStmt Branch \n   n$15=*&0$?%__sil_tmpSIL_temp_conditional___n$10:conditional_class_prvalue::X* [line 43, column 23]\n  *&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::X const *=n$15 [line 43, column 14]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_15" -> "call_or_default_nested#conditiona.21974a396fe392f2_3" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_16" [label="16:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 43, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 43, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 43, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 43, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$5:_Bool); [line 43, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$5:_Bool=0 [line 43, column 3]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_16" -> "call_or_default_nested#conditiona.21974a396fe392f2_4" ;
+	 "call_or_default_nested#conditiona.21974a396fe392f2_16" -> "call_or_default_nested#conditiona.21974a396fe392f2_5" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_17" [label="17:  ExprWithCleanups \n   n$16=*&0$?%__sil_tmpSIL_temp_conditional___n$6:conditional_class_prvalue::X const * [line 43, column 14]\n  n$17=_fun_conditional_class_prvalue::take_value(n$16:conditional_class_prvalue::X const ) [line 43, column 3]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_17" -> "call_or_default_nested#conditiona.21974a396fe392f2_31" ;
+	 "call_or_default_nested#conditiona.21974a396fe392f2_17" -> "call_or_default_nested#conditiona.21974a396fe392f2_32" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_18" [label="18: + \n  " ]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_18" -> "call_or_default_nested#conditiona.21974a396fe392f2_19" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_19" [label="19:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_19" -> "call_or_default_nested#conditiona.21974a396fe392f2_2" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_20" [label="20:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::X [line 43, column 40]\n  n$19=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$4:conditional_class_prvalue::X*) injected [line 43, column 40]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_20" -> "call_or_default_nested#conditiona.21974a396fe392f2_18" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_21" [label="21: Prune (true branch, boolean exp) \n   n$20=*&0$?%__sil_tmp_temp_marker_n$5:_Bool [line 43, column 40]\n  PRUNE(n$20, true); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_21" -> "call_or_default_nested#conditiona.21974a396fe392f2_20" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_22" [label="22: Prune (false branch, boolean exp) \n   n$20=*&0$?%__sil_tmp_temp_marker_n$5:_Bool [line 43, column 40]\n  PRUNE(!n$20, false); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_22" -> "call_or_default_nested#conditiona.21974a396fe392f2_18" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_23" [label="23: + \n  " ]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_23" -> "call_or_default_nested#conditiona.21974a396fe392f2_21" ;
+	 "call_or_default_nested#conditiona.21974a396fe392f2_23" -> "call_or_default_nested#conditiona.21974a396fe392f2_22" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_24" [label="24:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_24" -> "call_or_default_nested#conditiona.21974a396fe392f2_2" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_25" [label="25:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 43, column 40]\n  n$22=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 43, column 40]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_25" -> "call_or_default_nested#conditiona.21974a396fe392f2_23" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_26" [label="26: Prune (true branch, boolean exp) \n   n$23=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 43, column 40]\n  PRUNE(n$23, true); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_26" -> "call_or_default_nested#conditiona.21974a396fe392f2_25" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_27" [label="27: Prune (false branch, boolean exp) \n   n$23=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 43, column 40]\n  PRUNE(!n$23, false); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_27" -> "call_or_default_nested#conditiona.21974a396fe392f2_23" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_28" [label="28: + \n  " ]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_28" -> "call_or_default_nested#conditiona.21974a396fe392f2_26" ;
+	 "call_or_default_nested#conditiona.21974a396fe392f2_28" -> "call_or_default_nested#conditiona.21974a396fe392f2_27" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_29" [label="29:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_29" -> "call_or_default_nested#conditiona.21974a396fe392f2_2" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_30" [label="30:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  [line 43, column 40]\n  n$25=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *) injected [line 43, column 40]\n " shape="box"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_30" -> "call_or_default_nested#conditiona.21974a396fe392f2_28" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_31" [label="31: Prune (true branch, boolean exp) \n   n$26=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 43, column 40]\n  PRUNE(n$26, true); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_31" -> "call_or_default_nested#conditiona.21974a396fe392f2_30" ;
+"call_or_default_nested#conditiona.21974a396fe392f2_32" [label="32: Prune (false branch, boolean exp) \n   n$26=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 43, column 40]\n  PRUNE(!n$26, false); [line 43, column 40]\n " shape="invhouse"]
+	
+
+	 "call_or_default_nested#conditiona.21974a396fe392f2_32" -> "call_or_default_nested#conditiona.21974a396fe392f2_28" ;
+"copy_or_default#conditional_class.10f23eac52e56041_1" [label="1: Start conditional_class_prvalue::copy_or_default\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X const * 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool \n  " color=yellow style=filled]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_1" -> "copy_or_default#conditional_class.10f23eac52e56041_10" ;
+"copy_or_default#conditional_class.10f23eac52e56041_2" [label="2: Exit conditional_class_prvalue::copy_or_default \n  " color=yellow style=filled]
+	
+
+"copy_or_default#conditional_class.10f23eac52e56041_3" [label="3: + \n  " ]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_3" -> "copy_or_default#conditional_class.10f23eac52e56041_11" ;
+"copy_or_default#conditional_class.10f23eac52e56041_4" [label="4: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 36, column 55]\n  PRUNE(n$5, true); [line 36, column 55]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_4" -> "copy_or_default#conditional_class.10f23eac52e56041_6" ;
+"copy_or_default#conditional_class.10f23eac52e56041_5" [label="5: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 36, column 55]\n  PRUNE(!n$5, false); [line 36, column 55]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_5" -> "copy_or_default#conditional_class.10f23eac52e56041_8" ;
+"copy_or_default#conditional_class.10f23eac52e56041_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const ); [line 36, column 59]\n  n$6=*&x:conditional_class_prvalue::X const & [line 36, column 59]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *,n$6:conditional_class_prvalue::X const &) [line 36, column 59]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 36, column 59]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_6" -> "copy_or_default#conditional_class.10f23eac52e56041_7" ;
+"copy_or_default#conditional_class.10f23eac52e56041_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X const *=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 36, column 55]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_7" -> "copy_or_default#conditional_class.10f23eac52e56041_3" ;
+"copy_or_default#conditional_class.10f23eac52e56041_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 36, column 63]\n  n$8=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) [line 36, column 63]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 36, column 63]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_8" -> "copy_or_default#conditional_class.10f23eac52e56041_9" ;
+"copy_or_default#conditional_class.10f23eac52e56041_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X const *=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 36, column 55]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_9" -> "copy_or_default#conditional_class.10f23eac52e56041_3" ;
+"copy_or_default#conditional_class.10f23eac52e56041_10" [label="10:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 36, column 44]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 36, column 44]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 36, column 44]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 36, column 44]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_10" -> "copy_or_default#conditional_class.10f23eac52e56041_4" ;
+	 "copy_or_default#conditional_class.10f23eac52e56041_10" -> "copy_or_default#conditional_class.10f23eac52e56041_5" ;
+"copy_or_default#conditional_class.10f23eac52e56041_11" [label="11:  ExprWithCleanups \n   n$9=*&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X const * [line 36, column 55]\n  n$10=_fun_conditional_class_prvalue::take_value(n$9:conditional_class_prvalue::X const ) [line 36, column 44]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_11" -> "copy_or_default#conditional_class.10f23eac52e56041_20" ;
+	 "copy_or_default#conditional_class.10f23eac52e56041_11" -> "copy_or_default#conditional_class.10f23eac52e56041_21" ;
+"copy_or_default#conditional_class.10f23eac52e56041_12" [label="12: + \n  " ]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_12" -> "copy_or_default#conditional_class.10f23eac52e56041_13" ;
+"copy_or_default#conditional_class.10f23eac52e56041_13" [label="13:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_13" -> "copy_or_default#conditional_class.10f23eac52e56041_2" ;
+"copy_or_default#conditional_class.10f23eac52e56041_14" [label="14:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 36, column 66]\n  n$12=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 36, column 66]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_14" -> "copy_or_default#conditional_class.10f23eac52e56041_12" ;
+"copy_or_default#conditional_class.10f23eac52e56041_15" [label="15: Prune (true branch, boolean exp) \n   n$13=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 36, column 66]\n  PRUNE(n$13, true); [line 36, column 66]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_15" -> "copy_or_default#conditional_class.10f23eac52e56041_14" ;
+"copy_or_default#conditional_class.10f23eac52e56041_16" [label="16: Prune (false branch, boolean exp) \n   n$13=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 36, column 66]\n  PRUNE(!n$13, false); [line 36, column 66]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_16" -> "copy_or_default#conditional_class.10f23eac52e56041_12" ;
+"copy_or_default#conditional_class.10f23eac52e56041_17" [label="17: + \n  " ]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_17" -> "copy_or_default#conditional_class.10f23eac52e56041_15" ;
+	 "copy_or_default#conditional_class.10f23eac52e56041_17" -> "copy_or_default#conditional_class.10f23eac52e56041_16" ;
+"copy_or_default#conditional_class.10f23eac52e56041_18" [label="18:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_18" -> "copy_or_default#conditional_class.10f23eac52e56041_2" ;
+"copy_or_default#conditional_class.10f23eac52e56041_19" [label="19:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  [line 36, column 66]\n  n$15=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *) injected [line 36, column 66]\n " shape="box"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_19" -> "copy_or_default#conditional_class.10f23eac52e56041_17" ;
+"copy_or_default#conditional_class.10f23eac52e56041_20" [label="20: Prune (true branch, boolean exp) \n   n$16=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 36, column 66]\n  PRUNE(n$16, true); [line 36, column 66]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_20" -> "copy_or_default#conditional_class.10f23eac52e56041_19" ;
+"copy_or_default#conditional_class.10f23eac52e56041_21" [label="21: Prune (false branch, boolean exp) \n   n$16=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 36, column 66]\n  PRUNE(!n$16, false); [line 36, column 66]\n " shape="invhouse"]
+	
+
+	 "copy_or_default#conditional_class.10f23eac52e56041_21" -> "copy_or_default#conditional_class.10f23eac52e56041_17" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_1" [label="1: Start conditional_class_prvalue::copy_or_value_init_trivial\nFormals:  b:_Bool t:conditional_class_prvalue::Trivial const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$0:conditional_class_prvalue::Trivial const * 0$?%__sil_tmp__temp_construct_n$2:conditional_class_prvalue::Trivial const  0$?%__sil_tmp__temp_construct_n$5:conditional_class_prvalue::Trivial \n  " color=yellow style=filled]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_1" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_4" ;
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_1" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_5" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_2" [label="2: Exit conditional_class_prvalue::copy_or_value_init_trivial \n  " color=yellow style=filled]
+	
+
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_3" [label="3: + \n  " ]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_3" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_8" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_4" [label="4: Prune (true branch, boolean exp) \n   n$1=*&b:_Bool [line 47, column 16]\n  PRUNE(n$1, true); [line 47, column 16]\n " shape="invhouse"]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_4" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_6" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_5" [label="5: Prune (false branch, boolean exp) \n   n$1=*&b:_Bool [line 47, column 16]\n  PRUNE(!n$1, false); [line 47, column 16]\n " shape="invhouse"]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_5" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_7" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_6" [label="6:  ConditionalStmt Branch \n   n$3=*&t:conditional_class_prvalue::Trivial const & [line 47, column 20]\n  n$4=_fun_conditional_class_prvalue::Trivial::Trivial(&0$?%__sil_tmp__temp_construct_n$2:conditional_class_prvalue::Trivial const *,n$3:conditional_class_prvalue::Trivial const &) [line 47, column 20]\n  *&0$?%__sil_tmpSIL_temp_conditional___n$0:conditional_class_prvalue::Trivial const *=&0$?%__sil_tmp__temp_construct_n$2 [line 47, column 16]\n " shape="box"]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_6" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_3" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmp__temp_construct_n$5.f:int=0 [line 47, column 24]\n  *&0$?%__sil_tmpSIL_temp_conditional___n$0:conditional_class_prvalue::Trivial const *=&0$?%__sil_tmp__temp_construct_n$5 [line 47, column 16]\n " shape="box"]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_7" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_3" ;
+"copy_or_value_init_trivial#condit.86c3cf664d14cc39_8" [label="8:  Call _fun_conditional_class_prvalue::take_trivial \n   n$6=*&0$?%__sil_tmpSIL_temp_conditional___n$0:conditional_class_prvalue::Trivial const * [line 47, column 16]\n  n$7=_fun_conditional_class_prvalue::take_trivial(n$6:conditional_class_prvalue::Trivial const ) [line 47, column 3]\n " shape="box"]
+	
+
+	 "copy_or_value_init_trivial#condit.86c3cf664d14cc39_8" -> "copy_or_value_init_trivial#condit.86c3cf664d14cc39_2" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_1" [label="1: Start conditional_class_prvalue::discarded\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool \n  " color=yellow style=filled]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_1" -> "discarded#conditional_class_prval.9db5b325fdadd28d_11" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_2" [label="2: Exit conditional_class_prvalue::discarded \n  " color=yellow style=filled]
+	
+
+"discarded#conditional_class_prval.9db5b325fdadd28d_3" [label="3: + \n  " ]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_3" -> "discarded#conditional_class_prval.9db5b325fdadd28d_12" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_4" [label="4:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_4" -> "discarded#conditional_class_prval.9db5b325fdadd28d_2" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_5" [label="5: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 62, column 38]\n  PRUNE(n$5, true); [line 62, column 38]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_5" -> "discarded#conditional_class_prval.9db5b325fdadd28d_7" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_6" [label="6: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 62, column 38]\n  PRUNE(!n$5, false); [line 62, column 38]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_6" -> "discarded#conditional_class_prval.9db5b325fdadd28d_9" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X); [line 62, column 42]\n  n$6=*&x:conditional_class_prvalue::X const & [line 62, column 57]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*,n$6:conditional_class_prvalue::X const &) [line 62, column 42]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 62, column 42]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_7" -> "discarded#conditional_class_prval.9db5b325fdadd28d_8" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_8" [label="8:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 62, column 38]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_8" -> "discarded#conditional_class_prval.9db5b325fdadd28d_3" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 62, column 62]\n  n$8=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) [line 62, column 62]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 62, column 62]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_9" -> "discarded#conditional_class_prval.9db5b325fdadd28d_10" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_10" [label="10:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 62, column 38]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_10" -> "discarded#conditional_class_prval.9db5b325fdadd28d_3" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_11" [label="11:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 62, column 38]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 62, column 38]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 62, column 38]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 62, column 38]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_11" -> "discarded#conditional_class_prval.9db5b325fdadd28d_5" ;
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_11" -> "discarded#conditional_class_prval.9db5b325fdadd28d_6" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_12" [label="12:  ExprWithCleanups \n   n$9=*&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* [line 62, column 38]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_12" -> "discarded#conditional_class_prval.9db5b325fdadd28d_21" ;
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_12" -> "discarded#conditional_class_prval.9db5b325fdadd28d_22" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_13" [label="13: + \n  " ]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_13" -> "discarded#conditional_class_prval.9db5b325fdadd28d_14" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_14" [label="14:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_14" -> "discarded#conditional_class_prval.9db5b325fdadd28d_2" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_15" [label="15:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 62, column 64]\n  n$11=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 62, column 64]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_15" -> "discarded#conditional_class_prval.9db5b325fdadd28d_13" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_16" [label="16: Prune (true branch, boolean exp) \n   n$12=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 62, column 64]\n  PRUNE(n$12, true); [line 62, column 64]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_16" -> "discarded#conditional_class_prval.9db5b325fdadd28d_15" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_17" [label="17: Prune (false branch, boolean exp) \n   n$12=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 62, column 64]\n  PRUNE(!n$12, false); [line 62, column 64]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_17" -> "discarded#conditional_class_prval.9db5b325fdadd28d_13" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_18" [label="18: + \n  " ]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_18" -> "discarded#conditional_class_prval.9db5b325fdadd28d_16" ;
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_18" -> "discarded#conditional_class_prval.9db5b325fdadd28d_17" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_19" [label="19:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_19" -> "discarded#conditional_class_prval.9db5b325fdadd28d_2" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_20" [label="20:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X [line 62, column 64]\n  n$14=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*) injected [line 62, column 64]\n " shape="box"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_20" -> "discarded#conditional_class_prval.9db5b325fdadd28d_18" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_21" [label="21: Prune (true branch, boolean exp) \n   n$15=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 62, column 64]\n  PRUNE(n$15, true); [line 62, column 64]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_21" -> "discarded#conditional_class_prval.9db5b325fdadd28d_20" ;
+"discarded#conditional_class_prval.9db5b325fdadd28d_22" [label="22: Prune (false branch, boolean exp) \n   n$15=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 62, column 64]\n  PRUNE(!n$15, false); [line 62, column 64]\n " shape="invhouse"]
+	
+
+	 "discarded#conditional_class_prval.9db5b325fdadd28d_22" -> "discarded#conditional_class_prval.9db5b325fdadd28d_18" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_1" [label="1: Start conditional_class_prvalue::functional_copy_or_default\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool \n  " color=yellow style=filled]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_1" -> "functional_copy_or_default#condit.28e2ed672d86af33_10" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_2" [label="2: Exit conditional_class_prvalue::functional_copy_or_default \n  " color=yellow style=filled]
+	
+
+"functional_copy_or_default#condit.28e2ed672d86af33_3" [label="3: + \n  " ]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_3" -> "functional_copy_or_default#condit.28e2ed672d86af33_11" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_4" [label="4: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 39, column 14]\n  PRUNE(n$5, true); [line 39, column 14]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_4" -> "functional_copy_or_default#condit.28e2ed672d86af33_6" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_5" [label="5: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 39, column 14]\n  PRUNE(!n$5, false); [line 39, column 14]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_5" -> "functional_copy_or_default#condit.28e2ed672d86af33_8" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X); [line 39, column 18]\n  n$6=*&x:conditional_class_prvalue::X const & [line 39, column 20]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*,n$6:conditional_class_prvalue::X const &) [line 39, column 18]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 39, column 18]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_6" -> "functional_copy_or_default#condit.28e2ed672d86af33_7" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 39, column 14]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_7" -> "functional_copy_or_default#condit.28e2ed672d86af33_3" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 39, column 25]\n  n$8=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) [line 39, column 25]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 39, column 25]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_8" -> "functional_copy_or_default#condit.28e2ed672d86af33_9" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 39, column 14]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_9" -> "functional_copy_or_default#condit.28e2ed672d86af33_3" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_10" [label="10:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 39, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 39, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 39, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 39, column 3]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_10" -> "functional_copy_or_default#condit.28e2ed672d86af33_4" ;
+	 "functional_copy_or_default#condit.28e2ed672d86af33_10" -> "functional_copy_or_default#condit.28e2ed672d86af33_5" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_11" [label="11:  ExprWithCleanups \n   n$9=*&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* [line 39, column 14]\n  n$10=_fun_conditional_class_prvalue::take_value(n$9:conditional_class_prvalue::X) [line 39, column 3]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_11" -> "functional_copy_or_default#condit.28e2ed672d86af33_20" ;
+	 "functional_copy_or_default#condit.28e2ed672d86af33_11" -> "functional_copy_or_default#condit.28e2ed672d86af33_21" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_12" [label="12: + \n  " ]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_12" -> "functional_copy_or_default#condit.28e2ed672d86af33_13" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_13" [label="13:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_13" -> "functional_copy_or_default#condit.28e2ed672d86af33_2" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_14" [label="14:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 39, column 28]\n  n$12=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 39, column 28]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_14" -> "functional_copy_or_default#condit.28e2ed672d86af33_12" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_15" [label="15: Prune (true branch, boolean exp) \n   n$13=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 39, column 28]\n  PRUNE(n$13, true); [line 39, column 28]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_15" -> "functional_copy_or_default#condit.28e2ed672d86af33_14" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_16" [label="16: Prune (false branch, boolean exp) \n   n$13=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 39, column 28]\n  PRUNE(!n$13, false); [line 39, column 28]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_16" -> "functional_copy_or_default#condit.28e2ed672d86af33_12" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_17" [label="17: + \n  " ]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_17" -> "functional_copy_or_default#condit.28e2ed672d86af33_15" ;
+	 "functional_copy_or_default#condit.28e2ed672d86af33_17" -> "functional_copy_or_default#condit.28e2ed672d86af33_16" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_18" [label="18:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_18" -> "functional_copy_or_default#condit.28e2ed672d86af33_2" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_19" [label="19:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X [line 39, column 28]\n  n$15=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*) injected [line 39, column 28]\n " shape="box"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_19" -> "functional_copy_or_default#condit.28e2ed672d86af33_17" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_20" [label="20: Prune (true branch, boolean exp) \n   n$16=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 39, column 28]\n  PRUNE(n$16, true); [line 39, column 28]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_20" -> "functional_copy_or_default#condit.28e2ed672d86af33_19" ;
+"functional_copy_or_default#condit.28e2ed672d86af33_21" [label="21: Prune (false branch, boolean exp) \n   n$16=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 39, column 28]\n  PRUNE(!n$16, false); [line 39, column 28]\n " shape="invhouse"]
+	
+
+	 "functional_copy_or_default#condit.28e2ed672d86af33_21" -> "functional_copy_or_default#condit.28e2ed672d86af33_17" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_1" [label="1: Start conditional_class_prvalue::init_from_conditional\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  y:conditional_class_prvalue::X \n  " color=yellow style=filled]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_1" -> "init_from_conditional#conditional.423ed90365c8e2d1_9" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_2" [label="2: Exit conditional_class_prvalue::init_from_conditional \n  " color=yellow style=filled]
+	
+
+"init_from_conditional#conditional.423ed90365c8e2d1_3" [label="3:  Destruction(Scope) \n   _=*&y:conditional_class_prvalue::X [line 71, column 69]\n  n$1=_fun_conditional_class_prvalue::X::~X(&y:conditional_class_prvalue::X*) injected [line 71, column 69]\n " shape="box"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_3" -> "init_from_conditional#conditional.423ed90365c8e2d1_2" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_4" [label="4: + \n  " ]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_4" -> "init_from_conditional#conditional.423ed90365c8e2d1_3" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_5" [label="5: Prune (true branch, boolean exp) \n   n$7=*&b:_Bool [line 71, column 56]\n  PRUNE(n$7, true); [line 71, column 56]\n " shape="invhouse"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_5" -> "init_from_conditional#conditional.423ed90365c8e2d1_7" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_6" [label="6: Prune (false branch, boolean exp) \n   n$7=*&b:_Bool [line 71, column 56]\n  PRUNE(!n$7, false); [line 71, column 56]\n " shape="invhouse"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_6" -> "init_from_conditional#conditional.423ed90365c8e2d1_8" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_7" [label="7:  ConditionalStmt Branch \n   n$8=*&x:conditional_class_prvalue::X const & [line 71, column 60]\n  n$9=_fun_conditional_class_prvalue::X::X(&y:conditional_class_prvalue::X*,n$8:conditional_class_prvalue::X const &) [line 71, column 60]\n " shape="box"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_7" -> "init_from_conditional#conditional.423ed90365c8e2d1_4" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_8" [label="8:  ConditionalStmt Branch \n   n$10=_fun_conditional_class_prvalue::X::X(&y:conditional_class_prvalue::X*) [line 71, column 64]\n " shape="box"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_8" -> "init_from_conditional#conditional.423ed90365c8e2d1_4" ;
+"init_from_conditional#conditional.423ed90365c8e2d1_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(y:conditional_class_prvalue::X); [line 71, column 50]\n " shape="box"]
+	
+
+	 "init_from_conditional#conditional.423ed90365c8e2d1_9" -> "init_from_conditional#conditional.423ed90365c8e2d1_5" ;
+	 "init_from_conditional#conditional.423ed90365c8e2d1_9" -> "init_from_conditional#conditional.423ed90365c8e2d1_6" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_1" [label="1: Start conditional_class_prvalue::member_of_conditional\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  \n  " color=yellow style=filled]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_1" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_8" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_2" [label="2: Exit conditional_class_prvalue::member_of_conditional \n  " color=yellow style=filled]
+	
+
+"member_of_conditional#conditional.f6bb6e3e7cf20870_3" [label="3: + \n  " ]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_3" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_9" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_4" [label="4: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 50, column 57]\n  PRUNE(n$5, true); [line 50, column 57]\n " shape="invhouse"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_4" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_6" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_5" [label="5: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 50, column 57]\n  PRUNE(!n$5, false); [line 50, column 57]\n " shape="invhouse"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_5" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_7" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_6" [label="6:  ConditionalStmt Branch \n   n$6=*&x:conditional_class_prvalue::X const & [line 50, column 61]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *,n$6:conditional_class_prvalue::X const &) [line 50, column 61]\n " shape="box"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_6" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_3" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_7" [label="7:  ConditionalStmt Branch \n   n$8=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *) [line 50, column 65]\n " shape="box"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_7" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_3" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const ); [line 50, column 56]\n " shape="box"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_8" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_4" ;
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_8" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_5" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_9" [label="9:  Destruction(temporaries cleanup) \n   n$9=*&0$?%__sil_tmpSIL_materialize_temp__n$0.f:int [line 50, column 56]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const  [line 50, column 70]\n  n$11=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X const *) injected [line 50, column 70]\n " shape="box"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_9" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_10" ;
+"member_of_conditional#conditional.f6bb6e3e7cf20870_10" [label="10:  Return Stmt \n   *&return:int=n$9 [line 50, column 49]\n " shape="box"]
+	
+
+	 "member_of_conditional#conditional.f6bb6e3e7cf20870_10" -> "member_of_conditional#conditional.f6bb6e3e7cf20870_2" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_1" [label="1: Start conditional_class_prvalue::nested_temporaries\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$12:conditional_class_prvalue::Outer* 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const  0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::Outer 0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X const  0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::Outer 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$9:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool 0$?%__sil_tmp_temp_marker_n$7:_Bool \n  " color=yellow style=filled]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_1" -> "nested_temporaries#conditional_cl.128f054eaffde444_14" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_2" [label="2: Exit conditional_class_prvalue::nested_temporaries \n  " color=yellow style=filled]
+	
+
+"nested_temporaries#conditional_cl.128f054eaffde444_3" [label="3: + \n  " ]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_3" -> "nested_temporaries#conditional_cl.128f054eaffde444_15" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_4" [label="4: Prune (true branch, boolean exp) \n   n$13=*&b:_Bool [line 83, column 14]\n  PRUNE(n$13, true); [line 83, column 14]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_4" -> "nested_temporaries#conditional_cl.128f054eaffde444_7" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_5" [label="5: Prune (false branch, boolean exp) \n   n$13=*&b:_Bool [line 83, column 14]\n  PRUNE(!n$13, false); [line 83, column 14]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_5" -> "nested_temporaries#conditional_cl.128f054eaffde444_11" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const ); [line 83, column 24]\n  n$14=*&x:conditional_class_prvalue::X const & [line 83, column 26]\n  n$15=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const *,n$14:conditional_class_prvalue::X const &) [line 83, column 24]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 83, column 24]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_6" -> "nested_temporaries#conditional_cl.128f054eaffde444_8" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::Outer); [line 83, column 18]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_7" -> "nested_temporaries#conditional_cl.128f054eaffde444_6" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_8" [label="8:  DeclStmt \n   n$16=_fun_conditional_class_prvalue::Outer::Outer(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::Outer*,&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const &) [line 83, column 18]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 83, column 18]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_8" -> "nested_temporaries#conditional_cl.128f054eaffde444_9" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$12:conditional_class_prvalue::Outer*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 83, column 14]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_9" -> "nested_temporaries#conditional_cl.128f054eaffde444_3" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X const ); [line 83, column 38]\n  n$18=_fun_conditional_class_prvalue::make(&0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X*) assign_last [line 83, column 38]\n  *&0$?%__sil_tmp_temp_marker_n$9:_Bool=1 [line 83, column 38]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_10" -> "nested_temporaries#conditional_cl.128f054eaffde444_12" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::Outer); [line 83, column 32]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_11" -> "nested_temporaries#conditional_cl.128f054eaffde444_10" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_12" [label="12:  DeclStmt \n   n$19=_fun_conditional_class_prvalue::Outer::Outer(&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::Outer*,&0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X const &) [line 83, column 32]\n  *&0$?%__sil_tmp_temp_marker_n$7:_Bool=1 [line 83, column 32]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_12" -> "nested_temporaries#conditional_cl.128f054eaffde444_13" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_13" [label="13:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$12:conditional_class_prvalue::Outer*=&0$?%__sil_tmpSIL_materialize_temp__n$6 [line 83, column 14]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_13" -> "nested_temporaries#conditional_cl.128f054eaffde444_3" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_14" [label="14:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 83, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 83, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$9:_Bool); [line 83, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$9:_Bool=0 [line 83, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 83, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 83, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$7:_Bool); [line 83, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$7:_Bool=0 [line 83, column 3]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_14" -> "nested_temporaries#conditional_cl.128f054eaffde444_4" ;
+	 "nested_temporaries#conditional_cl.128f054eaffde444_14" -> "nested_temporaries#conditional_cl.128f054eaffde444_5" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_15" [label="15:  ExprWithCleanups \n   n$20=*&0$?%__sil_tmpSIL_temp_conditional___n$12:conditional_class_prvalue::Outer* [line 83, column 14]\n  n$21=_fun_conditional_class_prvalue::take_outer(n$20:conditional_class_prvalue::Outer) [line 83, column 3]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_15" -> "nested_temporaries#conditional_cl.128f054eaffde444_34" ;
+	 "nested_temporaries#conditional_cl.128f054eaffde444_15" -> "nested_temporaries#conditional_cl.128f054eaffde444_35" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_16" [label="16: + \n  " ]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_16" -> "nested_temporaries#conditional_cl.128f054eaffde444_17" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_17" [label="17:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_17" -> "nested_temporaries#conditional_cl.128f054eaffde444_2" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_18" [label="18:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::Outer [line 83, column 45]\n  n$23=_fun_conditional_class_prvalue::Outer::~Outer(&0$?%__sil_tmpSIL_materialize_temp__n$6:conditional_class_prvalue::Outer*) injected [line 83, column 45]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_18" -> "nested_temporaries#conditional_cl.128f054eaffde444_16" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_19" [label="19: Prune (true branch, boolean exp) \n   n$24=*&0$?%__sil_tmp_temp_marker_n$7:_Bool [line 83, column 45]\n  PRUNE(n$24, true); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_19" -> "nested_temporaries#conditional_cl.128f054eaffde444_18" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_20" [label="20: Prune (false branch, boolean exp) \n   n$24=*&0$?%__sil_tmp_temp_marker_n$7:_Bool [line 83, column 45]\n  PRUNE(!n$24, false); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_20" -> "nested_temporaries#conditional_cl.128f054eaffde444_16" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_21" [label="21: + \n  " ]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_21" -> "nested_temporaries#conditional_cl.128f054eaffde444_19" ;
+	 "nested_temporaries#conditional_cl.128f054eaffde444_21" -> "nested_temporaries#conditional_cl.128f054eaffde444_20" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_22" [label="22:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_22" -> "nested_temporaries#conditional_cl.128f054eaffde444_2" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_23" [label="23:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const  [line 83, column 45]\n  n$26=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X const *) injected [line 83, column 45]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_23" -> "nested_temporaries#conditional_cl.128f054eaffde444_21" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_24" [label="24: Prune (true branch, boolean exp) \n   n$27=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 83, column 45]\n  PRUNE(n$27, true); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_24" -> "nested_temporaries#conditional_cl.128f054eaffde444_23" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_25" [label="25: Prune (false branch, boolean exp) \n   n$27=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 83, column 45]\n  PRUNE(!n$27, false); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_25" -> "nested_temporaries#conditional_cl.128f054eaffde444_21" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_26" [label="26: + \n  " ]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_26" -> "nested_temporaries#conditional_cl.128f054eaffde444_24" ;
+	 "nested_temporaries#conditional_cl.128f054eaffde444_26" -> "nested_temporaries#conditional_cl.128f054eaffde444_25" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_27" [label="27:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_27" -> "nested_temporaries#conditional_cl.128f054eaffde444_2" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_28" [label="28:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X const  [line 83, column 45]\n  n$29=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$8:conditional_class_prvalue::X const *) injected [line 83, column 45]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_28" -> "nested_temporaries#conditional_cl.128f054eaffde444_26" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_29" [label="29: Prune (true branch, boolean exp) \n   n$30=*&0$?%__sil_tmp_temp_marker_n$9:_Bool [line 83, column 45]\n  PRUNE(n$30, true); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_29" -> "nested_temporaries#conditional_cl.128f054eaffde444_28" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_30" [label="30: Prune (false branch, boolean exp) \n   n$30=*&0$?%__sil_tmp_temp_marker_n$9:_Bool [line 83, column 45]\n  PRUNE(!n$30, false); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_30" -> "nested_temporaries#conditional_cl.128f054eaffde444_26" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_31" [label="31: + \n  " ]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_31" -> "nested_temporaries#conditional_cl.128f054eaffde444_29" ;
+	 "nested_temporaries#conditional_cl.128f054eaffde444_31" -> "nested_temporaries#conditional_cl.128f054eaffde444_30" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_32" [label="32:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_32" -> "nested_temporaries#conditional_cl.128f054eaffde444_2" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_33" [label="33:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::Outer [line 83, column 45]\n  n$32=_fun_conditional_class_prvalue::Outer::~Outer(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::Outer*) injected [line 83, column 45]\n " shape="box"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_33" -> "nested_temporaries#conditional_cl.128f054eaffde444_31" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_34" [label="34: Prune (true branch, boolean exp) \n   n$33=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 83, column 45]\n  PRUNE(n$33, true); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_34" -> "nested_temporaries#conditional_cl.128f054eaffde444_33" ;
+"nested_temporaries#conditional_cl.128f054eaffde444_35" [label="35: Prune (false branch, boolean exp) \n   n$33=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 83, column 45]\n  PRUNE(!n$33, false); [line 83, column 45]\n " shape="invhouse"]
+	
+
+	 "nested_temporaries#conditional_cl.128f054eaffde444_35" -> "nested_temporaries#conditional_cl.128f054eaffde444_31" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_1" [label="1: Start conditional_class_prvalue::static_cast_branches\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X 0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool 0$?%__sil_tmp_temp_marker_n$3:_Bool \n  " color=yellow style=filled]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_1" -> "static_cast_branches#conditional_.9646e47ff3dceda4_10" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_2" [label="2: Exit conditional_class_prvalue::static_cast_branches \n  " color=yellow style=filled]
+	
+
+"static_cast_branches#conditional_.9646e47ff3dceda4_3" [label="3: + \n  " ]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_3" -> "static_cast_branches#conditional_.9646e47ff3dceda4_11" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_4" [label="4: Prune (true branch, boolean exp) \n   n$5=*&b:_Bool [line 57, column 14]\n  PRUNE(n$5, true); [line 57, column 14]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_4" -> "static_cast_branches#conditional_.9646e47ff3dceda4_6" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_5" [label="5: Prune (false branch, boolean exp) \n   n$5=*&b:_Bool [line 57, column 14]\n  PRUNE(!n$5, false); [line 57, column 14]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_5" -> "static_cast_branches#conditional_.9646e47ff3dceda4_8" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X); [line 57, column 18]\n  n$6=*&x:conditional_class_prvalue::X const & [line 57, column 33]\n  n$7=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*,n$6:conditional_class_prvalue::X const &) [line 57, column 18]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 57, column 18]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_6" -> "static_cast_branches#conditional_.9646e47ff3dceda4_7" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 57, column 14]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_7" -> "static_cast_branches#conditional_.9646e47ff3dceda4_3" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X); [line 57, column 53]\n  n$9=_fun_conditional_class_prvalue::make(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) assign_last [line 57, column 53]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=1 [line 57, column 53]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_8" -> "static_cast_branches#conditional_.9646e47ff3dceda4_9" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_9" [label="9:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$2 [line 57, column 14]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_9" -> "static_cast_branches#conditional_.9646e47ff3dceda4_3" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_10" [label="10:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 57, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 57, column 3]\n  VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$3:_Bool); [line 57, column 3]\n  *&0$?%__sil_tmp_temp_marker_n$3:_Bool=0 [line 57, column 3]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_10" -> "static_cast_branches#conditional_.9646e47ff3dceda4_4" ;
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_10" -> "static_cast_branches#conditional_.9646e47ff3dceda4_5" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_11" [label="11:  ExprWithCleanups \n   n$10=*&0$?%__sil_tmpSIL_temp_conditional___n$4:conditional_class_prvalue::X* [line 57, column 14]\n  n$11=_fun_conditional_class_prvalue::take_value(n$10:conditional_class_prvalue::X) [line 57, column 3]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_11" -> "static_cast_branches#conditional_.9646e47ff3dceda4_20" ;
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_11" -> "static_cast_branches#conditional_.9646e47ff3dceda4_21" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_12" [label="12: + \n  " ]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_12" -> "static_cast_branches#conditional_.9646e47ff3dceda4_13" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_13" [label="13:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_13" -> "static_cast_branches#conditional_.9646e47ff3dceda4_2" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_14" [label="14:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X [line 57, column 60]\n  n$13=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$2:conditional_class_prvalue::X*) injected [line 57, column 60]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_14" -> "static_cast_branches#conditional_.9646e47ff3dceda4_12" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_15" [label="15: Prune (true branch, boolean exp) \n   n$14=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 57, column 60]\n  PRUNE(n$14, true); [line 57, column 60]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_15" -> "static_cast_branches#conditional_.9646e47ff3dceda4_14" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_16" [label="16: Prune (false branch, boolean exp) \n   n$14=*&0$?%__sil_tmp_temp_marker_n$3:_Bool [line 57, column 60]\n  PRUNE(!n$14, false); [line 57, column 60]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_16" -> "static_cast_branches#conditional_.9646e47ff3dceda4_12" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_17" [label="17: + \n  " ]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_17" -> "static_cast_branches#conditional_.9646e47ff3dceda4_15" ;
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_17" -> "static_cast_branches#conditional_.9646e47ff3dceda4_16" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_18" [label="18:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_18" -> "static_cast_branches#conditional_.9646e47ff3dceda4_2" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_19" [label="19:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X [line 57, column 60]\n  n$16=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*) injected [line 57, column 60]\n " shape="box"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_19" -> "static_cast_branches#conditional_.9646e47ff3dceda4_17" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_20" [label="20: Prune (true branch, boolean exp) \n   n$17=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 57, column 60]\n  PRUNE(n$17, true); [line 57, column 60]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_20" -> "static_cast_branches#conditional_.9646e47ff3dceda4_19" ;
+"static_cast_branches#conditional_.9646e47ff3dceda4_21" [label="21: Prune (false branch, boolean exp) \n   n$17=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 57, column 60]\n  PRUNE(!n$17, false); [line 57, column 60]\n " shape="invhouse"]
+	
+
+	 "static_cast_branches#conditional_.9646e47ff3dceda4_21" -> "static_cast_branches#conditional_.9646e47ff3dceda4_17" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_1" [label="1: Start conditional_class_prvalue::throw_branch\nFormals:  b:_Bool x:conditional_class_prvalue::X const &\nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$2:conditional_class_prvalue::X* 0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X 0$?%__sil_tmp_temp_marker_n$1:_Bool \n  " color=yellow style=filled]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_1" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_9" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_2" [label="2: Exit conditional_class_prvalue::throw_branch \n  " color=yellow style=filled]
+	
+
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_3" [label="3: + \n  " ]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_3" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_10" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_4" [label="4: Prune (true branch, boolean exp) \n   n$3=*&b:_Bool [line 64, column 52]\n  PRUNE(n$3, true); [line 64, column 52]\n " shape="invhouse"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_4" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_6" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_5" [label="5: Prune (false branch, boolean exp) \n   n$3=*&b:_Bool [line 64, column 52]\n  PRUNE(!n$3, false); [line 64, column 52]\n " shape="invhouse"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_5" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_7" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_6" [label="6:  ConditionalStmt Branch \n   n$4=_fun___infer_objc_cpp_throw(1:int) [line 64, column 56]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_6" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_3" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X); [line 64, column 66]\n  n$5=*&x:conditional_class_prvalue::X const & [line 64, column 68]\n  n$6=_fun_conditional_class_prvalue::X::X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*,n$5:conditional_class_prvalue::X const &) [line 64, column 66]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=1 [line 64, column 66]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_7" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_8" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_8" [label="8:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$2:conditional_class_prvalue::X*=&0$?%__sil_tmpSIL_materialize_temp__n$0 [line 64, column 52]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_8" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_3" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_9" [label="9:  ExprWithCleanups \n   VARIABLE_DECLARED(0$?%__sil_tmp_temp_marker_n$1:_Bool); [line 64, column 41]\n  *&0$?%__sil_tmp_temp_marker_n$1:_Bool=0 [line 64, column 41]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_9" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_4" ;
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_9" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_5" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_10" [label="10:  ExprWithCleanups \n   n$7=*&0$?%__sil_tmpSIL_temp_conditional___n$2:conditional_class_prvalue::X* [line 64, column 52]\n  n$8=_fun_conditional_class_prvalue::take_value(n$7:conditional_class_prvalue::X) [line 64, column 41]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_10" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_14" ;
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_10" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_15" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_11" [label="11: + \n  " ]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_11" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_12" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_12" [label="12:  between_join_and_exit \n  " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_12" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_2" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_13" [label="13:  Destruction(temporaries cleanup) \n   _=*&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X [line 64, column 70]\n  n$10=_fun_conditional_class_prvalue::X::~X(&0$?%__sil_tmpSIL_materialize_temp__n$0:conditional_class_prvalue::X*) injected [line 64, column 70]\n " shape="box"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_13" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_11" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_14" [label="14: Prune (true branch, boolean exp) \n   n$11=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 64, column 70]\n  PRUNE(n$11, true); [line 64, column 70]\n " shape="invhouse"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_14" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_13" ;
+"throw_branch#conditional_class_pr.d5c5994a009e7a76_15" [label="15: Prune (false branch, boolean exp) \n   n$11=*&0$?%__sil_tmp_temp_marker_n$1:_Bool [line 64, column 70]\n  PRUNE(!n$11, false); [line 64, column 70]\n " shape="invhouse"]
+	
+
+	 "throw_branch#conditional_class_pr.d5c5994a009e7a76_15" -> "throw_branch#conditional_class_pr.d5c5994a009e7a76_11" ;
+"Trivial#Trivial#conditional_class.2d1f985c96d72f0c_1" [label="1: Start conditional_class_prvalue::Trivial::Trivial\nFormals:  this:conditional_class_prvalue::Trivial* __param_0:conditional_class_prvalue::Trivial const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_1" -> "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_3" ;
+"Trivial#Trivial#conditional_class.2d1f985c96d72f0c_2" [label="2: Exit conditional_class_prvalue::Trivial::Trivial \n  " color=yellow style=filled]
+	
+
+"Trivial#Trivial#conditional_class.2d1f985c96d72f0c_3" [label="3:  Constructor Init \n   n$1=*&this:conditional_class_prvalue::Trivial* [line 17, column 8]\n " shape="box"]
+	
+
+	 "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_3" -> "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_4" ;
+"Trivial#Trivial#conditional_class.2d1f985c96d72f0c_4" [label="4:  Constructor Init \n   n$2=*&__param_0:conditional_class_prvalue::Trivial const & [line 17, column 8]\n  n$3=*n$2.f:int [line 17, column 8]\n  *n$1.f:int=n$3 [line 17, column 8]\n " shape="box"]
+	
+
+	 "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_4" -> "Trivial#Trivial#conditional_class.2d1f985c96d72f0c_2" ;
+}
