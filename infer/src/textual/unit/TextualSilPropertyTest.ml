@@ -3237,11 +3237,7 @@ module Known = struct
     [ (* a C integer literal stored into a floating-point variable *)
       ( "textual_int_for_float"
       , clang
-      , "Textual: Type Error: expression N has type int, while a subtype of float" )
-    ; (* a negative integer template argument: [<-] lexes as the store arrow *)
-      ( "textual_pt_t3_negative_template_arg"
-      , ["C/C++"]
-      , "gen.sil, line N, column N: SIL syntax error: unexpected token <-" ) ]
+      , "Textual: Type Error: expression N has type int, while a subtype of float" ) ]
 
 
   let rejection_task generator msg =
@@ -3378,8 +3374,8 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.quals / Typ.type_quals.is_volatile (16 programs)
       [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_const (9 programs)
       [textual_pt_c3_decl_quals] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.quals / Typ.type_quals.is_volatile (12 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (10 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (14 programs)
+      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (11 programs)
+      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (15 programs)
       [textual_pt_c5_loc_inst_macro] declare: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_file_opt (18 programs)
       [textual_pt_c5_loc_inst_macro] declare: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_line (18 programs)
       [textual_pt_c5_loc_inst_macro] define: Procdesc.t.attributes / ProcAttributes.t.loc_instantiated / option.Some / Location.t.macro_file_opt (58 programs)
@@ -3390,17 +3386,17 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr (3 programs)
       [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_reference (3 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (32 programs)
-      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (76 programs)
+      [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Prune / Exp.t.UnOp (78 programs)
       [textual_pt_n1_unop_type] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e2 / Exp.t.UnOp / option.Some / Typ.t.desc / Typ.desc.Tint (42 programs)
       [textual_pt_t2_union_template_spec] declare: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (4 programs)
       [textual_pt_t2_union_template_spec] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (11 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (9 programs)
+      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.formals / ProcAttributes.formal.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (13 programs)
+      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (11 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.locals / ProcAttributes.var_data.typ / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (8 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (11 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
+      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.proc_name (13 programs)
+      [textual_pt_t2_union_template_spec] define: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (2 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (5 programs)
-      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (5 programs)
+      [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.e / Exp.t.Lvar (6 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Load / Sil.instr.Load.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (1 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.UnevaluatedMention / Sil.instr_metadata.UnevaluatedMention.pvars (8 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.VariableLifetimeBegins / Sil.instr_metadata.VariableLifetimeBegins.pvar (6 programs)
@@ -3408,9 +3404,8 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Metadata / Sil.instr_metadata.VariableLifetimeBegins / Sil.instr_metadata.VariableLifetimeBegins.typ / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (2 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.e1 / Exp.t.Lvar (6 programs)
       [textual_pt_t2_union_template_spec] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Store / Sil.instr.Store.typ / Typ.t.desc / Typ.desc.Tptr / Typ.t.desc / Typ.desc.Tstruct / Typ.name.CppClass / Typ.name.CppClass.is_union (5 programs)
-      [textual_pt_t2_union_template_spec] type: Struct.t.fields / Struct.field.name (9 programs)
-      [textual_pt_t2_union_template_spec] type: Struct.t.methods / Struct.tenv_method.name (11 programs)
-      [textual_pt_t3_negative_template_arg] (rejected) gen.sil, line N, column N: SIL syntax error: unexpected token <- (2 programs)
+      [textual_pt_t2_union_template_spec] type: Struct.t.fields / Struct.field.name (10 programs)
+      [textual_pt_t2_union_template_spec] type: Struct.t.methods / Struct.tenv_method.name (13 programs)
     Java: 0 of 200 programs read back the same; every other member is the same but:
       [textual_fields_java] type: Struct.t.class_info (55 programs)
       [textual_java_class_decls] type: Struct.t.fields / length (170 programs)

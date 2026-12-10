@@ -143,10 +143,12 @@ let numeral_digit = [%sedlex.regexp? hexdigit | '_']
 
 let sign = [%sedlex.regexp? Chars "-+"]
 
-let integer_literal =
+let unsigned_integer_literal =
   [%sedlex.regexp?
-    Opt '-', (numeral_prefix, Plus numeral_digit | digit, Star numeral_digit), Opt (Chars "lL")]
+    (numeral_prefix, Plus numeral_digit | digit, Star numeral_digit), Opt (Chars "lL")]
 
+
+let integer_literal = [%sedlex.regexp? Opt '-', unsigned_integer_literal]
 
 let exponent_part = [%sedlex.regexp? Chars "eE", Opt sign, digits]
 
@@ -207,7 +209,9 @@ type attribute_context =
 type context =
   { mutable lexbuf: Sedlexing.lexbuf option  (** the buffer this context belongs to *)
   ; mutable attribute: attribute_context
-  ; mutable previous: TextualMenhir.token option }
+  ; mutable previous: TextualMenhir.token option
+  ; mutable pending: TextualMenhir.token option
+        (** a token read in one lexeme with the previous one, to be returned next *) }
 
 let next_attribute_context ctx (token : TextualMenhir.token) =
   let open TextualMenhir in
@@ -234,7 +238,7 @@ let next_attribute_context ctx (token : TextualMenhir.token) =
 let is_attribute_name ctx = match ctx.attribute with Name -> true | _ -> false
 
 let build_mainlex keywords =
-  let ctx = {lexbuf= None; attribute= Outside; previous= None} in
+  let ctx = {lexbuf= None; attribute= Outside; previous= None; pending= None} in
   let rec mainlex (lexbuf : Sedlexing.lexbuf) =
     let open TextualMenhir in
     match%sedlex lexbuf with
@@ -301,6 +305,16 @@ let build_mainlex keywords =
         ARROW
     | "<-" ->
         ASSIGN
+    | "<-", unsigned_integer_literal -> (
+        (* [X<-1]: the angle bracket of C++ template arguments, then a negative integer, not the
+           [<-] of a store, which is always written with a blank after it *)
+        let i = String.subo ~pos:1 (Lexbuf.lexeme lexbuf) in
+        match Z.of_string i with
+        | i ->
+            ctx.pending <- Some (INTEGER i) ;
+            LABRACKET
+        | exception Invalid_argument _ ->
+            lex_error lexbuf )
     | ":" ->
         COLON
     | "," ->
@@ -432,8 +446,16 @@ let build_mainlex keywords =
     | _ ->
         ctx.lexbuf <- Some lexbuf ;
         ctx.attribute <- Outside ;
-        ctx.previous <- None ) ;
-    let token = mainlex lexbuf in
+        ctx.previous <- None ;
+        ctx.pending <- None ) ;
+    let token =
+      match ctx.pending with
+      | Some token ->
+          ctx.pending <- None ;
+          token
+      | None ->
+          mainlex lexbuf
+    in
     ctx.attribute <- next_attribute_context ctx token ;
     ctx.previous <- Some token ;
     token

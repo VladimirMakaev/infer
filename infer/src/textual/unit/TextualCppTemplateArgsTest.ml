@@ -237,3 +237,81 @@ let%expect_test "a function template keeps its template arguments" =
     f{_Z1fILi1EEiv}: same procname
     f{_Z1fILi2EEiv}: same procname
     |}]
+
+
+(* [<-] is the token of a store: a negative first argument is written after a blank, [X< -1>] *)
+let%expect_test "a negative first template argument, alone and in a const argument" =
+  let cfg = Cfg.create () in
+  let s = cpp_class "S" ~args:[TInt (-1L)] ~mangled:"1SILin1EE" in
+  let const_s = Typ.mk ~quals:(Typ.mk_type_quals ~is_const:true ()) (Tstruct s) in
+  let wrap = cpp_class "Wrap" ~args:[TType const_s] ~mangled:"4WrapIK1SILin1EEE" in
+  let method_ cls mangled =
+    let pname =
+      Procname.ObjC_Cpp (Procname.ObjC_Cpp.make cls "get" (CPPMethod (Some mangled)) NoTemplate [])
+    in
+    add_proc cfg pname ~formals:[("this", Typ.mk_ptr (Typ.mk_struct cls))]
+  in
+  method_ s "_ZN1SILin1EE3getEv" ;
+  method_ wrap "_ZN4WrapIK1SILin1EEE3getEv" ;
+  add_proc cfg
+    (Procname.C
+       (Procname.C.c
+          (QualifiedCppName.of_qual_string "f")
+          ~mangled:"_Z1fILin1EEiv"
+          (Template {mangled= Some "_Z1fILin1EEiv"; args= [TInt (-1L); TType StdTyp.int]}) ) )
+    ~formals:[] ;
+  round_trip ~classes:[s; wrap] cfg ;
+  [%expect
+    {|
+    type S< -1> = .mangled = "1SILin1EE" {f: int}
+    type Wrap<.constant S< -1>> = .mangled = "4WrapIK1SILin1EEE" {f: int}
+    define .plain_name = "get" Wrap<.constant S< -1>>.`get(_ZN4WrapIK1SILin1EEE3getEv)`(this: *Wrap<.constant S< -1>>) : int {
+    define .plain_name = "get" S< -1>.`get(_ZN1SILin1EE3getEv)`(this: *S< -1>) : int {
+    define .plain_name = "f" .template_args = "< -1,int>" `f{_Z1fILin1EEiv}`() : int {
+    -- after the round trip
+    class S<-1>: same class
+    class Wrap<S<-1> const >: same class
+    f{_Z1fILin1EEiv}: same procname
+    class S<-1>::get(_ZN1SILin1EE3getEv): same procname
+    class Wrap<S<-1> const >::get(_ZN4WrapIK1SILin1EEE3getEv): same procname
+    |}]
+
+
+let%expect_test "X<-1> written without a blank reads as a template argument" =
+  let sourcefile = Textual.SourceFile.create "negative.sil" in
+  ( match
+      TextualParser.parse_string sourcefile
+        {|
+.source_language = "C"
+
+type S<-1> = {f: int}
+
+define g(p: *S<-1>, q: *Wrap<.constant S<-1>,-2>) : int {
+  local x: int
+  #b0:
+    store &x <- -1:int
+    n0:int = load &x
+    ret n0
+}
+|}
+    with
+  | Error errs ->
+      List.iter errs ~f:(fun err ->
+          printf "%s@\n" (String.strip (TextualParser.error_to_string sourcefile err)) )
+  | Ok module_ ->
+      print_string (F.asprintf "%a" (Textual.Module.pp ~show_location:false) module_) ) ;
+  [%expect
+    {|
+    .source_language = "C"
+
+    type S< -1> = {f: int}
+
+    define g(p: *S< -1>, q: *Wrap<.constant S< -1>,-2>) : int {
+      local x: int
+      #b0:
+          store &x <- -1:int
+          n0:int = load &x
+          ret n0
+
+    }
+    |}]

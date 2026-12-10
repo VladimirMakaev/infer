@@ -495,9 +495,18 @@ end = struct
     match template_arg_text t with
     | Some text ->
         F.pp_print_string fmt text
-    | None ->
-        if List.is_empty args then BaseTypeName.pp fmt name
-        else F.fprintf fmt "%a<%a>" BaseTypeName.pp name (Pp.comma_seq pp) args
+    | None -> (
+      match args with
+      | [] ->
+          BaseTypeName.pp fmt name
+      | first :: _ ->
+          (* a blank after [<] when the first argument is a negative integer, as in [X< -1>]: the
+             lexer reads [<-] as the token of a store *)
+          let blank =
+            if Option.exists (template_arg_text first) ~f:(String.is_prefix ~prefix:"-") then " "
+            else ""
+          in
+          F.fprintf fmt "%a<%s%a>" BaseTypeName.pp name blank (Pp.comma_seq pp) args )
 
 
   module Hashtbl = Hashtbl.Make (T)
@@ -1752,7 +1761,11 @@ module TemplateArg = struct
     Exn.protect ~f:(fun () -> pp_unquoted fmt arg) ~finally:(fun () -> quote_names := previous)
 
 
-  let pp_list fmt args = F.fprintf fmt "<%a>" (Pp.comma_seq pp) args
+  (* a blank after [<] when the first argument is a negative integer, as in TypeName.pp *)
+  let pp_list fmt args =
+    let blank = match args with Int i :: _ when Z.sign i < 0 -> " " | _ -> "" in
+    F.fprintf fmt "<%s%a>" blank (Pp.comma_seq pp) args
+
 
   let to_type_name = function
     | Type {typ= Struct name; attributes= []} ->
