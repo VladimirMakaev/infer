@@ -33,7 +33,8 @@ module ClassInfo = struct
     | CppClassInfo of
         { is_trivially_copyable: bool
         ; has_no_move_operations: bool
-        ; construction_scope: Typ.Name.t option }
+        ; construction_scope: Typ.Name.t option
+        ; enclosing_class: Typ.Name.t option }
     | JavaClassInfo of
         { kind: java_class_kind  (** class kind in Java *)
         ; loc: Location.t option

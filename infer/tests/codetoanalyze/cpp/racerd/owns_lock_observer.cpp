@@ -476,7 +476,7 @@ class Loop {
   // The first iteration takes the mutex and skips the read, which the later ones make under it.
   // The analysis does not follow [ready], so it also sees a first iteration that reads with no lock
   // held. The guard observed before the loop does not make that path count: the exact lock count
-  // only refines what an iteration does itself, and the frontier count keeps the read credited.
+  // only refines what an iteration does itself, and the existing count keeps the read credited.
   void read_after_observation_then_lock_in_loop() {
     {
       Lock lock(other_);
@@ -698,7 +698,7 @@ class Unfollowed {
 // knows to own its mutex, a mutex unlocked by name, or a callee's own such release. A guard that may
 // own nothing (default-constructed, deferred, timed, adopted, or escaping) releases nothing for it.
 
-// a race frontier reports whose only protected write follows an observed scope is still reported
+// a race whose only protected write follows an observed scope is still reported
 class StaleWitness {
  public:
   void write_bad(int value) {

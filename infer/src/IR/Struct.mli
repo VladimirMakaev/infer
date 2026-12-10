@@ -40,8 +40,13 @@ module ClassInfo : sig
         ; construction_scope: Typ.Name.t option
               (** the class whose code alone, its methods and the classes declared inside it, can
                   create an object of this class without being handed one: the class itself when its
-                  constructors other than copy and move are all private or deleted and it has no
-                  friend; [None] when other code may *) }  (** class kind in C++ *)
+                  constructors other than copy and move are all private or deleted and its only
+                  friends are classes it is declared in, the outermost of those friends then, or,
+                  for a private member class, the class that declares it; [None] when other code may
+              *)
+        ; enclosing_class: Typ.Name.t option
+              (** the class, struct or union in whose scope the class is declared; [None] when that
+                  scope is a namespace or a function *) }  (** class kind in C++ *)
     | JavaClassInfo of
         { kind: java_class_kind  (** class kind in Java *)
         ; loc: Location.t option

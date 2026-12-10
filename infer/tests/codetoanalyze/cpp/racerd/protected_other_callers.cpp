@@ -12,22 +12,22 @@
 // methods of the class that call it hold the lock.
 namespace protected_other_callers {
 
-// The nested forwarder is called by nobody, so every call of the helper holds the lock. Must
-// stay silent.
+// Nothing here calls Data::push, but it is public: thread 1 q.post() writes q.x_ under q.mutex_
+// while thread 2 Data{&q}.push() -> q.push_bad() reads q.x_ with no lock: the helper races.
 class UncalledForwarder {
  public:
   struct Data {
-    void push(int x) { owner->push_ok(x); }
+    void push(int x) { owner->push_bad(x); }
     UncalledForwarder* owner;
   };
 
   void post(int x) {
     std::lock_guard<std::mutex> lock(mutex_);
-    push_ok(x);
+    push_bad(x);
   }
 
  protected:
-  virtual void push_ok(int x) {
+  virtual void push_bad(int x) {
     last_ = x_;
     x_ = x;
   }

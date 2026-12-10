@@ -356,13 +356,50 @@ let has_no_move_operations struct_decl =
             && (CMethodProperties.is_cpp_move_ctor decl || is_move_assignment decl) ) )
 
 
-(* Only the class's own code can create an object of it from scratch when it declares constructors
-   other than copy and move, all private or deleted, and lets no other code use them: no friend, and
-   no constructor template or inherited constructor that is not private. A copy or a move needs an
-   object to start from. *)
-let get_construction_scope sil_typename struct_decl =
+(* The class whose code alone can create an object of this class from scratch. When this class
+   declares constructors other than copy and move, all private or deleted, and opens none through a
+   constructor template or inherited constructor that is not private, that is this class, or the
+   outermost of its friends if all of them are classes it is declared in. When it is a private
+   member, only the class that declares it can name it, with that class's friends if all of them are
+   classes it is declared in. A copy or a move needs an object to start from. *)
+let get_construction_scope ~record_typename sil_typename (decl_info : Clang_ast_t.decl_info)
+    struct_decl =
   let open Clang_ast_t in
   let decls = get_struct_decls struct_decl in
+  (* the classes this class is declared in, innermost first *)
+  let enclosing_decls =
+    let rec enclosing_of (decl_info : decl_info) =
+      match CAst_utils.get_decl_opt decl_info.di_parent_pointer with
+      | Some ((RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _) as parent) ->
+          parent :: enclosing_of (Clang_ast_proj.get_decl_tuple parent)
+      | _ ->
+          []
+    in
+    enclosing_of decl_info
+  in
+  let enclosing = List.map enclosing_decls ~f:record_typename in
+  (* the outermost of the class at [position] in [enclosing], [-1] for this class, and of the friends
+     that [decls] declares, when all of them are classes this class is declared in *)
+  let outermost_with_friends position decls =
+    List.fold decls ~init:(Some position) ~f:(fun outermost decl ->
+        match decl with
+        | FriendDecl (_, `Type type_ptr) ->
+            let friend_position =
+              match CAst_utils.get_decl_from_typ_ptr type_ptr with
+              | Some ((RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _) as friend)
+                ->
+                  let friend = record_typename friend in
+                  List.findi enclosing ~f:(fun _ name -> Typ.Name.equal name friend)
+                  |> Option.map ~f:fst
+              | _ ->
+                  None
+            in
+            Option.map2 outermost friend_position ~f:Int.max
+        | FriendDecl _ ->
+            None
+        | _ ->
+            outermost )
+  in
   let is_private decl =
     match (Clang_ast_proj.get_decl_tuple decl).di_access with `Private -> true | _ -> false
   in
@@ -379,8 +416,6 @@ let get_construction_scope sil_typename struct_decl =
   in
   let opens_construction decl =
     match decl with
-    | FriendDecl _ ->
-        true
     | FunctionTemplateDecl (_, {ni_name}, _) ->
         (not (is_private decl)) && Option.exists class_name ~f:(String.equal ni_name)
     | UsingDecl _ ->
@@ -388,12 +423,25 @@ let get_construction_scope sil_typename struct_decl =
     | _ ->
         false
   in
-  Option.some_if
-    ( (not (List.is_empty constructors))
-    && List.for_all constructors ~f:(fun decl ->
-        is_private decl || CMethodProperties.is_cpp_deleted decl )
-    && not (List.exists decls ~f:opens_construction) )
-    sil_typename
+  let by_constructors =
+    if
+      (not (List.is_empty constructors))
+      && List.for_all constructors ~f:(fun decl ->
+          is_private decl || CMethodProperties.is_cpp_deleted decl )
+      && not (List.exists decls ~f:opens_construction)
+    then outermost_with_friends (-1) decls
+    else None
+  in
+  let by_access =
+    match (decl_info.di_access, enclosing_decls) with
+    | `Private, parent :: _ ->
+        outermost_with_friends 0 (get_struct_decls parent)
+    | _ ->
+        None
+  in
+  Option.first_some by_constructors by_access
+  |> Option.map ~f:(fun position ->
+      if position < 0 then sil_typename else List.nth_exn enclosing position )
 
 
 let add_predefined_objc_types tenv =
@@ -1015,9 +1063,24 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
                 xrdi_is_trivially_copyable )
           in
           let has_no_move_operations = has_no_move_operations definition_decl in
-          let construction_scope = get_construction_scope sil_typename definition_decl in
+          let construction_scope =
+            get_construction_scope ~record_typename:(get_record_typename ~tenv) sil_typename
+              decl_info definition_decl
+          in
+          (* the record's semantic context: a member class, also of a union or of a template
+             specialization, names that record; a class local to a function names none *)
+          let enclosing_class =
+            let open Clang_ast_t in
+            CAst_utils.get_decl_opt decl_info.di_parent_pointer
+            |> Option.bind ~f:(fun (parent : decl) ->
+                match parent with
+                | RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
+                    Some (get_record_typename ~tenv parent)
+                | _ ->
+                    None )
+          in
           Struct.ClassInfo.CppClassInfo
-            {is_trivially_copyable; has_no_move_operations; construction_scope}
+            {is_trivially_copyable; has_no_move_operations; construction_scope; enclosing_class}
         in
         let source_file =
           (fst decl_info.Clang_ast_t.di_source_range).sl_file

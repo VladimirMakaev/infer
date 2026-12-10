@@ -1022,10 +1022,26 @@ let is_confined ~captured tenv name =
       false
 
 
+(** [inner] is declared inside the class [outer], at any depth: the classes, structs or unions that
+    the frontend recorded as declaring each scope lead from [inner] to [outer], specialization
+    included. A class local to a method is not one, and is not checked: an object of it that the
+    method returns can still be used anywhere. *)
+let is_member_class tenv ~(outer : Typ.Name.t) (inner : Typ.Name.t) =
+  let rec reaches_outer seen name =
+    match Tenv.lookup tenv name with
+    | Some {Struct.class_info= CppClassInfo {enclosing_class= Some scope}}
+      when not (List.mem seen scope ~equal:Typ.Name.equal) ->
+        Typ.Name.equal scope outer || reaches_outer (scope :: seen) scope
+    | _ ->
+        false
+  in
+  reaches_outer [inner] inner
+
+
 (** The protected C++ methods of the class that are called by other methods of the class, and only
-    with a lock held, and for each of them the accesses that a public method of the class still
-    reaches without the lock. The accesses that a method inlines from a callee start with the call
-    to the callee in their traces. *)
+    with a lock held, and for each of them the accesses that a public method of the class, or of a
+    class declared inside it, still reaches without the lock. The accesses that a method inlines
+    from a callee start with the call to the callee in their traces. *)
 let protected_methods_with_locked_callers ~analyze summaries =
   let open RacerDDomain in
   let protected_methods =
@@ -1108,14 +1124,14 @@ let protected_methods_with_locked_callers ~analyze summaries =
          - a method of a derived class, on the same receiver: its accesses are aggregated
            separately, and the derived class need not have any concurrent method of its own. Any
            unprotected access through the helper takes the helper's credit away;
-         - a public method of the helper's own class, the class's entry points. An unprotected
-           access to a possibly shared object through the helper keeps that one access of the
-           helper from being dropped; the helper's other accesses stay credited. A protected or
-           private method of the class is not asked: it may itself be credited, which only its own
-           callers can tell, and when one of them is public the unprotected chain is in that public
-           method's trace. Nor is a public method of a confined class: only the class's own code
-           can hold one of its objects, so its callers are methods of the class too, and their
-           traces carry its unprotected chains.
+         - a public method of the helper's own class, or of a class declared inside it, the
+           entry points that can name the helper. An unprotected access to a possibly shared object
+           through the helper keeps that one access of the helper from being dropped; the helper's
+           other accesses stay credited. A protected or private method of the class is not asked:
+           it may itself be credited, which only its own callers can tell, and when one of them is
+           public the unprotected chain is in that public method's trace. Nor is a public method
+           of a confined class: only code inside the class's construction scope can hold one of its
+           objects, so its callers are there too, and their traces carry its unprotected chains.
          This check only withdraws credit, never grants it. *)
       (* Collected rather than removed in place, then fed back into the fixpoint: a helper that
          was credited only because its caller was credited has to lose the lock too when the
@@ -1186,13 +1202,18 @@ let protected_methods_with_locked_callers ~analyze summaries =
                 Procname.get_class_type_name callee
                 |> Option.exists ~f:(Typ.Name.equal caller_class)
               in
+              let is_enclosing_class callee =
+                Procname.get_class_type_name callee
+                |> Option.exists ~f:(fun callee_class ->
+                    is_member_class (Exe_env.get_proc_tenv caller) ~outer:callee_class caller_class )
+              in
               let own_class_caller =
                 is_public caller_attrs
                 && Procname.Set.exists is_own_class locked_methods
                 && not (is_confined_class (Exe_env.get_proc_tenv caller) caller_class)
               in
-              let checked_methods =
-                if own_class_caller then Procname.Set.filter is_own_class locked_methods
+              let derived_methods =
+                if own_class_caller then Procname.Set.empty
                 else
                   Procname.Set.filter
                     (fun callee ->
@@ -1202,6 +1223,20 @@ let protected_methods_with_locked_callers ~analyze summaries =
                           && PatternMatch.is_subtype (Exe_env.get_proc_tenv caller) caller_class
                                callee_class ) )
                     locked_methods
+              in
+              let entry_methods =
+                if is_public caller_attrs then
+                  let entry_methods =
+                    Procname.Set.filter
+                      (fun callee -> is_own_class callee || is_enclosing_class callee)
+                      locked_methods
+                  in
+                  if
+                    Procname.Set.is_empty entry_methods
+                    || not (is_confined_class (Exe_env.get_proc_tenv caller) caller_class)
+                  then entry_methods
+                  else Procname.Set.empty
+                else Procname.Set.empty
               in
               (* An unprotected access of a public method of the class in this file is aggregated
                  with the helper's and reported on the method, unless the reporter leaves it to the
@@ -1248,14 +1283,16 @@ let protected_methods_with_locked_callers ~analyze summaries =
                     && IInt.Set.for_all is_by_value_formal formals
                     && Int.equal 1 (count_dereferences (Access.get_access_exp snapshot.elem.access))
               in
-              if (not (Procname.Set.is_empty checked_methods)) && should_report_on_proc caller then
+              if
+                (not (Procname.Set.is_empty derived_methods && Procname.Set.is_empty entry_methods))
+                && should_report_on_proc caller
+              then
                 match analyze caller |> AnalysisResult.to_option with
                 | None ->
                     (* A missing summary of a derived method cannot establish the lock precondition.
                        A public method of the class only withdraws credit with an access it is
                        known to make. *)
-                    if not own_class_caller then
-                      undermined := Procname.Set.union !undermined checked_methods
+                    undermined := Procname.Set.union !undermined derived_methods
                 | Some {RacerDDomain.accesses; touches_locks} ->
                     let locks_held_on_entry =
                       RacerDModels.num_required_capabilities ~touches_locks caller
@@ -1265,24 +1302,26 @@ let protected_methods_with_locked_callers ~analyze summaries =
                         let snapshot =
                           AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot
                         in
-                        if AccessSnapshot.is_unprotected snapshot then
-                          if not own_class_caller then
-                            List.iter snapshot.trace ~f:(fun call_site ->
-                                let callee = CallSite.pname call_site in
-                                if Procname.Set.mem callee checked_methods then
-                                  undermined := Procname.Set.add callee !undermined )
-                          else if not (stays_in_copy snapshot) then
+                        if AccessSnapshot.is_unprotected snapshot then (
+                          List.iter snapshot.trace ~f:(fun call_site ->
+                              let callee = CallSite.pname call_site in
+                              if Procname.Set.mem callee derived_methods then
+                                undermined := Procname.Set.add callee !undermined ) ;
+                          if
+                            (not (Procname.Set.is_empty entry_methods))
+                            && not (stays_in_copy snapshot)
+                          then
                             let rec visit positions trace =
                               match trace with
                               | call_site :: rest when positions > 0 ->
                                   let callee = CallSite.pname call_site in
-                                  if Procname.Set.mem callee checked_methods then
+                                  if Procname.Set.mem callee entry_methods then
                                     witness callee ~rest snapshot ;
                                   visit (positions - 1) rest
                               | _ ->
                                   ()
                             in
-                            visit (checked_positions snapshot) snapshot.trace )
+                            visit (checked_positions snapshot) snapshot.trace ) )
                       accesses ) ) ;
       let locked =
         if Procname.Set.is_empty !undermined then locked_methods
