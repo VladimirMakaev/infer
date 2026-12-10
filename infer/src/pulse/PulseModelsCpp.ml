@@ -902,12 +902,24 @@ end
    is bounded -- only a union, blocklisted or wrapper member of a modelled class -- and nothing in
    the suite exercises it; folly::Function's [Data data_] is the one such member here, a
    single-scalar-field wrapper [set_uninitialized] stops at. Passing the two filters was measured
-   to change nothing (PASS 3/3), so tighten this if the gap ever acquires a reader. *)
-let initialize_declared_fields (this, hist) callee_procname {path; location; analysis_data} astate =
+   to change nothing (PASS 3/3), so tighten this if the gap ever acquires a reader.
+   [owned] keeps the walk inside the classes whose constructors the model stands for: a field
+   declared by another class, or of another class's type, is skipped with everything below it.
+   Such a subobject -- a caller's hasher or allocator stored by value -- is built by its own
+   constructor, which the model does not run, so whatever that constructor leaves unwritten must
+   keep its mark. Skipping is only sound if the skipped cells stay where they were, so this walk
+   then evaluates missing fields as reads: in a callee it links them to the caller's cells, where a
+   field created in the post only would replace the caller's whole subobject on application. *)
+let initialize_declared_fields ?owned (this, hist) callee_procname {path; location; analysis_data}
+    astate =
   match Procname.get_class_type_name callee_procname with
   | Some class_name ->
       let typ = Typ.mk (Tstruct class_name) in
-      AbductiveDomain.fold_pointer_targets analysis_data.InterproceduralAnalysis.tenv path
+      let filter_field =
+        Option.map owned ~f:(fun owned field -> owned (Fieldname.get_class_name field))
+      in
+      AbductiveDomain.fold_pointer_targets ?filter_name:owned ?filter_field
+        ~abduce:(Option.is_some owned) analysis_data.InterproceduralAnalysis.tenv path
         (`Malloc (this, hist))
         typ location
         ~f:(fun (addr, _) astate -> AbductiveDomain.AddressAttributes.initialize addr astate)
@@ -4330,12 +4342,47 @@ module GenericMapCollection = struct
         ret same_source
 
 
+  (* The classes of folly's F14 storage whose members every F14 constructor initialises: the table,
+     its size, shift and packed-begin state, and the vector policy's value array. Not
+     [ObjectHolder], which holds the hasher, key-equal and allocator the map is given (by value, or
+     as its base when empty): those are built by their own constructors, whatever namespace declares
+     their types. Nor an allocator's fancy pointer type, which is the allocator's. *)
+  let f14_storage_classes =
+    [ "F14BasicMap"
+    ; "F14Table"
+    ; "VectorContainerPolicy"
+    ; "SizeAndChunkShiftAndPackedBegin"
+    ; "PackedSizeAndChunkShift"
+    ; "UnpackedSizeAndChunkShift"
+    ; "PackedChunkItemPtr" ]
+
+
+  let is_f14_storage_class name =
+    match QualifiedCppName.to_list (Typ.Name.unqualified_name name) with
+    | ["folly"; "f14"; "detail"; class_name] ->
+        List.mem f14_storage_classes class_name ~equal:String.equal
+    | _ ->
+        false
+
+
+  (* The map is represented by [pair_field], so no model writes its own members -- folly's
+     [table_.chunks_], [table_.values_] and the rest. Every F14 constructor initialises them, so
+     record that, as fbvector and folly::Function do: see [initialize_declared_fields]. Only the
+     storage F14 itself guarantees: the map class and [f14_storage_classes]. *)
   let constructor map_t classname map args =
     let open PulseModelsDSL.Syntax in
     let desc = Format.asprintf "%a::%s" Invalidation.pp_map_type map_t classname in
     start_named_model desc
     @@ fun () ->
-    let* {callee_procname} = get_data in
+    let* ({callee_procname} as model_data) = get_data in
+    let owned name =
+      is_f14_storage_class name
+      || Option.exists (Procname.get_class_type_name callee_procname) ~f:(Typ.Name.equal name)
+    in
+    let* () =
+      exec_command
+        (initialize_declared_fields ~owned map.FuncArg.arg_payload callee_procname model_data)
+    in
     let* () =
       match args with
       | source :: _ ->
