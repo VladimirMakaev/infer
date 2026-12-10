@@ -1796,6 +1796,33 @@ module SingleAssignment = struct
         (node, instrs) )
 end
 
+(* clang stores the value of each branch of a conditional in the conditional's temporary, and gives
+   a branch whose value is void, such as the [void(0)] that [assert] expands to, an ident that no
+   instruction assigns. Textual rejects reading an ident that nothing wrote, so the procedure was
+   captured as a declaration. Nothing reads a void value: the store writes 0 instead. *)
+let zero_unassigned_void_stores nodes_instrs =
+  let assigned =
+    List.fold nodes_instrs ~init:SilIdent.Set.empty ~f:(fun acc (_, instrs) ->
+        Array.fold instrs ~init:acc ~f:(fun acc instr ->
+            Option.fold (SingleAssignment.assigned instr) ~init:acc ~f:(fun acc id ->
+                SilIdent.Set.add id acc ) ) )
+  in
+  let is_unassigned (e : SilExp.t) =
+    SilExp.free_vars e
+    |> Sequence.exists ~f:(fun id -> SilExp.equal e (Var id) && not (SilIdent.Set.mem id assigned))
+  in
+  List.map nodes_instrs ~f:(fun (node, instrs) ->
+      let instrs =
+        Array.map instrs ~f:(fun (instr : Sil.instr) ->
+            match instr with
+            | Store store when SilTyp.is_void store.typ && is_unassigned store.e2 ->
+                Sil.Store {store with e2= SilExp.zero}
+            | Load _ | Store _ | Prune _ | Call _ | Metadata _ ->
+                instr )
+      in
+      (node, instrs) )
+
+
 module NodeBridge = struct
   open Node
 
@@ -2291,6 +2318,7 @@ module ProcDescBridge = struct
     let renamed = SilProcdesc.NodeHash.create 32 in
     (* in the order the nodes are printed, so that the first assignment printed keeps its ident *)
     SingleAssignment.rename (List.rev (P.get_nodes pdesc))
+    |> zero_unassigned_void_stores
     |> List.iter ~f:(fun (node, instrs) -> SilProcdesc.NodeHash.replace renamed node instrs) ;
     let instrs node =
       match SilProcdesc.NodeHash.find_opt renamed node with

@@ -640,6 +640,60 @@ let%expect_test "T17a control: an ident assigned once keeps its stamp across nod
     |}]
 
 
+(* clang's [assert(e)]: the branch of the conditional whose value is [void(0)] stores an ident that
+   no instruction assigns in the conditional's temporary, which is then loaded; [~assigned] makes a
+   call assign that ident first *)
+let void_conditional_proc cfg ~assigned =
+  let f = c_fun "f" in
+  let tmp = local_var f "tmp" in
+  let n0 = fresh () in
+  let n1 = fresh () in
+  let assign = if assigned then [call n0 StdTyp.void (c_fun "g") []] else [] in
+  add_proc cfg f
+    ~locals:[("tmp", StdTyp.void)]
+    ~formals:[] ~ret_type:StdTyp.void
+    [stmt (assign @ [store tmp (Exp.Var n0) StdTyp.void; load n1 tmp StdTyp.void])]
+
+
+let%expect_test "a void value no instruction assigns is stored as 0 and the procedure verifies" =
+  let cfg = new_cfg () in
+  void_conditional_proc cfg ~assigned:false |> ignore ;
+  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"&tmp") ;
+  [%expect
+    {|
+          store &tmp <- 0:void @?
+          n1:void = load &tmp @?
+    --
+    ACCEPTED
+    |}] ;
+  round_trip ~lang:C cfg ~f:(fun cfg ->
+      Procdesc.iter_instrs
+        (fun _ instr ->
+          match instr with
+          | Sil.Store {e2} ->
+              printf "read back: store of %a@\n" Exp.pp e2
+          | _ ->
+              () )
+        (find_proc cfg "f") ) ;
+  [%expect {| read back: store of 0 |}]
+
+
+(* the control: a void value a call assigns keeps its ident *)
+let%expect_test "a void value a call assigns is stored as its ident" =
+  let cfg = new_cfg () in
+  void_conditional_proc cfg ~assigned:true |> ignore ;
+  export_and_verify ~lang:C cfg ~keep:(fun line ->
+      String.is_substring line ~substring:"&tmp" || String.is_prefix line ~prefix:"n0 =" ) ;
+  [%expect
+    {|
+          n0 = g() @?
+          store &tmp <- n0:void @?
+          n1:void = load &tmp @?
+    --
+    ACCEPTED
+    |}]
+
+
 let%expect_test "known bug T17b: sizeof is printed as a type expression" =
   let cfg = new_cfg () in
   let f = c_fun "f" and malloc = c_fun "malloc" in
