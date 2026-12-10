@@ -151,6 +151,67 @@ module Iterator = struct
 end
 
 module Resource = struct
+  (* A child process started by [Runtime.exec] or [ProcessBuilder.start] is the platform's own
+     [Process]. Its value gets exactly the dynamic type [java.lang.Process], which no instance of a
+     subclass can have, so its calls go to the models below while the methods of a subclass keep
+     their own bodies, and a [Process] of unknown origin keeps the unknown calls. *)
+  let process_class = JavaClassName.from_string "java.lang.Process"
+
+  let is_platform_process process astate =
+    match PulseArithmetic.get_dynamic_type process astate with
+    | Some {typ= {desc= Tstruct (JavaClass class_name)}} ->
+        JavaClassName.equal class_name process_class
+    | _ ->
+        false
+
+
+  (* Such a process closes its pipes itself once the child has ended, which [waitFor] and
+     [exitValue] returning prove, and [destroy] closes them too. The process then carries
+     [JavaResourceReleased]. Before that, a pipe stays a resource of the caller: a child can wait
+     for the end of its input, or block on output nobody reads. *)
+  let is_ended_platform_process process astate =
+    is_platform_process process astate && AddressAttributes.is_java_resource_released process astate
+
+
+  (* A pipe taken from an ended process holds no handle: it is a resource of the process, allocated
+     and released at once. Attributes, not edges, so that the heap seen by taint is unchanged. *)
+  let mark_ended_process_pipe location pipe astate =
+    PulseOperations.allocate (Attribute.JavaResource process_class) location pipe astate
+    |> AddressAttributes.java_resource_release pipe
+
+
+  let is_ended_process_pipe stream astate =
+    AddressAttributes.is_java_resource_released stream astate
+    &&
+    match AddressAttributes.get_allocation_attr stream astate with
+    | Some (JavaResource class_name, _) ->
+        JavaClassName.equal class_name process_class
+    | _ ->
+        false
+
+
+  (* The JDK wrappers whose only obligation is the stream they wrap. A wrapper of one of these
+     exact classes over the pipe of an ended process holds no handle either. *)
+  let plain_wrappers =
+    StringSet.of_list
+      [ "java.io.BufferedInputStream"
+      ; "java.io.BufferedOutputStream"
+      ; "java.io.BufferedReader"
+      ; "java.io.BufferedWriter"
+      ; "java.io.DataInputStream"
+      ; "java.io.DataOutputStream"
+      ; "java.io.InputStreamReader"
+      ; "java.io.LineNumberReader"
+      ; "java.io.ObjectInputStream"
+      ; "java.io.ObjectOutputStream"
+      ; "java.io.OutputStreamWriter"
+      ; "java.io.PrintStream"
+      ; "java.io.PrintWriter"
+      ; "java.io.PushbackInputStream"
+      ; "java.io.PushbackReader"
+      ; "java.util.Scanner" ]
+
+
   let allocate_aux ~exn_class_name ((this, _) as this_obj) delegation_opt : model_no_non_disj =
    fun ({location; callee_procname; path; analysis_data= {tenv}} as model_data) astate ->
     let[@warning "-partial-match"] (Some (Typ.JavaClass class_name)) =
@@ -162,7 +223,14 @@ module Resource = struct
         ~typ_desc:(Typ.Tstruct (Typ.JavaClass class_name)) ~alloc_desc:"Java resource"
         ~allocator:(Some allocator) this_obj astate
     in
-    let post = PulseOperations.allocate allocator location this astate in
+    let wraps_ended_process_pipe =
+      StringSet.mem (JavaClassName.to_string class_name) plain_wrappers
+      && Option.exists delegation_opt ~f:(fun (wrapped, _) -> is_ended_process_pipe wrapped astate)
+    in
+    let post =
+      if wraps_ended_process_pipe then mark_ended_process_pipe location this astate
+      else PulseOperations.allocate allocator location this astate
+    in
     let delegated_state =
       let<+> post =
         Option.value_map delegation_opt ~default:(Ok post) ~f:(fun obj ->
@@ -269,6 +337,72 @@ module Resource = struct
     view_state
     @ Option.value_map exn_class_name ~default:[] ~f:(fun class_name ->
         call_may_throw_exception (JavaClassName.from_string class_name) model_data astate )
+
+
+  (* The process models below do exactly what an unknown call does, and taint treats them as
+     unknown calls too ([PulseTaintOperations]); they only add what the platform's [Process] is known
+     to do, see [is_platform_process]. *)
+  let unknown_call_then args ~f : model_no_non_disj =
+   fun model_data astate ->
+    Basic.skipped_known_call args model_data astate
+    |> List.map
+         ~f:
+           (PulseResult.map ~f:(fun (exec_state : ExecutionDomain.t) ->
+                match exec_state with
+                | ContinueProgram astate ->
+                    ContinueProgram (f model_data astate)
+                | _ ->
+                    exec_state ) )
+
+
+  (* [Runtime.exec] and [ProcessBuilder.start] *)
+  let start_platform_process args : model_no_non_disj =
+    unknown_call_then args ~f:(fun {ret= ret_id, _} astate ->
+        match PulseOperations.read_id ret_id astate with
+        | Some (process, _) -> (
+            let typ = Typ.mk_struct (Typ.JavaClass process_class) in
+            match PulseArithmetic.and_dynamic_type_is process typ astate with
+            | Sat (Ok astate') ->
+                astate'
+            | Sat _ | Unsat _ ->
+                astate )
+        | None ->
+            astate )
+
+
+  (* [waitFor()], [exitValue], [destroy] and [destroyForcibly]; not the [waitFor] with a timeout,
+     which may return before the child ends *)
+  let process_ends = StringSet.of_list ["destroy"; "destroyForcibly"; "exitValue"; "waitFor"]
+
+  let end_process args : model_no_non_disj =
+    unknown_call_then args ~f:(fun _ astate ->
+        match args with
+        | [{FuncArg.arg_payload= process, _}] when is_platform_process process astate ->
+            AddressAttributes.java_resource_release process astate
+        | _ ->
+            astate )
+
+
+  (* [getInputStream], [getErrorStream] and [getOutputStream] *)
+  let process_streams = StringSet.of_list ["getErrorStream"; "getInputStream"; "getOutputStream"]
+
+  let process_stream args : model_no_non_disj =
+   fun model_data astate ->
+    let ended =
+      match args with
+      | {FuncArg.arg_payload= process, _} :: _ ->
+          is_ended_platform_process process astate
+      | [] ->
+          false
+    in
+    let mark_pipe {location; ret= ret_id, _} astate =
+      match PulseOperations.read_id ret_id astate with
+      | Some (pipe, _) when ended ->
+          mark_ended_process_pipe location pipe astate
+      | _ ->
+          astate
+    in
+    unknown_call_then args ~f:mark_pipe model_data astate
 
 
   (* Common java.sql.Connection calls that do not close the connection. Left unknown, any of them
@@ -1272,6 +1406,15 @@ let matchers : matcher list =
     &:: "getInputStream" <>$ capt_arg_payload
     $--> Resource.get_view ~exn_class_name:"java.io.IOException" ~desc:"getInputStream" ()
     |> with_non_disj
+  ; -"java.lang.Runtime" &:: "exec" &++> Resource.start_platform_process |> with_non_disj
+  ; -"java.lang.ProcessBuilder" &:: "start" &++> Resource.start_platform_process |> with_non_disj
+    (* the exact class: a subclass keeps its own methods *)
+  ; -"java.lang.Process"
+    &::+ (fun _ proc_name_str -> StringSet.mem proc_name_str Resource.process_ends)
+    &++> Resource.end_process |> with_non_disj
+  ; -"java.lang.Process"
+    &::+ (fun _ proc_name_str -> StringSet.mem proc_name_str Resource.process_streams)
+    &++> Resource.process_stream |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements "java.net.ServerSocket")
     &:: "accept"
     <>--> Resource.allocate_returned ~exn_class_name:"java.io.IOException" "java.net.Socket"

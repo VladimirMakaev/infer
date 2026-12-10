@@ -766,6 +766,24 @@ let pulse_models_to_treat_as_unknown_for_taint =
   [ ClassAndMethodNames
       { class_names= ["java.lang.StringBuilder"]
       ; method_names= ["append"; "delete"; "replace"; "setLength"] }
+  ; (* the process models only add resource facts to what an unknown call does; the exact classes,
+       as an override in a subclass keeps its own summary *)
+    (let calls =
+       [ "Runtime\\.exec"
+       ; "ProcessBuilder\\.start"
+       ; "Process\\.destroy"
+       ; "Process\\.destroyForcibly"
+       ; "Process\\.exitValue"
+       ; "Process\\.waitFor"
+       ; "Process\\.getErrorStream"
+       ; "Process\\.getInputStream"
+       ; "Process\\.getOutputStream" ]
+     in
+     ProcedureNameRegex
+       { name_regex=
+           Str.regexp (Printf.sprintf "^java\\.lang\\.\\(%s\\)(" (String.concat ~sep:"\\|" calls))
+       ; exclude_in= None
+       ; exclude_names= None } )
   ; ProcedureNameRegex
       { name_regex= Str.regexp "std::basic_string<.*>::basic_string"
       ; exclude_in= None

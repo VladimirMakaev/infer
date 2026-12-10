@@ -24,9 +24,21 @@
         { "source_kinds": ["UserData"],
           "sink_kinds": ["Logger"] }
       ]
+    },
+    { "short_description": "process data reaches a trusted consumer",
+      "taint_flows": [
+        { "source_kinds": ["ProcessData"],
+          "sink_kinds": ["TrustedConsumer"],
+          "sanitizer_kinds": ["CleanStdout"] }
+      ]
     }
   ],
   "pulse-taint-sources": [
+    { "procedure": "codetoanalyze.java.pulse.ProcessPipeTaint.untrustedProcess",
+      "kinds": ["ProcessData"] },
+    { "procedure": "codetoanalyze.java.pulse.ProcessPipeTaint.markStdoutUntrusted",
+      "taint_target": ["ArgumentPositions", [0]],
+      "kinds": ["ProcessData"] },
     { "procedure": "inferSecretSource", "kinds": ["Simple", "UserControlledString"] },
     { "procedure": "inferSecretStringSource", "kinds": ["Simple", "UserControlledString"] },
     { "class_names": ["codetoanalyze.java.pulse.InferBaseSource"],
@@ -116,6 +128,8 @@
     }
   ],
   "pulse-taint-sinks": [
+    { "procedure": "codetoanalyze.java.pulse.ProcessPipeTaint.trustedConsumer",
+      "kinds": ["TrustedConsumer"] },
     { "procedure": "inferSensitiveSink" },
     { "class_name_regex": "codetoanalyze.java.pulse.sinks.*"},
     {
@@ -153,6 +167,9 @@
     }
   ],
   "pulse-taint-sanitizers": [
+    { "procedure": "codetoanalyze.java.pulse.ProcessPipeTaint.cleanStdout",
+      "taint_target": ["ArgumentPositions", [0]],
+      "kinds": ["CleanStdout"] },
     { "procedure": "inferUniversalSanitizer" },
     { "procedure": "codetoanalyze.java.pulse.ExternalSpecs.sanitizer" },
     { "method_with_annotation": "codetoanalyze.java.pulse.SanitizerMarker" },
