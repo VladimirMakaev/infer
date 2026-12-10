@@ -1,0 +1,3648 @@
+<"TranslationUnitDecl" : (
+  {
+    "pointer" : 1,
+    "source_range" : (
+      {
+      },
+      {
+      }
+    )
+  },
+  [
+    <"TypedefDecl" : (
+      {
+        "pointer" : 2,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__int128_t",
+        "qual_name" : [
+          "__int128_t"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 3,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__uint128_t",
+        "qual_name" : [
+          "__uint128_t"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 4,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__NSConstantString",
+        "qual_name" : [
+          "__NSConstantString"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 5,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_ms_va_list",
+        "qual_name" : [
+          "__builtin_ms_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 6,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_va_list",
+        "qual_name" : [
+          "__builtin_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    )>,
+    <"FunctionDecl" : (
+      {
+        "pointer" : 7,
+        "source_range" : (
+          {
+            "file" : "tests/local_struct_names.c",
+            "line" : 10,
+            "column" : 1
+          },
+          {
+            "line" : 23,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "local_structs",
+        "qual_name" : [
+          "local_structs"
+        ]
+      },
+      {
+        "type_ptr" : 8
+      },
+      {
+        "decl_ptr_with_body" : 7,
+        "body" : <"CompoundStmt" : (
+          {
+            "pointer" : 9,
+            "source_range" : (
+              {
+                "line" : 10,
+                "column" : 26
+              },
+              {
+                "line" : 23,
+                "column" : 1
+              }
+            )
+          },
+          [
+            <"DeclStmt" : (
+              {
+                "pointer" : 10,
+                "source_range" : (
+                  {
+                    "line" : 11,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 13,
+                    "column" : 4
+                  }
+                )
+              },
+              [
+              ],
+              [
+                <"RecordDecl" : (
+                  {
+                    "pointer" : 11,
+                    "parent_pointer" : 7,
+                    "source_range" : (
+                      {
+                        "line" : 11,
+                        "column" : 3
+                      },
+                      {
+                        "line" : 13,
+                        "column" : 3
+                      }
+                    )
+                  },
+                  {
+                    "name" : "S",
+                    "qual_name" : [
+                      "S",
+                      "local_structs"
+                    ]
+                  },
+                  12,
+                  [
+                    <"FieldDecl" : (
+                      {
+                        "pointer" : 13,
+                        "parent_pointer" : 11,
+                        "source_range" : (
+                          {
+                            "line" : 12,
+                            "column" : 5
+                          },
+                          {
+                            "column" : 9
+                          }
+                        ),
+                        "access" : <"Public">
+                      },
+                      {
+                        "name" : "x",
+                        "qual_name" : [
+                          "x",
+                          "S",
+                          "local_structs"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 14
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  {
+                  },
+                  <"TTK_Struct">,
+                  {
+                    "definition_ptr" : 11,
+                    "is_complete_definition" : true
+                  }
+                )>
+              ]
+            )>,
+            <"CompoundStmt" : (
+              {
+                "pointer" : 15,
+                "source_range" : (
+                  {
+                    "line" : 14,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 22,
+                    "column" : 3
+                  }
+                )
+              },
+              [
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 16,
+                    "source_range" : (
+                      {
+                        "line" : 15,
+                        "column" : 5
+                      },
+                      {
+                        "line" : 19,
+                        "column" : 6
+                      }
+                    )
+                  },
+                  [
+                  ],
+                  [
+                    <"RecordDecl" : (
+                      {
+                        "pointer" : 17,
+                        "parent_pointer" : 7,
+                        "source_range" : (
+                          {
+                            "line" : 15,
+                            "column" : 5
+                          },
+                          {
+                            "line" : 19,
+                            "column" : 5
+                          }
+                        )
+                      },
+                      {
+                        "name" : "Outer",
+                        "qual_name" : [
+                          "Outer",
+                          "local_structs"
+                        ]
+                      },
+                      18,
+                      [
+                        <"RecordDecl" : (
+                          {
+                            "pointer" : 19,
+                            "parent_pointer" : 7,
+                            "source_range" : (
+                              {
+                                "line" : 16,
+                                "column" : 7
+                              },
+                              {
+                                "line" : 18,
+                                "column" : 7
+                              }
+                            )
+                          },
+                          {
+                            "name" : "S",
+                            "qual_name" : [
+                              "S_0",
+                              "local_structs"
+                            ]
+                          },
+                          20,
+                          [
+                            <"FieldDecl" : (
+                              {
+                                "pointer" : 21,
+                                "parent_pointer" : 19,
+                                "source_range" : (
+                                  {
+                                    "line" : 17,
+                                    "column" : 9
+                                  },
+                                  {
+                                    "column" : 14
+                                  }
+                                ),
+                                "is_this_declaration_referenced" : true,
+                                "access" : <"Public">
+                              },
+                              {
+                                "name" : "y",
+                                "qual_name" : [
+                                  "y",
+                                  "S_0",
+                                  "local_structs"
+                                ]
+                              },
+                              {
+                                "type_ptr" : 22
+                              },
+                              {
+                              }
+                            )>
+                          ],
+                          {
+                          },
+                          <"TTK_Struct">,
+                          {
+                            "definition_ptr" : 19,
+                            "is_complete_definition" : true
+                          }
+                        )>,
+                        <"FieldDecl" : (
+                          {
+                            "pointer" : 23,
+                            "parent_pointer" : 17,
+                            "source_range" : (
+                              {
+                                "line" : 16,
+                                "column" : 7
+                              },
+                              {
+                                "line" : 18,
+                                "column" : 9
+                              }
+                            ),
+                            "access" : <"Public">
+                          },
+                          {
+                            "name" : "member",
+                            "qual_name" : [
+                              "member",
+                              "Outer",
+                              "local_structs"
+                            ]
+                          },
+                          {
+                            "type_ptr" : 24
+                          },
+                          {
+                          }
+                        )>
+                      ],
+                      {
+                      },
+                      <"TTK_Struct">,
+                      {
+                        "definition_ptr" : 17,
+                        "is_complete_definition" : true
+                      }
+                    )>
+                  ]
+                )>,
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 25,
+                    "source_range" : (
+                      {
+                        "line" : 20,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 25
+                      }
+                    )
+                  },
+                  [
+                    <"InitListExpr" : (
+                      {
+                        "pointer" : 26,
+                        "source_range" : (
+                          {
+                            "column" : 22
+                          },
+                          {
+                            "column" : 24
+                          }
+                        )
+                      },
+                      [
+                        <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 27,
+                            "source_range" : (
+                              {
+                                "column" : 23
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                            <"IntegerLiteral" : (
+                              {
+                                "pointer" : 28,
+                                "source_range" : (
+                                  {
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 14
+                                }
+                              },
+                              {
+                                "is_signed" : true,
+                                "bitwidth" : 32,
+                                "value" : "0"
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            }
+                          },
+                          {
+                            "cast_kind" : <"IntegralCast">,
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 29
+                        }
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  [
+                    <"VarDecl" : (
+                      {
+                        "pointer" : 30,
+                        "source_range" : (
+                          {
+                            "column" : 5
+                          },
+                          {
+                            "column" : 24
+                          }
+                        ),
+                        "is_used" : true,
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "inner",
+                        "qual_name" : [
+                          "inner"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 29
+                      },
+                      {
+                        "init_expr" : <"InitListExpr" : (
+                          {
+                            "pointer" : 26,
+                            "source_range" : (
+                              {
+                                "column" : 22
+                              },
+                              {
+                                "column" : 24
+                              }
+                            )
+                          },
+                          [
+                            <"ImplicitCastExpr" : (
+                              {
+                                "pointer" : 27,
+                                "source_range" : (
+                                  {
+                                    "column" : 23
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                                <"IntegerLiteral" : (
+                                  {
+                                    "pointer" : 28,
+                                    "source_range" : (
+                                      {
+                                      },
+                                      {
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 14
+                                    }
+                                  },
+                                  {
+                                    "is_signed" : true,
+                                    "bitwidth" : 32,
+                                    "value" : "0"
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 22
+                                }
+                              },
+                              {
+                                "cast_kind" : <"IntegralCast">,
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 29
+                            }
+                          },
+                          {
+                          }
+                        )>
+                      }
+                    )>
+                  ]
+                )>,
+                <"CStyleCastExpr" : (
+                  {
+                    "pointer" : 31,
+                    "source_range" : (
+                      {
+                        "line" : 21,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 17
+                      }
+                    )
+                  },
+                  [
+                    <"ImplicitCastExpr" : (
+                      {
+                        "pointer" : 32,
+                        "source_range" : (
+                          {
+                            "column" : 11
+                          },
+                          {
+                            "column" : 17
+                          }
+                        )
+                      },
+                      [
+                        <"MemberExpr" : (
+                          {
+                            "pointer" : 33,
+                            "source_range" : (
+                              {
+                                "column" : 11
+                              },
+                              {
+                                "column" : 17
+                              }
+                            )
+                          },
+                          [
+                            <"DeclRefExpr" : (
+                              {
+                                "pointer" : 34,
+                                "source_range" : (
+                                  {
+                                    "column" : 11
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 29
+                                },
+                                "value_kind" : <"LValue">
+                              },
+                              {
+                                "decl_ref" : {
+                                  "kind" : <"Var">,
+                                  "decl_pointer" : 30,
+                                  "name" : {
+                                    "name" : "inner",
+                                    "qual_name" : [
+                                      "inner"
+                                    ]
+                                  },
+                                  "qual_type" : {
+                                    "type_ptr" : 29
+                                  }
+                                }
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            },
+                            "value_kind" : <"LValue">
+                          },
+                          {
+                            "performs_virtual_dispatch" : true,
+                            "name" : {
+                              "name" : "y",
+                              "qual_name" : [
+                                "y",
+                                "S_0",
+                                "local_structs"
+                              ]
+                            },
+                            "decl_ref" : {
+                              "kind" : <"Field">,
+                              "decl_pointer" : 21,
+                              "name" : {
+                                "name" : "y",
+                                "qual_name" : [
+                                  "y",
+                                  "S_0",
+                                  "local_structs"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 22
+                              }
+                            }
+                          }
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 22
+                        }
+                      },
+                      {
+                        "cast_kind" : <"LValueToRValue">,
+                        "base_path" : [
+                        ]
+                      },
+                      true
+                    )>
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 35
+                    }
+                  },
+                  {
+                    "cast_kind" : <"ToVoid">,
+                    "base_path" : [
+                    ]
+                  },
+                  {
+                    "type_ptr" : 35
+                  }
+                )>
+              ]
+            )>
+          ]
+        )>
+      }
+    )>,
+    <"FunctionDecl" : (
+      {
+        "pointer" : 36,
+        "source_range" : (
+          {
+            "line" : 27,
+            "column" : 1
+          },
+          {
+            "line" : 38,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "enum_first",
+        "qual_name" : [
+          "enum_first"
+        ]
+      },
+      {
+        "type_ptr" : 37
+      },
+      {
+        "decl_ptr_with_body" : 36,
+        "body" : <"CompoundStmt" : (
+          {
+            "pointer" : 38,
+            "source_range" : (
+              {
+                "line" : 27,
+                "column" : 22
+              },
+              {
+                "line" : 38,
+                "column" : 1
+              }
+            )
+          },
+          [
+            <"DeclStmt" : (
+              {
+                "pointer" : 39,
+                "source_range" : (
+                  {
+                    "line" : 28,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 45
+                  }
+                )
+              },
+              [
+              ],
+              [
+                <"EnumDecl" : (
+                  {
+                    "pointer" : 40,
+                    "source_range" : (
+                      {
+                        "column" : 3
+                      },
+                      {
+                        "column" : 44
+                      }
+                    )
+                  },
+                  {
+                    "name" : "E",
+                    "qual_name" : [
+                      "E",
+                      "enum_first"
+                    ]
+                  },
+                  41,
+                  [
+                    <"RecordDecl" : (
+                      {
+                        "pointer" : 42,
+                        "parent_pointer" : 36,
+                        "source_range" : (
+                          {
+                            "column" : 23
+                          },
+                          {
+                            "column" : 41
+                          }
+                        )
+                      },
+                      {
+                        "name" : "S",
+                        "qual_name" : [
+                          "S",
+                          "enum_first"
+                        ]
+                      },
+                      43,
+                      [
+                        <"FieldDecl" : (
+                          {
+                            "pointer" : 44,
+                            "parent_pointer" : 42,
+                            "source_range" : (
+                              {
+                                "column" : 34
+                              },
+                              {
+                                "column" : 38
+                              }
+                            ),
+                            "is_this_declaration_referenced" : true,
+                            "access" : <"Public">
+                          },
+                          {
+                            "name" : "x",
+                            "qual_name" : [
+                              "x",
+                              "S",
+                              "enum_first"
+                            ]
+                          },
+                          {
+                            "type_ptr" : 14
+                          },
+                          {
+                          }
+                        )>
+                      ],
+                      {
+                      },
+                      <"TTK_Struct">,
+                      {
+                        "definition_ptr" : 42,
+                        "is_complete_definition" : true
+                      }
+                    )>,
+                    <"EnumConstantDecl" : (
+                      {
+                        "pointer" : 45,
+                        "source_range" : (
+                          {
+                            "column" : 12
+                          },
+                          {
+                            "column" : 42
+                          }
+                        ),
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "v",
+                        "qual_name" : [
+                          "v",
+                          "E",
+                          "enum_first"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 14
+                      },
+                      {
+                        "init_expr" : <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 46,
+                            "source_range" : (
+                              {
+                                "column" : 16
+                              },
+                              {
+                                "column" : 42
+                              }
+                            )
+                          },
+                          [
+                            <"ConstantExpr" : (
+                              {
+                                "pointer" : 47,
+                                "source_range" : (
+                                  {
+                                    "column" : 16
+                                  },
+                                  {
+                                    "column" : 42
+                                  }
+                                )
+                              },
+                              [
+                                <"UnaryExprOrTypeTraitExpr" : (
+                                  {
+                                    "pointer" : 48,
+                                    "source_range" : (
+                                      {
+                                        "column" : 16
+                                      },
+                                      {
+                                        "column" : 42
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 49
+                                    }
+                                  },
+                                  {
+                                    "kind" : <"SizeOfWithSize" : 4>,
+                                    "qual_type" : {
+                                      "type_ptr" : 50
+                                    }
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 49
+                                }
+                              },
+                              {
+                                "literal" : {
+                                  "bitwidth" : 64,
+                                  "value" : "4"
+                                }
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 14
+                            }
+                          },
+                          {
+                            "cast_kind" : <"IntegralCast">,
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        )>
+                      }
+                    )>
+                  ],
+                  {
+                  },
+                  <"TTK_Enum">,
+                  {
+                  }
+                )>
+              ]
+            )>,
+            <"CompoundStmt" : (
+              {
+                "pointer" : 51,
+                "source_range" : (
+                  {
+                    "line" : 29,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 35,
+                    "column" : 3
+                  }
+                )
+              },
+              [
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 52,
+                    "source_range" : (
+                      {
+                        "line" : 30,
+                        "column" : 5
+                      },
+                      {
+                        "line" : 32,
+                        "column" : 6
+                      }
+                    )
+                  },
+                  [
+                  ],
+                  [
+                    <"RecordDecl" : (
+                      {
+                        "pointer" : 53,
+                        "parent_pointer" : 36,
+                        "source_range" : (
+                          {
+                            "line" : 30,
+                            "column" : 5
+                          },
+                          {
+                            "line" : 32,
+                            "column" : 5
+                          }
+                        )
+                      },
+                      {
+                        "name" : "S",
+                        "qual_name" : [
+                          "S_0",
+                          "enum_first"
+                        ]
+                      },
+                      54,
+                      [
+                        <"FieldDecl" : (
+                          {
+                            "pointer" : 55,
+                            "parent_pointer" : 53,
+                            "source_range" : (
+                              {
+                                "line" : 31,
+                                "column" : 7
+                              },
+                              {
+                                "column" : 12
+                              }
+                            ),
+                            "access" : <"Public">
+                          },
+                          {
+                            "name" : "y",
+                            "qual_name" : [
+                              "y",
+                              "S_0",
+                              "enum_first"
+                            ]
+                          },
+                          {
+                            "type_ptr" : 22
+                          },
+                          {
+                          }
+                        )>
+                      ],
+                      {
+                      },
+                      <"TTK_Struct">,
+                      {
+                        "definition_ptr" : 53,
+                        "is_complete_definition" : true
+                      }
+                    )>
+                  ]
+                )>,
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 56,
+                    "source_range" : (
+                      {
+                        "line" : 33,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 25
+                      }
+                    )
+                  },
+                  [
+                    <"InitListExpr" : (
+                      {
+                        "pointer" : 57,
+                        "source_range" : (
+                          {
+                            "column" : 22
+                          },
+                          {
+                            "column" : 24
+                          }
+                        )
+                      },
+                      [
+                        <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 58,
+                            "source_range" : (
+                              {
+                                "column" : 23
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                            <"IntegerLiteral" : (
+                              {
+                                "pointer" : 59,
+                                "source_range" : (
+                                  {
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 14
+                                }
+                              },
+                              {
+                                "is_signed" : true,
+                                "bitwidth" : 32,
+                                "value" : "0"
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            }
+                          },
+                          {
+                            "cast_kind" : <"IntegralCast">,
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 60
+                        }
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  [
+                    <"VarDecl" : (
+                      {
+                        "pointer" : 61,
+                        "source_range" : (
+                          {
+                            "column" : 5
+                          },
+                          {
+                            "column" : 24
+                          }
+                        ),
+                        "is_used" : true,
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "later",
+                        "qual_name" : [
+                          "later"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 60
+                      },
+                      {
+                        "init_expr" : <"InitListExpr" : (
+                          {
+                            "pointer" : 57,
+                            "source_range" : (
+                              {
+                                "column" : 22
+                              },
+                              {
+                                "column" : 24
+                              }
+                            )
+                          },
+                          [
+                            <"ImplicitCastExpr" : (
+                              {
+                                "pointer" : 58,
+                                "source_range" : (
+                                  {
+                                    "column" : 23
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                                <"IntegerLiteral" : (
+                                  {
+                                    "pointer" : 59,
+                                    "source_range" : (
+                                      {
+                                      },
+                                      {
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 14
+                                    }
+                                  },
+                                  {
+                                    "is_signed" : true,
+                                    "bitwidth" : 32,
+                                    "value" : "0"
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 22
+                                }
+                              },
+                              {
+                                "cast_kind" : <"IntegralCast">,
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 60
+                            }
+                          },
+                          {
+                          }
+                        )>
+                      }
+                    )>
+                  ]
+                )>,
+                <"CStyleCastExpr" : (
+                  {
+                    "pointer" : 62,
+                    "source_range" : (
+                      {
+                        "line" : 34,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 11
+                      }
+                    )
+                  },
+                  [
+                    <"ImplicitCastExpr" : (
+                      {
+                        "pointer" : 63,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      [
+                        <"DeclRefExpr" : (
+                          {
+                            "pointer" : 64,
+                            "source_range" : (
+                              {
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 60
+                            },
+                            "value_kind" : <"LValue">
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : <"Var">,
+                              "decl_pointer" : 61,
+                              "name" : {
+                                "name" : "later",
+                                "qual_name" : [
+                                  "later"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 60
+                              }
+                            }
+                          }
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 60
+                        }
+                      },
+                      {
+                        "cast_kind" : <"LValueToRValue">,
+                        "base_path" : [
+                        ]
+                      },
+                      true
+                    )>
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 35
+                    }
+                  },
+                  {
+                    "cast_kind" : <"ToVoid">,
+                    "base_path" : [
+                    ]
+                  },
+                  {
+                    "type_ptr" : 35
+                  }
+                )>
+              ]
+            )>,
+            <"DeclStmt" : (
+              {
+                "pointer" : 65,
+                "source_range" : (
+                  {
+                    "line" : 36,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 23
+                  }
+                )
+              },
+              [
+                <"InitListExpr" : (
+                  {
+                    "pointer" : 66,
+                    "source_range" : (
+                      {
+                        "column" : 20
+                      },
+                      {
+                        "column" : 22
+                      }
+                    )
+                  },
+                  [
+                    <"IntegerLiteral" : (
+                      {
+                        "pointer" : 67,
+                        "source_range" : (
+                          {
+                            "column" : 21
+                          },
+                          {
+                          }
+                        )
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 14
+                        }
+                      },
+                      {
+                        "is_signed" : true,
+                        "bitwidth" : 32,
+                        "value" : "0"
+                      }
+                    )>
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 68
+                    }
+                  },
+                  {
+                  }
+                )>
+              ],
+              [
+                <"VarDecl" : (
+                  {
+                    "pointer" : 69,
+                    "source_range" : (
+                      {
+                        "column" : 3
+                      },
+                      {
+                        "column" : 22
+                      }
+                    ),
+                    "is_used" : true,
+                    "is_this_declaration_referenced" : true
+                  },
+                  {
+                    "name" : "first",
+                    "qual_name" : [
+                      "first"
+                    ]
+                  },
+                  {
+                    "type_ptr" : 68
+                  },
+                  {
+                    "init_expr" : <"InitListExpr" : (
+                      {
+                        "pointer" : 66,
+                        "source_range" : (
+                          {
+                            "column" : 20
+                          },
+                          {
+                            "column" : 22
+                          }
+                        )
+                      },
+                      [
+                        <"IntegerLiteral" : (
+                          {
+                            "pointer" : 67,
+                            "source_range" : (
+                              {
+                                "column" : 21
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 14
+                            }
+                          },
+                          {
+                            "is_signed" : true,
+                            "bitwidth" : 32,
+                            "value" : "0"
+                          }
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 68
+                        }
+                      },
+                      {
+                      }
+                    )>
+                  }
+                )>
+              ]
+            )>,
+            <"ReturnStmt" : (
+              {
+                "pointer" : 70,
+                "source_range" : (
+                  {
+                    "line" : 37,
+                    "column" : 3
+                  },
+                  {
+                    "column" : 20
+                  }
+                )
+              },
+              [
+                <"BinaryOperator" : (
+                  {
+                    "pointer" : 71,
+                    "source_range" : (
+                      {
+                        "column" : 10
+                      },
+                      {
+                        "column" : 20
+                      }
+                    )
+                  },
+                  [
+                    <"ImplicitCastExpr" : (
+                      {
+                        "pointer" : 72,
+                        "source_range" : (
+                          {
+                            "column" : 10
+                          },
+                          {
+                            "column" : 16
+                          }
+                        )
+                      },
+                      [
+                        <"MemberExpr" : (
+                          {
+                            "pointer" : 73,
+                            "source_range" : (
+                              {
+                                "column" : 10
+                              },
+                              {
+                                "column" : 16
+                              }
+                            )
+                          },
+                          [
+                            <"DeclRefExpr" : (
+                              {
+                                "pointer" : 74,
+                                "source_range" : (
+                                  {
+                                    "column" : 10
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 68
+                                },
+                                "value_kind" : <"LValue">
+                              },
+                              {
+                                "decl_ref" : {
+                                  "kind" : <"Var">,
+                                  "decl_pointer" : 69,
+                                  "name" : {
+                                    "name" : "first",
+                                    "qual_name" : [
+                                      "first"
+                                    ]
+                                  },
+                                  "qual_type" : {
+                                    "type_ptr" : 68
+                                  }
+                                }
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 14
+                            },
+                            "value_kind" : <"LValue">
+                          },
+                          {
+                            "performs_virtual_dispatch" : true,
+                            "name" : {
+                              "name" : "x",
+                              "qual_name" : [
+                                "x",
+                                "S",
+                                "enum_first"
+                              ]
+                            },
+                            "decl_ref" : {
+                              "kind" : <"Field">,
+                              "decl_pointer" : 44,
+                              "name" : {
+                                "name" : "x",
+                                "qual_name" : [
+                                  "x",
+                                  "S",
+                                  "enum_first"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 14
+                              }
+                            }
+                          }
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 14
+                        }
+                      },
+                      {
+                        "cast_kind" : <"LValueToRValue">,
+                        "base_path" : [
+                        ]
+                      },
+                      false
+                    )>,
+                    <"DeclRefExpr" : (
+                      {
+                        "pointer" : 75,
+                        "source_range" : (
+                          {
+                            "column" : 20
+                          },
+                          {
+                          }
+                        )
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 14
+                        }
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : <"EnumConstant">,
+                          "decl_pointer" : 45,
+                          "name" : {
+                            "name" : "v",
+                            "qual_name" : [
+                              "v",
+                              "E",
+                              "enum_first"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 14
+                          }
+                        }
+                      }
+                    )>
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 14
+                    }
+                  },
+                  {
+                    "kind" : <"Add">
+                  }
+                )>
+              ]
+            )>
+          ]
+        )>
+      }
+    )>,
+    <"FunctionDecl" : (
+      {
+        "pointer" : 76,
+        "source_range" : (
+          {
+            "line" : 41,
+            "column" : 1
+          },
+          {
+            "line" : 51,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "enum_later",
+        "qual_name" : [
+          "enum_later"
+        ]
+      },
+      {
+        "type_ptr" : 37
+      },
+      {
+        "decl_ptr_with_body" : 76,
+        "body" : <"CompoundStmt" : (
+          {
+            "pointer" : 77,
+            "source_range" : (
+              {
+                "line" : 41,
+                "column" : 22
+              },
+              {
+                "line" : 51,
+                "column" : 1
+              }
+            )
+          },
+          [
+            <"DeclStmt" : (
+              {
+                "pointer" : 78,
+                "source_range" : (
+                  {
+                    "line" : 42,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 44,
+                    "column" : 4
+                  }
+                )
+              },
+              [
+              ],
+              [
+                <"RecordDecl" : (
+                  {
+                    "pointer" : 79,
+                    "parent_pointer" : 76,
+                    "source_range" : (
+                      {
+                        "line" : 42,
+                        "column" : 3
+                      },
+                      {
+                        "line" : 44,
+                        "column" : 3
+                      }
+                    )
+                  },
+                  {
+                    "name" : "S",
+                    "qual_name" : [
+                      "S",
+                      "enum_later"
+                    ]
+                  },
+                  80,
+                  [
+                    <"FieldDecl" : (
+                      {
+                        "pointer" : 81,
+                        "parent_pointer" : 79,
+                        "source_range" : (
+                          {
+                            "line" : 43,
+                            "column" : 5
+                          },
+                          {
+                            "column" : 9
+                          }
+                        ),
+                        "access" : <"Public">
+                      },
+                      {
+                        "name" : "x",
+                        "qual_name" : [
+                          "x",
+                          "S",
+                          "enum_later"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 14
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  {
+                  },
+                  <"TTK_Struct">,
+                  {
+                    "definition_ptr" : 79,
+                    "is_complete_definition" : true
+                  }
+                )>
+              ]
+            )>,
+            <"CompoundStmt" : (
+              {
+                "pointer" : 82,
+                "source_range" : (
+                  {
+                    "line" : 45,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 50,
+                    "column" : 3
+                  }
+                )
+              },
+              [
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 83,
+                    "source_range" : (
+                      {
+                        "line" : 46,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 48
+                      }
+                    )
+                  },
+                  [
+                  ],
+                  [
+                    <"EnumDecl" : (
+                      {
+                        "pointer" : 84,
+                        "source_range" : (
+                          {
+                            "column" : 5
+                          },
+                          {
+                            "column" : 47
+                          }
+                        )
+                      },
+                      {
+                        "name" : "E",
+                        "qual_name" : [
+                          "E",
+                          "enum_later"
+                        ]
+                      },
+                      85,
+                      [
+                        <"RecordDecl" : (
+                          {
+                            "pointer" : 86,
+                            "parent_pointer" : 76,
+                            "source_range" : (
+                              {
+                                "column" : 25
+                              },
+                              {
+                                "column" : 44
+                              }
+                            )
+                          },
+                          {
+                            "name" : "S",
+                            "qual_name" : [
+                              "S_0",
+                              "enum_later"
+                            ]
+                          },
+                          87,
+                          [
+                            <"FieldDecl" : (
+                              {
+                                "pointer" : 88,
+                                "parent_pointer" : 86,
+                                "source_range" : (
+                                  {
+                                    "column" : 36
+                                  },
+                                  {
+                                    "column" : 41
+                                  }
+                                ),
+                                "access" : <"Public">
+                              },
+                              {
+                                "name" : "y",
+                                "qual_name" : [
+                                  "y",
+                                  "S_0",
+                                  "enum_later"
+                                ]
+                              },
+                              {
+                                "type_ptr" : 22
+                              },
+                              {
+                              }
+                            )>
+                          ],
+                          {
+                          },
+                          <"TTK_Struct">,
+                          {
+                            "definition_ptr" : 86,
+                            "is_complete_definition" : true
+                          }
+                        )>,
+                        <"EnumConstantDecl" : (
+                          {
+                            "pointer" : 89,
+                            "source_range" : (
+                              {
+                                "column" : 14
+                              },
+                              {
+                                "column" : 45
+                              }
+                            ),
+                            "is_this_declaration_referenced" : true
+                          },
+                          {
+                            "name" : "v",
+                            "qual_name" : [
+                              "v",
+                              "E",
+                              "enum_later"
+                            ]
+                          },
+                          {
+                            "type_ptr" : 14
+                          },
+                          {
+                            "init_expr" : <"ImplicitCastExpr" : (
+                              {
+                                "pointer" : 90,
+                                "source_range" : (
+                                  {
+                                    "column" : 18
+                                  },
+                                  {
+                                    "column" : 45
+                                  }
+                                )
+                              },
+                              [
+                                <"ConstantExpr" : (
+                                  {
+                                    "pointer" : 91,
+                                    "source_range" : (
+                                      {
+                                        "column" : 18
+                                      },
+                                      {
+                                        "column" : 45
+                                      }
+                                    )
+                                  },
+                                  [
+                                    <"UnaryExprOrTypeTraitExpr" : (
+                                      {
+                                        "pointer" : 92,
+                                        "source_range" : (
+                                          {
+                                            "column" : 18
+                                          },
+                                          {
+                                            "column" : 45
+                                          }
+                                        )
+                                      },
+                                      [
+                                      ],
+                                      {
+                                        "qual_type" : {
+                                          "type_ptr" : 49
+                                        }
+                                      },
+                                      {
+                                        "kind" : <"SizeOfWithSize" : 8>,
+                                        "qual_type" : {
+                                          "type_ptr" : 93
+                                        }
+                                      }
+                                    )>
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 49
+                                    }
+                                  },
+                                  {
+                                    "literal" : {
+                                      "bitwidth" : 64,
+                                      "value" : "8"
+                                    }
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 14
+                                }
+                              },
+                              {
+                                "cast_kind" : <"IntegralCast">,
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            )>
+                          }
+                        )>
+                      ],
+                      {
+                      },
+                      <"TTK_Enum">,
+                      {
+                      }
+                    )>
+                  ]
+                )>,
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 94,
+                    "source_range" : (
+                      {
+                        "line" : 47,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 25
+                      }
+                    )
+                  },
+                  [
+                    <"InitListExpr" : (
+                      {
+                        "pointer" : 95,
+                        "source_range" : (
+                          {
+                            "column" : 22
+                          },
+                          {
+                            "column" : 24
+                          }
+                        )
+                      },
+                      [
+                        <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 96,
+                            "source_range" : (
+                              {
+                                "column" : 23
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                            <"IntegerLiteral" : (
+                              {
+                                "pointer" : 97,
+                                "source_range" : (
+                                  {
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 14
+                                }
+                              },
+                              {
+                                "is_signed" : true,
+                                "bitwidth" : 32,
+                                "value" : "0"
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            }
+                          },
+                          {
+                            "cast_kind" : <"IntegralCast">,
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 98
+                        }
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  [
+                    <"VarDecl" : (
+                      {
+                        "pointer" : 99,
+                        "source_range" : (
+                          {
+                            "column" : 5
+                          },
+                          {
+                            "column" : 24
+                          }
+                        ),
+                        "is_used" : true,
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "later",
+                        "qual_name" : [
+                          "later"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 98
+                      },
+                      {
+                        "init_expr" : <"InitListExpr" : (
+                          {
+                            "pointer" : 95,
+                            "source_range" : (
+                              {
+                                "column" : 22
+                              },
+                              {
+                                "column" : 24
+                              }
+                            )
+                          },
+                          [
+                            <"ImplicitCastExpr" : (
+                              {
+                                "pointer" : 96,
+                                "source_range" : (
+                                  {
+                                    "column" : 23
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                                <"IntegerLiteral" : (
+                                  {
+                                    "pointer" : 97,
+                                    "source_range" : (
+                                      {
+                                      },
+                                      {
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 14
+                                    }
+                                  },
+                                  {
+                                    "is_signed" : true,
+                                    "bitwidth" : 32,
+                                    "value" : "0"
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 22
+                                }
+                              },
+                              {
+                                "cast_kind" : <"IntegralCast">,
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 98
+                            }
+                          },
+                          {
+                          }
+                        )>
+                      }
+                    )>
+                  ]
+                )>,
+                <"CStyleCastExpr" : (
+                  {
+                    "pointer" : 100,
+                    "source_range" : (
+                      {
+                        "line" : 48,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 11
+                      }
+                    )
+                  },
+                  [
+                    <"ImplicitCastExpr" : (
+                      {
+                        "pointer" : 101,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      [
+                        <"DeclRefExpr" : (
+                          {
+                            "pointer" : 102,
+                            "source_range" : (
+                              {
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 98
+                            },
+                            "value_kind" : <"LValue">
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : <"Var">,
+                              "decl_pointer" : 99,
+                              "name" : {
+                                "name" : "later",
+                                "qual_name" : [
+                                  "later"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 98
+                              }
+                            }
+                          }
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 98
+                        }
+                      },
+                      {
+                        "cast_kind" : <"LValueToRValue">,
+                        "base_path" : [
+                        ]
+                      },
+                      true
+                    )>
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 35
+                    }
+                  },
+                  {
+                    "cast_kind" : <"ToVoid">,
+                    "base_path" : [
+                    ]
+                  },
+                  {
+                    "type_ptr" : 35
+                  }
+                )>,
+                <"ReturnStmt" : (
+                  {
+                    "pointer" : 103,
+                    "source_range" : (
+                      {
+                        "line" : 49,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 12
+                      }
+                    )
+                  },
+                  [
+                    <"DeclRefExpr" : (
+                      {
+                        "pointer" : 104,
+                        "source_range" : (
+                          {
+                          },
+                          {
+                          }
+                        )
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 14
+                        }
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : <"EnumConstant">,
+                          "decl_pointer" : 89,
+                          "name" : {
+                            "name" : "v",
+                            "qual_name" : [
+                              "v",
+                              "E",
+                              "enum_later"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 14
+                          }
+                        }
+                      }
+                    )>
+                  ]
+                )>
+              ]
+            )>
+          ]
+        )>
+      }
+    )>,
+    <"FunctionDecl" : (
+      {
+        "pointer" : 105,
+        "source_range" : (
+          {
+            "line" : 54,
+            "column" : 1
+          },
+          {
+            "line" : 65,
+            "column" : 1
+          }
+        )
+      },
+      {
+        "name" : "inside_field",
+        "qual_name" : [
+          "inside_field"
+        ]
+      },
+      {
+        "type_ptr" : 37
+      },
+      {
+        "decl_ptr_with_body" : 105,
+        "body" : <"CompoundStmt" : (
+          {
+            "pointer" : 106,
+            "source_range" : (
+              {
+                "line" : 54,
+                "column" : 24
+              },
+              {
+                "line" : 65,
+                "column" : 1
+              }
+            )
+          },
+          [
+            <"DeclStmt" : (
+              {
+                "pointer" : 107,
+                "source_range" : (
+                  {
+                    "line" : 55,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 57,
+                    "column" : 4
+                  }
+                )
+              },
+              [
+              ],
+              [
+                <"RecordDecl" : (
+                  {
+                    "pointer" : 108,
+                    "parent_pointer" : 105,
+                    "source_range" : (
+                      {
+                        "line" : 55,
+                        "column" : 3
+                      },
+                      {
+                        "line" : 57,
+                        "column" : 3
+                      }
+                    )
+                  },
+                  {
+                    "name" : "S",
+                    "qual_name" : [
+                      "S",
+                      "inside_field"
+                    ]
+                  },
+                  109,
+                  [
+                    <"FieldDecl" : (
+                      {
+                        "pointer" : 110,
+                        "parent_pointer" : 108,
+                        "source_range" : (
+                          {
+                            "line" : 56,
+                            "column" : 5
+                          },
+                          {
+                            "column" : 9
+                          }
+                        ),
+                        "access" : <"Public">
+                      },
+                      {
+                        "name" : "x",
+                        "qual_name" : [
+                          "x",
+                          "S",
+                          "inside_field"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 14
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  {
+                  },
+                  <"TTK_Struct">,
+                  {
+                    "definition_ptr" : 108,
+                    "is_complete_definition" : true
+                  }
+                )>
+              ]
+            )>,
+            <"CompoundStmt" : (
+              {
+                "pointer" : 111,
+                "source_range" : (
+                  {
+                    "line" : 58,
+                    "column" : 3
+                  },
+                  {
+                    "line" : 64,
+                    "column" : 3
+                  }
+                )
+              },
+              [
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 112,
+                    "source_range" : (
+                      {
+                        "line" : 59,
+                        "column" : 5
+                      },
+                      {
+                        "line" : 61,
+                        "column" : 6
+                      }
+                    )
+                  },
+                  [
+                  ],
+                  [
+                    <"RecordDecl" : (
+                      {
+                        "pointer" : 113,
+                        "parent_pointer" : 105,
+                        "source_range" : (
+                          {
+                            "line" : 59,
+                            "column" : 5
+                          },
+                          {
+                            "line" : 61,
+                            "column" : 5
+                          }
+                        )
+                      },
+                      {
+                        "name" : "Outer",
+                        "qual_name" : [
+                          "Outer",
+                          "inside_field"
+                        ]
+                      },
+                      114,
+                      [
+                        <"RecordDecl" : (
+                          {
+                            "pointer" : 115,
+                            "parent_pointer" : 105,
+                            "source_range" : (
+                              {
+                                "line" : 60,
+                                "column" : 20
+                              },
+                              {
+                                "column" : 39
+                              }
+                            )
+                          },
+                          {
+                            "name" : "S",
+                            "qual_name" : [
+                              "S_0",
+                              "inside_field"
+                            ]
+                          },
+                          116,
+                          [
+                            <"FieldDecl" : (
+                              {
+                                "pointer" : 117,
+                                "parent_pointer" : 115,
+                                "source_range" : (
+                                  {
+                                    "column" : 31
+                                  },
+                                  {
+                                    "column" : 36
+                                  }
+                                ),
+                                "is_this_declaration_referenced" : true,
+                                "access" : <"Public">
+                              },
+                              {
+                                "name" : "y",
+                                "qual_name" : [
+                                  "y",
+                                  "S_0",
+                                  "inside_field"
+                                ]
+                              },
+                              {
+                                "type_ptr" : 22
+                              },
+                              {
+                              }
+                            )>
+                          ],
+                          {
+                          },
+                          <"TTK_Struct">,
+                          {
+                            "definition_ptr" : 115,
+                            "is_complete_definition" : true
+                          }
+                        )>,
+                        <"FieldDecl" : (
+                          {
+                            "pointer" : 118,
+                            "parent_pointer" : 113,
+                            "source_range" : (
+                              {
+                                "column" : 7
+                              },
+                              {
+                                "column" : 41
+                              }
+                            ),
+                            "access" : <"Public">
+                          },
+                          {
+                            "name" : "a",
+                            "qual_name" : [
+                              "a",
+                              "Outer",
+                              "inside_field"
+                            ]
+                          },
+                          {
+                            "type_ptr" : 119
+                          },
+                          {
+                          }
+                        )>
+                      ],
+                      {
+                      },
+                      <"TTK_Struct">,
+                      {
+                        "definition_ptr" : 113,
+                        "is_complete_definition" : true
+                      }
+                    )>
+                  ]
+                )>,
+                <"DeclStmt" : (
+                  {
+                    "pointer" : 120,
+                    "source_range" : (
+                      {
+                        "line" : 62,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 25
+                      }
+                    )
+                  },
+                  [
+                    <"InitListExpr" : (
+                      {
+                        "pointer" : 121,
+                        "source_range" : (
+                          {
+                            "column" : 22
+                          },
+                          {
+                            "column" : 24
+                          }
+                        )
+                      },
+                      [
+                        <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 122,
+                            "source_range" : (
+                              {
+                                "column" : 23
+                              },
+                              {
+                              }
+                            )
+                          },
+                          [
+                            <"IntegerLiteral" : (
+                              {
+                                "pointer" : 123,
+                                "source_range" : (
+                                  {
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 14
+                                }
+                              },
+                              {
+                                "is_signed" : true,
+                                "bitwidth" : 32,
+                                "value" : "0"
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            }
+                          },
+                          {
+                            "cast_kind" : <"IntegralCast">,
+                            "base_path" : [
+                            ]
+                          },
+                          false
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 124
+                        }
+                      },
+                      {
+                      }
+                    )>
+                  ],
+                  [
+                    <"VarDecl" : (
+                      {
+                        "pointer" : 125,
+                        "source_range" : (
+                          {
+                            "column" : 5
+                          },
+                          {
+                            "column" : 24
+                          }
+                        ),
+                        "is_used" : true,
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "later",
+                        "qual_name" : [
+                          "later"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 124
+                      },
+                      {
+                        "init_expr" : <"InitListExpr" : (
+                          {
+                            "pointer" : 121,
+                            "source_range" : (
+                              {
+                                "column" : 22
+                              },
+                              {
+                                "column" : 24
+                              }
+                            )
+                          },
+                          [
+                            <"ImplicitCastExpr" : (
+                              {
+                                "pointer" : 122,
+                                "source_range" : (
+                                  {
+                                    "column" : 23
+                                  },
+                                  {
+                                  }
+                                )
+                              },
+                              [
+                                <"IntegerLiteral" : (
+                                  {
+                                    "pointer" : 123,
+                                    "source_range" : (
+                                      {
+                                      },
+                                      {
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 14
+                                    }
+                                  },
+                                  {
+                                    "is_signed" : true,
+                                    "bitwidth" : 32,
+                                    "value" : "0"
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 22
+                                }
+                              },
+                              {
+                                "cast_kind" : <"IntegralCast">,
+                                "base_path" : [
+                                ]
+                              },
+                              false
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 124
+                            }
+                          },
+                          {
+                          }
+                        )>
+                      }
+                    )>
+                  ]
+                )>,
+                <"ReturnStmt" : (
+                  {
+                    "pointer" : 126,
+                    "source_range" : (
+                      {
+                        "line" : 63,
+                        "column" : 5
+                      },
+                      {
+                        "column" : 23
+                      }
+                    )
+                  },
+                  [
+                    <"CStyleCastExpr" : (
+                      {
+                        "pointer" : 127,
+                        "source_range" : (
+                          {
+                            "column" : 12
+                          },
+                          {
+                            "column" : 23
+                          }
+                        )
+                      },
+                      [
+                        <"ImplicitCastExpr" : (
+                          {
+                            "pointer" : 128,
+                            "source_range" : (
+                              {
+                                "column" : 17
+                              },
+                              {
+                                "column" : 23
+                              }
+                            )
+                          },
+                          [
+                            <"MemberExpr" : (
+                              {
+                                "pointer" : 129,
+                                "source_range" : (
+                                  {
+                                    "column" : 17
+                                  },
+                                  {
+                                    "column" : 23
+                                  }
+                                )
+                              },
+                              [
+                                <"DeclRefExpr" : (
+                                  {
+                                    "pointer" : 130,
+                                    "source_range" : (
+                                      {
+                                        "column" : 17
+                                      },
+                                      {
+                                      }
+                                    )
+                                  },
+                                  [
+                                  ],
+                                  {
+                                    "qual_type" : {
+                                      "type_ptr" : 124
+                                    },
+                                    "value_kind" : <"LValue">
+                                  },
+                                  {
+                                    "decl_ref" : {
+                                      "kind" : <"Var">,
+                                      "decl_pointer" : 125,
+                                      "name" : {
+                                        "name" : "later",
+                                        "qual_name" : [
+                                          "later"
+                                        ]
+                                      },
+                                      "qual_type" : {
+                                        "type_ptr" : 124
+                                      }
+                                    }
+                                  }
+                                )>
+                              ],
+                              {
+                                "qual_type" : {
+                                  "type_ptr" : 22
+                                },
+                                "value_kind" : <"LValue">
+                              },
+                              {
+                                "performs_virtual_dispatch" : true,
+                                "name" : {
+                                  "name" : "y",
+                                  "qual_name" : [
+                                    "y",
+                                    "S_0",
+                                    "inside_field"
+                                  ]
+                                },
+                                "decl_ref" : {
+                                  "kind" : <"Field">,
+                                  "decl_pointer" : 117,
+                                  "name" : {
+                                    "name" : "y",
+                                    "qual_name" : [
+                                      "y",
+                                      "S_0",
+                                      "inside_field"
+                                    ]
+                                  },
+                                  "qual_type" : {
+                                    "type_ptr" : 22
+                                  }
+                                }
+                              }
+                            )>
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 22
+                            }
+                          },
+                          {
+                            "cast_kind" : <"LValueToRValue">,
+                            "base_path" : [
+                            ]
+                          },
+                          true
+                        )>
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 14
+                        }
+                      },
+                      {
+                        "cast_kind" : <"IntegralCast">,
+                        "base_path" : [
+                        ]
+                      },
+                      {
+                        "type_ptr" : 14
+                      }
+                    )>
+                  ]
+                )>
+              ]
+            )>
+          ]
+        )>
+      }
+    )>,
+    <"TypedefDecl" : (
+      {
+        "pointer" : 131,
+        "source_range" : (
+          {
+          },
+          {
+          }
+        ),
+        "is_implicit" : true
+      },
+      {
+        "name" : "instancetype",
+        "qual_name" : [
+          "instancetype"
+        ]
+      },
+      132,
+      {
+      }
+    )>
+  ],
+  {
+  },
+  {
+    "input_path" : "tests/local_struct_names.c",
+    "input_kind" : <"IK_C">,
+    "integer_type_widths" : {
+      "char_type" : 8,
+      "short_type" : 16,
+      "int_type" : 32,
+      "long_type" : 64,
+      "longlong_type" : 64
+    },
+    "types" : [
+      <"BuiltinType" : (
+        {
+          "pointer" : 35
+        },
+        <"Void">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 133
+        },
+        <"Bool">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 134
+        },
+        <"Char_S">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 135
+        },
+        <"SChar">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 136
+        },
+        <"Short">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 14
+        },
+        <"Int">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 22
+        },
+        <"Long">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 137
+        },
+        <"LongLong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 138
+        },
+        <"UChar">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 139
+        },
+        <"UShort">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 140
+        },
+        <"UInt">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 49
+        },
+        <"ULong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 141
+        },
+        <"ULongLong">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 142
+        },
+        <"Float">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 143
+        },
+        <"Double">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 144
+        },
+        <"LongDouble">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 145
+        },
+        <"Float128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 146
+        },
+        <"Ibm128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 147
+        },
+        <"Float16">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 148
+        },
+        <"ShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 149
+        },
+        <"Accum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 150
+        },
+        <"LongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 151
+        },
+        <"UShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 152
+        },
+        <"UAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 153
+        },
+        <"ULongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 154
+        },
+        <"ShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 155
+        },
+        <"Fract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 156
+        },
+        <"LongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 157
+        },
+        <"UShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 158
+        },
+        <"UFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 159
+        },
+        <"ULongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 160
+        },
+        <"SatShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 161
+        },
+        <"SatAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 162
+        },
+        <"SatLongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 163
+        },
+        <"SatUShortAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 164
+        },
+        <"SatUAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 165
+        },
+        <"SatULongAccum">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 166
+        },
+        <"SatShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 167
+        },
+        <"SatFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 168
+        },
+        <"SatLongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 169
+        },
+        <"SatUShortFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 170
+        },
+        <"SatUFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 171
+        },
+        <"SatULongFract">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 172
+        },
+        <"Int128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 173
+        },
+        <"UInt128">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 174
+        },
+        <"WChar_S">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 175
+        },
+        <"Char8">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 176
+        },
+        <"Dependent">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 177
+        },
+        <"Overload">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 178
+        },
+        <"BoundMember">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 179
+        },
+        <"UnresolvedTemplate">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 180
+        },
+        <"PseudoObject">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 181
+        },
+        <"UnknownAny">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 182
+        },
+        <"ARCUnbridgedCast">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 183
+        },
+        <"BuiltinFn">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 184
+        },
+        <"ObjCId">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 185
+        },
+        <"ObjCClass">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 186
+        },
+        <"ObjCSel">
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 187
+        },
+        {
+          "type_ptr" : 35
+        }
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 188
+        },
+        <"NullPtr">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 189
+        },
+        <"Half">
+      )>,
+      <"BuiltinType" : (
+        {
+          "pointer" : 190
+        },
+        <"BFloat16">
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 191
+        },
+        {
+          "type_ptr" : 134
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 192
+        },
+        193
+      )>,
+      <"ConstantArrayType" : (
+        {
+          "pointer" : 194
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 192
+          },
+          "stride" : 24
+        },
+        1
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 195
+        },
+        196
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 197
+        },
+        {
+          "type_ptr" : 14,
+          "is_const" : true
+        }
+      )>,
+      <"PointerType" : (
+        {
+          "pointer" : 198
+        },
+        {
+          "type_ptr" : 134,
+          "is_const" : true
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 8
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 35
+          }
+        },
+        {
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 12
+        },
+        11
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 18
+        },
+        17
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 20
+        },
+        19
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 24,
+          "desugared_type" : 20
+        },
+        {
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 29,
+          "desugared_type" : 20
+        },
+        {
+        }
+      )>,
+      <"FunctionProtoType" : (
+        {
+          "pointer" : 37
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 14
+          }
+        },
+        {
+        }
+      )>,
+      <"EnumType" : (
+        {
+          "pointer" : 41
+        },
+        40
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 43
+        },
+        42
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 50,
+          "desugared_type" : 43
+        },
+        {
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 54
+        },
+        53
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 60,
+          "desugared_type" : 54
+        },
+        {
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 68,
+          "desugared_type" : 43
+        },
+        {
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 80
+        },
+        79
+      )>,
+      <"EnumType" : (
+        {
+          "pointer" : 85
+        },
+        84
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 87
+        },
+        86
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 93,
+          "desugared_type" : 87
+        },
+        {
+        }
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 98,
+          "desugared_type" : 87
+        },
+        {
+        }
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 109
+        },
+        108
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 114
+        },
+        113
+      )>,
+      <"RecordType" : (
+        {
+          "pointer" : 116
+        },
+        115
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 199,
+          "desugared_type" : 116
+        },
+        {
+        }
+      )>,
+      <"ConstantArrayType" : (
+        {
+          "pointer" : 119
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 14
+          },
+          "stride" : 4
+        },
+        8
+      )>,
+      <"ElaboratedType" : (
+        {
+          "pointer" : 124,
+          "desugared_type" : 116
+        },
+        {
+        }
+      )>,
+      <"ObjCObjectType" : (
+        {
+          "pointer" : 200
+        },
+        {
+          "base_type" : 184
+        }
+      )>,
+      <"ObjCObjectPointerType" : (
+        {
+          "pointer" : 201
+        },
+        {
+          "type_ptr" : 200
+        }
+      )>,
+      <"TypedefType" : (
+        {
+          "pointer" : 202,
+          "desugared_type" : 201
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 201
+          },
+          "decl_ptr" : 203
+        }
+      )>,
+      <"TypedefType" : (
+        {
+          "pointer" : 132,
+          "desugared_type" : 201
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 202
+          },
+          "decl_ptr" : 131
+        }
+      )>,
+      <"NoneType" : (
+        {
+          "pointer" : 0
+        }
+      )>
+    ]
+  }
+)>

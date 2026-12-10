@@ -1,0 +1,91 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+declare local_records::S.get(.lvalue_reference *local_records::S) : int
+
+declare local_records::S_0.get(.lvalue_reference *local_records::S_0) : int
+
+type local_records::S = {a: int}
+
+type local_records::S_0 = {b: int}
+
+define local_records::S_0.get(this: *local_records::S_0) : int {
+  #node_0: @[20:7]
+      jmp node_1 @[20:7]
+      
+  #node_3: @[20:34]
+      jmp  @[20:34]
+      
+  #node_1: @[20:19]
+      n0:*local_records::S_0 = load &this @[20:31]
+      n1:int = load n0.local_records::S_0.b @[20:31]
+      jmp node_2 @[20:31]
+      
+  #node_2: @[20:19]
+      ret __sil_cast(<int>, n1) @[20:19]
+      
+} @[20:7]
+
+define local_records::S.get(this: *local_records::S) : int {
+  #node_0: @[13:5]
+      jmp node_1 @[13:5]
+      
+  #node_3: @[13:27]
+      jmp  @[13:27]
+      
+  #node_1: @[13:17]
+      n0:*local_records::S = load &this @[13:24]
+      n1:int = load n0.local_records::S.a @[13:24]
+      jmp node_2 @[13:24]
+      
+  #node_2: @[13:17]
+      ret n1 @[13:17]
+      
+} @[13:5]
+
+define local_records() : int {
+  local s2: local_records::S_0, r: int, s1: local_records::S
+  #node_0: @[10:1]
+      jmp node_1 @[10:1]
+      
+  #node_7: @[26:1]
+      jmp  @[26:1]
+      
+  #node_5: @[25:3]
+      n0:int = load &r @[25:10]
+      jmp node_6 @[25:10]
+      
+  #node_6: @[25:3]
+      ret n0 @[25:3]
+      
+  #node_4: @[23:5]
+      n1:local_records::S_0 = load &s2 @[23:10]
+      n2 = local_records::S_0.get(&s2) @[23:10]
+      n3:int = load &r @[23:5]
+      store &r <- __sil_plusa_int(n3, n2):int @[23:5]
+      jmp node_5 @[23:5]
+      
+  #node_3: @[22:5]
+      _ = __sil_metadata_variable_lifetime_begins(&s2, <local_records::S_0>) @[22:5]
+      store &s2.local_records::S_0.b <- 2:int @[22:9]
+      jmp node_4 @[22:9]
+      
+  #node_2: @[16:3]
+      _ = __sil_metadata_variable_lifetime_begins(&r, <int>) @[16:3]
+      n5:local_records::S = load &s1 @[16:11]
+      n6 = local_records::S.get(&s1) @[16:11]
+      store &r <- n6:int @[16:3]
+      jmp node_3 @[16:3]
+      
+  #node_1: @[15:3]
+      _ = __sil_metadata_variable_lifetime_begins(&s1, <local_records::S>) @[15:3]
+      store &s1.local_records::S.a <- 1:int @[15:7]
+      jmp node_2 @[15:7]
+      
+} @[10:1]
+

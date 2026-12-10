@@ -1,0 +1,64 @@
+// 
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+.source_language = "C" @?
+
+type local_records::S = {a: int}
+
+type local_records::S_0 = {value: int}
+
+type local_records::S_1 = {b: int}
+
+define local_records() : int {
+  local s2: local_records::S_1, taken: local_records::S_0, r: int, s1: local_records::S
+  #node_0: @[10:1]
+      jmp node_1 @[10:1]
+      
+  #node_9: @[31:1]
+      jmp  @[31:1]
+      
+  #node_7: @[30:3]
+      n0:int = load &r @[30:10]
+      jmp node_8 @[30:10]
+      
+  #node_8: @[30:3]
+      ret n0 @[30:3]
+      
+  #node_6: @[28:5]
+      n1:int = load &s2.local_records::S_1.b @[28:15]
+      n2:int = load &r @[28:5]
+      store &r <- __sil_plusa_int(n2, __sil_cast(<int>, n1)):int @[28:5]
+      jmp node_7 @[28:5]
+      
+  #node_5: @[27:5]
+      _ = __sil_metadata_variable_lifetime_begins(&s2, <local_records::S_1>) @[27:5]
+      store &s2.local_records::S_1.b <- 3:int @[27:19]
+      jmp node_6 @[27:19]
+      
+  #node_4: @[21:5]
+      n4:int = load &taken.local_records::S_0.value @[21:10]
+      n5:int = load &r @[21:5]
+      store &r <- __sil_plusa_int(n5, n4):int @[21:5]
+      jmp node_5 @[21:5]
+      
+  #node_3: @[20:5]
+      _ = __sil_metadata_variable_lifetime_begins(&taken, <local_records::S_0>) @[20:5]
+      store &taken.local_records::S_0.value <- __sil_cast(<int>, 2):int @[20:24]
+      jmp node_4 @[20:24]
+      
+  #node_2: @[15:3]
+      _ = __sil_metadata_variable_lifetime_begins(&r, <int>) @[15:3]
+      n7:int = load &s1.local_records::S.a @[15:11]
+      store &r <- n7:int @[15:3]
+      jmp node_3 @[15:3]
+      
+  #node_1: @[14:3]
+      _ = __sil_metadata_variable_lifetime_begins(&s1, <local_records::S>) @[14:3]
+      store &s1.local_records::S.a <- 1:int @[14:17]
+      jmp node_2 @[14:17]
+      
+} @[10:1]
+

@@ -47,4 +47,21 @@ let%test_module "compute_hash" =
       let hash_after = compute_hash qualifier_after in
       F.printf "%b" (String.equal hash_before hash_after) ;
       [%expect {| true |}]
+
+
+    let%expect_test "keeps same-named local classes of a function apart" =
+      let proc_name = Procname.from_string_c_fun "f" in
+      let hash class_name =
+        JsonReports.compute_hash ~severity:"ERROR" ~bug_type:"NULLPTR_DEREFERENCE" ~proc_name
+          ~file:"local_records"
+          ~qualifier:
+            (F.asprintf
+               "`s.get()` could be null (from the call to `f::%s::get()` on line 3) and is \
+                dereferenced."
+               class_name )
+      in
+      F.printf "%b %b"
+        (String.equal (hash "S_0") (hash "S_1"))
+        (String.equal (hash "Pipeline_0") (hash "Pipeline_1")) ;
+      [%expect {| false false |}]
   end )
