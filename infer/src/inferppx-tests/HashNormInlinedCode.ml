@@ -16,14 +16,27 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : record) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash_record { s; i; i_opt;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix
+               (HashNormalizer.mix 0
+                  (HashNormalizer.String.normalizer_hash s))
+               (Stdlib.Hashtbl.hash i))
+            ((HashNormalizer.hash_option Stdlib.Hashtbl.hash) i_opt)
+        let _ = normalizer_hash_record
+      end
     let (hash_normalize_find_opt_record, hash_normalize_add_record) =
-      let hash = hash_record in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = record
-                                let equal = equal_record
+                                type nonrec t = record HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal_record key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : record H.t Domain.DLS.key =
@@ -31,8 +44,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt_record
     and _ = hash_normalize_add_record
     let rec hash_normalize_record =
@@ -41,11 +58,16 @@ include
         let s' = HashNormalizer.String.hash_normalize s in
         if phys_equal s s' then t else { s = s'; i; i_opt } in
       fun t ->
-        match hash_normalize_find_opt_record t with
+        let key_hash = normalizer_hash_record t in
+        match hash_normalize_find_opt_record key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add_record normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash_record normalized in
+            (hash_normalize_add_record normalized_hash normalized; normalized)
     and hash_normalize_record_opt =
       function
       | Some _ as some_t ->
@@ -66,14 +88,27 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : tuple) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash_tuple (h0, h1, h2) =
+          HashNormalizer.mix
+            (HashNormalizer.mix
+               (HashNormalizer.mix 0
+                  (HashNormalizer.String.normalizer_hash h0))
+               (Stdlib.Hashtbl.hash h1))
+            (HashNormalizer.String.normalizer_hash h2)
+        let _ = normalizer_hash_tuple
+      end
     let (hash_normalize_find_opt_tuple, hash_normalize_add_tuple) =
-      let hash = hash_tuple in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = tuple
-                                let equal = equal_tuple
+                                type nonrec t = tuple HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal_tuple key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : tuple H.t Domain.DLS.key =
@@ -81,8 +116,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt_tuple
     and _ = hash_normalize_add_tuple
     let rec hash_normalize_tuple =
@@ -94,11 +133,16 @@ include
         then t
         else (x0', x1, x2') in
       fun t ->
-        match hash_normalize_find_opt_tuple t with
+        let key_hash = normalizer_hash_tuple t in
+        match hash_normalize_find_opt_tuple key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add_tuple normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash_tuple normalized in
+            (hash_normalize_add_tuple normalized_hash normalized; normalized)
     and hash_normalize_tuple_opt =
       function
       | Some _ as some_t ->
@@ -126,14 +170,35 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : variant) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash_variant t =
+          match t with
+          | NoArgs -> 0
+          | String h0 ->
+              HashNormalizer.mix 1 (HashNormalizer.String.normalizer_hash h0)
+          | Int h0 -> HashNormalizer.mix 2 (Stdlib.Hashtbl.hash h0)
+          | Tuple (h0, h1) ->
+              HashNormalizer.mix
+                (HashNormalizer.mix 3 (Stdlib.Hashtbl.hash h0))
+                (HashNormalizer.String.normalizer_hash h1)
+          | Record { i; s;_} ->
+              HashNormalizer.mix
+                (HashNormalizer.mix 4 (Stdlib.Hashtbl.hash i))
+                (HashNormalizer.String.normalizer_hash s)
+          | NonInline h0 -> HashNormalizer.mix 5 (normalizer_hash_record h0)
+        let _ = normalizer_hash_variant
+      end
     let (hash_normalize_find_opt_variant, hash_normalize_add_variant) =
-      let hash = hash_variant in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = variant
-                                let equal = equal_variant
+                                type nonrec t = variant HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal_variant key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : variant H.t Domain.DLS.key =
@@ -141,8 +206,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt_variant
     and _ = hash_normalize_add_variant
     let rec hash_normalize_variant =
@@ -163,11 +232,17 @@ include
             let x0' = hash_normalize_record x0 in
             if phys_equal x0 x0' then t else NonInline x0' in
       fun t ->
-        match hash_normalize_find_opt_variant t with
+        let key_hash = normalizer_hash_variant t in
+        match hash_normalize_find_opt_variant key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add_variant normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash_variant normalized in
+            (hash_normalize_add_variant normalized_hash normalized;
+             normalized)
     and hash_normalize_variant_opt =
       function
       | Some _ as some_t ->
@@ -202,14 +277,37 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : t) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash t =
+          match t with
+          | HashedBuckOut h0 ->
+              HashNormalizer.mix 0 (HashNormalizer.String.normalizer_hash h0)
+          | Invalid { ml_source_file;_} ->
+              HashNormalizer.mix 1
+                (HashNormalizer.String.normalizer_hash ml_source_file)
+          | Absolute h0 ->
+              HashNormalizer.mix 2 (HashNormalizer.String.normalizer_hash h0)
+          | RelativeProjectRoot h0 ->
+              HashNormalizer.mix 3 (HashNormalizer.String.normalizer_hash h0)
+          | RelativeProjectRootAndWorkspace { workspace_rel_root; rel_path;_}
+              ->
+              HashNormalizer.mix
+                (HashNormalizer.mix 4
+                   (HashNormalizer.String.normalizer_hash workspace_rel_root))
+                (HashNormalizer.String.normalizer_hash rel_path)
+        let _ = normalizer_hash
+      end
     let (hash_normalize_find_opt, hash_normalize_add) =
-      let hash = hash in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = t
-                                let equal = equal
+                                type nonrec t = t HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : t H.t Domain.DLS.key =
@@ -217,8 +315,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt
     and _ = hash_normalize_add
     let rec hash_normalize =
@@ -254,11 +356,16 @@ include
                   rel_path = rel_path'
                 } in
       fun t ->
-        match hash_normalize_find_opt t with
+        let key_hash = normalizer_hash t in
+        match hash_normalize_find_opt key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash normalized in
+            (hash_normalize_add normalized_hash normalized; normalized)
     and hash_normalize_opt =
       function
       | Some _ as some_t ->
@@ -289,14 +396,30 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : t) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash
+          { file; line; col; macro_file_opt; macro_line;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix
+               (HashNormalizer.mix
+                  (HashNormalizer.mix
+                     (HashNormalizer.mix 0 (SourceFile.normalizer_hash file))
+                     (Stdlib.Hashtbl.hash line)) (Stdlib.Hashtbl.hash col))
+               ((HashNormalizer.hash_option SourceFile.normalizer_hash)
+                  macro_file_opt)) (Stdlib.Hashtbl.hash macro_line)
+        let _ = normalizer_hash
+      end
     let (hash_normalize_find_opt, hash_normalize_add) =
-      let hash = hash in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = t
-                                let equal = equal
+                                type nonrec t = t HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : t H.t Domain.DLS.key =
@@ -304,8 +427,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt
     and _ = hash_normalize_add
     let rec hash_normalize =
@@ -326,11 +453,16 @@ include
             macro_line
           } in
       fun t ->
-        match hash_normalize_find_opt t with
+        let key_hash = normalizer_hash t in
+        match hash_normalize_find_opt key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash normalized in
+            (hash_normalize_add normalized_hash normalized; normalized)
     and hash_normalize_opt =
       function
       | Some _ as some_t ->
@@ -354,14 +486,26 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : t) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash { classname; namespace;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix 0
+               (HashNormalizer.String.normalizer_hash classname))
+            ((HashNormalizer.hash_option
+                HashNormalizer.String.normalizer_hash) namespace)
+        let _ = normalizer_hash
+      end
     let (hash_normalize_find_opt, hash_normalize_add) =
-      let hash = hash in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = t
-                                let equal = equal
+                                type nonrec t = t HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : t H.t Domain.DLS.key =
@@ -369,8 +513,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt
     and _ = hash_normalize_add
     let rec hash_normalize =
@@ -384,11 +532,16 @@ include
         then t
         else { classname = classname'; namespace = namespace' } in
       fun t ->
-        match hash_normalize_find_opt t with
+        let key_hash = normalizer_hash t in
+        match hash_normalize_find_opt key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash normalized in
+            (hash_normalize_add normalized_hash normalized; normalized)
     and hash_normalize_opt =
       function
       | Some _ as some_t ->
@@ -412,14 +565,26 @@ include
   struct
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : t) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash { classname; namespace;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix 0
+               (HashNormalizer.String.normalizer_hash classname))
+            ((HashNormalizer.hash_option
+                HashNormalizer.String.normalizer_hash) namespace)
+        let _ = normalizer_hash
+      end
     let (hash_normalize_find_opt, hash_normalize_add) =
-      let hash = hash in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = t
-                                let equal = equal
+                                type nonrec t = t HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : t H.t Domain.DLS.key =
@@ -427,8 +592,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt
     and _ = hash_normalize_add
     let rec hash_normalize =
@@ -442,11 +611,16 @@ include
         then t
         else { classname = classname'; namespace = namespace' } in
       fun t ->
-        match hash_normalize_find_opt t with
+        let key_hash = normalizer_hash t in
+        match hash_normalize_find_opt key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash normalized in
+            (hash_normalize_add normalized_hash normalized; normalized)
     and hash_normalize_opt =
       function
       | Some _ as some_t ->
@@ -470,14 +644,32 @@ include
     [@@@ocaml.warning "-60"]
     let _ = fun (_ : recursive1) -> ()
     let _ = fun (_ : recursive2) -> ()
+    include
+      struct
+        [@@@ocaml.warning "-32-39"]
+        let rec normalizer_hash_recursive1 { one_a; one_b;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix 0
+               (HashNormalizer.String.normalizer_hash one_a))
+            (normalizer_hash_recursive2 one_b)
+        and normalizer_hash_recursive2 { two_a; two_b;_} =
+          HashNormalizer.mix
+            (HashNormalizer.mix 0
+               (HashNormalizer.String.normalizer_hash two_a))
+            ((HashNormalizer.hash_option normalizer_hash_recursive1) two_b)
+        let _ = normalizer_hash_recursive1
+        and _ = normalizer_hash_recursive2
+      end
     let (hash_normalize_find_opt_recursive1, hash_normalize_add_recursive1) =
-      let hash = hash_recursive1 in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = recursive1
-                                let equal = equal_recursive1
+                                type nonrec t =
+                                  recursive1 HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal_recursive1 key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : recursive1 H.t Domain.DLS.key =
@@ -485,18 +677,24 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt_recursive1
     and _ = hash_normalize_add_recursive1
     let (hash_normalize_find_opt_recursive2, hash_normalize_add_recursive2) =
-      let hash = hash_recursive2 in
       let module H =
         (Stdlib.Hashtbl.Make)(struct
-                                type nonrec t = recursive2
-                                let equal = equal_recursive2
+                                type nonrec t =
+                                  recursive2 HashNormalizer.keyed
+                                let equal (key : t) (key' : t) =
+                                  equal_recursive2 key.HashNormalizer.value
+                                    key'.HashNormalizer.value
                                 let _ = equal
-                                let hash = hash
+                                let hash (key : t) = key.HashNormalizer.hash
                                 let _ = hash
                               end) in
         let table : recursive2 H.t Domain.DLS.key =
@@ -504,8 +702,12 @@ include
         let () =
           HashNormalizer.register_reset
             (fun () -> H.reset @@ (Domain.DLS.get table)) in
-        ((fun t -> H.find_opt (Domain.DLS.get table) t),
-          (fun t -> H.add (Domain.DLS.get table) t t))
+        ((fun hash t ->
+            H.find_opt (Domain.DLS.get table)
+              { HashNormalizer.hash = hash; value = t }),
+          (fun hash t ->
+             H.add (Domain.DLS.get table)
+               { HashNormalizer.hash = hash; value = t } t))
     let _ = hash_normalize_find_opt_recursive2
     and _ = hash_normalize_add_recursive2
     let rec hash_normalize_recursive1 =
@@ -517,11 +719,17 @@ include
         then t
         else { one_a = one_a'; one_b = one_b' } in
       fun t ->
-        match hash_normalize_find_opt_recursive1 t with
+        let key_hash = normalizer_hash_recursive1 t in
+        match hash_normalize_find_opt_recursive1 key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add_recursive1 normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash_recursive1 normalized in
+            (hash_normalize_add_recursive1 normalized_hash normalized;
+             normalized)
     and hash_normalize_recursive1_opt =
       function
       | Some _ as some_t ->
@@ -539,11 +747,17 @@ include
         then t
         else { two_a = two_a'; two_b = two_b' } in
       fun t ->
-        match hash_normalize_find_opt_recursive2 t with
+        let key_hash = normalizer_hash_recursive2 t in
+        match hash_normalize_find_opt_recursive2 key_hash t with
         | Some t' -> t'
         | None ->
             let normalized = normalize t in
-            (hash_normalize_add_recursive2 normalized; normalized)
+            let normalized_hash =
+              if phys_equal normalized t
+              then key_hash
+              else normalizer_hash_recursive2 normalized in
+            (hash_normalize_add_recursive2 normalized_hash normalized;
+             normalized)
     and hash_normalize_recursive2_opt =
       function
       | Some _ as some_t ->
@@ -559,30 +773,30 @@ include
     and _ = hash_normalize_recursive2_opt
     and _ = hash_normalize_recursive2_list
   end[@@ocaml.doc "@inline"]
-
 [@@@end]
 
 type passthrough = record option [@@deriving equal, hash] [@@deriving_inline normalize]
 
 let _ = fun (_ : passthrough) -> ()
 
+include
+  struct
+    [@@@ocaml.warning "-32-39"]
+    let rec normalizer_hash_passthrough t =
+      (HashNormalizer.hash_option normalizer_hash_record) t
+    let _ = normalizer_hash_passthrough
+  end
+
 let rec hash_normalize_passthrough = hash_normalize_record_opt
-
-and hash_normalize_passthrough_opt = function
+and hash_normalize_passthrough_opt =
+  function
   | Some _ as some_t ->
-      IOption.map_changed ~equal:phys_equal ~f:hash_normalize_passthrough some_t
-  | None ->
-      None
-
-
+      IOption.map_changed ~equal:phys_equal ~f:hash_normalize_passthrough
+        some_t
+  | None -> None
 and hash_normalize_passthrough_list ts =
   IList.map_changed ~equal:phys_equal ~f:hash_normalize_passthrough ts
-
-
 let _ = hash_normalize_passthrough
-
 and _ = hash_normalize_passthrough_opt
-
 and _ = hash_normalize_passthrough_list
-
 [@@@end]

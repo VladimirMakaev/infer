@@ -204,9 +204,6 @@ type t =
   | Swift of SwiftProcname.t
 [@@deriving compare, yojson_of, sexp, hash, normalize]
 
-val normalizer_hash : t -> int
-(** Digest for transient normalization lookup only, not a persisted or public hash. *)
-
 val compare_name : t -> t -> int
 (** Similar to compare, but compares only names, except parameter types and template arguments. *)
 
@@ -397,6 +394,10 @@ val pp_verbose : Format.formatter -> t -> unit
 val to_string : ?verbosity:PpDetailLevel.t -> t -> string
 (** Convert a proc name into a string for the user to see. *)
 
+val to_string_equal : t -> string -> bool
+(** [to_string_equal pname s] is [String.equal (to_string pname) s], without printing the class of a
+    C++ or Objective-C method whose method name cannot end [s] *)
+
 val to_string_verbose : t -> string
 (** Convert a proc name into a string for the user to see with verbosity parameter. *)
 
@@ -456,6 +457,10 @@ val pp_name_only : F.formatter -> t -> unit
 
 val pp_fullname_only : F.formatter -> t -> unit
 (** Like [pp_name_only], but include package name for Java. *)
+
+val legacy_normalizer_hash : t -> int
+(** The previous normalizer hash, before the normalize deriver composed the hashes of parts; [Sil]
+    keeps it for instructions holding an integer constant. *)
 
 val is_c : t -> bool
 

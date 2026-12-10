@@ -13,11 +13,10 @@ module Hashtbl = Stdlib.Hashtbl
 module L = Logging
 module F = Format
 
-(** Cache the original semantic hash of immutable values by physical identity. The cache-key hash is
-    bounded and does not decide semantic equality. Keeping the original bucket hash avoids putting
-    every unmangled specialization of a class into one bucket. Limit retained keys and clear them
-    with the normalizers. *)
-let memoize_template_hash (type a) (hash : a -> int) =
+(** [memoize_by_identity () f v] is [f v], remembered for [v] by physical identity until the
+    normalizers are reset, at most 2048 values at a time. The key hash is bounded and does not
+    decide equality. *)
+let memoize_by_identity (type a) () =
   let module H = Hashtbl.Make (struct
     type t = a
 
@@ -27,13 +26,13 @@ let memoize_template_hash (type a) (hash : a -> int) =
   end) in
   let cache = Domain.DLS.new_key (fun () -> H.create 16) in
   HashNormalizer.register_reset (fun () -> H.reset @@ Domain.DLS.get cache) ;
-  fun value ->
+  fun f value ->
     let table = Domain.DLS.get cache in
     match H.find_opt table value with
     | Some digest ->
         digest
     | None ->
-        let digest = hash value in
+        let digest = f value in
         if H.length table >= 2048 then H.reset table ;
         H.add table value digest ;
         digest
@@ -153,20 +152,6 @@ type type_quals =
 
 (** types for sil (structured) expressions *)
 type t = {desc: desc; quals: type_quals}
-[@@normalize.export_hash]
-[@@normalize.hash
-  let fallback_hash = memoize_template_hash hash in
-  fun typ ->
-    let rec template_hash nested_typ =
-      match nested_typ.desc with
-      | Tstruct (CppClass {template_spec_info= Template {mangled}}) ->
-          Some (match mangled with Some mangled -> String.hash mangled | None -> fallback_hash typ)
-      | Tptr (elt, _) | Tarray {elt} ->
-          template_hash elt
-      | _ ->
-          None
-    in
-    match template_hash typ with Some digest -> digest | None -> hash typ]
 
 and function_prototype = {params_type: t list; return_type: t}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
@@ -180,7 +165,9 @@ and desc =
   | Tstruct of name  (** structured value type name *)
   | TVar of string  (** type variable (ie. C++ template variables) *)
   | Tarray of {elt: t; length: IntLit.t option; stride: IntLit.t option}
-      (** array type with statically fixed length and stride *)
+      (** array type with statically fixed length and stride, both signed non-pointer integers as
+          [IntLit.of_int] builds them: normalization hashes them with [IntLit.hash], which, unlike
+          [IntLit.equal], tells signedness and pointerness apart *)
 
 and objc_block_sig = {class_name: name option; name: string; mangled: string}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
@@ -189,12 +176,8 @@ and c_function_sig =
   {c_name: QualifiedCppName.t; c_mangled: string option; c_template_args: template_spec_info}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 [@@normalize.hash
-  fun signature ->
-    match signature.c_mangled with
-    | Some mangled ->
-        String.hash mangled
-    | None ->
-        hash_c_function_sig signature]
+  fun ~default signature ->
+    match signature.c_mangled with Some mangled -> String.hash mangled | None -> default signature]
 
 and name =
   | CStruct of QualifiedCppName.t
@@ -213,14 +196,19 @@ and name =
   | CFunction of c_function_sig
   | SwiftClosure of Mangled.t
 [@@deriving hash, sexp, compare, equal, yojson_of]
-[@@normalize.export_hash]
 [@@normalize.hash
-  let fallback_hash = memoize_template_hash hash_name in
-  function
-  | CppClass {template_spec_info= Template {mangled}} as name -> (
-    match mangled with Some mangled -> String.hash mangled | None -> fallback_hash name )
-  | name ->
-      hash_name name]
+  (* A class template specialization has no mangled name, so its hash composes those of its
+     arguments; the frontend shares the argument types, so remember it per value within a
+     procedure rather than unfold the shared nesting at every lookup. *)
+  let memoized = memoize_by_identity () in
+  fun ~default name ->
+    match name with
+    | CppClass {template_spec_info= Template {mangled= Some mangled}} ->
+        String.hash mangled
+    | CppClass {template_spec_info= Template {mangled= None}} ->
+        memoized default name
+    | name ->
+        default name]
 
 and template_arg =
   | TType of t
@@ -232,6 +220,37 @@ and template_arg =
 
 and template_spec_info = NoTemplate | Template of {mangled: string option; args: template_arg list}
 [@@deriving compare, equal, yojson_of, hash, normalize]
+[@@normalize.hash
+  fun ~default info ->
+    match info with Template {mangled= Some mangled} -> String.hash mangled | info -> default info]
+
+(* The structural hash of a type or name over an unmangled template unfolds the shared argument
+   types, so it is remembered per value within a procedure, as for the normalizer hash. *)
+let legacy_normalizer_hash =
+  let memoized = memoize_by_identity () in
+  fun typ ->
+    let rec template_hash nested_typ =
+      match nested_typ.desc with
+      | Tstruct (CppClass {template_spec_info= Template {mangled}}) ->
+          Some (match mangled with Some mangled -> String.hash mangled | None -> memoized hash typ)
+      | Tptr (elt, _) | Tarray {elt} ->
+          template_hash elt
+      | _ ->
+          None
+    in
+    match template_hash typ with Some digest -> digest | None -> hash typ
+
+
+let legacy_normalizer_hash_name =
+  let memoized = memoize_by_identity () in
+  function
+  | CppClass {template_spec_info= Template {mangled= Some mangled}} ->
+      String.hash mangled
+  | CppClass {template_spec_info= Template {mangled= None}} as name ->
+      memoized hash_name name
+  | name ->
+      hash_name name
+
 
 let is_const {is_const} = is_const
 
