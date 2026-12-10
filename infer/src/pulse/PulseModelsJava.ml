@@ -186,6 +186,157 @@ module Resource = struct
     allocate_aux ~exn_class_name this_arg (Some delegation)
 
 
+  (* JDK classes whose constructors over a stream, reader or writer only delegate to it: they
+     acquire nothing else, and their [close] only closes what they wrap. The crypto streams are
+     not among them: their [close] also finishes the cipher. *)
+  let delegating_wrapper_classes =
+    [ "java.io.BufferedInputStream"
+    ; "java.io.BufferedOutputStream"
+    ; "java.io.BufferedReader"
+    ; "java.io.BufferedWriter"
+    ; "java.io.DataInputStream"
+    ; "java.io.DataOutputStream"
+    ; "java.io.FilterInputStream"
+    ; "java.io.FilterOutputStream"
+    ; "java.io.InputStreamReader"
+    ; "java.io.LineNumberReader"
+    ; "java.io.ObjectInputStream"
+    ; "java.io.ObjectOutputStream"
+    ; "java.io.OutputStreamWriter"
+    ; "java.io.PrintStream"
+    ; "java.io.PrintWriter"
+    ; "java.io.PushbackInputStream"
+    ; "java.io.PushbackReader"
+    ; "java.security.DigestInputStream"
+    ; "java.security.DigestOutputStream"
+    ; "java.util.Scanner"
+    ; "java.util.zip.CheckedInputStream"
+    ; "java.util.zip.CheckedOutputStream" ]
+
+
+  let wrapped_parameter_types =
+    ["java.io.InputStream"; "java.io.OutputStream"; "java.io.Reader"; "java.io.Writer"]
+
+
+  (* Writers that hold no OS resource, whatever their constructors are given. *)
+  let resource_free_writers =
+    ["android.util.LogWriter"; "java.io.CharArrayWriter"; "java.io.StringWriter"]
+
+
+  let resource_free_classes =
+    "java.io.ByteArrayInputStream" :: "java.io.ByteArrayOutputStream" :: resource_free_writers
+
+
+  let first_parameter_class callee_procname =
+    match (callee_procname : Procname.t) with
+    | Java java_procname -> (
+      match Procname.Java.get_parameters java_procname with
+      | typ :: _ ->
+          Typ.name (Typ.strip_ptr typ) |> Option.map ~f:Typ.Name.name
+      | [] ->
+          None )
+    | _ ->
+        None
+
+
+  let class_is_one_of classes callee_procname =
+    Option.exists
+      (Procname.get_class_name callee_procname)
+      ~f:(List.mem ~equal:String.equal classes)
+
+
+  let is_delegating_wrapper_constructor callee_procname =
+    class_is_one_of delegating_wrapper_classes callee_procname
+    && Option.exists
+         (first_parameter_class callee_procname)
+         ~f:(List.mem ~equal:String.equal wrapped_parameter_types)
+
+
+  (* The exact class of [v] when it is known, as for an object built here by [new]. *)
+  let exact_class v astate =
+    match PulseArithmetic.get_dynamic_type v astate with
+    | Some {typ= {desc= Typ.Tstruct (Typ.JavaClass _ as class_name)}} ->
+        Some (Typ.Name.name class_name)
+    | _ ->
+        None
+
+
+  (* A constructor called on an object of exactly its class, as in [new C(...)], rather than as
+     the [super(...)] call of a subclass, which may acquire more. *)
+  let constructs_exact_class callee_procname (this, _) astate =
+    match (Procname.get_class_name callee_procname, exact_class this astate) with
+    | Some callee_class, Some this_class ->
+        String.equal callee_class this_class
+    | _ ->
+        false
+
+
+  let find_field obj field astate =
+    let open IOption.Let_syntax in
+    let* field_addr, _ = Memory.find_edge_opt obj (FieldAccess field) astate in
+    Memory.find_edge_opt field_addr Dereference astate
+
+
+  (* Objects that hold no OS resource by the contract of their exact class: the resource-free
+     writers, the byte-array streams, and a delegating wrapper over one of those. Where an object
+     comes from proves nothing: a parameter or the result of a call that is not modeled may own a
+     resource that nothing else tracks. *)
+  let rec is_resource_free seen (v, _) astate =
+    match exact_class v astate with
+    | Some class_name when List.mem ~equal:String.equal resource_free_classes class_name ->
+        true
+    | Some class_name
+      when List.mem ~equal:String.equal delegating_wrapper_classes class_name
+           && not (AbstractValue.Set.mem v seen) -> (
+      match find_field v PulseOperations.ModeledField.delegated_release astate with
+      | Some wrapped ->
+          is_resource_free (AbstractValue.Set.add v seen) wrapped astate
+      | None ->
+          false )
+    | _ ->
+        false
+
+
+  (* The JDK's delegating wrappers, such as [BufferedReader(Reader)] or [PrintWriter(Writer)],
+     acquire nothing of their own. Built over an object that holds no OS resource by the contract
+     of its exact class, they are not resources either, and neither are the resource-free writers
+     themselves; closing such a wrapper still releases what it wraps. Everything else keeps the
+     one-way model of [allocate_with_delegation]: a subclass may acquire more in its constructor,
+     and a stream of any other origin may own a resource that only the wrapper's obligation
+     tracks. *)
+  let wrapper_constructor ?exn_class_name () this_obj wrapped_obj : model_no_non_disj =
+   fun ({callee_procname; location; path; analysis_data= {tenv}} as model_data) astate ->
+    let resource_free =
+      constructs_exact_class callee_procname this_obj astate
+      && ( class_is_one_of resource_free_writers callee_procname
+         || is_delegating_wrapper_constructor callee_procname
+            && is_resource_free AbstractValue.Set.empty wrapped_obj astate )
+    in
+    if not resource_free then
+      allocate_with_delegation ?exn_class_name () this_obj wrapped_obj model_data astate
+    else
+      let exn_state =
+        Option.value_map exn_class_name ~default:[] ~f:(fun class_name ->
+            call_may_throw_exception (JavaClassName.from_string class_name) model_data astate )
+      in
+      let[@warning "-partial-match"] (Some (Typ.JavaClass class_name)) =
+        Procname.get_class_type_name callee_procname
+      in
+      let astate, this_obj =
+        PulseTaintOperations.taint_allocation tenv path location
+          ~typ_desc:(Typ.Tstruct (Typ.JavaClass class_name)) ~alloc_desc:"Java resource"
+          ~allocator:(Some (Attribute.JavaResource class_name)) this_obj astate
+      in
+      let normal_state =
+        let<+> astate =
+          write_field path PulseOperations.ModeledField.delegated_release wrapped_obj location
+            this_obj astate
+        in
+        astate
+      in
+      normal_state @ exn_state
+
+
   (* An opaque wrapper constructor can store a resource without creating another one. Preserve
      its real field for calls whose bodies are captured, and the modeled release edge for close.
      The null argument throws rather than creating a wrapper, as these constructors require. *)
@@ -1287,9 +1438,15 @@ let matchers : matcher list =
     |> with_non_disj
   ; +map_context_tenv
        (PatternMatch.Java.implements_one_of
-          [ "java.io.ObjectInputStream"
-          ; "java.io.ObjectOutputStream"
-          ; "java.util.jar.JarInputStream"
+          ["java.io.ObjectInputStream"; "java.io.ObjectOutputStream"] )
+    &:: "<init>" <>$ capt_arg_payload $+ capt_arg_payload
+    $+...$--> Resource.wrapper_constructor ~exn_class_name:"java.io.IOException" ()
+    |> with_non_disj
+    (* The compressing streams below hold a native compressor of their own, released by their
+       [close], so they are resources whatever they wrap. *)
+  ; +map_context_tenv
+       (PatternMatch.Java.implements_one_of
+          [ "java.util.jar.JarInputStream"
           ; "java.util.jar.JarOutputStream"
           ; "java.util.zip.GZIPInputStream"
           ; "java.util.zip.GZIPOutputStream" ] )
@@ -1298,6 +1455,15 @@ let matchers : matcher list =
     |> with_non_disj
   ; -"java.util.zip.ZipOutputStream" &:: "<init>" <>$ capt_arg_payload $+ capt_arg_payload
     $+...$--> Resource.zip_output_constructor |> with_non_disj
+  ; +map_context_tenv (* <init> that does not throw exceptions *)
+       (PatternMatch.Java.implements_one_of
+          [ "java.util.zip.DeflaterInputStream"
+          ; "java.util.zip.DeflaterOutputStream"
+          ; "java.util.zip.InflaterInputStream"
+          ; "java.util.zip.InflaterOutputStream" ] )
+    &:: "<init>" <>$ capt_arg_payload $+ capt_arg_payload
+    $+...$--> Resource.allocate_with_delegation ()
+    |> with_non_disj
   ; +map_context_tenv (* <init> that does not throw exceptions *)
        (PatternMatch.Java.implements_one_of
           [ "java.io.BufferedInputStream"
@@ -1314,14 +1480,9 @@ let matchers : matcher list =
           ; "java.util.Scanner"
           ; "java.util.zip.CheckedInputStream"
           ; "java.util.zip.CheckedOutputStream"
-          ; "java.util.zip.DeflaterInputStream"
-          ; "java.util.zip.DeflaterOutputStream"
-          ; "java.util.zip.InflaterInputStream"
-          ; "java.util.zip.InflaterOutputStream"
           ; "javax.crypto.CipherInputStream"
           ; "javax.crypto.CipherOutputStream" ] )
-    &:: "<init>" <>$ capt_arg_payload $+ capt_arg_payload
-    $+...$--> Resource.allocate_with_delegation ()
+    &:: "<init>" <>$ capt_arg_payload $+ capt_arg_payload $+...$--> Resource.wrapper_constructor ()
     |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements "java.nio.file.Files")
     &:: "newInputStream"
