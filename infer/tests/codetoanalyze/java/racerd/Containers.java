@@ -403,4 +403,85 @@ class Containers {
   Object popDequeOk() {
     return deque.pop();
   }
+
+  final Set<String> mConcurrentKeySet = ConcurrentHashMap.newKeySet();
+
+  void concurrentKeySetAddOk(String value) {
+    mConcurrentKeySet.add(value);
+  }
+
+  final Set<String> mSizedConcurrentKeySet = ConcurrentHashMap.newKeySet(8);
+
+  void sizedConcurrentKeySetAddOk(String value) {
+    mSizedConcurrentKeySet.add(value);
+  }
+
+  Set<String> mPlainSet = new java.util.HashSet<String>();
+
+  void plainSetAddBad(String value) {
+    mPlainSet.add(value);
+  }
+}
+
+// the field holds a concurrent set only when the first constructor built it
+class MixedSetConstructors {
+  private final Set<String> mSet;
+
+  MixedSetConstructors() {
+    mSet = ConcurrentHashMap.newKeySet();
+  }
+
+  MixedSetConstructors(int unused) {
+    mSet = new java.util.HashSet<String>();
+  }
+
+  synchronized void write(String value) {
+    mSet.add(value);
+  }
+
+  boolean readBad(String value) {
+    return mSet.contains(value);
+  }
+}
+
+// a key set taken from a map whose class overrides the operations the set uses
+class UnsafeBackingMap extends ConcurrentHashMap<String, Boolean> {
+  private final Map<Object, Boolean> mDelegate = new HashMap<Object, Boolean>();
+
+  @Override
+  public boolean containsKey(Object key) {
+    return mDelegate.containsKey(key);
+  }
+
+  @Override
+  public Boolean remove(Object key) {
+    return mDelegate.remove(key);
+  }
+}
+
+// deserialization restores the set without running the constructor
+class SerializedKeySet implements java.io.Serializable {
+  private static final long serialVersionUID = 1L;
+  private final Set<String> mSet = ConcurrentHashMap.newKeySet(8);
+
+  synchronized void write(String value) {
+    mSet.add(value);
+  }
+
+  boolean readBad(String value) {
+    return mSet.contains(value);
+  }
+}
+
+class UnsafeBackedKeySet {
+  private final UnsafeBackingMap mMap = new UnsafeBackingMap();
+  private final ConcurrentHashMap.KeySetView<String, Boolean> mKeys = mMap.keySet();
+
+  synchronized void write(String value) {
+    mKeys.remove(value);
+  }
+
+  boolean readBad(String value) {
+    return mKeys.contains(value);
+  }
 }

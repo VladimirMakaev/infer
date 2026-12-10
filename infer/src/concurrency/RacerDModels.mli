@@ -85,6 +85,16 @@ val is_synchronized_container_constructor : Tenv.t -> Procname.t -> HilExp.t lis
 val is_converter_to_synchronized_container : Tenv.t -> Procname.t -> HilExp.t list -> bool
 (** is the given [procname] a method that wraps a container into a thread-safe wrapper? *)
 
+val is_jdk_concurrent_container_allocation : Tenv.t -> Procname.t -> HilExp.t list -> bool
+(** is the call the constructor of exactly one of the JDK's concurrent containers, on a receiver of
+    exactly that class? Needs no type hierarchy. *)
+
+val is_reflective_field_write : Tenv.t -> Procname.t -> HilExp.t list -> bool
+(** does the call write a field through reflection ([Field.set*], [Unsafe.put*], [VarHandle])? *)
+
+val is_jdk_concurrent_key_set_factory : Procname.t -> bool
+(** is the call the JDK's static [ConcurrentHashMap.newKeySet()] or [newKeySet(int)]? *)
+
 val get_litho_explanation : Tenv.t -> Procname.t -> string option
 (** Get report explanation specific to Litho class methods, if applicable *)
 

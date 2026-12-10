@@ -366,6 +366,17 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     else if RacerDModels.is_converter_to_synchronized_container tenv callee_pname actuals then
       let attribute_map = AttributeMapDomain.add ret_access_exp Synchronized astate.attribute_map in
       {astate with attribute_map}
+    else if RacerDModels.is_jdk_concurrent_container_allocation tenv callee_pname actuals then
+      apply_to_first_actual actuals astate ~f:(fun receiver ->
+          let attribute_map =
+            AttributeMapDomain.add receiver JdkConcurrentContainer astate.attribute_map
+          in
+          do_call_acquiring_ownership ret_access_exp {astate with attribute_map} )
+    else if RacerDModels.is_jdk_concurrent_key_set_factory callee_pname then
+      let attribute_map =
+        AttributeMapDomain.add ret_access_exp JdkConcurrentContainer astate.attribute_map
+      in
+      do_call_acquiring_ownership ret_access_exp {astate with attribute_map}
     else if RacerDModels.is_box callee_pname then
       apply_to_first_actual actuals astate ~f:(fun actual_access_expr ->
           if AttributeMapDomain.is_functional astate.attribute_map actual_access_expr then
@@ -840,7 +851,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             if bool_value then ThreadsDomain.AnyThreadButSelf else ThreadsDomain.AnyThread
           in
           {acc with threads}
-      | Attribute.(Functional | Nothing | Synchronized) ->
+      | Attribute.(Functional | Nothing | Synchronized | JdkConcurrentContainer) ->
           acc
     in
     (* trylocks returning zero on success return negative error codes, so [r < 0] means [r != 0] *)

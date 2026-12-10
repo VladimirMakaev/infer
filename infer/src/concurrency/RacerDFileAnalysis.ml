@@ -1115,6 +1115,45 @@ let aggregate_by_class {InterproceduralAnalysis.procedures; analyze_file_depende
   |> Typ.Name.Map.filter should_report_on_class
 
 
+(* Whether standard serialization may restore objects of [classname]: it implements
+   [java.io.Serializable], or a supertype is a class the capture has no information about (a
+   platform class without the platform classes) and might. The Java frontend does not record
+   [transient], so every instance field of such a class counts. *)
+let may_be_serializable tenv classname =
+  let serializable = Typ.Name.Java.from_string "java.io.Serializable" in
+  let java_object = Typ.Name.Java.from_string "java.lang.Object" in
+  let rec may_be visited name =
+    if Typ.Name.Set.mem name visited then (visited, false)
+    else
+      let visited = Typ.Name.Set.add name visited in
+      if Typ.Name.equal name serializable then (visited, true)
+      else if Typ.Name.equal name java_object then (visited, false)
+      else
+        match Tenv.lookup tenv name with
+        | Some {Struct.class_info= JavaClassInfo _; supers} ->
+            List.fold supers ~init:(visited, false) ~f:(fun (visited, found) super ->
+                if found then (visited, found) else may_be visited super )
+        | _ ->
+            (visited, true)
+  in
+  may_be Typ.Name.Set.empty classname |> snd
+
+
+(* whether a method of the class writes a field through reflection *)
+let class_writes_fields_reflectively tenv (tstruct : Struct.t) =
+  List.exists tstruct.methods ~f:(fun tenv_method ->
+      Struct.name_of_tenv_method tenv_method
+      |> Procdesc.load
+      |> Option.exists ~f:(fun proc_desc ->
+          Procdesc.find_map_instrs proc_desc ~f:(function
+            | Sil.Call (_, Const (Cfun callee), _, _, _)
+              when RacerDModels.is_reflective_field_write tenv callee [] ->
+                Some ()
+            | _ ->
+                None )
+          |> Option.is_some ) )
+
+
 let get_synchronized_container_fields_of analyze tenv classname =
   let open RacerDDomain in
   let last_field_of_access_expression acc_exp =
@@ -1130,18 +1169,77 @@ let get_synchronized_container_fields_of analyze tenv classname =
     | _ ->
         acc
   in
-  Tenv.lookup tenv classname
-  |> Option.value_map ~default:[] ~f:(fun (tstruct : Struct.t) ->
-      List.map ~f:Struct.name_of_tenv_method tstruct.methods
-      |> List.rev_filter ~f:(function
-        | Procname.Java j ->
-            Procname.Java.(is_class_initializer j || is_constructor j)
+  (* the fields of [classname] that an initializer leaves holding an allocation of exactly one of
+     the JDK's concurrent containers *)
+  let jdk_concurrent_fields attributes =
+    AttributeMapDomain.fold
+      (fun acc_exp (attr : Attribute.t) acc ->
+        match (attr, HilExp.AccessExpression.to_access_path acc_exp) with
+        | JdkConcurrentContainer, (_, [AccessPath.FieldAccess fieldname])
+          when Typ.Name.equal (Fieldname.get_class_name fieldname) classname ->
+            Fieldname.Set.add fieldname acc
         | _ ->
-            false ) )
-  |> List.rev_filter_map ~f:(fun proc_name -> analyze proc_name |> AnalysisResult.to_option)
-  |> List.rev_map ~f:(fun (summary : summary) -> summary.attributes)
-  |> List.fold ~init:Fieldname.Set.empty ~f:(fun acc attributes ->
-      AttributeMapDomain.fold add_synchronized_container_field attributes acc )
+            acc )
+      attributes Fieldname.Set.empty
+  in
+  match Tenv.lookup tenv classname with
+  | None ->
+      Fieldname.Set.empty
+  | Some (tstruct : Struct.t) ->
+      let initializers ~f =
+        List.filter_map tstruct.methods ~f:(fun tenv_method ->
+            match Struct.name_of_tenv_method tenv_method with
+            | Procname.Java j as proc_name when f j ->
+                Some proc_name
+            | _ ->
+                None )
+      in
+      let attributes_of proc_name =
+        analyze proc_name |> AnalysisResult.to_option
+        |> Option.map ~f:(fun (summary : summary) -> summary.attributes)
+      in
+      let constructors =
+        initializers ~f:Procname.Java.is_constructor |> List.map ~f:attributes_of
+      in
+      let class_initializers =
+        initializers ~f:Procname.Java.is_class_initializer |> List.map ~f:attributes_of
+      in
+      let synchronized =
+        List.filter_opt (constructors @ class_initializers)
+        |> List.fold ~init:Fieldname.Set.empty ~f:(fun acc attributes ->
+            AttributeMapDomain.fold add_synchronized_container_field attributes acc )
+      in
+      (* A JDK allocation is enough only for a final field that every one of its initializers
+         fills with one: a field filled with a plain container by another constructor, or one
+         that can be reassigned later, may hold an unsafe container when it is accessed. *)
+      let proven_by_every initializers =
+        match Option.all initializers with
+        | Some (first :: rest) ->
+            List.fold rest ~init:(jdk_concurrent_fields first) ~f:(fun acc attributes ->
+                Fieldname.Set.inter acc (jdk_concurrent_fields attributes) )
+        | Some [] | None ->
+            Fieldname.Set.empty
+      in
+      let is_final_among fields fieldname =
+        List.exists fields ~f:(fun {Struct.name; annot} ->
+            Fieldname.equal name fieldname && Annot.Item.is_final annot )
+      in
+      let instance_fields =
+        Fieldname.Set.filter (is_final_among tstruct.fields) (proven_by_every constructors)
+      in
+      let static_fields =
+        Fieldname.Set.filter (is_final_among tstruct.statics) (proven_by_every class_initializers)
+      in
+      (* Deserialization fills the instance fields without running a constructor, and a reflective
+         write can replace any field: neither keeps what the initializers proved. *)
+      let unproven_if cond fields =
+        if Fieldname.Set.is_empty fields || Lazy.force cond then Fieldname.Set.empty else fields
+      in
+      let writes_reflectively = lazy (class_writes_fields_reflectively tenv tstruct) in
+      unproven_if (lazy (may_be_serializable tenv classname)) instance_fields
+      |> unproven_if writes_reflectively
+      |> Fieldname.Set.union (unproven_if writes_reflectively static_fields)
+      |> Fieldname.Set.union synchronized
 
 
 module TypeNameCache = Concurrent.MakeCache (Typ.Name)

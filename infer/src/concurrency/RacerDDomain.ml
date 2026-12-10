@@ -583,6 +583,7 @@ module Attribute = struct
     | LockHeldIfZero
     | GuardLockHeld
     | Synchronized
+    | JdkConcurrentContainer
   [@@deriving equal]
 
   let pp fmt t =
@@ -600,7 +601,9 @@ module Attribute = struct
       | GuardLockHeld ->
           "GuardLockHeld"
       | Synchronized ->
-          "Synchronized" )
+          "Synchronized"
+      | JdkConcurrentContainer ->
+          "JdkConcurrentContainer" )
     |> F.pp_print_string fmt
 
 
@@ -641,7 +644,7 @@ module AttributeMapDomain = struct
             false
         | LockHeld | LockHeldIfZero ->
             keep_lock_held
-        | Nothing | Functional | OnMainThread | Synchronized ->
+        | Nothing | Functional | OnMainThread | Synchronized | JdkConcurrentContainer ->
             true )
       t
 
@@ -821,11 +824,15 @@ let astate_to_summary proc_desc formals
     else locks
   in
   let attributes =
-    (* store only the [Synchronized] attribute for class initializers/constructors *)
+    (* store only the synchronized-container attributes for class initializers/constructors *)
     if Procname.is_java_class_initializer proc_name || Procname.is_constructor proc_name then
       AttributeMapDomain.filter
         (fun exp attribute ->
-          match attribute with Synchronized -> should_keep_exp formals exp | _ -> false )
+          match attribute with
+          | Synchronized | JdkConcurrentContainer ->
+              should_keep_exp formals exp
+          | _ ->
+              false )
         attribute_map
     else AttributeMapDomain.top
   in
@@ -994,6 +1001,28 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
       else astate.attribute_map
     in
     let attribute_map = AttributeMapDomain.add ret_access_exp return_attribute attribute_map in
+    let attribute_map =
+      (* a constructor that delegates to another one, with [this(...)], initialises the fields
+         through it *)
+      match actuals with
+      | HilExp.AccessExpression receiver :: _
+        when Procname.is_java callee_pname && Procname.is_constructor callee_pname ->
+          let callee_this = FormalMap.get_formal_base 0 callee_formals in
+          AttributeMapDomain.fold
+            (fun exp attribute acc ->
+              match (attribute : Attribute.t) with
+              | JdkConcurrentContainer
+                when Option.exists callee_this
+                       ~f:(AccessPath.equal_base (AccessExpression.get_base exp)) ->
+                  AccessExpression.append ~onto:receiver exp
+                  |> Option.value_map ~default:acc ~f:(fun exp ->
+                      AttributeMapDomain.add exp attribute acc )
+              | _ ->
+                  acc )
+            summary.attributes attribute_map
+      | _ ->
+          attribute_map
+    in
     let threads =
       ThreadsDomain.integrate_summary ~caller_astate:astate.threads ~callee_astate:threads
         ~callee_uses_lock:(callee_guard_evidence || callee_critical_helper)

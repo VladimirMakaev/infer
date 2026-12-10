@@ -152,6 +152,10 @@ module Attribute : sig
     | LockHeldIfZero  (** value is zero if a lock is currently held *)
     | GuardLockHeld  (** boolean is true if the lock of a guard is currently held *)
     | Synchronized  (** the object is a synchronized data structure *)
+    | JdkConcurrentContainer
+        (** the object was allocated as exactly one of the JDK's concurrent containers; a field
+            holding it counts as synchronized only when it is final and every initializer stores
+            such an object in it *)
 end
 
 module AttributeMapDomain : sig

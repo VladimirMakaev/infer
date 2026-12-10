@@ -753,6 +753,81 @@ let is_synchronized_container_constructor =
   |> of_records
 
 
+(** The JDK's own concurrent containers, recognised by exact name. The rules above reach them
+    through their interfaces, which a capture whose classpath holds no platform classes does not
+    know: there, the JDK classes are placeholders without supertypes. Only an allocation of exactly
+    one of these classes counts. A subclass may override the operations with unsafe ones, so neither
+    its allocation nor its constructor's call to the JDK constructor on its own receiver does. *)
+let jdk_concurrent_container_classes =
+  [ "java.util.concurrent.ArrayBlockingQueue"
+  ; "java.util.concurrent.ConcurrentHashMap"
+  ; "java.util.concurrent.ConcurrentLinkedDeque"
+  ; "java.util.concurrent.ConcurrentLinkedQueue"
+  ; "java.util.concurrent.ConcurrentSkipListMap"
+  ; "java.util.concurrent.ConcurrentSkipListSet"
+  ; "java.util.concurrent.CopyOnWriteArrayList"
+  ; "java.util.concurrent.CopyOnWriteArraySet"
+  ; "java.util.concurrent.DelayQueue"
+  ; "java.util.concurrent.LinkedBlockingDeque"
+  ; "java.util.concurrent.LinkedBlockingQueue"
+  ; "java.util.concurrent.LinkedTransferQueue"
+  ; "java.util.concurrent.PriorityBlockingQueue"
+  ; "java.util.concurrent.SynchronousQueue" ]
+  |> IString.Set.of_list
+
+
+let is_jdk_concurrent_container_allocation tenv callee_pname actuals =
+  match (callee_pname : Procname.t) with
+  | Java java_pname when Procname.Java.is_constructor java_pname -> (
+      let class_name = Procname.Java.get_class_name java_pname in
+      IString.Set.mem class_name jdk_concurrent_container_classes
+      &&
+      match actuals with
+      | HilExp.AccessExpression receiver :: _ -> (
+        match HilExp.AccessExpression.get_typ receiver tenv with
+        | Some {Typ.desc= Tptr ({desc= Tstruct receiver_class}, _)} ->
+            String.equal (Typ.Name.name receiver_class) class_name
+        | _ ->
+            false )
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
+(** A write to a field through reflection, which can replace even a final field's value. *)
+let is_reflective_field_write =
+  let open MethodMatcher in
+  [ {default with classname= "java.lang.reflect.Field"; method_prefix= true; methods= ["set"]}
+  ; {default with classname= "sun.misc.Unsafe"; method_prefix= true; methods= ["put"]}
+  ; {default with classname= "jdk.internal.misc.Unsafe"; method_prefix= true; methods= ["put"]}
+  ; { default with
+      classname= "java.lang.invoke.VarHandle"
+    ; method_prefix= true
+    ; methods= ["set"; "compareAndSet"; "compareAndExchange"; "getAndSet"; "weakCompareAndSet"] } ]
+  |> of_records
+
+
+(** The static [ConcurrentHashMap.newKeySet()] and [newKeySet(int)] of the JDK, which return a set
+    backed by a new [ConcurrentHashMap]. *)
+let is_jdk_concurrent_key_set_factory (callee_pname : Procname.t) =
+  match callee_pname with
+  | Java java_pname -> (
+      Procname.Java.is_static java_pname
+      && String.equal (Procname.Java.get_method java_pname) "newKeySet"
+      && String.equal
+           (Procname.Java.get_class_name java_pname)
+           "java.util.concurrent.ConcurrentHashMap"
+      &&
+      match Procname.Java.get_parameters java_pname with
+      | [] | [{Typ.desc= Tint IInt}] ->
+          true
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
 let is_synchronized_container callee_pname (access_exp : HilExp.AccessExpression.t) tenv =
   let is_threadsafe_collection pn tenv =
     match pn with
