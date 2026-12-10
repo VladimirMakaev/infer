@@ -251,7 +251,24 @@ let is_android_background_callback tenv pname =
     | Procname.Java java_pname -> (
       match (Procname.Java.get_class_name java_pname, Procname.Java.get_method java_pname) with
       | "android.app.Instrumentation", "onStart"
-      | "android.media.MediaScannerConnection$OnScanCompletedListener", "onScanCompleted" ->
+      | "android.media.MediaScannerConnection$OnScanCompletedListener", "onScanCompleted"
+      (* the service's IEuiccService wrapper runs each of these on the service's own executor;
+         its Service lifecycle stays on the main thread *)
+      | ( "android.service.euicc.EuiccService"
+        , ( "onDeleteSubscription"
+          | "onDownloadSubscription"
+          | "onEraseSubscriptions"
+          | "onGetDefaultDownloadableSubscriptionList"
+          | "onGetDownloadableSubscriptionMetadata"
+          | "onGetEid"
+          | "onGetEuiccInfo"
+          | "onGetEuiccProfileInfoList"
+          | "onGetOtaStatus"
+          | "onRetainSubscriptionsForFactoryReset"
+          | "onStartOtaIfNecessary"
+          | "onSwitchToSubscription"
+          | "onSwitchToSubscriptionWithPort"
+          | "onUpdateSubscriptionNickname" ) ) ->
           true
       | _ ->
           false )
