@@ -653,7 +653,8 @@
             "bitwidth" : 32,
             "value" : "1"
           }
-        ]]
+        ]],
+        "has_internal_linkage" : true
       }
     ]],
     ["TypedefDecl" , [

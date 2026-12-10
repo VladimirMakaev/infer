@@ -348,11 +348,25 @@ let get_initializer_pname {pv_name; pv_kind} =
           let template_suffix = F.asprintf "%a" (Typ.pp_template_spec_info Pp.text) template_args in
           QualifiedCppName.append_template_args_to_last plain_qual_name ~args:template_suffix
       in
-      let+ mangled =
+      let+ translation_unit_mangled =
         if is_static_global then
           let+ file = translation_unit in
           SourceFile.to_string file |> Utils.string_crc_hex32 |> Option.return
         else Some None
+      in
+      (* a global private to its translation unit gets one initializer per unit, and an instantiation
+         of a variable template one per mangled name, even when two of them print alike *)
+      let template_mangled =
+        match template_args with Typ.Template {mangled} -> mangled | NoTemplate -> None
+      in
+      let mangled =
+        match (translation_unit_mangled, template_mangled) with
+        | Some unit, Some template ->
+            Some (unit ^ "_" ^ template)
+        | Some _, None ->
+            translation_unit_mangled
+        | None, _ ->
+            template_mangled
       in
       Procname.C (Procname.C.c qual_name ?mangled template_args)
   | _ ->

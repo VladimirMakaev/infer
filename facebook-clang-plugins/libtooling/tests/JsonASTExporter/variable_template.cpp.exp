@@ -1,0 +1,1621 @@
+["TranslationUnitDecl" , [
+  {
+    "pointer" : 1,
+    "source_range" : [
+      {
+      },
+      {
+      }
+    ]
+  },
+  [
+    ["TypedefDecl" , [
+      {
+        "pointer" : 2,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__int128_t",
+        "qual_name" : [
+          "__int128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 3,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__uint128_t",
+        "qual_name" : [
+          "__uint128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 4,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__NSConstantString",
+        "qual_name" : [
+          "__NSConstantString"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 5,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_ms_va_list",
+        "qual_name" : [
+          "__builtin_ms_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 6,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_va_list",
+        "qual_name" : [
+          "__builtin_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["EnumDecl" , [
+      {
+        "pointer" : 7,
+        "source_range" : [
+          {
+            "file" : "tests/variable_template.cpp",
+            "line" : 8,
+            "column" : 1
+          },
+          {
+            "column" : 25
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "Small",
+        "qual_name" : [
+          "Small"
+        ]
+      },
+      8,
+      [
+        ["EnumConstantDecl" , [
+          {
+            "pointer" : 9,
+            "source_range" : [
+              {
+                "column" : 20
+              },
+              {
+              }
+            ]
+          },
+          {
+            "name" : "A",
+            "qual_name" : [
+              "A",
+              "Small"
+            ]
+          },
+          {
+            "type_ptr" : 8
+          },
+          {
+          }
+        ]],
+        ["EnumConstantDecl" , [
+          {
+            "pointer" : 10,
+            "source_range" : [
+              {
+                "column" : 23
+              },
+              {
+              }
+            ],
+            "is_this_declaration_referenced" : true
+          },
+          {
+            "name" : "B",
+            "qual_name" : [
+              "B",
+              "Small"
+            ]
+          },
+          {
+            "type_ptr" : 8
+          },
+          {
+          }
+        ]]
+      ],
+      {
+      },
+      "TTK_Enum",
+      {
+        "scope" : "Class"
+      }
+    ]],
+    ["EnumDecl" , [
+      {
+        "pointer" : 11,
+        "source_range" : [
+          {
+            "line" : 9,
+            "column" : 1
+          },
+          {
+            "column" : 28
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "Large",
+        "qual_name" : [
+          "Large"
+        ]
+      },
+      12,
+      [
+        ["EnumConstantDecl" , [
+          {
+            "pointer" : 13,
+            "source_range" : [
+              {
+                "column" : 20
+              },
+              {
+              }
+            ]
+          },
+          {
+            "name" : "A",
+            "qual_name" : [
+              "A",
+              "Large"
+            ]
+          },
+          {
+            "type_ptr" : 12
+          },
+          {
+          }
+        ]],
+        ["EnumConstantDecl" , [
+          {
+            "pointer" : 14,
+            "source_range" : [
+              {
+                "column" : 23
+              },
+              {
+              }
+            ],
+            "is_this_declaration_referenced" : true
+          },
+          {
+            "name" : "B",
+            "qual_name" : [
+              "B",
+              "Large"
+            ]
+          },
+          {
+            "type_ptr" : 12
+          },
+          {
+          }
+        ]],
+        ["EnumConstantDecl" , [
+          {
+            "pointer" : 15,
+            "source_range" : [
+              {
+                "column" : 26
+              },
+              {
+              }
+            ]
+          },
+          {
+            "name" : "C",
+            "qual_name" : [
+              "C",
+              "Large"
+            ]
+          },
+          {
+            "type_ptr" : 12
+          },
+          {
+          }
+        ]]
+      ],
+      {
+      },
+      "TTK_Enum",
+      {
+        "scope" : "Class"
+      }
+    ]],
+    ["VarTemplateDecl" , [
+      {
+        "pointer" : 16,
+        "source_range" : [
+          {
+            "line" : 12,
+            "column" : 1
+          },
+          {
+            "line" : 13,
+            "column" : 45
+          }
+        ]
+      },
+      {
+        "name" : "last_v",
+        "qual_name" : [
+          "last_v"
+        ]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 17,
+        "source_range" : [
+          {
+            "line" : 15,
+            "column" : 1
+          },
+          {
+            "column" : 57
+          }
+        ]
+      },
+      {
+        "name" : "read_both",
+        "qual_name" : [
+          "read_both"
+        ]
+      },
+      {
+        "type_ptr" : 18
+      },
+      {
+        "mangled_name" : "15884517651194709455",
+        "is_cpp" : true,
+        "decl_ptr_with_body" : 17,
+        "body" : ["CompoundStmt" , [
+          {
+            "pointer" : 19,
+            "source_range" : [
+              {
+                "column" : 17
+              },
+              {
+                "column" : 57
+              }
+            ]
+          },
+          [
+            ["ReturnStmt" , [
+              {
+                "pointer" : 20,
+                "source_range" : [
+                  {
+                    "column" : 19
+                  },
+                  {
+                    "column" : 54
+                  }
+                ]
+              },
+              [
+                ["BinaryOperator" , [
+                  {
+                    "pointer" : 21,
+                    "source_range" : [
+                      {
+                        "column" : 26
+                      },
+                      {
+                        "column" : 54
+                      }
+                    ]
+                  },
+                  [
+                    ["ImplicitCastExpr" , [
+                      {
+                        "pointer" : 22,
+                        "source_range" : [
+                          {
+                            "column" : 26
+                          },
+                          {
+                            "column" : 38
+                          }
+                        ]
+                      },
+                      [
+                        ["DeclRefExpr" , [
+                          {
+                            "pointer" : 23,
+                            "source_range" : [
+                              {
+                                "column" : 26
+                              },
+                              {
+                                "column" : 38
+                              }
+                            ]
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 24,
+                              "is_const" : true
+                            },
+                            "value_kind" : "LValue"
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : "VarTemplateSpecialization",
+                              "decl_pointer" : 25,
+                              "name" : {
+                                "name" : "last_v",
+                                "qual_name" : [
+                                  "last_v"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 24,
+                                "is_const" : true
+                              }
+                            }
+                          }
+                        ]]
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 24
+                        }
+                      },
+                      {
+                        "cast_kind" : "LValueToRValue",
+                        "base_path" : [
+                        ]
+                      },
+                      false
+                    ]],
+                    ["ImplicitCastExpr" , [
+                      {
+                        "pointer" : 26,
+                        "source_range" : [
+                          {
+                            "column" : 42
+                          },
+                          {
+                            "column" : 54
+                          }
+                        ]
+                      },
+                      [
+                        ["DeclRefExpr" , [
+                          {
+                            "pointer" : 27,
+                            "source_range" : [
+                              {
+                                "column" : 42
+                              },
+                              {
+                                "column" : 54
+                              }
+                            ]
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 24,
+                              "is_const" : true
+                            },
+                            "value_kind" : "LValue"
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : "VarTemplateSpecialization",
+                              "decl_pointer" : 28,
+                              "name" : {
+                                "name" : "last_v",
+                                "qual_name" : [
+                                  "last_v"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 24,
+                                "is_const" : true
+                              }
+                            }
+                          }
+                        ]]
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 24
+                        }
+                      },
+                      {
+                        "cast_kind" : "LValueToRValue",
+                        "base_path" : [
+                        ]
+                      },
+                      false
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 24
+                    }
+                  },
+                  {
+                    "kind" : "Add"
+                  }
+                ]]
+              ]
+            ]]
+          ]
+        ]]
+      }
+    ]],
+    ["VarTemplateSpecializationDecl" , [
+      [
+        ["Type" , {
+          "type_ptr" : 8
+        }]
+      ],
+      {
+        "pointer" : 25,
+        "source_range" : [
+          {
+            "line" : 12,
+            "column" : 1
+          },
+          {
+            "line" : 13,
+            "column" : 45
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "last_v",
+        "qual_name" : [
+          "last_v"
+        ]
+      },
+      {
+        "type_ptr" : 24,
+        "is_const" : true
+      },
+      {
+        "is_global" : true,
+        "is_constexpr" : true,
+        "is_init_ice" : true,
+        "init_expr" : ["CXXStaticCastExpr" , [
+          {
+            "pointer" : 29,
+            "source_range" : [
+              {
+                "column" : 24
+              },
+              {
+                "column" : 45
+              }
+            ]
+          },
+          [
+            ["DeclRefExpr" , [
+              {
+                "pointer" : 30,
+                "source_range" : [
+                  {
+                    "column" : 41
+                  },
+                  {
+                    "column" : 44
+                  }
+                ]
+              },
+              [
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 8
+                }
+              },
+              {
+                "decl_ref" : {
+                  "kind" : "EnumConstant",
+                  "decl_pointer" : 10,
+                  "name" : {
+                    "name" : "B",
+                    "qual_name" : [
+                      "B",
+                      "Small"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 8
+                  }
+                }
+              }
+            ]]
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 24
+            }
+          },
+          {
+            "cast_kind" : "IntegralCast",
+            "base_path" : [
+            ]
+          },
+          {
+            "type_ptr" : 24
+          },
+          "static_cast"
+        ]],
+        "mangled_name" : "14446915282684163463"
+      }
+    ]],
+    ["VarTemplateSpecializationDecl" , [
+      [
+        ["Type" , {
+          "type_ptr" : 12
+        }]
+      ],
+      {
+        "pointer" : 28,
+        "source_range" : [
+          {
+            "line" : 12,
+            "column" : 1
+          },
+          {
+            "line" : 13,
+            "column" : 45
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "last_v",
+        "qual_name" : [
+          "last_v"
+        ]
+      },
+      {
+        "type_ptr" : 24,
+        "is_const" : true
+      },
+      {
+        "is_global" : true,
+        "is_constexpr" : true,
+        "is_init_ice" : true,
+        "init_expr" : ["CXXStaticCastExpr" , [
+          {
+            "pointer" : 31,
+            "source_range" : [
+              {
+                "column" : 24
+              },
+              {
+                "column" : 45
+              }
+            ]
+          },
+          [
+            ["DeclRefExpr" , [
+              {
+                "pointer" : 32,
+                "source_range" : [
+                  {
+                    "column" : 41
+                  },
+                  {
+                    "column" : 44
+                  }
+                ]
+              },
+              [
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 12
+                }
+              },
+              {
+                "decl_ref" : {
+                  "kind" : "EnumConstant",
+                  "decl_pointer" : 14,
+                  "name" : {
+                    "name" : "B",
+                    "qual_name" : [
+                      "B",
+                      "Large"
+                    ]
+                  },
+                  "qual_type" : {
+                    "type_ptr" : 12
+                  }
+                }
+              }
+            ]]
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 24
+            }
+          },
+          {
+            "cast_kind" : "IntegralCast",
+            "base_path" : [
+            ]
+          },
+          {
+            "type_ptr" : 24
+          },
+          "static_cast"
+        ]],
+        "mangled_name" : "16322540845551823375"
+      }
+    ]],
+    ["VarTemplatePartialSpecializationDecl" , [
+      [
+        ["Type" , {
+          "type_ptr" : 33
+        }]
+      ],
+      {
+        "pointer" : 34,
+        "source_range" : [
+          {
+            "line" : 18,
+            "column" : 1
+          },
+          {
+            "line" : 19,
+            "column" : 28
+          }
+        ]
+      },
+      {
+        "name" : "last_v",
+        "qual_name" : [
+          "last_v"
+        ]
+      },
+      {
+        "type_ptr" : 24,
+        "is_const" : true
+      },
+      {
+        "is_global" : true,
+        "is_constexpr" : true,
+        "is_init_ice" : true,
+        "init_expr" : ["IntegerLiteral" , [
+          {
+            "pointer" : 35,
+            "source_range" : [
+              {
+              },
+              {
+              }
+            ]
+          },
+          [
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 24
+            }
+          },
+          {
+            "is_signed" : true,
+            "bitwidth" : 32,
+            "value" : "1"
+          }
+        ]]
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 36,
+        "source_range" : [
+          {
+            "line" : 21,
+            "column" : 1
+          },
+          {
+            "column" : 45
+          }
+        ]
+      },
+      {
+        "name" : "read_pointer",
+        "qual_name" : [
+          "read_pointer"
+        ]
+      },
+      {
+        "type_ptr" : 18
+      },
+      {
+        "mangled_name" : "13825708930866727889",
+        "is_cpp" : true,
+        "decl_ptr_with_body" : 36,
+        "body" : ["CompoundStmt" , [
+          {
+            "pointer" : 37,
+            "source_range" : [
+              {
+                "column" : 20
+              },
+              {
+                "column" : 45
+              }
+            ]
+          },
+          [
+            ["ReturnStmt" , [
+              {
+                "pointer" : 38,
+                "source_range" : [
+                  {
+                    "column" : 22
+                  },
+                  {
+                    "column" : 42
+                  }
+                ]
+              },
+              [
+                ["ImplicitCastExpr" , [
+                  {
+                    "pointer" : 39,
+                    "source_range" : [
+                      {
+                        "column" : 29
+                      },
+                      {
+                        "column" : 42
+                      }
+                    ]
+                  },
+                  [
+                    ["DeclRefExpr" , [
+                      {
+                        "pointer" : 40,
+                        "source_range" : [
+                          {
+                            "column" : 29
+                          },
+                          {
+                            "column" : 42
+                          }
+                        ]
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 24,
+                          "is_const" : true
+                        },
+                        "value_kind" : "LValue"
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : "VarTemplateSpecialization",
+                          "decl_pointer" : 41,
+                          "name" : {
+                            "name" : "last_v",
+                            "qual_name" : [
+                              "last_v"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 24,
+                            "is_const" : true
+                          }
+                        }
+                      }
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 24
+                    }
+                  },
+                  {
+                    "cast_kind" : "LValueToRValue",
+                    "base_path" : [
+                    ]
+                  },
+                  false
+                ]]
+              ]
+            ]]
+          ]
+        ]]
+      }
+    ]],
+    ["VarTemplateSpecializationDecl" , [
+      [
+        ["Type" , {
+          "type_ptr" : 42
+        }]
+      ],
+      {
+        "pointer" : 41,
+        "source_range" : [
+          {
+            "line" : 18,
+            "column" : 1
+          },
+          {
+            "line" : 19,
+            "column" : 28
+          }
+        ],
+        "is_this_declaration_referenced" : true
+      },
+      {
+        "name" : "last_v",
+        "qual_name" : [
+          "last_v"
+        ]
+      },
+      {
+        "type_ptr" : 24,
+        "is_const" : true
+      },
+      {
+        "is_global" : true,
+        "is_constexpr" : true,
+        "is_init_ice" : true,
+        "init_expr" : ["IntegerLiteral" , [
+          {
+            "pointer" : 35,
+            "source_range" : [
+              {
+              },
+              {
+              }
+            ]
+          },
+          [
+          ],
+          {
+            "qual_type" : {
+              "type_ptr" : 24
+            }
+          },
+          {
+            "is_signed" : true,
+            "bitwidth" : 32,
+            "value" : "1"
+          }
+        ]],
+        "mangled_name" : "1975238353360144147"
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 43,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "instancetype",
+        "qual_name" : [
+          "instancetype"
+        ]
+      },
+      44,
+      {
+      }
+    ]]
+  ],
+  {
+  },
+  {
+    "input_path" : "tests/variable_template.cpp",
+    "input_kind" : "IK_CXX",
+    "integer_type_widths" : {
+      "char_type" : 8,
+      "short_type" : 16,
+      "int_type" : 32,
+      "long_type" : 64,
+      "longlong_type" : 64
+    },
+    "types" : [
+      ["BuiltinType" , [
+        {
+          "pointer" : 45
+        },
+        "Void"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 46
+        },
+        "Bool"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 47
+        },
+        "Char_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 48
+        },
+        "SChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 49
+        },
+        "Short"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 24
+        },
+        "Int"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 50
+        },
+        "Long"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 51
+        },
+        "LongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 52
+        },
+        "UChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 53
+        },
+        "UShort"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 54
+        },
+        "UInt"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 55
+        },
+        "ULong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 56
+        },
+        "ULongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 57
+        },
+        "Float"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 58
+        },
+        "Double"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 59
+        },
+        "LongDouble"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 60
+        },
+        "Float128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 61
+        },
+        "Ibm128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 62
+        },
+        "Float16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 63
+        },
+        "ShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 64
+        },
+        "Accum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 65
+        },
+        "LongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 66
+        },
+        "UShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 67
+        },
+        "UAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 68
+        },
+        "ULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 69
+        },
+        "ShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 70
+        },
+        "Fract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 71
+        },
+        "LongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 72
+        },
+        "UShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 73
+        },
+        "UFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 74
+        },
+        "ULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 75
+        },
+        "SatShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 76
+        },
+        "SatAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 77
+        },
+        "SatLongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 78
+        },
+        "SatUShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 79
+        },
+        "SatUAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 80
+        },
+        "SatULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 81
+        },
+        "SatShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 82
+        },
+        "SatFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 83
+        },
+        "SatLongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 84
+        },
+        "SatUShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 85
+        },
+        "SatUFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 86
+        },
+        "SatULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 87
+        },
+        "Int128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 88
+        },
+        "UInt128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 89
+        },
+        "WChar_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 90
+        },
+        "Char8"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 91
+        },
+        "Char16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 92
+        },
+        "Char32"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 93
+        },
+        "Dependent"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 94
+        },
+        "Overload"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 95
+        },
+        "BoundMember"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 96
+        },
+        "UnresolvedTemplate"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 97
+        },
+        "PseudoObject"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 98
+        },
+        "UnknownAny"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 99
+        },
+        "ARCUnbridgedCast"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 100
+        },
+        "BuiltinFn"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 101
+        },
+        "ObjCId"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 102
+        },
+        "ObjCClass"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 103
+        },
+        "ObjCSel"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 104
+        },
+        {
+          "type_ptr" : 45
+        }
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 105
+        },
+        "NullPtr"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 106
+        },
+        "Half"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 107
+        },
+        "BFloat16"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 108
+        },
+        {
+          "type_ptr" : 47
+        }
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 109
+        },
+        110
+      ]],
+      ["ConstantArrayType" , [
+        {
+          "pointer" : 111
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 109
+          },
+          "stride" : 24
+        },
+        1
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 112
+        },
+        113
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 114
+        },
+        {
+          "type_ptr" : 24,
+          "is_const" : true
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 115
+        },
+        {
+          "type_ptr" : 47,
+          "is_const" : true
+        }
+      ]],
+      ["EnumType" , [
+        {
+          "pointer" : 8
+        },
+        7
+      ]],
+      ["EnumType" , [
+        {
+          "pointer" : 12
+        },
+        11
+      ]],
+      ["TemplateTypeParmType" , [
+        {
+          "pointer" : 116
+        }
+      ]],
+      ["TemplateTypeParmType" , [
+        {
+          "pointer" : 117
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 18
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 24
+          }
+        },
+        {
+        }
+      ]],
+      ["ElaboratedType" , [
+        {
+          "pointer" : 118,
+          "desugared_type" : 8
+        },
+        {
+        }
+      ]],
+      ["SubstTemplateTypeParmType" , [
+        {
+          "pointer" : 119,
+          "desugared_type" : 8
+        }
+      ]],
+      ["ElaboratedType" , [
+        {
+          "pointer" : 120,
+          "desugared_type" : 12
+        },
+        {
+        }
+      ]],
+      ["SubstTemplateTypeParmType" , [
+        {
+          "pointer" : 121,
+          "desugared_type" : 12
+        }
+      ]],
+      ["TemplateTypeParmType" , [
+        {
+          "pointer" : 122
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 33
+        },
+        {
+          "type_ptr" : 116
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 123
+        },
+        {
+          "type_ptr" : 122
+        }
+      ]],
+      ["TemplateSpecializationType" , [
+        {
+          "pointer" : 124
+        }
+      ]],
+      ["TemplateSpecializationType" , [
+        {
+          "pointer" : 125
+        }
+      ]],
+      ["SubstTemplateTypeParmType" , [
+        {
+          "pointer" : 126,
+          "desugared_type" : 33
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 42
+        },
+        {
+          "type_ptr" : 8
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 127
+        },
+        {
+          "type_ptr" : 118
+        }
+      ]],
+      ["SubstTemplateTypeParmType" , [
+        {
+          "pointer" : 128,
+          "desugared_type" : 8
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 129
+        },
+        {
+          "type_ptr" : 128
+        }
+      ]],
+      ["ObjCObjectType" , [
+        {
+          "pointer" : 130
+        },
+        {
+          "base_type" : 101
+        }
+      ]],
+      ["ObjCObjectPointerType" , [
+        {
+          "pointer" : 131
+        },
+        {
+          "type_ptr" : 130
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 132,
+          "desugared_type" : 131
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 131
+          },
+          "decl_ptr" : 133
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 44,
+          "desugared_type" : 131
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 132
+          },
+          "decl_ptr" : 43
+        }
+      ]],
+      ["NoneType" , [
+        {
+          "pointer" : 0
+        }
+      ]]
+    ]
+  }
+]]

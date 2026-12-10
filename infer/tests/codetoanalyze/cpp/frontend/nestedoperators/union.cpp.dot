@@ -1,16 +1,16 @@
 /* @generated */
 digraph cfg {
-"__infer_globals_initializer_y.0ea250be2dd99173_1" [label="1: Start __infer_globals_initializer_y\nFormals: \nLocals:  \n  " color=yellow style=filled]
+"__infer_globals_initializer_y#d24.1909476d8e9f8857_1" [label="1: Start __infer_globals_initializer_y\nFormals: \nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "__infer_globals_initializer_y.0ea250be2dd99173_1" -> "__infer_globals_initializer_y.0ea250be2dd99173_3" ;
-"__infer_globals_initializer_y.0ea250be2dd99173_2" [label="2: Exit __infer_globals_initializer_y \n  " color=yellow style=filled]
+	 "__infer_globals_initializer_y#d24.1909476d8e9f8857_1" -> "__infer_globals_initializer_y#d24.1909476d8e9f8857_3" ;
+"__infer_globals_initializer_y#d24.1909476d8e9f8857_2" [label="2: Exit __infer_globals_initializer_y \n  " color=yellow style=filled]
 	
 
-"__infer_globals_initializer_y.0ea250be2dd99173_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend/nestedoperators/union.cpp>$y:anonymous_union_nestedoperators_union.cpp:13:1); [line 13, column 1]\n  n$0=_fun_anonymous_union_nestedoperators_union.cpp:13:1::(unnamed_union_at_nestedoperators_union.cpp:13:1)(&#GB<codetoanalyze/cpp/frontend/nestedoperators/union.cpp>$y:anonymous_union_nestedoperators_union.cpp:13:1*) [line 23, column 3]\n " shape="box"]
+"__infer_globals_initializer_y#d24.1909476d8e9f8857_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend/nestedoperators/union.cpp>$y:anonymous_union_nestedoperators_union.cpp:13:1); [line 13, column 1]\n  n$0=_fun_anonymous_union_nestedoperators_union.cpp:13:1::(unnamed_union_at_nestedoperators_union.cpp:13:1)(&#GB<codetoanalyze/cpp/frontend/nestedoperators/union.cpp>$y:anonymous_union_nestedoperators_union.cpp:13:1*) [line 23, column 3]\n " shape="box"]
 	
 
-	 "__infer_globals_initializer_y.0ea250be2dd99173_3" -> "__infer_globals_initializer_y.0ea250be2dd99173_2" ;
+	 "__infer_globals_initializer_y#d24.1909476d8e9f8857_3" -> "__infer_globals_initializer_y#d24.1909476d8e9f8857_2" ;
 "main#d24d9f9dc5b2ea1592d7ffae34b6.4f46ec72535aa016_1" [label="1: Start main\nFormals: \nLocals:  l:int \n  " color=yellow style=filled]
 	
 

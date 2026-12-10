@@ -2030,6 +2030,9 @@ int ASTExporter<ATDWriter>::VarDeclTupleSize() {
 //@atd   ?init_expr : stmt option;
 //@atd   ~is_init_expr_cxx11_constant: bool;
 //@atd   ?parm_index_in_function : int option;
+//@atd   ?mangled_name : string option;
+//@atd   ~has_internal_linkage : bool;
+//@atd   ?first_decl_qual_name : string list option;
 //@atd } <ocaml field_prefix="vdi_">
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
@@ -2052,11 +2055,34 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
   const ParmVarDecl *ParmDecl = dyn_cast<ParmVarDecl>(D);
   bool HasParmIndex = (bool)ParmDecl;
   bool isInitExprCXX11ConstantExpr = false;
+  // the template arguments do not always tell two instantiations of a variable
+  // template apart, so they get the hash of their mangled name, as functions do
+  bool ShouldMangleName = IsGlobal && isa<VarTemplateSpecializationDecl>(D) &&
+                          !D->isTemplated() && Mangler->shouldMangleDeclName(D);
+  // a global with internal linkage is a different object in each translation
+  // unit, whether it is declared static, const or in an anonymous namespace
+  bool HasInternalLinkage = IsGlobal && !IsStaticLocal && !IsStaticDataMember &&
+                            !D->isExternallyVisible();
+  // the name of an anonymous namespace spells the file of its block, so such a
+  // global declared in a header and defined in a source file has two names:
+  // all its declarations take the name of the first one
+  SmallVector<std::string, 4> FirstDeclName;
+  const VarDecl *FirstDecl = D->getFirstDecl();
+  if (HasInternalLinkage && FirstDecl != D) {
+    SmallVector<std::string, 4> OwnName;
+    NamePrint.getDeclName(*D, OwnName);
+    NamePrint.getDeclName(*FirstDecl, FirstDeclName);
+    if (OwnName == FirstDeclName) {
+      FirstDeclName.clear();
+    }
+  }
+  bool HasFirstDeclName = !FirstDeclName.empty();
   ObjectScope Scope(OF,
                     IsGlobal + IsExtern + IsStatic + IsStaticLocal +
                         IsStaticDataMember + IsThreadLocal + IsConstexpr +
                         IsInitICE + HasInit + HasParmIndex +
-                        isInitExprCXX11ConstantExpr);
+                        isInitExprCXX11ConstantExpr + ShouldMangleName +
+                        HasInternalLinkage + HasFirstDeclName);
 
   OF.emitFlag("is_global", IsGlobal);
   OF.emitFlag("is_extern", IsExtern);
@@ -2074,6 +2100,22 @@ void ASTExporter<ATDWriter>::dumpVarDeclInfo(const VarDecl *D) {
   if (HasParmIndex) {
     OF.emitTag("parm_index_in_function");
     OF.emitInteger(ParmDecl->getFunctionScopeIndex());
+  }
+  if (ShouldMangleName) {
+    OF.emitTag("mangled_name");
+    SmallString<64> Buf;
+    llvm::raw_svector_ostream StrOS(Buf);
+    Mangler->mangleName(GlobalDecl(D), StrOS);
+    // mangled names can get ridiculously long, so hash them to a fixed size
+    OF.emitString(std::to_string(fnv64Hash(StrOS)));
+  }
+  OF.emitFlag("has_internal_linkage", HasInternalLinkage);
+  if (HasFirstDeclName) {
+    OF.emitTag("first_decl_qual_name");
+    ArrayScope NameScope(OF, FirstDeclName.size());
+    for (const std::string &Component : FirstDeclName) {
+      OF.emitString(Component);
+    }
   }
 }
 

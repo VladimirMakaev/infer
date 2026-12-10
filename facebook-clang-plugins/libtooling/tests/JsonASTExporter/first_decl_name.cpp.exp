@@ -1,0 +1,1232 @@
+["TranslationUnitDecl" , [
+  {
+    "pointer" : 1,
+    "source_range" : [
+      {
+      },
+      {
+      }
+    ]
+  },
+  [
+    ["TypedefDecl" , [
+      {
+        "pointer" : 2,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__int128_t",
+        "qual_name" : [
+          "__int128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 3,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__uint128_t",
+        "qual_name" : [
+          "__uint128_t"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 4,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__NSConstantString",
+        "qual_name" : [
+          "__NSConstantString"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 5,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_ms_va_list",
+        "qual_name" : [
+          "__builtin_ms_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 6,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "__builtin_va_list",
+        "qual_name" : [
+          "__builtin_va_list"
+        ]
+      },
+      0,
+      {
+      }
+    ]],
+    ["NamespaceDecl" , [
+      {
+        "pointer" : 7,
+        "source_range" : [
+          {
+            "file" : "tests/first_decl_name.h",
+            "line" : 8,
+            "column" : 1
+          },
+          {
+            "line" : 10,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "",
+        "qual_name" : [
+          "anonymous_namespace_tests/first_decl_name.h"
+        ]
+      },
+      [
+        ["VarDecl" , [
+          {
+            "pointer" : 8,
+            "source_range" : [
+              {
+                "line" : 9,
+                "column" : 1
+              },
+              {
+                "column" : 18
+              }
+            ]
+          },
+          {
+            "name" : "count",
+            "qual_name" : [
+              "count",
+              "anonymous_namespace_tests/first_decl_name.h"
+            ]
+          },
+          {
+            "type_ptr" : 9,
+            "is_const" : true
+          },
+          {
+            "is_global" : true,
+            "is_extern" : true,
+            "has_internal_linkage" : true
+          }
+        ]]
+      ],
+      {
+      },
+      {
+      }
+    ]],
+    ["UsingDirectiveDecl" , [
+      {
+        "pointer" : 10,
+        "source_range" : [
+          {
+            "line" : 8,
+            "column" : 11
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "<using-directive>",
+        "qual_name" : [
+          "<using-directive>"
+        ]
+      },
+      {
+        "using_location" : {
+        },
+        "namespace_key_location" : {
+        },
+        "nested_name_specifier_locs" : [
+        ],
+        "nominated_namespace" : {
+          "kind" : "Namespace",
+          "decl_pointer" : 7,
+          "name" : {
+            "name" : "",
+            "qual_name" : [
+              "anonymous_namespace_tests/first_decl_name.h"
+            ]
+          }
+        }
+      }
+    ]],
+    ["NamespaceDecl" , [
+      {
+        "pointer" : 11,
+        "source_range" : [
+          {
+            "file" : "tests/first_decl_name.cpp",
+            "line" : 12,
+            "column" : 1
+          },
+          {
+            "line" : 14,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "",
+        "qual_name" : [
+          "anonymous_namespace_tests/first_decl_name.cpp"
+        ]
+      },
+      [
+        ["VarDecl" , [
+          {
+            "pointer" : 12,
+            "source_range" : [
+              {
+                "line" : 13,
+                "column" : 1
+              },
+              {
+                "column" : 19
+              }
+            ],
+            "is_this_declaration_referenced" : true
+          },
+          {
+            "name" : "count",
+            "qual_name" : [
+              "count",
+              "anonymous_namespace_tests/first_decl_name.cpp"
+            ]
+          },
+          {
+            "type_ptr" : 9,
+            "is_const" : true
+          },
+          {
+            "is_global" : true,
+            "is_init_ice" : true,
+            "init_expr" : ["IntegerLiteral" , [
+              {
+                "pointer" : 13,
+                "source_range" : [
+                  {
+                  },
+                  {
+                  }
+                ]
+              },
+              [
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 9
+                }
+              },
+              {
+                "is_signed" : true,
+                "bitwidth" : 32,
+                "value" : "7"
+              }
+            ]],
+            "has_internal_linkage" : true,
+            "first_decl_qual_name" : [
+              "count",
+              "anonymous_namespace_tests/first_decl_name.h"
+            ]
+          }
+        ]]
+      ],
+      {
+      },
+      {
+      }
+    ]],
+    ["FunctionDecl" , [
+      {
+        "pointer" : 14,
+        "source_range" : [
+          {
+            "line" : 16,
+            "column" : 1
+          },
+          {
+            "column" : 34
+          }
+        ]
+      },
+      {
+        "name" : "read_count",
+        "qual_name" : [
+          "read_count"
+        ]
+      },
+      {
+        "type_ptr" : 15
+      },
+      {
+        "mangled_name" : "13911080720230335361",
+        "is_cpp" : true,
+        "decl_ptr_with_body" : 14,
+        "body" : ["CompoundStmt" , [
+          {
+            "pointer" : 16,
+            "source_range" : [
+              {
+                "column" : 18
+              },
+              {
+                "column" : 34
+              }
+            ]
+          },
+          [
+            ["ReturnStmt" , [
+              {
+                "pointer" : 17,
+                "source_range" : [
+                  {
+                    "column" : 20
+                  },
+                  {
+                    "column" : 27
+                  }
+                ]
+              },
+              [
+                ["ImplicitCastExpr" , [
+                  {
+                    "pointer" : 18,
+                    "source_range" : [
+                      {
+                      },
+                      {
+                      }
+                    ]
+                  },
+                  [
+                    ["DeclRefExpr" , [
+                      {
+                        "pointer" : 19,
+                        "source_range" : [
+                          {
+                          },
+                          {
+                          }
+                        ]
+                      },
+                      [
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 9,
+                          "is_const" : true
+                        },
+                        "value_kind" : "LValue"
+                      },
+                      {
+                        "decl_ref" : {
+                          "kind" : "Var",
+                          "decl_pointer" : 12,
+                          "name" : {
+                            "name" : "count",
+                            "qual_name" : [
+                              "count",
+                              "anonymous_namespace_tests/first_decl_name.cpp"
+                            ]
+                          },
+                          "qual_type" : {
+                            "type_ptr" : 9,
+                            "is_const" : true
+                          }
+                        }
+                      }
+                    ]]
+                  ],
+                  {
+                    "qual_type" : {
+                      "type_ptr" : 9
+                    }
+                  },
+                  {
+                    "cast_kind" : "LValueToRValue",
+                    "base_path" : [
+                    ]
+                  },
+                  false
+                ]]
+              ]
+            ]]
+          ]
+        ]]
+      }
+    ]],
+    ["NamespaceDecl" , [
+      {
+        "pointer" : 20,
+        "source_range" : [
+          {
+            "line" : 18,
+            "column" : 1
+          },
+          {
+            "line" : 28,
+            "column" : 1
+          }
+        ]
+      },
+      {
+        "name" : "ns",
+        "qual_name" : [
+          "ns"
+        ]
+      },
+      [
+        ["VarDecl" , [
+          {
+            "pointer" : 21,
+            "source_range" : [
+              {
+                "line" : 19,
+                "column" : 1
+              },
+              {
+                "column" : 26
+              }
+            ]
+          },
+          {
+            "name" : "limit",
+            "qual_name" : [
+              "limit",
+              "ns"
+            ]
+          },
+          {
+            "type_ptr" : 9,
+            "is_const" : true
+          },
+          {
+            "is_global" : true,
+            "is_static" : true,
+            "is_init_ice" : true,
+            "init_expr" : ["IntegerLiteral" , [
+              {
+                "pointer" : 22,
+                "source_range" : [
+                  {
+                  },
+                  {
+                  }
+                ]
+              },
+              [
+              ],
+              {
+                "qual_type" : {
+                  "type_ptr" : 9
+                }
+              },
+              {
+                "is_signed" : true,
+                "bitwidth" : 32,
+                "value" : "3"
+              }
+            ]],
+            "has_internal_linkage" : true
+          }
+        ]],
+        ["VarDecl" , [
+          {
+            "pointer" : 23,
+            "source_range" : [
+              {
+                "line" : 21,
+                "column" : 1
+              },
+              {
+                "column" : 18
+              }
+            ]
+          },
+          {
+            "name" : "limit",
+            "qual_name" : [
+              "limit",
+              "ns"
+            ]
+          },
+          {
+            "type_ptr" : 9,
+            "is_const" : true
+          },
+          {
+            "is_global" : true,
+            "is_extern" : true,
+            "has_internal_linkage" : true
+          }
+        ]],
+        ["FunctionDecl" , [
+          {
+            "pointer" : 24,
+            "source_range" : [
+              {
+                "line" : 23,
+                "column" : 1
+              },
+              {
+                "line" : 27,
+                "column" : 1
+              }
+            ]
+          },
+          {
+            "name" : "read_limit",
+            "qual_name" : [
+              "read_limit",
+              "ns"
+            ]
+          },
+          {
+            "type_ptr" : 15
+          },
+          {
+            "mangled_name" : "16137692265072795277",
+            "is_cpp" : true,
+            "decl_ptr_with_body" : 24,
+            "body" : ["CompoundStmt" , [
+              {
+                "pointer" : 25,
+                "source_range" : [
+                  {
+                    "line" : 23,
+                    "column" : 18
+                  },
+                  {
+                    "line" : 27,
+                    "column" : 1
+                  }
+                ]
+              },
+              [
+                ["DeclStmt" , [
+                  {
+                    "pointer" : 26,
+                    "source_range" : [
+                      {
+                        "line" : 25,
+                        "column" : 3
+                      },
+                      {
+                        "column" : 25
+                      }
+                    ]
+                  },
+                  [
+                  ],
+                  [
+                    ["VarDecl" , [
+                      {
+                        "pointer" : 27,
+                        "parent_pointer" : 20,
+                        "source_range" : [
+                          {
+                            "column" : 3
+                          },
+                          {
+                            "column" : 20
+                          }
+                        ],
+                        "is_this_declaration_referenced" : true
+                      },
+                      {
+                        "name" : "limit",
+                        "qual_name" : [
+                          "limit",
+                          "ns"
+                        ]
+                      },
+                      {
+                        "type_ptr" : 9,
+                        "is_const" : true
+                      },
+                      {
+                        "is_global" : true,
+                        "is_extern" : true,
+                        "has_internal_linkage" : true
+                      }
+                    ]]
+                  ]
+                ]],
+                ["ReturnStmt" , [
+                  {
+                    "pointer" : 28,
+                    "source_range" : [
+                      {
+                        "line" : 26,
+                        "column" : 3
+                      },
+                      {
+                        "column" : 10
+                      }
+                    ]
+                  },
+                  [
+                    ["ImplicitCastExpr" , [
+                      {
+                        "pointer" : 29,
+                        "source_range" : [
+                          {
+                          },
+                          {
+                          }
+                        ]
+                      },
+                      [
+                        ["DeclRefExpr" , [
+                          {
+                            "pointer" : 30,
+                            "source_range" : [
+                              {
+                              },
+                              {
+                              }
+                            ]
+                          },
+                          [
+                          ],
+                          {
+                            "qual_type" : {
+                              "type_ptr" : 9,
+                              "is_const" : true
+                            },
+                            "value_kind" : "LValue"
+                          },
+                          {
+                            "decl_ref" : {
+                              "kind" : "Var",
+                              "decl_pointer" : 27,
+                              "name" : {
+                                "name" : "limit",
+                                "qual_name" : [
+                                  "limit",
+                                  "ns"
+                                ]
+                              },
+                              "qual_type" : {
+                                "type_ptr" : 9,
+                                "is_const" : true
+                              }
+                            }
+                          }
+                        ]]
+                      ],
+                      {
+                        "qual_type" : {
+                          "type_ptr" : 9
+                        }
+                      },
+                      {
+                        "cast_kind" : "LValueToRValue",
+                        "base_path" : [
+                        ]
+                      },
+                      false
+                    ]]
+                  ]
+                ]]
+              ]
+            ]]
+          }
+        ]]
+      ],
+      {
+      },
+      {
+      }
+    ]],
+    ["TypedefDecl" , [
+      {
+        "pointer" : 31,
+        "source_range" : [
+          {
+          },
+          {
+          }
+        ],
+        "is_implicit" : true
+      },
+      {
+        "name" : "instancetype",
+        "qual_name" : [
+          "instancetype"
+        ]
+      },
+      32,
+      {
+      }
+    ]]
+  ],
+  {
+  },
+  {
+    "input_path" : "tests/first_decl_name.cpp",
+    "input_kind" : "IK_CXX",
+    "integer_type_widths" : {
+      "char_type" : 8,
+      "short_type" : 16,
+      "int_type" : 32,
+      "long_type" : 64,
+      "longlong_type" : 64
+    },
+    "types" : [
+      ["BuiltinType" , [
+        {
+          "pointer" : 33
+        },
+        "Void"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 34
+        },
+        "Bool"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 35
+        },
+        "Char_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 36
+        },
+        "SChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 37
+        },
+        "Short"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 9
+        },
+        "Int"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 38
+        },
+        "Long"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 39
+        },
+        "LongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 40
+        },
+        "UChar"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 41
+        },
+        "UShort"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 42
+        },
+        "UInt"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 43
+        },
+        "ULong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 44
+        },
+        "ULongLong"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 45
+        },
+        "Float"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 46
+        },
+        "Double"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 47
+        },
+        "LongDouble"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 48
+        },
+        "Float128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 49
+        },
+        "Ibm128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 50
+        },
+        "Float16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 51
+        },
+        "ShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 52
+        },
+        "Accum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 53
+        },
+        "LongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 54
+        },
+        "UShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 55
+        },
+        "UAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 56
+        },
+        "ULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 57
+        },
+        "ShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 58
+        },
+        "Fract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 59
+        },
+        "LongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 60
+        },
+        "UShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 61
+        },
+        "UFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 62
+        },
+        "ULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 63
+        },
+        "SatShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 64
+        },
+        "SatAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 65
+        },
+        "SatLongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 66
+        },
+        "SatUShortAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 67
+        },
+        "SatUAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 68
+        },
+        "SatULongAccum"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 69
+        },
+        "SatShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 70
+        },
+        "SatFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 71
+        },
+        "SatLongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 72
+        },
+        "SatUShortFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 73
+        },
+        "SatUFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 74
+        },
+        "SatULongFract"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 75
+        },
+        "Int128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 76
+        },
+        "UInt128"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 77
+        },
+        "WChar_S"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 78
+        },
+        "Char8"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 79
+        },
+        "Char16"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 80
+        },
+        "Char32"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 81
+        },
+        "Dependent"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 82
+        },
+        "Overload"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 83
+        },
+        "BoundMember"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 84
+        },
+        "UnresolvedTemplate"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 85
+        },
+        "PseudoObject"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 86
+        },
+        "UnknownAny"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 87
+        },
+        "ARCUnbridgedCast"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 88
+        },
+        "BuiltinFn"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 89
+        },
+        "ObjCId"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 90
+        },
+        "ObjCClass"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 91
+        },
+        "ObjCSel"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 92
+        },
+        {
+          "type_ptr" : 33
+        }
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 93
+        },
+        "NullPtr"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 94
+        },
+        "Half"
+      ]],
+      ["BuiltinType" , [
+        {
+          "pointer" : 95
+        },
+        "BFloat16"
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 96
+        },
+        {
+          "type_ptr" : 35
+        }
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 97
+        },
+        98
+      ]],
+      ["ConstantArrayType" , [
+        {
+          "pointer" : 99
+        },
+        {
+          "element_type" : {
+            "type_ptr" : 97
+          },
+          "stride" : 24
+        },
+        1
+      ]],
+      ["RecordType" , [
+        {
+          "pointer" : 100
+        },
+        101
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 102
+        },
+        {
+          "type_ptr" : 9,
+          "is_const" : true
+        }
+      ]],
+      ["PointerType" , [
+        {
+          "pointer" : 103
+        },
+        {
+          "type_ptr" : 35,
+          "is_const" : true
+        }
+      ]],
+      ["FunctionProtoType" , [
+        {
+          "pointer" : 15
+        },
+        {
+          "return_type" : {
+            "type_ptr" : 9
+          }
+        },
+        {
+        }
+      ]],
+      ["ObjCObjectType" , [
+        {
+          "pointer" : 104
+        },
+        {
+          "base_type" : 89
+        }
+      ]],
+      ["ObjCObjectPointerType" , [
+        {
+          "pointer" : 105
+        },
+        {
+          "type_ptr" : 104
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 106,
+          "desugared_type" : 105
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 105
+          },
+          "decl_ptr" : 107
+        }
+      ]],
+      ["TypedefType" , [
+        {
+          "pointer" : 32,
+          "desugared_type" : 105
+        },
+        {
+          "child_type" : {
+            "type_ptr" : 106
+          },
+          "decl_ptr" : 31
+        }
+      ]],
+      ["NoneType" , [
+        {
+          "pointer" : 0
+        }
+      ]]
+    ]
+  }
+]]

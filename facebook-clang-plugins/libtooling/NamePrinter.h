@@ -18,7 +18,8 @@ namespace ASTLib {
 
 using namespace clang;
 template <class ATDWriter>
-class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
+class NamePrinter
+    : public ConstDeclVisitor<NamePrinter<ATDWriter>, std::string> {
   typedef typename ATDWriter::ObjectScope ObjectScope;
   typedef typename ATDWriter::ArrayScope ArrayScope;
   typedef typename ATDWriter::TupleScope TupleScope;
@@ -45,11 +46,13 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
   // implementation is inspired by NamedDecl::printQualifiedName
   // but with better handling for anonymous structs,unions and namespaces
   void printDeclName(const NamedDecl &D);
+  // the components printDeclName emits for D, innermost first
+  void getDeclName(const NamedDecl &D, SmallVectorImpl<std::string> &Name);
 
-  void VisitNamedDecl(const NamedDecl *D);
-  void VisitNamespaceDecl(const NamespaceDecl *ND);
-  void VisitTagDecl(const TagDecl *TD);
-  void VisitFunctionDecl(const FunctionDecl *FD);
+  std::string VisitNamedDecl(const NamedDecl *D);
+  std::string VisitNamespaceDecl(const NamespaceDecl *ND);
+  std::string VisitTagDecl(const TagDecl *TD);
+  std::string VisitFunctionDecl(const FunctionDecl *FD);
 };
 
 // 64 bits fnv-1a
@@ -149,6 +152,17 @@ void NamePrinter<ATDWriter>::printTemplateArgList(
 
 template <class ATDWriter>
 void NamePrinter<ATDWriter>::printDeclName(const NamedDecl &D) {
+  SmallVector<std::string, 8> Name;
+  getDeclName(D, Name);
+  ArrayScope aScope(OF, Name.size());
+  for (const std::string &Component : Name) {
+    OF.emitString(Component);
+  }
+}
+
+template <class ATDWriter>
+void NamePrinter<ATDWriter>::getDeclName(const NamedDecl &D,
+                                         SmallVectorImpl<std::string> &Name) {
   const DeclContext *Ctx = D.getDeclContext();
   SmallVector<const NamedDecl *, 8> Contexts;
   Contexts.push_back(&D);
@@ -174,35 +188,35 @@ void NamePrinter<ATDWriter>::printDeclName(const NamedDecl &D) {
     Ctx = Ctx->getParent();
   }
 
-  ArrayScope aScope(OF, Contexts.size());
   // dump list in reverse
   for (const Decl *Ctx : Contexts) {
-    ConstDeclVisitor<NamePrinter<ATDWriter>>::Visit(Ctx);
+    Name.push_back(
+        ConstDeclVisitor<NamePrinter<ATDWriter>, std::string>::Visit(Ctx));
   }
 }
 
 template <class ATDWriter>
-void NamePrinter<ATDWriter>::VisitNamedDecl(const NamedDecl *D) {
-  OF.emitString(D->getNameAsString());
+std::string NamePrinter<ATDWriter>::VisitNamedDecl(const NamedDecl *D) {
+  return D->getNameAsString();
 }
 
 template <class ATDWriter>
-void NamePrinter<ATDWriter>::VisitNamespaceDecl(const NamespaceDecl *ND) {
+std::string NamePrinter<ATDWriter>::VisitNamespaceDecl(
+    const NamespaceDecl *ND) {
   if (ND->isAnonymousNamespace()) {
     PresumedLoc PLoc = SM.getPresumedLoc(ND->getLocation());
     std::string file = "invalid_loc";
     if (PLoc.isValid()) {
       file = PLoc.getFilename();
     }
-    OF.emitString("anonymous_namespace_" + file);
-  } else {
-    // for non-anonymous namespaces, fallback to normal behavior
-    VisitNamedDecl(ND);
+    return "anonymous_namespace_" + file;
   }
+  // for non-anonymous namespaces, fallback to normal behavior
+  return VisitNamedDecl(ND);
 }
 
 template <class ATDWriter>
-void NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
+std::string NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
   // heavily inspired by clang's TypePrinter::printTag() function
   SmallString<64> Buf;
   llvm::raw_svector_ostream StrOS(Buf);
@@ -229,11 +243,11 @@ void NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
     Args = TemplateArgs.asArray();
     printTemplateArgList(StrOS, *D, Args);
   }
-  OF.emitString(StrOS.str().str());
+  return StrOS.str().str();
 }
 
 template <class ATDWriter>
-void NamePrinter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *FD) {
+std::string NamePrinter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *FD) {
   std::string template_str = "";
   // add instantiated template arguments for readability
   if (const TemplateArgumentList *TemplateArgs =
@@ -243,7 +257,7 @@ void NamePrinter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *FD) {
     printTemplateArgList(StrOS, *FD, TemplateArgs->asArray());
     template_str = StrOS.str().str();
   }
-  OF.emitString(FD->getNameAsString() + template_str);
+  return FD->getNameAsString() + template_str;
 }
 
 template <class ATDWriter>

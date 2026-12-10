@@ -82,6 +82,16 @@ let is_objc_extension translation_unit_context =
 
 
 let get_var_name_mangled decl_info name_info var_decl_info =
+  let name_info =
+    match var_decl_info.Clang_ast_t.vdi_first_decl_qual_name with
+    | Some ni_qual_name ->
+        (* a global private to the unit that is redeclared under another name, e.g. declared in
+           the anonymous namespace of a header and defined in that of the source file, is one
+           variable: every declaration takes the name of the first one *)
+        {name_info with Clang_ast_t.ni_qual_name}
+    | None ->
+        name_info
+  in
   let clang_name = CAst_utils.get_qualified_name name_info |> QualifiedCppName.to_qual_string in
   let param_idx_opt = var_decl_info.Clang_ast_t.vdi_parm_index_in_function in
   let name_string =

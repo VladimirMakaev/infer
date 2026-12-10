@@ -50,12 +50,16 @@ let var_decl_info ~is_global =
   ; vdi_is_extern= false
   ; vdi_is_static_local= false
   ; vdi_is_static_data_member= false
+  ; vdi_is_thread_local= false
   ; vdi_is_constexpr= false
   ; vdi_is_init_ice= false
   ; vdi_is_init_expr_cxx11_constant= false
   ; vdi_init_expr= None
   ; vdi_parm_index_in_function= None
-  ; vdi_is_static= false }
+  ; vdi_is_static= false
+  ; vdi_mangled_name= None
+  ; vdi_has_internal_linkage= false
+  ; vdi_first_decl_qual_name= None }
 
 
 let stmt_info pointer =

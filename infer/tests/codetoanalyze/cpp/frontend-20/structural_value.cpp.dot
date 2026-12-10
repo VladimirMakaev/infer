@@ -11,17 +11,17 @@ digraph cfg {
 	
 
 	 "__infer_globals_initializer_data.3e3ec783a5a9d159_3" -> "__infer_globals_initializer_data.3e3ec783a5a9d159_2" ;
-"__infer_globals_initializer_varia.e1fac122c7db5dba_1" [label="1: Start __infer_globals_initializer_variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>\nFormals: \nLocals:  \n  " color=yellow style=filled]
+"__infer_globals_initializer_varia.1c03345ada7d4ab3_1" [label="1: Start __infer_globals_initializer_variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>\nFormals: \nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "__infer_globals_initializer_varia.e1fac122c7db5dba_1" -> "__infer_globals_initializer_varia.e1fac122c7db5dba_3" ;
-"__infer_globals_initializer_varia.e1fac122c7db5dba_2" [label="2: Exit __infer_globals_initializer_variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})> \n  " color=yellow style=filled]
+	 "__infer_globals_initializer_varia.1c03345ada7d4ab3_1" -> "__infer_globals_initializer_varia.1c03345ada7d4ab3_3" ;
+"__infer_globals_initializer_varia.1c03345ada7d4ab3_2" [label="2: Exit __infer_globals_initializer_variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})> \n  " color=yellow style=filled]
 	
 
-"__infer_globals_initializer_varia.e1fac122c7db5dba_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/structural_value.cpp|ice>$variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>:int); [line 46, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/structural_value.cpp|ice>$variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>:int=7 [line 46, column 1]\n " shape="box"]
+"__infer_globals_initializer_varia.1c03345ada7d4ab3_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/structural_value.cpp|ice>$variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>:int); [line 46, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/structural_value.cpp|ice>$variable_template<StructuralValue(double,5:_ZTSd3{64:16:40091EB851EB851F})>:int=7 [line 46, column 1]\n " shape="box"]
 	
 
-	 "__infer_globals_initializer_varia.e1fac122c7db5dba_3" -> "__infer_globals_initializer_varia.e1fac122c7db5dba_2" ;
+	 "__infer_globals_initializer_varia.1c03345ada7d4ab3_3" -> "__infer_globals_initializer_varia.1c03345ada7d4ab3_2" ;
 "adjacent_value_ok#183689625068635.cd45ee212db3a56c_1" [label="1: Start adjacent_value_ok\nFormals:  value:DoubleValue<StructuralValue(double,5:_ZTSd3{64:16:3FF0000000000001})>*\nLocals:  \n  " color=yellow style=filled]
 	
 

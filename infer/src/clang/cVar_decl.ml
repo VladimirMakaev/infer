@@ -15,8 +15,22 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
   let name_string, simple_name =
     CGeneral_utils.get_var_name_mangled decl_info named_decl_info var_decl_info
   in
+  let is_static_global =
+    var_decl_info.Clang_ast_t.vdi_is_global
+    (* only top-level declarations really have file scope, static field members have a global scope
+       *)
+    && (not var_decl_info.Clang_ast_t.vdi_is_static_data_member)
+    (* a global with internal linkage, e.g. a namespace-scope [const] or a member of an anonymous
+       namespace, is private to its translation unit like an explicit [static] one *)
+    && ( var_decl_info.Clang_ast_t.vdi_is_static
+       || var_decl_info.Clang_ast_t.vdi_has_internal_linkage )
+  in
   let translation_unit =
     match Clang_ast_t.(var_decl_info.vdi_is_extern, var_decl_info.vdi_init_expr) with
+    | _ when is_static_global ->
+        (* every declaration of an object private to this unit names the unit's own object, an
+           [extern] one too, so that a use before the definition finds its initializer *)
+        Some source_file
     | true, None ->
         None
     | _, None when var_decl_info.Clang_ast_t.vdi_is_static_data_member ->
@@ -32,13 +46,6 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
   let is_constexpr = var_decl_info.Clang_ast_t.vdi_is_constexpr in
   let is_ice = var_decl_info.Clang_ast_t.vdi_is_init_ice in
   let is_pod = CGeneral_utils.is_type_pod qt in
-  let is_static_global =
-    var_decl_info.Clang_ast_t.vdi_is_global
-    (* only top-level declarations really have file scope, static field members have a global scope
-       *)
-    && (not var_decl_info.Clang_ast_t.vdi_is_static_data_member)
-    && var_decl_info.Clang_ast_t.vdi_is_static
-  in
   let is_const = qt.Clang_ast_t.qt_is_const in
   let is_volatile = qt.Clang_ast_t.qt_is_volatile in
   let is_weak =
@@ -55,7 +62,11 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
   let template_args =
     match template_args_opt with
     | Some template_args ->
-        Typ.Template {mangled= None; args= CType_decl.get_template_args tenv template_args}
+        (* the mangled name tells apart instantiations whose arguments translate alike, e.g. two
+           enums *)
+        Typ.Template
+          { mangled= var_decl_info.Clang_ast_t.vdi_mangled_name
+          ; args= CType_decl.get_template_args tenv template_args }
     | None ->
         Typ.NoTemplate
   in

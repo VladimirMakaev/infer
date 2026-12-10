@@ -70,7 +70,10 @@ let default_var_decl_info =
   ; vdi_is_init_ice= false
   ; vdi_init_expr= None
   ; vdi_is_init_expr_cxx11_constant= false
-  ; vdi_parm_index_in_function= None }
+  ; vdi_parm_index_in_function= None
+  ; vdi_mangled_name= None
+  ; vdi_has_internal_linkage= false
+  ; vdi_first_decl_qual_name= None }
 
 
 let create_named_decl_info name = {Clang_ast_t.ni_name= name; ni_qual_name= [name]}
