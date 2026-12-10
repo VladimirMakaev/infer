@@ -38,6 +38,18 @@ val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list ->
     no-argument [lock] and [unlock] methods, for a tracked guard with an empty lock-state summary.
     Other ordinary annotated methods keep their body semantics. *)
 
+val get_unmodelled_mutex_guard : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect option
+(** For a call to a guard method of a [folly::LockedPtr] whose [Synchronized] mutex has no lock
+    model, which [get_lock_effect] does not treat as a guard: the effect of the built-in guard, when
+    a constructor of that [folly::LockedPtr] class keeps a lock on every path that returns (see
+    [constructor_retains_lock]). [None] otherwise, including when the mutex's lock is not defined.
+*)
+
+val constructor_retains_lock : Procname.t -> bool
+(** Whether the procedure holds more locks on every path that returns than on entry, following the
+    bodies of the callees it actually calls; a successful try-lock counts on the branch where it
+    succeeded, and a callee without a body leaves the locks alone. *)
+
 val is_guard_type : Tenv.t -> Typ.name -> bool
 (** A built-in scope guard or a class annotated [scoped_lockable]. Uses the same built-in list and
     unmodelled-mutex exclusion as guard construction. This says nothing about an instance's state.

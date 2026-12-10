@@ -698,9 +698,29 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
                 do_call ~ignore_lock_state:true analysis_data lhs callee actuals loc astate
               in
               Domain.add_guard ~acquire_now:true ~procname ~loc tenv astate obj [lock]
-          | None, None ->
-              do_call ~release_held_locks:is_constructor analysis_data lhs callee actuals loc astate
-          )
+          | None, None -> (
+              (* A [folly::LockedPtr] over a mutex without a lock model whose constructor keeps a
+                 lock on every path that returns, which its summary does not show when the lock was
+                 taken by a successful try-lock. Keep the callee's own lock order edges, and hold the
+                 guard's lock while the guard lives. *)
+              let retained_guard_lock =
+                match ConcurrencyModels.get_unmodelled_mutex_guard tenv callee actuals with
+                | Some (ConcurrencyModels.GuardConstruct {locks= [lock]; acquire_now= true; _})
+                  when is_constructor && destructor_releases_one_lock obj
+                       && ConcurrencyModels.constructor_retains_lock callee ->
+                    Domain.Lock.make_normalised tenv formals lock
+                | _ ->
+                    None
+              in
+              match retained_guard_lock with
+              | Some lock ->
+                  let astate =
+                    do_call ~ignore_lock_state:true analysis_data lhs callee actuals loc astate
+                  in
+                  Domain.add_guard ~acquire_now:true ~procname ~loc tenv astate obj [lock]
+              | None ->
+                  do_call ~release_held_locks:is_constructor analysis_data lhs callee actuals loc
+                    astate ) )
       | _ ->
           do_call analysis_data lhs callee actuals loc astate )
 

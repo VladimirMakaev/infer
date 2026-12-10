@@ -112,6 +112,10 @@ module Clang : sig
   val lock_type_recursion : QualifiedCppName.t -> bool option
 
   val is_guard_type : Typ.name -> bool
+
+  val get_unmodelled_mutex_guard : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect option
+
+  val constructor_retains_lock : Procname.t -> bool
 end = struct
   type lock_model =
     { classname: string [@default ""]
@@ -332,25 +336,25 @@ end = struct
 
   (** [folly::LockedPtr] is a guard for a [folly::Synchronized] whatever its mutex, but a
       [Synchronized] whose mutex provides no mutual exclusion locks nothing, so treating it as a
-      lock makes the data it guards look protected. Take the effect from the mutex instead: keep the
-      built-in guard only when the mutex is a type we have a lock model for, and otherwise leave the
-      call to the constructor and destructor summaries, which is how a guard that is not built in is
-      handled anyway. The mutex is the second template argument of the [Synchronized] the guard is
-      instantiated with; when it cannot be read, keep the guard. *)
-  let is_locked_ptr_type_of_unmodelled_mutex typename =
-    let mutex_is_unmodelled (mutex : Typ.name) =
-      match mutex with
-      | CppClass {name} | CStruct name | CUnion name ->
-          not (is_known_lock_type name)
-      | _ ->
-          false
-    in
-    match (typename : Typ.name) with
-    | CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct sync} :: _}}
-      when String.equal (QualifiedCppName.to_qual_string name) "folly::LockedPtr" -> (
+      lock makes the data it guards look protected. So the built-in guard is kept here only when the
+      mutex is a type we have a lock model for. For any other mutex, a checker may still take the
+      guard when the guard's constructor provably keeps a lock, see [get_unmodelled_mutex_guard].
+      The mutex is the second template argument of the [Synchronized] the guard is instantiated
+      with; when it cannot be read, keep the guard. *)
+  let is_locked_ptr_type_of_unmodelled_mutex =
+    let locked_ptr = QualifiedCppName.Match.of_fuzzy_qual_names ["folly::LockedPtr"] in
+    function
+    | Typ.CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct sync} :: _}}
+      when ( match QualifiedCppName.extract_last name with
+             | Some ("LockedPtr", _) ->
+                 true
+             | _ ->
+                 false )
+           && QualifiedCppName.Match.match_qualifiers locked_ptr name -> (
       match Typ.Name.get_template_spec_info sync with
-      | Some (Template {args= _ :: TType {desc= Tstruct mutex} :: _}) ->
-          mutex_is_unmodelled mutex
+      | Some (Template {args= _ :: TType {desc= Tstruct (CppClass {name= mutex})} :: _})
+      | Some (Template {args= _ :: TType {desc= Tstruct (CStruct mutex | CUnion mutex)} :: _}) ->
+          not (is_known_lock_type mutex)
       | _ ->
           false )
     | _ ->
@@ -580,6 +584,22 @@ end = struct
     else NoEffect
 
 
+  (* the effect of a method of a built-in guard class, [None] for any other method *)
+  let get_builtin_guard_lock_effect pname actuals =
+    if is_guard_constructor pname then
+      Some
+        ( match actuals with
+        | [guard; from] when guard_moved_from guard from ->
+            GuardTransfer {guard; from}
+        | _ ->
+            make_guard_construct pname actuals )
+    else if is_guard_lock pname then Some (make_guard_lock pname actuals)
+    else if is_guard_unlock pname then Some (make_guard_unlock pname actuals)
+    else if is_guard_destructor pname then Some (make_guard_destructor pname actuals)
+    else if is_guard_trylock pname then Some (make_guard_trylock pname actuals)
+    else None
+
+
   let get_lock_effect pname actuals =
     let fst_arg = match actuals with x :: _ -> [x] | _ -> [] in
     if is_std_lock pname then make_lock pname actuals
@@ -589,17 +609,208 @@ end = struct
     else if is_zero_trylock pname then make_zero_trylock pname fst_arg
     else if is_locked_ptr_of_unmodelled_mutex pname then get_capability_lock_effect pname actuals
     else if is_scoped_lock_constructor pname then make_scoped_lock_construct actuals
-    else if is_guard_constructor pname then
-      match actuals with
-      | [guard; from] when guard_moved_from guard from ->
-          GuardTransfer {guard; from}
+    else
+      match get_builtin_guard_lock_effect pname actuals with
+      | Some lock_effect ->
+          lock_effect
+      | None ->
+          get_capability_lock_effect pname actuals
+
+
+  (** How many more locks a procedure holds when it returns than on entry, on EVERY path that
+      returns: [None] when no path returns. A successful try-lock counts on the branch where it
+      succeeded, defined callees are followed through their bodies, and a call without a body is
+      assumed to leave the locks alone. So a lock taken on only one path, or taken and released
+      again, is not retained. *)
+  module Retained = struct
+    (** [tries]: the variables that hold the result of a try-lock, with whether a non-zero value
+        means that the lock was taken *)
+    type state = {held: int; tries: (Var.t * bool) list}
+
+    let max_depth = 10
+
+    let bound n = Int.max (-5) (Int.min 5 n)
+
+    let join (lhs : state option) (rhs : state option) =
+      match (lhs, rhs) with
+      | None, state | state, None ->
+          state
+      | Some lhs, Some rhs ->
+          let in_rhs (var, on_nonzero) =
+            List.exists rhs.tries ~f:(fun (var', on_nonzero') ->
+                Var.equal var var' && Bool.equal on_nonzero on_nonzero' )
+          in
+          Some {held= Int.min lhs.held rhs.held; tries= List.filter lhs.tries ~f:in_rhs}
+
+
+    (* a join only shrinks [tries], so its length tells whether it changed *)
+    let equal_state (lhs : state) (rhs : state) =
+      Int.equal lhs.held rhs.held && Int.equal (List.length lhs.tries) (List.length rhs.tries)
+
+
+    (* if [cond] being true says whether a try-lock succeeded: its variable and the answer *)
+    let rec try_outcome tries (cond : Exp.t) =
+      let negate = Option.map ~f:(fun (var, taken) -> (var, not taken)) in
+      let is_zero = function Exp.Const (Const.Cint n) -> IntLit.iszero n | _ -> false in
+      let compared_to_zero lhs rhs =
+        if is_zero rhs then Some lhs else if is_zero lhs then Some rhs else None
+      in
+      match cond with
+      | Exp.Var id ->
+          let var = Var.of_id id in
+          List.Assoc.find tries ~equal:Var.equal var |> Option.map ~f:(fun taken -> (var, taken))
+      | Exp.Cast (_, cond) ->
+          try_outcome tries cond
+      | Exp.UnOp (Unop.LNot, cond, _) ->
+          negate (try_outcome tries cond)
+      | Exp.BinOp (Binop.Ne, lhs, rhs) ->
+          compared_to_zero lhs rhs |> Option.bind ~f:(try_outcome tries)
+      | Exp.BinOp (Binop.Eq, lhs, rhs) ->
+          compared_to_zero lhs rhs |> Option.bind ~f:(try_outcome tries) |> negate
       | _ ->
-          make_guard_construct pname actuals
-    else if is_guard_lock pname then make_guard_lock pname actuals
-    else if is_guard_unlock pname then make_guard_unlock pname actuals
-    else if is_guard_destructor pname then make_guard_destructor pname actuals
-    else if is_guard_trylock pname then make_guard_trylock pname actuals
-    else get_capability_lock_effect pname actuals
+          None
+
+
+    let memo : int option Procname.Hash.t = Procname.Hash.create 16
+
+    let rec at_exit depth pname =
+      match Procname.Hash.find_opt memo pname with
+      | Some result ->
+          result
+      | None ->
+          (* a recursive call is assumed to leave the locks alone *)
+          Procname.Hash.replace memo pname (Some 0) ;
+          let result =
+            match Procdesc.load pname with
+            | Some proc_desc when Procdesc.is_defined proc_desc && depth < max_depth ->
+                analyze depth proc_desc
+            | _ ->
+                Some 0
+          in
+          Procname.Hash.replace memo pname result ;
+          result
+
+
+    and analyze depth proc_desc =
+      (* the guards constructed in this body, with the number of locks each was given *)
+      let guards = ref [] in
+      let exec_instr (state : state option) (instr : Sil.instr) =
+        match (state, instr) with
+        | None, _ ->
+            None
+        | Some state, Sil.Call ((ret, _), Exp.Const (Const.Cfun callee), actuals, _, _) -> (
+            let actuals =
+              List.map actuals ~f:(fun (exp, typ) ->
+                  HilExp.of_sil ~include_array_indexes:false
+                    ~f_resolve_id:(fun _ -> None)
+                    ~add_deref:false exp typ )
+            in
+            let add n = Some {state with held= bound (state.held + n)} in
+            let try_lock on_nonzero =
+              Some {state with tries= (Var.of_id ret, on_nonzero) :: state.tries}
+            in
+            match get_lock_effect callee actuals with
+            | Lock locks ->
+                add (Int.max 1 (List.length locks))
+            | Unlock locks ->
+                add (-Int.max 1 (List.length locks))
+            | GuardConstruct {guard; locks; acquire_now} ->
+                guards := (guard, List.length locks) :: !guards ;
+                if acquire_now then add (List.length locks) else Some state
+            | GuardLock _ ->
+                add 1
+            | GuardUnlock _ ->
+                add (-1)
+            | GuardDestroy guard ->
+                List.find_map !guards ~f:(fun (constructed, n) ->
+                    Option.some_if (HilExp.equal constructed guard) n )
+                |> Option.value ~default:1 |> Int.neg |> add
+            | GuardTransfer _ ->
+                Some state
+            | LockedIfTrue _ | GuardLockedIfTrue _ ->
+                try_lock true
+            | LockedIfZero _ ->
+                try_lock false
+            | NoEffect ->
+                at_exit (depth + 1) callee |> Option.bind ~f:add )
+        | Some state, Sil.Prune (cond, _, _, _) -> (
+          match try_outcome state.tries cond with
+          | Some (var, taken) ->
+              let tries = List.filter state.tries ~f:(fun (var', _) -> not (Var.equal var var')) in
+              Some {held= (if taken then bound (state.held + 1) else state.held); tries}
+          | None ->
+              Some state )
+        | Some state, Sil.Store {e1= Exp.Lvar pvar; e2= Exp.Var id} -> (
+          match List.Assoc.find state.tries ~equal:Var.equal (Var.of_id id) with
+          | Some on_nonzero ->
+              Some {state with tries= (Var.of_pvar pvar, on_nonzero) :: state.tries}
+          | None ->
+              Some state )
+        | Some state, Sil.Load {id; e= Exp.Lvar pvar} -> (
+          match List.Assoc.find state.tries ~equal:Var.equal (Var.of_pvar pvar) with
+          | Some on_nonzero ->
+              Some {state with tries= (Var.of_id id, on_nonzero) :: state.tries}
+          | None ->
+              Some state )
+        | Some _, _ ->
+            state
+      in
+      let start = Procdesc.get_start_node proc_desc in
+      let inputs =
+        ref (Procdesc.IdMap.singleton (Procdesc.Node.get_id start) {held= 0; tries= []})
+      in
+      let work = Queue.create () in
+      Queue.enqueue work start ;
+      let rec fixpoint () =
+        match Queue.dequeue work with
+        | None ->
+            ()
+        | Some node ->
+            let input = Procdesc.IdMap.find_opt (Procdesc.Node.get_id node) !inputs in
+            let output = Instrs.fold (Procdesc.Node.get_instrs node) ~init:input ~f:exec_instr in
+            if Option.is_some output then
+              List.iter (Procdesc.Node.get_succs node) ~f:(fun succ ->
+                  let id = Procdesc.Node.get_id succ in
+                  let old = Procdesc.IdMap.find_opt id !inputs in
+                  match join old output with
+                  | Some joined when not (Option.equal equal_state old (Some joined)) ->
+                      inputs := Procdesc.IdMap.add id joined !inputs ;
+                      Queue.enqueue work succ
+                  | _ ->
+                      () ) ;
+            fixpoint ()
+      in
+      fixpoint () ;
+      Procdesc.IdMap.find_opt (Procdesc.Node.get_id (Procdesc.get_exit_node proc_desc)) !inputs
+      |> Option.map ~f:(fun {held} -> held)
+  end
+
+  let constructor_retains_lock ctor =
+    match Retained.at_exit 0 ctor with Some held -> held > 0 | None -> false
+
+
+  (* whether a constructor of the [folly::LockedPtr] class keeps a lock on every return *)
+  let locked_ptr_retains_lock =
+    let memo : bool Typ.Name.Hash.t = Typ.Name.Hash.create 16 in
+    fun tenv class_name ->
+      match Typ.Name.Hash.find_opt memo class_name with
+      | Some retains ->
+          retains
+      | None ->
+          let retains =
+            List.exists (Tenv.find_cpp_constructor tenv class_name) ~f:constructor_retains_lock
+          in
+          Typ.Name.Hash.replace memo class_name retains ;
+          retains
+
+
+  let get_unmodelled_mutex_guard tenv pname actuals =
+    match Procname.get_class_type_name pname with
+    | Some class_name when is_locked_ptr_type_of_unmodelled_mutex class_name ->
+        get_builtin_guard_lock_effect pname actuals
+        |> Option.filter ~f:(fun _ -> locked_ptr_retains_lock tenv class_name)
+    | _ ->
+        None
 end
 
 module Java : sig
@@ -830,6 +1041,16 @@ let runs_on_ui_thread tenv pname =
 
 
 let get_scoped_capability_lock_effect = Clang.get_scoped_capability_lock_effect
+
+let get_unmodelled_mutex_guard tenv pname actuals =
+  match pname with
+  | Procname.ObjC_Cpp _ ->
+      Clang.get_unmodelled_mutex_guard tenv pname actuals
+  | _ ->
+      None
+
+
+let constructor_retains_lock = Clang.constructor_retains_lock
 
 let is_guard_type tenv typename =
   Clang.is_guard_type typename

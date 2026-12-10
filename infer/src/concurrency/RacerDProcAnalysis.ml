@@ -707,9 +707,23 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
+  (* A [folly::LockedPtr] over a mutex without a lock model is not a built-in guard, and RacerD does
+     not analyse [folly::LockedPtr], so nothing else would acquire its lock. Keep the guard when its
+     constructor provably keeps a lock on every path that returns, so that a real mutex behind a
+     wrapper class still protects. A mutex that locks on some paths only, takes and releases a lock,
+     does nothing, or whose lock is not defined, protects nothing: the data stays unprotected. *)
+  let get_lock_effect_keeping_real_mutex_guard tenv callee_pname actuals =
+    match ConcurrencyModels.get_lock_effect callee_pname actuals with
+    | NoEffect ->
+        ConcurrencyModels.get_unmodelled_mutex_guard tenv callee_pname actuals
+        |> Option.value ~default:ConcurrencyModels.NoEffect
+    | lock_effect ->
+        lock_effect
+
+
   let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
       callee_pname actuals loc (astate : Domain.t) =
-    let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
+    let lock_effect = get_lock_effect_keeping_real_mutex_guard tenv callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
     let astate =
