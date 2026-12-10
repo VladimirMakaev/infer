@@ -1174,7 +1174,9 @@ module ReportMap : sig
 
   val add_regex_op : report_add_t
 
-  val add_starvation : report_add_t
+  val add_starvation : ?contention:Domain.Lock.t * Domain.Event.t -> report_add_t
+  (** [contention] is, for a report on lock contention, the lock the UI thread takes and the event
+      of the other thread, holding that lock, that the message names *)
 
   val add_lock_on_ui_thread : report_add_t
 
@@ -1189,6 +1191,7 @@ end = struct
   type report_t =
     { issue_type: IssueType.t
     ; pname: Procname.t
+    ; contention: (Domain.Lock.t * Domain.Event.t) option  (** see [add_starvation] *)
     ; depth: int
     ; ltr: Errlog.loc_trace
     ; message: string
@@ -1211,11 +1214,13 @@ end = struct
 
   let empty : t = LocsMap.empty
 
-  let add_with_canonical tenv pattrs ?canonical locs ltr message issue_type loc_map =
+  let add_with_canonical tenv pattrs ?canonical ?contention locs ltr message issue_type loc_map =
     if Reporting.is_suppressed tenv pattrs issue_type then loc_map
     else
       let pname = ProcAttributes.get_proc_name pattrs in
-      let report = {issue_type; pname; ltr; message; depth= -List.length ltr; canonical} in
+      let report =
+        {issue_type; pname; ltr; message; contention; depth= -List.length ltr; canonical}
+      in
       LocsMap.update locs
         (fun issue_map_opt ->
           let issue_map = Option.value issue_map_opt ~default:IssueType.Map.empty in
@@ -1245,8 +1250,8 @@ end = struct
     add tenv pattrs locs ltr message IssueType.regex_op_on_ui_thread map
 
 
-  let add_starvation tenv pattrs locs ltr message map =
-    add tenv pattrs locs ltr message IssueType.starvation map
+  let add_starvation ?contention tenv pattrs locs ltr message map =
+    add_with_canonical tenv pattrs ?contention locs ltr message IssueType.starvation map
 
 
   let add_strict_mode_violation tenv pattrs locs ltr message map =
@@ -1293,6 +1298,27 @@ end = struct
       | result ->
           result
     in
+    (* A lock-contention report names the call the other thread makes holding the lock, so the
+       reports at one location can name different calls. If the chosen one names a regular
+       expression operation, name instead a binder transaction made under the same lock, the one
+       the UI thread takes: both happen whenever their call runs, and the transaction waits for
+       another process. Other waits are modelled from the call alone, and may not wait at all (for
+       a latch already counted down, say), so they are not preferred; nor is a report on another
+       lock, taken at the same place. *)
+    let prefer_transaction_under_same_lock reports chosen =
+      match chosen.contention with
+      | Some (ui_lock, Domain.Event.RegexOp _) ->
+          List.filter reports ~f:(fun report ->
+              match report.contention with
+              | Some (lock, Domain.Event.Ipc _) ->
+                  Domain.Lock.equal lock ui_lock
+              | _ ->
+                  false )
+          |> List.max_elt ~compare:compare_reports
+          |> Option.value ~default:chosen
+      | _ ->
+          chosen
+    in
     let log_reports loc issue_map issue_log issue =
       let reports = IssueType.Map.find_opt issue issue_map |> Option.value ~default:[] in
       if Config.deduplicate then
@@ -1303,7 +1329,9 @@ end = struct
           | [report] ->
               Some report
           | reports ->
-              List.max_elt ~compare:compare_reports reports |> Option.map ~f:mk_deduped_report
+              List.max_elt ~compare:compare_reports reports
+              |> Option.map ~f:(prefer_transaction_under_same_lock reports)
+              |> Option.map ~f:mk_deduped_report
         in
         Option.fold rep_opt ~init:issue_log ~f:(log_report loc)
       else List.fold reports ~init:issue_log ~f:(log_report loc)
@@ -1651,7 +1679,8 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
               pname_pp pname Lock.pp_locks lock Event.describe event
           in
           let ltr, locs = make_trace_and_locs () in
-          ReportMap.add_starvation tenv pattrs locs ltr error_message report_map
+          ReportMap.add_starvation ~contention:(lock, event) tenv pattrs locs ltr error_message
+            report_map
       | MonitorWait {lock= monitor_lock}
         when should_report_starvation
              (* waiting releases only the monitor, so [lock] must be one of the other locks held *)
@@ -1667,7 +1696,9 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
               pname_pp pname Lock.pp_locks lock Event.describe other_pair.CriticalPair.elem.event
           in
           let ltr, locs = make_trace_and_locs () in
-          ReportMap.add_starvation tenv pattrs locs ltr error_message report_map
+          ReportMap.add_starvation
+            ~contention:(lock, other_pair.CriticalPair.elem.event)
+            tenv pattrs locs ltr error_message report_map
       | LockAcquire _ -> (
         match CriticalPair.may_deadlock tenv ~lhs:pair ~lhs_lock:lock ~rhs:other_pair with
         | Some other_lock
