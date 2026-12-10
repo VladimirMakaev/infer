@@ -240,6 +240,10 @@ val absval_of_int : t -> IntLit.t -> t * Var.t
 
 val absval_of_string : t -> string -> t * Var.t
 
+val absval_of_procname : t -> Procname.t -> t * Var.t
+(** the same for the address of a function, so that all the evaluations of the address of a given
+    function are the same value *)
+
 type term
 
 val explain_as_term : t -> Var.t -> term option

@@ -171,6 +171,12 @@ let absval_of_string astate s =
   (astate, v)
 
 
+let absval_of_procname astate proc_name =
+  let phi, v = Formula.absval_of_procname astate.AbductiveDomain.path_condition proc_name in
+  let astate = AbductiveDomain.set_path_condition phi astate in
+  (astate, v)
+
+
 let as_constant_q astate v = Formula.as_constant_q astate.AbductiveDomain.path_condition v
 
 let as_constant_string astate v = Formula.as_constant_string astate.AbductiveDomain.path_condition v

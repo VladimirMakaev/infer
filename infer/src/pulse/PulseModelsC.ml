@@ -152,11 +152,7 @@ let custom_realloc pointer size data astate =
 
 
 let c_function_of_ptr function_ptr astate =
-  match PulseArithmetic.get_dynamic_type (ValueOrigin.value function_ptr) astate with
-  | Some {typ= {desc= Typ.Tstruct (Typ.CFunction csig)}} ->
-      Some (Procname.C csig)
-  | _ ->
-      None
+  PulseOperations.get_function_of_address (ValueOrigin.value function_ptr) astate
 
 
 (** the types of the formals of the callee when the function pointer type gives them: the types of

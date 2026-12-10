@@ -252,6 +252,11 @@ let eval_const_shallow atom =
       String.equal s1 s2 |> some_eval_result_of_bool
   | NotEqual (String s1, String s2) ->
       (not (String.equal s1 s2)) |> some_eval_result_of_bool
+  | Equal (Procname p1, Procname p2) ->
+      (* distinct functions have distinct addresses *)
+      Procname.equal p1 p2 |> some_eval_result_of_bool
+  | NotEqual (Procname p1, Procname p2) ->
+      (not (Procname.equal p1 p2)) |> some_eval_result_of_bool
   | _ -> (
     match get_terms atom with
     | Linear l, Const q ->

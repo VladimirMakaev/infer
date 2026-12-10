@@ -1346,6 +1346,19 @@ let absval_of_string formula s =
       (formula, v)
 
 
+let absval_of_procname formula proc_name =
+  match Formula.get_term_eq formula.phi (Term.Procname proc_name) with
+  | Some v ->
+      (formula, v)
+  | None ->
+      let v = Var.mk_fresh () in
+      let formula =
+        and_equal (AbstractValueOperand v) (ConstOperand (Cfun proc_name)) formula
+        |> assert_sat |> fst
+      in
+      (formula, v)
+
+
 type term = Term.t
 
 let explain_as_term formula x =

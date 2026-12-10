@@ -29,7 +29,7 @@ let create () = TypenameHash.create 1000
 let mk_struct tenv ?default ?fields ?statics ?methods ?exported_objc_methods ?supers ?objc_protocols
     ?annots ?class_info ?dummy ?source_file name =
   match name with
-  | Typ.ObjcBlock _ | Typ.CFunction _ ->
+  | Typ.ObjcBlock _ | Typ.CFunction _ | Typ.CppStaticMethod _ ->
       L.die InternalError "%a is not allowed as a key in the tenv" Typ.Name.pp name
   | _ ->
       let struct_typ =
@@ -540,7 +540,7 @@ let resolve_method ?(is_virtual = false) ~method_exists tenv class_name proc_nam
               | ObjcClass _ ->
                   (* multiple inheritance impossible, but recursive calls will throw away protocols *)
                   supers
-              | ObjcProtocol _ | ObjcBlock _ | CFunction _ | SwiftClosure _ ->
+              | ObjcProtocol _ | ObjcBlock _ | CFunction _ | CppStaticMethod _ | SwiftClosure _ ->
                   []
               | PythonClass _ ->
                   (* We currently only support single inheritance for Python so this is straightforward *)

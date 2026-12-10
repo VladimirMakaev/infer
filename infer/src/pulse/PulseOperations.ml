@@ -227,6 +227,37 @@ module Closures = struct
     (astate, closure_addr_hist)
 end
 
+(* how the address of a function is evaluated: [`Known] for a procedure with a definition, whose
+   address is a constant distinct from the address of any other function, so that calls through it
+   can be resolved; [`Unknown] for a C++ static method without one (eg declared only, or an alias
+   of another function, which may be the same function under another name): its value is left
+   unknown, as for any expression we cannot evaluate; [`Fresh] for the rest, as before. The
+   frontend evaluates a C++ method to its address only when it is static, check it anyway: a call
+   through the address passes no [this]. *)
+let function_address_kind procname =
+  let attributes = IRAttributes.load procname in
+  let is_defined = Option.exists attributes ~f:(fun attrs -> attrs.ProcAttributes.is_defined) in
+  let is_cpp_static_method =
+    Option.exists attributes ~f:(fun {ProcAttributes.clang_method_kind} ->
+        ClangMethodKind.equal clang_method_kind ClangMethodKind.CPP_CLASS )
+  in
+  match procname with
+  | Procname.C _ when is_defined ->
+      `Known
+  | Procname.ObjC_Cpp _ when is_cpp_static_method ->
+      if is_defined then `Known else `Unknown
+  | _ ->
+      `Fresh
+
+
+let get_function_of_address v astate =
+  match PulseArithmetic.get_dynamic_type v astate with
+  | Some {typ= {desc= Typ.Tstruct name}} ->
+      Procname.of_function_address_type name
+  | _ ->
+      None
+
+
 let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
 
 module ModeledField = struct
@@ -550,11 +581,20 @@ let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
   (astate, ValueOrigin.addr_hist value_origin)
 
 
-and record_closure astate (path : PathContext.t) loc procname
+and record_closure ~is_function_address astate (path : PathContext.t) loc procname
     (captured_vars : (Exp.t * CapturedVar.t) list) =
   let assign_event = ValueHistory.Assignment (loc, path.timestamp) in
-  let closure_addr, closure_hist =
-    (AbstractValue.mk_fresh (), ValueHistory.singleton assign_event)
+  let closure_hist = ValueHistory.singleton assign_event in
+  let address_kind = if is_function_address then function_address_kind procname else `Fresh in
+  let is_known_address = match address_kind with `Known -> true | `Unknown | `Fresh -> false in
+  let astate, closure_addr =
+    match address_kind with
+    | `Known ->
+        (* all the evaluations of the address are the same value, a constant distinct from the
+           address of any other function, so that comparing them takes no infeasible branch *)
+        PulseArithmetic.absval_of_procname astate procname
+    | `Unknown | `Fresh ->
+        (astate, AbstractValue.mk_fresh ())
   in
   let astate =
     match (Procname.get_class_type_name procname, procname) with
@@ -568,6 +608,13 @@ and record_closure astate (path : PathContext.t) loc procname
     | _, Procname.C csig ->
         let typ = Typ.mk (Typ.Tstruct (Typ.CFunction csig)) in
         PulseArithmetic.and_dynamic_type_is_unsafe closure_addr typ loc astate
+    | _, Procname.ObjC_Cpp _ when is_known_address -> (
+      (* as for a C function, so that calls through the address reach the method *)
+      match Procname.function_address_type procname with
+      | Some name ->
+          PulseArithmetic.and_dynamic_type_is_unsafe closure_addr (Typ.mk_struct name) loc astate
+      | None ->
+          astate )
     | _, Procname.Swift swift_procname ->
         let typ =
           Typ.mk (Typ.Tstruct (Typ.SwiftClosure (SwiftProcname.get_function_name swift_procname)))
@@ -576,7 +623,13 @@ and record_closure astate (path : PathContext.t) loc procname
     | _ ->
         astate
   in
-  let** astate = PulseArithmetic.and_positive closure_addr astate in
+  let** astate =
+    match address_kind with
+    | `Unknown ->
+        Sat (Ok astate)
+    | `Known | `Fresh ->
+        PulseArithmetic.and_positive closure_addr astate
+  in
   let store_captured_var result (exp, {CapturedVar.pvar= var; typ; capture_mode}) =
     let captured_data =
       {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
@@ -647,7 +700,9 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         astate
   | Closure {name; captured_vars} ->
       if Procname.is_cpp_lambda name || Procname.is_objc_block name || Procname.is_swift name then
-        let++ astate, v_hist = record_closure astate path location name captured_vars in
+        let++ astate, v_hist =
+          record_closure ~is_function_address:false astate path location name captured_vars
+        in
         (astate, v_hist)
       else
         let** astate, rev_captured =
@@ -669,7 +724,9 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         (astate, ValueOrigin.Unknown (v, hist))
   | Const (Cfun proc_name) ->
       (* function pointers are represented as closures with no captured variables *)
-      let++ astate, v_hist = record_closure astate path location proc_name [] in
+      let++ astate, v_hist =
+        record_closure ~is_function_address:true astate path location proc_name []
+      in
       (astate, v_hist)
   | Cast (typ, exp') ->
       let++ astate, value_origin =

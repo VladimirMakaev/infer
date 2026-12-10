@@ -46,6 +46,9 @@ module Closures : sig
   (** assert the validity of the addresses captured by the lambda *)
 end
 
+val get_function_of_address : AbstractValue.t -> t -> Procname.t option
+(** the C function or C++ static method that [v] is the address of, when its dynamic type says so *)
+
 val pulse_model_type : Typ.name
 (** Struct type name of "__infer_pulse_model" *)
 

@@ -151,6 +151,9 @@ val absval_of_int : AbductiveDomain.t -> IntLit.t -> AbductiveDomain.t * Abstrac
 
 val absval_of_string : AbductiveDomain.t -> string -> AbductiveDomain.t * AbstractValue.t
 
+val absval_of_procname : AbductiveDomain.t -> Procname.t -> AbductiveDomain.t * AbstractValue.t
+(** the value of the address of a function: the same one each time *)
+
 val as_constant_q : AbductiveDomain.t -> AbstractValue.t -> Q.t option
 
 val as_constant_string : AbductiveDomain.t -> AbstractValue.t -> string option

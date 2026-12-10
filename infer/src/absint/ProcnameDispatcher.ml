@@ -71,6 +71,9 @@ let templated_name_of_class_name class_name =
       (QualifiedCppName.of_list [bsig.name], [])
   | CFunction csig ->
       (csig.c_name, [])
+  | CppStaticMethod ssig ->
+      ( QualifiedCppName.append_qualifier (Name.qual_name ssig.s_class_name) ~qual:ssig.s_method_name
+      , [] )
   | SwiftClosure csig ->
       (QualifiedCppName.of_list [Mangled.to_string csig], [])
 

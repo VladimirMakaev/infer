@@ -582,7 +582,7 @@ let with_specialization analysis_data specialization ~f =
 
 let callable_class tenv (name : Typ.Name.t) =
   match name with
-  | Typ.CFunction _ ->
+  | Typ.CFunction _ | Typ.CppStaticMethod _ ->
       true
   | Typ.CppClass _ ->
       let spelling = Typ.Name.name name in

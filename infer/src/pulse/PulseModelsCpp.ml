@@ -956,10 +956,10 @@ module Function = struct
     in
     let<*> astate = PulseOperations.Closures.check_captured_addresses path location lambda astate in
     let callee_proc_name_opt =
-      match PulseArithmetic.get_dynamic_type lambda astate with
-      | Some {typ= {desc= Typ.Tstruct (CFunction csig)}} ->
-          Some (`CFunction (Procname.C csig))
-      | _ ->
+      match PulseOperations.get_function_of_address lambda astate with
+      | Some callee_proc_name ->
+          Some (`CFunction callee_proc_name)
+      | None ->
           call_operator_of_closure analysis_data.tenv lambda astate
           |> Option.map ~f:(fun name -> `CallOperator name)
     in
@@ -1013,13 +1013,7 @@ module Function = struct
       in
       (astate, non_disj)
     in
-    let c_function v astate =
-      match PulseArithmetic.get_dynamic_type v astate with
-      | Some {typ= {desc= Tstruct (CFunction csig)}} ->
-          Some (Procname.C csig)
-      | _ ->
-          None
-    in
+    let c_function v astate = PulseOperations.get_function_of_address v astate in
     match c_function (fst callable) astate with
     | Some callee_proc_name ->
         call callee_proc_name [] astate

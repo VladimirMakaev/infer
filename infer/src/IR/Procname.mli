@@ -212,6 +212,13 @@ val compare_name : t -> t -> int
 
 val get_class_type_name : t -> Typ.Name.t option
 
+val function_address_type : t -> Typ.Name.t option
+(** the dynamic type of the address of a C function or of a C++ method, which must be a static one:
+    [CFunction] or [CppStaticMethod]; [None] for other procedures *)
+
+val of_function_address_type : Typ.Name.t -> t option
+(** the procedure an address of dynamic type [CFunction] or [CppStaticMethod] points to *)
+
 val get_class_name : t -> string option
 
 val get_parameters : t -> Parameter.t list

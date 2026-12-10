@@ -96,6 +96,19 @@ and c_function_sig =
   {c_name: QualifiedCppName.t; c_mangled: string option; c_template_args: template_spec_info}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
+(** a C++ static method, with the fields of its procedure name *)
+and cpp_static_method_sig =
+  { s_class_name: name
+  ; s_method_name: string
+  ; s_mangled: string option
+  ; s_parameters: cpp_parameter list
+  ; s_template_args: template_spec_info }
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
+(** as in C++ procedure names, which only keep the struct a parameter points to *)
+and cpp_parameter = CppParamStruct of name | CppParamOther
+[@@deriving compare, equal, yojson_of, sexp, hash, normalize]
+
 and name =
   | CStruct of QualifiedCppName.t
   | CUnion of QualifiedCppName.t
@@ -111,6 +124,8 @@ and name =
   | SwiftClass of SwiftClassName.t
   | ObjcBlock of objc_block_sig
   | CFunction of c_function_sig
+  | CppStaticMethod of cpp_static_method_sig
+      (** like [CFunction], the dynamic type of the address of a C++ static method *)
   | SwiftClosure of Mangled.t
 [@@deriving hash, sexp, compare, equal]
 

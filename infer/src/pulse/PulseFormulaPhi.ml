@@ -1425,7 +1425,7 @@ end = struct
         (* same as above but constants ([c]) are always normalized so it's simpler *)
         let* phi, new_eqs = add_term_eq_and_solve_new_eq_opt ~fuel new_eqs t v phi in
         solve_normalized_lin_eq ~fuel new_eqs (LinArith.of_q c) (LinArith.of_var v) phi
-    | String _ ->
+    | String _ | Procname _ ->
         (* same as above for non-numeric constants *)
         let* phi = add_const_eq v t phi in
         add_term_eq_and_solve_new_eq_opt ~fuel new_eqs t v phi >>= propagate_term_eq ~fuel t v

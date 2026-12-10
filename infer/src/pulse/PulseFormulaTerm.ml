@@ -1113,12 +1113,11 @@ let get_as_const = function
 
 
 let is_non_numeric_constant = function
-  | String _ ->
+  | String _ | Procname _ ->
       true
   | Const _
   | Linear _
   | Var _
-  | Procname _
   | FunctionApplication _
   | Opaque _
   | Add _

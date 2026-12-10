@@ -873,6 +873,46 @@ let get_class_type_name t =
       None
 
 
+let function_address_type t =
+  match t with
+  | C csig ->
+      Some (Typ.CFunction csig)
+  | ObjC_Cpp {class_name; kind= CPPMethod mangled; method_name; parameters; template_args} ->
+      Some
+        (Typ.CppStaticMethod
+           { Typ.s_class_name= class_name
+           ; s_method_name= method_name
+           ; s_mangled= mangled
+           ; s_parameters=
+               List.map parameters ~f:(function
+                 | Some name ->
+                     Typ.CppParamStruct name
+                 | None ->
+                     Typ.CppParamOther )
+           ; s_template_args= template_args } )
+  | _ ->
+      None
+
+
+let of_function_address_type = function
+  | Typ.CFunction csig ->
+      Some (C csig)
+  | Typ.CppStaticMethod {s_class_name; s_method_name; s_mangled; s_parameters; s_template_args} ->
+      let parameters =
+        List.map s_parameters ~f:(function
+          | Typ.CppParamStruct name ->
+              Some name
+          | Typ.CppParamOther ->
+              None )
+      in
+      Some
+        (ObjC_Cpp
+           (ObjC_Cpp.make s_class_name s_method_name (ObjC_Cpp.CPPMethod s_mangled) s_template_args
+              parameters ) )
+  | _ ->
+      None
+
+
 let get_class_name t =
   match t with
   | Java java_pname ->

@@ -252,10 +252,13 @@ let apply_custom_deleter ~desc deleter (pointer, pointer_typ) : model =
     match deleter with
     | `Value ((value, _) as deleter) -> (
       match PulseArithmetic.get_dynamic_type value astate with
-      | Some {typ= {desc= Tstruct (CFunction csig)}} ->
-          (Some (Procname.C csig, []), astate)
-      | Some {typ= {desc= Tstruct class_name}} ->
-          (call_operator class_name deleter, astate)
+      | Some {typ= {desc= Tstruct name}} -> (
+        match Procname.of_function_address_type name with
+        | Some callee ->
+            (* a C function or a C++ static method *)
+            (Some (callee, []), astate)
+        | None ->
+            (call_operator name deleter, astate) )
       | _ ->
           (* callers may know what a function pointer coming from them points to *)
           (None, AbductiveDomain.add_need_dynamic_type_specialization value astate) )

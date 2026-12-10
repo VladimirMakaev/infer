@@ -420,6 +420,7 @@ let merge typename ~newer ~current =
   | CppClass _
   | ObjcBlock _
   | CFunction _
+  | CppStaticMethod _
   | SwiftClosure _ ->
       if not (is_dummy newer) then newer else current
   | JavaClass _ when is_dummy newer ->

@@ -715,7 +715,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let sil_loc =
       CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
     in
-    let name_info, decl_ptr, _ = CAst_utils.get_info_from_decl_ref decl_ref in
+    let name_info, decl_ptr, qual_type = CAst_utils.get_info_from_decl_ref decl_ref in
     let decl_opt = CAst_utils.get_function_decl_with_body decl_ptr in
     Option.iter ~f:(call_translation context) decl_opt ;
     let method_name = CAst_utils.get_unqualified_name name_info in
@@ -800,7 +800,28 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       | DeclRefExpr ->
           {empty_control with instrs= this_instrs}
     in
-    mk_trans_result ~is_cpp_call_virtual ~method_name:pname ?method_signature:ms_opt this_exp_typ
+    let is_undefined_weak =
+      Option.is_none decl_opt
+      && Option.exists (CAst_utils.get_decl decl_ptr) ~f:(fun decl ->
+          List.exists (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_attributes ~f:(function
+            | `WeakAttr _ ->
+                true
+            | _ ->
+                false ) )
+    in
+    let return =
+      match ms_opt with
+      | Some {CMethodSignature.method_kind= CPP_CLASS}
+        when not (is_undefined_weak || Procname.is_lambda pname) ->
+          (* a static method has no [this]: as for a function, its value is its address, which is
+             what a use other than a call reads, eg [d = &C::f]; a call takes [method_name]. The
+             address of an undefined weak method may be null, and the thunk that converting a
+             lambda returns has a placeholder body instead of the lambda's: both stay unknown. *)
+          (Exp.Const (Const.Cfun pname), CType_decl.qual_type_to_sil_type context.tenv qual_type)
+      | _ ->
+          this_exp_typ
+    in
+    mk_trans_result ~is_cpp_call_virtual ~method_name:pname ?method_signature:ms_opt return
       context_control_with_this
 
 
