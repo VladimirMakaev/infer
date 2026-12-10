@@ -1623,6 +1623,18 @@ let is_found_by_other_side tenv ~file_peers pname pair other_pname
          |> Option.is_some )
 
 
+(** Every execution of both procedures is a task of one single-thread executor, so the two pairs
+    never overlap. Their own thread states cannot say so: that comes from their callers (see
+    [StarvationExecContext]). The whole-program mode already composes tasks under the threads they
+    are scheduled on, and a pair on the UI thread keeps what it says. *)
+let run_on_one_serial_executor tenv pname (pair : Domain.CriticalPair.t) other_pname
+    (other_pair : Domain.CriticalPair.t) =
+  (not Config.starvation_whole_program)
+  && (not (Domain.CriticalPair.is_uithread pair))
+  && (not (Domain.CriticalPair.is_uithread other_pair))
+  && StarvationExecContext.same_serial_executor tenv pname other_pname
+
+
 (** report warnings possible on the parallel composition of two threads/critical pairs
     [should_report_starvation] means [pair] is on the UI thread and not on a constructor *)
 let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_starvation tenv pattrs
@@ -1675,7 +1687,8 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
                  ~found_by_other_side:(fun () ->
                    is_found_by_other_side tenv ~file_peers pname pair other_pname other_pair )
                  pair other_pair
-               && not (inversion_is_reported_by_a_callee ~pname ~other_pname pair other_pair) ->
+               && (not (inversion_is_reported_by_a_callee ~pname ~other_pname pair other_pair))
+               && not (run_on_one_serial_executor tenv pname pair other_pname other_pair) ->
             let error_message =
               Format.asprintf
                 "%a (Trace 1) and %a (Trace 2) acquire locks %a and %a in reverse orders." pname_pp

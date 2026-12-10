@@ -38,6 +38,9 @@ val is_android_background_callback : Tenv.t -> Procname.t -> bool
 val schedules_work : Tenv.t -> Procname.t -> bool
 (** call known to schedule runnable first argument to some executor/handler or subclass *)
 
+val is_serial_executor_factory : Tenv.t -> Procname.t -> bool
+(** a factory of executors that run their tasks one at a time on a single thread *)
+
 (** an instance field holding a reference to an executor may be annotated as running on UI/non-UI
     thread *)
 type scheduler_thread_constraint = ForUIThread | ForNonUIThread | ForUnknownThread

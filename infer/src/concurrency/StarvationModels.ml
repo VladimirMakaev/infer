@@ -282,6 +282,17 @@ let schedules_work =
   fun tenv pname -> matcher tenv pname []
 
 
+let is_serial_executor_factory =
+  let open MethodMatcher in
+  let matcher =
+    { default with
+      classname= "java.util.concurrent.Executors"
+    ; methods= ["newSingleThreadExecutor"; "newSingleThreadScheduledExecutor"] }
+    |> of_record
+  in
+  fun tenv pname -> matcher tenv pname []
+
+
 let schedules_first_arg_on_ui_thread =
   let open MethodMatcher in
   let matcher =
