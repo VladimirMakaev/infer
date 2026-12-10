@@ -96,6 +96,63 @@ let swap this other ~desc : model_no_non_disj =
   astate
 
 
+(** whether the pointer stored in [this] is known to be null, without reading anything new *)
+let stored_pointer_is_known_null this astate =
+  Memory.find_edge_opt (fst this) value_access astate
+  |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+  |> Option.exists ~f:(fun (stored, _) -> PulseArithmetic.is_known_zero astate stored)
+
+
+(* [operator=] returns [*this]. Left unbound, the result is an unknown object, so a check of it, as
+   in [(p = q) != nullptr], leaves [p] unchecked. The result is bound to a new object whose stored
+   pointer is twice the one of [this] after the assignment: null exactly when it is, and different
+   from it otherwise. A null check of the result then applies to [p]. The result is not [this]
+   itself because the models store a converted pointer unadjusted, e.g. one converted to a pointer
+   to a secondary base by this assignment or an earlier one: equating the two pointers would assert
+   an address that the program does not see.
+
+   [can_bind] is checked on the state before the assignment. It must ensure that the assignment
+   runs none of the program's code after storing the new pointer, e.g. the destructor or the
+   deleter of the old pointee, or the assignment of a class deleter. Such code could change the
+   pointer stored in [this] again, and the models do not run it in that order. *)
+let returning_nullness_of_this ~can_bind ~desc this (model : model) : model =
+ fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate non_disj ->
+  let bind = can_bind model_data astate in
+  let outcomes, non_disj = model model_data astate non_disj in
+  if not bind then (outcomes, non_disj)
+  else
+    let bind_result astate =
+      let* astate, (stored, hist) = to_internal_value_deref path Read location this astate in
+      match
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (Mult None)
+          (AbstractValueOperand stored)
+          (ConstOperand (Cint (IntLit.of_int 2)))
+          astate
+      with
+      | Unsat _ ->
+          Ok astate
+      | Sat result ->
+          let* astate, doubled = result in
+          let result_object = (AbstractValue.mk_fresh (), hist) in
+          let+ astate, _ =
+            write_value path location result_object ~value:(doubled, hist) ~desc astate
+          in
+          (* name the result as the value returned by the call, not after [this]: the checks of
+             copies would otherwise take a copy of the result for a copy of the target *)
+          Decompiler.add_call_source (fst result_object) (Call callee_procname) [] astate
+          |> PulseOperations.write_id ret_id result_object
+    in
+    ( List.map outcomes ~f:(fun exec_state_result ->
+          let* exec_state = exec_state_result in
+          match exec_state with
+          | ContinueProgram astate ->
+              let+ astate = bind_result astate in
+              ContinueProgram astate
+          | _ ->
+              Ok exec_state )
+    , non_disj )
+
+
 (** [this] compared to null: on the null branch, the managed pointer is marked as compared to null
     as in the prune of a raw pointer. [result] gives the value returned on each branch. *)
 let check_null this ~(result : is_null:bool -> AbstractValue.t -> AbductiveDomain.t -> _) ~desc :
@@ -326,6 +383,15 @@ module SharedPtr = struct
     let value_hist = (fst value, Hist.add_call path location desc (snd value)) in
     let+ astate = PulseOperations.write_deref path location ~ref:pointer ~obj:value_hist astate in
     (astate, (pointer, value_hist))
+
+
+  (** whether [this] is known to own nothing, i.e. its reference count is known to be zero, so that
+      releasing it runs no destructor and no deleter; reads nothing new *)
+  let owns_nothing this astate =
+    Memory.find_edge_opt (fst this) count_access astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+    |> Option.bind ~f:(fun (control, _) -> Memory.find_edge_opt control Dereference astate)
+    |> Option.exists ~f:(fun (count, _) -> PulseArithmetic.is_known_zero astate count)
 
 
   let assign_constant path location ~ref ~constant ~desc astate =
@@ -772,8 +838,10 @@ module SharedPtr = struct
     match other_typ with Some {Typ.desc= Tptr (_, Pk_rvalue_reference)} -> true | _ -> false
 
 
-  let copy_move_assignment arg other ~desc : model =
-   fun ({callee_procname} as model_data) astate non_disj ->
+  (** copying or moving a shared pointer runs no program code; releasing the old pointee may *)
+  let copy_move_assignment (FuncArg.{arg_payload= this} as arg) other ~desc : model =
+    returning_nullness_of_this ~desc ~can_bind:(fun _ astate -> owns_nothing this astate) this
+    @@ fun ({callee_procname} as model_data) astate non_disj ->
     if is_rvalue callee_procname 1 then
       move_assignment arg other ~desc:(desc ^ " (move)") model_data astate non_disj
     else copy_assignment arg other ~desc:(desc ^ " (copy)") model_data astate non_disj
@@ -1418,9 +1486,27 @@ module UniquePtr = struct
     astate
 
 
-  (** [operator=(unique_ptr&& other)] is [reset(other.release())] followed by moving the deleter *)
-  let move_assignment (FuncArg.{arg_payload= this; typ} as arg) other ~desc : model =
-   fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
+  (** whether the deleter of a [unique_ptr] of type [typ] is [std::default_delete]: assigning,
+      moving or converting it runs no program code, and the stored pointer is a plain [T*] *)
+  let has_default_delete tenv typ =
+    match get_pointer_type_and_deleter_kind tenv typ with
+    | Some (_, DefaultDelete _) ->
+        true
+    | _ ->
+        false
+
+
+  (** [operator=(unique_ptr&& other)] is [reset(other.release())] followed by moving the deleter.
+      Neither runs program code when both deleters are [std::default_delete] and [this] holds no old
+      pointee to delete. *)
+  let move_assignment (FuncArg.{arg_payload= this; typ} as arg)
+      FuncArg.{arg_payload= other; typ= other_typ} ~desc : model =
+    let can_bind {analysis_data= {tenv}} astate =
+      has_default_delete tenv typ && has_default_delete tenv other_typ
+      && stored_pointer_is_known_null this astate
+    in
+    returning_nullness_of_this ~desc ~can_bind this
+    @@ fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let<**> astate, value = Sat (to_internal_value_deref path Read location other astate) in
     let<**> astate = assign_value_nullptr path location other ~desc astate in
@@ -1507,8 +1593,14 @@ let shared_ptr_from_unique_ptr this other ~desc : model_no_non_disj =
 
 (** [operator=(unique_ptr&& other)]: empties [other] before releasing the old pointee, which may own
     [other] *)
-let shared_ptr_assign_unique_ptr (FuncArg.{arg_payload= this} as arg) other ~desc : model =
- fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
+let shared_ptr_assign_unique_ptr (FuncArg.{arg_payload= this} as arg)
+    (FuncArg.{typ= other_typ} as other) ~desc : model =
+  (* the new control block takes the deleter of [other] by moving it *)
+  let can_bind {analysis_data= {tenv}} astate =
+    UniquePtr.has_default_delete tenv other_typ && SharedPtr.owns_nothing this astate
+  in
+  returning_nullness_of_this ~desc ~can_bind this
+  @@ fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   let<**> astate, value, deleter_opt = take_unique_ptr tenv path location other ~desc astate in
   let astates, non_disj = SharedPtr.destructor arg ~desc model_data astate non_disj in
@@ -1599,7 +1691,7 @@ let matchers : matcher list =
     |> with_non_disj
     |> observe_matcher ~rule:"std.unique_ptr.unique_ptr.2"
   ; -"std" &:: "unique_ptr" &:: "operator=" $ capt_arg
-    $+ capt_arg_payload_of_typ (-"std" &:: "unique_ptr")
+    $+ capt_arg_of_typ (-"std" &:: "unique_ptr")
     $--> UniquePtr.move_assignment ~desc:"std::unique_ptr::operator=(std::unique_ptr<T>)"
     |> observe_matcher ~rule:"std.unique_ptr.assign.1"
   ; -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg_payload $+ capt_arg_payload
