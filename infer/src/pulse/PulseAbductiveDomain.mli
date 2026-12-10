@@ -525,7 +525,10 @@ val set_post_cell :
 (** directly set the edges and attributes for the given address, bypassing abduction altogether *)
 
 val fold_pointer_targets :
-     Tenv.t
+     ?filter_name:(Typ.name -> bool)
+  -> ?filter_field:(Fieldname.t -> bool)
+  -> ?abduce:bool
+  -> Tenv.t
   -> PathContext.t
   -> [ `LocalDecl of Pvar.t * (AbstractValue.t * ValueHistory.t) option
      | `Malloc of AbstractValue.t * ValueHistory.t ]
@@ -537,7 +540,10 @@ val fold_pointer_targets :
 (** Call the provided [f] on each address in memory corresponding to a field in the struct (or
     primitive value) starting at the provided address. Also deals with nested struct values. Each
     address is reused if already present, or created in the heap (or stack if the address comes from
-    a [`LocalDecl]) before calling [f]. *)
+    a [`LocalDecl]) before calling [f]. A struct whose name fails [filter_name] and a field that
+    fails [filter_field] are skipped with everything below them. With [abduce], a missing field is
+    evaluated as a read would ([Memory.eval_edge]) instead of created in the post only, so a callee
+    reaches the caller's cells rather than replacing the caller's subobject. *)
 
 val initialize_array_after_store :
      ?initialize_backing:bool
