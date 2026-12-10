@@ -63,7 +63,10 @@ type t =
             them so normalization w.r.t. [phi] would make them trivially true most of the time. *)
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
-            since abstract values [Var.t] have immutable semantics *) }
+            since abstract values [Var.t] have immutable semantics *)
+  ; forgot_conditions: bool [@ignore] [@default false] [@yojson_drop_default.equal]
+        (** some condition was forgotten along the way, here or in a callee whose summary was
+            applied: dropped when creating a summary, or when joining *) }
 [@@deriving compare, equal, yojson_of]
 
 type path_stamp = {path_cond: int Atom.Map.t; atom_set: Atom.Set.t; term_set: Term.Set.t}
@@ -181,6 +184,11 @@ val get_constant_condition_depth : t -> Var.t -> int option
 val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a
     call depth of at least [depth] (see [is_manifest]) *)
+
+val is_known_unconditional : t -> bool
+(** whether the path condition tests no variable and no condition was forgotten along the way;
+    unlike for [is_manifest], tests made by the current procedure and tests of allocated pointers
+    count *)
 
 val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
 (** Some types or errors detected by Pulse require that the state be *manifest*, which corresponds

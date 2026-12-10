@@ -784,8 +784,9 @@ let should_skip_reporting_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr
   && is_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr_dereference jn
 
 
+(* [error_state] is the state of the error path before it becomes a summary *)
 let is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_without_invalidation
-    ~is_optional_empty =
+    ~is_optional_empty ~is_latent (error_state : AbductiveDomain.t) =
   if is_constant_deref_without_invalidation then (
     L.d_printfln ~color:Red
       "Dropping error: constant dereference with no invalidation in the access trace" ;
@@ -795,7 +796,12 @@ let is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_with
     | Procname.Java jn when is_nullptr_dereference ->
         should_skip_reporting_nullptr_dereference_in_nullsafe_class tenv ~is_nullptr_dereference jn
     | pname ->
+        (* the context a lambda runs in may rule out an empty optional access on a path that tests
+           some value that is not a constant (an input of the lambda, the result of an unknown
+           call, ...), but not one on a path known to test none: it happens every time the lambda
+           runs *)
         Procname.is_cpp_lambda pname && is_optional_empty
+        && (is_latent || not (Formula.is_known_unconditional error_state.path_condition))
 
 
 let summary_of_error_post proc_desc location mk_error astate =
@@ -834,7 +840,7 @@ let summary_error_of_error proc_desc location (error : AccessResult.error) : _ S
 let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path
     ((access_error : AccessResult.error), summary) : _ ExecutionDomain.base_t option =
   match access_error with
-  | PotentialInvalidAccess {address; must_be_valid} ->
+  | PotentialInvalidAccess {astate; address; must_be_valid} ->
       let invalidation = Invalidation.ConstantDereference IntLit.zero in
       let access_trace = fst must_be_valid in
       let is_constant_deref_without_invalidation =
@@ -842,7 +848,7 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
       in
       let is_suppressed =
         is_suppressed tenv proc_desc ~is_nullptr_dereference:true
-          ~is_constant_deref_without_invalidation ~is_optional_empty:false
+          ~is_constant_deref_without_invalidation ~is_optional_empty:false ~is_latent:true astate
       in
       if is_suppressed then L.d_printfln "suppressed error" ;
       if Config.pulse_report_latent_issues then
@@ -862,7 +868,7 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
         )
   | PotentialInvalidSpecializedCall {specialized_type; trace} ->
       Some (Stopped (LatentSpecializedTypeIssue {astate= summary; specialized_type; trace}))
-  | ReportableError {diagnostic} -> (
+  | ReportableError {astate; diagnostic} -> (
       let is_nullptr_dereference =
         match diagnostic with AccessToInvalidAddress _ -> true | _ -> false
       in
@@ -870,11 +876,13 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
         is_constant_deref_without_invalidation_diagnostic diagnostic
       in
       let is_optional_empty = is_optional_empty diagnostic in
+      let should_report = LatentIssue.should_report summary diagnostic in
+      let is_latent = match should_report with `DelayReport _ -> true | `ReportNow -> false in
       let is_suppressed =
         is_suppressed tenv proc_desc ~is_nullptr_dereference ~is_constant_deref_without_invalidation
-          ~is_optional_empty
+          ~is_optional_empty ~is_latent astate
       in
-      match LatentIssue.should_report summary diagnostic with
+      match should_report with
       | `ReportNow -> (
           let trace_to_issue =
             Trace.Immediate {location= Procdesc.get_loc proc_desc; history= ValueHistory.epoch}

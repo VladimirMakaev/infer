@@ -230,7 +230,7 @@ std::string call_get_value_pure_twice_ok() {
 }
 
 namespace call_operator {
-// empty optional accesses are suppressed in lambdas...
+// empty optional accesses that depend on tests of their inputs are suppressed in lambdas...
 int empty_optional_access_in_lambda_ok(int y) {
   auto f = [](int x) {
     std::optional<int> o;
@@ -278,6 +278,224 @@ int empty_optional_access_in_functor_in_lambda_bad(int y) {
     return EmptyOptionalAccess{}(x);
   };
   return f(y);
+}
+
+// accesses after tests of captured values, of pointers the lambda dereferences,
+// or of results of unknown calls are suppressed in lambdas too
+int empty_optional_access_on_capture_in_lambda_ok(int y) {
+  auto f = [y]() {
+    std::optional<int> o;
+    if (y > 0) {
+      return y;
+    }
+    return *o;
+  };
+  return y > 0 ? f() : 0;
+}
+
+int empty_optional_access_on_non_null_capture_in_lambda_ok(int* p) {
+  auto f = [p]() {
+    if (p != nullptr) {
+      int value = *p;
+      std::optional<int> o;
+      return value + o.value();
+    }
+    return 0;
+  };
+  return p == nullptr ? f() : 0;
+}
+
+int empty_optional_access_on_non_null_parameter_in_lambda_ok(int* p) {
+  auto f = [](int* q) {
+    if (q != nullptr) {
+      int value = *q;
+      std::optional<int> o;
+      return value + o.value();
+    }
+    return 0;
+  };
+  return p == nullptr ? f(p) : 0;
+}
+
+int empty_optional_access_on_distinct_parameters_in_lambda_ok(int* p) {
+  auto f = [](int* a, int* b) {
+    if (a != b) {
+      int sum = *a + *b;
+      std::optional<int> o;
+      return sum + o.value();
+    }
+    return 0;
+  };
+  return f(p, p);
+}
+
+[[gnu::const]] bool unknown_mode();
+
+int empty_optional_access_on_unknown_result_in_lambda_ok() {
+  auto f = []() {
+    if (unknown_mode()) {
+      return 0;
+    }
+    std::optional<int> o;
+    return o.value();
+  };
+  return unknown_mode() ? f() : 0;
+}
+
+// ... also when the test is in a callee whose summary forgets it
+bool unknown_mode_by_branch() {
+  if (unknown_mode()) {
+    return true;
+  }
+  return false;
+}
+
+int empty_optional_access_on_forwarded_unknown_result_in_lambda_ok() {
+  auto f = []() {
+    if (unknown_mode_by_branch()) {
+      return 0;
+    }
+    std::optional<int> o;
+    return o.value();
+  };
+  return unknown_mode() ? f() : 0;
+}
+
+std::optional<int> value_on_unknown_mode() {
+  if (unknown_mode()) {
+    return 42;
+  }
+  return std::nullopt;
+}
+
+int empty_optional_from_callee_on_unknown_result_in_lambda_ok() {
+  auto f = []() { return value_on_unknown_mode().value(); };
+  return unknown_mode() ? f() : 0;
+}
+
+int empty_optional_from_lambda_on_unknown_result_in_lambda_ok() {
+  auto f = []() {
+    auto get = []() {
+      if (unknown_mode()) {
+        return std::optional<int>{42};
+      }
+      return std::optional<int>{};
+    };
+    return get().value();
+  };
+  return unknown_mode() ? f() : 0;
+}
+
+[[noreturn]] void stop_execution();
+
+void check_positive(int value) {
+  if (value <= 0) {
+    stop_execution();
+  }
+}
+
+int empty_optional_after_unknown_result_and_check(int value) {
+  if (unknown_mode()) {
+    return 0;
+  }
+  check_positive(value);
+  std::optional<int> o;
+  return o.value();
+}
+
+int latent_empty_optional_access_on_unknown_result_in_lambda_ok() {
+  auto f = []() { return empty_optional_after_unknown_result_and_check(1); };
+  return unknown_mode() ? f() : 0;
+}
+
+[[gnu::const]] int unknown_level_a();
+[[gnu::const]] int unknown_level_b();
+
+bool different_unknown_levels() {
+  if (unknown_level_a() == unknown_level_b()) {
+    return false;
+  }
+  return true;
+}
+
+int empty_optional_access_on_equal_unknown_results_in_lambda_ok() {
+  auto f = []() {
+    if (different_unknown_levels()) {
+      return 0;
+    }
+    std::optional<int> o;
+    return o.value();
+  };
+  return different_unknown_levels() ? f() : 0;
+}
+
+// an empty optional access on a path that tests no such value happens every
+// time the lambda runs
+int unconditional_empty_optional_access_in_lambda_bad() {
+  auto f = []() {
+    std::optional<int> o;
+    return o.value();
+  };
+  return f();
+}
+
+int unconditional_empty_optional_access_in_generic_lambda_bad(int y) {
+  auto f = [](auto x) {
+    std::optional<int> o;
+    return x + *o;
+  };
+  return f(y);
+}
+
+int empty_optional_access_after_test_of_local_in_lambda_bad() {
+  auto f = []() {
+    std::optional<int> o;
+    if (!o.has_value()) {
+      return *o;
+    }
+    return 0;
+  };
+  return f();
+}
+
+bool known_mode() { return false; }
+
+int empty_optional_access_after_known_result_in_lambda_bad() {
+  auto f = []() {
+    if (known_mode()) {
+      return 0;
+    }
+    std::optional<int> o;
+    return o.value();
+  };
+  return f();
+}
+
+int empty_optional_after_check(int value) {
+  check_positive(value);
+  std::optional<int> o;
+  return o.value();
+}
+
+int latent_empty_optional_access_on_known_argument_in_lambda_bad() {
+  auto f = []() { return empty_optional_after_check(1); };
+  return f();
+}
+
+// latent issues of lambdas are reported in callers that make them manifest
+int empty_optional_access_after_index_in_lambda_bad() {
+  std::string str("abc");
+  auto f = [](const std::string& s) {
+    char first = s[0];
+    std::optional<int> o;
+    return first + o.value();
+  };
+  return f(str);
+}
+
+int empty_optional_argument_to_lambda_bad() {
+  auto f = [](const std::optional<int>& o) { return *o; };
+  return f(std::nullopt);
 }
 } // namespace call_operator
 
