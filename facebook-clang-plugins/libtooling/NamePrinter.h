@@ -34,7 +34,16 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
   };
   llvm::DenseMap<const NamedDecl *, CachedTemplateArgs> TemplateArgsCache;
 
+  // The functions whose records are numbered, and the records of a function
+  // that come after another one of the same name, keyed by first declaration:
+  // their ordinal among the records of that name. Filled one function at a
+  // time; a record not in the map keeps its plain name.
+  llvm::DenseMap<const DeclContext *, bool> NumberedLocalContexts;
+  llvm::DenseMap<const TagDecl *, unsigned> LocalRecordOrdinals;
+
   PrintingPolicy getPrintingPolicy();
+  void numberLocalRecords(const DeclContext *Function);
+  unsigned localRecordOrdinal(const TagDecl &D);
   void printTemplateArgList(llvm::raw_ostream &OS,
                             const NamedDecl &D,
                             const ArrayRef<TemplateArgument> Args);
@@ -201,6 +210,119 @@ void NamePrinter<ATDWriter>::VisitNamespaceDecl(const NamespaceDecl *ND) {
   }
 }
 
+// The name a record is printed with when it has one: its identifier, or the
+// typedef naming it.
+inline const IdentifierInfo *recordNameForOrdinal(const RecordDecl &R) {
+  if (const IdentifierInfo *II = R.getIdentifier()) {
+    return II;
+  }
+  if (const TypedefNameDecl *Typedef = R.getTypedefNameForAnonDecl()) {
+    return Typedef->getIdentifier();
+  }
+  return nullptr;
+}
+
+// Whether a record belongs to a function: the function is its semantic context
+// and the record it is instantiated from, followed back to the original
+// pattern, belongs to a function too. An out-of-line definition of a member
+// class (struct Outer::S {...}) written in the function does not: its semantic
+// context is Outer, and its instantiations, one per level of nested templates,
+// may be attached to the function while their original pattern is Outer's.
+inline bool isLocalRecordOf(const RecordDecl &R, const DeclContext *Function) {
+  if (R.getDeclContext() != Function) {
+    return false;
+  }
+  const auto *Original = dyn_cast<CXXRecordDecl>(&R);
+  if (!Original) {
+    return true;
+  }
+  while (const CXXRecordDecl *From =
+             Original->getInstantiatedFromMemberClass()) {
+    Original = From;
+  }
+  return Original->getDeclContext()->isFunctionOrMethod();
+}
+
+// The records of a function declared anywhere below Lexical. A record belongs
+// to the function even when written inside another record (struct Outer {
+// struct S *p; }), an enumerator (sizeof(struct S {...}) in C), a friend
+// declaration or another declaration context, so every context below the
+// function is walked and the records it owns are kept. A friend's record is
+// not walked into: it is declared, and walked, where it is defined.
+inline void collectLocalRecords(const DeclContext *Lexical,
+                                const DeclContext *Function,
+                                SmallVectorImpl<const RecordDecl *> &Records) {
+  for (const Decl *Member : Lexical->decls()) {
+    const RecordDecl *Record = dyn_cast<RecordDecl>(Member);
+    if (const auto *Friend = dyn_cast<FriendDecl>(Member)) {
+      if (const TypeSourceInfo *Type = Friend->getFriendType()) {
+        Record = dyn_cast_or_null<RecordDecl>(Type->getType()->getAsTagDecl());
+      }
+    }
+    if (Record && isLocalRecordOf(*Record, Function)) {
+      Records.push_back(Record);
+    }
+    if (const auto *Context = dyn_cast<DeclContext>(Member)) {
+      collectLocalRecords(Context, Function, Records);
+    }
+  }
+}
+
+// Records of the same name declared in different blocks of one function are
+// distinct classes, but the function is the only context printed for them.
+// Number the distinct records of each name in the order of their first
+// declarations: the first keeps its plain name and only later ones get an
+// ordinal.
+template <class ATDWriter>
+void NamePrinter<ATDWriter>::numberLocalRecords(const DeclContext *Function) {
+  SmallVector<const RecordDecl *, 8> Records;
+  collectLocalRecords(Function, Function, Records);
+  // a redeclaration is the same class, so records are kept by first
+  // declaration; identifiers are unique per spelling, so they stand for names
+  llvm::DenseMap<const TagDecl *, bool> Seen;
+  llvm::DenseMap<const IdentifierInfo *, SmallVector<const TagDecl *, 2>>
+      ByName;
+  for (const RecordDecl *Record : Records) {
+    const IdentifierInfo *Name = recordNameForOrdinal(*Record);
+    const TagDecl *First = Record->getCanonicalDecl();
+    if (Name && Seen.try_emplace(First, true).second) {
+      ByName[Name].push_back(First);
+    }
+  }
+  for (auto &Entry : ByName) {
+    auto &Same = Entry.second;
+    if (Same.size() < 2) {
+      continue;
+    }
+    std::stable_sort(
+        Same.begin(), Same.end(), [this](const TagDecl *A, const TagDecl *B) {
+          SourceLocation LA = A->getLocation(), LB = B->getLocation();
+          if (LA.isInvalid() || LB.isInvalid()) {
+            return LA.isValid() && LB.isInvalid();
+          }
+          return SM.isBeforeInTranslationUnit(LA, LB);
+        });
+    for (unsigned I = 1; I < Same.size(); ++I) {
+      LocalRecordOrdinals[Same[I]] = I;
+    }
+  }
+}
+
+template <class ATDWriter>
+unsigned NamePrinter<ATDWriter>::localRecordOrdinal(const TagDecl &D) {
+  const auto *Record = dyn_cast<RecordDecl>(&D);
+  const DeclContext *Function = D.getDeclContext();
+  if (!Record || !Function->isFunctionOrMethod() ||
+      !isLocalRecordOf(*Record, Function)) {
+    return 0;
+  }
+  if (NumberedLocalContexts.try_emplace(Function, true).second) {
+    numberLocalRecords(Function);
+  }
+  auto Ordinal = LocalRecordOrdinals.find(D.getCanonicalDecl());
+  return Ordinal == LocalRecordOrdinals.end() ? 0 : Ordinal->second;
+}
+
 template <class ATDWriter>
 void NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
   // heavily inspired by clang's TypePrinter::printTag() function
@@ -220,6 +342,13 @@ void NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
     if (PLoc.isValid()) {
       StrOS << "_" << PLoc.getFilename() << ':' << PLoc.getLine() << ':'
             << PLoc.getColumn();
+    }
+  }
+  // Only a record with a name can share it: anonymous and lambda records are
+  // named by their location, so they never look the function up.
+  if (D->getIdentifier() || D->getTypedefNameForAnonDecl()) {
+    if (unsigned Ordinal = localRecordOrdinal(*D)) {
+      StrOS << ':' << Ordinal;
     }
   }
   if (const ClassTemplateSpecializationDecl *Spec =

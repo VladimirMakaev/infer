@@ -52,17 +52,18 @@ let create_objc_block_name decl_info block_decl_info =
   (F.asprintf "%s%s:%d" Config.anonymous_block_prefix file line, hash)
 
 
+(** The exporter names an anonymous lambda class [lambda_<file>:<line>:<column>], and only that
+    shape is a lambda. A component that merely contains [lambda] and a colon is not: the record
+    [lambda_data] renamed [lambda_data:1] as a later same-named record of its function, an anonymous
+    record whose file path contains [lambda], or a lambda in a template argument. *)
 let is_lambda_qual name =
-  let is_lambda = String.is_substring name ~substring:"lambda" in
-  match String.index name ':' with
-  | Some colon_index -> (
-    match String.index name '<' with
-    | None ->
-        is_lambda
-    | Some template_index ->
-        is_lambda && template_index > colon_index
-        (* only transform lambda when it is not a template argument *) )
-  | None ->
+  let is_number s = (not (String.is_empty s)) && String.for_all s ~f:Char.is_digit in
+  String.is_prefix name ~prefix:"lambda_"
+  &&
+  match List.rev (String.split name ~on:':') with
+  | column :: line :: _ :: _ ->
+      is_number column && is_number line
+  | _ ->
       false
 
 
