@@ -93,6 +93,32 @@ val may_denote_distinct_objects : t -> bool
 (** may two objects have this address? Array indices are not part of addresses, and opaque addresses
     of distinct objects are equal if their types and accesses are. *)
 
+val must_be_distinct : Tenv.t -> t -> t -> bool
+(** whether two lock addresses, each written in the frame of a C++ method, must denote distinct
+    locks when the receivers of the two methods are the same object: both are mutexes of a type that
+    is its own lock, such as [std::mutex] and not a wrapper of one, and both are by-value members of
+    [this] (through fields of struct type, not of a union, and through no pointer) that are
+    different and not nested in one another, or both are reached in this way from different global
+    variables defined (not only declared) where the methods are, or from one global by different
+    members. Anything that may alias, such as a member that is a pointer or a reference, a global
+    and a member of [this], or a global that may be an alias of another, is never distinct. *)
+
+val may_be_distinct : Tenv.t -> t -> bool
+(** whether [must_be_distinct] may hold of this address and another one, possibly once its formals
+    are substituted by the actuals of a caller *)
+
+val get_formal_index : t -> int option
+(** the position of the formal the address is reached from, if it is *)
+
+val is_stable : is_assigned_formal:(int -> bool) -> Tenv.t -> t -> bool
+(** whether the address denotes the same object wherever it is evaluated in a method that assigns
+    the formals at the positions [is_assigned_formal] says: a by-value member (through fields of
+    struct type, not of a union, and through no pointer) of [this], of a global, or of the object a
+    formal that is not assigned points to *)
+
+val describe_lock : F.formatter -> t -> unit
+(** the object a lock address denotes, eg [this->mutex_] for [&(this->mutex_)] *)
+
 val global_key : Pvar.t -> Mangled.t * Typ.template_spec_info * SourceFile.t option
 (** identifies a global across translation units: static globals are distinct in each one *)
 

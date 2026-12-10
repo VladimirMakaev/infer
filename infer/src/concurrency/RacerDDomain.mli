@@ -62,6 +62,66 @@ module LockDomain : sig
   (** require complementary counts and three present, identical lock access expressions *)
 end
 
+(** A lock named by its address, as starvation names locks *)
+module LockIdentity : sig
+  type t
+
+  val make : FormalMap.t -> HilExp.t -> t option
+  (** [None] when the lock has no address that can be named, eg a local *)
+
+  val is_stable : is_assigned_formal:(int -> bool) -> Tenv.t -> t -> bool
+  (** whether the name denotes the same lock wherever it is evaluated in the procedure (see
+      [AbstractAddress.is_stable]), so that releasing the lock by this name ends a hold of it *)
+
+  val is_through_assigned_formal : is_assigned_formal:(int -> bool) -> t -> bool
+  (** whether the lock is named through a formal that the procedure may assign, so that the name may
+      not denote what the formal pointed to on entry *)
+end
+
+(** The identities of the locks that may be held, which over-approximate them: every lock that may
+    be held either has one of these identities or is counted as anonymous, or there are too many to
+    track. They only refine what [LockDomain] says about whether a lock is held, which they never
+    change, and only a release known to end a hold of a lock removes its identity: a count of
+    [LockDomain] that drops to zero does not. *)
+module LockIds : sig
+  include AbstractDomain.S
+
+  val empty : t
+
+  val unknown : t
+  (** any lock may be held *)
+
+  val max_count : int
+  (** a lock held this many times is held at least as many times and stays held *)
+
+  val max_identities : int
+  (** beyond this many identities, the locks held are [unknown] *)
+
+  val add_anonymous : int -> t -> t
+
+  val add : ?n:int -> LockIdentity.t option -> t -> t
+  (** the lock, or an anonymous one *)
+
+  val remove : LockIdentity.t -> t -> t
+  (** a hold of the lock ended *)
+
+  val union : t -> t -> t
+
+  val normalize : LockDomain.t -> t -> t
+  (** with at least as many locks as are held *)
+
+  val may_not_exclude : Tenv.t -> t -> bool
+  (** whether [do_not_exclude] may hold of these locks and others, possibly once renamed into a
+      caller *)
+
+  val do_not_exclude : Tenv.t -> t -> t -> bool
+  (** whether two accesses that hold these locks may still run at the same time: both sets have no
+      anonymous lock, and any two locks of the two must be distinct objects (see
+      [AbstractAddress.must_be_distinct]) *)
+
+  val describe : F.formatter -> t -> unit
+end
+
 (** Abstraction of threads that may run in parallel with the current thread. NoThread <
     AnyThreadExceptSelf < AnyThread *)
 module ThreadsDomain : sig
@@ -129,9 +189,25 @@ module AccessSnapshot : sig
 
   val is_unprotected : t -> bool
   (** return true if not protected by lock, thread, or ownership *)
+
+  val is_protected_by_lock_only : t -> bool
+  (** return true if protected by lock, but not by thread or ownership *)
 end
 
 module AccessDomain : AbstractDomain.FiniteSetS with type elt = AccessSnapshot.t
+
+(** the identities of the locks held at each read or write of an [AccessDomain.t] that holds one *)
+module AccessIds : sig
+  include AbstractDomain.S
+
+  val find : AccessSnapshot.t -> t -> LockIds.t
+  (** empty if the access holds no lock, and unknown if its locks were not recorded, which is also
+      how locks that can never make a report are recorded *)
+end
+
+(** the scoped guards in local variables of the procedure, the locks they manage and whether they
+    own a hold of them in the [LockIds] of the state, on every path *)
+module GuardIds : AbstractDomain.S
 
 module OwnershipDomain : sig
   type t
@@ -188,7 +264,10 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_ids: LockIds.t  (** the identities of the locks held *)
+  ; access_ids: AccessIds.t  (** the identities of the locks held at [accesses] *)
+  ; guard_ids: GuardIds.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,7 +289,9 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_ids: LockIds.t  (** the identities of the locks that may be held on exit *)
+  ; access_ids: AccessIds.t }
 
 val empty_summary : summary
 
@@ -234,7 +315,10 @@ val add_container_access :
 val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t -> t -> t
 
 val integrate_summary :
-     FormalMap.t
+     Tenv.t
+  -> FormalMap.t
+  -> is_assigned_formal:(int -> bool)
+  -> is_precise:bool
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
@@ -245,16 +329,52 @@ val integrate_summary :
   -> Location.t
   -> t
   -> t
+(** the lock identities of the callee are renamed into the caller, except those named through a
+    formal of the caller that [is_assigned_formal]; unless [is_precise], eg at a virtual call, the
+    callee may not be the procedure summarized and any lock may be held at its accesses and after
+    the call *)
 
 val mark_touches_locks : t -> t
 (** record that this procedure acquires or releases a lock, so it may not pass its callers' lock
     credit down a chain *)
 
-val acquire_lock : t -> t
+val acquire_lock : LockIdentity.t option -> t -> t
+(** record the acquisition of a lock, anonymous if [None] *)
 
-val release_lock : only_acquired:bool -> t -> t
+val release_lock : only_acquired:bool -> LockIdentity.t list -> t -> t
 (** with [~only_acquired:true], only release a lock acquired since entry (see
-    [LockDomain.release_acquired_lock]) *)
+    [LockDomain.release_acquired_lock]); the identities given are those of the locks known to be
+    released, and no other identity is removed *)
+
+val may_acquire_locks : LockIdentity.t option list -> t -> t
+(** a try-lock may acquire these locks, anonymous for [None], which counts nothing *)
+
+val construct_guard : Var.t option -> LockIdentity.t option list -> acquire_now:bool -> t -> t
+(** a scoped guard of these locks is constructed, in the given local variable if known; without
+    [acquire_now], ie with a tag such as [std::try_to_lock], it is counted as no acquisition but may
+    hold its locks *)
+
+val lock_guard : Var.t option -> t -> t
+
+val try_lock_guard : Var.t option -> t -> t
+(** the guard may lock, which counts nothing *)
+
+val unlock_guard : only_acquired:bool -> Var.t option -> t -> t
+
+val destroy_guard : only_acquired:bool -> count:int -> Var.t option -> t -> t
+(** the destruction of a guard counted as [count] releases *)
+
+val transfer_guard : guard:Var.t option -> from:Var.t option -> t -> t
+(** the guard is constructed by moving [from] into it, counted as an acquisition *)
+
+val forget_guards : HilExp.t list -> t -> t
+(** the guards these expressions use may have changed in a way that is not known *)
+
+val forget_lock_ids : t -> t
+(** after a call whose effect on locks is not known: any lock may be held *)
+
+val assume_lock_held : held:bool -> t -> t
+(** on a branch where a lock is known to be held, or not *)
 
 val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 

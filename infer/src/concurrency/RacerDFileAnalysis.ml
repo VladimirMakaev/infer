@@ -27,6 +27,7 @@ let pp_access fmt (t : RacerDDomain.AccessSnapshot.t) =
 type reported_access =
   { threads: RacerDDomain.ThreadsDomain.t
   ; snapshot: RacerDDomain.AccessSnapshot.t
+  ; lock_ids: RacerDDomain.LockIds.t  (** the identities of the locks held at the access *)
   ; tenv: Tenv.t
   ; procname: Procname.t }
 
@@ -71,6 +72,9 @@ module ReportedSet : sig
   val to_issue_log : t -> IssueLog.t
   (** Recover deduplicated [IssueLog.t] from [t]. *)
 
+  val with_issue_log : IssueLog.t -> t -> t
+  (** Log further reports into the given [IssueLog.t], keeping the records of previous reports. *)
+
   val deduplicate :
     f:(reported_access -> IssueLog.t -> IssueLog.t) -> guardedby:bool -> reported_access -> t -> t
   (** Deduplicate [f], keeping the first of the accesses met, so pass them in the order of
@@ -103,6 +107,8 @@ end = struct
   let empty_of_issue_log issue_log = (empty_reported_set, issue_log)
 
   let to_issue_log = snd
+
+  let with_issue_log issue_log (reported_set, _) = (reported_set, issue_log)
 
   let reset (reported_set, issue_log) =
     ( { reported_set with
@@ -629,16 +635,18 @@ let report_unsafe_access_java_csharp accesses acc
       report_on_protected_read_java_csharp accesses acc reported_access
 
 
+let receiver_index procname =
+  (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
+  Attributes.load procname
+  |> Option.bind ~f:(fun {ProcAttributes.formals} -> List.hd formals)
+  |> Option.bind ~f:(fun (name, _, _) ->
+      if String.equal (Mangled.to_string name) "this" then Some 0 else None )
+
+
 (** main reporting hook for C langs *)
 let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported_access) =
   let open RacerDDomain in
-  let receiver_index =
-    (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
-    Attributes.load procname
-    |> Option.bind ~f:(fun {ProcAttributes.formals} -> List.hd formals)
-    |> Option.bind ~f:(fun (name, _, _) ->
-        if String.equal (Mangled.to_string name) "this" then Some 0 else None )
-  in
+  let receiver_index = receiver_index procname in
   if AccessSnapshot.is_conditionally_owned_excluding ~receiver_index snapshot then
     (* the access is to a formal the caller owns unless it shares it: in C++ this covers both a
        by-value class parameter, which the frontend passes by reference so it is indistinguishable
@@ -678,6 +686,58 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
       acc
 
 
+let make_lock_identity_race_description ~(read : reported_access) (conflict : reported_access) pname
+    final_sink_site initial_sink_site final_sink =
+  let pp_conflict fmt {procname} =
+    F.pp_print_string fmt (Procname.to_simplified_string ~withclass:true procname)
+  in
+  Format.asprintf
+    "Read/Write race. Non-private method %a%s reads from %a, which races with the write in method \
+     %a: the read holds %a and the write holds %a, which do not exclude each other."
+    describe_pname pname
+    (if CallSite.equal final_sink_site initial_sink_site then "" else " indirectly")
+    pp_access final_sink (MF.wrap_monospaced pp_conflict) conflict RacerDDomain.LockIds.describe
+    read.lock_ids RacerDDomain.LockIds.describe conflict.lock_ids
+
+
+(** the writes of a location that may conflict with a read by lock identities, in their order *)
+let lock_identity_writes accesses =
+  let open RacerDDomain in
+  List.filter accesses ~f:(fun ({snapshot; lock_ids; tenv} : reported_access) ->
+      AccessSnapshot.is_write snapshot
+      && AccessSnapshot.is_protected_by_lock_only snapshot
+      && LockIds.may_not_exclude tenv lock_ids )
+
+
+(** A read and a write that both hold a lock still race when no lock held by one can exclude a lock
+    held by the other: see [LockIds.do_not_exclude]. Only reads in C++ and Objective-C are reported
+    so, which [report_unsafe_access_objc_cpp] never reports when they hold a lock. [writes] are the
+    [lock_identity_writes] of the location. *)
+let report_lock_identity_conflict writes acc
+    ({snapshot; threads; lock_ids; tenv; procname} as reported_access) =
+  let open RacerDDomain in
+  match (procname, snapshot.elem.access) with
+  | ObjC_Cpp _, (Read _ | ContainerRead _)
+    when AccessSnapshot.is_protected_by_lock_only snapshot
+         && LockIds.may_not_exclude tenv lock_ids
+         && not
+              (AccessSnapshot.is_conditionally_owned_excluding
+                 ~receiver_index:(receiver_index procname) snapshot ) ->
+      let is_conflict ({threads= other_threads; lock_ids= other_ids} : reported_access) =
+        (ThreadsDomain.is_any threads || ThreadsDomain.is_any other_threads)
+        && LockIds.do_not_exclude tenv lock_ids other_ids
+      in
+      List.find (Lazy.force writes) ~f:is_conflict
+      |> Option.value_map ~default:acc ~f:(fun conflict ->
+          let make_description =
+            make_lock_identity_race_description ~read:reported_access conflict
+          in
+          let report_kind = ReadWriteRace conflict.snapshot in
+          report_thread_safety_violation ~acc ~make_description ~report_kind reported_access )
+  | _ ->
+      acc
+
+
 (** Report accesses that may race with each other.
 
     Principles for race reporting.
@@ -702,18 +762,36 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
     warnings leads to a lot of noise. But note, we never suppress all the potential issues in a
     class: if we don't report any races, it means we didn't find any.
 
-    The above is tempered at the moment by abstractions of "same lock" and "same thread": we are
-    currently not distinguishing different locks, and are treating "known to be confined to a
-    thread" as if "known to be confined to UI thread". *)
-let report_unsafe_accesses ~issue_log classname aggregated_access_map =
+    The above is tempered at the moment by abstractions of "same lock" and "same thread": locks are
+    only told apart by [report_lock_identity_conflict], and we are treating "known to be confined to
+    a thread" as if "known to be confined to UI thread".
+
+    The reports of [report_lock_identity_conflict] are made after all the others on the same
+    location, and logged into [lock_identity_issue_log] instead: they never change another report.
+*)
+let report_unsafe_accesses ~issue_log ~lock_identity_issue_log classname aggregated_access_map =
   let open RacerDDomain in
-  let report_accesses_on_location ~sorted reportable_accesses init =
+  let is_concurrent_location reportable_accesses =
     (* Don't report on location if all accesses are on non-concurrent contexts *)
-    if
-      List.for_all reportable_accesses ~f:(fun ({threads} : reported_access) ->
-          ThreadsDomain.is_any threads |> not )
-    then init
+    List.exists reportable_accesses ~f:(fun ({threads} : reported_access) ->
+        ThreadsDomain.is_any threads )
+  in
+  let report_accesses_on_location ~sorted reportable_accesses init =
+    if not (is_concurrent_location reportable_accesses) then init
     else List.fold sorted ~init ~f:(report_unsafe_access reportable_accesses)
+  in
+  let report_lock_identity_conflicts_on_location ~sorted reportable_accesses
+      (acc, lock_identity_issue_log) =
+    if not (is_concurrent_location reportable_accesses) then (acc, lock_identity_issue_log)
+    else
+      let issue_log = ReportedSet.to_issue_log acc in
+      let writes = lazy (lock_identity_writes reportable_accesses) in
+      let acc =
+        List.fold sorted
+          ~init:(ReportedSet.with_issue_log lock_identity_issue_log acc)
+          ~f:(report_lock_identity_conflict writes)
+      in
+      (ReportedSet.with_issue_log issue_log acc, ReportedSet.to_issue_log acc)
   in
   let report_guardedby_violations_on_location sorted init =
     if Config.racerd_guardedby then
@@ -724,18 +802,24 @@ let report_unsafe_accesses ~issue_log classname aggregated_access_map =
           else acc )
     else init
   in
-  let report grouped_accesses acc =
+  let report grouped_accesses (acc, lock_identity_issue_log) =
     (* Select each access path independently so that every racy field is retained. Repeated reads
        or writes of that field in a method still collapse; the file-level pass combines the
        selected field reports at shared call sites. *)
     let sorted = sort_by_rank grouped_accesses in
-    ReportedSet.reset acc
-    |> report_guardedby_violations_on_location sorted
-    |> report_accesses_on_location ~sorted grouped_accesses
+    let acc =
+      ReportedSet.reset acc
+      |> report_guardedby_violations_on_location sorted
+      |> report_accesses_on_location ~sorted grouped_accesses
+    in
+    report_lock_identity_conflicts_on_location ~sorted grouped_accesses
+      (acc, lock_identity_issue_log)
   in
-  ReportedSet.empty_of_issue_log issue_log
-  |> ReportMap.fold report aggregated_access_map
-  |> ReportedSet.to_issue_log
+  let acc, lock_identity_issue_log =
+    ReportMap.fold report aggregated_access_map
+      (ReportedSet.empty_of_issue_log issue_log, lock_identity_issue_log)
+  in
+  (ReportedSet.to_issue_log acc, lock_identity_issue_log)
 
 
 (** The properties a Java method could be the generated accessor of. A Kotlin property [clock]
@@ -993,6 +1077,98 @@ let protected_methods_with_locked_callers ~analyze summaries =
       else close_under_locked_callers ~undermined:!undermined Procname.Set.empty
 
 
+(** The identities of the [num_locks] locks a C++ method is reported as holding on entry. A
+    capability that its [requires_capability] or [release_capability] attribute names is identified
+    when it is the receiver, or a field of the receiver in a method with no other formal; the rest,
+    including formals and guards passed as formals, are anonymous. An override may carry the
+    attribute of the method it overrides (see [CType_decl]), whose names are those of another scope:
+    there, only the receiver is identified. *)
+let entry_lock_ids tenv procname ~num_locks =
+  let open RacerDDomain in
+  let identified =
+    match Attributes.load procname with
+    | Some ({ProcAttributes.formals; ret_annots; is_override} as attrs)
+      when num_locks > 0 && not (Procname.is_java procname || Procname.is_csharp procname) ->
+        let formal_map = FormalMap.make attrs in
+        let formal name =
+          List.findi formals ~f:(fun _ (formal, _, _) ->
+              String.equal (Mangled.to_string formal) name )
+          |> Option.bind ~f:(fun (index, _) -> FormalMap.get_formal_base index formal_map)
+          |> Option.map ~f:AccessExpression.base
+        in
+        (* the field declared with this name in the class or else in its closest super class, as
+           C++ name lookup finds it *)
+        let rec find_field ~depth class_name name =
+          if depth > 16 then None
+          else
+            Tenv.lookup tenv class_name
+            |> Option.bind ~f:(fun {Struct.fields; supers} ->
+                match
+                  List.find fields ~f:(fun ({name= field} : Struct.field) ->
+                      String.equal (Fieldname.get_field_name field) name
+                      && Typ.Name.equal (Fieldname.get_class_name field) class_name )
+                with
+                | Some field ->
+                    Some field
+                | None ->
+                    List.find_map supers ~f:(fun super -> find_field ~depth:(depth + 1) super name) )
+        in
+        let receiver_field name =
+          formal "this"
+          |> Option.bind ~f:(fun this ->
+              match AccessExpression.get_typ this tenv with
+              | Some {Typ.desc= Tptr ({desc= Tstruct class_name}, _)} ->
+                  find_field ~depth:0 class_name name
+                  |> Option.bind ~f:(fun ({name= field; typ} : Struct.field) ->
+                      AccessExpression.add_access this MemoryAccess.Dereference
+                      |> Option.map ~f:(fun receiver ->
+                          let field_exp = AccessExpression.field_offset receiver field in
+                          match typ.Typ.desc with
+                          | Tstruct _ ->
+                              AccessExpression.address_of field_exp
+                              |> Option.value ~default:field_exp
+                          | _ ->
+                              field_exp ) )
+              | _ ->
+                  None )
+        in
+        (* The attribute may be written on another declaration, whose formals may have other names:
+           a name that is no formal here may name one there. Only in a method whose one formal is
+           the receiver, which every declaration of it shares, is a name surely a member. *)
+        let only_receiver =
+          List.for_all formals ~f:(fun (formal, _, _) ->
+              String.equal (Mangled.to_string formal) "this" )
+        in
+        let identify name =
+          ( match name with
+            | "this" | "*this" ->
+                formal "this"
+            | _ when is_override || not only_receiver ->
+                None
+            | _ ->
+                receiver_field name )
+          |> Option.bind ~f:(fun exp -> LockIdentity.make formal_map (HilExp.AccessExpression exp))
+        in
+        List.concat_map ret_annots ~f:(fun {Annot.class_name; parameters} ->
+            if
+              String.equal class_name Annotations.requires_capability
+              || String.equal class_name Annotations.release_capability
+            then
+              List.filter_map parameters ~f:(function
+                | {Annot.name= None; value= Annot.Str name} ->
+                    identify name
+                | _ ->
+                    None )
+            else [] )
+    | _ ->
+        []
+  in
+  let identified = List.take identified num_locks in
+  List.fold identified
+    ~init:(LockIds.add_anonymous (num_locks - List.length identified) LockIds.empty)
+    ~f:(fun ids lock -> LockIds.add (Some lock) ids)
+
+
 (* create a map from [abstraction of a memory loc] -> accesses that
    may touch that memory loc. the abstraction of a location is an access
    path like x.f.g whose concretization is the set of memory cells
@@ -1000,7 +1176,7 @@ let protected_methods_with_locked_callers ~analyze summaries =
 let make_results_table ~analyze summaries =
   let open RacerDDomain in
   let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
-  let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
+  let aggregate_post tenv procname acc {threads; accesses; touches_locks; access_ids} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
     let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks procname in
@@ -1011,11 +1187,20 @@ let make_results_table ~analyze summaries =
     in
     (* like a private method, since its callers carry its accesses with their lock held *)
     let drop_unprotected = Procname.Set.mem procname locked_protected_methods in
+    let entry_ids = lazy (entry_lock_ids tenv procname ~num_locks:locks_held_on_entry) in
     AccessDomain.fold
       (fun snapshot acc ->
+        let lock_ids = AccessIds.find snapshot access_ids in
         let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
         if drop_unprotected && AccessSnapshot.is_unprotected snapshot then acc
-        else ReportMap.add {threads; snapshot; tenv; procname} acc )
+        else
+          (* an entry lock released before the access is not known by name, so all are kept *)
+          let lock_ids =
+            if locks_held_on_entry > 0 && LockDomain.is_locked snapshot.elem.lock then
+              LockIds.union (Lazy.force entry_ids) lock_ids |> LockIds.normalize snapshot.elem.lock
+            else LockIds.normalize snapshot.elem.lock lock_ids
+          in
+          ReportMap.add {threads; snapshot; lock_ids; tenv; procname} acc )
       accesses acc
   in
   List.fold summaries ~init:ReportMap.empty ~f:(fun acc (procname, summary) ->
@@ -1201,19 +1386,28 @@ let field_access_of_report {data} =
 (* Keep the field-level reporting decisions, including issue-type and suppression filters. Only
    reports that made it into the issue log are combined, so a protected or suppressed field cannot
    acquire a warning just because another field is reported at the same call site. *)
-let combine_call_site_reports issue_log =
+let group_by_call_site issue_log =
+  let groups = ref CallSiteMap.empty in
+  IssueLog.iter issue_log ~f:(fun procname errlog ->
+      Errlog.iter
+        (fun key data ->
+          let site = (CallSite.make procname data.Errlog.loc, key.Errlog.issue_type.unique_id) in
+          groups :=
+            CallSiteMap.update site
+              (fun entries -> Some ({key; data} :: Option.value entries ~default:[]))
+              !groups )
+        errlog ) ;
+  !groups
+
+
+let combine_call_site_reports ?(except = CallSiteMap.empty) issue_log =
   if not Config.deduplicate then issue_log
   else
-    let groups = ref CallSiteMap.empty in
-    IssueLog.iter issue_log ~f:(fun procname errlog ->
-        Errlog.iter
-          (fun key data ->
-            let site = (CallSite.make procname data.Errlog.loc, key.Errlog.issue_type.unique_id) in
-            groups :=
-              CallSiteMap.update site
-                (fun entries -> Some ({key; data} :: Option.value entries ~default:[]))
-                !groups )
-          errlog ) ;
+    let groups =
+      CallSiteMap.filter
+        (fun site _ -> not (CallSiteMap.mem site except))
+        (group_by_call_site issue_log)
+    in
     let emit (site, _issue_type_id) entries issue_log =
       (* Errlog iteration is not a source order. Pick the same representative and trace order
          regardless of the order in which the individual field reports were collected. *)
@@ -1310,7 +1504,24 @@ let combine_call_site_reports issue_log =
           |> ignore ;
           issue_log
     in
-    CallSiteMap.fold emit !groups IssueLog.empty
+    CallSiteMap.fold emit groups IssueLog.empty
+
+
+(** A report from lock identities at a call site that has another report would be combined into it
+    and change its text, so it is dropped: that site is already reported. The others are combined
+    among themselves. *)
+let add_lock_identity_reports ~issue_log lock_identity_issue_log combined =
+  let is_empty = ref true in
+  IssueLog.iter lock_identity_issue_log ~f:(fun _ _ -> is_empty := false) ;
+  if !is_empty then combined
+  else
+    let except = if Config.deduplicate then group_by_call_site issue_log else CallSiteMap.empty in
+    let result = ref combined in
+    IssueLog.iter (combine_call_site_reports ~except lock_identity_issue_log) ~f:(fun proc errlog ->
+        let issue_log, into = IssueLog.get_or_add ~proc !result in
+        Errlog.merge ~into errlog |> ignore ;
+        result := issue_log ) ;
+    !result
 
 
 (** Gathers results by analyzing all the methods in a file, then post-processes the results to check
@@ -1325,10 +1536,13 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
         Fn.id
   in
   let class_map = aggregate_by_class file_t in
-  Typ.Name.Map.fold
-    (fun classname methods issue_log ->
-      make_results_table ~analyze:analyze_file_dependency methods
-      |> synchronized_container_filter classname
-      |> report_unsafe_accesses ~issue_log classname )
-    class_map IssueLog.empty
-  |> combine_call_site_reports
+  let issue_log, lock_identity_issue_log =
+    Typ.Name.Map.fold
+      (fun classname methods (issue_log, lock_identity_issue_log) ->
+        make_results_table ~analyze:analyze_file_dependency methods
+        |> synchronized_container_filter classname
+        |> report_unsafe_accesses ~issue_log ~lock_identity_issue_log classname )
+      class_map (IssueLog.empty, IssueLog.empty)
+  in
+  combine_call_site_reports issue_log
+  |> add_lock_identity_reports ~issue_log lock_identity_issue_log

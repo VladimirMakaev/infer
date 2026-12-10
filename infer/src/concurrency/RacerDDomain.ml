@@ -238,6 +238,8 @@ module LockDomain = struct
 
   let is_locked = function NonBottom {Counts.held} -> held > 0 | Bottom -> false
 
+  let held_count = function NonBottom {Counts.held} -> held | Bottom -> 0
+
   let has_released = function NonBottom {Counts.released} -> released > 0 | Bottom -> false
 
   let is_guard_pair ~constructor ~destructor ~acquired ~released ~caller_visible =
@@ -264,6 +266,249 @@ module LockDomain = struct
      keep the number of distinct accesses low *)
   let for_access astate =
     if is_locked astate then NonBottom {Counts.released= 0; held= 1} else astate
+end
+
+module LockIdentity = struct
+  type t = {address: AbstractAddress.t} [@@deriving compare, equal]
+
+  let pp fmt {address} = AbstractAddress.pp fmt address
+
+  let describe fmt {address} = MF.wrap_monospaced AbstractAddress.describe_lock fmt address
+
+  let make formals exp =
+    AbstractAddress.make formals exp
+    |> Option.map ~f:(fun address -> {address= AbstractAddress.resolve_reference address})
+
+
+  let subst subst {address} =
+    AbstractAddress.apply_subst subst address |> Option.map ~f:(fun address -> {address})
+
+
+  let is_stable ~is_assigned_formal tenv {address} =
+    AbstractAddress.is_stable ~is_assigned_formal tenv address
+
+
+  (** whether the lock is named through a formal that the procedure may assign, so that the name may
+      not denote what the formal pointed to on entry *)
+  let is_through_assigned_formal ~is_assigned_formal {address} =
+    AbstractAddress.get_formal_index address |> Option.exists ~f:is_assigned_formal
+
+
+  (** holding [lock1] in one thread and [lock2] in another excludes neither: the two locks must be
+      distinct objects. Shared holds are not told apart from exclusive ones. *)
+  let do_not_exclude tenv lock1 lock2 =
+    AbstractAddress.must_be_distinct tenv lock1.address lock2.address
+
+
+  (** whether [do_not_exclude] may hold of this lock and another one, possibly once renamed into a
+      caller *)
+  let may_not_exclude tenv {address} = AbstractAddress.may_be_distinct tenv address
+end
+
+(** The identities of the locks that may be held, as a multiset, and how many held locks have no
+    identity, or [Unknown] when there are too many identities to track. It over-approximates: every
+    lock that may be held is one of [held] or counted in [anonymous]. [LockDomain] says whether a
+    lock is held and the identities only refine it, but its counts cannot tell which holds ended (a
+    count may even drop to zero while a lock is still held), so only a release known to end a hold
+    removes an identity. A count that reaches [max_count] means at least that many, and is never
+    decremented. *)
+module LockIds = struct
+  module M = PrettyPrintable.MakePPMap (LockIdentity)
+
+  type known = {held: int M.t; anonymous: int}
+
+  type t = Known of known | Unknown
+
+  let max_count = 5
+
+  (** beyond this many distinct identities, the locks held are [Unknown] *)
+  let max_identities = 4
+
+  let empty = Known {held= M.empty; anonymous= 0}
+
+  let unknown = Unknown
+
+  let is_empty = function
+    | Known {held; anonymous} ->
+        M.is_empty held && Int.equal anonymous 0
+    | Unknown ->
+        false
+
+
+  let is_unknown = function Unknown -> true | Known _ -> false
+
+  let known held anonymous =
+    if M.cardinal held > max_identities then Unknown else Known {held; anonymous}
+
+
+  let leq ~lhs ~rhs =
+    phys_equal lhs rhs
+    ||
+    match (lhs, rhs) with
+    | _, Unknown ->
+        true
+    | Unknown, Known _ ->
+        false
+    | Known lhs, Known rhs ->
+        lhs.anonymous <= rhs.anonymous
+        && M.for_all
+             (fun lock n -> M.find_opt lock rhs.held |> Option.exists ~f:(fun n' -> n <= n'))
+             lhs.held
+
+
+  let join lhs rhs =
+    if phys_equal lhs rhs || is_empty rhs then lhs
+    else if is_empty lhs then rhs
+    else
+      match (lhs, rhs) with
+      | Unknown, _ | _, Unknown ->
+          Unknown
+      | Known lhs, Known rhs ->
+          known
+            (M.union (fun _ n n' -> Some (Int.max n n')) lhs.held rhs.held)
+            (Int.max lhs.anonymous rhs.anonymous)
+
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  let pp fmt = function
+    | Known {held; anonymous} ->
+        F.fprintf fmt "{%a}" (M.pp ~pp_value:F.pp_print_int) held ;
+        if anonymous > 0 then F.fprintf fmt " + %d anonymous" anonymous
+    | Unknown ->
+        F.pp_print_string fmt "unknown"
+
+
+  let saturate n = Int.min max_count n
+
+  let add_anonymous n ids =
+    match ids with
+    | Known {held; anonymous} when n > 0 ->
+        Known {held; anonymous= saturate (anonymous + n)}
+    | _ ->
+        ids
+
+
+  let add ?(n = 1) lock_opt ids =
+    match (lock_opt, ids) with
+    | None, _ ->
+        add_anonymous n ids
+    | Some _, Unknown ->
+        Unknown
+    | Some lock, Known {held; anonymous} ->
+        let held =
+          M.update lock (fun count -> Some (saturate (Option.value count ~default:0 + n))) held
+        in
+        known held anonymous
+
+
+  let union ids1 ids2 =
+    if is_empty ids2 then ids1
+    else if is_empty ids1 then ids2
+    else
+      match ids2 with
+      | Unknown ->
+          Unknown
+      | Known {held; anonymous} ->
+          M.fold (fun lock n acc -> add ~n (Some lock) acc) held (add_anonymous anonymous ids1)
+
+
+  (** a hold of [lock] ended *)
+  let remove lock ids =
+    match ids with
+    | Known {held; anonymous} -> (
+      match M.find_opt lock held with
+      | Some n when n >= max_count ->
+          ids
+      | Some 1 ->
+          Known {held= M.remove lock held; anonymous}
+      | Some n ->
+          Known {held= M.add lock (n - 1) held; anonymous}
+      | None ->
+          ids )
+    | Unknown ->
+        ids
+
+
+  (** a hold of a lock that has no identity ended *)
+  let remove_anonymous ids =
+    match ids with
+    | Known {held; anonymous} when anonymous > 0 && anonymous < max_count ->
+        Known {held; anonymous= anonymous - 1}
+    | _ ->
+        ids
+
+
+  let map_identities ids ~f =
+    match ids with
+    | Unknown ->
+        Unknown
+    | Known {held; anonymous} ->
+        M.fold (fun lock n acc -> add ~n (f lock) acc) held (Known {held= M.empty; anonymous})
+
+
+  let subst subst ids = map_identities ids ~f:(LockIdentity.subst subst)
+
+  (** forget the identities named through a formal that may have been assigned, which may not denote
+      what the formal pointed to on entry *)
+  let forget_through_assigned_formals ~is_assigned_formal ids =
+    match ids with
+    | Known {held}
+      when M.exists
+             (fun lock _ -> LockIdentity.is_through_assigned_formal ~is_assigned_formal lock)
+             held ->
+        map_identities ids ~f:(fun lock ->
+            Option.some_if
+              (not (LockIdentity.is_through_assigned_formal ~is_assigned_formal lock))
+              lock )
+    | _ ->
+        ids
+
+
+  (** count as anonymous the locks that [LockDomain] says are held but that have no identity *)
+  let normalize locks ids =
+    match ids with
+    | Known {held; anonymous} ->
+        let count = M.fold (fun _ n acc -> acc + n) held anonymous in
+        add_anonymous (LockDomain.held_count locks - count) ids
+    | Unknown ->
+        ids
+
+
+  (** whether [do_not_exclude] may hold of these locks and others, possibly once renamed into a
+      caller *)
+  let may_not_exclude tenv = function
+    | Known {held; anonymous= 0} ->
+        (not (M.is_empty held))
+        && M.for_all (fun lock _ -> LockIdentity.may_not_exclude tenv lock) held
+    | Known _ | Unknown ->
+        false
+
+
+  (** two accesses holding these locks are not excluded by them: no lock is anonymous and no lock of
+      one may exclude a lock of the other *)
+  let do_not_exclude tenv ids1 ids2 =
+    match (ids1, ids2) with
+    | Known {held= held1; anonymous= 0}, Known {held= held2; anonymous= 0} ->
+        (not (M.is_empty held1))
+        && (not (M.is_empty held2))
+        && M.for_all
+             (fun lock1 _ ->
+               M.for_all (fun lock2 _ -> LockIdentity.do_not_exclude tenv lock1 lock2) held2 )
+             held1
+    | _ ->
+        false
+
+
+  let describe fmt = function
+    | Known {held} ->
+        let locks = M.bindings held |> List.map ~f:fst in
+        F.fprintf fmt "%s %a"
+          (if List.length locks > 1 then "locks" else "lock")
+          (Pp.seq ~sep:", " LockIdentity.describe)
+          locks
+    | Unknown ->
+        F.pp_print_string fmt "unknown locks"
 end
 
 module ThreadsDomain = struct
@@ -509,6 +754,12 @@ module AccessSnapshot = struct
     (not (ThreadsDomain.is_any_but_self thread))
     && (not (LockDomain.is_locked lock))
     && not (OwnershipAbstractValue.is_owned ownership_precondition)
+
+
+  let is_protected_by_lock_only {elem= {thread; lock; ownership_precondition}} =
+    (not (ThreadsDomain.is_any_but_self thread))
+    && LockDomain.is_locked lock
+    && not (OwnershipAbstractValue.is_owned ownership_precondition)
 end
 
 module AccessDomain = struct
@@ -517,6 +768,77 @@ module AccessDomain = struct
   let add_opt snapshot_opt astate =
     Option.fold snapshot_opt ~init:astate ~f:(fun acc s -> add s acc)
 end
+
+(** The identities of the locks held at the accesses that hold a lock, keyed like [AccessDomain] by
+    the access modulo its location and trace, so that recording them changes neither which accesses
+    are kept nor their traces. The identities recorded for one key are joined. A locked access with
+    no entry has unknown identities. *)
+module AccessIds = struct
+  include AbstractDomain.Map (AccessSnapshot.AccessSnapshotElem) (LockIds)
+
+  let find (snapshot : AccessSnapshot.t) astate =
+    match find_opt snapshot.elem astate with
+    | Some ids ->
+        ids
+    | None ->
+        if LockDomain.is_locked snapshot.elem.lock then LockIds.unknown else LockIds.empty
+
+
+  (* only reads and writes are reported from lock identities *)
+  let may_race ({elem= {access}} : AccessSnapshot.t) =
+    match access with
+    | Read _ | Write _ | ContainerRead _ | ContainerWrite _ ->
+        true
+    | InterfaceCall _ ->
+        false
+
+
+  (* where no lock is counted, the identities of locks that may still be held are recorded too: a
+     lock the caller holds on entry can make such an access locked *)
+  let add_opt tenv snapshot_opt ids astate =
+    match (snapshot_opt : AccessSnapshot.t option) with
+    | Some snapshot
+      when may_race snapshot
+           && (LockDomain.is_locked snapshot.elem.lock || not (LockIds.is_empty ids)) ->
+        let ids = LockIds.normalize snapshot.elem.lock ids in
+        (* identities that can never make a report are not worth keeping, but an explicit
+           [Unknown] is: the joins of this map would otherwise keep those of other paths *)
+        let ids = if LockIds.may_not_exclude tenv ids then ids else LockIds.unknown in
+        update snapshot.elem
+          (fun previous -> Some (Option.value_map previous ~default:ids ~f:(LockIds.join ids)))
+          astate
+    | _ ->
+        astate
+
+
+  (** in a summary no more joins happen, so [Unknown] need not be explicit where a lock is counted
+  *)
+  let to_summary astate =
+    filter
+      (fun (elem : AccessSnapshot.AccessSnapshotElem.t) ids ->
+        not (LockIds.is_unknown ids && LockDomain.is_locked elem.lock) )
+      astate
+end
+
+(** A scoped guard constructed in a local variable: the identities of the locks it manages, and
+    whether it owns one hold of each of them in [LockIds], which it gives back when it unlocks or is
+    destroyed. A hold is owned from the moment it may have been taken, eg by a try-lock, so giving
+    it back is right whether it was taken or not. *)
+module GuardEntry = struct
+  type t = {locks: LockIdentity.t option list; owns: bool} [@@deriving equal]
+
+  let pp fmt {locks; owns} =
+    F.fprintf fmt "[%a]%s"
+      (Pp.seq ~sep:", " (Pp.option LockIdentity.pp))
+      locks
+      (if owns then " owned" else "")
+end
+
+module GuardFlat = AbstractDomain.Flat (GuardEntry)
+module GuardMap = AbstractDomain.SafeInvertedMap (Var) (GuardFlat)
+
+(** the guards whose state is the same on every path, [Bottom] after a call that never returns *)
+module GuardIds = AbstractDomain.BottomLifted (GuardMap)
 
 module OwnershipDomain = struct
   include AbstractDomain.Map (AccessExpression) (OwnershipAbstractValue)
@@ -690,7 +1012,10 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_ids: LockIds.t
+  ; access_ids: AccessIds.t
+  ; guard_ids: GuardIds.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -703,6 +1028,9 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let lock_ids = LockIds.empty in
+  let access_ids = AccessIds.empty in
+  let guard_ids = AbstractDomain.Types.NonBottom GuardMap.empty in
   { threads
   ; locks
   ; never_returns
@@ -711,7 +1039,10 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; lock_ids
+  ; access_ids
+  ; guard_ids }
 
 
 type summary =
@@ -724,7 +1055,9 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; lock_ids: LockIds.t
+  ; access_ids: AccessIds.t }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +1069,9 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; lock_ids= LockIds.empty
+  ; access_ids= AccessIds.empty }
 
 
 let pp_summary fmt
@@ -749,7 +1084,9 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_ids
+    ; access_ids } =
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +1095,12 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     LockIds: %a, AccessLockIds: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks LockIds.pp lock_ids AccessIds.pp access_ids
 
 
 let pp fmt
@@ -774,17 +1112,22 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_ids
+    ; access_ids
+    ; guard_ids } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     LockIds: %a, AccessLockIds: %a, Guards: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks LockIds.pp lock_ids
+    AccessIds.pp access_ids GuardIds.pp guard_ids
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -794,6 +1137,7 @@ let add_unannotated_call_access formals pname actuals loc (astate : t) =
         AccessSnapshot.make_unannotated_call_access formals receiver pname astate.locks
           astate.threads ownership loc
       in
+      (* lock identities are not recorded at such an access, which they never report *)
       {astate with accesses= AccessDomain.add_opt access_opt astate.accesses} )
 
 
@@ -806,7 +1150,9 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; lock_ids
+    ; access_ids } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
@@ -819,6 +1165,12 @@ let astate_to_summary proc_desc formals
     if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then
       LockDomain.release_lock locks
     else locks
+  in
+  let lock_ids, access_ids =
+    (* lock identities only refine the reports on C++ and Objective-C *)
+    if Procname.is_java proc_name || Procname.is_csharp proc_name then
+      (LockIds.empty, AccessIds.empty)
+    else (LockIds.normalize locks lock_ids, AccessIds.to_summary access_ids)
   in
   let attributes =
     (* store only the [Synchronized] attribute for class initializers/constructors *)
@@ -862,7 +1214,7 @@ let astate_to_summary proc_desc formals
        type whose destructor unlocks is exactly the case where the effect is real and the procedure
        that scoped it must not be treated as lock-free. Positive lock-use evidence must also survive
        so that the caller retains the concurrent context established by that operation. *)
-    {empty_summary with locks; touches_locks; uses_locks}
+    {empty_summary with locks; touches_locks; uses_locks; lock_ids}
   else
     { threads
     ; locks
@@ -873,10 +1225,21 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; lock_ids
+    ; access_ids }
+
+
+(* the identities of the locks that may be held, to record at accesses, if any *)
+let held_lock_ids (astate : t) =
+  if LockDomain.is_locked astate.locks then Some (LockIds.normalize astate.locks astate.lock_ids)
+  else if LockIds.is_empty astate.lock_ids then None
+  else Some astate.lock_ids
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
+  let lock_ids = held_lock_ids astate in
+  let access_ids = ref astate.access_ids in
   let rec add_field_accesses prefix_path acc = function
     | [] ->
         acc
@@ -895,6 +1258,8 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
             AccessSnapshot.make_access formals prefix_path' ~is_write loc astate.locks
               astate.threads pre
           in
+          Option.iter lock_ids ~f:(fun ids ->
+              access_ids := AccessIds.add_opt tenv snapshot_opt ids !access_ids ) ;
           let access_acc' = AccessDomain.add_opt snapshot_opt acc in
           add_field_accesses prefix_path' access_acc' access_list
   in
@@ -903,7 +1268,7 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
         let base, accesses = AccessExpression.to_accesses access_expr in
         add_field_accesses base acc accesses )
   in
-  {astate with accesses}
+  {astate with accesses; access_ids= !access_ids}
 
 
 let add_container_access tenv formals ~is_write ret_base callee_pname actuals loc (astate : t) =
@@ -926,21 +1291,29 @@ let add_container_access tenv formals ~is_write ret_base callee_pname actuals lo
         OwnershipDomain.add (AccessExpression.base ret_base) ownership_pre astate.ownership
       in
       let accesses = AccessDomain.add_opt callee_access_opt astate.accesses in
-      {astate with accesses; ownership}
+      let access_ids =
+        Option.value_map (held_lock_ids astate) ~default:astate.access_ids ~f:(fun ids ->
+            AccessIds.add_opt tenv callee_access_opt ids astate.access_ids )
+      in
+      {astate with accesses; access_ids; ownership}
 
 
 let add_reads_of_hilexps tenv formals exps loc astate =
   List.fold exps ~init:astate ~f:(add_access tenv formals loc ~is_write:false)
 
 
-let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
-    ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
+let add_callee_accesses tenv ~caller_formals ~callee_formals ~callee_accesses ~callee_access_ids
+    ~callee_guard_evidence ~callee_critical_helper ~rename_lock_ids callee_pname actuals loc
+    (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in
   (* precompute arrays for actuals and ownership for fast random access *)
   let actuals_array = Array.of_list_map actuals ~f:accexp_of_hilexp in
   let actuals_ownership =
     Array.of_list_map actuals ~f:(OwnershipDomain.ownership_of_expr caller_astate.ownership)
   in
+  (* the locks the caller may hold at the call, even those its counts no longer show *)
+  let caller_ids = lazy (LockIds.normalize caller_astate.locks caller_astate.lock_ids) in
+  let access_ids = ref caller_astate.access_ids in
   let process (snapshot : AccessSnapshot.t) acc =
     let callee_uses_lock =
       callee_guard_evidence
@@ -948,12 +1321,21 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
          && LockDomain.is_locked snapshot.elem.lock
          && ThreadsDomain.is_any snapshot.elem.thread
     in
-    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
-      caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
-    |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
+    let snapshot_opt =
+      AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
+        caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
+    in
+    ( if Option.is_some snapshot_opt then
+        (* the locks the caller holds at the call, and those the callee holds at the access
+         renamed into the caller *)
+        let callee_ids = rename_lock_ids (AccessIds.find snapshot callee_access_ids) in
+        let ids = LockIds.union (Lazy.force caller_ids) callee_ids in
+        if not (LockIds.is_empty ids) then
+          access_ids := AccessIds.add_opt tenv snapshot_opt ids !access_ids ) ;
+    AccessDomain.add_opt snapshot_opt acc
   in
   let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
-  {caller_astate with accesses}
+  {caller_astate with accesses; access_ids= !access_ids}
 
 
 let branch_never_returns () =
@@ -970,20 +1352,49 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; lock_ids= LockIds.empty
+  ; access_ids= AccessIds.empty
+  ; guard_ids= GuardIds.bottom }
 
 
-let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+let map_guards (astate : t) ~f =
+  match astate.guard_ids with
+  | NonBottom guards ->
+      {astate with guard_ids= NonBottom (f guards)}
+  | Bottom ->
+      astate
+
+
+let forget_lock_ids (astate : t) = {astate with lock_ids= LockIds.unknown}
+
+let integrate_summary tenv formals ~is_assigned_formal ~is_precise ~callee_proc_attrs
+    ~callee_guard_evidence ~callee_critical_helper summary ret_access_exp callee_pname actuals loc
+    astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
   if never_returns then branch_never_returns ()
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
+    let lock_subst = lazy (AbstractAddress.make_subst formals actuals) in
+    let rename_lock_ids ids =
+      if not is_precise then
+        (* another procedure than the one summarized may run, eg an override: any lock may be held
+           at its accesses and on its return *)
+        LockIds.unknown
+      else if LockIds.is_empty ids then ids
+      else
+        LockIds.subst (Lazy.force lock_subst) ids
+        |> LockIds.forget_through_assigned_formals ~is_assigned_formal
+    in
     let astate =
-      add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses
-        ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
+      add_callee_accesses tenv ~caller_formals:formals ~callee_formals
+        ~callee_accesses:summary.accesses ~callee_access_ids:summary.access_ids
+        ~callee_guard_evidence ~callee_critical_helper ~rename_lock_ids callee_pname actuals loc
+        astate
     in
     let locks = LockDomain.integrate_summary ~caller_astate:astate.locks ~callee_astate:locks in
+    (* the locks the callee releases are not known by name, so the caller's are all kept *)
+    let lock_ids = LockIds.union astate.lock_ids (rename_lock_ids summary.lock_ids) in
     (* no treatment of [never_returns] as the callee's is [false] *)
     let ownership =
       OwnershipDomain.propagate_return ret_access_exp return_ownership actuals astate.ownership
@@ -1005,19 +1416,27 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
        a pure forwarder. *)
     let touches_locks = TouchesLocks.join astate.touches_locks summary.touches_locks in
     let uses_locks = UsesLocks.join astate.uses_locks summary.uses_locks in
-    {astate with locks; never_returns; threads; ownership; attribute_map; touches_locks; uses_locks}
+    { astate with
+      locks
+    ; never_returns
+    ; threads
+    ; ownership
+    ; attribute_map
+    ; touches_locks
+    ; uses_locks
+    ; lock_ids }
 
 
 let mark_touches_locks (astate : t) = {astate with touches_locks= true}
 
-let acquire_lock (astate : t) =
+let acquire_lock_count (astate : t) =
   { astate with
     locks= LockDomain.acquire_lock astate.locks
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; uses_locks= true }
 
 
-let release_lock ~only_acquired (astate : t) =
+let release_lock_count ~only_acquired (astate : t) =
   let locks =
     if only_acquired then LockDomain.release_acquired_lock astate.locks
     else LockDomain.release_lock astate.locks
@@ -1030,6 +1449,137 @@ let release_lock ~only_acquired (astate : t) =
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; attribute_map
   ; uses_locks= true }
+
+
+let add_lock_ids locks ids = List.fold locks ~init:ids ~f:(fun ids lock -> LockIds.add lock ids)
+
+let remove_lock_ids locks ids =
+  List.fold locks ~init:ids ~f:(fun ids -> function
+    | Some lock ->
+        LockIds.remove lock ids
+    | None ->
+        LockIds.remove_anonymous ids )
+
+
+let acquire_lock lock_opt astate =
+  let astate = acquire_lock_count astate in
+  {astate with lock_ids= LockIds.add lock_opt astate.lock_ids}
+
+
+let release_lock ~only_acquired released astate =
+  let astate = release_lock_count ~only_acquired astate in
+  {astate with lock_ids= remove_lock_ids (List.map released ~f:Option.some) astate.lock_ids}
+
+
+let may_acquire_locks locks (astate : t) = {astate with lock_ids= add_lock_ids locks astate.lock_ids}
+
+let get_guard (astate : t) guard =
+  match (guard, astate.guard_ids) with
+  | Some var, NonBottom guards ->
+      GuardMap.find_opt var guards |> Option.bind ~f:GuardFlat.get
+  | _ ->
+      None
+
+
+let set_guard guard entry astate =
+  match guard with
+  | Some var ->
+      map_guards astate ~f:(fun guards ->
+          match entry with
+          | Some entry ->
+              GuardMap.add var (GuardFlat.v entry) guards
+          | None ->
+              GuardMap.remove var guards )
+  | None ->
+      astate
+
+
+let forget_guards exps (astate : t) =
+  match astate.guard_ids with
+  | NonBottom guards when not (GuardMap.is_empty guards) ->
+      let vars =
+        List.concat_map exps ~f:HilExp.get_access_exprs
+        |> List.map ~f:(fun exp -> fst (AccessExpression.get_base exp))
+      in
+      if List.exists vars ~f:(fun var -> GuardMap.mem var guards) then
+        { astate with
+          guard_ids=
+            NonBottom (List.fold vars ~init:guards ~f:(fun guards var -> GuardMap.remove var guards))
+        }
+      else astate
+  | _ ->
+      astate
+
+
+(* A constructor with a tag, [std::defer_lock], [std::try_to_lock] or [std::adopt_lock], is not
+   counted as an acquisition, but it may take or own its locks: the guard owns a hold of each from
+   its construction on, given back when it unlocks or is destroyed. *)
+let construct_guard guard locks ~acquire_now (astate : t) =
+  let astate =
+    if acquire_now then
+      List.fold locks ~init:astate ~f:(fun astate lock -> acquire_lock lock astate)
+    else {astate with lock_ids= add_lock_ids locks astate.lock_ids}
+  in
+  set_guard guard (Some {GuardEntry.locks; owns= true}) astate
+
+
+(* the guard may take its locks, unless it owns them already, or a lock with no identity if it is
+   not known *)
+let take_guard_locks guard (astate : t) =
+  match get_guard astate guard with
+  | Some {locks; owns= false} ->
+      set_guard guard
+        (Some {locks; owns= true})
+        {astate with lock_ids= add_lock_ids locks astate.lock_ids}
+  | Some {owns= true} ->
+      astate
+  | None ->
+      {astate with lock_ids= LockIds.add None astate.lock_ids}
+
+
+let give_back_guard_locks guard (astate : t) =
+  match get_guard astate guard with
+  | Some {locks; owns= true} ->
+      set_guard guard
+        (Some {locks; owns= false})
+        {astate with lock_ids= remove_lock_ids locks astate.lock_ids}
+  | Some {owns= false} | None ->
+      astate
+
+
+let lock_guard guard astate = acquire_lock_count astate |> take_guard_locks guard
+
+let try_lock_guard guard astate = take_guard_locks guard astate
+
+let unlock_guard ~only_acquired guard astate =
+  release_lock_count ~only_acquired astate |> give_back_guard_locks guard
+
+
+let destroy_guard ~only_acquired ~count guard astate =
+  Fn.apply_n_times ~n:count (release_lock_count ~only_acquired) astate
+  |> give_back_guard_locks guard |> set_guard guard None
+
+
+let transfer_guard ~guard ~from astate =
+  let astate = acquire_lock_count astate in
+  match get_guard astate from with
+  | Some ({locks; owns= true} as entry) ->
+      (* the moved-from guard is destroyed too, and its destructor is counted as a release, so it
+         keeps a hold to give back *)
+      set_guard guard (Some entry) {astate with lock_ids= add_lock_ids locks astate.lock_ids}
+  | Some entry ->
+      set_guard guard (Some entry) astate
+  | None ->
+      set_guard guard None astate
+
+
+let assume_lock_held ~held (astate : t) =
+  let locks =
+    if held then LockDomain.acquire_lock astate.locks
+    else LockDomain.release_acquired_lock astate.locks
+  in
+  (* the identities of the locks a try-lock may take were added at the call *)
+  {astate with locks}
 
 
 let add_lock_attribute attribute ret_access_exp (astate : t) =

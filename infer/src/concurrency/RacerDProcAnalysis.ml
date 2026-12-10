@@ -11,7 +11,32 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; is_assigned_formal: int -> bool
+        (** the formals at these positions may not keep their values on entry: a lock named through
+            one of them is not known *) }
+
+(** the positions of the formals that the procedure may assign, directly or through their address *)
+let assigned_formals proc_desc =
+  let formals =
+    Procdesc.get_pvar_formals proc_desc |> List.mapi ~f:(fun index (pvar, _) -> (pvar, index))
+  in
+  if List.is_empty formals then IInt.Set.empty
+  else
+    let add_mentioned acc exp =
+      Sequence.fold (Exp.program_vars exp) ~init:acc ~f:(fun acc pvar ->
+          List.Assoc.find formals ~equal:Pvar.equal pvar
+          |> Option.value_map ~default:acc ~f:(fun index -> IInt.Set.add index acc) )
+    in
+    Procdesc.fold_instrs proc_desc ~init:IInt.Set.empty ~f:(fun acc _ (instr : Sil.instr) ->
+        match instr with
+        | Load {e= Lvar _} | Metadata _ ->
+            (* reading the value of a variable, or naming it *)
+            acc
+        | _ ->
+            List.fold (Sil.exps_of_instr instr) ~init:acc ~f:add_mentioned )
+
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -640,8 +665,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
-  let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+  let process_call_summary analyze_dependency proc_desc tenv formals ~is_assigned_formal ~call_flags
+      ret_access_exp callee_pname actuals loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
@@ -657,14 +682,22 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           direct_receiver_call proc_desc formals callee_pname actuals
           && critical_guard_helper analyze_dependency tenv callee_pname summary callee_proc_attrs
         in
-        Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
-          ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+        (* a virtual call may run an override, whose locks are not those of this summary *)
+        let is_precise =
+          not (call_flags.CallFlags.cf_virtual || call_flags.CallFlags.cf_interface)
+        in
+        Domain.integrate_summary tenv formals ~is_assigned_formal ~is_precise ~callee_proc_attrs
+          ~callee_guard_evidence ~callee_critical_helper summary ret_access_exp callee_pname actuals
+          loc astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
            proof -- so an unresolved call has to count as "may touch". This is where every erased
            call lands: a [std::function], a function pointer, and a virtual call on an abstract
-           base all reach here with no body to analyse. Marking costs credit, never soundness. *)
+           base all reach here with no body to analyse. Marking costs credit, never soundness. For
+           the same reason, any lock may be held after it, eg one taken by [std::try_lock] or
+           through a function pointer, which is a call to a builtin. *)
+        let astate = Domain.forget_lock_ids astate in
         process_call_without_summary tenv ret_access_exp callee_pname actuals astate
         |> Domain.mark_touches_locks
 
@@ -683,7 +716,10 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
      body is captured, which in practice means a user-defined one. The standard containers are
      declared but not defined, so they have no summary and always take the "may touch" branch: a
      helper whose only container work is on a [std::vector] or a [std::string] keeps no credit. *)
-  let join_modelled_callee_lock_effect analyze_dependency callee_pname astate =
+  let join_modelled_callee_lock_effect analyze_dependency callee_pname actuals astate =
+    (* the element code the container runs is not analysed here, so any lock may be held after
+       it, and the container may keep a guard passed to it *)
+    let astate = Domain.forget_guards actuals astate |> Domain.forget_lock_ids in
     match analyze_dependency callee_pname with
     | Ok (summary : Domain.summary) when not summary.touches_locks ->
         astate
@@ -707,54 +743,93 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+  (** the identity of a lock taken or given back, in C++ only; a lock named through a formal that
+      the procedure may assign is not known *)
+  let lock_identity proc_desc formals ~is_assigned_formal (lock : HilExp.t) =
+    let pname = Procdesc.get_proc_name proc_desc in
+    if Procname.is_java pname || Procname.is_csharp pname then None
+    else
+      Domain.LockIdentity.make formals lock
+      |> Option.filter ~f:(fun lock ->
+          not (Domain.LockIdentity.is_through_assigned_formal ~is_assigned_formal lock) )
+
+
+  (** the local variable a scoped guard is in, if it is a local variable of this procedure *)
+  let guard_var proc_desc formals (guard : HilExp.t) =
+    match guard with
+    | AccessExpression (AddressOf (Base (var, _)) | Base (var, _))
+      when is_local_guard proc_desc formals guard ->
+        Some var
+    | _ ->
+        None
+
+
+  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ~is_assigned_formal
+      ~call_flags ret_access_exp callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
     let astate =
       match lock_effect with NoEffect -> astate | _ -> Domain.mark_touches_locks astate
     in
+    let lock_identity = lock_identity proc_desc formals ~is_assigned_formal in
+    let guard_var = guard_var proc_desc formals in
+    (* releasing a lock by a name that may denote another lock than the one acquired by that name,
+       eg through a pointer assigned in between, ends no hold that is known *)
+    let released locks =
+      List.filter_map locks ~f:(fun lock ->
+          lock_identity lock
+          |> Option.filter ~f:(Domain.LockIdentity.is_stable ~is_assigned_formal tenv) )
+    in
     match lock_effect with
+    | Lock [] ->
+        (* a lock function from [--lock-model] may take no argument *)
+        Domain.acquire_lock None astate
     | Lock locks ->
-        (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
-           function from [--lock-model] may take no argument *)
-        Fn.apply_n_times ~n:(Int.max 1 (List.length locks)) Domain.acquire_lock astate
-    | GuardLock _ ->
-        Domain.acquire_lock astate
-    | GuardTransfer _ ->
+        (* [std::lock] acquires all its arguments, which are then released one by one *)
+        List.fold locks ~init:astate ~f:(fun astate lock ->
+            Domain.acquire_lock (lock_identity lock) astate )
+    | GuardLock guard ->
+        Domain.lock_guard (guard_var guard) astate
+    | GuardTransfer {guard; from} ->
         (* a move used to reach the case below with the source guard as its one lock;
            keep counting it the same way, so that the two destructors stay balanced *)
-        Domain.acquire_lock astate
-    | GuardConstruct {locks; acquire_now= true} ->
-        Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
-    | Unlock _ ->
-        Domain.release_lock ~only_acquired:false astate
+        Domain.transfer_guard ~guard:(guard_var guard) ~from:(guard_var from) astate
+    | GuardConstruct {guard; locks; acquire_now} ->
+        Domain.construct_guard (guard_var guard) (List.map locks ~f:lock_identity) ~acquire_now
+          astate
+    | Unlock locks ->
+        Domain.release_lock ~only_acquired:false (released locks) astate
     | GuardUnlock guard ->
-        Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
+        Domain.unlock_guard
+          ~only_acquired:(is_local_guard proc_desc formals guard)
+          (guard_var guard) astate
     | GuardDestroy guard ->
         (* a guard that is not a local variable is assumed to own a lock when destroyed, unless this
            procedure has already released a lock held on entry, e.g. by unlocking the guard *)
         let only_acquired =
           is_local_guard proc_desc formals guard || Domain.LockDomain.has_released astate.locks
         in
-        Fn.apply_n_times
-          ~n:(RacerDModels.get_guard_destructor_lock_count callee_pname)
-          (Domain.release_lock ~only_acquired)
-          astate
-    | LockedIfTrue _ ->
-        Domain.lock_if_true ~guard:false ret_access_exp astate
-    | GuardLockedIfTrue _ ->
-        Domain.lock_if_true ~guard:true ret_access_exp astate
-    | LockedIfZero _ ->
-        Domain.lock_if_zero ret_access_exp astate
-    | GuardConstruct {acquire_now= false} ->
-        astate
-    | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
-        astate
+        Domain.destroy_guard ~only_acquired
+          ~count:(RacerDModels.get_guard_destructor_lock_count callee_pname)
+          (guard_var guard) astate
+    | LockedIfTrue locks ->
+        Domain.may_acquire_locks (List.map locks ~f:lock_identity) astate
+        |> Domain.lock_if_true ~guard:false ret_access_exp
+    | GuardLockedIfTrue guard ->
+        (* also [owns_lock], a query: a guard constructed with a tag owns its hold already *)
+        Domain.try_lock_guard (guard_var guard) astate
+        |> Domain.lock_if_true ~guard:true ret_access_exp
+    | LockedIfZero locks ->
+        Domain.may_acquire_locks (List.map locks ~f:lock_identity) astate
+        |> Domain.lock_if_zero ret_access_exp
     | NoEffect ->
-        process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+        (* a call that is not a modelled lock operation may change the guards passed to it *)
+        let astate = Domain.forget_guards actuals astate in
+        if RacerDModels.proc_is_ignored_by_racerd callee_pname then astate
+        else
+          process_call_summary analyze_dependency proc_desc tenv formals ~is_assigned_formal
+            ~call_flags ret_access_exp callee_pname actuals loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -779,12 +854,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; is_assigned_formal}
+      (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ~is_assigned_formal
+         ~call_flags ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -821,6 +897,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     let return_alias =
       ReturnAliasDomain.assign formals ~lhs:lhs_access_exp ~rhs:rhs_exp astate.return_alias
     in
+    (* a guard assigned, or whose address is taken, may change in ways that are not known *)
+    let astate = forget_guards [HilExp.AccessExpression lhs_access_exp; rhs_exp] astate in
     {astate with ownership; attribute_map; return_alias}
 
 
@@ -828,11 +906,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     let open Domain in
     let rec apply_choice bool_value (acc : Domain.t) = function
       | Attribute.(LockHeld | GuardLockHeld) ->
-          let locks =
-            if bool_value then LockDomain.acquire_lock acc.locks
-            else LockDomain.release_acquired_lock acc.locks
-          in
-          {acc with locks}
+          (* the lock that a try-lock takes is not known by name *)
+          Domain.assume_lock_held ~held:bool_value acc
       | Attribute.LockHeldIfZero ->
           apply_choice (not bool_value) acc Attribute.LockHeld
       | Attribute.OnMainThread ->
@@ -898,19 +973,19 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         else if RacerDModels.is_container_write tenv callee_pname then
           Domain.add_container_access tenv formals ~is_write:true ret_base callee_pname actuals loc
             astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          |> join_modelled_callee_lock_effect analyze_dependency callee_pname actuals
         else if RacerDModels.is_container_read tenv callee_pname then
           Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
             astate
-          |> join_modelled_callee_lock_effect analyze_dependency callee_pname
+          |> join_modelled_callee_lock_effect analyze_dependency callee_pname actuals
         else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
-    | Call (_, Indirect _, _, _, _) ->
+    | Call (_, Indirect _, actuals, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
         else
           (* a call through a value this analysis cannot name: nothing is known about it, least of
              all whether it touches a lock *)
-          Domain.mark_touches_locks astate
+          Domain.mark_touches_locks astate |> Domain.forget_guards actuals |> Domain.forget_lock_ids
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
@@ -1013,9 +1088,14 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let uses_locks =
       Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc
     in
-    let initial = {initial with ownership; threads; locks; uses_locks} in
+    let lock_ids = LockIds.normalize locks LockIds.empty in
+    let initial = {initial with ownership; threads; locks; uses_locks; lock_ids} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let is_assigned_formal =
+      let assigned = lazy (assigned_formals proc_desc) in
+      fun index -> IInt.Set.mem index (Lazy.force assigned)
+    in
+    let analysis_data = {interproc; formals; is_assigned_formal} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

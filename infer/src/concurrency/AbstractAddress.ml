@@ -371,6 +371,210 @@ let may_denote_distinct_objects = function
       false
 
 
+(* the type of [field] as declared in its class, which must be a struct and not a union: members of
+   a union share their storage *)
+let struct_field_typ tenv field =
+  match Fieldname.get_class_name field with
+  | class_name when Typ.Name.is_union class_name ->
+      None
+  | class_name ->
+      Tenv.lookup tenv class_name
+      |> Option.bind ~f:(fun {Struct.fields} ->
+          List.find_map fields ~f:(fun {Struct.name; typ} ->
+              Option.some_if (Fieldname.equal name field) typ ) )
+
+
+type subobject_root = Receiver | Formal of int | GlobalVar of Pvar.t
+
+(** The object an address denotes when it is the receiver [this] of a C++ method, the object a
+    formal points to, or a global variable, or a by-value member of one, reached by fields of struct
+    type only: [&this->a.b], [&p->a] and [&g.a] but not [this->p->a] nor [&this->arr[i]]. Such
+    objects cannot be moved by an assignment, except those reached through a formal that is
+    assigned, and two of them are the same object exactly when they are the same member of the same
+    root. A trailing address-of is dropped: a lock is denoted by its address. *)
+let get_subobject tenv t =
+  let without_address (accesses : access_list) =
+    match List.rev accesses with
+    | TakeAddress :: rev_rest ->
+        (true, List.rev rev_rest)
+    | _ ->
+        (false, accesses)
+  in
+  let rec fields acc (accesses : access_list) =
+    match accesses with
+    | [] ->
+        Some (List.rev acc)
+    | FieldAccess field :: rest -> (
+      match struct_field_typ tenv field with
+      | Some {Typ.desc= Tstruct _} ->
+          fields (field :: acc) rest
+      | _ ->
+          None )
+    | (ArrayAccess _ | Dereference | TakeAddress) :: _ ->
+        None
+  in
+  match t with
+  | Parameter {index; path= (var, _), accesses} -> (
+      let root = if Int.equal index 0 && Var.is_this var then Receiver else Formal index in
+      match without_address accesses with
+      | false, [] ->
+          (* the value of the formal, a pointer to the object *)
+          Some (root, [])
+      | _, MemoryAccess.Dereference :: rest ->
+          fields [] rest |> Option.map ~f:(fun fields -> (root, fields))
+      | _ ->
+          None )
+  | Global {path= (Var.ProgramVar pvar, typ), accesses} ->
+      let has_address, accesses = without_address accesses in
+      (* the value of a global is the object itself only if it is not a pointer *)
+      let by_value =
+        has_address
+        || (not (List.is_empty accesses))
+        || match typ.Typ.desc with Tstruct _ -> true | _ -> false
+      in
+      if by_value then fields [] accesses |> Option.map ~f:(fun fields -> (GlobalVar pvar, fields))
+      else None
+  | Global _ | Opaque _ | Class _ ->
+      None
+
+
+(** Mutexes whose state is their own storage, so that two of them at different addresses are
+    different locks. A wrapper of a lock, such as a [std::unique_lock] or a class with a capability,
+    may refer to the lock of another object, and a lock model added by [--lock-model] is not known
+    to be either. *)
+let is_primitive_lock_typ =
+  let matcher =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      [ "_opaque_pthread_mutex_t"
+      ; "android::Mutex"
+      ; "boost::mutex"
+      ; "boost::recursive_mutex"
+      ; "boost::recursive_timed_mutex"
+      ; "boost::shared_mutex"
+      ; "boost::timed_mutex"
+      ; "boost::upgrade_mutex"
+      ; "folly::MicroSpinLock"
+      ; "folly::RWSpinLock"
+      ; "folly::SharedMutex"
+      ; "folly::SharedMutexImpl"
+      ; "folly::SpinLock"
+      ; "folly::detail::distributed_mutex::DistributedMutex"
+      ; "pthread_mutex_t"
+      ; "std::mutex"
+      ; "std::recursive_mutex"
+      ; "std::recursive_timed_mutex"
+      ; "std::shared_mutex"
+      ; "std::shared_timed_mutex"
+      ; "std::timed_mutex" ]
+  in
+  fun (typ : Typ.t) ->
+    match typ.desc with
+    | Tstruct name ->
+        QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name)
+    | _ ->
+        false
+
+
+(* the type of the object of [get_subobject] *)
+let subobject_typ tenv t fields =
+  match (List.last fields, t) with
+  | Some field, _ ->
+      struct_field_typ tenv field
+  | None, Parameter {path= (_, {desc= Tptr (pointee, _)}), _} ->
+      (* the value of the formal points to the object *)
+      Some pointee
+  | None, Global {path= (_, typ), _} -> (
+    (* the global itself, or the referent of a reference global *)
+    match typ.desc with
+    | Tstruct _ ->
+        Some typ
+    | Tptr (referent, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        Some referent
+    | _ ->
+        None )
+  | None, (Parameter _ | Opaque _ | Class _) ->
+      None
+
+
+let is_primitive_lock tenv t fields =
+  subobject_typ tenv t fields |> Option.exists ~f:is_primitive_lock_typ
+
+
+(* a declaration that is not a definition may be an alias of another global, eg with clang's
+   [alias] attribute, which a definition cannot carry *)
+let is_definition pvar = Option.is_some (Pvar.get_translation_unit pvar)
+
+let get_formal_index = function
+  | Parameter {index} ->
+      Some index
+  | Global _ | Class _ | Opaque _ ->
+      None
+
+
+let is_stable ~is_assigned_formal tenv t =
+  match get_subobject tenv t with
+  | Some ((Receiver | GlobalVar _), _) ->
+      true
+  | Some (Formal index, _) ->
+      not (is_assigned_formal index)
+  | None ->
+      false
+
+
+let may_be_distinct tenv t =
+  match get_subobject tenv t with
+  | Some ((Receiver | Formal _), fields) ->
+      is_primitive_lock tenv t fields
+  | Some (GlobalVar pvar, fields) ->
+      is_definition pvar && is_primitive_lock tenv t fields
+  | None ->
+      false
+
+
+let must_be_distinct tenv t1 t2 =
+  let rec is_prefix prefix fields =
+    match (prefix, fields) with
+    | [], _ ->
+        true
+    | field :: prefix, field' :: fields ->
+        Fieldname.equal field field' && is_prefix prefix fields
+    | _ :: _, [] ->
+        false
+  in
+  let disjoint fields1 fields2 = not (is_prefix fields1 fields2 || is_prefix fields2 fields1) in
+  let are_primitive_locks fields1 fields2 =
+    is_primitive_lock tenv t1 fields1 && is_primitive_lock tenv t2 fields2
+  in
+  match (get_subobject tenv t1, get_subobject tenv t2) with
+  | Some (Receiver, fields1), Some (Receiver, fields2) ->
+      disjoint fields1 fields2 && are_primitive_locks fields1 fields2
+  | Some (GlobalVar pvar1, fields1), Some (GlobalVar pvar2, fields2) ->
+      is_definition pvar1 && is_definition pvar2
+      && ((not (SVar.equal (Var.of_pvar pvar1) (Var.of_pvar pvar2))) || disjoint fields1 fields2)
+      && are_primitive_locks fields1 fields2
+  | _ ->
+      (* in particular, [this] may point into a global object, and two formals may point to the
+         same object *)
+      false
+
+
+let describe_lock fmt t =
+  let describe_path fmt (base, (accesses : access_list)) =
+    let accesses =
+      match List.rev accesses with TakeAddress :: rev_rest -> List.rev rev_rest | _ -> accesses
+    in
+    let describe_base fmt (var, _) = Var.pp fmt var in
+    pp_with_base describe_base fmt (base, accesses)
+  in
+  match t with
+  | Class {typename} ->
+      F.fprintf fmt "%s.class" (Typ.Name.name typename)
+  | Global {path= (var, typ), accesses} ->
+      describe_path fmt ((var, typ), accesses)
+  | Parameter {path} | Opaque {path} ->
+      describe_path fmt path
+
+
 let get_last_field_or_global = function
   | Global {path= (var, _), accesses}
   | Parameter {path= (var, _), accesses}

@@ -43,8 +43,8 @@ class DifferentMutexes {
     value_++;
     release(&first_);
   }
-  // Existing FN: these two mutex members are distinct, so the accesses can race.
-  // RacerD currently tracks lock counts, not the identities of these locks.
+  // Known FN: these two members are distinct, so the accesses can race, but an
+  // object of a capability class may stand for the lock of another object.
   int FN_read_different_mutex_bad() {
     acquire(&second_);
     int value = value_;
@@ -110,12 +110,12 @@ class DifferentRequirements {
 
  public:
   void write_required() IDENTITY_REQUIRES(first_) { value_++; }
-  // Existing FN: requiring different locks does not synchronize the accesses.
+  // Known FN, as above: requiring different locks does not synchronize them.
   int FN_read_different_requirement_bad() IDENTITY_REQUIRES(second_) {
     return value_;
   }
-  // The same FN through a release: entry capabilities are counted, not
-  // identified.
+  // The same FN through a release of a capability held on entry, which is not
+  // told apart from the other either.
   int FN_read_different_release_bad()
       __attribute__((release_capability(second_))) {
     return value_;
