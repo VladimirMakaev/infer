@@ -144,7 +144,53 @@ let may_block =
       ; {default with classname= "android.os.SystemClock"; methods= ["sleep"]} ] )
 
 
-let may_do_ipc =
+(** Platform methods that wait for a reply from another process: recent releases pass a result
+    receiver to a oneway binder call and wait on it with a timeout, older ones made a synchronous
+    binder call. They are matched on their exact signatures in the platform's final class. *)
+let has_platform_binder_wrapper_signature =
+  let java_class = Typ.Name.Java.from_string in
+  let scanner = java_class "android.bluetooth.le.BluetoothLeScanner" in
+  let callback = java_class "android.bluetooth.le.ScanCallback" in
+  let signatures =
+    [ ("flushPendingScanResults", [callback])
+    ; ("startScan", [callback])
+    ; ( "startScan"
+      , [java_class "java.util.List"; java_class "android.bluetooth.le.ScanSettings"; callback] )
+    ; ("stopScan", [callback]) ]
+  in
+  let points_to name (typ : Typ.t) =
+    match typ.desc with Tptr ({desc= Tstruct name'}, _) -> Typ.Name.equal name name' | _ -> false
+  in
+  fun pname ->
+    match (pname : Procname.t) with
+    | Java java_pname ->
+        Typ.Name.equal (Procname.Java.get_class_type_name java_pname) scanner
+        && (not (Procname.Java.is_static java_pname))
+        && Typ.is_void (Procname.Java.get_return_typ java_pname)
+        &&
+        let method_name = Procname.Java.get_method java_pname in
+        let parameters = Procname.Java.get_parameters java_pname in
+        List.exists signatures ~f:(fun (name, classes) ->
+            String.equal name method_name
+            && Int.equal (List.length classes) (List.length parameters)
+            && List.for_all2_exn classes parameters ~f:points_to )
+    | _ ->
+        false
+
+
+(** The model applies only when nothing about the method was captured: a body, from sources or from
+    bytecode, keeps its own summary, and an abstract, interface or native declaration from the
+    captured code is not the platform's method. A method known only from the classpath is recorded
+    with an invalid translation unit, or not at all. *)
+let is_platform_binder_wrapper pname =
+  has_platform_binder_wrapper_signature pname
+  && not
+       ( Attributes.load pname
+       |> Option.exists ~f:(fun ({is_defined; translation_unit} : ProcAttributes.t) ->
+           is_defined || not (SourceFile.is_invalid translation_unit) ) )
+
+
+let may_do_ipc_by_name =
   MethodMatcher.(
     of_records
       [ (* an IBinder.transact call is an RPC.  If the 4th argument (5th counting `this` as the first)
@@ -166,6 +212,10 @@ let may_do_ipc =
           classname= "android.content.Context"
         ; methods= ["checkPermission"; "checkSelfPermission"] }
       ; {default with classname= "android.net.wifi.WifiManager"; methods= ["getConnectionInfo"]} ] )
+
+
+let may_do_ipc tenv pname actuals =
+  may_do_ipc_by_name tenv pname actuals || is_platform_binder_wrapper pname
 
 
 let is_regex_op =

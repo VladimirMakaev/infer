@@ -1168,13 +1168,17 @@ module ReportMap : sig
       locks of this site, as [message] does, and adds the canonical locks the one kept report stands
       for *)
 
-  val add_ipc : report_add_t
+  val add_ipc : ?names_platform_wrapper:bool -> report_add_t
+  (** [names_platform_wrapper]: the report names a call that only
+      [StarvationModels.has_platform_binder_wrapper_signature] makes IPC; deduplication keeps it
+      apart from the other reports at its location *)
 
   val add_lockless_violation : report_add_t
 
   val add_regex_op : report_add_t
 
-  val add_starvation : report_add_t
+  val add_starvation : ?names_platform_wrapper:bool -> report_add_t
+  (** see [add_ipc] *)
 
   val add_lock_on_ui_thread : report_add_t
 
@@ -1193,7 +1197,8 @@ end = struct
     ; ltr: Errlog.loc_trace
     ; message: string
     ; canonical: (CanonicalKey.t * string) option
-          (** for a deadlock, what it is about and the message to use when deduplicating *) }
+          (** for a deadlock, what it is about and the message to use when deduplicating *)
+    ; names_platform_wrapper: bool  (** see [add_ipc] *) }
 
   module LocsMap = Stdlib.Map.Make (struct
     type t = Location.t list [@@deriving compare]
@@ -1211,11 +1216,14 @@ end = struct
 
   let empty : t = LocsMap.empty
 
-  let add_with_canonical tenv pattrs ?canonical locs ltr message issue_type loc_map =
+  let add_with_canonical tenv pattrs ?canonical ?(names_platform_wrapper = false) locs ltr message
+      issue_type loc_map =
     if Reporting.is_suppressed tenv pattrs issue_type then loc_map
     else
       let pname = ProcAttributes.get_proc_name pattrs in
-      let report = {issue_type; pname; ltr; message; depth= -List.length ltr; canonical} in
+      let report =
+        {issue_type; pname; ltr; message; depth= -List.length ltr; canonical; names_platform_wrapper}
+      in
       LocsMap.update locs
         (fun issue_map_opt ->
           let issue_map = Option.value issue_map_opt ~default:IssueType.Map.empty in
@@ -1237,16 +1245,17 @@ end = struct
       IssueType.deadlock map
 
 
-  let add_ipc tenv pattrs locs ltr message map =
-    add tenv pattrs locs ltr message IssueType.ipc_on_ui_thread map
+  let add_ipc ?names_platform_wrapper tenv pattrs locs ltr message map =
+    add_with_canonical tenv pattrs ?names_platform_wrapper locs ltr message
+      IssueType.ipc_on_ui_thread map
 
 
   let add_regex_op tenv pattrs locs ltr message map =
     add tenv pattrs locs ltr message IssueType.regex_op_on_ui_thread map
 
 
-  let add_starvation tenv pattrs locs ltr message map =
-    add tenv pattrs locs ltr message IssueType.starvation map
+  let add_starvation ?names_platform_wrapper tenv pattrs locs ltr message map =
+    add_with_canonical tenv pattrs ?names_platform_wrapper locs ltr message IssueType.starvation map
 
 
   let add_strict_mode_violation tenv pattrs locs ltr message map =
@@ -1296,16 +1305,24 @@ end = struct
     let log_reports loc issue_map issue_log issue =
       let reports = IssueType.Map.find_opt issue issue_map |> Option.value ~default:[] in
       if Config.deduplicate then
-        let rep_opt =
-          match reports with
-          | [] ->
-              None
-          | [report] ->
-              Some report
-          | reports ->
-              List.max_elt ~compare:compare_reports reports |> Option.map ~f:mk_deduped_report
+        let log_deduplicated issue_log reports =
+          let rep_opt =
+            match reports with
+            | [] ->
+                None
+            | [report] ->
+                Some report
+            | reports ->
+                List.max_elt ~compare:compare_reports reports |> Option.map ~f:mk_deduped_report
+          in
+          Option.fold rep_opt ~init:issue_log ~f:(log_report loc)
         in
-        Option.fold rep_opt ~init:issue_log ~f:(log_report loc)
+        (* Reports naming a platform wrapper are deduplicated apart: such a report adds a finding
+           where it is alone, and never displaces or changes the one chosen among the others. *)
+        let from_wrappers, others =
+          List.partition_tf reports ~f:(fun {names_platform_wrapper} -> names_platform_wrapper)
+        in
+        log_deduplicated (log_deduplicated issue_log others) from_wrappers
       else List.fold reports ~init:issue_log ~f:(log_report loc)
     in
     (* A deadlock is one root cause per canonical key, however many procedures, callers and lock
@@ -1650,8 +1667,16 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
                regress scroll performance or cause ANRs."
               pname_pp pname Lock.pp_locks lock Event.describe event
           in
+          let names_platform_wrapper =
+            match event with
+            | Ipc {callee} ->
+                StarvationModels.has_platform_binder_wrapper_signature callee
+            | _ ->
+                false
+          in
           let ltr, locs = make_trace_and_locs () in
-          ReportMap.add_starvation tenv pattrs locs ltr error_message report_map
+          ReportMap.add_starvation ~names_platform_wrapper tenv pattrs locs ltr error_message
+            report_map
       | MonitorWait {lock= monitor_lock}
         when should_report_starvation
              (* waiting releases only the monitor, so [lock] must be one of the other locks held *)
@@ -1715,15 +1740,16 @@ let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
     (ltr, [loc])
   in
   match event with
-  | Ipc _ when is_not_private && should_report_starvation ->
+  | Ipc {callee} when is_not_private && should_report_starvation ->
       let error_message =
         Format.asprintf
           "%a runs on UI thread and may perform blocking IPC, potentially regressing scroll \
            performance or causing ANRs; %a."
           pname_pp pname Event.describe event
       in
+      let names_platform_wrapper = StarvationModels.has_platform_binder_wrapper_signature callee in
       let ltr, locs = make_trace_and_locs () in
-      ReportMap.add_ipc tenv pattrs locs ltr error_message report_map
+      ReportMap.add_ipc ~names_platform_wrapper tenv pattrs locs ltr error_message report_map
   | MayBlock _ when is_not_private && should_report_starvation ->
       let error_message =
         Format.asprintf

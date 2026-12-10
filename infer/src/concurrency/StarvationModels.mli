@@ -12,6 +12,10 @@ val may_block : Tenv.t -> Procname.t -> HilExp.t list -> bool
 
 val may_do_ipc : Tenv.t -> Procname.t -> HilExp.t list -> bool
 
+val has_platform_binder_wrapper_signature : Procname.t -> bool
+(** the signature of a platform method that [may_do_ipc] models as waiting for another process when
+    the method has no captured body or declaration *)
+
 val is_regex_op : Tenv.t -> Procname.t -> HilExp.t list -> bool
 
 val is_strict_mode_violation : Tenv.t -> Procname.t -> HilExp.t list -> bool
