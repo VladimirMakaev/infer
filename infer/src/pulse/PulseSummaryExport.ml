@@ -1728,6 +1728,10 @@ let caller_effect_omitted (a : Attribute.t) =
   | StdVectorErased _ ->
       (* the caller invalidates every element of this array it knows of *)
       Some "std_vector_erased"
+  | JavaPendingObligation _ ->
+      (* the caller decides, from what it knows of this value, whether a wrapper over it leaked,
+         and may give the value an allocation of its own *)
+      Some "java_pending_obligation"
   | AddressOfCppTemporary _
   | AddressOfStackVariable _
   | Allocated _
@@ -1776,7 +1780,8 @@ let caller_effect_omitted (a : Attribute.t) =
   | FileDescriptorOwnershipTransferred _
   | FailureOutcome _
   | AddressOfAllocatedBlock
-  | CopiedSomewhereUnseen ->
+  | CopiedSomewhereUnseen
+  | JavaDelegatesTo _ ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization), unknown effects (signalled
          by the skipped calls, section 8.5), or [CppLifetimeBegun], which only lifts an

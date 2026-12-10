@@ -461,6 +461,22 @@ val reachable_addresses_from :
   -> AbstractValue.Set.t
 (** Compute the set of abstract addresses that are reachable from given abstract addresses. *)
 
+(** What the value a Java wrapper delegates to (see [Attribute.JavaDelegatesTo]) says about the
+    wrapper's own leak obligation: nothing is owed when the value was released ([Released]) or holds
+    no OS resource ([ResourceFree], for class contracts; none is recognised yet); the value's own
+    obligation covers it when the value is an open resource of this procedure ([Open]); it is owed
+    to the caller when the value belongs to the precondition ([Borrowed]); otherwise the wrapper
+    keeps it ([Unknown]). *)
+type java_anchor_status = Released | Open | ResourceFree | Borrowed | Unknown
+
+val java_anchor_status :
+  pre_addresses:AbstractValue.Set.t -> AbstractValue.t -> t -> java_anchor_status
+(** [pre_addresses] are the addresses reachable in the precondition *)
+
+val java_anchor : AbstractValue.t -> t -> AbstractValue.t
+(** the value a Java wrapper delegates to in the end, following the [JavaDelegatesTo] links of
+    wrappers over wrappers *)
+
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
 

@@ -260,6 +260,16 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | JavaDelegatesTo of AbstractValue.t
+      (** [w -> JavaDelegatesTo v]: the Java resource [w] is a wrapper that only delegates to [v],
+          so whether [w] leaks depends on what happens to [v]. A link for judging the release, not a
+          heap edge: reachability and unknown effects do not follow it. Post-only; appended to
+          preserve existing ranks. *)
+  | JavaPendingObligation of {class_name: JavaClassName.t; trace: Trace.t}
+      (** [v -> JavaPendingObligation]: a wrapper of class [class_name] over [v], a value of the
+          precondition, became unreachable unclosed in this procedure; a caller that applies the
+          summary decides with its own knowledge of [v] whether that is a leak. Post-only; appended
+          to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -379,6 +389,10 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_java_delegates_to : t -> AbstractValue.t option
+
+  val get_java_pending_obligation : t -> (JavaClassName.t * Trace.t) option
 
   val get_last_lookup : t -> AbstractValue.t option
 

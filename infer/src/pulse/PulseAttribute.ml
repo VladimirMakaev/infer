@@ -354,6 +354,16 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | JavaDelegatesTo of AbstractValue.t
+      (* [w -> JavaDelegatesTo v]: the Java resource [w] is a wrapper that only delegates to [v],
+         so whether [w] leaks depends on what happens to [v]. A link for judging the release,
+         not a heap edge: reachability and unknown effects do not follow it. Post-only;
+         appended to preserve existing ranks. *)
+    | JavaPendingObligation of {class_name: JavaClassName.t; trace: Trace.t}
+      (* [v -> JavaPendingObligation]: a wrapper of class [class_name] over [v], a value of the
+         precondition, became unreachable unclosed in this procedure; a caller that applies the
+         summary decides with its own knowledge of [v] whether that is a leak. Post-only;
+         appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -363,6 +373,10 @@ module Attribute = struct
   let file_descriptor_ownership_transferred_rank = Variants.filedescriptorownershiptransferred.rank
 
   let failure_outcome_rank = Variants.failureoutcome.rank
+
+  let java_delegates_to_rank = Variants.javadelegatesto.rank
+
+  let java_pending_obligation_rank = Variants.javapendingobligation.rank
 
   let address_of_stack_variable_rank = Variants.addressofstackvariable.rank
 
@@ -471,6 +485,12 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | JavaDelegatesTo value ->
+        F.fprintf f "JavaDelegatesTo(%a)" AbstractValue.pp value
+    | JavaPendingObligation {class_name; trace} ->
+        F.fprintf f "JavaPendingObligation(%a, %a)" JavaClassName.pp class_name
+          (Trace.pp ~pp_immediate:(pp_string_if_debug "wrapped"))
+          trace
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +631,8 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | JavaDelegatesTo _
+    | JavaPendingObligation _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +694,8 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | JavaDelegatesTo _
+    | JavaPendingObligation _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -722,6 +746,8 @@ module Attribute = struct
           TaintedSet.filter (fun {intra_procedural_only} -> not intra_procedural_only) tainted
         in
         if TaintedSet.is_empty tainted' then None else Some (Tainted tainted')
+    | JavaDelegatesTo _
+    | JavaPendingObligation _
     | AbsentFromContainer
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
@@ -801,6 +827,10 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | JavaDelegatesTo value ->
+        JavaDelegatesTo (subst value)
+    | JavaPendingObligation {class_name; trace} ->
+        JavaPendingObligation {class_name; trace= add_call_to_trace trace}
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -976,7 +1006,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | JavaDelegatesTo source ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -996,6 +1029,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | JavaPendingObligation _
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1317,6 +1351,16 @@ module Attributes = struct
   let get_derived_from =
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
         | DerivedFrom base -> base )
+
+
+  let get_java_delegates_to =
+    get_by_rank Attribute.java_delegates_to_rank ~dest:(function[@warning "-partial-match"]
+        | JavaDelegatesTo value -> value )
+
+
+  let get_java_pending_obligation =
+    get_by_rank Attribute.java_pending_obligation_rank ~dest:(function[@warning "-partial-match"]
+        | JavaPendingObligation {class_name; trace} -> (class_name, trace) )
 
 
   let get_last_lookup =

@@ -213,6 +213,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AbsentFromContainer
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
+  (* without the link on both sides, the wrapper is judged like any other resource *)
+  | JavaDelegatesTo _
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
@@ -244,6 +246,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CopiedInto _
   | CopiedReturn _
   | DerivedFrom _
+  (* an obligation on one path is still an obligation *)
+  | JavaPendingObligation _
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
@@ -346,6 +350,10 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | DerivedFrom base1, DerivedFrom base2 ->
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | JavaDelegatesTo value1, JavaDelegatesTo value2 ->
+      mk_from_joined_values value1 value2 ~f:(fun value -> JavaDelegatesTo value)
+  | JavaPendingObligation _, JavaPendingObligation _ ->
+      (* arbitrary, doesn't matter much which side *) Some attr1
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}

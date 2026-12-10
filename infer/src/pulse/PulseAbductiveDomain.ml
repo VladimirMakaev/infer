@@ -2441,6 +2441,36 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
       false
 
 
+type java_anchor_status = Released | Open | ResourceFree | Borrowed | Unknown
+
+let java_anchor_status ~pre_addresses v astate =
+  let v = CanonValue.canon' astate v in
+  let attrs = SafeAttributes.find_opt `Post v astate in
+  if Option.exists attrs ~f:Attributes.is_java_resource_released then Released
+  else
+    match Option.bind attrs ~f:Attributes.get_allocation with
+    | Some (Attribute.JavaResource _, _) ->
+        Open
+    | _ ->
+        if AbstractValue.Set.mem (downcast v) pre_addresses then Borrowed else Unknown
+
+
+let java_anchor v astate =
+  let rec follow seen v =
+    if AbstractValue.Set.mem v seen then v
+    else
+      match
+        SafeAttributes.find_opt `Post (CanonValue.canon' astate v) astate
+        |> Option.bind ~f:Attributes.get_java_delegates_to
+      with
+      | Some next ->
+          follow (AbstractValue.Set.add v seen) next
+      | None ->
+          v
+  in
+  follow AbstractValue.Set.empty v
+
+
 let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
   let reaches_into addr addrs astate =
     CanonValue.Set.mem addr addrs
