@@ -15,6 +15,8 @@ end
 module type S = sig
   type t
 
+  val normalizer_hash : t -> int
+
   val hash_normalize : t -> t
 
   val hash_normalize_opt : t option -> t option
@@ -26,8 +28,33 @@ let normalizer_reset_funs : (unit -> unit) list ref = ref []
 
 let register_reset f = normalizer_reset_funs := f :: !normalizer_reset_funs
 
+let mix acc h =
+  let x = acc lxor h * 0x2545F4914F6CDD1D in
+  x lxor (x lsr 31)
+
+
+type 'a keyed = {hash: int; value: 'a}
+
+let hash_option f = function None -> 0 | Some x -> mix 1 (f x)
+
+let hash_list f l = List.fold l ~init:2 ~f:(fun acc x -> mix acc (f x))
+
+let legacy_when test ~legacy =
+  (* set while this domain hashes the parts of a value that [test] rejected *)
+  let hashing_rejected_value = Domain.DLS.new_key (fun () -> ref false) in
+  fun ~default x ->
+    let inside = Domain.DLS.get hashing_rejected_value in
+    if !inside then default x
+    else if test x then legacy x
+    else (
+      inside := true ;
+      Exn.protect ~f:(fun () -> default x) ~finally:(fun () -> inside := false) )
+
+
 module Make (T : NormalizedT) = struct
   type t = T.t
+
+  let normalizer_hash = T.hash
 
   let hash_normalize =
     let module H = Stdlib.Hashtbl.Make (T) in
@@ -74,6 +101,8 @@ end)
 
 module String = struct
   type t = string
+
+  let normalizer_hash = SimpleStringNormalizer.normalizer_hash
 
   let hash_normalize = SimpleStringNormalizer.hash_normalize
 

@@ -87,7 +87,9 @@ and desc =
   | Tstruct of name  (** structured value type name *)
   | TVar of string  (** type variable (ie. C++ template variables) *)
   | Tarray of {elt: t; length: IntLit.t option; stride: IntLit.t option}
-      (** array type with statically fixed length and stride *)
+      (** array type with statically fixed length and stride, both signed non-pointer integers as
+          [IntLit.of_int] builds them: normalization hashes them with [IntLit.hash], which, unlike
+          [IntLit.equal], tells signedness and pointerness apart *)
 
 and objc_block_sig = {class_name: name option; name: string; mangled: string}
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
@@ -134,10 +136,11 @@ and template_spec_info =
                 template arguments is also needed for uniqueness. *)
       ; args: template_arg list }
 
-val normalizer_hash : t -> int
+val legacy_normalizer_hash : t -> int
+(** The previous normalizer hash, before the normalize deriver composed the hashes of parts; [Sil]
+    keeps it for instructions holding an integer constant. *)
 
-val normalizer_hash_name : name -> int
-(** Digests for transient normalization lookup only, not persisted or public hashes. *)
+val legacy_normalizer_hash_name : name -> int
 
 val pp_template_spec_info : Pp.env -> F.formatter -> template_spec_info -> unit
 [@@warning "-unused-value-declaration"]
@@ -150,7 +153,7 @@ val mk : ?default:t -> ?quals:type_quals -> desc -> t
 
 val mk_array : ?default:t -> ?quals:type_quals -> ?length:IntLit.t -> ?stride:IntLit.t -> t -> t
 (** Create an array type from a given element type. If [length] or [stride] value is given, use them
-    as static length and size. *)
+    as static length and size; they must be signed non-pointer integers (see [Tarray]). *)
 
 val mk_struct : name -> t
 

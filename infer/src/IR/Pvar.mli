@@ -21,8 +21,9 @@ type translation_unit = SourceFile.t option
     + seed variables, used to store the initial value of formal parameters *)
 type t [@@deriving compare, yojson_of, sexp, hash, normalize]
 
-val normalizer_hash : t -> int
-(** Digest for transient normalization lookup only, not a persisted or public hash. *)
+val legacy_normalizer_hash : t -> int
+(** The previous normalizer hash, before the normalize deriver composed the hashes of parts; [Sil]
+    keeps it for instructions holding an integer constant. *)
 
 val compare_modulo_this : t -> t -> int
 (** Comparison considering all pvars named 'this'/'self' to be equal *)

@@ -14,16 +14,12 @@ let is_modelled_static_function name =
 
 let class_equal class_typename class_name = String.equal (Typ.Name.name class_typename) class_name
 
-let is_builtin_expect pname =
-  String.equal (Procname.to_string pname) CFrontend_config.builtin_expect
+let is_builtin_expect pname = Procname.to_string_equal pname CFrontend_config.builtin_expect
 
-
-let is_builtin_memcpy pname =
-  String.equal (Procname.to_string pname) CFrontend_config.builtin_memcpy
-
+let is_builtin_memcpy pname = Procname.to_string_equal pname CFrontend_config.builtin_memcpy
 
 let is_builtin_object_size pname =
-  String.equal (Procname.to_string pname) CFrontend_config.builtin_object_size
+  Procname.to_string_equal pname CFrontend_config.builtin_object_size
 
 
 let is_std_addressof pname =
@@ -33,7 +29,7 @@ let is_std_addressof pname =
 
 
 let is_replace_with_deref_first_arg pname =
-  String.equal (Procname.to_string pname) CFrontend_config.replace_with_deref_first_arg_attr
+  Procname.to_string_equal pname CFrontend_config.replace_with_deref_first_arg_attr
 
 
 let is_modeled_builtin funct = String.equal funct CFrontend_config.builtin_memset_chk
@@ -49,8 +45,6 @@ let is_assert_log_s funct =
   || String.is_substring ~substring:CFrontend_config.google_MakeCheckOpString funct
 
 
-let is_assert_log_method m = String.equal m CFrontend_config.google_LogMessageFatal
-
 let is_handleFailureInMethod funct =
   String.equal funct CFrontend_config.handleFailureInMethod
   || String.equal funct CFrontend_config.handleFailureInFunction
@@ -60,7 +54,7 @@ let is_handleFailureInMethod funct =
 let is_assert_log pname =
   match pname with
   | Procname.ObjC_Cpp _ ->
-      is_assert_log_method (Procname.to_string pname)
+      Procname.to_string_equal pname CFrontend_config.google_LogMessageFatal
   | Procname.C _ ->
       is_assert_log_s (Procname.to_string pname)
   | _ ->

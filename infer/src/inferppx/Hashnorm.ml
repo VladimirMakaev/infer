@@ -246,10 +246,178 @@ let hash_attribute =
     Fn.id
 
 
-let export_hash_attribute =
-  Attribute.declare "normalize.export_hash" Attribute.Context.type_declaration
-    Ast_pattern.(pstr nil)
-    ()
+let normalizer_hash_stem = "normalizer_hash"
+
+let normalizer_hash_from_typename = func_name_from_typename ~stem:normalizer_hash_stem
+
+(* ident `A.B.normalizer_hash`/`A.B.normalizer_hash_x` from the type `A.B.t`/`A.B.x` *)
+let normalizer_hash_of_longident ~loc lid =
+  let ident =
+    match lid with
+    | Lident "string" ->
+        Ldot (Ldot (Lident "HashNormalizer", "String"), normalizer_hash_stem)
+    | Lident "int64" ->
+        Ldot (Ldot (Lident "HashNormalizer", "Int64"), normalizer_hash_stem)
+    | Lident typename ->
+        Lident (normalizer_hash_from_typename typename)
+    | Ldot (l, typename) ->
+        Ldot (l, normalizer_hash_from_typename typename)
+    | _ ->
+        raise
+          (BadType
+             (Location.error_extensionf ~loc "Could not parse ident: %a@\n" Common.pp_longident lid)
+          )
+  in
+  Ast_helper.Exp.ident ~loc (Loc.make ~loc ident)
+
+
+(* whether the equality deriver leaves out the part with these attributes, spelled [[@ignore]] or
+   [[@equal.ignore]]; leaving out a part only the compare or hash deriver leaves out is sound too *)
+let leaves_out attributes =
+  List.exists attributes ~f:(fun {attr_name= {txt}} ->
+      List.mem ["ignore"; "equal.ignore"; "compare.ignore"; "hash.ignore"] txt ~equal:String.equal )
+
+
+(* the hash of a part of a value: the normalizer hash of its type, or the polymorphic hash for the
+   base types, which respects their equality *)
+let rec normalizer_hash_of_core_type ~loc ct =
+  if leaves_out ct.ptyp_attributes then
+    (* equality ignores this part *)
+    [%expr fun _ -> 0]
+  else
+    match ct.ptyp_desc with
+    (* containers first: an element can carry its own [@ignore] *)
+    | Ptyp_constr ({txt= Lident "option"}, [param]) ->
+        [%expr HashNormalizer.hash_option [%e normalizer_hash_of_core_type ~loc param]]
+    | Ptyp_constr ({txt= Lident "list"}, [param]) ->
+        [%expr HashNormalizer.hash_list [%e normalizer_hash_of_core_type ~loc param]]
+    | _ when not (should_normalize_type ct) ->
+        [%expr Stdlib.Hashtbl.hash]
+    | Ptyp_constr (l, []) ->
+        normalizer_hash_of_longident ~loc l.txt
+    | _ ->
+        raise
+          (BadType
+             (Location.error_extensionf ~loc "Could not get the normalizer hash for type %s@\n"
+                (string_of_core_type ct) ) )
+
+
+(* [HashNormalizer.mix (... (HashNormalizer.mix seed h0) ...) hn] *)
+let mix_hashes ~loc ~seed hashes =
+  List.fold hashes ~init:(Ast_builder.Default.eint ~loc seed) ~f:(fun acc h ->
+      [%expr HashNormalizer.mix [%e acc] [%e h]] )
+
+
+let part_hash ~loc var typ =
+  [%expr [%e normalizer_hash_of_core_type ~loc typ] [%e Common.make_ident_exp ~loc var]]
+
+
+(* a record pattern binding only the fields equality compares, and the hash mixing them *)
+let record_hash_pattern_and_body ~loc ~seed (lds : label_declaration list) =
+  let compared = List.filter lds ~f:(fun ld -> not (leaves_out ld.pld_attributes)) in
+  let pattern =
+    if List.is_empty compared then Ast_helper.Pat.any ~loc ()
+    else
+      Ast_helper.Pat.record ~loc
+        (List.map compared ~f:(fun ld ->
+             (Common.make_longident ~loc ld.pld_name.txt, Ast_helper.Pat.var ~loc ld.pld_name) ) )
+        Open
+  in
+  let hashes = List.map compared ~f:(fun ld -> part_hash ~loc ld.pld_name.txt ld.pld_type) in
+  (pattern, mix_hashes ~loc ~seed hashes)
+
+
+let tuple_hash_pattern_and_body ~loc ~seed core_types =
+  let vars = List.mapi core_types ~f:(fun i _ -> Printf.sprintf "h%d" i) in
+  let patterns = List.map vars ~f:(fun var -> Ast_helper.Pat.var ~loc (Loc.make ~loc var)) in
+  let pattern = match patterns with [p] -> p | _ -> Ast_helper.Pat.tuple ~loc patterns in
+  (pattern, mix_hashes ~loc ~seed (List.map2_exn vars core_types ~f:(part_hash ~loc)))
+
+
+(* The default normalizer hash, built from the normalizer hashes of the parts equality compares.
+   Normalizing a value looks up each of its parts as well, so a hash that walked the whole value
+   would walk every part again at every level, and the parts of template names are deep. *)
+let default_normalizer_hash ~loc (td : type_declaration) =
+  match td with
+  | {ptype_kind= Ptype_record lds} ->
+      let pattern, body = record_hash_pattern_and_body ~loc ~seed:0 lds in
+      [%expr fun [%p pattern] -> [%e body]]
+  | {ptype_kind= Ptype_abstract; ptype_manifest= Some {ptyp_desc= Ptyp_tuple core_types}} ->
+      let pattern, body = tuple_hash_pattern_and_body ~loc ~seed:0 core_types in
+      [%expr fun [%p pattern] -> [%e body]]
+  | {ptype_kind= Ptype_variant constructor_declarations} ->
+      let case i (cd : constructor_declaration) =
+        let constructor_ident = Common.make_longident ~loc cd.pcd_name.txt in
+        let pattern, rhs =
+          match cd.pcd_args with
+          | Pcstr_tuple [] ->
+              (None, Ast_builder.Default.eint ~loc i)
+          | Pcstr_tuple core_types ->
+              let pattern, body = tuple_hash_pattern_and_body ~loc ~seed:i core_types in
+              (Some pattern, body)
+          | Pcstr_record lds ->
+              let pattern, body = record_hash_pattern_and_body ~loc ~seed:i lds in
+              (Some pattern, body)
+        in
+        Ast_helper.Exp.case (Ast_helper.Pat.construct ~loc constructor_ident pattern) rhs
+      in
+      let match_expr =
+        Ast_helper.Exp.match_ ~loc [%expr t] (List.mapi constructor_declarations ~f:case)
+      in
+      [%expr fun t -> [%e match_expr]]
+  | _ ->
+      raise (BadType (Location.error_extensionf ~loc "Cannot derive functions for this type"))
+
+
+let normalizer_hash_override_name td = normalizer_hash_from_typename td.ptype_name.txt ^ "_override"
+
+(* [let normalizer_hash_x_override = <the [[@@normalize.hash]] expression>], evaluated once so
+   that it can set up state such as a memo *)
+let normalizer_hash_override ~loc (td : type_declaration) =
+  Attribute.get hash_attribute td
+  |> Option.map ~f:(fun custom ->
+      Ast_helper.Str.value ~loc Nonrecursive
+        [ Ast_helper.Vb.mk ~loc
+            (Ast_helper.Pat.var ~loc (Loc.make ~loc (normalizer_hash_override_name td)))
+            custom ] )
+
+
+(* [normalizer_hash_x]: the hash of the normalizer of [x]. A [[@@normalize.hash e]] attribute, [e]
+   of type [default:(x -> int) -> x -> int], replaces it, with [default] the hash built from the
+   parts. *)
+let normalizer_hash_bindings ~loc (td : type_declaration) =
+  let name = normalizer_hash_from_typename td.ptype_name.txt in
+  match td with
+  | {ptype_kind= Ptype_abstract; ptype_manifest= Some ({ptyp_desc= Ptyp_constr _} as manifest)} ->
+      (* passthrough case like `let nonrec t = t` *)
+      let hash = normalizer_hash_of_core_type ~loc manifest in
+      [make_function_value_binding ~loc name [%expr fun t -> [%e hash] t]]
+  | _ -> (
+      let default = default_normalizer_hash ~loc td in
+      match Attribute.get hash_attribute td with
+      | None ->
+          [make_function_value_binding ~loc name default]
+      | Some _ ->
+          let default_name = name ^ "_default" in
+          let default_ident = Common.make_ident_exp ~loc default_name in
+          let override = Common.make_ident_exp ~loc (normalizer_hash_override_name td) in
+          [ make_function_value_binding ~loc default_name default
+          ; make_function_value_binding ~loc name
+              [%expr fun t -> [%e override] ~default:[%e default_ident] t] ] )
+
+
+(* [include struct let rec normalizer_hash_x = ... and ... end], the warnings for an unused hash or
+   an unused [rec] silenced in it only *)
+let normalizer_hash_group ~loc type_declarations =
+  let bindings = List.concat_map type_declarations ~f:(normalizer_hash_bindings ~loc) in
+  let silence =
+    Ast_helper.Str.attribute ~loc
+      (Ast_helper.Attr.mk ~loc (Loc.make ~loc "ocaml.warning")
+         (PStr [Ast_helper.Str.eval ~loc (Ast_builder.Default.estring ~loc "-32-39")]) )
+  in
+  Ast_helper.Str.include_ ~loc
+    (Ast_helper.Incl.mk ~loc
+       (Ast_helper.Mod.structure ~loc [silence; Ast_helper.Str.value ~loc Recursive bindings]) )
 
 
 let maybe_make_hashtable_api ~loc td =
@@ -257,45 +425,30 @@ let maybe_make_hashtable_api ~loc td =
     let equal_name_expr =
       func_name_from_typename ~stem:"equal" td.ptype_name.txt |> Common.make_ident_exp ~loc
     in
-    let hash_name_expr =
-      Option.value (Attribute.get hash_attribute td)
-        ~default:
-          (func_name_from_typename ~stem:"hash" td.ptype_name.txt |> Common.make_ident_exp ~loc)
-    in
     let ct = Ast_helper.Typ.constr ~loc (Common.make_longident ~loc td.ptype_name.txt) [] in
-    let export_hash = Option.is_some (Attribute.get export_hash_attribute td) in
-    let api =
-      if export_hash then
-        [%expr
-          hash
-        , (fun t -> H.find_opt (Domain.DLS.get table) t)
-        , fun t -> H.add (Domain.DLS.get table) t t]
-      else
-        [%expr
-          (fun t -> H.find_opt (Domain.DLS.get table) t), fun t -> H.add (Domain.DLS.get table) t t]
-    in
+    (* the keys carry their normalizer hash: a table that grows does not hash its keys again *)
     let body =
       [%expr
-        let hash = [%e hash_name_expr] in
         let module H = Stdlib.Hashtbl.Make (struct
-          type nonrec t = [%t ct]
+          type nonrec t = [%t ct] HashNormalizer.keyed
 
-          let equal = [%e equal_name_expr]
+          let equal (key : t) (key' : t) =
+            [%e equal_name_expr] key.HashNormalizer.value key'.HashNormalizer.value
 
-          let hash = hash
+
+          let hash (key : t) = key.HashNormalizer.hash
         end) in
         let table : [%t ct] H.t Domain.DLS.key = Domain.DLS.new_key (fun () -> H.create 16) in
         let () = HashNormalizer.register_reset (fun () -> H.reset @@ Domain.DLS.get table) in
-        [%e api]]
+        ( (fun hash t -> H.find_opt (Domain.DLS.get table) {HashNormalizer.hash; value= t})
+        , fun hash t -> H.add (Domain.DLS.get table) {HashNormalizer.hash; value= t} t )]
     in
     let make_pattern stem =
       Ast_helper.Pat.var ~loc @@ Loc.make ~loc @@ func_name_from_typename ~stem td.ptype_name.txt
     in
-    let make_patterns ls = List.map ~f:make_pattern ls in
     let pattern =
-      let stems = [hashtable_find_opt_stem; hashtable_add_stem] in
-      let stems = if export_hash then "normalizer_hash" :: stems else stems in
-      Ast_helper.Pat.tuple ~loc (make_patterns stems)
+      Ast_helper.Pat.tuple ~loc
+        (List.map ~f:make_pattern [hashtable_find_opt_stem; hashtable_add_stem])
     in
     Ast_helper.Str.value ~loc Nonrecursive [Ast_helper.Vb.mk ~loc pattern body]
   in
@@ -318,15 +471,23 @@ let hash_normalize ~loc (td : type_declaration) =
           Common.make_ident_exp ~loc
           @@ func_name_from_typename ~stem:hashtable_add_stem td.ptype_name.txt
         in
+        let normalizer_hash =
+          normalizer_hash_from_typename td.ptype_name.txt |> Common.make_ident_exp ~loc
+        in
+        (* a key is hashed once, and again when stored only if normalizing it built a new value *)
         [%expr
           let normalize = [%e normalize] in
           fun t ->
-            match [%e hashtable_find_opt] t with
+            let key_hash = [%e normalizer_hash] t in
+            match [%e hashtable_find_opt] key_hash t with
             | Some t' ->
                 t'
             | None ->
                 let normalized = normalize t in
-                [%e hashtable_add] normalized ;
+                let normalized_hash =
+                  if phys_equal normalized t then key_hash else [%e normalizer_hash] normalized
+                in
+                [%e hashtable_add] normalized_hash normalized ;
                 normalized]
   in
   make_function_value_binding ~loc hash_norm_name body
@@ -362,7 +523,9 @@ let generate_impl ~ctxt (_rec_flag, type_declarations) =
     ; hash_normalize_list ~loc td.ptype_name ]
   in
   try
-    List.filter_map type_declarations ~f:(maybe_make_hashtable_api ~loc)
+    List.filter_map type_declarations ~f:(normalizer_hash_override ~loc)
+    @ normalizer_hash_group ~loc type_declarations
+      :: List.filter_map type_declarations ~f:(maybe_make_hashtable_api ~loc)
     @ [ List.map type_declarations ~f:process_type_declaration
         |> List.concat
         |> Ast_helper.Str.value ~loc Recursive ]
@@ -397,7 +560,10 @@ let fun_type_of_type_decl ~loc fun_name (typ : core_type) : value_description =
 let make_all_fun_types_of_type_decl (td : type_declaration) : value_description list =
   let loc = td.ptype_loc in
   let root = hash_normalize_from_typename td.ptype_name.txt in
-  [ type_of_type_decl td |> fun_type_of_type_decl ~loc (root |> Loc.make ~loc)
+  let hash_name = normalizer_hash_from_typename td.ptype_name.txt |> Loc.make ~loc in
+  [ Ast_helper.Val.mk ~loc hash_name
+      (Ast_helper.Typ.arrow ~loc Nolabel (type_of_type_decl td) [%type: int])
+  ; type_of_type_decl td |> fun_type_of_type_decl ~loc (root |> Loc.make ~loc)
   ; opt_type_of_type_decl td |> fun_type_of_type_decl ~loc (root ^ "_opt" |> Loc.make ~loc)
   ; list_type_of_type_decl td |> fun_type_of_type_decl ~loc (root ^ "_list" |> Loc.make ~loc) ]
 

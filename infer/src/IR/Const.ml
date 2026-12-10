@@ -18,6 +18,10 @@ type t =
   | Cfloat of float  (** float constants *)
   | Cclass of Ident.name  (** class constant *)
 [@@deriving compare, equal, hash, normalize, yojson_of]
+[@@normalize.hash
+  (* integer constants are equal by value but hashed with their signedness and pointerness: keep
+     their previous hash so that equal ones meet exactly as before *)
+  fun ~default c -> match c with Cint _ -> hash c | c -> default c]
 
 let pp pe f = function
   | Cint i ->

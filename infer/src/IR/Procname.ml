@@ -310,12 +310,12 @@ module ObjC_Cpp = struct
     ; template_args: Typ.template_spec_info }
   [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
   [@@normalize.hash
-    fun signature ->
+    fun ~default signature ->
       match signature.kind with
       | CPPMethod (Some mangled) | CPPConstructor (Some mangled) | CPPDestructor (Some mangled) ->
           String.hash mangled
       | _ ->
-          hash signature]
+          default signature]
 
   let make class_name method_name kind template_args parameters =
     {class_name; method_name; kind; template_args; parameters}
@@ -623,9 +623,8 @@ type t =
   | Rust of C.t (* we might want to refine that later *)
   | Swift of SwiftProcname.t
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
-[@@normalize.export_hash]
-[@@normalize.hash
-  function
+
+let legacy_normalizer_hash = function
   | ObjC_Cpp
       { kind=
           ( ObjC_Cpp.CPPMethod (Some mangled)
@@ -635,7 +634,8 @@ type t =
   | C {c_mangled= Some mangled} ->
       String.hash mangled
   | pname ->
-      hash pname]
+      hash pname
+
 
 let is_c = function C _ -> true | _ -> false
 
@@ -1152,6 +1152,17 @@ let pp_without_templates fmt = function
 
 let to_string ?(verbosity = Non_verbose) proc_name =
   F.asprintf "%a" (pp_with_verbosity verbosity) proc_name
+
+
+let to_string_equal proc_name s =
+  match proc_name with
+  | ObjC_Cpp osig ->
+      (* [to_string] prints the class name, the separator and the method name, in that order and
+         with no break hint, and the class name of a template specialization is costly to print *)
+      String.is_suffix s ~suffix:(ObjC_Cpp.get_sep osig ^ osig.method_name)
+      && String.equal (to_string proc_name) s
+  | _ ->
+      String.equal (to_string proc_name) s
 
 
 let to_string_verbose proc_name = to_string ~verbosity:Verbose proc_name

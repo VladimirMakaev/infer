@@ -16,9 +16,15 @@ type ident_ = Ident.t [@@deriving equal, hash, normalize, yojson_of]
 
 let compare_ident_ x y = Ident.compare y x
 
+(* The records below hold expressions, whose integer constants are equal by value but hashed with
+   their signedness and pointerness; they keep their structural hash so that equal ones meet in the
+   normalizer exactly as before. *)
 type closure = {name: Procname.t; captured_vars: captured_var list}
+[@@normalize.hash fun ~default:_ closure -> hash_closure closure]
 
-and captured_var = t * CapturedVar.t [@@deriving yojson_of]
+and captured_var = t * CapturedVar.t
+[@@deriving yojson_of]
+[@@normalize.hash fun ~default:_ captured_var -> hash_captured_var captured_var]
 
 (** This records information about a [sizeof(typ)] expression.
 
@@ -32,8 +38,10 @@ and captured_var = t * CapturedVar.t [@@deriving yojson_of]
     If [typ] is a struct type, the [dynamic_length] is that of the final extensible array, if any.*)
 and sizeof_data =
   {typ: Typ.t; nbytes: int option; dynamic_length: t option; subtype: Subtype.t; nullable: bool}
+[@@normalize.hash fun ~default:_ sizeof_data -> hash_sizeof_data sizeof_data]
 
 and lfield_obj_data = {exp: t; is_implicit: bool}
+[@@normalize.hash fun ~default:_ obj -> hash_lfield_obj_data obj]
 
 (** Program expressions. *)
 and t =
@@ -50,6 +58,40 @@ and t =
   | Lindex of t * t  (** An array index offset: [exp1[exp2]] *)
   | Sizeof of sizeof_data
 [@@deriving compare, equal, hash, normalize, yojson_of]
+[@@normalize.hash
+  (* an expression holding an integer constant keeps its structural hash, see above; the
+     sub-expressions of one that holds none hold none either, so they are not checked again *)
+  let rec has_int_constant = function
+    | Const (Const.Cint _) ->
+        true
+    | Var _ | Const _ | Lvar _ | Sizeof {dynamic_length= None} ->
+        false
+    | UnOp (_, e, _)
+    | Exn e
+    | Cast (_, e)
+    | Lfield ({exp= e}, _, _)
+    | Sizeof {dynamic_length= Some e} ->
+        has_int_constant e
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        has_int_constant e1 || has_int_constant e2
+    | Closure {captured_vars} ->
+        List.exists captured_vars ~f:(fun (e, _) -> has_int_constant e)
+  in
+  HashNormalizer.legacy_when has_int_constant ~legacy:hash]
+
+let rec has_int_constant = function
+  | Const (Const.Cint _) ->
+      true
+  | Var _ | Const _ | Lvar _ | Sizeof {dynamic_length= None} ->
+      false
+  | UnOp (_, e, _) | Exn e | Cast (_, e) | Lfield ({exp= e}, _, _) | Sizeof {dynamic_length= Some e}
+    ->
+      has_int_constant e
+  | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+      has_int_constant e1 || has_int_constant e2
+  | Closure {captured_vars} ->
+      List.exists captured_vars ~f:(fun (e, _) -> has_int_constant e)
+
 
 module Set = Stdlib.Set.Make (struct
   type nonrec t = t [@@deriving compare]

@@ -62,6 +62,11 @@ val is_this : t -> bool
 
 val is_zero : t -> bool
 
+val has_int_constant : t -> bool
+(** whether an integer constant occurs in the expression; normalization keeps the structural hash of
+    such keys, since integer constants are equal by value but hashed with their signedness and
+    pointerness *)
+
 val is_const : t -> bool
 
 (** {2 Utility Functions for Expressions} *)
