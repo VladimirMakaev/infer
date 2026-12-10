@@ -1698,6 +1698,30 @@ module Vector = struct
                Q.compare size Q.zero > 0 ) )
 
 
+  (* Whether the vector is still the one the caller passed in: every edge out of it, and out of
+     its members (its own and the modelled size, storage and past-the-end position) down to the
+     values they hold, is an edge of the pre-condition. A model that changed the size, the storage
+     or the end, a body that wrote a member, or an unknown call, replaced one of them; a vector
+     created in this procedure has no edge in the pre-condition at all. *)
+  let unchanged_since_entry (vector, _) astate =
+    let in_pre src (access, (dest, _)) =
+      Memory.exists_edge ~pre_or_post:`Pre src astate ~f:(fun (access', (dest', _)) ->
+          Access.equal access access' && AbstractValue.equal dest dest' )
+    in
+    let rec unchanged ~depth src =
+      Memory.fold_edges src astate ~init:true
+        ~f:(fun unchanged_so_far ((access, (dest, _)) as edge) ->
+          unchanged_so_far && in_pre src edge
+          &&
+          match (access : Access.t) with
+          | FieldAccess _ ->
+              depth > 0 && unchanged ~depth:(depth - 1) dest
+          | Dereference | ArrayAccess _ ->
+              true )
+    in
+    Memory.exists_edge vector astate ~f:(fun _ -> true) && unchanged ~depth:3 vector
+
+
   (* The container models keep folly's own storage -- [impl_.b_], [impl_.e_], [impl_.z_] --
      entirely out of the abstract state, representing the vector by [__infer_backing_array] and
      [__infer_size] instead. While every member is modelled that is invisible, because no real
@@ -2214,7 +2238,8 @@ module Vector = struct
             GenericArrayBackedCollection.assign_size path location vector size
               ~desc:"std::vector::operator=()" astate
         | None ->
-            Ok astate
+            (* the old size is not the new one: an assigned vector can be emptier than it was *)
+            havoc_size path location vector ~desc:"std::vector::operator=()" astate
       in
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
@@ -2288,6 +2313,11 @@ module Vector = struct
         GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter) astate
       else GenericArrayBackedCollection.Iterator.forget_search_index iter astate
     in
+    let astate =
+      if has_standard_allocator callee_procname && unchanged_since_entry vector astate then
+        GenericArrayBackedCollection.Iterator.record_entry_index iter (index_zero, snd iter) astate
+      else astate
+    in
     Basic.ok_continue astate
 
 
@@ -2318,11 +2348,19 @@ module Vector = struct
         let astate =
           GenericArrayBackedCollection.Iterator.record_search_index iter search_size astate
         in
+        let astate =
+          if unchanged_since_entry vector astate then
+            GenericArrayBackedCollection.Iterator.record_entry_index iter search_size astate
+          else GenericArrayBackedCollection.Iterator.forget_entry_index iter astate
+        in
         let+ astate, _ =
           PulseOperations.eval_access path NoAccess location pointer_val Dereference astate
         in
         astate
-      else Ok (GenericArrayBackedCollection.Iterator.forget_search_index iter astate)
+      else
+        Ok
+          ( GenericArrayBackedCollection.Iterator.forget_search_index iter astate
+          |> GenericArrayBackedCollection.Iterator.forget_entry_index iter )
     in
     match post_size GenericArrayBackedCollection.size_field vector astate with
     | None ->

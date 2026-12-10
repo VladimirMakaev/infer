@@ -115,6 +115,17 @@ module Iterator : sig
   val forget_search_index :
     AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> AbductiveDomain.t
 
+  val record_entry_index :
+       AbstractValue.t * ValueHistory.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> AbductiveDomain.t
+  (** [record_entry_index iter index]: [iter] designates [index] of a vector the procedure has not
+      changed, 0 for [begin()] and the size for [end()] *)
+
+  val forget_entry_index :
+    AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> AbductiveDomain.t
+
   val vector_positions_field : Fieldname.t
 
   val vector_positions :
