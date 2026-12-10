@@ -979,3 +979,33 @@ void uninit_diff_line_same_name_bad() {
 void uninit_same_line_same_name_ok() {
   { int z = dummy_func(0); dummy_func(z); } { int z = dummy_func(0); dummy_func(z); }
 }
+
+// A function-local static's initialiser is not translated, and what a lambda in
+// it copies is recorded for liveness only, never as a read Pulse would check.
+// A capture by reference reads nothing when the closure is built...
+void static_init_assigns_capture_by_reference_ok() {
+  int x;
+  [[maybe_unused]] static const bool done = [&x]() {
+    x = 42;
+    return true;
+  }();
+}
+
+// ...nor does a reference init-capture...
+void static_init_assigns_init_capture_reference_ok() {
+  int x;
+  [[maybe_unused]] static const bool done = [&r = x]() {
+    r = 42;
+    return true;
+  }();
+}
+
+// ...and a copy made on one branch only, where `x` is initialised, is not read
+// on the other
+void static_init_captures_on_initialised_branch_ok(bool flag, int a) {
+  int x;
+  if (flag) {
+    x = a;
+  }
+  [[maybe_unused]] static int saved = flag ? [x]() { return x; }() : 0;
+}

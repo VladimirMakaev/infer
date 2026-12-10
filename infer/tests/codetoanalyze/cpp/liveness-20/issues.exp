@@ -7,6 +7,7 @@ codetoanalyze/cpp/liveness-20/maybe_unused_parameters.cpp, maybe_unused_paramete
 codetoanalyze/cpp/liveness-20/maybe_unused_parameters.cpp, maybe_unused_parameters::shadowed_local_bad, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness-20/maybe_unused_parameters.cpp, maybe_unused_parameters::Parameters::plain_member_bad, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned short`)]
 codetoanalyze/cpp/liveness-20/maybe_unused_parameters.cpp, maybe_unused_parameters::Parameters::mixed_member_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness-20/static_local_init_capture.cpp, unevaluated_lambda_copy_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness-20/unevaluated_mentions.cpp, unevaluated_mentions::FP_live_in_one_ok<false>, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness-20/unevaluated_mentions.cpp, unevaluated_mentions::type_only_bad<false>, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness-20/unevaluated_mentions.cpp, unevaluated_mentions::nested_type_only_bad<false>, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

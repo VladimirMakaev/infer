@@ -40,6 +40,11 @@ type instr_metadata =
   | LoopEntry of {header_id: int}  (** next node is the loop header of nested loop *)
   | LoopExit of {header_id: int}  (** reaching the current node requires to exit this loop header *)
   | Skip  (** no-op *)
+  | StaticLocalInitRead of {pvars: Pvar.t list; loc: Location.t}
+      (** the dynamic initialiser of a function-local static, which is not translated, copies the
+          values of these variables here, into a lambda it constructs. It runs on the first pass
+          over the declaration only, and on no other, so the other checkers ignore this; liveness
+          counts it as a read where one call cannot pass the declaration twice. *)
   | TryEntry of {try_id: int; loc: Location.t}  (** entry of C++ try block *)
   | TryExit of {try_id: int; loc: Location.t}  (** exit of C++ try block *)
   | UnevaluatedMention of {pvars: Pvar.t list; loc: Location.t}

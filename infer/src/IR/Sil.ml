@@ -51,6 +51,7 @@ type instr_metadata =
   | LoopEntry of {header_id: int}
   | LoopExit of {header_id: int}
   | Skip
+  | StaticLocalInitRead of {pvars: Pvar.t list; loc: Location.t}
   | TryEntry of {try_id: int; loc: Location.t}
   | TryExit of {try_id: int; loc: Location.t}
   | UnevaluatedMention of {pvars: Pvar.t list; loc: Location.t}
@@ -180,6 +181,7 @@ let location_of_instr_metadata = function
   | CatchEntry {loc}
   | ExitScope (_, loc)
   | Nullify (_, loc)
+  | StaticLocalInitRead {loc}
   | TryEntry {loc}
   | TryExit {loc}
   | UnevaluatedMention {loc}
@@ -208,6 +210,9 @@ let exps_of_instr_metadata = function
   | UnevaluatedMention _ ->
       (* deliberately empty: the variables are named, not used, so a consumer that collects the
          expressions an instruction touches must not see them *)
+      []
+  | StaticLocalInitRead _ ->
+      (* deliberately empty: the read happens on one pass only, which only liveness accounts for *)
       []
   | VariableLifetimeBegins {pvar} ->
       [Exp.Lvar pvar]
@@ -244,6 +249,10 @@ let pp_instr_metadata pe f = function
       F.fprintf f "LOOP_BACK_EDGE(header=%d)" header_id
   | Skip ->
       F.pp_print_string f "SKIP"
+  | StaticLocalInitRead {pvars; loc} ->
+      F.fprintf f "STATIC_LOCAL_INIT_READ(%a); [%a]"
+        (Pp.seq ~sep:"," (Pvar.pp pe))
+        pvars Location.pp loc
   | TryEntry {loc} ->
       F.fprintf f "TRY_ENTRY; [%a]" Location.pp loc
   | TryExit {loc} ->
@@ -362,7 +371,8 @@ let equal_structural_instr instr instr' exp_map =
       (true, exp_map)
   | Metadata (ExitScope (temps, _)), Metadata (ExitScope (temps', _)) ->
       var_list_equal_structural temps temps' exp_map
-  | Metadata (UnevaluatedMention {pvars}), Metadata (UnevaluatedMention {pvars= pvars'}) ->
+  | Metadata (UnevaluatedMention {pvars}), Metadata (UnevaluatedMention {pvars= pvars'})
+  | Metadata (StaticLocalInitRead {pvars}), Metadata (StaticLocalInitRead {pvars= pvars'}) ->
       var_list_equal_structural (List.map pvars ~f:Var.of_pvar) (List.map pvars' ~f:Var.of_pvar)
         exp_map
   | ( Metadata (VariableLifetimeBegins {pvar= pv; typ= t})

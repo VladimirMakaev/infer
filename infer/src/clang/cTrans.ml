@@ -4355,8 +4355,156 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                        ; typ= read_typ
                        ; loc= sil_loc } ) )
       in
+      (* A lambda in the initialiser that copies a local reads it too, when the closure is built,
+         as in [static int s = [x] { return x; }();]. Only a read certain to see the value the
+         variable holds at the declaration is recorded:
+         - the lambda is constructed whenever the initialiser runs: it is reached from the root
+           through expressions that evaluate all their operands, so not in a branch of a
+           conditional, the right operand of [&&] or [||], an unevaluated operand such as that of
+           [sizeof], or anything else;
+         - the capture is a plain copy: a capture by value, or an init-capture whose initialiser
+           is only the variable's value;
+         - no lambda anywhere in the initialiser reaches the variable any other way, for instance
+           by reference, which could change it before the copy.
+         A capture by reference reads only if the body happens to, and is not recorded. Nor is
+         anything else: those locals are left as they were. The read happens once, on the first
+         pass, so it is liveness-only metadata, and liveness decides where it counts. *)
+      let static_local_initialiser_copies () =
+        match init_expr with
+        | None ->
+            []
+        | Some init_expr -> (
+            let rec ignore_parens (stmt : Clang_ast_t.stmt) =
+              match stmt with `ParenExpr (_, [stmt], _) -> ignore_parens stmt | _ -> stmt
+            in
+            let rec mentions ~decl_pointer (stmt : Clang_ast_t.stmt) =
+              match stmt with
+              | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_decl_pointer}}) ->
+                  Int.equal dr_decl_pointer decl_pointer
+              | _ ->
+                  let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+                  List.exists children ~f:(mentions ~decl_pointer)
+            in
+            (* the variable an init-capture's initialiser copies, when that is all it does *)
+            let copied_variable (init : Clang_ast_t.stmt) =
+              match ignore_parens init with
+              | `ImplicitCastExpr (_, [operand], _, {cei_cast_kind= `LValueToRValue}, _) -> (
+                match ignore_parens operand with
+                | `DeclRefExpr (_, _, _, {drti_decl_ref= Some ({dr_kind= `Var | `ParmVar} as dr)})
+                  ->
+                    Some dr
+                | _ ->
+                    None )
+              | _ ->
+                  None
+            in
+            let copy (capture : Clang_ast_t.lambda_capture_info) =
+              match capture with
+              | { lci_capture_kind= `LCK_ByCopy
+                ; lci_init_captured_vardecl= None
+                ; lci_captured_var= Some ({dr_kind= `Var | `ParmVar} as dr)
+                ; _ } ->
+                  Some dr
+              | { lci_capture_kind= `LCK_ByCopy
+                ; lci_init_captured_vardecl=
+                    Some (Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr= Some init}))
+                ; _ } ->
+                  copied_variable init
+              | _ ->
+                  None
+            in
+            let captures lambda_decl = CMethod_trans.get_captures_from_cpp_lambda lambda_decl in
+            let rec constructed_lambdas acc (stmt : Clang_ast_t.stmt) =
+              match stmt with
+              | `LambdaExpr (_, _, _, {Clang_ast_t.lei_lambda_decl}) ->
+                  lei_lambda_decl :: acc
+              | `ConditionalOperator (_, condition :: _, _) ->
+                  constructed_lambdas acc condition
+              | `BinaryOperator (_, lhs :: _, _, {boi_kind= `LAnd | `LOr}) ->
+                  constructed_lambdas acc lhs
+              | `ArraySubscriptExpr _
+              | `BinaryOperator _
+              | `CallExpr _
+              | `CompoundAssignOperator _
+              | `ConstantExpr _
+              | `CStyleCastExpr _
+              | `CXXBindTemporaryExpr _
+              | `CXXConstCastExpr _
+              | `CXXConstructExpr _
+              | `CXXFunctionalCastExpr _
+              | `CXXMemberCallExpr _
+              | `CXXOperatorCallExpr _
+              | `CXXReinterpretCastExpr _
+              | `CXXStaticCastExpr _
+              | `CXXTemporaryObjectExpr _
+              | `ExprWithCleanups _
+              | `ImplicitCastExpr _
+              | `InitListExpr _
+              | `MaterializeTemporaryExpr _
+              | `MemberExpr _
+              | `ParenExpr _
+              | `UnaryOperator _ ->
+                  let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+                  List.fold children ~init:acc ~f:constructed_lambdas
+              | _ ->
+                  acc
+            in
+            (* every lambda in the initialiser, constructed or not, nested in another one or not *)
+            let rec all_lambdas acc (stmt : Clang_ast_t.stmt) =
+              let acc =
+                match stmt with
+                | `LambdaExpr (_, _, _, {Clang_ast_t.lei_lambda_decl}) ->
+                    lei_lambda_decl :: acc
+                | _ ->
+                    acc
+              in
+              let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+              List.fold children ~init:acc ~f:all_lambdas
+            in
+            let lambdas = all_lambdas [] init_expr in
+            let is_copy_of ~decl_pointer capture =
+              Option.exists (copy capture) ~f:(fun {Clang_ast_t.dr_decl_pointer} ->
+                  Int.equal dr_decl_pointer decl_pointer )
+            in
+            let only_copied decl_pointer =
+              List.for_all lambdas ~f:(fun lambda_decl ->
+                  List.for_all (captures lambda_decl) ~f:(fun capture ->
+                      let names_variable =
+                        Option.exists capture.Clang_ast_t.lci_captured_var
+                          ~f:(fun {Clang_ast_t.dr_decl_pointer} ->
+                            Int.equal dr_decl_pointer decl_pointer )
+                        ||
+                        match capture.Clang_ast_t.lci_init_captured_vardecl with
+                        | Some (Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr= Some init})) ->
+                            mentions ~decl_pointer init
+                        | _ ->
+                            false
+                      in
+                      (not names_variable) || is_copy_of ~decl_pointer capture ) )
+            in
+            match
+              List.concat_map (constructed_lambdas [] init_expr) ~f:(fun lambda_decl ->
+                  List.filter_map (captures lambda_decl) ~f:copy )
+              |> List.filter ~f:(fun {Clang_ast_t.dr_decl_pointer} -> only_copied dr_decl_pointer)
+              |> List.filter_map ~f:(fun dr ->
+                  let pvar =
+                    CVar_decl.sil_var_of_decl_ref context stmt_info.Clang_ast_t.si_source_range dr
+                      procname
+                  in
+                  Option.some_if (not (Pvar.is_global pvar)) pvar )
+              |> List.dedup_and_sort ~compare:Pvar.compare
+            with
+            | [] ->
+                []
+            | pvars ->
+                let loc =
+                  CLocation.location_of_stmt_info
+                    context.CContext.translation_unit_context.source_file stmt_info
+                in
+                [Sil.Metadata (StaticLocalInitRead {pvars; loc})] )
+      in
       if vdi.vdi_is_static_local && not is_constant_initialized then
-        match static_local_initialiser_reads () with
+        match static_local_initialiser_reads () @ static_local_initialiser_copies () with
         | [] ->
             mk_trans_result var_exp_typ {empty_control with root_nodes= trans_state.succ_nodes}
         | instrs ->

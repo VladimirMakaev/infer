@@ -598,10 +598,18 @@ module CheckerTransferFunctions = struct
   include Base
 
   type analysis_data =
-    Procdesc.t * PassedByRefAnalyzer.invariant_map * AliasCFG.Node.IdSet.t * Pvar.Set.t Lazy.t
+    Procdesc.t
+    * PassedByRefAnalyzer.invariant_map
+    * AliasCFG.Node.IdSet.t
+    * Pvar.Set.t Lazy.t
+    * [`StaticLocalInitReadCounts of Procdesc.Node.t -> bool]
 
-  let exec_instr astate (proc_desc, aliases_map, infeasible_switches, read_pvars) node index
-      (instr : Sil.instr) =
+  let exec_instr astate
+      ( proc_desc
+      , aliases_map
+      , infeasible_switches
+      , read_pvars
+      , `StaticLocalInitReadCounts static_local_init_read_counts ) node index (instr : Sil.instr) =
     let aliases, escaped =
       PassedByRefAnalyzer.extract_pre (alias_node_id node) aliases_map
       |> Option.value_map ~default:(LocalAliases.Domain.empty, VarSet.empty)
@@ -670,6 +678,9 @@ module CheckerTransferFunctions = struct
         List.fold pvars ~init:astate ~f:(fun astate pvar ->
             if Pvar.Set.mem pvar (Lazy.force read_pvars) then astate
             else Domain.add (Var.of_pvar pvar) astate )
+    | Metadata (StaticLocalInitRead {pvars})
+      when static_local_init_read_counts (CFG.Node.underlying_node node) ->
+        List.fold pvars ~init:astate ~f:(fun astate pvar -> Domain.add (Var.of_pvar pvar) astate)
     | _ ->
         astate
 end
@@ -810,16 +821,49 @@ let names_read_by_closures proc_desc =
     (closures_of proc_desc) Mangled.Set.empty
 
 
+(** Whether the declaration of a function-local static in node [decl] may be passed again in one
+    call, along normal or exceptional edges. Its initialiser runs on the first pass only, or again
+    after it threw, so a store made on the way round may or may not be read by it, which liveness
+    cannot tell apart. *)
+let is_on_cycle decl =
+  let succs node = Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node in
+  let rec reaches_decl seen = function
+    | [] ->
+        false
+    | node :: todo ->
+        if Procdesc.Node.equal node decl then true
+        else if Procdesc.NodeSet.mem node seen then reaches_decl seen todo
+        else reaches_decl (Procdesc.NodeSet.add node seen) (succs node @ todo)
+  in
+  reaches_decl Procdesc.NodeSet.empty (succs decl)
+
+
 let checker {IntraproceduralAnalysis.proc_desc; err_log} =
   let passed_by_ref_invariant_map = get_passed_by_ref_invariant_map proc_desc in
   let infeasible_switches = LivenessOutParameters.infeasible_switches proc_desc in
   let cfg = CFG.from_pdesc proc_desc in
+  (* The variables a static's initialiser copies are read where it is declared, provided no pass
+     over the procedure can come back to the declaration: then each pass reaches it at most once
+     and every store that reaches it may be the one the initialiser copies. A declaration on a
+     cycle reads nothing, as before. Decided per declaration, when the analysis meets one. *)
+  let static_local_init_read_counts =
+    let memo = Procdesc.NodeHash.create 1 in
+    fun decl ->
+      match Procdesc.NodeHash.find_opt memo decl with
+      | Some counts ->
+          counts
+      | None ->
+          let counts = not (is_on_cycle decl) in
+          Procdesc.NodeHash.add memo decl counts ;
+          counts
+  in
   let invariant_map =
     CheckerAnalyzer.exec_cfg cfg
       ( proc_desc
       , passed_by_ref_invariant_map
       , infeasible_switches
-      , lazy (pvars_read_anywhere proc_desc) )
+      , lazy (pvars_read_anywhere proc_desc)
+      , `StaticLocalInitReadCounts static_local_init_read_counts )
       ~initial:ExtendedDomain.bottom
   in
   (* Integer negation uses the captured target widths: unsigned values wrap, while signed

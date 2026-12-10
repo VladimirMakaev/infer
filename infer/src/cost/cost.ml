@@ -172,6 +172,7 @@ module InstrBasicCostWithReason = struct
         | LoopEntry _
         | LoopExit _
         | Skip
+        | StaticLocalInitRead _
         | TryEntry _
         | TryExit _
         | UnevaluatedMention _

@@ -448,6 +448,9 @@ module InstrBridge = struct
         call "loop_exit" Location.Unknown [int_exp header_id]
     | Skip ->
         call "skip" Location.Unknown []
+    | StaticLocalInitRead {pvars; loc} ->
+        call "static_local_init_read" (LocationBridge.of_sil loc)
+          (List.map pvars ~f:(fun pvar -> Exp.Lvar (VarNameBridge.of_pvar lang pvar)))
     | TryEntry {try_id; loc} ->
         call "try_entry" (LocationBridge.of_sil loc) [int_exp try_id]
     | TryExit {try_id; loc} ->

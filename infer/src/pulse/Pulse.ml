@@ -2852,6 +2852,7 @@ module PulseTransferFunctions = struct
           | CatchEntry _
           | Nullify _
           | Skip
+          | StaticLocalInitRead _
           | TryEntry _
           | TryExit _
           | UnevaluatedMention _
