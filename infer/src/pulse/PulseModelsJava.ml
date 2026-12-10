@@ -1641,17 +1641,19 @@ let matchers : matcher list =
     &:: "iterator" <>$ capt_arg_payload
     $+...$--> Iterator.constructor ~desc:"Iterable.iterator"
     |> with_non_disj
-  ; +map_context_tenv PatternMatch.Java.implements_iterator
+  ; (* A class implementing [Iterator] or [Enumeration] may also declare same-named methods with
+       parameters, or static ones: those are ordinary calls, so match the declared signature. *)
+    +map_context_tenv PatternMatch.Java.implements_iterator
     &:: "next" <>$ capt_arg_payload
     $!--> Iterator.next ~desc:"Iterator.next()"
-    |> with_non_disj
+    |> with_non_disj |> java_instance_method_without_parameters
   ; +BuiltinDecl.(match_builtin __instanceof)
     <>$ capt_arg_payload $+ capt_exp $--> instance_of |> with_non_disj
   ; +map_context_tenv PatternMatch.Java.implements_enumeration
     &:: "nextElement" <>$ capt_arg_payload
     $!--> (fun x ->
     Cplusplus.Vector.at ~desc:"Enumeration.nextElement" x (AbstractValue.mk_fresh (), []) )
-    |> with_non_disj
+    |> with_non_disj |> java_instance_method_without_parameters
   ; -"java.lang.AssertionError" &:: "<init>" <>$ capt_arg $--> assertion_error
     (* Stop the normal path at Intrinsics throwers.
        Keep null-check handling separate to preserve Java-to-Kotlin null-flow diagnostics. *)

@@ -515,6 +515,15 @@ module Call = struct
     ; on_swift= transform_for_lang matcher.on_swift }
 
 
+  let java_instance_method_without_parameters matcher : (_, _, _) matcher =
+    let on_java context java args =
+      if Procname.Java.is_static java || not (List.is_empty (Procname.Java.get_parameters java))
+      then None
+      else matcher.on_java context java args
+    in
+    {matcher with on_java}
+
+
   type ('context, 'f, 'arg_payload) pre_result =
     | DoesNotMatch
     | Matches of 'f

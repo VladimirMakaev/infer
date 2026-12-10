@@ -183,6 +183,12 @@ module Call : sig
     -> f:('wrapped_payload -> 'unwrapped_payload)
     -> ('context, 'f, 'wrapped_payload) matcher
 
+  val java_instance_method_without_parameters :
+    ('context, 'f, 'arg_payload) matcher -> ('context, 'f, 'arg_payload) matcher
+  (** On Java procedure names, keep the matcher only for instance methods that declare no parameter.
+      Name matchers ignore the declared signature, and a Java class may also declare a same-named
+      method with parameters, or a static one whose single argument looks like a receiver. *)
+
   type ('context, 'f_in, 'f_proc_out, 'f_out, 'arg_payload) args_matcher
 
   type ('context, 'arg_in, 'arg_out, 'f_in, 'f_out, 'arg_payload) one_arg

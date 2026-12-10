@@ -2561,7 +2561,8 @@ module Call = struct
         &:: "remove" <>$ capt_var $+ capt_exp $--> Collection.remove_at_index
       ; +PatternMatch.Java.implements_collection
         &:: "set" <>$ capt_var $+ capt_exp $+ capt_exp $--> Collection.set_at_index
-      ; +PatternMatch.Java.implements_collection &:: "size" <>$ capt_exp $!--> Collection.size
+      ; +PatternMatch.Java.implements_collection
+        &:: "size" <>$ capt_exp $!--> Collection.size |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_collection
         &:: "toArray" <>$ capt_exp $+...$--> create_copy_array
       ; +PatternMatch.Java.implements_collections &:: "emptyList" <>--> Collection.new_collection
@@ -2600,13 +2601,17 @@ module Call = struct
       ; +PatternMatch.Java.implements_io "File" &:: "listFiles" <>$ capt_exp $--> File.list_files
       ; +PatternMatch.Java.implements_io "InputStream"
         &:: "read" <>$ any_arg $+ any_arg $+ any_arg $+ capt_exp $--> InputStream.read
-      ; +PatternMatch.Java.implements_iterator &:: "hasNext" <>$ capt_exp $!--> Collection.hasNext
+      ; +PatternMatch.Java.implements_iterator
+        &:: "hasNext" <>$ capt_exp $!--> Collection.hasNext
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_nio "Buffer" &:: "wrap" <>$ capt_exp $--> create_copy_array
       ; +PatternMatch.Java.implements_nio "Buffer"
         &:: "allocate" <>$ capt_exp $--> Collection.allocate
       ; +PatternMatch.Java.implements_nio "Buffer"
         &:: "hasRemaining" <>$ capt_exp $!--> Collection.hasNext
-      ; +PatternMatch.Java.implements_iterator &:: "next" <>$ capt_exp $!--> Collection.next
+        |> java_instance_method_without_parameters
+      ; +PatternMatch.Java.implements_iterator
+        &:: "next" <>$ capt_exp $!--> Collection.next |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_lang "CharSequence"
         &:: "<init>" <>$ capt_exp $+ capt_exp $--> JavaString.copy_constructor
       ; +PatternMatch.Java.implements_lang "CharSequence"
@@ -2617,7 +2622,7 @@ module Call = struct
         $+ any_arg_of_typ (+PatternMatch.Java.implements_lang "CharSequence")
         $--> by_value Dom.Val.Itv.unknown_bool
       ; +PatternMatch.Java.implements_lang "CharSequence"
-        &:: "length" <>$ capt_exp $!--> JavaString.length
+        &:: "length" <>$ capt_exp $!--> JavaString.length |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_lang "CharSequence"
         &:: "substring" <>$ any_arg $+ capt_exp $+ capt_exp $--> JavaString.substring
       ; +PatternMatch.Java.implements_lang "Class"
@@ -2634,6 +2639,7 @@ module Call = struct
         &:: "valueOf" <>$ capt_exp $--> JavaInteger.valueOf
       ; +PatternMatch.Java.implements_lang "Iterable"
         &:: "iterator" <>$ capt_exp $!--> Collection.iterator
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_lang "Math"
         &:: "max" <>$ capt_exp $+ capt_exp
         $--> eval_binop ~f:(Itv.max_sem ~use_minmax_bound:true)
@@ -2672,13 +2678,17 @@ module Call = struct
       ; +PatternMatch.Java.implements_list
         &:: "subList" <>$ any_arg $+ capt_exp $+ capt_exp $--> Collection.subList
       ; +PatternMatch.Java.implements_map &:: "entrySet" <>$ capt_exp $!--> Collection.iterator
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_map &:: "keySet" <>$ capt_exp $!--> Collection.iterator
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_map &:: "put" <>$ capt_var $+ any_arg $+ capt_exp
         $--> Collection.put_with_elem
       ; +PatternMatch.Java.implements_map &:: "putAll" <>$ capt_var $+ capt_exp
         $--> Collection.putAll
       ; +PatternMatch.Java.implements_map &:: "size" <>$ capt_exp $!--> Collection.size
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_map &:: "values" <>$ capt_exp $!--> Collection.iterator
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_nio "Buffer"
         &::+ startsWith "get" <>$ capt_exp $+...$--> Buffer.get
       ; +PatternMatch.Java.implements_nio "Buffer" &:: "duplicate" <>$ capt_exp $+...$--> id
@@ -2689,24 +2699,30 @@ module Call = struct
         $+ capt_exp_of_typ (+PatternMatch.Java.implements_collection)
         $--> Collection.init_with_arg
       ; +PatternMatch.Java.implements_org_json "JSONArray"
-        &:: "length" <>$ capt_exp $!--> Collection.size
+        &:: "length" <>$ capt_exp $!--> Collection.size |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_org_json "JSONArray"
         &:: "put" <>$ capt_var $+...$--> Collection.put
       ; +PatternMatch.Java.implements_pseudo_collection
         &:: "put" <>$ capt_var $+ any_arg $+ any_arg $--> Collection.put
       ; +PatternMatch.Java.implements_pseudo_collection
-        &:: "size" <>$ capt_exp $!--> Collection.size
+        &:: "size" <>$ capt_exp $!--> Collection.size |> java_instance_method_without_parameters
       ; (* Java linked list models *)
         +PatternMatch.Java.implements_app_activity
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_app_fragment
         &:: "getParentFragment" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_graphql_story
         &:: "getAttachedStory" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_psi_element
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_view_group
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters
       ; +PatternMatch.Java.implements_view_parent
-        &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next ]
+        &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
+        |> java_instance_method_without_parameters ]
 end
