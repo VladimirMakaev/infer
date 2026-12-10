@@ -260,6 +260,10 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | AssignmentResult of {target: AbstractValue.t; stored: AbstractValue.t; timestamp: Timestamp.t}
+      (** the reference returned at [timestamp] by an assignment to the object at [target], which
+          held the pointer [stored] right after the assignment. Retains neither value, and is
+          dropped from summaries. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +297,8 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val get_assignment_result : t -> (AbstractValue.t * AbstractValue.t * Timestamp.t) option
 
   val remove_allocation : t -> t
 

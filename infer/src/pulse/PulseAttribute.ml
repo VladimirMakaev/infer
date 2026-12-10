@@ -354,6 +354,11 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | AssignmentResult of {target: AbstractValue.t; stored: AbstractValue.t; timestamp: Timestamp.t}
+      (* [v -> AssignmentResult {target; stored; timestamp}]: [v] is the reference returned at
+         [timestamp] by an assignment to the object at [target], which held the pointer [stored]
+         right after it. Neither value is retained. Intra-procedural only; appended to preserve
+         existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +476,9 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | AssignmentResult {target; stored; timestamp} ->
+        F.fprintf f "AssignmentResult(%a, %a, t=%a)" AbstractValue.pp target AbstractValue.pp stored
+          Timestamp.pp timestamp
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -610,6 +618,7 @@ module Attribute = struct
     | AbsentFromContainer
     | Allocated _
     | AddressOfAllocatedBlock
+    | AssignmentResult _
     | CopiedSomewhereUnseen
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
@@ -671,6 +680,7 @@ module Attribute = struct
     | AddressOfStackVariable _
     | Allocated _
     | AddressOfAllocatedBlock
+    | AssignmentResult _
     | CopiedSomewhereUnseen
     | AlwaysReachable
     | Closure _
@@ -715,7 +725,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | AssignmentResult _ | CopiedInto _ | SourceOriginOfCopy _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -864,7 +874,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | AssignmentResult _ | CopiedInto _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -978,6 +988,8 @@ module Attribute = struct
     match attr with
     | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
         Option.some_if (f_keep source) attr
+    | AssignmentResult {target; stored; timestamp= _} ->
+        Option.some_if (f_keep target && f_keep stored) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
         |> Option.map ~f:(fun taints_in -> PropagateTaintFrom (reason, taints_in))
@@ -1364,6 +1376,11 @@ module Attributes = struct
 
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
+
+
+  let get_assignment_result =
+    get_by_rank Attribute.Variants.assignmentresult.rank ~dest:(function[@warning "-partial-match"]
+        | AssignmentResult {target; stored; timestamp} -> (target, stored, timestamp) )
 
 
   let get_allocation =

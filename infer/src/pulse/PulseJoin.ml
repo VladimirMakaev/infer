@@ -212,6 +212,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
       Some (Attribute.StdVectorCapacity None)
   | AbsentFromContainer
   | AddressOfAllocatedBlock
+  | AssignmentResult _
   | CopiedSomewhereUnseen
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
@@ -426,6 +427,9 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | WrittenTo (ts1, _), WrittenTo (ts2, _) ->
       (* pick the most recent event *)
       if Timestamp.compare ts1 ts2 >= 0 then Some attr1 else Some attr2
+  | AssignmentResult _, AssignmentResult _ ->
+      (* two different assignments: the result could stand for either *)
+      None
   | _, _ ->
       (* impossible unless this is called with attributes of different ranks *)
       L.die InternalError "joining attributes with different kinds"

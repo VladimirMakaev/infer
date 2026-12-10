@@ -1776,6 +1776,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | FileDescriptorOwnershipTransferred _
   | FailureOutcome _
   | AddressOfAllocatedBlock
+  | AssignmentResult _
   | CopiedSomewhereUnseen ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization), unknown effects (signalled
