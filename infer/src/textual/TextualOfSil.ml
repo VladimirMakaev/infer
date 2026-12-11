@@ -2505,47 +2505,82 @@ module ModuleBridge = struct
     ; loc= Location.Unknown }
 
 
+  let rec c_struct_names_of (typ : SilTyp.t) =
+    match typ.desc with
+    | Tstruct name ->
+        [name]
+    | Tptr (t, _) | Tarray {elt= t} ->
+        c_struct_names_of t
+    | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
+        []
+
+
+  (* declare the C/C++ struct [sil_tname] from the type environment unless the module already
+     does; [Some sil_struct] when the module declares it *)
+  let declare_c_struct env tenv sil_tname =
+    match Tenv.lookup tenv sil_tname with
+    | Some sil_struct when not sil_struct.SilStruct.dummy -> (
+      match TypeNameBridge.of_sil sil_tname with
+      | tname when Option.is_some (TextualDecls.get_struct env tname) ->
+          Some sil_struct
+      | tname ->
+          let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in
+          (* a field the struct lists twice from the same class would make the verifier reject
+             the whole file; fields of the same name from different bases are told apart by
+             their class *)
+          if
+            List.contains_dup struct_.Struct.fields
+              ~compare:(fun (f1 : FieldDecl.t) (f2 : FieldDecl.t) ->
+                compare_qualified_fieldname f1.qualified_name f2.qualified_name )
+          then None
+          else (
+            TextualDecls.declare_struct env struct_ ;
+            Some sil_struct )
+      | exception Unsupported msg ->
+          L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n" SilTyp.Name.pp
+            sil_tname msg ;
+          None )
+    | _ ->
+        None
+
+
   (* the C/C++ structs a procedure names only by type (a local [std::vector<int> v] whose fields
      are never accessed): the native type environment has them, and the analyses look them up,
      recording the file each is declared in *)
   let declare_c_structs_named_by_type env tenv cfg =
-    let rec names_of (typ : SilTyp.t) =
-      match typ.desc with
-      | Tstruct name ->
-          [name]
-      | Tptr (t, _) | Tarray {elt= t} ->
-          names_of t
-      | Tint _ | Tfloat _ | Tvoid | Tfun _ | TVar _ ->
-          []
+    let declare_typ typ =
+      List.iter (c_struct_names_of typ) ~f:(fun sil_tname ->
+          ignore (declare_c_struct env tenv sil_tname) )
     in
-    let declare sil_tname =
-      match Tenv.lookup tenv sil_tname with
-      | Some sil_struct when not sil_struct.SilStruct.dummy -> (
-        match TypeNameBridge.of_sil sil_tname with
-        | tname when Option.is_none (TextualDecls.get_struct env tname) ->
-            let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in
-            (* a field the struct lists twice from the same class would make the verifier reject
-               the whole file; fields of the same name from different bases are told apart by
-               their class *)
-            if
-              not
-                (List.contains_dup struct_.Struct.fields
-                   ~compare:(fun (f1 : FieldDecl.t) (f2 : FieldDecl.t) ->
-                     compare_qualified_fieldname f1.qualified_name f2.qualified_name ) )
-            then TextualDecls.declare_struct env struct_
-        | _ ->
-            ()
-        | exception Unsupported msg ->
-            L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n" SilTyp.Name.pp
-              sil_tname msg )
-      | _ ->
-          ()
-    in
-    let declare_typ typ = List.iter (names_of typ) ~f:declare in
     Cfg.iter_sorted cfg ~f:(fun pdesc ->
         declare_typ (SilProcdesc.get_ret_type pdesc) ;
         List.iter (SilProcdesc.get_formals pdesc) ~f:(fun (_, typ, _) -> declare_typ typ) ;
         List.iter (SilProcdesc.get_locals pdesc) ~f:(fun {ProcAttributes.typ} -> declare_typ typ) )
+
+
+  (* the C/C++ structs that the fields of the declared structs have as types, and theirs: the
+     analyses type a path through them (Inferbo types [this->_M_t._M_t] by the field [_M_t] of the
+     type of [this->_M_t]), and the reader gives a struct the module does not declare no fields. A
+     derived class that adds no field of its own, e.g. [std::__uniq_ptr_data] under
+     [std::unique_ptr::_M_t], is otherwise declared by none of the rules above: its fields are
+     accessed as its base's. [visited] holds the structs whose fields are done. *)
+  let declare_c_field_types env tenv visited =
+    let rec visit sil_tname =
+      if not (SilTyp.Name.Hash.mem visited sil_tname) then
+        Option.iter (declare_c_struct env tenv sil_tname) ~f:(fun (sil_struct : SilStruct.t) ->
+            SilTyp.Name.Hash.add visited sil_tname () ;
+            List.iter sil_struct.fields ~f:(fun ({typ} : SilStruct.field) ->
+                List.iter (c_struct_names_of typ) ~f:visit ) )
+    in
+    let sil_name_of tname =
+      match TypeName.Hashtbl.find_opt TypeNameBridge.kinded_names tname with
+      | Some sil_tname ->
+          sil_tname
+      | None ->
+          ExpBridge.typename_to_sil C tname
+    in
+    TextualDecls.fold_structs env ~init:[] ~f:(fun acc tname _ -> sil_name_of tname :: acc)
+    |> List.rev |> List.iter ~f:visit
 
 
   (* A Java class is declared where one of its fields is accessed, but the analyses also read the
@@ -3127,7 +3162,9 @@ module ModuleBridge = struct
         Tenv.fold tenv ~init:() ~f:(fun sil_tname (sil_struct : SilStruct.t) () ->
             if SilTyp.Name.is_objc_protocol sil_tname && not sil_struct.dummy then
               ignore (TypeNameBridge.of_sil sil_tname) ) ;
+      let field_types_done = SilTyp.Name.Hash.create 64 in
       let rec declare_kinded_names () =
+        declare_c_field_types env tenv field_types_done ;
         let undeclared =
           TypeName.Hashtbl.fold
             (fun tname sil_tname acc ->

@@ -11,12 +11,14 @@
 #   TESTS_DIR       relative path to infer/tests
 #   SOURCES         the source files
 #   NATIVE_CAPTURE  the compiler command that infer runs for the native capture
+# and may define:
+#   ANALYSIS        the analysis options of both captures (Pulse by default)
 
 include $(TESTS_DIR)/base.make
 
 default: test
 
-ANALYSIS = --pulse-only --pulse-report-issues-for-tests --no-progress-bar --project-root $(TESTS_DIR)
+ANALYSIS ?= --pulse-only --pulse-report-issues-for-tests --no-progress-bar --project-root $(TESTS_DIR)
 CLEAN_EXTRA = infer-out-native infer-out-roundtrip export-out native.exp.test *.class
 
 native.exp.test: $(SOURCES) $(INFER_BIN) $(MAKEFILE_LIST)
