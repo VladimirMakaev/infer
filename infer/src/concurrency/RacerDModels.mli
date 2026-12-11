@@ -75,6 +75,56 @@ val is_synchronized_container : Procname.t -> HilExp.AccessExpression.t -> Tenv.
 val is_initializer : Tenv.t -> Procname.t -> bool
 (** should the given procedure be treated as a constructor/initializer? *)
 
+(** A call that may give a value to another thread: [Thread.start] runs the thread, a submission to
+    an [ExecutorService] runs the task and returns a [Future] for it, [Executor.execute] runs the
+    task, and putting an element on a blocking queue gives the element to whoever takes it, where
+    [offer] and [tryTransfer] return whether they did. What the caller did before the call happens
+    before what the other thread does with the value. Whether the thread or executor runs code on
+    another thread at all is up to the caller to establish. *)
+type hand_off =
+  | Starts of HilExp.t
+  | Submits of HilExp.t
+  | Executes of HilExp.t
+  | Gives of HilExp.t
+  | Offers of HilExp.t
+
+val thread_hand_off : Tenv.t -> Procname.t -> HilExp.t list -> hand_off option
+
+val completes_task : Tenv.t -> Procname.t -> HilExp.t list -> HilExp.t option
+(** the [Thread] or [Future] that a call returns from normally only once its thread or task has
+    finished: [Thread.join()] and [Future.get], with or without a timeout *)
+
+val is_pool_factory : Tenv.t -> Procname.t -> HilExp.t list -> bool
+(** a call to an [Executors] factory of a pool that runs every task it accepts on a thread of its
+    own *)
+
+val pool_class : Typ.Name.t
+(** the class recorded for the pools that an [Executors] factory returns *)
+
+val is_pool_class : Typ.Name.t -> bool
+
+val is_pool_constructor : Procname.t -> bool
+(** a constructor of [ThreadPoolExecutor] or [ScheduledThreadPoolExecutor] that keeps the default
+    rejection policy, which throws instead of running a rejected task in the calling thread *)
+
+val sets_rejection_policy : Tenv.t -> Procname.t -> HilExp.t list -> bool
+
+val may_be_modelled : Procname.t -> bool
+(** whether the name of the procedure is one that the matchers above may match *)
+
+val may_hand_off_or_complete : Tenv.t -> Procname.t -> bool
+(** whether a call to the procedure may be one of the above, or builds a pool *)
+
+val is_lambda_factory_name : Procname.t -> bool
+(** whether the name is that of the factory the Java frontend generates for a lambda *)
+
+val is_thread_constructor : Procname.t -> bool
+
+val is_generated_for_java_lambda : Procname.t -> bool
+(** a synthetic method that the Java frontend generates to implement a lambda or method reference *)
+
+val is_final_field : Tenv.t -> Fieldname.t -> bool
+
 val num_required_capabilities : touches_locks:bool -> Procname.t -> int
 (** the number of capabilities that a clang function requires its callers to hold
     ([requires_capability] or [release_capability]), plus guard-typed value/reference formals only

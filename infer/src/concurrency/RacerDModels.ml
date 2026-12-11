@@ -515,6 +515,18 @@ let is_assumed_thread_safe tenv pname =
 
 (* return true if we should compute a summary for the procedure. if this returns false, we won't
          analyze the procedure or report any warnings on it *)
+(* The Java frontend implements a lambda or method reference with a synthetic class
+   [C$Lambda$_n_m], a synthetic static factory [C.callsite_C$Lambda$_n_m] building it from the
+   captured values, and a synthetic static [C.access_C$Lambda$_n_m] calling the target. *)
+let is_generated_for_java_lambda proc_name =
+  let has_marker =
+    String.is_substring ~substring:Config.java_lambda_marker_infix_generated_by_javalib
+  in
+  ( has_marker (Procname.get_method proc_name)
+  || Option.exists (Procname.get_class_name proc_name) ~f:has_marker )
+  && Attributes.load proc_name |> Option.exists ~f:ProcAttributes.(fun a -> a.is_synthetic_method)
+
+
 let should_analyze_proc =
   (* holds of procedure names which should not be analyzed in order to avoid known sources of
      inaccuracy *)
@@ -811,6 +823,185 @@ let is_initializer tenv proc_name =
   || PatternMatch.override_exists
        (fun pname -> Annotations.pname_has_return_annot pname Annotations.ia_is_initializer)
        tenv proc_name
+
+
+type hand_off =
+  | Starts of HilExp.t
+  | Submits of HilExp.t
+  | Executes of HilExp.t
+  | Gives of HilExp.t
+  | Offers of HilExp.t
+
+let pools =
+  ["java.util.concurrent.ThreadPoolExecutor"; "java.util.concurrent.ScheduledThreadPoolExecutor"]
+
+
+let pool_class = Typ.Name.Java.from_string "java.util.concurrent.ThreadPoolExecutor"
+
+let is_pool_class cls = List.mem pools (Typ.Name.name cls) ~equal:String.equal
+
+let queues = ["java.util.concurrent.BlockingQueue"; "java.util.concurrent.TransferQueue"]
+
+type call_kind =
+  | StartsThread
+  | SubmitsTask
+  | ExecutesTask
+  | PutsElement
+  | OffersElement
+  | JoinsThread
+  | GetsResult
+  | PoolFactory
+  | SetsPolicy
+  | NotModelled
+
+(* The calls that the models know, by the classes declaring or inheriting them and the method
+   names. Each interface is named, not only reached through a supertype: a capture without the
+   platform classes knows them only as placeholders without supertypes. *)
+let call_kinds =
+  [ (["java.lang.Thread"], ["start"], StartsThread)
+  ; ( "java.util.concurrent.ExecutorService" :: "java.util.concurrent.AbstractExecutorService"
+      :: pools
+    , ["submit"]
+    , SubmitsTask )
+  ; ( [ "java.util.concurrent.ScheduledExecutorService"
+      ; "java.util.concurrent.ScheduledThreadPoolExecutor" ]
+    , ["schedule"; "scheduleAtFixedRate"; "scheduleWithFixedDelay"]
+    , SubmitsTask )
+  ; ("java.util.concurrent.Executor" :: pools, ["execute"], ExecutesTask)
+  ; (queues, ["add"; "put"; "transfer"], PutsElement)
+  ; (queues, ["offer"; "tryTransfer"], OffersElement)
+  ; (["java.lang.Thread"], ["join"], JoinsThread)
+  ; (["java.util.concurrent.Future"; "java.util.concurrent.ScheduledFuture"], ["get"], GetsResult)
+  ; (* the pools that [Executors] builds with threads of their own, other than the work-stealing
+       one, which is not modelled *)
+    ( ["java.util.concurrent.Executors"]
+    , [ "newCachedThreadPool"
+      ; "newFixedThreadPool"
+      ; "newScheduledThreadPool"
+      ; "newSingleThreadExecutor"
+      ; "newSingleThreadScheduledExecutor"
+      ; "newVirtualThreadPerTaskExecutor" ]
+    , PoolFactory )
+  ; (pools, ["setRejectedExecutionHandler"], SetsPolicy) ]
+
+
+let model_names =
+  List.concat_map call_kinds ~f:(fun (_, methods, _) -> methods) |> String.Set.of_list
+
+
+let may_be_modelled pname = Set.mem model_names (Procname.get_method pname)
+
+(* per domain: the calls of every procedure ask, and a shared cache would lock and count each
+   lookup *)
+let supertypes_cache = Domain.DLS.new_key (fun () -> Typ.Name.Hash.create 64)
+
+(* the names of the class and of its supertypes that the type environment has, once per class *)
+let supertype_names tenv cls =
+  let cache = Domain.DLS.get supertypes_cache in
+  match Typ.Name.Hash.find_opt cache cls with
+  | Some names ->
+      names
+  | None ->
+      let names =
+        Tenv.fold_supers tenv cls ~init:String.Set.empty ~f:(fun name struct_opt names ->
+            if Option.is_some struct_opt then Set.add names (Typ.Name.name name) else names )
+      in
+      Typ.Name.Hash.add cache cls names ;
+      names
+
+
+(* what a Java callee is to the models *)
+let classify tenv pname =
+  if not (Procname.is_java pname && may_be_modelled pname) then NotModelled
+  else
+    match Procname.get_class_type_name pname with
+    | None ->
+        NotModelled
+    | Some cls ->
+        let method_name = Procname.get_method pname in
+        let supers = lazy (supertype_names tenv cls) in
+        List.find_map call_kinds ~f:(fun (classes, methods, kind) ->
+            Option.some_if
+              ( List.mem methods method_name ~equal:String.equal
+              && List.exists classes ~f:(Set.mem (Lazy.force supers)) )
+              kind )
+        |> Option.value ~default:NotModelled
+
+
+let thread_hand_off tenv pname actuals =
+  let second make = List.nth actuals 1 |> Option.map ~f:make in
+  match classify tenv pname with
+  | StartsThread ->
+      List.hd actuals |> Option.map ~f:(fun t -> Starts t)
+  | SubmitsTask ->
+      second (fun task -> Submits task)
+  | ExecutesTask ->
+      second (fun task -> Executes task)
+  | PutsElement ->
+      second (fun element -> Gives element)
+  | OffersElement ->
+      second (fun element -> Offers element)
+  | JoinsThread | GetsResult | PoolFactory | SetsPolicy | NotModelled ->
+      None
+
+
+(* [Future.get] throws instead of returning while the task has not finished, with or without a
+   timeout; [Thread.join] with a timeout returns normally on timeout. *)
+let completes_task tenv pname actuals =
+  match (classify tenv pname, actuals) with
+  | (JoinsThread | GetsResult), [handle] | GetsResult, [handle; _; _] ->
+      Some handle
+  | _ ->
+      None
+
+
+let is_pool_factory tenv pname _actuals =
+  match classify tenv pname with PoolFactory -> true | _ -> false
+
+
+let sets_rejection_policy tenv pname _actuals =
+  match classify tenv pname with SetsPolicy -> true | _ -> false
+
+
+let is_pool_constructor pname =
+  let is_rejection_policy (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        String.equal (Typ.Name.name name) "java.util.concurrent.RejectedExecutionHandler"
+    | _ ->
+        false
+  in
+  match (pname : Procname.t) with
+  | Java java_pname ->
+      Procname.is_constructor pname
+      && List.mem pools
+           (Typ.Name.name (Procname.Java.get_class_type_name java_pname))
+           ~equal:String.equal
+      && not (List.exists (Procname.Java.get_parameters java_pname) ~f:is_rejection_policy)
+  | _ ->
+      false
+
+
+let is_lambda_factory_name pname =
+  let name = Procname.get_method pname in
+  String.is_prefix name ~prefix:"callsite_"
+  && String.is_substring name ~substring:Config.java_lambda_marker_infix_generated_by_javalib
+
+
+let may_hand_off_or_complete tenv pname =
+  match classify tenv pname with SetsPolicy | NotModelled -> false | _ -> true
+
+
+let is_thread_constructor pname =
+  Procname.is_constructor pname
+  && Option.exists (Procname.get_class_type_name pname) ~f:(fun class_name ->
+      String.equal (Typ.Name.name class_name) "java.lang.Thread" )
+
+
+let is_final_field tenv fieldname =
+  Tenv.lookup tenv (Fieldname.get_class_name fieldname)
+  |> Option.exists ~f:(fun struct_typ ->
+      Annotations.field_has_annot fieldname struct_typ Annot.Item.is_final )
 
 
 (* [release_capability(mu)] says the capability is held on entry and given up by the time the

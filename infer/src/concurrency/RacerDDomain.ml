@@ -486,10 +486,21 @@ module AccessSnapshot = struct
     map snapshot ~f:(fun elem -> {elem with lock; thread; ownership_precondition})
 
 
-  let integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite threads locks
-      actuals_array actuals_ownership snapshot =
+  (** [is_released access]: [access] is to a field of the caller's formal that another thread may
+      reach, so the caller's ownership of that formal no longer covers it *)
+  let integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock ?is_released callsite
+      threads locks actuals_array actuals_ownership snapshot =
     subst_actuals_into_formals callee_formals actuals_array snapshot
-    |> Option.map ~f:(update_callee_access ~callee_uses_lock threads locks actuals_ownership)
+    |> Option.map ~f:(fun snapshot ->
+        let snapshot =
+          update_callee_access ~callee_uses_lock threads locks actuals_ownership snapshot
+        in
+        match is_released with
+        | Some is_released when is_released snapshot.elem.access ->
+            map snapshot ~f:(fun elem ->
+                {elem with ownership_precondition= OwnershipAbstractValue.Unowned} )
+        | _ ->
+            snapshot )
     |> Option.map ~f:(fun snapshot -> with_callsite snapshot callsite)
     |> Option.bind ~f:(filter caller_formals)
 
@@ -681,6 +692,266 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** What a value holds of one of the procedure's formals: the formal itself, an object of class
+    [cls] whose field [field] keeps it, a lambda object of class [cls] built from it as the argument
+    [index] of its constructor, or, when [in_thread], a [java.lang.Thread] built to run such a
+    value. A constructor keeps an argument only when it stores it into a field of the new object;
+    this is how a lambda or method reference capturing [this], or an inner class instance, holds
+    [this]. The field of a lambda is read from the code of its constructor only once the lambda is
+    handed off. *)
+module HoldFact = struct
+  type via =
+    | Is
+    | Keeps of {cls: Typ.Name.t; field: Fieldname.t}
+    | Captures of {cls: Typ.Name.t; index: int}
+  [@@deriving compare, equal]
+
+  type t = {formal: int; via: via; in_thread: bool} [@@deriving compare, equal]
+
+  let pp_via fmt = function
+    | Is ->
+        F.pp_print_string fmt "itself"
+    | Keeps {cls; field} ->
+        F.fprintf fmt "%a.%a" Typ.Name.pp cls Fieldname.pp field
+    | Captures {cls; index} ->
+        F.fprintf fmt "%a(argument %d)" Typ.Name.pp cls index
+
+
+  let pp fmt {formal; via; in_thread} =
+    F.fprintf fmt "formal %d %a%s" formal pp_via via (if in_thread then " in a thread" else "")
+end
+
+module HoldFacts = AbstractDomain.FiniteSet (HoldFact)
+
+(** what each local value may hold of the formals *)
+module Holds = AbstractDomain.Map (AccessExpression) (HoldFacts)
+
+(** [(i, f)]: the constructor stores its formal [i] into the field [f] of the new object on every
+    path *)
+module Retained = AbstractDomain.InvertedSet (struct
+  type t = int * Fieldname.t [@@deriving compare]
+
+  let pp fmt (index, field) = F.fprintf fmt "formal %d in %a" index Fieldname.pp field
+end)
+
+(** The fields of an object that another thread may read and write once the object reaches it: every
+    field, or those that the code given to that thread touches. *)
+module Reach = struct
+  type t = Every | Touched of {reads: Fieldname.Set.t; writes: Fieldname.Set.t}
+
+  let nothing = Touched {reads= Fieldname.Set.empty; writes= Fieldname.Set.empty}
+
+  let leq ~lhs ~rhs =
+    match (lhs, rhs) with
+    | _, Every ->
+        true
+    | Every, Touched _ ->
+        false
+    | Touched lhs, Touched rhs ->
+        Fieldname.Set.subset lhs.reads rhs.reads && Fieldname.Set.subset lhs.writes rhs.writes
+
+
+  let join reach1 reach2 =
+    match (reach1, reach2) with
+    | Every, _ | _, Every ->
+        Every
+    | Touched reach1, Touched reach2 ->
+        Touched
+          { reads= Fieldname.Set.union reach1.reads reach2.reads
+          ; writes= Fieldname.Set.union reach1.writes reach2.writes }
+
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  let pp fmt = function
+    | Every ->
+        F.pp_print_string fmt "every field"
+    | Touched {reads; writes} ->
+        F.fprintf fmt "reads %a, writes %a" Fieldname.Set.pp reads Fieldname.Set.pp writes
+
+
+  let add ~is_write field = function
+    | Every ->
+        Every
+    | Touched {reads; writes} when is_write ->
+        Touched {reads; writes= Fieldname.Set.add field writes}
+    | Touched {reads; writes} ->
+        Touched {reads= Fieldname.Set.add field reads; writes}
+
+
+  (** whether an access to [field] conflicts with what the other thread may do *)
+  let conflicts ~is_write field = function
+    | Every ->
+        true
+    | Touched {reads; writes} ->
+        Fieldname.Set.mem field writes || (is_write && Fieldname.Set.mem field reads)
+end
+
+module FormalIndex = struct
+  type t = int [@@deriving compare]
+
+  let pp = F.pp_print_int
+end
+
+(** for each formal, by index, the fields that other threads may reach *)
+module Released = AbstractDomain.Map (FormalIndex) (Reach)
+
+module NodeId = struct
+  type t = Procdesc.Node.id [@@deriving compare, equal]
+
+  let pp = Procdesc.Node.pp_id
+end
+
+module NodeIds = AbstractDomain.FiniteSet (NodeId)
+
+(** A hand-off that the procedure can still wait for, through the handle that the dispatch at the
+    node returned or started; one that happened only if the boolean that the [offer] at the node
+    returned is true; or one that the procedure cannot wait for. *)
+module HandOff = struct
+  type t = Joinable of NodeId.t | Offered of NodeId.t | Unjoinable [@@deriving compare]
+
+  let pp fmt = function
+    | Joinable node ->
+        F.fprintf fmt "joinable from %a" NodeId.pp node
+    | Offered node ->
+        F.fprintf fmt "offered at %a" NodeId.pp node
+    | Unjoinable ->
+        F.pp_print_string fmt "unjoinable"
+end
+
+(** what each hand-off not waited for yet released of the formals *)
+module HandOffs = AbstractDomain.Map (HandOff) (Released)
+
+(** what a local holds: the handle or result of the dispatch at a node, or a formal *)
+module Handle = struct
+  type t = Dispatch of NodeId.t | Formal of int [@@deriving compare, equal]
+
+  let pp fmt = function
+    | Dispatch node ->
+        F.fprintf fmt "dispatch at %a" NodeId.pp node
+    | Formal index ->
+        F.fprintf fmt "formal %d" index
+end
+
+module HandleSet = AbstractDomain.FiniteSet (Handle)
+
+(** the handles that each local holds on every path to here; a local bound on only some paths is not
+    bound *)
+module Handles = AbstractDomain.InvertedMap (AccessExpression) (HandleSet)
+
+module Classes = AbstractDomain.FiniteSet (Typ.Name)
+
+(** how a thread, executor or queue was built: the nodes that built it and their classes *)
+module Proof = struct
+  type t = {sites: NodeIds.t; classes: Classes.t} [@@deriving abstract_domain]
+
+  let pp fmt {sites; classes} = F.fprintf fmt "%a by %a" Classes.pp classes NodeIds.pp sites
+end
+
+(** how each local, or tracked field of [this], was built, on every path to here *)
+module Allocated = AbstractDomain.InvertedMap (AccessExpression) (Proof)
+
+module FormalIndices = AbstractDomain.FiniteSet (FormalIndex)
+
+(** The formals, threads or tasks, that the procedure has waited for on every path to here; bottom
+    on a path that throws, as a caller continues only after a normal return. *)
+module CompletedSet = AbstractDomain.InvertedSet (FormalIndex)
+
+module Completed = AbstractDomain.BottomLifted (CompletedSet)
+
+(** What an exception thrown by the calls of the current node undoes for the handler that catches
+    it: the hand-offs that those calls ended on their normal return, or that a callee's join ended
+    and that still run when it throws, and the formals that they completed. *)
+module Resumed = struct
+  type t = {hand_offs: HandOffs.t; incomplete: FormalIndices.t} [@@deriving abstract_domain]
+
+  let empty = {hand_offs= HandOffs.empty; incomplete= FormalIndices.empty}
+
+  let is_empty {hand_offs; incomplete} =
+    HandOffs.is_empty hand_offs && FormalIndices.is_empty incomplete
+
+
+  let pp fmt {hand_offs; incomplete} =
+    F.fprintf fmt "hand-offs %a, incomplete %a" HandOffs.pp hand_offs FormalIndices.pp incomplete
+end
+
+(** The state of hand-offs to other threads, empty unless the procedure is in Java. [released] is
+    what all the hand-offs in [hand_offs] release together. *)
+module HandOffState = struct
+  module Fields = struct
+    type t =
+      { holds: Holds.t
+      ; retained: Retained.t
+      ; hand_offs: HandOffs.t
+      ; released: Released.t
+      ; handles: Handles.t
+      ; joined: Released.t
+      ; allocated: Allocated.t
+      ; completed: Completed.t
+      ; on_exception: Resumed.t
+      ; needs_handlers: AbstractDomain.BooleanOr.t }
+    [@@deriving abstract_domain]
+  end
+
+  include Fields
+
+  let leq ~lhs ~rhs = phys_equal lhs rhs || leq ~lhs ~rhs
+
+  let same_fields s1 s2 =
+    phys_equal s1.holds s2.holds
+    && phys_equal s1.retained s2.retained
+    && phys_equal s1.hand_offs s2.hand_offs
+    && phys_equal s1.released s2.released
+    && phys_equal s1.handles s2.handles && phys_equal s1.joined s2.joined
+    && phys_equal s1.allocated s2.allocated
+    && phys_equal s1.completed s2.completed
+    && phys_equal s1.on_exception s2.on_exception
+    && Bool.equal s1.needs_handlers s2.needs_handlers
+
+
+  (* a result made of the parts of an argument is that argument, so that later joins and checks
+     of the fixpoint can stop at physical equality *)
+  let either lhs rhs result =
+    if same_fields result lhs then lhs else if same_fields result rhs then rhs else result
+
+
+  let join lhs rhs = if phys_equal lhs rhs then lhs else either lhs rhs (join lhs rhs)
+
+  let widen ~prev ~next ~num_iters =
+    if phys_equal prev next then prev else either prev next (widen ~prev ~next ~num_iters)
+
+
+  let initial =
+    { holds= Holds.empty
+    ; retained= Retained.empty
+    ; hand_offs= HandOffs.empty
+    ; released= Released.empty
+    ; handles= Handles.empty
+    ; joined= Released.empty
+    ; allocated= Allocated.empty
+    ; completed= NonBottom CompletedSet.empty
+    ; on_exception= Resumed.empty
+    ; needs_handlers= false }
+
+
+  let pp fmt
+      { holds
+      ; retained
+      ; hand_offs
+      ; released= _
+      ; handles
+      ; joined
+      ; allocated
+      ; completed
+      ; on_exception
+      ; needs_handlers } =
+    F.fprintf fmt
+      "Holds: %a, Retained: %a, HandOffs: %a, Handles: %a, Joined: %a, Allocated: %a, Completed: \
+       %a, OnException: %a, NeedsHandlers: %b"
+      Holds.pp holds Retained.pp retained HandOffs.pp hand_offs Handles.pp handles Released.pp
+      joined Allocated.pp allocated Completed.pp completed Resumed.pp on_exception needs_handlers
+end
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -690,7 +961,8 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; hand_off_state: HandOffState.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -703,6 +975,7 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let hand_off_state = HandOffState.initial in
   { threads
   ; locks
   ; never_returns
@@ -711,7 +984,8 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; hand_off_state }
 
 
 type summary =
@@ -724,7 +998,14 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; retains: (int * Fieldname.t) list
+  ; returns: HoldFact.t list
+  ; released: (int * Reach.t) list
+  ; released_if_thrown: (int * Reach.t) list
+  ; returns_hand_off: (int * Reach.t) list
+  ; returns_classes: Typ.Name.t list
+  ; completes: int list }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +1017,14 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; retains= []
+  ; returns= []
+  ; released= []
+  ; released_if_thrown= []
+  ; returns_hand_off= []
+  ; returns_classes= []
+  ; completes= [] }
 
 
 let pp_summary fmt
@@ -749,7 +1037,16 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; retains
+    ; returns
+    ; released
+    ; released_if_thrown
+    ; returns_hand_off
+    ; returns_classes
+    ; completes } =
+  let pp_retained fmt (index, field) = F.fprintf fmt "formal %d in %a" index Fieldname.pp field in
+  let pp_released fmt (index, reach) = F.fprintf fmt "formal %d: %a" index Reach.pp reach in
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +1055,15 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     Retains: %a, Returns: %a, Released: %a, If thrown: %a @\n\
+     Returns hand-off: %a, Returns classes: %a, Completes: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks (Pp.seq pp_retained) retains (Pp.seq HoldFact.pp) returns
+    (Pp.seq pp_released) released (Pp.seq pp_released) released_if_thrown (Pp.seq pp_released)
+    returns_hand_off (Pp.seq Typ.Name.pp) returns_classes (Pp.seq F.pp_print_int) completes
 
 
 let pp fmt
@@ -774,17 +1075,88 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; hand_off_state } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks HandOffState.pp
+    hand_off_state
+
+
+(** per formal, what the hand-offs not waited for yet released to other threads *)
+let released_formals hand_offs =
+  HandOffs.fold (fun _ released acc -> Released.join released acc) hand_offs Released.empty
+
+
+(* A local is known by its variable alone: the Java frontend may load a temporary with another type
+   than the one it was stored with. *)
+let local_key (access_exp : AccessExpression.t) =
+  match access_exp with
+  | Base (var, _) ->
+      Some (AccessExpression.base (var, StdTyp.void))
+  | _ ->
+      None
+
+
+let add_released key released hand_offs =
+  if Released.is_empty released then hand_offs
+  else
+    HandOffs.update key
+      (function None -> Some released | Some prev -> Some (Released.join prev released))
+      hand_offs
+
+
+let with_hand_offs (state : HandOffState.t) hand_offs =
+  if phys_equal hand_offs state.hand_offs then state
+  else {state with hand_offs; released= released_formals hand_offs}
+
+
+let remove_formals formals (completed : Completed.t) : Completed.t =
+  match completed with
+  | NonBottom completed when not (FormalIndices.is_empty formals) ->
+      NonBottom
+        (CompletedSet.filter (fun formal -> not (FormalIndices.mem formal formals)) completed)
+  | _ ->
+      completed
+
+
+(* what an exception from the calls of a node undoes, in the handler that catches it *)
+let resume {Resumed.hand_offs; incomplete} (state : HandOffState.t) =
+  let state = with_hand_offs state (HandOffs.join hand_offs state.hand_offs) in
+  {state with completed= remove_formals incomplete state.completed}
+
+
+let rec first_field : _ MemoryAccess.t list -> Fieldname.t option = function
+  | FieldAccess field :: _ ->
+      Some field
+  | (Dereference | TakeAddress) :: accesses ->
+      first_field accesses
+  | ArrayAccess _ :: _ | [] ->
+      None
+
+
+(** whether [access_exp] goes through a field of a formal that a thread given the formal may also
+    access, in a way that conflicts with this access *)
+let is_released formals (astate : t) ~is_write (access_exp : AccessExpression.t) =
+  let released = astate.hand_off_state.released in
+  (not (Released.is_empty released))
+  &&
+  let _, accesses = AccessExpression.to_accesses access_exp in
+  match
+    (FormalMap.get_formal_index (AccessExpression.get_base access_exp) formals, first_field accesses)
+  with
+  | Some index, Some field ->
+      Released.find_opt index released |> Option.exists ~f:(Reach.conflicts ~is_write field)
+  | _ ->
+      false
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -797,7 +1169,7 @@ let add_unannotated_call_access formals pname actuals loc (astate : t) =
       {astate with accesses= AccessDomain.add_opt access_opt astate.accesses} )
 
 
-let astate_to_summary proc_desc formals
+let astate_to_summary ?(initial = HandOffState.initial) proc_desc formals
     { threads
     ; locks
     ; never_returns
@@ -806,11 +1178,64 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; hand_off_state= {holds; retained; hand_offs; handles; joined; allocated; completed} } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
       (Var.of_pvar (Pvar.get_ret_pvar proc_name), Procdesc.get_ret_type proc_desc)
+  in
+  let retains =
+    if Procname.is_constructor proc_name && not (phys_equal retained initial.HandOffState.retained)
+    then Retained.elements retained
+    else []
+  in
+  let returns =
+    if phys_equal holds initial.HandOffState.holds then []
+    else
+      (* the return variable may be assigned with another type than the declared one, e.g. from a
+       temporary of the Java frontend *)
+      let return_var = fst (AccessExpression.get_base return_var_exp) in
+      Holds.fold
+        (fun access_exp facts returns ->
+          match (access_exp : AccessExpression.t) with
+          | Base (var, _) when Var.equal var return_var ->
+              HoldFacts.union facts returns
+          | _ ->
+              returns )
+        holds HoldFacts.empty
+      |> HoldFacts.elements
+  in
+  let return_key =
+    AccessExpression.base (fst (AccessExpression.get_base return_var_exp), StdTyp.void)
+  in
+  (* the hand-off whose handle is returned on every path *)
+  let returned =
+    match
+      if phys_equal handles initial.HandOffState.handles then None
+      else Option.map (Handles.find_opt return_key handles) ~f:HandleSet.is_singleton_or_more
+    with
+    | Some (Singleton (Dispatch node)) ->
+        HandOffs.find_opt (Joinable node) hand_offs
+        |> Option.map ~f:(fun released -> (released, HandOffs.remove (Joinable node) hand_offs))
+    | _ ->
+        None
+  in
+  let returns_hand_off, hand_offs =
+    match returned with
+    | Some (released, hand_offs) ->
+        (Released.bindings released, hand_offs)
+    | None ->
+        ([], hand_offs)
+  in
+  let released = Released.bindings (released_formals hand_offs) in
+  let released_if_thrown = Released.bindings joined in
+  let returns_classes =
+    Allocated.find_opt return_key allocated
+    |> Option.value_map ~default:[] ~f:(fun {Proof.classes} -> Classes.elements classes)
+  in
+  let completes =
+    match completed with Bottom -> [] | NonBottom completed -> CompletedSet.elements completed
   in
   let return_ownership = OwnershipDomain.get_owned return_var_exp ownership in
   let return_attribute = AttributeMapDomain.get return_var_exp attribute_map in
@@ -873,7 +1298,14 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; retains
+    ; returns
+    ; released
+    ; released_if_thrown
+    ; returns_hand_off
+    ; returns_classes
+    ; completes }
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
@@ -890,7 +1322,10 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
         then add_field_accesses prefix_path' acc access_list
         else
           let is_write = is_write && List.is_empty access_list in
-          let pre = OwnershipDomain.get_owned prefix_path astate.ownership in
+          let pre =
+            if is_released formals astate ~is_write prefix_path' then OwnershipAbstractValue.Unowned
+            else OwnershipDomain.get_owned prefix_path astate.ownership
+          in
           let snapshot_opt =
             AccessSnapshot.make_access formals prefix_path' ~is_write loc astate.locks
               astate.threads pre
@@ -917,7 +1352,10 @@ let add_container_access tenv formals ~is_write ret_base callee_pname actuals lo
          || RacerDModels.is_synchronized_container callee_pname receiver_expr tenv ->
       astate
   | Some receiver_expr ->
-      let ownership_pre = OwnershipDomain.get_owned receiver_expr astate.ownership in
+      let ownership_pre =
+        if is_released formals astate ~is_write receiver_expr then OwnershipAbstractValue.Unowned
+        else OwnershipDomain.get_owned receiver_expr astate.ownership
+      in
       let callee_access_opt =
         AccessSnapshot.make_container_access formals receiver_expr ~is_write callee_pname loc
           astate.locks astate.threads ownership_pre
@@ -941,6 +1379,14 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
   let actuals_ownership =
     Array.of_list_map actuals ~f:(OwnershipDomain.ownership_of_expr caller_astate.ownership)
   in
+  let is_released =
+    if Released.is_empty caller_astate.hand_off_state.released then None
+    else
+      Some
+        (fun access ->
+          is_released caller_formals caller_astate ~is_write:(Access.is_write access)
+            (Access.get_access_exp access) )
+  in
   let process (snapshot : AccessSnapshot.t) acc =
     let callee_uses_lock =
       callee_guard_evidence
@@ -948,8 +1394,8 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
          && LockDomain.is_locked snapshot.elem.lock
          && ThreadsDomain.is_any snapshot.elem.thread
     in
-    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
-      caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
+    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock ?is_released
+      callsite caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
     |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
   let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
@@ -970,7 +1416,13 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; hand_off_state=
+      { HandOffState.initial with
+        retained=
+          (* no identity element for an inverted set either *)
+          Retained.empty
+      ; completed= Bottom } }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
@@ -1044,3 +1496,284 @@ let lock_if_true ~guard =
 
 
 let lock_if_zero = add_lock_attribute Attribute.LockHeldIfZero
+
+let rec facts_of holds (exp : HilExp.t) =
+  match exp with
+  | AccessExpression access_exp ->
+      local_key access_exp
+      |> Option.bind ~f:(fun key -> Holds.find_opt key holds)
+      |> Option.value ~default:HoldFacts.empty
+  | Cast (_, exp) | Exception exp ->
+      facts_of holds exp
+  | _ ->
+      HoldFacts.empty
+
+
+(* The key of a value whose construction the analysis follows: a local, or a field of [this] that
+   [tracked_field] admits. *)
+let allocation_key ~tracked_field (access_exp : AccessExpression.t) =
+  match access_exp with
+  | FieldOffset ((Base (var, _) | Dereference (Base (var, _))), field)
+    when Var.is_this var && tracked_field field ->
+      Some (AccessExpression.field_offset (AccessExpression.base (var, StdTyp.void)) field)
+  | _ ->
+      local_key access_exp
+
+
+let update_state (astate : t) ~f =
+  let state = f astate.hand_off_state in
+  if phys_equal state astate.hand_off_state then astate else {astate with hand_off_state= state}
+
+
+let has_hand_offs (astate : t) = not (HandOffs.is_empty astate.hand_off_state.hand_offs)
+
+let holds_handle (astate : t) access_exp =
+  local_key access_exp
+  |> Option.exists ~f:(fun key -> Handles.mem key astate.hand_off_state.handles)
+
+
+(* A local becomes the handles that the assigned value is, on every path, and the overwritten value's
+   are dropped. With [~full], a local also takes what the value holds of the formals, and a local or a
+   tracked field of [this] takes the proof of how the value was built. *)
+let assign ~full ~tracked_field lhs_access_exp (rhs_exp : HilExp.t) (astate : t) =
+  update_state astate ~f:(fun (state : HandOffState.t) ->
+      let rhs_key =
+        match rhs_exp with AccessExpression rhs_access_exp -> local_key rhs_access_exp | _ -> None
+      in
+      match local_key lhs_access_exp with
+      | Some lhs_key when Option.exists rhs_key ~f:(AccessExpression.equal lhs_key) ->
+          state
+      | lhs_key -> (
+          let state =
+            match lhs_key with
+            | None ->
+                state
+            | Some lhs_key ->
+                let handles =
+                  match
+                    Option.bind rhs_key ~f:(fun rhs_key -> Handles.find_opt rhs_key state.handles)
+                  with
+                  | Some handles ->
+                      Handles.add lhs_key handles state.handles
+                  | None when Handles.mem lhs_key state.handles ->
+                      Handles.remove lhs_key state.handles
+                  | None ->
+                      state.handles
+                in
+                let holds =
+                  if not full then state.holds
+                  else
+                    let facts = facts_of state.holds rhs_exp in
+                    if not (HoldFacts.is_empty facts) then Holds.add lhs_key facts state.holds
+                    else if Holds.mem lhs_key state.holds then Holds.remove lhs_key state.holds
+                    else state.holds
+                in
+                if phys_equal handles state.handles && phys_equal holds state.holds then state
+                else {state with handles; holds}
+          in
+          if not full then state
+          else
+            match allocation_key ~tracked_field lhs_access_exp with
+            | None ->
+                state
+            | Some lhs_key ->
+                let proof =
+                  match rhs_exp with
+                  | AccessExpression rhs_access_exp ->
+                      allocation_key ~tracked_field rhs_access_exp
+                      |> Option.bind ~f:(fun rhs_key -> Allocated.find_opt rhs_key state.allocated)
+                  | _ ->
+                      None
+                in
+                let allocated =
+                  match proof with
+                  | Some proof ->
+                      Allocated.add lhs_key proof state.allocated
+                  | None when Allocated.mem lhs_key state.allocated ->
+                      Allocated.remove lhs_key state.allocated
+                  | None ->
+                      state.allocated
+                in
+                if phys_equal allocated state.allocated then state else {state with allocated} ) )
+
+
+let add_holds access_exp facts (astate : t) =
+  match local_key access_exp with
+  | Some key when not (HoldFacts.is_empty facts) ->
+      update_state astate ~f:(fun state ->
+          let holds =
+            Holds.update key
+              (function None -> Some facts | Some prev -> Some (HoldFacts.union prev facts))
+              state.holds
+          in
+          {state with holds} )
+  | _ ->
+      astate
+
+
+let retain index field (astate : t) =
+  update_state astate ~f:(fun state ->
+      let retained = Retained.add (index, field) state.retained in
+      if phys_equal retained state.retained then state else {state with retained} )
+
+
+let hand_off_unjoinable released (astate : t) =
+  if Released.is_empty released then astate
+  else
+    update_state astate ~f:(fun state ->
+        with_hand_offs state (add_released Unjoinable released state.hand_offs) )
+
+
+(* A hand-off keyed by the dispatch at [node], whose [handle] the local is: an earlier hand-off of
+   the same dispatch, from an earlier iteration, can no longer be told apart. *)
+let hand_off_keyed (key : HandOff.t) ~node ~handle released (astate : t) =
+  if Released.is_empty released then astate
+  else
+    update_state astate ~f:(fun state ->
+        let hand_offs =
+          match HandOffs.find_opt key state.hand_offs with
+          | Some earlier ->
+              add_released Unjoinable earlier (HandOffs.remove key state.hand_offs)
+          | None ->
+              state.hand_offs
+        in
+        let state = with_hand_offs state (add_released key released hand_offs) in
+        match local_key handle with
+        | Some handle ->
+            { state with
+              handles= Handles.add handle (HandleSet.singleton (Dispatch node)) state.handles }
+        | None ->
+            state )
+
+
+let hand_off_joinable ~node ~handle released astate =
+  hand_off_keyed (Joinable node) ~node ~handle released astate
+
+
+let hand_off_offered ~node ~result released astate =
+  hand_off_keyed (Offered node) ~node ~handle:result released astate
+
+
+(* the handle that [access_exp] is on every path *)
+let handle_of (astate : t) access_exp =
+  local_key access_exp
+  |> Option.bind ~f:(fun key -> Handles.find_opt key astate.hand_off_state.handles)
+  |> Option.bind ~f:(fun handles ->
+      match HandleSet.is_singleton_or_more handles with
+      | Singleton handle ->
+          Some handle
+      | _ ->
+          None )
+
+
+let complete handle (astate : t) =
+  let state = astate.hand_off_state in
+  match handle_of astate handle with
+  | Some (Dispatch node) -> (
+    match HandOffs.find_opt (Joinable node) state.hand_offs with
+    | Some released ->
+        let state = with_hand_offs state (HandOffs.remove (Joinable node) state.hand_offs) in
+        let state = {state with joined= Released.join released state.joined} in
+        ( {Resumed.empty with hand_offs= HandOffs.singleton (Joinable node) released}
+        , {astate with hand_off_state= state} )
+    | None ->
+        (Resumed.empty, astate) )
+  | Some (Formal index) -> (
+    match state.completed with
+    | NonBottom completed ->
+        let completed = AbstractDomain.Types.NonBottom (CompletedSet.add index completed) in
+        ( {Resumed.empty with incomplete= FormalIndices.singleton index}
+        , {astate with hand_off_state= {state with completed}} )
+    | Bottom ->
+        (Resumed.empty, astate) )
+  | None ->
+      (Resumed.empty, astate)
+
+
+let add_joined released (astate : t) =
+  if Released.is_empty released then astate
+  else
+    update_state astate ~f:(fun state -> {state with joined= Released.join released state.joined})
+
+
+let add_on_exception resumed (astate : t) =
+  if Resumed.is_empty resumed then astate
+  else
+    update_state astate ~f:(fun state ->
+        {state with on_exception= Resumed.join resumed state.on_exception; needs_handlers= true} )
+
+
+let enter_node ~handler (astate : t) =
+  let state = astate.hand_off_state in
+  if Resumed.is_empty state.on_exception then astate
+  else
+    let state = if handler then resume state.on_exception state else state in
+    {astate with hand_off_state= {state with on_exception= Resumed.empty}}
+
+
+let needs_handlers (astate : t) = astate.hand_off_state.needs_handlers
+
+let resolve_offer result ~accepted (astate : t) =
+  match if has_hand_offs astate then handle_of astate result else None with
+  | Some (Dispatch node) -> (
+      let state = astate.hand_off_state in
+      let offered = HandOff.Offered node in
+      match HandOffs.find_opt offered state.hand_offs with
+      | Some released ->
+          let hand_offs = HandOffs.remove offered state.hand_offs in
+          let hand_offs =
+            if accepted then add_released Unjoinable released hand_offs else hand_offs
+          in
+          {astate with hand_off_state= with_hand_offs state hand_offs}
+      | None ->
+          astate )
+  | _ ->
+      astate
+
+
+let throws (astate : t) =
+  update_state astate ~f:(fun state ->
+      match state.completed with Bottom -> state | NonBottom _ -> {state with completed= Bottom} )
+
+
+let allocate ~tracked_field ~node access_exp cls (astate : t) =
+  match allocation_key ~tracked_field access_exp with
+  | Some key ->
+      update_state astate ~f:(fun state ->
+          let proof = {Proof.sites= NodeIds.singleton node; classes= Classes.singleton cls} in
+          {state with allocated= Allocated.add key proof state.allocated} )
+  | None ->
+      astate
+
+
+let allocated_classes ~tracked_field (astate : t) (exp : HilExp.t) =
+  match exp with
+  | AccessExpression access_exp ->
+      allocation_key ~tracked_field access_exp
+      |> Option.bind ~f:(fun key -> Allocated.find_opt key astate.hand_off_state.allocated)
+      |> Option.map ~f:(fun {Proof.classes} -> Classes.elements classes)
+  | _ ->
+      None
+
+
+(* What the value was built as is no longer known, through any local or field built by the same
+   nodes. *)
+let forget_allocation ~tracked_field (exp : HilExp.t) (astate : t) =
+  let state = astate.hand_off_state in
+  match exp with
+  | AccessExpression access_exp when not (Allocated.is_empty state.allocated) -> (
+    match
+      allocation_key ~tracked_field access_exp
+      |> Option.bind ~f:(fun key -> Allocated.find_opt key state.allocated)
+    with
+    | Some {Proof.sites} ->
+        let allocated =
+          Allocated.filter
+            (fun _ (proof : Proof.t) -> NodeIds.is_empty (NodeIds.inter sites proof.sites))
+            state.allocated
+        in
+        {astate with hand_off_state= {state with allocated}}
+    | None ->
+        astate )
+  | _ ->
+      astate

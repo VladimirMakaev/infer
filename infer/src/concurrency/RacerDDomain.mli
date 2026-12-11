@@ -27,6 +27,8 @@ module Access : sig
   val pp : F.formatter -> t -> unit
 
   val get_access_exp : t -> AccessExpression.t
+
+  val is_write : t -> bool
 end
 
 (** Overapproximation of the effect on the locks held on entry: how many of them have been released,
@@ -176,6 +178,121 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** What a value holds of one of the procedure's formals: the formal itself, an object of class
+    [cls] whose field [field] keeps it, a lambda object of class [cls] built from it as the argument
+    [index] of its constructor, or, when [in_thread], a [java.lang.Thread] built to run such a value
+*)
+module HoldFact : sig
+  type via =
+    | Is
+    | Keeps of {cls: Typ.Name.t; field: Fieldname.t}
+    | Captures of {cls: Typ.Name.t; index: int}
+  [@@deriving compare, equal]
+
+  type t = {formal: int; via: via; in_thread: bool} [@@deriving compare, equal]
+
+  val pp : F.formatter -> t -> unit
+end
+
+module HoldFacts : AbstractDomain.FiniteSetS with type elt = HoldFact.t
+
+(** what each local value may hold of the formals *)
+module Holds : AbstractDomain.MapS with type key = AccessExpression.t and type value = HoldFacts.t
+
+(** [(i, f)]: the constructor stores its formal [i] into the field [f] of the new object on every
+    path *)
+module Retained : AbstractDomain.InvertedSetS with type elt = int * Fieldname.t
+
+(** the fields of an object that another thread may read and write once the object reaches it: every
+    field, or those that the code given to that thread touches *)
+module Reach : sig
+  type t = Every | Touched of {reads: Fieldname.Set.t; writes: Fieldname.Set.t}
+
+  include AbstractDomain.S with type t := t
+
+  val nothing : t
+
+  val add : is_write:bool -> Fieldname.t -> t -> t
+end
+
+(** for each formal, by index, the fields that other threads may reach *)
+module Released : AbstractDomain.MapS with type key = int and type value = Reach.t
+
+module NodeIds : AbstractDomain.FiniteSetS with type elt = Procdesc.Node.id
+
+(** a hand-off that the procedure can still wait for, through the handle that the dispatch at the
+    node returned or started; one that happened only if the boolean that the [offer] at the node
+    returned is true; or one that the procedure cannot wait for *)
+module HandOff : sig
+  type t = Joinable of Procdesc.Node.id | Offered of Procdesc.Node.id | Unjoinable
+end
+
+(** what each hand-off not waited for yet released of the formals *)
+module HandOffs : AbstractDomain.MapS with type key = HandOff.t and type value = Released.t
+
+(** what a local holds: the handle or result of the dispatch at a node, or a formal *)
+module Handle : sig
+  type t = Dispatch of Procdesc.Node.id | Formal of int
+end
+
+module HandleSet : AbstractDomain.FiniteSetS with type elt = Handle.t
+
+(** the handles that each local holds on every path to here *)
+module Handles :
+  AbstractDomain.InvertedMapS with type key = AccessExpression.t and type value = HandleSet.t
+
+module Classes : AbstractDomain.FiniteSetS with type elt = Typ.Name.t
+
+(** how a thread, executor or queue was built: the nodes that built it and their classes *)
+module Proof : sig
+  type t = {sites: NodeIds.t; classes: Classes.t}
+end
+
+(** how each local, or tracked field of [this], was built, on every path to here *)
+module Allocated :
+  AbstractDomain.InvertedMapS with type key = AccessExpression.t and type value = Proof.t
+
+module FormalIndices : AbstractDomain.FiniteSetS with type elt = int
+
+module CompletedSet : AbstractDomain.InvertedSetS with type elt = int
+
+(** the formals, threads or tasks, that the procedure has waited for on every path to here; bottom
+    on a path that throws *)
+module Completed :
+  AbstractDomain.WithBottom with type t = CompletedSet.t AbstractDomain.Types.bottom_lifted
+
+(** what an exception thrown by the calls of the current node undoes for the handler that catches
+    it: the hand-offs that those calls ended, or that a callee's join ended, and the formals that
+    they completed *)
+module Resumed : sig
+  type t = {hand_offs: HandOffs.t; incomplete: FormalIndices.t}
+
+  val empty : t
+
+  val is_empty : t -> bool
+
+  val join : t -> t -> t
+end
+
+(** the state of hand-offs to other threads, empty unless the procedure is in Java; [released] is
+    what all the hand-offs in [hand_offs] release together *)
+module HandOffState : sig
+  type t =
+    { holds: Holds.t
+    ; retained: Retained.t
+    ; hand_offs: HandOffs.t
+    ; released: Released.t
+    ; handles: Handles.t
+    ; joined: Released.t  (** what the joins of this procedure ended *)
+    ; allocated: Allocated.t
+    ; completed: Completed.t
+    ; on_exception: Resumed.t
+    ; needs_handlers: AbstractDomain.BooleanOr.t
+          (** whether a call may throw into a handler with something to undo *) }
+
+  val initial : t
+end
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +305,8 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; hand_off_state: HandOffState.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,13 +328,28 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; retains: (int * Fieldname.t) list
+        (** what a constructor stores of its formals, see [Retained] *)
+  ; returns: HoldFact.t list  (** what the returned value may hold of the formals *)
+  ; released: (int * Reach.t) list
+        (** per formal, the fields that the procedure's hand-offs left reachable by other threads *)
+  ; released_if_thrown: (int * Reach.t) list
+        (** per formal, the fields released by hand-offs that a join of the procedure ended: other
+            threads may still reach them when the procedure throws *)
+  ; returns_hand_off: (int * Reach.t) list
+        (** per formal, the fields released by a hand-off that the returned value can wait for *)
+  ; returns_classes: Typ.Name.t list  (** the classes the returned value was constructed with *)
+  ; completes: int list
+        (** the formals, threads or tasks, that the procedure waits for on every normal return *) }
 
 val empty_summary : summary
 
 val pp_summary : F.formatter -> summary -> unit
 
-val astate_to_summary : Procdesc.t -> FormalMap.t -> t -> summary
+val astate_to_summary : ?initial:HandOffState.t -> Procdesc.t -> FormalMap.t -> t -> summary
+(** [initial] is the hand-off state that the analysis started from: a part of the state that is
+    still physically that of [initial] contributes nothing to the summary *)
 
 val add_access : Tenv.t -> FormalMap.t -> Location.t -> is_write:bool -> t -> HilExp.t -> t
 
@@ -261,3 +394,72 @@ val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 val lock_if_zero : HilExp.access_expression -> t -> t
 
 val branch_never_returns : unit -> t
+
+val facts_of : Holds.t -> HilExp.t -> HoldFacts.t
+
+val has_hand_offs : t -> bool
+
+val holds_handle : t -> HilExp.access_expression -> bool
+(** whether the local is a handle on every path *)
+
+val assign :
+  full:bool -> tracked_field:(Fieldname.t -> bool) -> HilExp.access_expression -> HilExp.t -> t -> t
+(** a local becomes the handles that the assigned value is; with [~full], it also takes what the
+    value holds of the formals, and a local or a field of [this] that [tracked_field] admits takes
+    the proof of how the value was built *)
+
+val add_holds : HilExp.access_expression -> HoldFacts.t -> t -> t
+
+val retain : int -> Fieldname.t -> t -> t
+(** the constructor stores its formal of the given index into the given field of the new object *)
+
+val hand_off_unjoinable : Released.t -> t -> t
+(** the fields of the formals in [Released.t] now reach another thread, for good: an access to one
+    of them that conflicts with what that thread does is no longer covered by ownership *)
+
+val hand_off_joinable :
+  node:Procdesc.Node.id -> handle:HilExp.access_expression -> Released.t -> t -> t
+(** the same, until the thread or task that [handle], from the dispatch at [node], is finishes *)
+
+val hand_off_offered :
+  node:Procdesc.Node.id -> result:HilExp.access_expression -> Released.t -> t -> t
+(** the same, if the boolean [result] of the [offer] at [node] is true *)
+
+val complete : HilExp.access_expression -> t -> Resumed.t * t
+(** the thread or task that the handle is, on every path, has finished: its hand-off ends, or the
+    wait for the formal it is is recorded; returns what an exception from the call undoes *)
+
+val add_joined : Released.t -> t -> t
+(** a callee's join ended these hand-offs: they still run if the join throws out of this procedure
+    as well *)
+
+val add_on_exception : Resumed.t -> t -> t
+(** what an exception from the calls of the current node undoes, for the handler that catches it *)
+
+val enter_node : handler:bool -> t -> t
+(** at the start of a node: an exception handler takes what the exceptions of its predecessors undo;
+    any node then forgets it *)
+
+val needs_handlers : t -> bool
+
+val resolve_offer : HilExp.access_expression -> accepted:bool -> t -> t
+(** the value that an [offer] returned is known to be true or false *)
+
+val throws : t -> t
+(** this path leaves the procedure with an exception *)
+
+val allocate :
+     tracked_field:(Fieldname.t -> bool)
+  -> node:Procdesc.Node.id
+  -> HilExp.access_expression
+  -> Typ.Name.t
+  -> t
+  -> t
+(** the value holds an object of the given class, built at [node] *)
+
+val allocated_classes :
+  tracked_field:(Fieldname.t -> bool) -> t -> HilExp.t -> Typ.Name.t list option
+(** the classes the value was built with on every path here; [None] when not known *)
+
+val forget_allocation : tracked_field:(Fieldname.t -> bool) -> HilExp.t -> t -> t
+(** how the value was built is no longer known, through any value built at the same nodes *)
