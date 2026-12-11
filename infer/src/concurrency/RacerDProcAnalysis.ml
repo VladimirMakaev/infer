@@ -11,7 +11,14 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; mutex_sites: (Procdesc.Node.id * Fieldname.t) list
+        (** the coroutine mutex each lock site uses, see [RacerDModels.kotlin_resumptions] *)
+  ; suspensions: Procdesc.IdSet.t
+        (** the calls a cut resumption arm resumes after, which may suspend, see [compute_post] *)
+  ; retention_failed: bool ref
+        (** set when a lock held at one of [suspensions] may not be retained across it *) }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -707,8 +714,16 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
+  let process_lock_effect_or_summary ~mutex analyze_dependency proc_desc tenv formals ret_access_exp
       callee_pname actuals loc (astate : Domain.t) =
+    (* the site's mutex, see [RacerDModels.kotlin_resumptions], is the one this call uses *)
+    let mutex =
+      match mutex with
+      | Some _ when RacerDModels.is_coroutine_mutex_call callee_pname ->
+          mutex
+      | _ ->
+          None
+    in
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
@@ -716,6 +731,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       match lock_effect with NoEffect -> astate | _ -> Domain.mark_touches_locks astate
     in
     match lock_effect with
+    | Lock [_] when Option.is_some mutex ->
+        Domain.acquire_lock_id mutex astate
     | Lock locks ->
         (* [std::lock] acquires all its arguments, which are then released one by one, and a lock
            function from [--lock-model] may take no argument *)
@@ -729,7 +746,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | GuardConstruct {locks; acquire_now= true} ->
         Fn.apply_n_times ~n:(List.length locks) Domain.acquire_lock astate
     | Unlock _ ->
-        Domain.release_lock ~only_acquired:false astate
+        Domain.release_lock_id ~only_acquired:false mutex astate
     | GuardUnlock guard ->
         Domain.release_lock ~only_acquired:(is_local_guard proc_desc formals guard) astate
     | GuardDestroy guard ->
@@ -778,13 +795,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     if Attributes.is_no_return callee_pname then Domain.branch_never_returns () else astate
 
 
-  let do_proc_call ret_base callee_pname actuals call_flags loc
+  let do_proc_call ~mutex ret_base callee_pname actuals call_flags loc
       {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary ~mutex analyze_dependency proc_desc tenv formals
+         ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -824,17 +841,17 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     {astate with ownership; attribute_map; return_alias}
 
 
-  let do_assume formals assume_exp loc tenv (astate : Domain.t) =
+  let do_assume ~mutex formals assume_exp loc tenv (astate : Domain.t) =
     let open Domain in
-    let rec apply_choice bool_value (acc : Domain.t) = function
+    let rec apply_choice ?id bool_value (acc : Domain.t) = function
       | Attribute.(LockHeld | GuardLockHeld) ->
           let locks =
-            if bool_value then LockDomain.acquire_lock acc.locks
-            else LockDomain.release_acquired_lock acc.locks
+            if bool_value then LockDomain.acquire_lock_id id acc.locks
+            else LockDomain.release_acquired_lock_id id acc.locks
           in
           {acc with locks}
       | Attribute.LockHeldIfZero ->
-          apply_choice (not bool_value) acc Attribute.LockHeld
+          apply_choice ?id (not bool_value) acc Attribute.LockHeld
       | Attribute.OnMainThread ->
           let threads =
             if bool_value then ThreadsDomain.AnyThreadButSelf else ThreadsDomain.AnyThread
@@ -876,13 +893,37 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         |> Option.value_map ~default:astate ~f:(fun bool_value ->
             (* prune (prune_exp) can only evaluate to true if the choice is [bool_value].
                   add the constraint that the choice must be [bool_value] to the state *)
-            apply_choice bool_value astate attribute )
+            apply_choice ?id:mutex bool_value astate attribute )
     | _ ->
         astate
 
 
   let exec_instr astate
-      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+      ( { interproc= {proc_desc; tenv; analyze_dependency}
+        ; formals
+        ; mutex_sites
+        ; suspensions
+        ; retention_failed } as analysis_data ) node _ instr =
+    (* both are empty outside the Kotlin methods that use a coroutine mutex *)
+    let mutex =
+      if List.is_empty mutex_sites then None
+      else
+        List.Assoc.find mutex_sites
+          (Procdesc.Node.get_id (CFG.Node.underlying_node node))
+          ~equal:Procdesc.Node.equal_id
+    in
+    ( if
+        (not (Procdesc.IdSet.is_empty suspensions))
+        && (match (instr : HilInstr.t) with Call _ -> true | _ -> false)
+        && Procdesc.IdSet.mem (Procdesc.Node.get_id (CFG.Node.underlying_node node)) suspensions
+      then
+        (* a cut arm resumes after this call as if every lock held here still were: so each must
+           be an identified mutex no other code can release meanwhile *)
+        let retained =
+          Domain.LockDomain.held_identified astate.Domain.locks
+          |> Option.exists ~f:(List.for_all ~f:(RacerDModels.is_pinned_mutex tenv))
+        in
+        if not retained then retention_failed := true ) ;
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
@@ -903,7 +944,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
             astate
           |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
+        else do_proc_call ~mutex ret_base callee_pname actuals call_flags loc analysis_data astate
     | Call (_, Indirect _, _, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
@@ -914,7 +955,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
-        do_assume formals assume_exp loc tenv astate
+        do_assume ~mutex formals assume_exp loc tenv astate
     | Metadata _ ->
         astate
 
@@ -947,6 +988,130 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 end
 
 module Analyzer = LowerHil.MakeAbstractInterpreter (TransferFunctions (ProcCfg.Normal))
+
+(* The control-flow graph without the edges out of the [cut] nodes. What only they reach is never
+   analysed, and joins see only the other predecessors. *)
+module CutCfg (Cut : sig
+  val nodes : Procdesc.IdSet.t
+end) =
+struct
+  include ProcCfg.Normal
+
+  let is_cut node = Procdesc.IdSet.mem (Procdesc.Node.get_id node) Cut.nodes
+
+  let fold_succs cfg node ~init ~f =
+    if is_cut node then init else ProcCfg.Normal.fold_succs cfg node ~init ~f
+
+
+  let fold_normal_succs cfg node ~init ~f =
+    if is_cut node then init else ProcCfg.Normal.fold_normal_succs cfg node ~init ~f
+
+
+  let fold_preds cfg node ~init ~f =
+    ProcCfg.Normal.fold_preds cfg node ~init ~f:(fun acc pred ->
+        if is_cut pred then acc else f acc pred )
+
+
+  let fold_normal_preds cfg node ~init ~f =
+    ProcCfg.Normal.fold_normal_preds cfg node ~init ~f:(fun acc pred ->
+        if is_cut pred then acc else f acc pred )
+end
+
+module Place = struct
+  type t = Location.t * RacerDDomain.Access.t [@@deriving compare]
+end
+
+module PlaceMap = Stdlib.Map.Make (Place)
+
+(* The accesses of [full], the analysis of a Kotlin state machine with its whole graph, which
+   [cut], the analysis without its resumption arms, explains. An access [full] sees unprotected,
+   where [cut] sees accesses at the same place only under identified mutexes, is kept [Shadowed],
+   next to [cut]'s accesses there marked [Resumed]: reporting decides which stand (see
+   [RacerDFileAnalysis]). A locked access of [full] also lists the mutexes held on every path of
+   [cut] there. Everything else is [full]'s. *)
+let combine_accesses ~(full : RacerDDomain.t) ~(cut : RacerDDomain.t) =
+  let open RacerDDomain in
+  let place (s : AccessSnapshot.t) = (s.loc, s.elem.access) in
+  let cut_locked =
+    AccessDomain.fold
+      (fun (s : AccessSnapshot.t) map ->
+        if LockDomain.is_locked s.elem.lock then
+          PlaceMap.update (place s) (function None -> Some [s] | Some l -> Some (s :: l)) map
+        else map )
+      cut.accesses PlaceMap.empty
+  in
+  let with_lock lock (s : AccessSnapshot.t) =
+    AccessSnapshot.map s ~f:(fun elem -> {elem with lock})
+  in
+  let with_role role (s : AccessSnapshot.t) = with_lock (LockDomain.with_role role s.elem.lock) s in
+  let identified (s : AccessSnapshot.t) = not (List.is_empty (LockDomain.ids s.elem.lock)) in
+  let common_ids = function
+    | [] ->
+        []
+    | (s : AccessSnapshot.t) :: rest ->
+        List.filter (LockDomain.ids s.elem.lock) ~f:(fun id ->
+            List.for_all rest ~f:(fun (r : AccessSnapshot.t) ->
+                List.mem (LockDomain.ids r.elem.lock) id ~equal:Fieldname.equal ) )
+  in
+  let accesses =
+    AccessDomain.fold
+      (fun (s : AccessSnapshot.t) acc ->
+        match PlaceMap.find_opt (place s) cut_locked with
+        | None ->
+            AccessDomain.add s acc
+        | Some matches when LockDomain.is_locked s.elem.lock ->
+            AccessDomain.add (with_lock (LockDomain.add_ids (common_ids matches) s.elem.lock) s) acc
+        | Some matches when List.for_all matches ~f:identified ->
+            List.fold matches
+              ~init:(AccessDomain.add (with_role LockDomain.Shadowed s) acc)
+              ~f:(fun acc m -> AccessDomain.add (with_role LockDomain.Resumed m) acc)
+        | Some _ ->
+            AccessDomain.add s acc )
+      full.accesses AccessDomain.empty
+  in
+  {full with accesses; unheld_unlocks= cut.unheld_unlocks}
+
+
+(* A Kotlin state machine's arms that resume it after a suspension point
+   ([RacerDModels.kotlin_resumptions]) enter the body from the top, with no lock held, so the
+   analysis records the accesses after a suspension point as unprotected wherever the fixpoint
+   reaches the join with the direct path from that side first, e.g. in a loop. Such a method is
+   analysed as it is and also without those arms, which is sound only if every lock held where a
+   taken arm resumes is retained across the suspension: then [combine_accesses]. *)
+let compute_post tenv analysis_data ~initial proc_desc =
+  match RacerDModels.kotlin_resumptions tenv proc_desc with
+  | {arms= []} ->
+      let mutex_sites = RacerDModels.coroutine_mutex_sites_of tenv proc_desc in
+      Analyzer.compute_post {analysis_data with mutex_sites} ~initial proc_desc
+  | {arms; mutex_sites} -> (
+      let analysis_data = {analysis_data with mutex_sites} in
+      match Analyzer.compute_post analysis_data ~initial proc_desc with
+      | None ->
+          None
+      | Some full -> (
+          let nodes =
+            Procdesc.IdSet.of_list (List.map arms ~f:(fun {RacerDModels.prune} -> prune))
+          in
+          let suspensions =
+            List.filter_map arms ~f:(fun {RacerDModels.suspension; never_taken} ->
+                Option.some_if (not never_taken) suspension )
+            |> Procdesc.IdSet.of_list
+          in
+          let retention_failed = ref false in
+          let module Cfg = CutCfg (struct
+            let nodes = nodes
+          end) in
+          let module CutAnalyzer = LowerHil.MakeAbstractInterpreter (TransferFunctions (Cfg)) in
+          match
+            CutAnalyzer.compute_post
+              {analysis_data with suspensions; retention_failed}
+              ~initial proc_desc
+          with
+          | Some cut when not !retention_failed ->
+              Some (combine_accesses ~full ~cut)
+          | _ ->
+              Some full ) )
+
 
 let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
   let open RacerDDomain in
@@ -1015,7 +1180,13 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
-    Analyzer.compute_post analysis_data ~initial proc_desc
+    let analysis_data =
+      { interproc
+      ; formals
+      ; mutex_sites= []
+      ; suspensions= Procdesc.IdSet.empty
+      ; retention_failed= ref false }
+    in
+    compute_post tenv analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

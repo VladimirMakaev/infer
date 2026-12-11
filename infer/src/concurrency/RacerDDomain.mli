@@ -23,6 +23,7 @@ module Access : sig
         (** Write to container object *)
     | InterfaceCall of {exp: AccessExpression.t; pname: Procname.t}
         (** Call to method of interface not annotated with [@ThreadSafe] *)
+  [@@deriving compare]
 
   val pp : F.formatter -> t -> unit
 
@@ -45,6 +46,34 @@ module LockDomain : sig
 
   val release_acquired_lock : t -> t
   (** record release of a lock acquired since entry, if any *)
+
+  val acquire_lock_id : Fieldname.t option -> t -> t
+  (** [acquire_lock], recording the coroutine mutex, as the field of the receiver holding it, if
+      known *)
+
+  val release_lock_id : Fieldname.t option -> t -> t
+
+  val release_acquired_lock_id : Fieldname.t option -> t -> t
+
+  type role =
+    | Plain  (** every state of the analysis, and every access not below *)
+    | Resumed
+        (** an access of a Kotlin state machine whose resumption arms are cut, which the cut graph
+            sees under an identified mutex where the full graph sees it unprotected *)
+    | Shadowed  (** the unprotected access of the full graph that a [Resumed] one stands for *)
+
+  val ids : t -> Fieldname.t list
+  (** the coroutine mutexes held on every path *)
+
+  val role : t -> role
+
+  val with_role : role -> t -> t
+
+  val add_ids : Fieldname.t list -> t -> t
+  (** for a locked state, also list these mutexes as held on every path *)
+
+  val held_identified : t -> Fieldname.t list option
+  (** the mutexes held, if every lock held is an identified one *)
 
   val is_locked : t -> bool
   (** whether a lock acquired since entry is held *)
@@ -176,6 +205,10 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** the coroutine mutexes, by the field of the receiver holding each, that the procedure may unlock
+    where it does not hold them *)
+module UnheldUnlocks : AbstractDomain.FiniteSetS with type elt = Fieldname.t
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +221,8 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; unheld_unlocks: UnheldUnlocks.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,7 +244,8 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; unheld_unlocks: UnheldUnlocks.t }
 
 val empty_summary : summary
 
@@ -251,6 +286,11 @@ val mark_touches_locks : t -> t
     credit down a chain *)
 
 val acquire_lock : t -> t
+
+val acquire_lock_id : Fieldname.t option -> t -> t
+
+val release_lock_id : only_acquired:bool -> Fieldname.t option -> t -> t
+(** also records an identified mutex that is not held in [unheld_unlocks] *)
 
 val release_lock : only_acquired:bool -> t -> t
 (** with [~only_acquired:true], only release a lock acquired since entry (see

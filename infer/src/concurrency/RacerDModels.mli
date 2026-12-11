@@ -60,6 +60,38 @@ val is_continuation_state_access : 'a MemoryAccess.t -> HilExp.AccessExpression.
     resumptions are serialised. Only the slot itself is confined: an access made through one is
     still an access to the program's own state, and callers should keep walking into it. *)
 
+type resumption_arm =
+  { prune: Procdesc.Node.id
+        (** the prune node of an arm by which kotlinc's state machine for this method resumes it
+            after a suspension point *)
+  ; suspension: Procdesc.Node.id  (** the node of the call the arm resumes after *)
+  ; never_taken: bool  (** the call cannot suspend, so the arm is never taken *) }
+
+type kotlin_resumptions =
+  { arms: resumption_arm list
+  ; mutex_sites: (Procdesc.Node.id * Fieldname.t) list
+        (** the nodes locking, unlocking or testing a [tryLock] of a coroutine mutex, by the field
+            of the receiver holding it *) }
+
+val kotlin_resumptions : Tenv.t -> Procdesc.t -> kotlin_resumptions
+(** the resumption arms of kotlinc's state machine for this method, with no arm unless every arm
+    qualifies: on the method's own continuation, verified as kotlinc's dispatch (the call's own
+    result is tested against the suspension marker and that branch returns it, and the arm only
+    restores locals before joining code the call reaches directly), and the call is the coroutine
+    mutex's [lock], cannot suspend, or is a genuine suspension not given the receiver or a mutex
+    outside the class. Cutting a taken arm is only sound if the locks held at its call are retained:
+    the caller checks that on the analysis. *)
+
+val coroutine_mutex_sites_of : Tenv.t -> Procdesc.t -> (Procdesc.Node.id * Fieldname.t) list
+(** [mutex_sites] for a method of a class kotlinc compiled that is not such a state machine *)
+
+val is_coroutine_mutex_call : Procname.t -> bool
+(** a method of kotlinx.coroutines' [Mutex] *)
+
+val is_pinned_mutex : Tenv.t -> Fieldname.t -> bool
+(** whether no code of the field's class but the holder's can release that coroutine mutex while it
+    is held: the class creates it, it never escapes, and only procedures that lock it unlock it *)
+
 val is_kotlin_captured_local_cell_access :
   'a MemoryAccess.t -> HilExp.AccessExpression.t -> Tenv.t -> bool
 (** check if an access is to the [kotlin.jvm.internal.Ref$*] cell holding a local [var] that a

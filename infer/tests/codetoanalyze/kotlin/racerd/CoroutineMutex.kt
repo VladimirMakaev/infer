@@ -7,6 +7,9 @@
 package kotlinx.coroutines.sync
 
 import javax.annotation.concurrent.ThreadSafe
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+import kotlin.coroutines.resume
 
 // Minimal declarations of the coroutine mutex, so the real `withLock { }` can be compiled here
 // without depending on kotlinx-coroutines. The Java counterpart of this test pins the lowering
@@ -52,6 +55,93 @@ class CoroutineMutex(private val mutex: Mutex) {
   suspend fun withLockSuspendingBodyOk(r: String) {
     mutex.withLock { reason = hop(r) }
   }
+
+  private var looped = 0
+  private var recorded = 0
+  private var released = 0
+
+  private suspend fun record(x: String) {
+    hop(x)
+    recorded++
+  }
+
+  // A suspension inside a loop resumes inside the loop body, so the state machine enters the loop
+  // at two places; the lock taken before the loop is still held after resuming at either.
+  suspend fun withLockLoopSuspendingBodyOk(xs: List<String>) {
+    mutex.withLock {
+      for (x in xs) {
+        hop(x)
+        if (x.isEmpty()) continue
+        looped++
+      }
+    }
+  }
+
+  // the same through a private suspending callee that is only called under the lock
+  suspend fun withLockLoopSuspendingCalleeOk(xs: List<String>) {
+    mutex.withLock {
+      for (x in xs) {
+        hop(x)
+        if (x.isEmpty()) continue
+        record(x)
+      }
+    }
+  }
+
+  suspend fun withLockReadRecordedOk(): Int = mutex.withLock { recorded }
+
+  // released before the suspension, so not held after resuming
+  suspend fun loopWriteAfterUnlockBad(xs: List<String>) {
+    for (x in xs) {
+      mutex.withLock { hop(x) }
+      hop(x)
+      if (x.isEmpty()) continue
+      released++
+    }
+  }
+
+  private var afterCallbackUnlock = 0
+
+  // A genuine suspension: the callback releases the mutex before it resumes the caller, so the
+  // write after it is not protected. Nothing is assumed about such a resumption.
+  private suspend fun unlockAndResume() {
+    suspendCoroutineUninterceptedOrReturn<Unit> { continuation ->
+      Thread {
+            mutex.unlock()
+            continuation.resume(Unit)
+          }
+          .start()
+      COROUTINE_SUSPENDED
+    }
+  }
+
+  suspend fun loopWriteAfterCallbackUnlockBad(xs: List<String>) {
+    mutex.withLock {
+      for (x in xs) {
+        unlockAndResume()
+        if (x.isEmpty()) continue
+        afterCallbackUnlock++
+      }
+      mutex.lock()
+    }
+  }
+
+  private var tried = 0
+
+  // the lock taken by tryLock is still held after resuming from the suspension point
+  suspend fun tryLockAcrossSuspensionOk(x: String) {
+    val held = mutex.tryLock()
+    hop(x)
+    if (held) {
+      try {
+        tried++
+      } finally {
+        mutex.unlock()
+      }
+    }
+  }
+
+  suspend fun withLockReadTriedOk(): Int = mutex.withLock { tried }
 
   suspend fun tryLockTakenOk() {
     if (mutex.tryLock()) {

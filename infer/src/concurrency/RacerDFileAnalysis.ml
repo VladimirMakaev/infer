@@ -678,6 +678,72 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
       acc
 
 
+(** The accesses of one location as they are reported. A [Resumed] access of a Kotlin state machine
+    (see [RacerDProcAnalysis.combine_accesses]) stands for the [Shadowed] access of the same
+    procedure, place and kind, which the analysis of the method's whole graph records unprotected,
+    only if it holds a coroutine mutex on every path that every other access of the location, if
+    either of them writes, also holds that way. A mutex some method of the class may unlock without
+    holding it does not count. Otherwise the [Shadowed] access is reported as it is, and so are all
+    accesses as soon as one of its [Resumed] ones does not stand, until nothing changes. *)
+let resolve_resumed_accesses ~unheld_unlocks (accesses : reported_access list) =
+  let open RacerDDomain in
+  let is_plain ({snapshot} : reported_access) =
+    match LockDomain.role snapshot.elem.lock with Plain -> true | Resumed | Shadowed -> false
+  in
+  if List.for_all accesses ~f:is_plain then accesses
+  else
+    let is_resumed ({snapshot} : reported_access) =
+      match LockDomain.role snapshot.elem.lock with Resumed -> true | Plain | Shadowed -> false
+    in
+    let plain, marked = List.partition_tf accesses ~f:is_plain in
+    let resumed, shadowed = List.partition_tf marked ~f:is_resumed in
+    let resumed = Array.of_list resumed in
+    let dropped = Array.create ~len:(Array.length resumed) false in
+    let same_origin (r1 : reported_access) (r2 : reported_access) =
+      Procname.equal r1.procname r2.procname
+      && Location.equal r1.snapshot.loc r2.snapshot.loc
+      && Int.equal (Access.compare r1.snapshot.elem.access r2.snapshot.elem.access) 0
+    in
+    let retained_ids ({snapshot} : reported_access) =
+      List.filter (LockDomain.ids snapshot.elem.lock) ~f:(fun id ->
+          not (UnheldUnlocks.mem id unheld_unlocks) )
+    in
+    let stands others (r : reported_access) =
+      let ids = retained_ids r in
+      (not (List.is_empty ids))
+      && List.for_all others ~f:(fun (other : reported_access) ->
+          phys_equal other r
+          || (not (AccessSnapshot.is_write r.snapshot || AccessSnapshot.is_write other.snapshot))
+          || LockDomain.is_locked other.snapshot.elem.lock
+             && List.exists (retained_ids other) ~f:(fun id ->
+                 List.mem ids id ~equal:Fieldname.equal ) )
+    in
+    let rec settle () =
+      let revived =
+        List.filter shadowed ~f:(fun u ->
+            (not (Array.exists resumed ~f:(fun r -> same_origin r u)))
+            || Array.existsi resumed ~f:(fun i r -> dropped.(i) && same_origin r u) )
+      in
+      let standing = Array.to_list resumed |> List.filteri ~f:(fun i _ -> not dropped.(i)) in
+      let others = plain @ revived @ standing in
+      let changed = ref false in
+      Array.iteri resumed ~f:(fun i r ->
+          if
+            (not dropped.(i))
+            && ( (not (List.exists shadowed ~f:(same_origin r)))
+               || List.exists revived ~f:(same_origin r)
+               || not (stands others r) )
+          then (
+            dropped.(i) <- true ;
+            changed := true ) ) ;
+      if !changed then settle () else others
+    in
+    settle ()
+    |> List.map ~f:(fun (r : reported_access) ->
+        let lock = LockDomain.with_role Plain r.snapshot.elem.lock in
+        {r with snapshot= AccessSnapshot.map r.snapshot ~f:(fun elem -> {elem with lock})} )
+
+
 (** Report accesses that may race with each other.
 
     Principles for race reporting.
@@ -705,7 +771,7 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
     The above is tempered at the moment by abstractions of "same lock" and "same thread": we are
     currently not distinguishing different locks, and are treating "known to be confined to a
     thread" as if "known to be confined to UI thread". *)
-let report_unsafe_accesses ~issue_log classname aggregated_access_map =
+let report_unsafe_accesses ~issue_log ~unheld_unlocks classname aggregated_access_map =
   let open RacerDDomain in
   let report_accesses_on_location ~sorted reportable_accesses init =
     (* Don't report on location if all accesses are on non-concurrent contexts *)
@@ -725,6 +791,7 @@ let report_unsafe_accesses ~issue_log classname aggregated_access_map =
     else init
   in
   let report grouped_accesses acc =
+    let grouped_accesses = resolve_resumed_accesses ~unheld_unlocks grouped_accesses in
     (* Select each access path independently so that every racy field is retained. Repeated reads
        or writes of that field in a method still collapse; the file-level pass combines the
        selected field reports at shared call sites. *)
@@ -1327,8 +1394,13 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
   let class_map = aggregate_by_class file_t in
   Typ.Name.Map.fold
     (fun classname methods issue_log ->
+      let unheld_unlocks =
+        List.fold methods ~init:RacerDDomain.UnheldUnlocks.empty
+          ~f:(fun acc (_, ({unheld_unlocks} : RacerDDomain.summary)) ->
+            RacerDDomain.UnheldUnlocks.join acc unheld_unlocks )
+      in
       make_results_table ~analyze:analyze_file_dependency methods
       |> synchronized_container_filter classname
-      |> report_unsafe_accesses ~issue_log classname )
+      |> report_unsafe_accesses ~issue_log ~unheld_unlocks classname )
     class_map IssueLog.empty
   |> combine_call_site_reports
