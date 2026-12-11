@@ -2842,7 +2842,8 @@ module Vector = struct
       model =
    fun ({path; location; callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
     match element_type callee_procname with
-    | Some ({desc= Tstruct class_name} as typ) when not (Tenv.is_trivially_copyable tenv typ) ->
+    | Some ({desc= Tstruct class_name} as typ) ->
+        let trivially_copyable = Tenv.is_trivially_copyable tenv typ in
         let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
         (* the callee's own formals give the declared parameter types; fall back to the actuals'
            types when they do not line up *)
@@ -2901,14 +2902,32 @@ module Vector = struct
                   && List.equal compare (IRAttributes.load_formal_types proc) actuals ) )
         in
         let legacy =
-          has_destructor_effects tenv class_name && has_pointer_members tenv class_name
+          (not trivially_copyable)
+          && has_destructor_effects tenv class_name
+          && has_pointer_members tenv class_name
+        in
+        (* A trivially copyable record of scalars, pointers and such records: its implicit copy or
+           move copies the fields one by one and runs nothing else. Without it the element keeps
+           no contents, so a pushed null or a pushed address of a local is lost. *)
+        let rec plain_record name =
+          Option.exists (Tenv.lookup tenv name) ~f:(fun (info : Struct.t) ->
+              List.is_empty info.supers
+              && List.for_all info.fields ~f:(fun ({Struct.typ} : Struct.field) ->
+                  match typ.Typ.desc with
+                  | Tint _ | Tfloat _ | Tptr (_, Pk_pointer) ->
+                      true
+                  | Tstruct name ->
+                      plain_record name
+                  | _ ->
+                      false ) )
         in
         let supported =
           legacy
           ||
-          (* Extend construction only to implicit copies/moves of string records. Arbitrary
-             user constructors, bases or members may run exception-handling code that the
-             existing scalar fallback deliberately does not execute. *)
+          (* Extend construction only to implicit copies/moves of string records and of plain
+             trivially copyable records. Arbitrary user constructors, bases or members may run
+             exception-handling code that the existing scalar fallback deliberately does not
+             execute. *)
           has_standard_allocator callee_procname
           &&
           let standard_name expected name =
@@ -2944,8 +2963,11 @@ module Vector = struct
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
                   attrs.is_defined && attrs.is_cpp_implicit
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
-          && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
-              List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
+          &&
+          if trivially_copyable then plain_record class_name
+          else
+            Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
+                List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
         if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then

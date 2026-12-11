@@ -96,12 +96,11 @@ void scalar_range_for_nonnull_ok() {
 
 // --- struct elements: the field of an element read back through an iterator ---
 //
-// These need the memberwise element transfer as well, which is a separate
-// change: pushing a class object by value leaves the element unwritten, so
-// there is no stored field for any accessor to find. The indexed case is in
-// the list to show the gap is in the write, not in which cell is read.
+// Pushing a trivially copyable object copies it field by field, so indexing
+// reads the stored null. An iterator reads a different cell, as for the scalar
+// elements above, so the begin() and range-for reads are still missed.
 
-void FN_struct_index_null_bad() {
+void struct_index_null_bad() {
   std::vector<Holder> holders;
   holders.push_back(Holder{nullptr});
   holders[0].target->use();
@@ -122,8 +121,9 @@ void FN_struct_range_for_null_bad() {
   }
 }
 
-// Silent today because the element is unwritten rather than because the value
-// is known non-null; it becomes meaningful once the transfer lands.
+// Silent today because the iterator reads a different cell rather than because
+// the value is known non-null; it becomes meaningful once iterators read the
+// element.
 void struct_range_for_nonnull_ok() {
   Target target;
   std::vector<Holder> holders;
