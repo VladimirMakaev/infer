@@ -681,6 +681,135 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
       acc
 
 
+(* the field f of an access expression this.f *)
+let receiver_field exp =
+  match HilExp.AccessExpression.to_access_path exp with
+  | (Var.ProgramVar pvar, _), [AccessPath.FieldAccess field] when Pvar.is_this pvar ->
+      Some field
+  | _ ->
+      None
+
+
+(* the last field of an access expression, such as f in p.f or this.g.f *)
+let last_field exp =
+  match List.last (snd (HilExp.AccessExpression.to_access_path exp)) with
+  | Some (AccessPath.FieldAccess field) ->
+      Some field
+  | _ ->
+      None
+
+
+(* The fields some access of the class touches other than as a field of its receiver: through a
+   parameter, a local, or a field of another object. *)
+let foreign_fields aggregated_access_map =
+  ReportMap.fold
+    (fun accesses fields ->
+      List.fold accesses ~init:fields ~f:(fun fields ({snapshot} : reported_access) ->
+          match snapshot.elem.access with
+          | Read {exp} | Write {exp} | ContainerRead {exp} | ContainerWrite {exp} -> (
+            match last_field exp with
+            | Some field when Option.is_none (receiver_field exp) ->
+                Fieldname.Set.add field fields
+            | _ ->
+                fields )
+          | InterfaceCall _ ->
+              fields ) )
+    aggregated_access_map Fieldname.Set.empty
+
+
+(* Whether the memory an access touches belongs to the receiver of its procedure, so that two
+   accesses of it that hold the same mutex field of their receivers hold the same mutex: a private
+   field of the receiver itself (see [RacerDModels.is_private_kotlin_field]), or the collection in
+   such a field if that collection belongs to one object (see
+   [RacerDModels.is_exclusive_container]), that no code of the class accesses in another object
+   ([foreign], see [foreign_fields]). A static field, a field of another object, a field code of
+   other classes can access, or a collection that objects may share can be accessed by two objects
+   under two different mutexes. *)
+let is_receiver_owned ~foreign ({snapshot; tenv} : reported_access) =
+  let owned ~f exp =
+    receiver_field exp
+    |> Option.exists ~f:(fun field ->
+        f field && not (Fieldname.Set.mem field (Lazy.force foreign)) )
+  in
+  match snapshot.elem.access with
+  | Read {exp} | Write {exp} ->
+      owned exp ~f:(RacerDModels.is_private_kotlin_field ~primitive_var:true tenv)
+  | ContainerRead {exp} | ContainerWrite {exp} ->
+      owned exp ~f:(RacerDModels.is_exclusive_container tenv)
+  | InterfaceCall _ ->
+      false
+
+
+(** The accesses of one location as they are reported. A [Resumed] access of a Kotlin state machine
+    (see [RacerDProcAnalysis.combine_accesses]) stands for the [Shadowed] access of the same
+    procedure, place and kind, which the analysis of the method's whole graph records unprotected,
+    only if it holds a coroutine mutex on every path that every other access of the location, if
+    either of them writes, also holds that way, and all of them touch memory of their receiver (see
+    [is_receiver_owned]): the mutex is then the same object. A mutex some code of the class may
+    unlock without holding it does not count. Otherwise the [Shadowed] access is reported as it is,
+    and so are all accesses as soon as one of its [Resumed] ones does not stand, until nothing
+    changes. *)
+let resolve_resumed_accesses ~unheld_unlocks ~foreign (accesses : reported_access list) =
+  let open RacerDDomain in
+  let is_plain ({snapshot} : reported_access) =
+    match LockDomain.role snapshot.elem.lock with Plain -> true | Resumed | Shadowed -> false
+  in
+  if List.for_all accesses ~f:is_plain then accesses
+  else
+    let is_resumed ({snapshot} : reported_access) =
+      match LockDomain.role snapshot.elem.lock with Resumed -> true | Plain | Shadowed -> false
+    in
+    let plain, marked = List.partition_tf accesses ~f:is_plain in
+    let resumed, shadowed = List.partition_tf marked ~f:is_resumed in
+    let resumed = Array.of_list resumed in
+    let dropped = Array.create ~len:(Array.length resumed) false in
+    let same_origin (r1 : reported_access) (r2 : reported_access) =
+      Procname.equal r1.procname r2.procname
+      && Location.equal r1.snapshot.loc r2.snapshot.loc
+      && Int.equal (Access.compare r1.snapshot.elem.access r2.snapshot.elem.access) 0
+    in
+    let retained_ids ({snapshot} : reported_access) =
+      List.filter (LockDomain.ids snapshot.elem.lock) ~f:(fun id ->
+          not (UnheldUnlocks.mem id unheld_unlocks) )
+    in
+    let stands others (r : reported_access) =
+      let ids = retained_ids r in
+      (not (List.is_empty ids))
+      && is_receiver_owned ~foreign r
+      && List.for_all others ~f:(fun (other : reported_access) ->
+          phys_equal other r
+          || (not (AccessSnapshot.is_write r.snapshot || AccessSnapshot.is_write other.snapshot))
+          || LockDomain.is_locked other.snapshot.elem.lock
+             && is_receiver_owned ~foreign other
+             && List.exists (retained_ids other) ~f:(fun id ->
+                 List.mem ids id ~equal:Fieldname.equal ) )
+    in
+    let rec settle () =
+      let revived =
+        List.filter shadowed ~f:(fun u ->
+            (not (Array.exists resumed ~f:(fun r -> same_origin r u)))
+            || Array.existsi resumed ~f:(fun i r -> dropped.(i) && same_origin r u) )
+      in
+      let standing = Array.to_list resumed |> List.filteri ~f:(fun i _ -> not dropped.(i)) in
+      let others = plain @ revived @ standing in
+      let changed = ref false in
+      Array.iteri resumed ~f:(fun i r ->
+          if
+            (not dropped.(i))
+            && ( (not (List.exists shadowed ~f:(same_origin r)))
+               || List.exists revived ~f:(same_origin r)
+               || not (stands others r) )
+          then (
+            dropped.(i) <- true ;
+            changed := true ) ) ;
+      if !changed then settle () else others
+    in
+    settle ()
+    |> List.map ~f:(fun (r : reported_access) ->
+        let lock = LockDomain.with_role Plain r.snapshot.elem.lock in
+        {r with snapshot= AccessSnapshot.map r.snapshot ~f:(fun elem -> {elem with lock})} )
+
+
 (** Report accesses that may race with each other.
 
     Principles for race reporting.
@@ -708,7 +837,7 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
     The above is tempered at the moment by abstractions of "same lock" and "same thread": we are
     currently not distinguishing different locks, and are treating "known to be confined to a
     thread" as if "known to be confined to UI thread". *)
-let report_unsafe_accesses ~issue_log classname aggregated_access_map =
+let report_unsafe_accesses ~issue_log ~unheld_unlocks classname aggregated_access_map =
   let open RacerDDomain in
   let report_accesses_on_location ~sorted reportable_accesses init =
     (* Don't report on location if all accesses are on non-concurrent contexts *)
@@ -727,7 +856,9 @@ let report_unsafe_accesses ~issue_log classname aggregated_access_map =
           else acc )
     else init
   in
+  let foreign = lazy (foreign_fields aggregated_access_map) in
   let report grouped_accesses acc =
+    let grouped_accesses = resolve_resumed_accesses ~unheld_unlocks ~foreign grouped_accesses in
     (* Select each access path independently so that every racy field is retained. Repeated reads
        or writes of that field in a method still collapse; the file-level pass combines the
        selected field reports at shared call sites. *)
@@ -1116,7 +1247,32 @@ let aggregate_by_class {InterproceduralAnalysis.procedures; analyze_file_depende
                   Some ((procname, summary) :: Option.value ~default:[] summaries_opt) )
                 acc ) )
       |> Option.value ~default:acc )
-  |> Typ.Name.Map.filter should_report_on_class
+
+
+(* The coroutine mutexes of each class that code of the class, or of a class nested in it, may
+   unlock without holding them: nested classes reach the outer class's fields too. Only the few
+   classes with such unlocks are matched against the names of the others. *)
+let unheld_unlocks_by_class all_classes =
+  let open RacerDDomain in
+  let own =
+    Typ.Name.Map.map
+      (fun methods ->
+        List.fold methods ~init:UnheldUnlocks.empty ~f:(fun acc (_, ({unheld_unlocks} : summary)) ->
+            UnheldUnlocks.join acc unheld_unlocks ) )
+      all_classes
+  in
+  Typ.Name.Map.fold
+    (fun nested nested_unheld acc ->
+      if UnheldUnlocks.is_empty nested_unheld then acc
+      else
+        let nested_name = Typ.Name.name nested in
+        Typ.Name.Map.mapi
+          (fun classname unheld ->
+            if String.is_prefix nested_name ~prefix:(Typ.Name.name classname ^ "$") then
+              UnheldUnlocks.join unheld nested_unheld
+            else unheld )
+          acc )
+    own own
 
 
 let get_synchronized_container_fields_of analyze tenv classname =
@@ -1334,14 +1490,21 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
     | _ ->
         Fn.id
   in
-  let class_map = aggregate_by_class file_t in
+  let all_classes = aggregate_by_class file_t in
+  let unheld_by_class = unheld_unlocks_by_class all_classes in
+  let class_map = Typ.Name.Map.filter should_report_on_class all_classes in
   let issue_log, global_issue_log =
     Typ.Name.Map.fold
       (fun classname methods (issue_log, global_issue_log) ->
+        let unheld_unlocks =
+          Typ.Name.Map.find_opt classname unheld_by_class
+          |> Option.value ~default:RacerDDomain.UnheldUnlocks.empty
+        in
         let results, global_results = make_results_table ~analyze:analyze_file_dependency methods in
         ( synchronized_container_filter classname results
-          |> report_unsafe_accesses ~issue_log classname
-        , report_unsafe_accesses ~issue_log:global_issue_log classname global_results ) )
+          |> report_unsafe_accesses ~issue_log ~unheld_unlocks classname
+        , report_unsafe_accesses ~issue_log:global_issue_log ~unheld_unlocks classname
+            global_results ) )
       class_map (IssueLog.empty, IssueLog.empty)
   in
   (* a whole global is not one of the fields involved at a call site: its reports are combined

@@ -178,21 +178,80 @@ module LockDomain = struct
       [n -> max(0, n - released) + held]: [released] of the locks held on entry have been released,
       and [held] locks acquired since are still held. Unlike a count of the locks held, this
       composes across calls, so that a callee that releases a lock it has not acquired, such as the
-      destructor of a RAII guard, releases a lock of its caller. *)
+      destructor of a RAII guard, releases a lock of its caller.
+
+      [ids] lists the coroutine mutexes, by the field of the receiver holding each, that are held on
+      every path: a sorted multiset, as a lock may be held more than once. It only ever loses facts
+      it cannot keep, so a mutex it lists is held.
+
+      [role] is [Plain] in every state of the analysis. It only marks the accesses of a Kotlin state
+      machine whose resumption arms are cut (see [RacerDProcAnalysis]): an unprotected access of the
+      full graph that the cut graph sees under an identified mutex is kept [Shadowed], next to that
+      locked access [Resumed], and reporting decides which of the two stands. *)
   module Counts = struct
-    type t = {released: int; held: int} [@@deriving compare]
+    type role = Plain | Resumed | Shadowed [@@deriving compare, equal]
 
-    (* a lock is considered held if it may be held *)
-    let leq ~lhs ~rhs = lhs.released >= rhs.released && lhs.held <= rhs.held
+    type t = {released: int; held: int; ids: Fieldname.t list; role: role} [@@deriving compare]
 
-    let join lhs rhs = {released= Int.min lhs.released rhs.released; held= Int.max lhs.held rhs.held}
+    let rec sub_multiset l1 l2 =
+      match (l1, l2) with
+      | [], _ ->
+          true
+      | _, [] ->
+          false
+      | x :: r1, y :: r2 ->
+          let c = Fieldname.compare x y in
+          if Int.equal c 0 then sub_multiset r1 r2 else if c > 0 then sub_multiset l1 r2 else false
+
+
+    let rec inter l1 l2 =
+      match (l1, l2) with
+      | [], _ | _, [] ->
+          []
+      | x :: r1, y :: r2 ->
+          let c = Fieldname.compare x y in
+          if Int.equal c 0 then x :: inter r1 r2 else if c < 0 then inter r1 l2 else inter l1 r2
+
+
+    let rec remove_one id = function
+      | [] ->
+          None
+      | x :: rest ->
+          if Fieldname.equal x id then Some rest
+          else Option.map (remove_one id rest) ~f:(fun rest -> x :: rest)
+
+
+    (* a lock is considered held if it may be held, and identified if it must be *)
+    let leq ~lhs ~rhs =
+      lhs.released >= rhs.released && lhs.held <= rhs.held && sub_multiset rhs.ids lhs.ids
+      && (equal_role lhs.role rhs.role || equal_role rhs.role Plain)
+
+
+    let join lhs rhs =
+      if phys_equal lhs rhs then lhs
+      else
+        { released= Int.min lhs.released rhs.released
+        ; held= Int.max lhs.held rhs.held
+        ; ids= inter lhs.ids rhs.ids
+        ; role= (if equal_role lhs.role rhs.role then lhs.role else Plain) }
+
 
     let widen ~prev ~next ~num_iters:_ = join prev next
 
-    let pp fmt {released; held} =
+    let pp fmt {released; held; ids; role} =
       if Int.equal released 0 then F.pp_print_int fmt held
-      else F.fprintf fmt "%d (releases %d)" held released
+      else F.fprintf fmt "%d (releases %d)" held released ;
+      if not (List.is_empty ids) then F.fprintf fmt " {%a}" (Pp.seq ~sep:"," Fieldname.pp) ids ;
+      match role with
+      | Plain ->
+          ()
+      | Resumed ->
+          F.pp_print_string fmt " resumed"
+      | Shadowed ->
+          F.pp_print_string fmt " shadowed"
   end
+
+  type role = Counts.role = Plain | Resumed | Shadowed
 
   (* [Bottom] after a call that never returns *)
   include AbstractDomain.BottomLifted (Counts)
@@ -204,32 +263,82 @@ module LockDomain = struct
 
   let cap n = Int.min max n
 
-  let initial = NonBottom {Counts.released= 0; held= 0}
+  let initial = NonBottom {Counts.released= 0; held= 0; ids= []; role= Plain}
 
-  let acquire_lock = map ~f:(fun (counts : Counts.t) -> {counts with held= cap (counts.held + 1)})
+  let rec insert_sorted id = function
+    | [] ->
+        [id]
+    | x :: rest as l ->
+        if Fieldname.compare id x <= 0 then id :: l else x :: insert_sorted id rest
 
-  let release_lock =
-    map ~f:(fun {Counts.released; held} ->
-        if held > 0 then {Counts.released; held= held - 1}
-        else {Counts.released= cap (released + 1); held} )
+
+  (* an identified acquisition adds its mutex to [ids]; past [max] locks the fact is dropped *)
+  let acquire (counts : Counts.t) id =
+    let held = cap (counts.held + 1) in
+    match id with
+    | Some id when List.length counts.ids < max ->
+        {counts with held; ids= insert_sorted id counts.ids}
+    | _ ->
+        {counts with held}
 
 
-  let release_acquired_lock =
+  let acquire_lock_id id = map ~f:(fun counts -> acquire counts id)
+
+  let acquire_lock = acquire_lock_id None
+
+  (* release one of the [held > 0] locks. Releasing an identified mutex removes one occurrence of
+     it and leaves the others held; releasing a lock whose object is unknown may release any of
+     them, so then none stays listed. *)
+  let release_held (counts : Counts.t) id =
+    let held = counts.held - 1 in
+    if held <= 0 then {counts with held= 0; ids= []}
+    else
+      let ids =
+        match id with
+        | Some id ->
+            Option.value (Counts.remove_one id counts.ids) ~default:counts.ids
+        | None ->
+            []
+      in
+      {counts with held; ids= (if List.length ids > held then [] else ids)}
+
+
+  let release_lock_id id =
     map ~f:(fun (counts : Counts.t) ->
-        if counts.held > 0 then {counts with held= counts.held - 1} else counts )
+        if counts.held > 0 then release_held counts id
+        else {counts with released= cap (counts.released + 1)} )
 
 
+  let release_lock = release_lock_id None
+
+  let release_acquired_lock_id id =
+    map ~f:(fun (counts : Counts.t) -> if counts.held > 0 then release_held counts id else counts)
+
+
+  let release_acquired_lock = release_acquired_lock_id None
+
+  (* The ids a callee lists are fields of its own receiver, so its acquisitions add none to the
+     caller's. A callee that releases locks held on entry may release any of the caller's, so then
+     none stays listed. The result keeps the callee's [role]: for an access of the callee, that is
+     the access's. *)
   let integrate_summary ~caller_astate ~callee_astate =
     match (caller_astate, callee_astate) with
+    | NonBottom (caller : Counts.t), NonBottom (callee : Counts.t)
+      when Int.equal callee.released 0 && Int.equal callee.held 0 ->
+        (* a callee with no lock effect, the common case *)
+        if Counts.equal_role caller.role callee.role then caller_astate
+        else NonBottom {caller with role= callee.role}
     | NonBottom (caller : Counts.t), NonBottom (callee : Counts.t) ->
         if caller.held >= callee.released then
-          NonBottom
-            { Counts.released= caller.released
-            ; held= cap (caller.held - callee.released + callee.held) }
+          let held = cap (caller.held - callee.released + callee.held) in
+          let ids = if Int.equal callee.released 0 then caller.ids else [] in
+          NonBottom {Counts.released= caller.released; held; ids; role= callee.role}
         else
           NonBottom
             { Counts.released= cap (caller.released + callee.released - caller.held)
-            ; held= callee.held }
+            ; held= callee.held
+            ; ids= []
+            ; role= callee.role }
     | _ ->
         (* a callee that never returns without its summary saying so, e.g. a destructor, has no
            effect *)
@@ -263,7 +372,55 @@ module LockDomain = struct
   (* [released] only matters when no lock is held, so normalise the state recorded at an access to
      keep the number of distinct accesses low *)
   let for_access astate =
-    if is_locked astate then NonBottom {Counts.released= 0; held= 1} else astate
+    match astate with
+    | NonBottom (counts : Counts.t) when counts.held > 0 ->
+        let ids =
+          match counts.ids with
+          | [] | [_] ->
+              counts.ids
+          | ids ->
+              List.dedup_and_sort ids ~compare:Fieldname.compare
+        in
+        if Int.equal counts.released 0 && Int.equal counts.held 1 && phys_equal ids counts.ids then
+          astate
+        else NonBottom {counts with released= 0; held= 1; ids}
+    | NonBottom _ | Bottom ->
+        astate
+
+
+  let ids = function NonBottom {Counts.ids} -> ids | Bottom -> []
+
+  let role = function NonBottom {Counts.role} -> role | Bottom -> Counts.Plain
+
+  let with_role role astate =
+    match astate with
+    | NonBottom (counts : Counts.t) when not (Counts.equal_role counts.role role) ->
+        NonBottom {counts with role}
+    | _ ->
+        astate
+
+
+  let add_ids extra astate =
+    match astate with
+    | NonBottom (counts : Counts.t) when counts.held > 0 && not (List.is_empty extra) ->
+        let ids = List.dedup_and_sort (extra @ counts.ids) ~compare:Fieldname.compare in
+        if List.length ids > max then astate else NonBottom {counts with ids}
+    | _ ->
+        astate
+
+
+  let held_identified = function
+    | NonBottom {Counts.held; ids} when held < max && Int.equal held (List.length ids) ->
+        Some ids
+    | NonBottom _ | Bottom ->
+        None
+
+
+  let all_held_identified = function
+    | NonBottom {Counts.held; ids} ->
+        held <= List.length ids
+    | Bottom ->
+        true
 end
 
 module ThreadsDomain = struct
@@ -696,6 +853,23 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** The coroutine mutexes, by the field of the receiver holding each, that the procedure may unlock
+    where it does not hold them: another procedure's hold of such a mutex is not retained. Top when
+    it may unlock one it does not name. *)
+module UnheldUnlocks = struct
+  open AbstractDomain.Types
+  module Fields = AbstractDomain.FiniteSet (Fieldname)
+  include AbstractDomain.TopLifted (Fields)
+
+  let empty = NonTop Fields.empty
+
+  let is_empty = function NonTop fields -> Fields.is_empty fields | Top -> false
+
+  let mem field = function NonTop fields -> Fields.mem field fields | Top -> true
+
+  let add field = function NonTop fields -> NonTop (Fields.add field fields) | Top -> Top
+end
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -706,7 +880,8 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; unheld_unlocks: UnheldUnlocks.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -720,6 +895,7 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let unheld_unlocks = UnheldUnlocks.empty in
   { threads
   ; locks
   ; never_returns
@@ -729,7 +905,8 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; unheld_unlocks }
 
 
 type summary =
@@ -743,7 +920,8 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; unheld_unlocks: UnheldUnlocks.t }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -756,7 +934,8 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; unheld_unlocks= UnheldUnlocks.empty }
 
 
 let pp_summary fmt
@@ -770,7 +949,8 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; unheld_unlocks } =
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -784,7 +964,9 @@ let pp_summary fmt
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses AccessDomain.pp global_accesses OwnershipAbstractValue.pp return_ownership Attribute.pp
     return_attribute (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes
-    TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    TouchesLocks.pp touches_locks UsesLocks.pp uses_locks ;
+  if not (UnheldUnlocks.is_empty unheld_unlocks) then
+    F.fprintf fmt "UnheldUnlocks: %a @\n" UnheldUnlocks.pp unheld_unlocks
 
 
 let pp fmt
@@ -797,7 +979,8 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; unheld_unlocks } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
@@ -805,11 +988,11 @@ let pp fmt
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a, UnheldUnlocks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses AccessDomain.pp global_accesses OwnershipDomain.pp ownership AttributeMapDomain.pp
     attribute_map ReturnAliasDomain.pp return_alias TouchesLocks.pp touches_locks UsesLocks.pp
-    uses_locks
+    uses_locks UnheldUnlocks.pp unheld_unlocks
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -832,7 +1015,8 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; unheld_unlocks } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
@@ -888,7 +1072,7 @@ let astate_to_summary proc_desc formals
        type whose destructor unlocks is exactly the case where the effect is real and the procedure
        that scoped it must not be treated as lock-free. Positive lock-use evidence must also survive
        so that the caller retains the concurrent context established by that operation. *)
-    {empty_summary with locks; touches_locks; uses_locks}
+    {empty_summary with locks; touches_locks; uses_locks; unheld_unlocks}
   else
     { threads
     ; locks
@@ -900,7 +1084,8 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; unheld_unlocks }
 
 
 let add_access ?(record_whole_global = fun ~is_write:_ _ -> true) tenv formals loc ~is_write
@@ -1020,7 +1205,8 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; unheld_unlocks= UnheldUnlocks.empty }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
@@ -1060,27 +1246,46 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
 
 let mark_touches_locks (astate : t) = {astate with touches_locks= true}
 
-let acquire_lock (astate : t) =
+let acquire_lock_id id (astate : t) =
   { astate with
-    locks= LockDomain.acquire_lock astate.locks
+    locks= LockDomain.acquire_lock_id id astate.locks
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; uses_locks= true }
 
 
-let release_lock ~only_acquired (astate : t) =
+let release_lock_id ?(coroutine_mutex = false) ~only_acquired id (astate : t) =
   let locks =
-    if only_acquired then LockDomain.release_acquired_lock astate.locks
-    else LockDomain.release_lock astate.locks
+    if only_acquired then LockDomain.release_acquired_lock_id id astate.locks
+    else LockDomain.release_lock_id id astate.locks
   in
   let attribute_map =
     AttributeMapDomain.forget_lock_held ~before:astate.locks ~after:locks astate.attribute_map
+  in
+  let unheld_unlocks =
+    match id with
+    | Some id
+      when (not only_acquired)
+           && not (List.mem (LockDomain.ids astate.locks) id ~equal:Fieldname.equal) ->
+        UnheldUnlocks.add id astate.unheld_unlocks
+    | None
+      when coroutine_mutex && (not only_acquired) && LockDomain.all_held_identified astate.locks ->
+        (* an unlock of a mutex that is not traced, with no untraced lock held that it could be the
+           release of: it may release any mutex, held by anybody *)
+        UnheldUnlocks.top
+    | _ ->
+        astate.unheld_unlocks
   in
   { astate with
     locks
   ; threads= ThreadsDomain.update_for_lock_use astate.threads
   ; attribute_map
-  ; uses_locks= true }
+  ; uses_locks= true
+  ; unheld_unlocks }
 
+
+let acquire_lock astate = acquire_lock_id None astate
+
+let release_lock ~only_acquired astate = release_lock_id ~only_acquired None astate
 
 let add_lock_attribute attribute ret_access_exp (astate : t) =
   { astate with
