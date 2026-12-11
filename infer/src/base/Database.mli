@@ -39,6 +39,10 @@ val ensure_database_connection : location -> id -> unit
 val db_close : unit -> unit
 (** close the current connection to the database *)
 
+val on_close_database : id -> f:(Sqlite3.db -> unit) -> unit
+(** run [f] on the current connection to the database when it is closed, eg to finalize statements
+    prepared on it outside of [register_statement] *)
+
 type registered_stmt
 
 val register_statement : id -> ('a, unit, string, registered_stmt) Base.format4 -> 'a

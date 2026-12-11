@@ -1,0 +1,1 @@
+build_systems/reactive_recapture/recaptured/caller.c, control_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

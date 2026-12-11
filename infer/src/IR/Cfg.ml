@@ -71,7 +71,7 @@ let store source_file cfg =
         (attributes.is_defined && Language.equal (Procname.get_language pname) Clang)
         (check_stored_definition attributes')
     in
-    Attributes.store ?check_stored_definition
+    Attributes.store ?check_stored_definition ~captured_in:source_file
       ~proc_desc:(Option.some_if attributes.is_defined proc_desc)
       attributes' ~analysis:false
   in

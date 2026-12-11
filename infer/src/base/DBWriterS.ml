@@ -8,6 +8,16 @@
 
 open! IStd
 
+(** What a capture writing a procedure tells about the row already stored under the same name. *)
+type stored_inspector =
+  { source_file: Sqlite3.Data.t  (** the file being captured *)
+  ; check_definition: bool
+        (** whether [inspect] has a check to run on a stored definition (see [replace_attributes])
+        *)
+  ; inspect: Sqlite3.Data.t -> defined:bool -> Sqlite3.Data.t option
+        (** decodes the stored attributes, runs the check on them if they come with a CFG, and
+            returns the file whose capture stored them if they are located in that file *) }
+
 module type S = sig
   val add_source_file :
        source_file:Sqlite3.Data.t
@@ -36,15 +46,19 @@ module type S = sig
   val merge_summaries : infer_outs:string list -> unit
 
   val replace_attributes :
-       check_stored_definition:(Sqlite3.Data.t -> unit) option
+       stored:stored_inspector option
     -> proc_uid:string
     -> proc_attributes:Sqlite3.Data.t
     -> cfg:Sqlite3.Data.t
     -> callees:Sqlite3.Data.t
     -> analysis:bool
     -> unit
-  (** [check_stored_definition] receives the attributes of the procedure already stored with a CFG
-      under [proc_uid], if any, before the row is replaced *)
+  (** Of two rows for [proc_uid], one with a CFG is kept over one without, else the one whose
+      attributes sort last: a deterministic pick among the files of a capture that define the
+      procedure. [stored] receives the row already stored, if any, before it is replaced. In a run
+      capturing again into the results of an earlier one, a row that run stored in a file this run
+      captures again is retired instead, and a definition losing to one in a file this run has not
+      captured yet is kept aside until it does. *)
 
   val shrink_analysis_db : unit -> unit
   (** Delete all analysis summaries (by overwriting with [NULL]) and [VACUUM]ing. *)

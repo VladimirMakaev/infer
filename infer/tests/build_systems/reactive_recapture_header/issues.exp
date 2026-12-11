@@ -1,0 +1,1 @@
+build_systems/reactive_recapture_header/shared.h, duplicate, 9, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

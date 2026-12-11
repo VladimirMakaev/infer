@@ -995,8 +995,7 @@ end
     only declared, so calls to it become calls to an unknown procedure; one whose attributes do not
     fit has no row to write at all, since that column is NOT NULL; callees that do not fit are
     stored as none. Only the outcome that took effect is logged. *)
-let replace_attributes_degrading ~check_stored_definition ~proc_desc (attr : ProcAttributes.t)
-    ~analysis =
+let replace_attributes_degrading ~stored ~proc_desc (attr : ProcAttributes.t) ~analysis =
   let pname = attr.proc_name in
   let too_big what size =
     L.internal_error "Serialising the %s of %a needs %d bytes, over the %d byte limit; %s@\n" what
@@ -1025,8 +1024,8 @@ let replace_attributes_degrading ~check_stored_definition ~proc_desc (attr : Pro
             too_big "callees" size "storing none" ;
             Procname.SQLiteList.serialize []
       in
-      DBWriter.replace_attributes ~check_stored_definition ~proc_uid:(Procname.to_unique_id pname)
-        ~proc_attributes ~cfg ~callees ~analysis
+      DBWriter.replace_attributes ~stored ~proc_uid:(Procname.to_unique_id pname) ~proc_attributes
+        ~cfg ~callees ~analysis
 
 
 let load_uid_ =
@@ -1153,8 +1152,7 @@ let mark_if_unchanged ~old_pdesc ~new_pdesc =
   in
   if not (Bool.equal new_attrs.changed changed) then (
     new_attrs.changed <- changed ;
-    replace_attributes_degrading ~check_stored_definition:None ~proc_desc:(Some new_pdesc) new_attrs
-      ~analysis:true )
+    replace_attributes_degrading ~stored:None ~proc_desc:(Some new_pdesc) new_attrs ~analysis:true )
 
 
 module Loop = struct

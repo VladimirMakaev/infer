@@ -11,12 +11,15 @@ open! IStd
 
 val store :
      ?check_stored_definition:(ProcAttributes.t -> unit)
+  -> ?captured_in:SourceFile.t
   -> proc_desc:Procdesc.t option
   -> ProcAttributes.t
   -> analysis:bool
   -> unit
 (** Save .attr file for the procedure into the attributes database. [check_stored_definition]
-    receives the attributes of the procedure already stored with a CFG under the same name. *)
+    receives the attributes of the procedure already stored with a CFG under the same name.
+    [captured_in] is the file whose capture stores the procedure, for the rules of a capture into
+    the results of an earlier one; see [DBWriter.replace_attributes]. *)
 
 val load : Procname.t -> ProcAttributes.t option
 (** Load the attributes for the procedure from the attributes database. *)

@@ -53,7 +53,7 @@ let load, clear_cache, store, set_lru_limit =
           some )
   in
   let clear_cache () = Cache.clear cache in
-  let store ?check_stored_definition ~proc_desc (attr : ProcAttributes.t) ~analysis =
+  let store ?check_stored_definition ?captured_in ~proc_desc (attr : ProcAttributes.t) ~analysis =
     if attr.is_defined && Option.is_none proc_desc then
       Logging.die InternalError "Was given DEFINED procedure without procdesc: %a@."
         ProcAttributes.pp attr ;
@@ -61,11 +61,19 @@ let load, clear_cache, store, set_lru_limit =
       Logging.die InternalError
         "Was given UNDEFINED procedure WITH procdesc:@\nAttributes:%a@\nProcdesc:%a@."
         ProcAttributes.pp attr (Pp.option Procdesc.pp_signature) proc_desc ;
-    let check_stored_definition =
-      Option.map check_stored_definition ~f:(fun check stored ->
-          check (ProcAttributes.SQLite.deserialize stored) )
+    let stored =
+      Option.map captured_in ~f:(fun source_file ->
+          { DBWriterS.source_file= SourceFile.SQLite.serialize source_file
+          ; check_definition= Option.is_some check_stored_definition
+          ; inspect=
+              (fun stored ~defined ->
+                let stored = ProcAttributes.SQLite.deserialize stored in
+                if defined then Option.iter check_stored_definition ~f:(fun check -> check stored) ;
+                Option.some_if
+                  (SourceFile.equal stored.loc.file stored.translation_unit)
+                  (SourceFile.SQLite.serialize stored.translation_unit) ) } )
     in
-    Procdesc.replace_attributes_degrading ~check_stored_definition ~proc_desc attr ~analysis ;
+    Procdesc.replace_attributes_degrading ~stored ~proc_desc attr ~analysis ;
     Cache.remove cache attr.proc_name
   in
   let set_lru_limit ~lru_limit = Cache.set_lru_mode cache ~lru_limit in

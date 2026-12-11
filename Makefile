@@ -51,6 +51,9 @@ BUILD_SYSTEMS_TESTS += \
   pulse_shared_ptr_untranslated_std \
   pulse_taint_policy_as_issue_type \
   reactive \
+  reactive_recapture \
+  reactive_recapture_header \
+  reactive_recapture_move \
   replay_scheduler \
   results_xml \
   tracebugs \

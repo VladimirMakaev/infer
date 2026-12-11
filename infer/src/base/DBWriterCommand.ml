@@ -11,6 +11,229 @@ module F = Format
 
 let store_sql_time = ref ExecutionDuration.zero
 
+(** Capturing into the results of an earlier run, that is in a run that cleared the freshness of
+    every file while procedures were stored: [written] holds the procedures whose row this run
+    wrote, and [deferred] the best definition of a procedure this run captured that lost to a row
+    which the earlier run stored in a file this run has not captured again yet, with that file. A
+    fresh capture has neither table and keeps the plain tie-break of [replace_attributes]. *)
+module Recapture = struct
+  let written = "recapture_written_procedures"
+
+  let deferred = "recapture_deferred_procedures"
+
+  (* whether the tables exist, per process, until the database is closed *)
+  let active = ref None
+
+  (* the statements on the tables, prepared once they are known to exist *)
+  let statements = Hashtbl.create (module String)
+
+  let statement db sql =
+    if Hashtbl.is_empty statements then
+      Database.on_close_database CaptureDatabase ~f:(fun db ->
+          Hashtbl.iter statements ~f:(fun stmt -> SqliteUtils.finalize db ~log:"recapture" stmt) ;
+          Hashtbl.clear statements ;
+          active := None ) ;
+    Hashtbl.find_or_add statements sql ~default:(fun () -> Sqlite3.prepare db sql)
+
+
+  (* run [sql] with [args] bound in order, [f] folding the rows *)
+  let query db ~log sql args ~f =
+    let stmt = statement db sql in
+    List.iteri args ~f:(fun i arg ->
+        Sqlite3.bind stmt (i + 1) arg |> SqliteUtils.check_result_code db ~log:(log ^ " bind") ) ;
+    let rows = SqliteUtils.result_fold_rows ~finalize:false db ~log stmt ~init:[] ~f in
+    Sqlite3.reset stmt |> SqliteUtils.check_result_code db ~log:(log ^ " reset") ;
+    Sqlite3.clear_bindings stmt |> SqliteUtils.check_result_code db ~log:(log ^ " clear") ;
+    rows
+
+
+  let exists db ~log sql args =
+    not (List.is_empty (query db ~log sql args ~f:(fun acc _ -> () :: acc)))
+
+
+  let exec db ~log sql args = ignore (query db ~log sql args ~f:(fun acc _ -> acc))
+
+  let is_active db =
+    match !active with
+    | Some is_active ->
+        is_active
+    | None ->
+        let is_active =
+          exists db ~log:"recapture tables"
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1"
+            [Sqlite3.Data.TEXT written]
+        in
+        active := Some is_active ;
+        is_active
+
+
+  (** At the start of a run that marks every file stale: a run capturing again into stored
+      procedures starts with empty tables, any other one drops them. *)
+  let start_run db =
+    let recapture = exists db ~log:"stored procedures" "SELECT 1 FROM procedures LIMIT 1" [] in
+    let exec_ddl stmt = SqliteUtils.exec db ~log:"recapture tables" ~stmt in
+    if recapture then (
+      exec_ddl
+        (Printf.sprintf "CREATE TABLE IF NOT EXISTS %s (proc_uid TEXT PRIMARY KEY NOT NULL)" written) ;
+      exec_ddl
+        (Printf.sprintf
+           "CREATE TABLE IF NOT EXISTS %s (proc_uid TEXT PRIMARY KEY NOT NULL, proc_attributes \
+            BLOB NOT NULL, cfg BLOB, callees BLOB NOT NULL, blocked_by NOT NULL)"
+           deferred ) ;
+      exec_ddl ("DELETE FROM " ^ written) ;
+      exec_ddl ("DELETE FROM " ^ deferred) )
+    else (
+      exec_ddl ("DROP TABLE IF EXISTS " ^ written) ;
+      exec_ddl ("DROP TABLE IF EXISTS " ^ deferred) ) ;
+    active := Some recapture
+
+
+  type row =
+    {uid: Sqlite3.Data.t; attributes: Sqlite3.Data.t; cfg: Sqlite3.Data.t; callees: Sqlite3.Data.t}
+
+  let has_cfg = function Sqlite3.Data.NULL -> false | _ -> true
+
+  let text = function Sqlite3.Data.BLOB s | Sqlite3.Data.TEXT s -> s | _ -> ""
+
+  (* the tie-break of [replace_attributes]: whether [kept] stays against [other] *)
+  let keeps ~kept ~other =
+    (has_cfg kept.cfg && not (has_cfg other.cfg))
+    || Bool.equal (has_cfg kept.cfg) (has_cfg other.cfg)
+       && String.(text other.attributes < text kept.attributes)
+
+
+  let record db uid =
+    exec db ~log:"recapture record" ("INSERT OR IGNORE INTO " ^ written ^ " VALUES (?1)") [uid]
+
+
+  let replace db row =
+    exec db ~log:"recapture replace" "INSERT OR REPLACE INTO procedures VALUES (?1, ?2, ?3, ?4)"
+      [row.uid; row.attributes; row.cfg; row.callees] ;
+    record db row.uid
+
+
+  (* the plain tie-break, against a row of this run *)
+  let compete db row =
+    exec db ~log:"recapture compete"
+      {|INSERT OR REPLACE INTO procedures SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS
+        (SELECT 1 FROM procedures WHERE proc_uid = ?1 AND ((?3 IS NOT NULL) < (cfg IS NOT NULL)
+         OR ((?3 IS NOT NULL) = (cfg IS NOT NULL) AND ?2 < proc_attributes)))|}
+      [row.uid; row.attributes; row.cfg; row.callees] ;
+    if Sqlite3.changes db > 0 then record db row.uid
+
+
+  let deferred_row db uid =
+    query db ~log:"recapture deferred"
+      ("SELECT proc_attributes, cfg, callees FROM " ^ deferred ^ " WHERE proc_uid = ?1")
+      [uid]
+      ~f:(fun acc stmt ->
+        { uid
+        ; attributes= Sqlite3.column stmt 0
+        ; cfg= Sqlite3.column stmt 1
+        ; callees= Sqlite3.column stmt 2 }
+        :: acc )
+    |> List.hd
+
+
+  let undefer db uid =
+    exec db ~log:"recapture undefer" ("DELETE FROM " ^ deferred ^ " WHERE proc_uid = ?1") [uid]
+
+
+  let defer db row ~blocked_by =
+    exec db ~log:"recapture defer"
+      ("INSERT OR REPLACE INTO " ^ deferred ^ " VALUES (?1, ?2, ?3, ?4, ?5)")
+      [row.uid; row.attributes; row.cfg; row.callees; blocked_by]
+
+
+  (** Store [row], captured in [stored.source_file], in a run capturing again into stored
+      procedures. *)
+  let replace_attributes db (stored : DBWriterS.stored_inspector option) row =
+    let current =
+      query db ~log:"recapture stored"
+        ( "SELECT p.proc_attributes, p.cfg, w.proc_uid IS NOT NULL FROM procedures AS p LEFT JOIN "
+        ^ written ^ " AS w ON w.proc_uid = p.proc_uid WHERE p.proc_uid = ?1" )
+        [row.uid]
+        ~f:(fun acc stmt ->
+          let old = {row with attributes= Sqlite3.column stmt 0; cfg= Sqlite3.column stmt 1} in
+          ( old
+          , match Sqlite3.column stmt 2 with
+            | Sqlite3.Data.INT n ->
+                not (Int64.equal n Int64.zero)
+            | _ ->
+                false )
+          :: acc )
+      |> List.hd
+    in
+    (* decodes the stored row once: runs the check on a definition and returns its own file *)
+    let inspect old ~owner_needed =
+      Option.bind stored ~f:(fun {DBWriterS.inspect; check_definition; _} ->
+          let defined = check_definition && has_cfg old.cfg in
+          if owner_needed || defined then inspect old.attributes ~defined else None )
+    in
+    match current with
+    | None ->
+        replace db row
+    | Some (old, true) ->
+        (* this run's row: the plain tie-break *)
+        ignore (inspect old ~owner_needed:false) ;
+        compete db row
+    | Some (old, false) -> (
+        (* the earlier run's row, and this run's best definition so far *)
+        let best =
+          match deferred_row db row.uid with
+          | Some other when keeps ~kept:other ~other:row ->
+              other
+          | _ ->
+              row
+        in
+        match (inspect old ~owner_needed:true, stored) with
+        | Some owner, Some {DBWriterS.source_file; _}
+          when String.equal (text owner) (text source_file)
+               || exists db ~log:"recapture fresh"
+                    "SELECT 1 FROM source_files WHERE source_file = ?1 AND freshly_captured = 1"
+                    [owner] ->
+            (* stored by the earlier capture of a file that this run captures again: retired *)
+            replace db best ;
+            undefer db row.uid
+        | Some owner, _ when keeps ~kept:old ~other:best ->
+            (* stored in a file that this run may still capture again *)
+            defer db best ~blocked_by:owner
+        | Some _, _ ->
+            replace db best ;
+            undefer db row.uid
+        | None, _ ->
+            (* located in another file, eg a header that other files define it in too *)
+            compete db row )
+
+
+  (** [source_file] starts being captured in this run: the definitions deferred behind the rows its
+      earlier capture stored take their place, or compete with the rows of this run. *)
+  let promote db ~source_file =
+    let blocked =
+      query db ~log:"recapture blocked"
+        ( "SELECT proc_uid, proc_attributes, cfg, callees FROM " ^ deferred
+        ^ " WHERE blocked_by = ?1" )
+        [source_file]
+        ~f:(fun acc stmt ->
+          { uid= Sqlite3.column stmt 0
+          ; attributes= Sqlite3.column stmt 1
+          ; cfg= Sqlite3.column stmt 2
+          ; callees= Sqlite3.column stmt 3 }
+          :: acc )
+    in
+    if not (List.is_empty blocked) then (
+      exec db ~log:"recapture unblock"
+        ("DELETE FROM " ^ deferred ^ " WHERE blocked_by = ?1")
+        [source_file] ;
+      List.iter blocked ~f:(fun row ->
+          if
+            exists db ~log:"recapture written"
+              ("SELECT 1 FROM " ^ written ^ " WHERE proc_uid = ?1")
+              [row.uid]
+          then compete db row
+          else replace db row ) )
+end
+
 module Implementation : DBWriterS.S = struct
   let add_source_file =
     let source_file_store_statement =
@@ -20,7 +243,7 @@ module Implementation : DBWriterS.S = struct
           VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target)
         |}
     in
-    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
+    let store ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target =
       Database.with_registered_statement source_file_store_statement ~f:(fun db store_stmt ->
           Sqlite3.bind store_stmt 1 source_file
           (* :source *)
@@ -44,6 +267,14 @@ module Implementation : DBWriterS.S = struct
           (* :target *)
           |> SqliteUtils.check_result_code db ~log:"store bind target" ;
           SqliteUtils.result_unit ~finalize:false ~log:"Cfg.store" db store_stmt )
+    in
+    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
+      let db = Database.get_database CaptureDatabase in
+      if Recapture.is_active db then
+        SqliteUtils.transaction ~immediate:true db ~f:(fun () ->
+            Recapture.promote db ~source_file ;
+            store ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target )
+      else store ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target
 
 
   let canonicalize () =
@@ -95,8 +326,9 @@ module Implementation : DBWriterS.S = struct
 
 
   let mark_all_source_files_stale () =
-    Database.get_database CaptureDatabase
-    |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
+    let db = Database.get_database CaptureDatabase in
+    SqliteUtils.exec db ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale" ;
+    Recapture.start_run db
 
 
   let merge_procedures_table ~db ~to_db ~db_file =
@@ -284,31 +516,45 @@ module Implementation : DBWriterS.S = struct
     in
     let select_definition_statement_adb = select_definition_statement AnalysisDatabase in
     let select_definition_statement_cdb = select_definition_statement CaptureDatabase in
-    fun ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
-      Option.iter check_stored_definition ~f:(fun check ->
-          let stmt =
-            if analysis then select_definition_statement_adb else select_definition_statement_cdb
-          in
-          Database.with_registered_statement stmt ~f:(fun db select_stmt ->
-              Sqlite3.bind select_stmt 1 (Sqlite3.Data.TEXT proc_uid)
-              |> SqliteUtils.check_result_code db ~log:"select definition bind proc_uid" ;
-              SqliteUtils.result_single_column_option ~finalize:false ~log:"select definition" db
-                select_stmt )
-          |> Option.iter ~f:check ) ;
-      let run_query stmt =
-        Database.with_registered_statement stmt ~f:(fun db replace_stmt ->
-            Sqlite3.bind replace_stmt 1 (* :proc_uid *) (Sqlite3.Data.TEXT proc_uid)
-            |> SqliteUtils.check_result_code db ~log:"replace bind proc_uid" ;
-            Sqlite3.bind replace_stmt 2 (* :pattr *) proc_attributes
-            |> SqliteUtils.check_result_code db ~log:"replace bind proc proc_attributes" ;
-            Sqlite3.bind replace_stmt 3 (* :cfg *) cfg
-            |> SqliteUtils.check_result_code db ~log:"replace bind cfg" ;
-            Sqlite3.bind replace_stmt 4 (* :callees *) callees
-            |> SqliteUtils.check_result_code db ~log:"replace bind callees" ;
-            SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
+    fun ~stored ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
+      let recapture_db =
+        if analysis then None
+        else
+          let db = Database.get_database CaptureDatabase in
+          Option.some_if (Recapture.is_active db) db
       in
-      if analysis then run_query attribute_replace_statement_adb
-      else run_query attribute_replace_statement_cdb
+      match recapture_db with
+      | Some db ->
+          SqliteUtils.transaction ~immediate:true db ~f:(fun () ->
+              Recapture.replace_attributes db stored
+                {uid= Sqlite3.Data.TEXT proc_uid; attributes= proc_attributes; cfg; callees} )
+      | None ->
+          Option.iter stored ~f:(fun {DBWriterS.check_definition; inspect; _} ->
+              if check_definition then
+                let stmt =
+                  if analysis then select_definition_statement_adb
+                  else select_definition_statement_cdb
+                in
+                Database.with_registered_statement stmt ~f:(fun db select_stmt ->
+                    Sqlite3.bind select_stmt 1 (Sqlite3.Data.TEXT proc_uid)
+                    |> SqliteUtils.check_result_code db ~log:"select definition bind proc_uid" ;
+                    SqliteUtils.result_single_column_option ~finalize:false ~log:"select definition"
+                      db select_stmt )
+                |> Option.iter ~f:(fun attributes -> ignore (inspect attributes ~defined:true)) ) ;
+          let run_query stmt =
+            Database.with_registered_statement stmt ~f:(fun db replace_stmt ->
+                Sqlite3.bind replace_stmt 1 (* :proc_uid *) (Sqlite3.Data.TEXT proc_uid)
+                |> SqliteUtils.check_result_code db ~log:"replace bind proc_uid" ;
+                Sqlite3.bind replace_stmt 2 (* :pattr *) proc_attributes
+                |> SqliteUtils.check_result_code db ~log:"replace bind proc proc_attributes" ;
+                Sqlite3.bind replace_stmt 3 (* :cfg *) cfg
+                |> SqliteUtils.check_result_code db ~log:"replace bind cfg" ;
+                Sqlite3.bind replace_stmt 4 (* :callees *) callees
+                |> SqliteUtils.check_result_code db ~log:"replace bind callees" ;
+                SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
+          in
+          if analysis then run_query attribute_replace_statement_adb
+          else run_query attribute_replace_statement_cdb
 
 
   (** drop everything except reports *)
@@ -513,7 +759,7 @@ type t =
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
       ; analysis: bool
-      ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
+      ; stored: DBWriterS.stored_inspector option }
   | ShrinkAnalysisDB
   | Start
   | StoreIssueLog of {checker: string; source_file: Sqlite3.Data.t; issue_log: Sqlite3.Data.t}
@@ -588,10 +834,8 @@ let perform = function
       Implementation.merge_captures ~root ~infer_deps_file
   | MergeSummaries {infer_outs} ->
       Implementation.merge_summaries ~infer_outs
-  | ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition}
-    ->
-      Implementation.replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg
-        ~callees ~analysis
+  | ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; stored} ->
+      Implementation.replace_attributes ~stored ~proc_uid ~proc_attributes ~cfg ~callees ~analysis
   | ShrinkAnalysisDB ->
       Implementation.shrink_analysis_db ()
   | Start ->

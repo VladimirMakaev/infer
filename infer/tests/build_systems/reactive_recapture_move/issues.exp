@@ -1,0 +1,2 @@
+build_systems/reactive_recapture_move/moving/destination.c, caller_bad, 0, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `moved`,is assigned to the null pointer,returned,return from call to `moved`,invalid access occurs here]
+build_systems/reactive_recapture_move/moving/owner.c, control_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
