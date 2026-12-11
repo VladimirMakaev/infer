@@ -27,6 +27,8 @@ module Access : sig
   val pp : F.formatter -> t -> unit
 
   val get_access_exp : t -> AccessExpression.t
+
+  val is_write : t -> bool
 end
 
 (** Overapproximation of the effect on the locks held on entry: how many of them have been released,
@@ -176,6 +178,55 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+(** What a value holds of one of the procedure's formals: the formal itself, an object of class
+    [cls] whose field [field] keeps it, or, when [in_thread], a [java.lang.Thread] built to run such
+    a value *)
+module HoldFact : sig
+  type via = Is | Keeps of {cls: Typ.Name.t; field: Fieldname.t} [@@deriving compare, equal]
+
+  type t = {formal: int; via: via; in_thread: bool} [@@deriving compare, equal]
+
+  val pp : F.formatter -> t -> unit
+end
+
+module HoldFacts : AbstractDomain.FiniteSetS with type elt = HoldFact.t
+
+(** what each local value may hold of the formals *)
+module Holds : AbstractDomain.MapS with type key = AccessExpression.t and type value = HoldFacts.t
+
+(** [(i, f)]: the constructor stores its formal [i] into the field [f] of the new object on every
+    path *)
+module Retained : AbstractDomain.InvertedSetS with type elt = int * Fieldname.t
+
+(** the fields of an object that another thread may read and write once the object reaches it: every
+    field, or those that the code given to that thread touches *)
+module Reach : sig
+  type t = Every | Touched of {reads: Fieldname.Set.t; writes: Fieldname.Set.t}
+
+  include AbstractDomain.S with type t := t
+
+  val nothing : t
+
+  val add : is_write:bool -> Fieldname.t -> t -> t
+end
+
+(** for each formal, by index, the fields that other threads may reach *)
+module Released : AbstractDomain.MapS with type key = int and type value = Reach.t
+
+(** a hand-off that the procedure can still wait for, by joining the started [Thread] or getting the
+    [Future] of a submitted task, or one that it cannot *)
+module HandOff : sig
+  type t = Joinable of AccessExpression.t | Unjoinable
+end
+
+(** what each hand-off not waited for yet released of the formals *)
+module HandOffs : AbstractDomain.MapS with type key = HandOff.t and type value = Released.t
+
+module Classes : AbstractDomain.FiniteSetS with type elt = Typ.Name.t
+
+(** the classes that each local may have been constructed with in this procedure *)
+module Allocated : AbstractDomain.MapS with type key = AccessExpression.t and type value = Classes.t
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -188,7 +239,12 @@ type t =
         (** map of access paths to attributes such as owned, functional, ... *)
   ; return_alias: ReturnAliasDomain.t  (** what the procedure returns, if it is an access path *)
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; holds: Holds.t  (** empty unless the procedure is in Java *)
+  ; retained: Retained.t
+  ; hand_offs: HandOffs.t
+  ; joined: Released.t  (** what the joins of this procedure ended *)
+  ; allocated: Allocated.t }
 
 include AbstractDomain.S with type t := t
 
@@ -210,7 +266,15 @@ type summary =
         (** access expression over the formals or globals whose value is returned *)
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; retains: (int * Fieldname.t) list
+        (** what a constructor stores of its formals, see [Retained] *)
+  ; returns: HoldFact.t list  (** what the returned value may hold of the formals *)
+  ; released: (int * Reach.t) list
+        (** per formal, the fields that the procedure's hand-offs left reachable by other threads *)
+  ; released_if_thrown: (int * Reach.t) list
+        (** per formal, the fields released by hand-offs that a join of the procedure ended: other
+            threads may still reach them when the procedure throws *) }
 
 val empty_summary : summary
 
@@ -261,3 +325,31 @@ val lock_if_true : guard:bool -> HilExp.access_expression -> t -> t
 val lock_if_zero : HilExp.access_expression -> t -> t
 
 val branch_never_returns : unit -> t
+
+val facts_of : Holds.t -> HilExp.t -> HoldFacts.t
+
+val assign_holds : HilExp.access_expression -> HilExp.t -> t -> t
+(** a local takes what the assigned value holds, and a joinable hand-off moves with its handle *)
+
+val add_holds : HilExp.access_expression -> HoldFacts.t -> t -> t
+
+val retain : int -> Fieldname.t -> t -> t
+(** the constructor stores its formal of the given index into the given field of the new object *)
+
+val hand_off : HandOff.t -> Released.t -> t -> t
+(** the fields of the formals in [Released.t] now reach another thread: an access to one of them
+    that conflicts with what that thread does is no longer covered by ownership *)
+
+val end_hand_off : HilExp.access_expression -> t -> t
+(** the thread or task behind the handle has finished, so what its hand-off released is owned again
+*)
+
+val add_joined : Released.t -> t -> t
+(** a callee's join ended these hand-offs: they still run if the join throws out of this procedure
+    as well *)
+
+val allocate : HilExp.access_expression -> Typ.Name.t -> t -> t
+(** the local holds an object constructed with the given class *)
+
+val allocated_classes : t -> HilExp.t -> Typ.Name.t list option
+(** the classes the value may have been constructed with here; [None] when not known *)

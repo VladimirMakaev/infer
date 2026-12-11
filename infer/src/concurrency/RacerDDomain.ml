@@ -73,7 +73,13 @@ let rec should_keep_exp ?(through_deref = false) formals (exp : AccessExpression
   | Base (LogicalVar _, _) ->
       false
   | Base (((ProgramVar pvar as var), _) as base) ->
-      Var.appears_in_source_code var
+      (* the methods that the Java frontend generates for a lambda name their formals like bytecode
+         temporaries *)
+      ( Var.appears_in_source_code var
+      || FormalMap.is_formal base formals
+         && Option.exists
+              (Pvar.get_declaring_function pvar)
+              ~f:RacerDModels.is_generated_for_java_lambda )
       && (not (Pvar.is_static_local pvar))
       && ((not (Pvar.is_thread_local pvar)) || through_deref)
       && (Pvar.is_global pvar || FormalMap.is_formal base formals)
@@ -486,10 +492,17 @@ module AccessSnapshot = struct
     map snapshot ~f:(fun elem -> {elem with lock; thread; ownership_precondition})
 
 
-  let integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite threads locks
-      actuals_array actuals_ownership snapshot =
+  (** [is_released access]: [access] is to a field of the caller's formal that another thread may
+      reach, so the caller's ownership of that formal no longer covers it *)
+  let integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock ~is_released callsite
+      threads locks actuals_array actuals_ownership snapshot =
     subst_actuals_into_formals callee_formals actuals_array snapshot
     |> Option.map ~f:(update_callee_access ~callee_uses_lock threads locks actuals_ownership)
+    |> Option.map ~f:(fun snapshot ->
+        if is_released snapshot.elem.access then
+          map snapshot ~f:(fun elem ->
+              {elem with ownership_precondition= OwnershipAbstractValue.Unowned} )
+        else snapshot )
     |> Option.map ~f:(fun snapshot -> with_callsite snapshot callsite)
     |> Option.bind ~f:(filter caller_formals)
 
@@ -681,6 +694,123 @@ module TouchesLocks = AbstractDomain.BooleanOr
     survives balanced acquisition/release pairs and is propagated through callees. *)
 module UsesLocks = AbstractDomain.BooleanOr
 
+(** What a value holds of one of the procedure's formals: the formal itself, an object of class
+    [cls] whose field [field] keeps it, or, when [in_thread], a [java.lang.Thread] built to run such
+    a value. A constructor keeps an argument only when it stores it into a field of the new object;
+    this is how a lambda or method reference capturing [this], or an inner class instance, holds
+    [this]. *)
+module HoldFact = struct
+  type via = Is | Keeps of {cls: Typ.Name.t; field: Fieldname.t} [@@deriving compare, equal]
+
+  type t = {formal: int; via: via; in_thread: bool} [@@deriving compare, equal]
+
+  let pp_via fmt = function
+    | Is ->
+        F.pp_print_string fmt "itself"
+    | Keeps {cls; field} ->
+        F.fprintf fmt "%a.%a" Typ.Name.pp cls Fieldname.pp field
+
+
+  let pp fmt {formal; via; in_thread} =
+    F.fprintf fmt "formal %d %a%s" formal pp_via via (if in_thread then " in a thread" else "")
+end
+
+module HoldFacts = AbstractDomain.FiniteSet (HoldFact)
+
+(** what each local value may hold of the formals *)
+module Holds = AbstractDomain.Map (AccessExpression) (HoldFacts)
+
+(** [(i, f)]: the constructor stores its formal [i] into the field [f] of the new object on every
+    path *)
+module Retained = AbstractDomain.InvertedSet (struct
+  type t = int * Fieldname.t [@@deriving compare]
+
+  let pp fmt (index, field) = F.fprintf fmt "formal %d in %a" index Fieldname.pp field
+end)
+
+(** The fields of an object that another thread may read and write once the object reaches it: every
+    field, or those that the code given to that thread touches. *)
+module Reach = struct
+  type t = Every | Touched of {reads: Fieldname.Set.t; writes: Fieldname.Set.t}
+
+  let nothing = Touched {reads= Fieldname.Set.empty; writes= Fieldname.Set.empty}
+
+  let leq ~lhs ~rhs =
+    match (lhs, rhs) with
+    | _, Every ->
+        true
+    | Every, Touched _ ->
+        false
+    | Touched lhs, Touched rhs ->
+        Fieldname.Set.subset lhs.reads rhs.reads && Fieldname.Set.subset lhs.writes rhs.writes
+
+
+  let join reach1 reach2 =
+    match (reach1, reach2) with
+    | Every, _ | _, Every ->
+        Every
+    | Touched reach1, Touched reach2 ->
+        Touched
+          { reads= Fieldname.Set.union reach1.reads reach2.reads
+          ; writes= Fieldname.Set.union reach1.writes reach2.writes }
+
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  let pp fmt = function
+    | Every ->
+        F.pp_print_string fmt "every field"
+    | Touched {reads; writes} ->
+        F.fprintf fmt "reads %a, writes %a" Fieldname.Set.pp reads Fieldname.Set.pp writes
+
+
+  let add ~is_write field = function
+    | Every ->
+        Every
+    | Touched {reads; writes} when is_write ->
+        Touched {reads; writes= Fieldname.Set.add field writes}
+    | Touched {reads; writes} ->
+        Touched {reads= Fieldname.Set.add field reads; writes}
+
+
+  (** whether an access to [field] conflicts with what the other thread may do *)
+  let conflicts ~is_write field = function
+    | Every ->
+        true
+    | Touched {reads; writes} ->
+        Fieldname.Set.mem field writes || (is_write && Fieldname.Set.mem field reads)
+end
+
+(** for each formal, by index, the fields that other threads may reach *)
+module Released =
+  AbstractDomain.Map
+    (struct
+      type t = int [@@deriving compare]
+
+      let pp = F.pp_print_int
+    end)
+    (Reach)
+
+(** A hand-off that the procedure can still wait for, by joining the started [Thread] or getting the
+    [Future] of a submitted task, or one that it cannot. *)
+module HandOff = struct
+  type t = Joinable of AccessExpression.t | Unjoinable [@@deriving compare]
+
+  let pp fmt = function
+    | Joinable handle ->
+        F.fprintf fmt "joinable through %a" AccessExpression.pp handle
+    | Unjoinable ->
+        F.pp_print_string fmt "unjoinable"
+end
+
+(** what each hand-off not waited for yet released of the formals *)
+module HandOffs = AbstractDomain.Map (HandOff) (Released)
+
+module Classes = AbstractDomain.FiniteSet (Typ.Name)
+
+(** the classes that each local may have been constructed with in this procedure *)
+module Allocated = AbstractDomain.Map (AccessExpression) (Classes)
+
 type t =
   { threads: ThreadsDomain.t
   ; locks: LockDomain.t
@@ -690,7 +820,12 @@ type t =
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; holds: Holds.t
+  ; retained: Retained.t
+  ; hand_offs: HandOffs.t
+  ; joined: Released.t
+  ; allocated: Allocated.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -703,6 +838,11 @@ let initial =
   let return_alias = ReturnAliasDomain.bottom in
   let touches_locks = false in
   let uses_locks = false in
+  let holds = Holds.empty in
+  let retained = Retained.empty in
+  let hand_offs = HandOffs.empty in
+  let joined = Released.empty in
+  let allocated = Allocated.empty in
   { threads
   ; locks
   ; never_returns
@@ -711,7 +851,12 @@ let initial =
   ; attribute_map
   ; return_alias
   ; touches_locks
-  ; uses_locks }
+  ; uses_locks
+  ; holds
+  ; retained
+  ; hand_offs
+  ; joined
+  ; allocated }
 
 
 type summary =
@@ -724,7 +869,11 @@ type summary =
   ; return_alias: AccessExpression.t option
   ; attributes: AttributeMapDomain.t
   ; touches_locks: TouchesLocks.t
-  ; uses_locks: UsesLocks.t }
+  ; uses_locks: UsesLocks.t
+  ; retains: (int * Fieldname.t) list
+  ; returns: HoldFact.t list
+  ; released: (int * Reach.t) list
+  ; released_if_thrown: (int * Reach.t) list }
 
 let empty_summary =
   { threads= ThreadsDomain.bottom
@@ -736,7 +885,11 @@ let empty_summary =
   ; return_alias= None
   ; attributes= AttributeMapDomain.top
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; retains= []
+  ; returns= []
+  ; released= []
+  ; released_if_thrown= [] }
 
 
 let pp_summary fmt
@@ -749,7 +902,13 @@ let pp_summary fmt
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; retains
+    ; returns
+    ; released
+    ; released_if_thrown } =
+  let pp_retained fmt (index, field) = F.fprintf fmt "formal %d in %a" index Fieldname.pp field in
+  let pp_released fmt (index, reach) = F.fprintf fmt "formal %d: %a" index Reach.pp reach in
   F.fprintf fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
@@ -758,11 +917,13 @@ let pp_summary fmt
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     Retains: %a, Returns: %a, Released: %a, If thrown: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    touches_locks UsesLocks.pp uses_locks (Pp.seq pp_retained) retains (Pp.seq HoldFact.pp) returns
+    (Pp.seq pp_released) released (Pp.seq pp_released) released_if_thrown
 
 
 let pp fmt
@@ -774,17 +935,54 @@ let pp fmt
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; holds
+    ; retained
+    ; hand_offs
+    ; joined
+    ; allocated } =
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
-     TouchesLocks: %a, UsesLocks: %a @\n"
+     TouchesLocks: %a, UsesLocks: %a @\n\
+     Holds: %a, Retained: %a, HandOffs: %a, Joined: %a, Allocated: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
     accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks Holds.pp holds Retained.pp
+    retained HandOffs.pp hand_offs Released.pp joined Allocated.pp allocated
+
+
+(** per formal, what the hand-offs not waited for yet released to other threads *)
+let released_formals hand_offs =
+  HandOffs.fold (fun _ released acc -> Released.join released acc) hand_offs Released.empty
+
+
+let rec first_field : _ MemoryAccess.t list -> Fieldname.t option = function
+  | FieldAccess field :: _ ->
+      Some field
+  | (Dereference | TakeAddress) :: accesses ->
+      first_field accesses
+  | ArrayAccess _ :: _ | [] ->
+      None
+
+
+(** whether [access_exp] goes through a field of a formal that a thread given the formal may also
+    access, in a way that conflicts with this access *)
+let is_released formals (astate : t) ~is_write (access_exp : AccessExpression.t) =
+  (not (HandOffs.is_empty astate.hand_offs))
+  &&
+  let _, accesses = AccessExpression.to_accesses access_exp in
+  match
+    (FormalMap.get_formal_index (AccessExpression.get_base access_exp) formals, first_field accesses)
+  with
+  | Some index, Some field ->
+      Released.find_opt index (released_formals astate.hand_offs)
+      |> Option.exists ~f:(Reach.conflicts ~is_write field)
+  | _ ->
+      false
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -806,12 +1004,34 @@ let astate_to_summary proc_desc formals
     ; attribute_map
     ; return_alias
     ; touches_locks
-    ; uses_locks } =
+    ; uses_locks
+    ; holds
+    ; retained
+    ; hand_offs
+    ; joined
+    ; allocated= _ } =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let return_var_exp =
     AccessExpression.base
       (Var.of_pvar (Pvar.get_ret_pvar proc_name), Procdesc.get_ret_type proc_desc)
   in
+  let retains = if Procname.is_constructor proc_name then Retained.elements retained else [] in
+  let returns =
+    (* the return variable may be assigned with another type than the declared one, e.g. from a
+       temporary of the Java frontend *)
+    let return_var = fst (AccessExpression.get_base return_var_exp) in
+    Holds.fold
+      (fun access_exp facts returns ->
+        match (access_exp : AccessExpression.t) with
+        | Base (var, _) when Var.equal var return_var ->
+            HoldFacts.union facts returns
+        | _ ->
+            returns )
+      holds HoldFacts.empty
+    |> HoldFacts.elements
+  in
+  let released = Released.bindings (released_formals hand_offs) in
+  let released_if_thrown = Released.bindings joined in
   let return_ownership = OwnershipDomain.get_owned return_var_exp ownership in
   let return_attribute = AttributeMapDomain.get return_var_exp attribute_map in
   let locks =
@@ -873,7 +1093,11 @@ let astate_to_summary proc_desc formals
     ; return_alias
     ; attributes
     ; touches_locks
-    ; uses_locks }
+    ; uses_locks
+    ; retains
+    ; returns
+    ; released
+    ; released_if_thrown }
 
 
 let add_access tenv formals loc ~is_write (astate : t) exp =
@@ -890,7 +1114,10 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
         then add_field_accesses prefix_path' acc access_list
         else
           let is_write = is_write && List.is_empty access_list in
-          let pre = OwnershipDomain.get_owned prefix_path astate.ownership in
+          let pre =
+            if is_released formals astate ~is_write prefix_path' then OwnershipAbstractValue.Unowned
+            else OwnershipDomain.get_owned prefix_path astate.ownership
+          in
           let snapshot_opt =
             AccessSnapshot.make_access formals prefix_path' ~is_write loc astate.locks
               astate.threads pre
@@ -917,7 +1144,10 @@ let add_container_access tenv formals ~is_write ret_base callee_pname actuals lo
          || RacerDModels.is_synchronized_container callee_pname receiver_expr tenv ->
       astate
   | Some receiver_expr ->
-      let ownership_pre = OwnershipDomain.get_owned receiver_expr astate.ownership in
+      let ownership_pre =
+        if is_released formals astate ~is_write receiver_expr then OwnershipAbstractValue.Unowned
+        else OwnershipDomain.get_owned receiver_expr astate.ownership
+      in
       let callee_access_opt =
         AccessSnapshot.make_container_access formals receiver_expr ~is_write callee_pname loc
           astate.locks astate.threads ownership_pre
@@ -948,8 +1178,12 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
          && LockDomain.is_locked snapshot.elem.lock
          && ThreadsDomain.is_any snapshot.elem.thread
     in
-    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
-      caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
+    let is_released access =
+      is_released caller_formals caller_astate ~is_write:(Access.is_write access)
+        (Access.get_access_exp access)
+    in
+    AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock ~is_released
+      callsite caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
     |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
   let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
@@ -970,7 +1204,14 @@ let branch_never_returns () =
       AttributeMapDomain.empty
   ; return_alias= ReturnAliasDomain.bottom
   ; touches_locks= false
-  ; uses_locks= false }
+  ; uses_locks= false
+  ; holds= Holds.empty
+  ; retained=
+      (* no identity element for an inverted set either *)
+      Retained.empty
+  ; hand_offs= HandOffs.empty
+  ; joined= Released.empty
+  ; allocated= Allocated.empty }
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
@@ -1044,3 +1285,150 @@ let lock_if_true ~guard =
 
 
 let lock_if_zero = add_lock_attribute Attribute.LockHeldIfZero
+
+(* A local is known by its variable alone: the Java frontend may load a temporary with another type
+   than the one it was stored with. *)
+let local_key (access_exp : AccessExpression.t) =
+  match access_exp with
+  | Base (var, _) ->
+      Some (AccessExpression.base (var, StdTyp.void))
+  | _ ->
+      None
+
+
+let rec facts_of holds (exp : HilExp.t) =
+  match exp with
+  | AccessExpression access_exp ->
+      local_key access_exp
+      |> Option.bind ~f:(fun key -> Holds.find_opt key holds)
+      |> Option.value ~default:HoldFacts.empty
+  | Cast (_, exp) | Exception exp ->
+      facts_of holds exp
+  | _ ->
+      HoldFacts.empty
+
+
+let add_released key released hand_offs =
+  if Released.is_empty released then hand_offs
+  else
+    HandOffs.update key
+      (function None -> Some released | Some prev -> Some (Released.join prev released))
+      hand_offs
+
+
+let take_joinable key hand_offs =
+  let key = HandOff.Joinable key in
+  match HandOffs.find_opt key hand_offs with
+  | None ->
+      (None, hand_offs)
+  | Some released ->
+      (Some released, HandOffs.remove key hand_offs)
+
+
+(* A local takes what the assigned value holds. A hand-off that can be waited for moves with the
+   value of its handle, and one whose handle is overwritten can no longer be waited for. *)
+let assign_holds lhs_access_exp (rhs_exp : HilExp.t) (astate : t) =
+  let rhs_key =
+    match rhs_exp with AccessExpression rhs_access_exp -> local_key rhs_access_exp | _ -> None
+  in
+  match local_key lhs_access_exp with
+  | Some lhs_key when Option.exists rhs_key ~f:(AccessExpression.equal lhs_key) ->
+      astate
+  | Some lhs_key
+    when not
+           ( Holds.is_empty astate.holds
+           && HandOffs.is_empty astate.hand_offs
+           && Allocated.is_empty astate.allocated ) ->
+      let facts = facts_of astate.holds rhs_exp in
+      let holds =
+        if HoldFacts.is_empty facts then Holds.remove lhs_key astate.holds
+        else Holds.add lhs_key facts astate.holds
+      in
+      let overwritten, hand_offs = take_joinable lhs_key astate.hand_offs in
+      let hand_offs =
+        Option.fold overwritten ~init:hand_offs ~f:(fun hand_offs released ->
+            add_released Unjoinable released hand_offs )
+      in
+      let hand_offs =
+        match Option.map rhs_key ~f:(fun rhs_key -> take_joinable rhs_key hand_offs) with
+        | Some (Some released, hand_offs) ->
+            add_released (Joinable lhs_key) released hand_offs
+        | Some (None, hand_offs) ->
+            hand_offs
+        | None ->
+            hand_offs
+      in
+      let allocated =
+        match
+          Option.bind rhs_key ~f:(fun rhs_key -> Allocated.find_opt rhs_key astate.allocated)
+        with
+        | Some classes ->
+            Allocated.add lhs_key classes astate.allocated
+        | None ->
+            Allocated.remove lhs_key astate.allocated
+      in
+      {astate with holds; hand_offs; allocated}
+  | _ ->
+      astate
+
+
+let add_holds access_exp facts (astate : t) =
+  match local_key access_exp with
+  | Some key when not (HoldFacts.is_empty facts) ->
+      let holds =
+        Holds.update key
+          (function None -> Some facts | Some prev -> Some (HoldFacts.union prev facts))
+          astate.holds
+      in
+      {astate with holds}
+  | _ ->
+      astate
+
+
+let retain index field (astate : t) =
+  {astate with retained= Retained.add (index, field) astate.retained}
+
+
+let hand_off (key : HandOff.t) released (astate : t) =
+  let key =
+    match key with
+    | Joinable handle ->
+        Option.value_map (local_key handle) ~default:HandOff.Unjoinable ~f:(fun handle ->
+            HandOff.Joinable handle )
+    | Unjoinable ->
+        key
+  in
+  {astate with hand_offs= add_released key released astate.hand_offs}
+
+
+let end_hand_off handle (astate : t) =
+  match local_key handle with
+  | Some key when not (HandOffs.is_empty astate.hand_offs) ->
+      let ended, hand_offs = take_joinable key astate.hand_offs in
+      let joined = Option.fold ended ~init:astate.joined ~f:Released.join in
+      {astate with hand_offs; joined}
+  | _ ->
+      astate
+
+
+let add_joined released (astate : t) =
+  if Released.is_empty released then astate
+  else {astate with joined= Released.join released astate.joined}
+
+
+let allocate access_exp cls (astate : t) =
+  match local_key access_exp with
+  | Some key ->
+      {astate with allocated= Allocated.add key (Classes.singleton cls) astate.allocated}
+  | None ->
+      astate
+
+
+let allocated_classes (astate : t) (exp : HilExp.t) =
+  match exp with
+  | AccessExpression access_exp ->
+      local_key access_exp
+      |> Option.bind ~f:(fun key -> Allocated.find_opt key astate.allocated)
+      |> Option.map ~f:Classes.elements
+  | _ ->
+      None

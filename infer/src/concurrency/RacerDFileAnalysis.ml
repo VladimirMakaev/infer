@@ -830,6 +830,7 @@ let should_report_on_proc proc_name =
           || is_not_private
              && (not (Procname.Java.is_class_initializer java_pname))
              && (not (Procname.Java.is_autogen_method java_pname))
+             && (not (RacerDModels.is_generated_for_java_lambda proc_name))
              && (not Annotations.(attrs_return_annot_ends_with attrs visibleForTesting))
              && not (is_kotlin_test_only_property_accessor tenv proc_name)
       | ObjC_Cpp _ when Procname.is_cpp_lambda proc_name ->

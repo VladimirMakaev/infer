@@ -515,6 +515,18 @@ let is_assumed_thread_safe tenv pname =
 
 (* return true if we should compute a summary for the procedure. if this returns false, we won't
          analyze the procedure or report any warnings on it *)
+(* The Java frontend implements a lambda or method reference with a synthetic class
+   [C$Lambda$_n_m], a synthetic static factory [C.callsite_C$Lambda$_n_m] building it from the
+   captured values, and a synthetic static [C.access_C$Lambda$_n_m] calling the target. *)
+let is_generated_for_java_lambda proc_name =
+  let has_marker =
+    String.is_substring ~substring:Config.java_lambda_marker_infix_generated_by_javalib
+  in
+  ( has_marker (Procname.get_method proc_name)
+  || Option.exists (Procname.get_class_name proc_name) ~f:has_marker )
+  && Attributes.load proc_name |> Option.exists ~f:ProcAttributes.(fun a -> a.is_synthetic_method)
+
+
 let should_analyze_proc =
   (* holds of procedure names which should not be analyzed in order to avoid known sources of
      inaccuracy *)
@@ -539,8 +551,14 @@ let should_analyze_proc =
     function
     | Procname.ObjC_Cpp _ as pname ->
         QualifiedCppName.Match.match_qualifiers (Lazy.force matcher) (Procname.get_qualifiers pname)
-    | Procname.Java java_pname ->
+    | Procname.Java java_pname as pname ->
+        (* the trampoline of a lambda is analysed, so that the code a lambda runs is known; its
+           factory and its body are not (what a lambda captures is read from the summary of
+           its class's constructor) *)
         Procname.Java.is_autogen_method java_pname
+        && not
+             ( is_generated_for_java_lambda pname
+             && not (String.is_prefix (Procname.get_method pname) ~prefix:"callsite_") )
         || Typ.Name.Java.is_external (Procname.Java.get_class_type_name java_pname)
     | _ ->
         false
@@ -811,6 +829,87 @@ let is_initializer tenv proc_name =
   || PatternMatch.override_exists
        (fun pname -> Annotations.pname_has_return_annot pname Annotations.ia_is_initializer)
        tenv proc_name
+
+
+type hand_off = Starts of HilExp.t | Submits of HilExp.t | Gives of HilExp.t
+
+(* Each interface is named, not only reached through a supertype: a capture without the platform
+   classes knows them only as placeholders without supertypes. [Executor.execute] is not a hand-off,
+   as its contract lets the task run in the calling thread. *)
+let thread_hand_off =
+  let open MethodMatcher in
+  let matcher classnames methods =
+    List.map classnames ~f:(fun classname -> {default with classname; methods}) |> of_records
+  in
+  let starts_thread = matcher ["java.lang.Thread"] ["start"] in
+  let submits_task =
+    let submit = ["submit"] in
+    let schedule = ["schedule"; "scheduleAtFixedRate"; "scheduleWithFixedDelay"] in
+    of_records
+      [ {default with classname= "java.util.concurrent.ExecutorService"; methods= submit}
+      ; { default with
+          classname= "java.util.concurrent.ScheduledExecutorService"
+        ; methods= submit @ schedule } ]
+  in
+  let queues_element =
+    of_records
+      [ { default with
+          classname= "java.util.concurrent.BlockingQueue"
+        ; methods= ["add"; "offer"; "put"] }
+      ; { default with
+          classname= "java.util.concurrent.TransferQueue"
+        ; methods= ["add"; "offer"; "put"; "transfer"; "tryTransfer"] } ]
+  in
+  fun tenv pname actuals ->
+    if starts_thread tenv pname actuals then List.hd actuals |> Option.map ~f:(fun t -> Starts t)
+    else if submits_task tenv pname actuals then
+      List.nth actuals 1 |> Option.map ~f:(fun task -> Submits task)
+    else if queues_element tenv pname actuals then
+      List.nth actuals 1 |> Option.map ~f:(fun element -> Gives element)
+    else None
+
+
+(* A timed [Thread.join] or [Future.get] may return, or throw, before the thread or task finishes. *)
+let thread_join =
+  let open MethodMatcher in
+  let untimed actuals = Int.equal (List.length actuals) 1 in
+  let matches =
+    of_records
+      [ { default with
+          classname= "java.lang.Thread"
+        ; methods= ["join"]
+        ; actuals_pred= (fun actuals -> Int.equal (List.length actuals) 1) }
+      ; { default with
+          classname= "java.util.concurrent.Future"
+        ; methods= ["get"]
+        ; actuals_pred= untimed }
+      ; { default with
+          classname= "java.util.concurrent.ScheduledFuture"
+        ; methods= ["get"]
+        ; actuals_pred= untimed } ]
+  in
+  fun tenv pname actuals -> if matches tenv pname actuals then List.hd actuals else None
+
+
+(* executors that run each task in the calling thread *)
+let is_direct_executor_factory =
+  MethodMatcher.(
+    of_record
+      { default with
+        classname= "com.google.common.util.concurrent.MoreExecutors"
+      ; methods= ["directExecutor"; "newDirectExecutorService"] } )
+
+
+let is_thread_constructor pname =
+  Procname.is_constructor pname
+  && Option.exists (Procname.get_class_type_name pname) ~f:(fun class_name ->
+      String.equal (Typ.Name.name class_name) "java.lang.Thread" )
+
+
+let is_volatile_field tenv fieldname =
+  Tenv.lookup tenv (Fieldname.get_class_name fieldname)
+  |> Option.exists ~f:(fun struct_typ ->
+      Annotations.field_has_annot fieldname struct_typ Annotations.ia_is_volatile )
 
 
 (* [release_capability(mu)] says the capability is held on entry and given up by the time the

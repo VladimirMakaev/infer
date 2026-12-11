@@ -640,8 +640,249 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
-  let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+  (* the index of the formal that [access_exp] is, possibly dereferenced *)
+  let rec formal_index formals (access_exp : HilExp.AccessExpression.t) =
+    match access_exp with
+    | Base base ->
+        FormalMap.get_formal_index base formals
+    | Dereference prefix ->
+        formal_index formals prefix
+    | _ ->
+        None
+
+
+  (* the formals of this procedure that [exp] is *)
+  let formals_held (astate : Domain.t) exp =
+    Domain.HoldFacts.fold
+      (fun {formal; via; in_thread} formals ->
+        match via with Domain.HoldFact.Is when not in_thread -> formal :: formals | _ -> formals )
+      (Domain.facts_of astate.holds exp)
+      []
+
+
+  let class_of_formal formals index =
+    match FormalMap.get_formal_base index formals with
+    | Some (_, {Typ.desc= Tptr ({desc= Tstruct class_name}, _)}) ->
+        Some class_name
+    | _ ->
+        None
+
+
+  (* The fields of an object that the methods of [cls] access, read from their summaries: the
+     fields of the receiver itself, or those of the object kept in its field [through]. With
+     [~all_methods:false] only [run] and [call] count, being what a thread or an executor invokes.
+     The methods of a superclass count unless [cls] overrides them. *)
+  let reach_cache : Domain.Reach.t String.Table.t = String.Table.create ()
+
+  let rec reach_of_class analyze_dependency tenv cls ~all_methods ~through =
+    let key = F.asprintf "%a|%b|%a" Typ.Name.pp cls all_methods (Pp.option Fieldname.pp) through in
+    match Hashtbl.find reach_cache key with
+    | Some reach ->
+        reach
+    | None ->
+        let reach = compute_reach_of_class analyze_dependency tenv cls ~all_methods ~through in
+        Hashtbl.set reach_cache ~key ~data:reach ;
+        reach
+
+
+  and compute_reach_of_class analyze_dependency tenv cls ~all_methods ~through =
+    let signature pname =
+      (Procname.get_method pname, List.length (Procname.get_parameters pname))
+    in
+    let is_selected pname =
+      (not (Procname.is_constructor pname))
+      && ( match (pname : Procname.t) with
+        | Java java_pname ->
+            not (Procname.Java.is_static java_pname)
+        | _ ->
+            false )
+      && ( all_methods
+         || List.is_empty (Procname.get_parameters pname)
+            && List.mem ["run"; "call"] (Procname.get_method pname) ~equal:String.equal )
+    in
+    let rec collect visited acc class_name =
+      if List.mem visited class_name ~equal:Typ.Name.equal then acc
+      else
+        match Tenv.lookup tenv class_name with
+        | None ->
+            acc
+        | Some {Struct.methods; supers} ->
+            let acc =
+              List.fold methods ~init:acc ~f:(fun ((seen, pnames) as acc) method_info ->
+                  let pname = Struct.name_of_tenv_method method_info in
+                  if is_selected pname && not (List.mem seen (signature pname) ~equal:Poly.equal)
+                  then (signature pname :: seen, pname :: pnames)
+                  else acc )
+            in
+            List.fold supers ~init:acc ~f:(collect (class_name :: visited))
+    in
+    let _, pnames = collect [] ([], []) cls in
+    let add_snapshot ({elem= {access}} : Domain.AccessSnapshot.t) reach =
+      let exp = Domain.Access.get_access_exp access in
+      if not (Var.is_this (fst (HilExp.AccessExpression.get_base exp))) then reach
+      else
+        let fields =
+          snd (HilExp.AccessExpression.to_accesses exp)
+          |> List.filter_map ~f:(function
+            | MemoryAccess.FieldAccess field ->
+                Some field
+            | _ ->
+                None )
+        in
+        let add field rest =
+          Domain.Reach.add
+            ~is_write:(Domain.Access.is_write access && List.is_empty rest)
+            field reach
+        in
+        match (through, fields) with
+        | None, field :: rest ->
+            add field rest
+        | Some kept, kept' :: field :: rest when Fieldname.equal kept kept' ->
+            add field rest
+        | _ ->
+            reach
+    in
+    List.fold pnames ~init:Domain.Reach.nothing ~f:(fun reach pname ->
+        match analyze_dependency pname with
+        | Ok (summary : Domain.summary) ->
+            Domain.AccessDomain.fold add_snapshot summary.accesses reach
+        | Error _ ->
+            reach )
+
+
+  (* What a hand-off of a value holding [facts] gives other threads of the formals. A thread or an
+     executor runs the value; with [~gives], the receiving thread gets the value itself. *)
+  let released_by analyze_dependency tenv formals ~gives facts =
+    Domain.HoldFacts.fold
+      (fun {formal; via; in_thread} released ->
+        let reach : Domain.Reach.t =
+          match via with
+          | Domain.HoldFact.Is when gives && not in_thread ->
+              Domain.Reach.Every
+          | Domain.HoldFact.Is ->
+              class_of_formal formals formal
+              |> Option.value_map ~default:Domain.Reach.nothing ~f:(fun cls ->
+                  reach_of_class analyze_dependency tenv cls ~all_methods:false ~through:None )
+          | Domain.HoldFact.Keeps {cls; field} ->
+              reach_of_class analyze_dependency tenv cls ~all_methods:(gives && not in_thread)
+                ~through:(Some field)
+        in
+        if Domain.Reach.leq ~lhs:reach ~rhs:Domain.Reach.nothing then released
+        else
+          Domain.Released.update formal
+            (function None -> Some reach | Some prev -> Some (Domain.Reach.join prev reach))
+            released )
+      facts Domain.Released.empty
+
+
+  (* What the callee stores of its formals into a new object, returns of them, and leaves reachable
+     by other threads, for the formals of this procedure that the actuals are. *)
+  let integrate_holds proc_desc formals ~call_may_fail ret_access_exp callee_pname actuals
+      (summary : Domain.summary) (astate : Domain.t) =
+    if
+      List.is_empty summary.retains && List.is_empty summary.returns
+      && List.is_empty summary.released
+      && List.is_empty summary.released_if_thrown
+    then astate
+    else
+      let held = Array.of_list_map actuals ~f:(formals_held astate) in
+      let formals_in index = if index < Array.length held then held.(index) else [] in
+      let astate =
+        match (actuals, Procname.get_class_type_name callee_pname) with
+        | HilExp.AccessExpression receiver :: _, Some cls when Procname.is_constructor callee_pname
+          ->
+            (* a constructor called on [this] by a constructor stores into [this] *)
+            let passes_on =
+              Procname.is_constructor (Procdesc.get_proc_name proc_desc)
+              && Option.exists (formal_index formals receiver) ~f:(Int.equal 0)
+            in
+            List.fold summary.retains ~init:astate ~f:(fun astate (index, field) ->
+                List.fold (formals_in index) ~init:astate ~f:(fun astate formal ->
+                    let fact =
+                      { Domain.HoldFact.formal
+                      ; via= Domain.HoldFact.Keeps {cls; field}
+                      ; in_thread= false }
+                    in
+                    let astate =
+                      Domain.add_holds receiver (Domain.HoldFacts.singleton fact) astate
+                    in
+                    if passes_on && formal > 0 then Domain.retain formal field astate else astate ) )
+        | _ ->
+            astate
+      in
+      let astate =
+        List.fold summary.returns ~init:astate
+          ~f:(fun astate ({formal= index} as fact : Domain.HoldFact.t) ->
+            List.fold (formals_in index) ~init:astate ~f:(fun astate formal ->
+                Domain.add_holds ret_access_exp
+                  (Domain.HoldFacts.singleton {fact with formal})
+                  astate ) )
+      in
+      let to_formals by_index =
+        List.fold by_index ~init:Domain.Released.empty ~f:(fun released (index, reach) ->
+            List.fold (formals_in index) ~init:released ~f:(fun released formal ->
+                Domain.Released.update formal
+                  (function None -> Some reach | Some prev -> Some (Domain.Reach.join prev reach))
+                  released ) )
+      in
+      let released = to_formals summary.released in
+      let if_thrown = to_formals summary.released_if_thrown in
+      (* a hand-off that a join of the callee ended is still running when that join throws, into a
+         handler of this procedure or on to a caller *)
+      if call_may_fail then
+        Domain.hand_off Domain.HandOff.Unjoinable (Domain.Released.join released if_thrown) astate
+      else Domain.hand_off Domain.HandOff.Unjoinable released astate |> Domain.add_joined if_thrown
+
+
+  (* Whether every path from an exception handler only releases monitors and rethrows, as the
+     handler around a [synchronized] block does: the procedure then exits abruptly and runs none of
+     its own code after the exception. *)
+  let only_rethrows handler =
+    let is_local_move (instr : Sil.instr) =
+      match instr with
+      | Load _ | Metadata _ ->
+          true
+      | Store {e1= Lvar pvar} ->
+          not (Pvar.is_global pvar)
+      | _ ->
+          false
+    in
+    let rec walk visited = function
+      | [] ->
+          true
+      | node :: nodes when Procdesc.NodeSet.mem node visited ->
+          walk visited nodes
+      | node :: nodes -> (
+          let visited = Procdesc.NodeSet.add node visited in
+          let continue () = walk visited (Procdesc.Node.get_succs node @ nodes) in
+          match Procdesc.Node.get_kind node with
+          | Stmt_node (ExceptionHandler | FinallyBranch | MonitorExit) ->
+              continue ()
+          | Stmt_node (Throw | ExceptionsSink) ->
+              walk visited nodes
+          | Stmt_node MethodBody
+            when Instrs.for_all (Procdesc.Node.get_instrs node) ~f:is_local_move ->
+              continue ()
+          | _ ->
+              false )
+    in
+    walk Procdesc.NodeSet.empty [handler]
+
+
+  (* the call at [node] may throw into an exception handler of this procedure that runs code of the
+     procedure afterwards *)
+  let may_fail_into_handler node =
+    Procdesc.Node.get_exn node
+    |> List.exists ~f:(fun succ ->
+        match Procdesc.Node.get_kind succ with
+        | Procdesc.Node.Stmt_node ExceptionHandler ->
+            not (only_rethrows succ)
+        | _ ->
+            false )
+
+
+  let process_call_summary ~node analyze_dependency proc_desc tenv formals ret_access_exp
+      callee_pname actuals loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
@@ -659,6 +900,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
           ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+        |> integrate_holds proc_desc formals ~call_may_fail:(may_fail_into_handler node)
+             ret_access_exp callee_pname actuals summary
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -707,7 +950,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
+  let process_lock_effect_or_summary ~node analyze_dependency proc_desc tenv formals ret_access_exp
       callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
@@ -753,8 +996,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
-        process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+        process_call_summary ~node analyze_dependency proc_desc tenv formals ret_access_exp
+          callee_pname actuals loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -778,19 +1021,239 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     if Attributes.is_no_return callee_pname then Domain.branch_never_returns () else astate
 
 
-  let do_proc_call ret_base callee_pname actuals call_flags loc
+  (* The factory [callsite_X] that the Java frontend generates for a lambda or method reference
+     passes its arguments, in order, to the constructor of the class [X] it generates; the
+     preanalysis inlines that synthetic constructor call away, so what the returned [X] keeps is
+     read from the summary of the constructor itself. *)
+  let process_for_lambda_factory analyze_dependency tenv ret_access_exp callee_pname actuals
+      (astate : Domain.t) =
+    let lambda_class =
+      match (callee_pname : Procname.t) with
+      | Java java_pname
+        when Procname.Java.is_static java_pname
+             && RacerDModels.is_generated_for_java_lambda callee_pname ->
+          String.chop_prefix (Procname.get_method callee_pname) ~prefix:"callsite_"
+          |> Option.map ~f:Typ.Name.Java.from_string
+      | _ ->
+          None
+    in
+    match
+      Option.bind lambda_class ~f:(fun cls ->
+          Option.map (Tenv.lookup tenv cls) ~f:(fun s -> (cls, s)) )
+    with
+    | None ->
+        astate
+    | Some (cls, {Struct.methods}) ->
+        let constructors =
+          List.map methods ~f:Struct.name_of_tenv_method |> List.filter ~f:Procname.is_constructor
+        in
+        List.fold constructors ~init:astate ~f:(fun astate constructor ->
+            match analyze_dependency constructor with
+            | Ok (summary : Domain.summary) ->
+                List.fold summary.retains ~init:astate ~f:(fun astate (index, field) ->
+                    List.nth actuals (index - 1)
+                    |> Option.value_map ~default:astate ~f:(fun actual ->
+                        List.fold (formals_held astate actual) ~init:astate ~f:(fun astate formal ->
+                            Domain.add_holds ret_access_exp
+                              (Domain.HoldFacts.singleton
+                                 {formal; via= Domain.HoldFact.Keeps {cls; field}; in_thread= false} )
+                              astate ) ) )
+            | Error _ ->
+                astate )
+
+
+  (* whether [cls], below [java.lang.Thread], declares its own [start()] *)
+  let overrides_start tenv cls =
+    let rec walk visited class_name =
+      (not (List.mem visited class_name ~equal:Typ.Name.equal))
+      && (not (String.equal (Typ.Name.name class_name) "java.lang.Thread"))
+      &&
+      match Tenv.lookup tenv class_name with
+      | None ->
+          false
+      | Some {Struct.methods; supers} ->
+          List.exists methods ~f:(fun method_info ->
+              let pname = Struct.name_of_tenv_method method_info in
+              String.equal (Procname.get_method pname) "start"
+              && List.is_empty (Procname.get_parameters pname) )
+          || List.exists supers ~f:(walk (class_name :: visited))
+    in
+    walk [] cls
+
+
+  (* the platform executors known to run tasks on threads of their own *)
+  let is_async_executor_class cls =
+    List.mem
+      [ "java.util.concurrent.ThreadPoolExecutor"
+      ; "java.util.concurrent.ScheduledThreadPoolExecutor"
+      ; "java.util.concurrent.ForkJoinPool" ]
+      (Typ.Name.name cls) ~equal:String.equal
+
+
+  (* Evidence that the dispatch runs the task on another thread. A thread whose class overrides
+     [start()] may run it inline, and so may an executor constructed here from a class other than a
+     platform pool (a subclass of [AbstractExecutorService] can execute inline) or obtained as a
+     direct executor. An executor or a thread of unknown class is taken as asynchronous, as its
+     declared contract says. *)
+  let is_async_dispatch tenv formals (astate : Domain.t) (hand_off : RacerDModels.hand_off) actuals
+      =
+    let classes exp =
+      match Domain.allocated_classes astate exp with
+      | Some classes ->
+          Some classes
+      | None -> (
+        match exp with
+        | HilExp.AccessExpression access_exp ->
+            formal_index formals access_exp
+            |> Option.bind ~f:(class_of_formal formals)
+            |> Option.map ~f:(fun cls -> [cls])
+        | _ ->
+            None )
+    in
+    match hand_off with
+    | Starts thread ->
+        Option.for_all (classes thread)
+          ~f:(List.for_all ~f:(fun cls -> not (overrides_start tenv cls)))
+    | Submits _ ->
+        Option.for_all
+          (Option.bind (List.hd actuals) ~f:(fun executor ->
+               Domain.allocated_classes astate executor ) )
+          ~f:(List.for_all ~f:is_async_executor_class)
+    | Gives _ ->
+        true
+
+
+  (* A thread built from values holding formals runs them. A hand-off gives what the value holds of
+     the formals to another thread, and waiting for the thread or task ends that. *)
+  let process_for_hand_off ~node analyze_dependency tenv formals ret_access_exp callee_pname actuals
+      (astate : Domain.t) =
+    if not (Procname.is_java callee_pname) then astate
+    else
+      let astate =
+        match (actuals, Procname.get_class_type_name callee_pname) with
+        | HilExp.AccessExpression receiver :: _, Some cls when Procname.is_constructor callee_pname
+          ->
+            Domain.allocate receiver cls astate
+        | _ when RacerDModels.is_direct_executor_factory tenv callee_pname actuals ->
+            Option.value_map (Procname.get_class_type_name callee_pname) ~default:astate
+              ~f:(fun cls -> Domain.allocate ret_access_exp cls astate )
+        | _ ->
+            astate
+      in
+      let astate =
+        match
+          if Domain.HandOffs.is_empty astate.hand_offs then None
+          else RacerDModels.thread_join tenv callee_pname actuals
+        with
+        | Some (AccessExpression handle) when not (may_fail_into_handler node) ->
+            Domain.end_hand_off handle astate
+        | _ ->
+            astate
+      in
+      if Domain.Holds.is_empty astate.holds then astate
+      else
+        let astate =
+          process_for_lambda_factory analyze_dependency tenv ret_access_exp callee_pname actuals
+            astate
+        in
+        let astate =
+          match actuals with
+          | HilExp.AccessExpression thread :: tasks
+            when RacerDModels.is_thread_constructor callee_pname ->
+              let runs =
+                List.fold tasks ~init:Domain.HoldFacts.empty ~f:(fun runs task ->
+                    Domain.HoldFacts.fold
+                      (fun (fact : Domain.HoldFact.t) runs ->
+                        if fact.in_thread then runs
+                        else Domain.HoldFacts.add {fact with in_thread= true} runs )
+                      (Domain.facts_of astate.holds task)
+                      runs )
+              in
+              Domain.add_holds thread runs astate
+          | _ ->
+              astate
+        in
+        (* only a value holding something of a formal can matter, as the receiver or argument *)
+        let relevant =
+          List.exists (List.take actuals 2) ~f:(fun actual ->
+              not (Domain.HoldFacts.is_empty (Domain.facts_of astate.holds actual)) )
+        in
+        match if relevant then RacerDModels.thread_hand_off tenv callee_pname actuals else None with
+        | Some hand_off when is_async_dispatch tenv formals astate hand_off actuals ->
+            let value, key, gives =
+              match (hand_off : RacerDModels.hand_off) with
+              | RacerDModels.Starts (AccessExpression thread as value) ->
+                  (value, Domain.HandOff.Joinable thread, false)
+              | RacerDModels.Starts value ->
+                  (value, Domain.HandOff.Unjoinable, false)
+              | RacerDModels.Submits task ->
+                  (task, Domain.HandOff.Joinable ret_access_exp, false)
+              | RacerDModels.Gives element ->
+                  (element, Domain.HandOff.Unjoinable, true)
+            in
+            let facts = Domain.facts_of astate.holds value in
+            if Domain.HoldFacts.is_empty facts then astate
+            else
+              Domain.hand_off key (released_by analyze_dependency tenv formals ~gives facts) astate
+        | _ ->
+            astate
+
+
+  let do_proc_call ~node ret_base callee_pname actuals call_flags loc
       {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
+    |> process_lock_effect_or_summary ~node analyze_dependency proc_desc tenv formals ret_access_exp
          callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
+    |> process_for_hand_off ~node analyze_dependency tenv formals ret_access_exp callee_pname
+         actuals
     |> process_for_noreturn callee_pname
 
 
-  let do_assignment lhs_access_exp rhs_exp loc {interproc= {tenv}; formals} (astate : Domain.t) =
+  (* A constructor storing one of its formals into a field of the new object keeps it. A value stored
+     where other threads can read it, through a volatile field or under a lock, is given to them; a
+     field of [this] is not such a place, as only a thread that already has [this] can read it. *)
+  let process_for_store proc_desc analyze_dependency tenv formals
+      (lhs_access_exp : HilExp.AccessExpression.t) rhs_exp (astate : Domain.t) =
+    match lhs_access_exp with
+    | FieldOffset (prefix, field) -> (
+        let facts = Domain.facts_of astate.holds rhs_exp in
+        if Domain.HoldFacts.is_empty facts then astate
+        else
+          match formal_index formals prefix with
+          | Some 0 when Procname.is_constructor (Procdesc.get_proc_name proc_desc) ->
+              Domain.HoldFacts.fold
+                (fun {formal; via; in_thread} astate ->
+                  match via with
+                  | Domain.HoldFact.Is when formal > 0 && not in_thread ->
+                      Domain.retain formal field astate
+                  | _ ->
+                      astate )
+                facts astate
+          | Some 0 ->
+              astate
+          | root ->
+              let is_shared =
+                Option.is_some root || Var.is_global (fst (HilExp.AccessExpression.get_base prefix))
+              in
+              if
+                is_shared
+                && ( Domain.LockDomain.is_locked astate.locks
+                   || RacerDModels.is_volatile_field tenv field )
+              then
+                Domain.hand_off Domain.HandOff.Unjoinable
+                  (released_by analyze_dependency tenv formals ~gives:true facts)
+                  astate
+              else astate )
+    | _ ->
+        astate
+
+
+  let do_assignment lhs_access_exp rhs_exp loc
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
     let open Domain in
     let astate = add_access tenv formals loc ~is_write:false astate rhs_exp in
     let rhs_access_exprs = HilExp.get_access_exprs rhs_exp in
@@ -822,6 +1285,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       ReturnAliasDomain.assign formals ~lhs:lhs_access_exp ~rhs:rhs_exp astate.return_alias
     in
     {astate with ownership; attribute_map; return_alias}
+    |> Domain.assign_holds lhs_access_exp rhs_exp
+    |> process_for_store proc_desc analyze_dependency tenv formals lhs_access_exp rhs_exp
 
 
   let do_assume formals assume_exp loc tenv (astate : Domain.t) =
@@ -882,7 +1347,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr astate
-      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) node _ instr =
+    let node = CFG.Node.underlying_node node in
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
@@ -903,7 +1369,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
             astate
           |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
+        else do_proc_call ~node ret_base callee_pname actuals call_flags loc analysis_data astate
     | Call (_, Indirect _, _, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
@@ -1013,8 +1479,22 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let uses_locks =
       Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc
     in
-    let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
+    let initial = {initial with ownership; threads; locks; uses_locks} in
+    let initial =
+      if Procname.is_java proc_name then
+        Procdesc.get_formals proc_desc
+        |> List.foldi ~init:initial ~f:(fun formal astate (name, typ, _) ->
+            if Typ.is_pointer typ then
+              let base =
+                AccessPath.base_of_pvar (Pvar.mk name proc_name) typ |> AccessExpression.base
+              in
+              add_holds base
+                (HoldFacts.singleton {HoldFact.formal; via= HoldFact.Is; in_thread= false})
+                astate
+            else astate )
+      else initial
+    in
     let analysis_data = {interproc; formals} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)

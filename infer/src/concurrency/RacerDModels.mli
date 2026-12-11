@@ -75,6 +75,28 @@ val is_synchronized_container : Procname.t -> HilExp.AccessExpression.t -> Tenv.
 val is_initializer : Tenv.t -> Procname.t -> bool
 (** should the given procedure be treated as a constructor/initializer? *)
 
+(** A call that gives a value to another thread: [Thread.start] runs the thread, a submission to an
+    [ExecutorService] runs the task and returns a [Future] for it, and putting an element on a
+    blocking queue gives the element to whoever takes it. What the caller did before the call
+    happens before what the other thread does with the value. *)
+type hand_off = Starts of HilExp.t | Submits of HilExp.t | Gives of HilExp.t
+
+val thread_hand_off : Tenv.t -> Procname.t -> HilExp.t list -> hand_off option
+
+val thread_join : Tenv.t -> Procname.t -> HilExp.t list -> HilExp.t option
+(** the [Thread] or [Future] that a call returns only once its thread or task has finished: the
+    untimed [Thread.join()] and [Future.get()] *)
+
+val is_direct_executor_factory : Tenv.t -> Procname.t -> HilExp.t list -> bool
+(** a call returning an executor that runs each task in the calling thread *)
+
+val is_thread_constructor : Procname.t -> bool
+
+val is_generated_for_java_lambda : Procname.t -> bool
+(** a synthetic method that the Java frontend generates to implement a lambda or method reference *)
+
+val is_volatile_field : Tenv.t -> Fieldname.t -> bool
+
 val num_required_capabilities : touches_locks:bool -> Procname.t -> int
 (** the number of capabilities that a clang function requires its callers to hold
     ([requires_capability] or [release_capability]), plus guard-typed value/reference formals only
