@@ -74,6 +74,17 @@ struct Server {
   }
 };
 
+// the vector is local and dies with the function: the descriptor is never closed
+void local_vector_then_drop_bad(const char* path) {
+  int fd = open(path, 0);
+  if (fd < 0) {
+    return;
+  }
+  std::vector<Client> clients;
+  Client c{fd};
+  clients.push_back(c);
+}
+
 std::vector<Buffer> buffers;
 
 void push_back_malloc_into_global_ok() {
