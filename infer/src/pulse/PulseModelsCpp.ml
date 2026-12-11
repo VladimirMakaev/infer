@@ -2790,6 +2790,51 @@ module Vector = struct
            PulseOperations.write_deref path location ~ref:elem ~obj:v astate )
 
 
+  (* When the element could not be constructed -- its constructor is not captured, which is the
+     case for [std::unique_ptr], whose pointer-constructor libc++ never exposes to the frontend --
+     the model must not go on to claim that the arguments were dropped. With no model at all Pulse
+     reports nothing here, because an unknown callee may take ownership of a pointer handed to it;
+     a model that summarises the call and silently forgets a pointer argument is strictly LESS
+     sound than having none, and that is what reported the new'd object leaked. Keep such an
+     argument reachable from the vector, which is the criterion the leak check actually uses --
+     the same reasoning [tie_inserted_value] records for the insertions. A reference to a pointer
+     and a reference to an object are tied: those are the arguments that can carry ownership, an
+     object through the owning wrapper it is or holds. *)
+  let tie_unconstructed_args path location vector (args : _ FuncArg.t list) astate =
+    List.fold args ~init:(Sat (Ok astate)) ~f:(fun acc (arg : _ FuncArg.t) ->
+        let** astate = acc in
+        (* a scalar's value is behind the reference; an object's fields hang off its address, so
+           that address is what has to be tied *)
+        let tied =
+          match arg.FuncArg.typ.Typ.desc with
+          | Tptr (value_typ, (Pk_lvalue_reference | Pk_rvalue_reference))
+            when Typ.is_pointer value_typ ->
+              Some `Dereference
+          | Tptr ({desc= Tstruct _}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+              Some `Object
+          | _ ->
+              None
+        in
+        match tied with
+        | None ->
+            Sat (Ok astate)
+        | Some tied ->
+            Sat
+              (let* astate, v =
+                 match tied with
+                 | `Dereference ->
+                     PulseOperations.eval_access path Read location arg.FuncArg.arg_payload
+                       Dereference astate
+                 | `Object ->
+                     Ok (astate, arg.FuncArg.arg_payload)
+               in
+               let* astate, elem =
+                 GenericArrayBackedCollection.element path location vector
+                   (AbstractValue.mk_fresh ()) astate
+               in
+               PulseOperations.write_deref path location ~ref:elem ~obj:v astate ) )
+
+
   (* An insertion does not put its value at the end the way [push_back] does, and the position is
      usually not known, so the value is written into an element at an unconstrained index: what
      keeps an owner from looking leaked is that it is reachable from the vector at all, not where
@@ -2800,7 +2845,15 @@ module Vector = struct
     let<*> astate, inserted = read_pushed_value path location callee_procname (Some value) astate in
     match inserted with
     | None ->
+        (* a class element: keep the argument reachable from the vector, as [emplace_back] does *)
         model model_data astate
+        |> List.concat_map ~f:(fun exec_result ->
+            match (exec_result : _ AccessResult.t) with
+            | Ok (ExecutionDomain.ContinueProgram astate) ->
+                tie_unconstructed_args path location vector [value] astate
+                >>|| ExecutionDomain.continue |> SatUnsat.to_list
+            | _ ->
+                [exec_result] )
     | Some v ->
         model model_data astate
         |> List.map ~f:(fun exec_result ->
@@ -2824,7 +2877,17 @@ module Vector = struct
     let<*> astate, pushed = read_pushed_value path location callee_procname value astate in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
     let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
-    let<++> astate = write_last_element path location vector pushed astate in
+    let<**> astate = write_last_element path location vector pushed astate in
+    (* [pushed] is [None] for a class element whose constructor was not run: keep the argument
+       reachable from the vector, as [emplace_back] does, so that what it owns is not left
+       without an owner *)
+    let<++> astate =
+      match (pushed, value) with
+      | None, Some value ->
+          tie_unconstructed_args path location vector [value] astate
+      | _ ->
+          Sat (Ok astate)
+    in
     PulseOperations.write_id ret_id
       (fst vector, Hist.add_call path location desc (snd vector))
       astate
@@ -3055,51 +3118,6 @@ module Vector = struct
 
 
   let push_back vector ~desc = push_back_common vector ~vector_f:None ~desc
-
-  (* When the element could not be constructed -- its constructor is not captured, which is the
-     case for [std::unique_ptr], whose pointer-constructor libc++ never exposes to the frontend --
-     the model must not go on to claim that the arguments were dropped. With no model at all Pulse
-     reports nothing here, because an unknown callee may take ownership of a pointer handed to it;
-     a model that summarises the call and silently forgets a pointer argument is strictly LESS
-     sound than having none, and that is what reported the new'd object leaked. Keep such an
-     argument reachable from the vector, which is the criterion the leak check actually uses --
-     the same reasoning [tie_inserted_value] records for the insertions. A reference to a pointer
-     and a reference to an object are tied: those are the arguments that can carry ownership, an
-     object through the owning wrapper it is or holds. *)
-  let tie_unconstructed_args path location vector (args : _ FuncArg.t list) astate =
-    List.fold args ~init:(Sat (Ok astate)) ~f:(fun acc (arg : _ FuncArg.t) ->
-        let** astate = acc in
-        (* a scalar's value is behind the reference; an object's fields hang off its address, so
-           that address is what has to be tied *)
-        let tied =
-          match arg.FuncArg.typ.Typ.desc with
-          | Tptr (value_typ, (Pk_lvalue_reference | Pk_rvalue_reference))
-            when Typ.is_pointer value_typ ->
-              Some `Dereference
-          | Tptr ({desc= Tstruct _}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
-              Some `Object
-          | _ ->
-              None
-        in
-        match tied with
-        | None ->
-            Sat (Ok astate)
-        | Some tied ->
-            Sat
-              (let* astate, v =
-                 match tied with
-                 | `Dereference ->
-                     PulseOperations.eval_access path Read location arg.FuncArg.arg_payload
-                       Dereference astate
-                 | `Object ->
-                     Ok (astate, arg.FuncArg.arg_payload)
-               in
-               let* astate, elem =
-                 GenericArrayBackedCollection.element path location vector
-                   (AbstractValue.mk_fresh ()) astate
-               in
-               PulseOperations.write_deref path location ~ref:elem ~obj:v astate ) )
-
 
   let emplace_back_no_ctor vector args ~desc : model_no_non_disj =
    fun {path; location; callee_procname; ret= ret_id, _} astate ->
