@@ -1077,7 +1077,7 @@ let has_invalid_reference_source source astate =
          Option.exists (invalid addr) ~f:(fun (cause, _) ->
              Invalidation.releases_resource cause
              ||
-             match cause with
+             match (cause : Invalidation.t) with
              | GoneOutOfScope _ | StdVector Destructor | StdContainer (_, Destructor) ->
                  true
              | _ ->
@@ -1085,8 +1085,8 @@ let has_invalid_reference_source source astate =
 
 
 let mark_modified_address_at ?reached_end ?(check_reference_lifetime = false)
-    ?(check_modifications = true) ~address ~source_addr_opt origin ~copied_into astate
-    (astate_n : NonDisjDomain.t) : NonDisjDomain.t =
+    ?(check_modifications = true) ~address ~source_addr_opt origin
+    ~(copied_into : Attribute.CopiedInto.t) astate (astate_n : NonDisjDomain.t) : NonDisjDomain.t =
   let reference_ineligible =
     match (origin, copied_into) with
     | Copy, IntoIntermediate {copied_var}

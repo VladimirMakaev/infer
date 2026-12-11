@@ -434,7 +434,7 @@ module IntraDomElt = struct
       && Option.equal equal_address address copy_addr
     in
     let astate_n =
-      match copied_into with
+      match (copied_into : Attribute.CopiedInto.t) with
       | IntoIntermediate {copied_var}
         when reference_ineligible && CopyMap.exists (fun key _ -> matches key) copy_map ->
           { astate_n with
