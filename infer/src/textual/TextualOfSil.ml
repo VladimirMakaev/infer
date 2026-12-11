@@ -1133,6 +1133,21 @@ module StructBridge = struct
           let field = of_sil_field static in
           {field with FieldDecl.attributes= Attr.mk_static :: field.FieldDecl.attributes} )
     in
+    (* a C++ class that inherits the same non-virtual base through two of its bases lists the
+       fields of that base once per path: the same class and name twice, which the verifier rejects
+       with the whole file. SIL does not tell them apart either, an access to one is an access to
+       the other, so each is written once. *)
+    let fields =
+      let module Seen = Stdlib.Set.Make (struct
+        type t = qualified_fieldname
+
+        let compare = compare_qualified_fieldname
+      end) in
+      List.fold fields ~init:(Seen.empty, []) ~f:(fun (seen, fields) (field : FieldDecl.t) ->
+          if Seen.mem field.qualified_name seen then (seen, fields)
+          else (Seen.add field.qualified_name seen, field :: fields) )
+      |> snd |> List.rev
+    in
     let attributes =
       (of_hack_class_info sil_struct.class_info |> Option.to_list)
       @ (of_java_class_info sil_struct.class_info |> Option.to_list)
@@ -2565,18 +2580,9 @@ module ModuleBridge = struct
       | tname when Option.is_some (TextualDecls.get_struct env tname) ->
           Some sil_struct
       | tname ->
-          let struct_ = StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct in
-          (* a field the struct lists twice from the same class would make the verifier reject
-             the whole file; fields of the same name from different bases are told apart by
-             their class *)
-          if
-            List.contains_dup struct_.Struct.fields
-              ~compare:(fun (f1 : FieldDecl.t) (f2 : FieldDecl.t) ->
-                compare_qualified_fieldname f1.qualified_name f2.qualified_name )
-          then None
-          else (
-            TextualDecls.declare_struct env struct_ ;
-            Some sil_struct )
+          TextualDecls.declare_struct env
+            (StructBridge.of_sil ~lang:C ~sil_name:sil_tname tname sil_struct) ;
+          Some sil_struct
       | exception Unsupported msg ->
           L.debug Capture Medium "Textual conversion: type %a is omitted (%s)@\n" SilTyp.Name.pp
             sil_tname msg ;

@@ -1,0 +1,2 @@
+codetoanalyze/cpp/textual-repeated-base/caller.cpp, deref_without_die_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/textual-repeated-base/repeated_base.cpp, null_deref_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

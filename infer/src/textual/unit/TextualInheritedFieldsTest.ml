@@ -112,37 +112,32 @@ type Other extends SuperFld = {SuperFld.f: int; SuperFld.f: int}
     |}]
 
 
-(* A C++ class with two bases that each have a field [x], as the class of an overloaded set of
-   lambdas inherits each lambda's captured field, read through each base. (A struct declared only
-   from the type of a local is in TextualStructSourceFileTest.) *)
-let%expect_test "a C++ struct with two bases with a field of the same name" =
-  let file = SourceFile.create ~check_abs_path:false "fields.cpp" in
-  let tenv = Tenv.create () in
+let cpp_file = SourceFile.create ~check_abs_path:false "fields.cpp"
+
+let cpp_class name =
+  Typ.Name.Cpp.from_qual_name NoTemplate ~is_union:false (QualifiedCppName.of_qual_string name)
+
+
+let mk_cpp_class tenv ?(supers = []) name fields =
+  Tenv.mk_struct tenv ~supers
+    ~fields:(List.map fields ~f:(fun f -> Struct.mk_field f StdTyp.int))
+    ~source_file:cpp_file name
+  |> ignore
+
+
+(* exports [use], whose local [o] of class [cls] is read through each of [fields], prints the
+   declaration of [cls], and reads the file back *)
+let export_loads_and_read_back tenv cls fields =
+  let file = cpp_file in
   let cfg = Cfg.create () in
   let pname = Procname.from_string_c_fun "use" in
-  let class_name name =
-    Typ.Name.Cpp.from_qual_name NoTemplate ~is_union:false (QualifiedCppName.of_qual_string name)
-  in
-  let a = class_name "A" and b = class_name "B" and both = class_name "Both" in
-  let field cls = Fieldname.make cls "x" in
-  let mk_class ?(supers = []) name fields =
-    Tenv.mk_struct tenv ~supers
-      ~fields:(List.map fields ~f:(fun f -> Struct.mk_field f StdTyp.int))
-      ~source_file:file name
-    |> ignore
-  in
-  mk_class a [field a] ;
-  mk_class b [field b] ;
-  mk_class ~supers:[a; b] both [field a; field b] ;
   let local = Mangled.from_string "o" in
-  let load cls =
+  let load field =
     Sil.Load
       { id= Ident.create_fresh Ident.knormal
       ; e=
           Exp.Lfield
-            ( {exp= Exp.Lvar (Pvar.mk local pname); is_implicit= false}
-            , field cls
-            , Typ.mk_struct both )
+            ({exp= Exp.Lvar (Pvar.mk local pname); is_implicit= false}, field, Typ.mk_struct cls)
       ; typ= StdTyp.int
       ; loc= Location.none file }
   in
@@ -153,7 +148,7 @@ let%expect_test "a C++ struct with two bases with a field of the same name" =
     ; loc= Location.none file
     ; locals=
         [ { ProcAttributes.name= local
-          ; typ= Typ.mk_struct both
+          ; typ= Typ.mk_struct cls
           ; modify_in_block= false
           ; is_constexpr= false
           ; is_declared_unused= false
@@ -166,7 +161,7 @@ let%expect_test "a C++ struct with two bases with a field of the same name" =
   let node kind instrs = Procdesc.create_node pdesc (Location.none file) kind instrs in
   let start = node Start_node [] in
   let exit = node Exit_node [] in
-  let body = node (Stmt_node MethodBody) [load a; load b] in
+  let body = node (Stmt_node MethodBody) (List.map fields ~f:load) in
   Procdesc.set_start_node pdesc start ;
   Procdesc.set_exit_node pdesc exit ;
   Procdesc.node_set_succs pdesc start ~normal:[body] ~exn:[] ;
@@ -175,10 +170,23 @@ let%expect_test "a C++ struct with two bases with a field of the same name" =
     TextualOfSil.to_string ~lang:C ~sil_source_file:file ~filename:"fields.sil" tenv cfg
     |> Option.value_exn
   in
+  let prefix = "type " ^ Typ.Name.name cls ^ " " in
   String.split_lines text
-  |> List.iter ~f:(fun line ->
-      if String.is_prefix line ~prefix:"type Both" then F.printf "%s@\n" line ) ;
-  read_back text ;
+  |> List.iter ~f:(fun line -> if String.is_prefix line ~prefix then F.printf "%s@\n" line) ;
+  read_back text
+
+
+(* A C++ class with two bases that each have a field [x], as the class of an overloaded set of
+   lambdas inherits each lambda's captured field, read through each base. (A struct declared only
+   from the type of a local is in TextualStructSourceFileTest.) *)
+let%expect_test "a C++ struct with two bases with a field of the same name" =
+  let tenv = Tenv.create () in
+  let a = cpp_class "A" and b = cpp_class "B" and both = cpp_class "Both" in
+  let field cls = Fieldname.make cls "x" in
+  mk_cpp_class tenv a [field a] ;
+  mk_cpp_class tenv b [field b] ;
+  mk_cpp_class tenv ~supers:[a; b] both [field a; field b] ;
+  export_loads_and_read_back tenv both [field a; field b] ;
   [%expect
     {|
     type Both extends A, B = {A.x: int; B.x: int}
@@ -187,4 +195,29 @@ let%expect_test "a C++ struct with two bases with a field of the same name" =
     class Both fields: class A.x, class B.x
     use loads class A.x
     use loads class B.x
+    |}]
+
+
+(* A C++ class that inherits the same base twice, through two bases, as [struct Entry : Tag0, Tag1]
+   with [Tag0] and [Tag1] both deriving from [Tag]: clang lists [Tag]'s field once per path, the
+   same class and name twice. The export writes it once, and the file reads back. *)
+let%expect_test "a C++ struct that inherits the same base twice declares its field once" =
+  let tenv = Tenv.create () in
+  let tag = cpp_class "Tag" and entry = cpp_class "Entry" in
+  let tag0 = cpp_class "Tag0" and tag1 = cpp_class "Tag1" in
+  let kind = Fieldname.make tag "kind" and number = Fieldname.make entry "number" in
+  mk_cpp_class tenv tag [kind] ;
+  mk_cpp_class tenv ~supers:[tag] tag0 [kind] ;
+  mk_cpp_class tenv ~supers:[tag] tag1 [kind] ;
+  mk_cpp_class tenv ~supers:[tag0; tag1] entry [kind; kind; number] ;
+  export_loads_and_read_back tenv entry [kind; number] ;
+  [%expect
+    {|
+    type Entry extends Tag0, Tag1 = {Tag.kind: int; number: int}
+    class Entry fields: class Tag.kind, class Entry.number
+    class Tag fields: class Tag.kind
+    class Tag0 fields: class Tag.kind
+    class Tag1 fields: class Tag.kind
+    use loads class Tag.kind
+    use loads class Entry.number
     |}]

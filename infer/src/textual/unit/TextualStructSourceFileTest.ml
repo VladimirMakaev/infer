@@ -141,7 +141,8 @@ let%expect_test "a C struct declared in a header keeps the header" =
 (* A struct a procedure names only by type, as the type of a local whose fields it never accesses,
    is in the type environment natively, and so must it be after the round trip; so is a union,
    which reads back as a union. A struct that gets two fields of the same name from two bases is
-   declared, each field with the base that declares it. *)
+   declared, each field with the base that declares it, and so is a struct that gets the same field
+   twice from one base it inherits through two paths, with that field once. *)
 let%expect_test "a C struct named only by the type of a local is declared" =
   let c_file = SourceFile.create ~check_abs_path:false "vec.c" in
   let header = SourceFile.create ~check_abs_path:false "/nonexistent-include/vec.h" in
@@ -167,6 +168,13 @@ let%expect_test "a C struct named only by the type of a local is declared" =
     ~supers:[leaf "0"; leaf "1"]
     ~source_file:header pair
   |> ignore ;
+  let twice = Typ.Name.C.from_string "Twice" in
+  Tenv.mk_struct tenv
+    ~fields:
+      [ Struct.mk_field (Fieldname.make (leaf "0") "value") StdTyp.int
+      ; Struct.mk_field (Fieldname.make (leaf "0") "value") StdTyp.int ]
+    ~source_file:header twice
+  |> ignore ;
   let local name typ =
     { ProcAttributes.name= Mangled.from_string name
     ; typ
@@ -186,7 +194,8 @@ let%expect_test "a C struct named only by the type of a local is declared" =
     ; locals=
         [ local "v" (Typ.mk_struct vec)
         ; local "l" (Typ.mk_struct union)
-        ; local "p" (Typ.mk_struct pair) ] }
+        ; local "p" (Typ.mk_struct pair)
+        ; local "t" (Typ.mk_struct twice) ] }
   in
   let pdesc = Cfg.create_proc_desc cfg attrs in
   let node kind = Procdesc.create_node pdesc (Location.none c_file) kind [] in
@@ -221,4 +230,5 @@ let%expect_test "a C struct named only by the type of a local is declared" =
     union Lock: source file /nonexistent-include/vec.h
     struct Pair: source file /nonexistent-include/vec.h
     struct Vec: source file /nonexistent-include/vec.h
+    struct Twice: source file /nonexistent-include/vec.h
     |}]
