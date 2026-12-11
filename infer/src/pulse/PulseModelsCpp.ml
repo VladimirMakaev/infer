@@ -2219,11 +2219,224 @@ module Vector = struct
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
 
+  (* A trivially copyable record of scalars, pointers and such records: its implicit copy or move
+     copies the fields one by one and runs nothing else. *)
+  let rec plain_record tenv name =
+    Option.exists (Tenv.lookup tenv name) ~f:(fun (info : Struct.t) ->
+        List.is_empty info.supers
+        && List.for_all info.fields ~f:(fun ({Struct.typ} : Struct.field) ->
+            match typ.Typ.desc with
+            | Tint _ | Tfloat _ | Tptr (_, Pk_pointer) ->
+                true
+            | Tstruct name ->
+                plain_record tenv name
+            | _ ->
+                false ) )
+
+
+  (* the elements [construct_element_in_place] gives known contents to although the element is
+     trivially copyable *)
+  let constructible_record tenv callee_procname (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct name ->
+        Tenv.is_trivially_copyable tenv typ
+        && has_standard_allocator callee_procname
+        && plain_record tenv name
+    | _ ->
+        false
+
+
+  (* [construct_element_in_place] gives such an element the contents its constructor stored. The
+     program can also write the element through a channel the model does not connect to [v[i]]:
+     an iterator reaches [arr[position]] rather than [arr[i]], and [data()] the array itself. A
+     read through [v[i]] after such a write would see the stored value, and a branch on it would
+     prune the path that runs. Frontier had no such values, so the model drops them, and only
+     them: each field cell remembers the edge construction stored ([constructed_value_field],
+     keyed by its history, so that a value the program writes later, even an equal constant, is
+     told apart), the element is marked ([constructed_contents_field]) and so is storage holding
+     marked elements ([live_contents_field]). Once an iterator or [data()] is taken from storage
+     ([aliased_storage_field]), a stored value still in place is forgotten: when the iterator is
+     taken, and when the element is next read through [v[i]], which also covers an iterator
+     taken in a callee that never saw the element. The marks are bookkeeping, not writes. *)
+  let constructed_contents_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_constructed_contents"
+
+
+  let constructed_value_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_constructed_value"
+
+
+  let live_contents_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_live_constructed_contents"
+
+
+  let aliased_storage_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_aliased_storage"
+
+
+  let has_mark field addr astate =
+    Option.is_some (Memory.find_edge_opt addr (FieldAccess field) astate)
+
+
+  let add_mark field (addr, hist) astate =
+    if has_mark field addr astate then astate
+    else set_buffer_edge (addr, hist) (FieldAccess field) (AbstractValue.mk_fresh (), hist) astate
+
+
+  let is_model_field field =
+    Typ.Name.equal (Fieldname.get_class_name field) PulseOperations.pulse_model_type
+
+
+  (* [f] over the field cells of [obj] and of the records nested in it, each once, at any depth *)
+  let fold_field_cells obj astate ~init ~f =
+    let rec visit (visited, acc) obj =
+      Memory.fold_edges obj astate ~init:(visited, acc)
+        ~f:(fun (visited, acc) (access, (cell, _)) ->
+          match (access : Access.t) with
+          | FieldAccess field
+            when (not (is_model_field field)) && not (AbstractValue.Set.mem cell visited) ->
+              visit (AbstractValue.Set.add cell visited, f acc cell) cell
+          | _ ->
+              (visited, acc) )
+    in
+    snd (visit (AbstractValue.Set.empty, init) obj)
+
+
+  let remove_mark field addr astate =
+    let edges =
+      Memory.fold_edges addr astate ~init:UnsafeMemory.Edges.empty ~f:(fun edges (access, value) ->
+          match (access : Access.t) with
+          | FieldAccess f when Fieldname.equal f field ->
+              edges
+          | _ ->
+              UnsafeMemory.Edges.add access value edges )
+    in
+    AbductiveDomain.set_post_edges addr edges astate
+
+
+  let post_array vector astate =
+    Memory.find_edge_opt (fst vector) GenericArrayBackedCollection.access astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+
+
+  (* remember, in each field cell of the new element [dst], the edge its constructor stored; the
+     mark holds a fresh value, so it keeps nothing reachable *)
+  let record_constructed_contents dst astate =
+    fold_field_cells (fst dst) astate ~init:astate ~f:(fun astate cell ->
+        match Memory.find_edge_opt cell Dereference astate with
+        | None ->
+            astate
+        | Some (_, stored_hist) ->
+            set_buffer_edge (cell, stored_hist) (FieldAccess constructed_value_field)
+              (AbstractValue.mk_fresh (), stored_hist)
+              astate )
+    |> add_mark constructed_contents_field dst
+
+
+  (* Forget the values construction stored in the fields of [obj] that are still in place. Each
+     stays reachable from [array] at an unconstrained index, as in [tie_unconstructed_args], so
+     that what it owns is not reported leaked. A value the program wrote since is kept, and what
+     that write replaced is not reachable from here any more. *)
+  let forget_constructed_contents path location ~array obj astate =
+    let hist = Hist.single_call path location "contents of a vector element forgotten" in
+    fold_field_cells (fst obj) astate ~init:astate ~f:(fun astate cell ->
+        match Memory.find_edge_opt cell (FieldAccess constructed_value_field) astate with
+        | None ->
+            astate
+        | Some (_, constructed_hist) -> (
+            let astate = remove_mark constructed_value_field cell astate in
+            match Memory.find_edge_opt cell Dereference astate with
+            | Some ((_, current_hist) as stored)
+              when ValueHistory.equal current_hist constructed_hist ->
+                let tie = AbstractValue.mk_fresh () in
+                set_buffer_edge array
+                  (ArrayAccess (StdTyp.void, AbstractValue.mk_fresh ()))
+                  (tie, hist) astate
+                |> set_buffer_edge (tie, hist) Dereference stored
+                |> set_buffer_edge (cell, hist) Dereference (AbstractValue.mk_fresh (), hist)
+            | _ ->
+                astate ) )
+    |> remove_mark constructed_contents_field (fst obj)
+
+
+  (* the mark is checked before [only], which may query the arithmetic *)
+  let forget_marked_elements ?(only = fun _ -> true) path location array astate =
+    Memory.fold_edges (fst array) astate ~init:astate ~f:(fun astate (access, element) ->
+        match (access : Access.t) with
+        | ArrayAccess (_, index)
+          when has_mark constructed_contents_field (fst element) astate && only index ->
+            forget_constructed_contents path location ~array element astate
+        | _ ->
+            astate )
+
+
+  (* An iterator or a pointer into the storage of [vector] has been taken. The elements are
+     scanned only while the storage holds marked ones, so repeated [end()] calls cost one edge
+     lookup each. *)
+  let alias_storage ({path; location; callee_procname; analysis_data= {tenv}} : model_data) vector
+      astate =
+    match post_array vector astate with
+    | None ->
+        astate
+    | Some array ->
+        if has_mark live_contents_field (fst array) astate then
+          forget_marked_elements path location array astate
+          |> remove_mark live_contents_field (fst array)
+          |> add_mark aliased_storage_field array
+        else if has_mark aliased_storage_field (fst array) astate then astate
+        else if
+          Option.exists (element_type callee_procname)
+            ~f:(constructible_record tenv callee_procname)
+        then add_mark aliased_storage_field array astate
+        else astate
+
+
+  (* the edges of a relocated element: what [src] still holds from its construction is what
+     construction stored in [dst] *)
+  let carry_constructed_contents ~src ~dst astate =
+    if not (has_mark constructed_contents_field (fst src) astate) then astate
+    else
+      let rec walk (visited, astate) src dst =
+        Memory.fold_edges src astate ~init:(visited, astate)
+          ~f:(fun (visited, astate) (access, (src_cell, _)) ->
+            match ((access : Access.t), Memory.find_edge_opt dst access astate) with
+            | FieldAccess field, Some (dst_cell, _)
+              when (not (is_model_field field)) && not (AbstractValue.Set.mem src_cell visited) ->
+                let astate =
+                  match
+                    ( Memory.find_edge_opt src_cell (FieldAccess constructed_value_field) astate
+                    , Memory.find_edge_opt src_cell Dereference astate
+                    , Memory.find_edge_opt dst_cell Dereference astate )
+                  with
+                  | Some (_, constructed), Some (_, current), Some (_, stored)
+                    when ValueHistory.equal constructed current ->
+                      set_buffer_edge (dst_cell, stored) (FieldAccess constructed_value_field)
+                        (AbstractValue.mk_fresh (), stored)
+                        astate
+                  | _ ->
+                      astate
+                in
+                walk (AbstractValue.Set.add src_cell visited, astate) src_cell dst_cell
+            | _ ->
+                (visited, astate) )
+      in
+      snd (walk (AbstractValue.Set.empty, astate) (fst src) (fst dst))
+      |> add_mark constructed_contents_field dst
+
+
   let at ~desc vector index : model_no_non_disj =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
+    let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
     let<+> astate, (addr, hist) =
-      GenericArrayBackedCollection.element path location vector (fst index) astate
+      GenericArrayBackedCollection.eval_element path location array (fst index) astate
+    in
+    let astate =
+      if
+        has_mark constructed_contents_field addr astate
+        && has_mark aliased_storage_field (fst array) astate
+      then forget_constructed_contents path location ~array (addr, hist) astate
+      else astate
     in
     PulseOperations.write_id (fst ret) (addr, Hist.add_event event hist) astate
 
@@ -2255,11 +2468,12 @@ module Vector = struct
 
 
   let data ~desc vector : model_no_non_disj =
-   fun {path; location; ret= ret_id, _} astate ->
+   fun ({path; location; ret= ret_id, _} as model_data) astate ->
     let event = Hist.call_event path location desc in
     let<+> astate, (arr_addr, arr_hist) =
       GenericArrayBackedCollection.eval path Read location vector astate
     in
+    let astate = alias_storage model_data vector astate in
     PulseOperations.write_id ret_id (arr_addr, Hist.add_event event arr_hist) astate
 
 
@@ -2275,7 +2489,7 @@ module Vector = struct
 
 
   let vector_begin ~desc vector iter : model_no_non_disj =
-   fun {path; location; callee_procname} astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let event = Hist.call_event path location desc in
     let index_zero = AbstractValue.mk_fresh () in
     let<**> astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
@@ -2283,6 +2497,7 @@ module Vector = struct
       GenericArrayBackedCollection.Iterator.point_into path location event ~collection:vector ~iter
         ~index:index_zero ~track_vector_index:(tracked_positions vector astate) astate
     in
+    let astate = alias_storage model_data vector astate in
     let astate =
       if has_standard_allocator callee_procname then
         GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter) astate
@@ -2292,11 +2507,12 @@ module Vector = struct
 
 
   let vector_end ~desc vector iter : model_no_non_disj =
-   fun {path; location; callee_procname} astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let event = Hist.call_event path location desc in
     let<*> astate, (arr_addr, _) =
       GenericArrayBackedCollection.eval path Read location vector astate
     in
+    let astate = alias_storage model_data vector astate in
     let<*> astate, (pointer_addr, _) =
       GenericArrayBackedCollection.eval_pointer_to_last_element path location vector astate
     in
@@ -2660,6 +2876,13 @@ module Vector = struct
                         (ArrayAccess (StdTyp.void, index))
                         dst location astate
                     in
+                    (* the relocated element has the contents of the one it was copied from *)
+                    let astate =
+                      if has_mark constructed_contents_field (fst source) astate then
+                        carry_constructed_contents ~src:source ~dst astate
+                        |> add_mark live_contents_field array
+                      else astate
+                    in
                     (Basic.ok_continue astate, non_disj) ) )
               (outcomes, non_disj)
       | Some _ ->
@@ -2904,8 +3127,17 @@ module Vector = struct
   let construct_element_in_place vector (args : _ FuncArg.t list) ~vector_f ~desc ~ret ~fallback :
       model =
    fun ({path; location; callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
+    let trivially_copyable typ = Tenv.is_trivially_copyable tenv typ in
     match element_type callee_procname with
-    | Some ({desc= Tstruct class_name} as typ) when not (Tenv.is_trivially_copyable tenv typ) ->
+    | Some ({desc= Tstruct _} as typ)
+      when trivially_copyable typ && not (constructible_record tenv callee_procname typ) ->
+        (* Without construction the element keeps no contents, so a pushed null or a pushed
+           address of a local is lost; but no trivially copyable element other than a
+           [constructible_record] is constructed, decided before any formal or constructor is
+           looked up *)
+        fallback model_data astate non_disj
+    | Some ({desc= Tstruct class_name} as typ) ->
+        let trivially_copyable = trivially_copyable typ in
         let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
         (* the callee's own formals give the declared parameter types; fall back to the actuals'
            types when they do not line up *)
@@ -2932,6 +3164,16 @@ module Vector = struct
           in
           let astate =
             Memory.add_edge path array (ArrayAccess (StdTyp.void, last)) dst location astate
+          in
+          (* see [constructed_contents_field]; storage an iterator was already taken from can be
+             written through it, so a new element there keeps none of what was stored *)
+          let astate =
+            if not trivially_copyable then astate
+            else
+              let astate = record_constructed_contents dst astate in
+              if has_mark aliased_storage_field (fst array) astate then
+                forget_constructed_contents path location ~array dst astate
+              else add_mark live_contents_field array astate
           in
           let ret_value =
             match ret with
@@ -2964,14 +3206,17 @@ module Vector = struct
                   && List.equal compare (IRAttributes.load_formal_types proc) actuals ) )
         in
         let legacy =
-          has_destructor_effects tenv class_name && has_pointer_members tenv class_name
+          (not trivially_copyable)
+          && has_destructor_effects tenv class_name
+          && has_pointer_members tenv class_name
         in
         let supported =
           legacy
           ||
-          (* Extend construction only to implicit copies/moves of string records. Arbitrary
-             user constructors, bases or members may run exception-handling code that the
-             existing scalar fallback deliberately does not execute. *)
+          (* Extend construction only to implicit copies/moves of string records and of plain
+             trivially copyable records. Arbitrary user constructors, bases or members may run
+             exception-handling code that the existing scalar fallback deliberately does not
+             execute. *)
           has_standard_allocator callee_procname
           &&
           let standard_name expected name =
@@ -3007,8 +3252,12 @@ module Vector = struct
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
                   attrs.is_defined && attrs.is_cpp_implicit
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
-          && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
-              List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
+          &&
+          (* a trivially copyable record got here only if it is a plain one *)
+          if trivially_copyable then true
+          else
+            Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
+                List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
         if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then
@@ -3162,6 +3411,21 @@ module Vector = struct
     let desc = "std::vector::resize()" in
     let<*> astate, (old_size, _) =
       GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+    in
+    (* an element at or past the new size is destroyed, and growing again value-initializes a new
+       one in its slot: the contents [construct_element_in_place] gave it are gone *)
+    let astate =
+      match post_array vector astate with
+      | Some array when has_mark live_contents_field (fst array) astate ->
+          let may_be_retired index =
+            PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand index)
+              (AbstractValueOperand (fst size))
+              astate
+            |> SatUnsat.sat |> Option.is_some
+          in
+          forget_marked_elements ~only:may_be_retired path location array astate
+      | _ ->
+          astate
     in
     (* shrinking never reallocates; when the vector may grow, assume that it reallocates without
        splitting the state, as for [push_back] *)
