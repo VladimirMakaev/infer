@@ -3331,16 +3331,6 @@ module Known = struct
 
   let clang = ["C/C++"; "Objective-C"]
 
-  let call_ret_quals flag =
-    { task= "textual_pt_c4_call_ret_quals"
-    ; generators= clang
-    ; member=
-        "define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / \
-         Typ.type_quals." ^ flag
-    ; values= is_false_to_true
-    ; where= call_result }
-
-
   let loc_instantiated_macro kind =
     [ { task= "textual_pt_c5_loc_inst_macro"
       ; generators= clang
@@ -3361,8 +3351,7 @@ module Known = struct
 
 
   let families =
-    [call_ret_quals "is_const"; call_ret_quals "is_volatile"]
-    @ loc_instantiated_macro "define" @ loc_instantiated_macro "declare"
+    loc_instantiated_macro "define" @ loc_instantiated_macro "declare"
     @ [ { task= "textual_fields_java"
         ; generators= ["Java"]
         ; member= "type: Struct.t.class_info"
@@ -3553,12 +3542,10 @@ let%expect_test "the SIL round trip carries every member TextualNotCarried does 
           else printf "  %s (%d programs)@\n" key n ) ) ;
   [%expect
     {|
-    C/C++: 53 of 200 programs read back the same; every other member is the same but:
+    C/C++: 67 of 200 programs read back the same; every other member is the same but:
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float was expected in gen.sil at line N, column N (5 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<double> was expected in gen.sil at line N, column N (7 programs)
       [textual_int_for_float] (rejected) Textual: Type Error: expression N has type int, while a subtype of float<long double> was expected in gen.sil at line N, column N (5 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_const (20 programs)
-      [textual_pt_c4_call_ret_quals] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_volatile (27 programs)
       [textual_pt_c7_decl_ref_result] declare: Procdesc.t.attributes / ProcAttributes.t.ret_type / Typ.t.desc / Typ.desc.Tptr (2 programs)
       [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.desc / Typ.desc.Tptr (3 programs)
       [textual_pt_c7_decl_ref_result] define: Procdesc.t.nodes / Procdesc.Node.t.instrs / Sil.instr.Call / Typ.t.quals / Typ.type_quals.is_reference (5 programs)

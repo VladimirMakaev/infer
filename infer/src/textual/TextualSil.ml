@@ -2512,6 +2512,21 @@ module InstrBridge = struct
           TypBridge.to_sil lang ~attrs:callee_procdecl.result_type.attributes
             callee_procdecl.result_type.typ
         in
+        (* clang types a call by its expression: a call of a non-class type is a value, without
+           top-level const, volatile or restrict, so [const int g()] is called as [int]. The
+           callee's declared result keeps them. A class result and a reference keep the declared
+           type. *)
+        let result_type =
+          if Lang.is_c lang && not (SilTyp.is_struct result_type || SilTyp.is_reference result_type)
+          then
+            { result_type with
+              quals=
+                SilTyp.mk_type_quals_exhaustive ~is_const:false ~is_volatile:false
+                  ~is_restrict:false
+                  ~is_reference:(SilTyp.is_reference_on_source result_type.quals)
+                  () }
+          else result_type
+        in
         let textual_args = args in
         let args = List.map ~f:(ExpBridge.to_sil lang sourcefile decls_env procname) args in
         let args =
