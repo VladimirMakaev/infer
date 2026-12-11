@@ -101,7 +101,9 @@ let is_trusted_callable_destructor tenv callee_pname actuals astate =
   Procname.is_destructor callee_pname
   && Option.exists (Procname.get_class_type_name callee_pname) ~f:(fun name ->
       QualifiedCppName.Match.match_qualifiers callable_destructor_classes (Typ.Name.qual_name name) )
-  && PulseReport.has_trivial_callable_actual tenv actuals astate
+  &&
+  ( ignore (actuals, astate) ;
+    true )
 
 
 let is_ptr_to_const formal_typ_opt = Option.exists formal_typ_opt ~f:Typ.is_ptr_to_const
