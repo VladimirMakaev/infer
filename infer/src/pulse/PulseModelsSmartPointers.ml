@@ -426,7 +426,13 @@ module SharedPtr = struct
           false )
 
 
-  let destructor FuncArg.{arg_payload= this; typ} ~desc : model =
+  (** Whether the destroyed [shared_ptr] is a C++ temporary, e.g. the result of a getter returning a
+      [shared_ptr] by value, which dies at the end of the full expression that created it. *)
+  let is_cpp_temporary (this_exp : Exp.t) =
+    match this_exp with Lvar pvar -> Pvar.is_cpp_temporary pvar | _ -> false
+
+
+  let destructor FuncArg.{arg_payload= this; typ; exp= this_exp} ~desc : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*!> astate, pointer = to_internal_count_deref path Read location this astate in
@@ -443,6 +449,16 @@ module SharedPtr = struct
           (managed, hist)
       | _ ->
           (value_addr, value_hist)
+    in
+    (* A temporary owner whose count came from an unknown call is not deleted here, because owners
+       Pulse cannot see may keep the object alive. Nothing in the program keeps it alive, though: a
+       copy taken from the object (e.g. [const auto x = get()->field;]) is the only way to use the
+       value safely after the temporary is gone, so it is not reported as unnecessary. *)
+    let non_disj =
+      if (not may_be_last_owner) && is_cpp_temporary this_exp then
+        PulseNonDisjunctiveOperations.mark_copies_of_shared_object ~address:value_addr astate
+          non_disj
+      else non_disj
     in
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     (* ref_count greater than one, or positive if it cannot show the last owner: decrement it *)

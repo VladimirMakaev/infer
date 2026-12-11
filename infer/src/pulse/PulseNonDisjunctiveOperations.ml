@@ -786,6 +786,26 @@ let mark_written_copy ~address astate astate_n =
               else astate_n ) )
 
 
+let mark_copies_of_shared_object ~address astate astate_n =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let shared =
+    AbductiveDomain.reachable_addresses_from (Stdlib.Seq.return address) astate `Post
+    |> AbstractValue.Set.map get_repr
+  in
+  List.fold (NonDisjDomain.get_unmodified_copy_vars astate_n) ~init:astate_n ~f:(fun astate_n var ->
+      Stack.find_opt var astate
+      |> Option.value_map ~default:astate_n ~f:(fun vo ->
+          let copy_addr = ValueOrigin.value vo in
+          match AddressAttributes.get_source_origin_of_copy copy_addr astate with
+          | Some source when AbstractValue.Set.mem (get_repr source) shared ->
+              NonDisjDomain.mark_copy_as_modified ~copy_addr ~get_repr
+                ~copied_into:(get_copied_into var) ~source_addr_opt:(Some source)
+                ~is_modified:(fun _ _ -> true)
+                astate_n
+          | _ ->
+              astate_n ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

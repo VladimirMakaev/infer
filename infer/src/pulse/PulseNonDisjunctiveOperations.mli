@@ -45,6 +45,12 @@ val mark_written_copy :
 (** Preserve writes to copies or their sources, including writes through aliases, before dropping
     paths. *)
 
+val mark_copies_of_shared_object :
+  address:AbstractValue.t -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+(** A copy whose source lies in the object at [address], or in what that object owns, is a necessary
+    snapshot: the caller's last visible owner of the object is gone, and only owners Pulse cannot
+    see keep it alive. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 
