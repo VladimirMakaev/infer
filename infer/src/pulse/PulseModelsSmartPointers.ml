@@ -295,7 +295,7 @@ let apply_custom_deleter ~desc deleter (pointer, pointer_typ) : model =
 
 
 module SharedPtr = struct
-  let count = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_count"
+  let count = PulseOperations.ModeledField.shared_ptr_count
 
   let count_access = Access.FieldAccess count
 

@@ -232,6 +232,57 @@ let is_const_version_available tenv pname =
     already releases the caller, so listing it here would change nothing. *)
 let transfers_ownership_by_value = QualifiedCppName.Match.of_fuzzy_qual_names ["std::unique_ptr"]
 
+(** Classes whose copies share ownership: a container that stores a copy of one becomes one of its
+    owners. *)
+let shares_ownership_by_copy = QualifiedCppName.Match.of_fuzzy_qual_names ["std::shared_ptr"]
+
+(** The standard containers, and their methods that store a copy of their argument. Only these are
+    known to keep what they are given; any other callee taking a const reference may only read it.
+*)
+let std_containers =
+  QualifiedCppName.Match.of_fuzzy_qual_names
+    [ "std::deque"
+    ; "std::forward_list"
+    ; "std::list"
+    ; "std::map"
+    ; "std::multimap"
+    ; "std::multiset"
+    ; "std::priority_queue"
+    ; "std::queue"
+    ; "std::set"
+    ; "std::stack"
+    ; "std::unordered_map"
+    ; "std::unordered_multimap"
+    ; "std::unordered_multiset"
+    ; "std::unordered_set" ]
+
+
+let container_storing_methods =
+  [ "emplace"
+  ; "emplace_after"
+  ; "emplace_back"
+  ; "emplace_front"
+  ; "emplace_hint"
+  ; "insert"
+  ; "insert_after"
+  ; "insert_or_assign"
+  ; "push"
+  ; "push_back"
+  ; "push_front"
+  ; "try_emplace" ]
+
+
+let is_container_storing_call callee_pname_opt =
+  Option.exists callee_pname_opt ~f:(fun pname ->
+      List.mem container_storing_methods (Procname.get_method pname) ~equal:String.equal
+      && Option.exists (Procname.get_class_type_name pname) ~f:(fun (name : Typ.Name.t) ->
+          match name with
+          | CppClass {name} ->
+              QualifiedCppName.Match.match_qualifiers std_containers name
+          | _ ->
+              false ) )
+
+
 (** Is the formal at [index] an owning class taken BY VALUE?
 
     The formal TYPE alone cannot say: the frontend gives a by-value [std::unique_ptr<T>] parameter
@@ -346,6 +397,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | (Tstruct (CppClass _) | Tptr ({desc= Tstruct (CppClass _)}, _))
       when is_by_value_owning_formal (Lazy.force callee_attrs) index formal_typ_opt ->
         `ShouldTransferOwnership
+    | Tptr ({desc= Tstruct (CppClass {name})}, _)
+      when QualifiedCppName.Match.match_qualifiers shares_ownership_by_copy name
+           && is_container_storing_call callee_pname_opt ->
+        `ShouldShareOwnership
     | _ ->
         `DoNotHavoc
   in
@@ -375,6 +430,23 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
         |> AddressAttributes.add_all actual
              (Attributes.singleton (OwnershipTransferred (reason, hist)))
+    | `ShouldShareOwnership ->
+        (* The container stored a copy of the [shared_ptr]: its count is no longer known, so
+           destroying the caller's owner cannot be shown to destroy the object, and the container's
+           copy may release what the object owns. The object itself is not written. *)
+        let astate =
+          match
+            Memory.find_edge_opt actual (FieldAccess PulseOperations.ModeledField.shared_ptr_count)
+              astate
+          with
+          | Some count_pointer ->
+              Memory.add_edge path count_pointer Dereference
+                (AbstractValue.mk_fresh (), hist)
+                call_loc astate
+          | None ->
+              astate
+        in
+        fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
     | `ShouldHavoc ->
         is_pure := false ;
         (* this will deallocate anything reachable from the [actual] and havoc the values pointed to

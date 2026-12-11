@@ -242,6 +242,8 @@ module ModeledField = struct
 
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
+  let shared_ptr_count = Fieldname.make pulse_model_type "__infer_backing_count"
+
   let delegated_release = Fieldname.make pulse_model_type "__infer_model_delegated_release"
 
   (* Validity marker of a Swift [Optional<T>]: invalidated for [.none], positive for [.some]. *)

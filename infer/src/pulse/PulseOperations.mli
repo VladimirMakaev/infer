@@ -66,6 +66,9 @@ module ModeledField : sig
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 
+  val shared_ptr_count : Fieldname.t
+  (** Modeled field of a [std::shared_ptr] pointing to its reference count *)
+
   val delegated_release : Fieldname.t
   (** Modeled field for resource release delegation *)
 
