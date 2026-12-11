@@ -16,7 +16,10 @@ module F = Format
     - rooted at global variables;
     - non access-path expressions representing class objects (java only);
     - rooted at values passed to a callee that the caller cannot name, eg returned by a call
-      (opaque).
+      (opaque);
+    - rooted at an object reached from a formal parameter by one step that accesses cannot spell,
+      [container_of] or a [void *] read as a pointer to a struct (hops). Within a thread a hop is
+      identified by the parameter index, the accesses before the step and the path after it.
 
     Notably, there are no addresses rooted at the address of a local (because proving aliasing
     between those is difficult).
@@ -28,9 +31,9 @@ module F = Format
       equal if their parameter indices, types and lists of accesses are equal. Opaque paths compare
       equal if their types and lists of accesses are equal.
     - Equality for comparing two addresses in two distinct threads/traces. Globals and class objects
-      are compared in the same way, but parameter-rooted and opaque paths need only have equal types
-      (modulo type qualifiers) and lists of accesses (ie [x.f.g == y.f.g]). This allows demonically
-      aliasing parameters in *distinct* threads. *)
+      are compared in the same way, but parameter-rooted, opaque and hop paths need only have equal
+      types (modulo type qualifiers) and lists of accesses (ie [x.f.g == y.f.g]). This allows
+      demonically aliasing parameters in *distinct* threads. *)
 
 include PrettyPrintable.PrintableOrderedType
 
@@ -76,8 +79,30 @@ val get_typ : Tenv.t -> t -> Typ.t option
 val address_of_field : Tenv.t -> t -> Fieldname.t -> t option
 (** address of the given field of a struct address or its pointee *)
 
-val make : FormalMap.t -> HilExp.t -> t option
-(** convert an expression to a canonical form for an address *)
+(** how far a hop moves the pointer it starts from, by a constant: bytes for arithmetic on a [char]
+    or [void] pointer, else elements of the type pointed to *)
+type displacement = Bytes of IntLit.t | Elements of Typ.t * IntLit.t [@@deriving compare, equal]
+
+val pp_displacement : F.formatter -> displacement -> unit
+
+(** a local pointer set by a hop: from the value of [source], moved back by [displacement] *)
+type local_hop = {source: HilExp.AccessExpression.t; displacement: displacement}
+
+(** what [make] and [make_subst] need to name hops: the hop each local pointer was set by, if any *)
+type hops = {tenv: Tenv.t; local_hops: Pvar.t -> local_hop option}
+
+type local_value =
+  | Value of HilExp.AccessExpression.t  (** the local holds the value of the expression *)
+  | HopFrom of HilExp.AccessExpression.t * displacement
+      (** the local holds a pointer reached from the value of the expression by a hop *)
+
+val local_value : Tenv.t -> FormalMap.t -> HilExp.t -> used_at:Typ.t -> local_value option
+(** what a local pointer variable of type [used_at] holds after [exp] is stored into it; a hop
+    starts from a parameter only *)
+
+val make : ?hops:hops -> FormalMap.t -> HilExp.t -> t option
+(** convert an expression to a canonical form for an address; a hop whose source is the address of a
+    member of an object of the struct it reaches, by the member's offset, is that object's path *)
 
 val resolve_reference : t -> t
 (** Replace a lock taken through a reference-typed global by the address its referent's own locks
@@ -105,10 +130,13 @@ type subst
 
 val pp_subst : F.formatter -> subst -> unit [@@warning "-unused-value-declaration"]
 
-val make_subst : ?guard_lock:(HilExp.t -> t option) -> FormalMap.t -> HilExp.t list -> subst
+val make_subst :
+  ?guard_lock:(HilExp.t -> t option) -> ?hops:hops -> FormalMap.t -> HilExp.t list -> subst
 (** [make_subst formals actuals] maps the position of each actual to its address in terms of the
     caller's [formals]. If [guard_lock actual] is the lock of a scoped guard, the parameter itself,
-    eg a reference to the guard locked or unlocked by the callee, is mapped to that lock instead. *)
+    eg a reference to the guard locked or unlocked by the callee, is mapped to that lock instead.
+    With [hops], an actual may also be a hop: one through a local set by a hop, or a [container_of]
+    or [void *] actual that the callee uses as a pointer to a struct. *)
 
 val without_opaque : subst -> subst
 (** maps the actuals that only have an opaque address to [None] *)

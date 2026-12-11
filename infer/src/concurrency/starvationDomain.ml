@@ -194,12 +194,12 @@ module Lock = struct
         exp
 
 
-  let make_normalised tenv formals exp =
-    make formals (normalise_exp tenv exp) |> Option.map ~f:resolve_reference
+  let make_normalised ?hops tenv formals exp =
+    make ?hops formals (normalise_exp tenv exp) |> Option.map ~f:resolve_reference
 
 
-  let make_normalised_subst tenv ?guard_lock formals actuals =
-    make_subst ?guard_lock formals (List.map actuals ~f:(normalise_exp tenv))
+  let make_normalised_subst tenv ?guard_lock ?hops formals actuals =
+    make_subst ?guard_lock ?hops formals (List.map actuals ~f:(normalise_exp tenv))
 
 
   (* Keep the underlying mutex path for the existing cross-thread alias predicate and recursive
@@ -304,13 +304,20 @@ module Lock = struct
 end
 
 module AccessExpressionOrConst = struct
-  type t = AE of HilExp.AccessExpression.t | Const of Const.t [@@deriving equal]
+  type t =
+    | AE of HilExp.AccessExpression.t
+    | Const of Const.t
+    | Hop of HilExp.AccessExpression.t * AbstractAddress.displacement
+  [@@deriving equal]
 
   let pp fmt = function
     | AE exp ->
         HilExp.AccessExpression.pp fmt exp
     | Const c ->
         Const.pp Pp.text fmt c
+    | Hop (exp, displacement) ->
+        F.fprintf fmt "hop(%a - %a)" HilExp.AccessExpression.pp exp AbstractAddress.pp_displacement
+          displacement
 end
 
 module AccessExpressionDomain = struct
@@ -339,21 +346,24 @@ end
 module VarDomain = struct
   include AbstractDomain.SafeInvertedMap (Var) (AccessExpressionDomain)
 
+  (* drop the values read through [var] *)
+  let forget_reads_of var astate =
+    filter
+      (fun _key acc_exp_opt ->
+        match acc_exp_opt with
+        | Top ->
+            (* should never happen in a safe inverted map *)
+            false
+        | NonTop (Const _) ->
+            true
+        | NonTop (AE acc_exp | Hop (acc_exp, _)) ->
+            let var', _ = HilExp.AccessExpression.get_base acc_exp in
+            not (Var.equal var' var) )
+      astate
+
+
   let exit_scope init deadvars =
-    List.fold deadvars ~init ~f:(fun acc deadvar ->
-        filter
-          (fun _key acc_exp_opt ->
-            match acc_exp_opt with
-            | Top ->
-                (* should never happen in a safe inverted map *)
-                false
-            | NonTop (Const _) ->
-                true
-            | NonTop (AE acc_exp) ->
-                let var, _ = HilExp.AccessExpression.get_base acc_exp in
-                not (Var.equal var deadvar) )
-          acc
-        |> remove deadvar )
+    List.fold deadvars ~init ~f:(fun acc deadvar -> forget_reads_of deadvar acc |> remove deadvar)
 
 
   let get var astate =
@@ -1545,6 +1555,17 @@ let get_guard_lock astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.bind ~f:FlatLocks.get
   |> Option.bind ~f:(function [lock] -> Some lock | _ -> None)
+
+
+let hops ~tenv astate : AbstractAddress.hops =
+  let local_hops pvar : AbstractAddress.local_hop option =
+    match VarDomain.get (Var.of_pvar pvar) astate.var_state with
+    | Some (Hop (source, displacement)) ->
+        Some {source; displacement}
+    | Some (AE _ | Const _) | None ->
+        None
+  in
+  {tenv; local_hops}
 
 
 let unlock_guard astate guard =

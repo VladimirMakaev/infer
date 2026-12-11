@@ -194,6 +194,17 @@ type raw_path = (SVar.t * Typ.t) * access_list [@@deriving compare, equal]
     comparisons. *)
 type unrooted_path = (IgnoreVar.t * Typ.t) * access_list [@@deriving compare, equal]
 
+(** how far a hop moves the pointer it starts from, by a constant: bytes for arithmetic on a [char]
+    or [void] pointer, else elements of the type pointed to *)
+type displacement = Bytes of IntLit.t | Elements of Typ.t * IntLit.t [@@deriving compare, equal]
+
+let pp_displacement fmt = function
+  | Bytes n ->
+      F.fprintf fmt "%a bytes" IntLit.pp n
+  | Elements (typ, n) ->
+      F.fprintf fmt "%a x %a" IntLit.pp n (Typ.pp_full Pp.text) typ
+
+
 type t =
   | Global of {path: raw_path}  (** root var is included in comparison *)
   | Class of {typename: Typ.Name.t}  (** Java-only class object identified by typename *)
@@ -203,6 +214,11 @@ type t =
   | Opaque of {path: unrooted_path}
       (** reached from a value the caller cannot name, eg returned by a call, root var is not used
           in comparison *)
+  | Hop of {index: int; source: access_list; displacement: displacement; path: unrooted_path}
+      (** an object reached from parameter [index] by [source], then by one step that accesses
+          cannot spell: [container_of], ie moving the pointer back by [displacement], or a [void *]
+          read as a pointer to a struct. [path] starts at that object, typed as it is used; its root
+          var is not used in comparison *)
 [@@deriving compare, equal]
 
 let get_typ tenv = function
@@ -210,7 +226,8 @@ let get_typ tenv = function
       Some StdTyp.Java.pointer_to_java_lang_class
   | Global {path= (_, typ), accesses}
   | Parameter {path= (_, typ), accesses}
-  | Opaque {path= (_, typ), accesses} ->
+  | Opaque {path= (_, typ), accesses}
+  | Hop {path= (_, typ), accesses} ->
       get_path_typ tenv (typ, accesses)
 
 
@@ -247,6 +264,8 @@ let address_of_field tenv t field =
       Option.map (path_of_field global.path) ~f:(fun path -> Global {path})
   | Opaque opaque ->
       Option.map (path_of_field opaque.path) ~f:(fun path -> Opaque {path})
+  | Hop hop ->
+      Option.map (path_of_field hop.path) ~f:(fun path -> Hop {hop with path})
   | Class _ ->
       None
 
@@ -273,10 +292,15 @@ let rec inner_class_normalise tenv ((typ, (accesses : access_list)) as path) =
 
 let equal_across_threads tenv t1 t2 =
   match (t1, t2) with
-  | ( (Parameter {path= (_, typ1), accesses1} | Opaque {path= (_, typ1), accesses1})
-    , (Parameter {path= (_, typ2), accesses2} | Opaque {path= (_, typ2), accesses2}) ) ->
+  | ( ( Parameter {path= (_, typ1), accesses1}
+      | Opaque {path= (_, typ1), accesses1}
+      | Hop {path= (_, typ1), accesses1} )
+    , ( Parameter {path= (_, typ2), accesses2}
+      | Opaque {path= (_, typ2), accesses2}
+      | Hop {path= (_, typ2), accesses2} ) ) ->
       (* parameter position/names can be ignored across threads, if accesses and types modulo
-         qualifiers are equal ([this] is [C const *] in const methods) *)
+         qualifiers are equal ([this] is [C const *] in const methods); so can the way a hop got to
+         its object, which is then typed like a parameter *)
       let typ1, accesses1 = inner_class_normalise tenv (typ1, accesses1) in
       let typ2, accesses2 = inner_class_normalise tenv (typ2, accesses2) in
       Typ.equal_ignore_quals typ1 typ2 && equal_access_list accesses1 accesses2
@@ -320,7 +344,8 @@ let may_alias_across_threads_direction tenv t1 t2 =
   if equal_across_threads tenv t1 t2 then Some SameObject
   else
     match (t1, t2) with
-    | Parameter {path= (_, typ1), accesses1}, Parameter {path= (_, typ2), accesses2} -> (
+    | ( (Parameter {path= (_, typ1), accesses1} | Hop {path= (_, typ1), accesses1})
+      , (Parameter {path= (_, typ2), accesses2} | Hop {path= (_, typ2), accesses2}) ) -> (
         let path1 = inner_class_normalise tenv (typ1, accesses1) in
         let path2 = inner_class_normalise tenv (typ2, accesses2) in
         let through_field direction = function
@@ -346,7 +371,9 @@ let may_alias_across_threads tenv t1 t2 =
 
 let normalise_across_threads tenv t =
   match t with
-  | Parameter {path= (var, typ), accesses} | Opaque {path= (var, typ), accesses} ->
+  | Parameter {path= (var, typ), accesses}
+  | Opaque {path= (var, typ), accesses}
+  | Hop {path= (var, typ), accesses} ->
       (* only the last field is kept, so any relation that preserves it stays within one key *)
       let _, accesses = inner_class_normalise tenv (typ, accesses) in
       let last_field =
@@ -362,9 +389,16 @@ let normalise_across_threads tenv t =
 
 let is_class_object = function Class _ -> true | _ -> false
 
-let may_denote_distinct_objects = function
+let may_denote_distinct_objects =
+  let has_array_access =
+    List.exists ~f:(function MemoryAccess.ArrayAccess _ -> true | _ -> false)
+  in
+  function
   | Global {path= _, accesses} | Parameter {path= _, accesses} ->
-      List.exists accesses ~f:(function MemoryAccess.ArrayAccess _ -> true | _ -> false)
+      has_array_access accesses
+  | Hop {source; path= _, accesses} ->
+      (* a function of the parameter, like a path rooted at it *)
+      has_array_access source || has_array_access accesses
   | Opaque _ ->
       true
   | Class _ ->
@@ -374,7 +408,8 @@ let may_denote_distinct_objects = function
 let get_last_field_or_global = function
   | Global {path= (var, _), accesses}
   | Parameter {path= (var, _), accesses}
-  | Opaque {path= (var, _), accesses} -> (
+  | Opaque {path= (var, _), accesses}
+  | Hop {path= (var, _), accesses} -> (
       let last_field =
         List.fold accesses ~init:None ~f:(fun last (access : access) ->
             match access with FieldAccess field -> Some field | _ -> last )
@@ -580,11 +615,218 @@ let resolve_reference address =
              argument, not of the object -- so the resolved path has to spell it the same way or
              the two addresses still compare unequal and nothing is gained. *)
           Global {path= ((Var.of_pvar referent, typ), accesses @ [address_of])} )
-  | Global _ | Parameter _ | Opaque _ | Class _ ->
+  | Global _ | Parameter _ | Opaque _ | Hop _ | Class _ ->
       address
 
 
-let rec make formal_map (hilexp : HilExp.t) =
+(** a local pointer set by a hop: from the value of [source], moved back by [displacement] *)
+type local_hop = {source: HilExp.AccessExpression.t; displacement: displacement}
+
+type hops = {tenv: Tenv.t; local_hops: Pvar.t -> local_hop option}
+
+let rec strip_casts (exp : HilExp.t) = match exp with Cast (_, exp) -> strip_casts exp | _ -> exp
+
+(* A pointer whose type says nothing of what it points to. *)
+let is_byte_pointee (typ : Typ.t) =
+  match typ.desc with Tvoid | Tint (IChar | ISChar | IUChar) -> true | _ -> false
+
+
+let is_byte_pointer (typ : Typ.t) =
+  match typ.desc with Tptr (pointee, _) -> is_byte_pointee pointee | _ -> false
+
+
+(** [source]: an expression read from a parameter or a global, whose value is a pointer of pointee
+    type [from]; the pointer is then moved back by [displacement] ([arithmetic]) or read as is. *)
+type hop_candidate =
+  {source: HilExp.AccessExpression.t; from: Typ.t; displacement: displacement; arithmetic: bool}
+
+(* [container_of(e, T, f)] is [(T * )((char * )e - offsetof(T, f))]: pointer arithmetic by a
+   constant, whose outer cast the frontend may drop. A [void *] or [char *] is the other value whose
+   pointee the code reads at another type. The type it is read at is not known here. Arithmetic by
+   anything but an integer constant gives no candidate: the object it reaches cannot be told apart
+   from another one. *)
+let hop_candidate tenv (exp : HilExp.t) =
+  match strip_casts exp with
+  | BinaryOperator ((MinusPI | MinusA _), operand, Constant (Cint amount)) -> (
+      let operand_typ =
+        match (operand : HilExp.t) with
+        | Cast (typ, _) ->
+            Some typ
+        | AccessExpression access ->
+            HilExp.AccessExpression.get_typ access tenv
+        | _ ->
+            None
+      in
+      match (strip_casts operand, operand_typ) with
+      | AccessExpression source, Some {desc= Tptr (from, _)} ->
+          let displacement =
+            if is_byte_pointee from then Bytes amount else Elements (from, amount)
+          in
+          Some {source; from; displacement; arithmetic= true}
+      | _ ->
+          None )
+  | AccessExpression source -> (
+    match HilExp.AccessExpression.get_typ source tenv with
+    | Some {desc= Tptr (from, _)} when is_byte_pointee from ->
+        Some {source; from; displacement= Bytes IntLit.zero; arithmetic= false}
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+(* A candidate used at [used_at] reaches another object, or another type of object, when that is a
+   struct other than the one it pointed to: subtracting from a pointer to the same struct moves
+   along an array instead. *)
+let hops_to ~(used_at : Typ.t) ~from =
+  match used_at.desc with
+  | Tptr (({desc= Tstruct _} as target), _) ->
+      not (Typ.equal_ignore_quals from target)
+  | _ ->
+      false
+
+
+type local_value =
+  | Value of HilExp.AccessExpression.t
+  | HopFrom of HilExp.AccessExpression.t * displacement
+
+let local_value tenv formal_map (exp : HilExp.t) ~used_at =
+  match hop_candidate tenv exp with
+  | Some {source; from; displacement; arithmetic} when hops_to ~used_at ~from -> (
+      let from_parameter =
+        FormalMap.is_formal (HilExp.AccessExpression.get_base source) formal_map
+      in
+      match (source, arithmetic) with
+      | HilExp.AccessExpression.Base (var, _), false ->
+          (* a [void *] variable read at a pointer type is that variable at that type, which is
+             also how the frontend spells an explicit cast of a load from it *)
+          Some (Value (HilExp.AccessExpression.base (var, used_at)))
+      | _ when from_parameter ->
+          Some (HopFrom (source, displacement))
+      | _, false ->
+          (* a [void *] read from a global names its object by its path, as at a direct use *)
+          Some (Value source)
+      | _, true ->
+          None )
+  | _ -> (
+    match strip_casts exp with
+    | AccessExpression (HilExp.AccessExpression.Base (var, _)) when is_byte_pointer used_at ->
+        (* kept as a [void *] or [char *], so that arithmetic on it later counts bytes *)
+        Some (Value (HilExp.AccessExpression.base (var, used_at)))
+    | AccessExpression access ->
+        Some (Value access)
+    | _ ->
+        None )
+
+
+(* Sizes and alignments under the LP64 data model, for C types whose layout follows from their
+   declaration alone: no C++ class, no flexible array, and nothing the type environment leaves
+   out. [None] whenever unsure, which only makes [offset_of] fail. *)
+let rec size_and_align tenv ~depth (typ : Typ.t) =
+  if depth > 8 then None
+  else
+    match typ.desc with
+    | Tint (IChar | ISChar | IUChar | IBool) ->
+        Some (1, 1)
+    | Tint (IShort | IUShort) ->
+        Some (2, 2)
+    | Tint (IInt | IUInt) | Tfloat FFloat ->
+        Some (4, 4)
+    | Tint (ILong | IULong | ILongLong | IULongLong) | Tfloat FDouble | Tptr _ ->
+        Some (8, 8)
+    | Tint (I128 | IU128) ->
+        Some (16, 16)
+    | Tarray {elt; length= Some length} ->
+        let open IOption.Let_syntax in
+        let* size, align = size_and_align tenv ~depth:(depth + 1) elt in
+        let+ length = IntLit.to_int length in
+        (size * length, align)
+    | Tstruct name ->
+        layout tenv ~depth:(depth + 1) name |> Option.map ~f:(fun (_, size, align) -> (size, align))
+    | Tfloat FLongDouble | Tarray _ | Tvoid | Tfun _ | TVar _ ->
+        None
+
+
+(* the offset of each field, the size and the alignment of a C struct or union *)
+and layout tenv ~depth (name : Typ.Name.t) =
+  let round_up n ~align = (n + align - 1) / align * align in
+  let is_union = match name with CUnion _ -> true | _ -> false in
+  match name with
+  | (CStruct _ | CUnion _) when depth <= 8 -> (
+    match Tenv.lookup tenv name with
+    | Some ({fields; supers= []} : Struct.t) ->
+        List.fold_until fields ~init:([], 0, 1)
+          ~f:(fun (offsets, next, max_align) ({name= field; typ} : Struct.field) ->
+            match size_and_align tenv ~depth typ with
+            | None ->
+                Stop None
+            | Some (size, align) ->
+                let offset = if is_union then 0 else round_up next ~align in
+                let next = if is_union then Int.max next size else offset + size in
+                Continue ((field, offset) :: offsets, next, Int.max max_align align) )
+          ~finish:(fun (offsets, next, max_align) ->
+            Some (offsets, round_up next ~align:max_align, max_align) )
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+let offset_of tenv name field =
+  layout tenv ~depth:0 name
+  |> Option.bind ~f:(fun (offsets, _, _) -> List.Assoc.find offsets ~equal:Fieldname.equal field)
+
+
+(* The hop moves back from [source], read from parameter [index] whose base is [root], to the
+   struct [path] starts at. When [source] is the address of a member [m] of an object [x] whose type
+   is that struct, and the hop moves back by the offset of [m], the object reached is [x] itself:
+   name it by its own path, so that [x] stays apart from its siblings, eg [o->left] from
+   [o->right], as a parameter path would. Any other hop from an address is not named: the offset
+   could not be checked, eg in a packed struct, whose layout the type environment leaves out, and
+   naming the object by its type alone would merge [x] with its siblings. *)
+let mk_hop ~(tenv : Tenv.t option) ~index ~root ~(source : access_list) ~displacement
+    ~(path : unrooted_path) =
+  let (_, typ), accesses = path in
+  let own_path =
+    let open IOption.Let_syntax in
+    let* tenv = tenv in
+    let* target = match typ.desc with Tptr ({desc= Tstruct name}, _) -> Some name | _ -> None in
+    match (List.rev source, displacement) with
+    | TakeAddress :: FieldAccess member :: rev_object, Bytes amount
+      when Typ.Name.equal (Fieldname.get_class_name member) target ->
+        let* offset = offset_of tenv target member in
+        let* () = Option.some_if (IntLit.eq amount (IntLit.of_int offset)) () in
+        let+ accesses =
+          normalise_access_list (List.rev rev_object @ (MemoryAccess.TakeAddress :: accesses))
+        in
+        Parameter {index; path= (root, accesses)}
+    | _ ->
+        None
+  in
+  match (own_path, List.last source) with
+  | Some _, _ ->
+      own_path
+  | None, Some MemoryAccess.TakeAddress ->
+      None
+  | None, _ ->
+      Some (Hop {index; source; displacement; path})
+
+
+(* the hop from [source], with [path] from the object it reaches; only from a parameter *)
+let hop_from ?tenv formal_map ({source; displacement} : local_hop) ~path =
+  match HilExp.AccessExpression.to_accesses source with
+  | HilExp.AccessExpression.Base ((Var.ProgramVar pvar, _) as base), accesses
+    when not (Pvar.is_global pvar) -> (
+    match (FormalMap.get_formal_index base formal_map, normalise_access_list accesses) with
+    | Some index, Some source ->
+        mk_hop ~tenv ~index ~root:base ~source ~displacement ~path
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+let rec make ?hops formal_map (hilexp : HilExp.t) =
   let make_from_acc_exp acc_exp =
     match HilExp.AccessExpression.to_accesses acc_exp with
     | HilExp.AccessExpression.Base ((var, typ) as base), accesses -> (
@@ -601,8 +843,8 @@ let rec make formal_map (hilexp : HilExp.t) =
             match FormalMap.get_formal_index base formal_map with
             | Some index ->
                 Some (Parameter {index; path})
-            | None ->
-                (* Not a formal, so there is no address for it and the acquisition used to be
+            | None -> (
+              (* Not a formal, so there is no address for it and the acquisition used to be
                    dropped here. A block-local REFERENCE is still worth naming: it cannot be
                    rebound, so the single store in its own procedure settles what it denotes, and
                    when that is a global the lock is the global's own. The address is spelled the
@@ -610,15 +852,23 @@ let rec make formal_map (hilexp : HilExp.t) =
                    reference type, with an address-of underneath the accesses -- so that locking
                    the global directly and locking it through this reference compare equal.
 
+                   A local pointer that was last set by a hop from a parameter ([local_hops])
+                   names that hop's object, typed as the pointer is read here.
+
                    Anything else stays dropped: a non-reference local has no address to speak of,
                    a pointer can be reassigned after its initialiser, and a reference bound to a
                    field or to another local never reaches a global. *)
-                if Typ.is_reference typ then
-                  referent_of_local_reference pvar
-                  |> Option.map ~f:(fun referent ->
-                      let address_of : access = MemoryAccess.TakeAddress in
-                      Global {path= ((Var.of_pvar referent, typ), accesses @ [address_of])} )
-                else None ) )
+              match Option.bind hops ~f:(fun ({local_hops} : hops) -> local_hops pvar) with
+              | Some local_hop ->
+                  let tenv = Option.map hops ~f:(fun ({tenv} : hops) -> tenv) in
+                  hop_from ?tenv formal_map local_hop ~path
+              | None ->
+                  if Typ.is_reference typ then
+                    referent_of_local_reference pvar
+                    |> Option.map ~f:(fun referent ->
+                        let address_of : access = MemoryAccess.TakeAddress in
+                        Global {path= ((Var.of_pvar referent, typ), accesses @ [address_of])} )
+                  else None ) ) )
       | _ ->
           None )
     | _ ->
@@ -632,7 +882,7 @@ let rec make formal_map (hilexp : HilExp.t) =
       let typename = Ident.name_to_string class_id |> Typ.Name.Java.from_string in
       Some (Class {typename})
   | Cast (_, hilexp) | Exception hilexp | UnaryOperator (_, hilexp, _) ->
-      make formal_map hilexp
+      make ?hops formal_map hilexp
   | BinaryOperator _ | Closure _ | Constant _ | Sizeof _ ->
       None
 
@@ -651,13 +901,19 @@ let pp fmt t =
       F.fprintf fmt "P<%i>{%a}" index pp_path path
   | Opaque {path} ->
       F.fprintf fmt "O{%a}" pp_path path
+  | Hop {index; source; displacement; path} ->
+      let pp_parameter fmt () = F.fprintf fmt "#%i" index in
+      F.fprintf fmt "H<%i>{%a - %a}{%a}" index (pp_with_base pp_parameter) ((), source)
+        pp_displacement displacement pp_path path
 
 
 let root_class = function
   | Class {typename} ->
       Some typename
-  | Global {path= (_, {desc}), _} | Parameter {path= (_, {desc}), _} | Opaque {path= (_, {desc}), _}
-    -> (
+  | Global {path= (_, {desc}), _}
+  | Parameter {path= (_, {desc}), _}
+  | Opaque {path= (_, {desc}), _}
+  | Hop {path= (_, {desc}), _} -> (
     match desc with
     | Tstruct typename | Tptr ({desc= Tstruct typename}, _) ->
         Some typename
@@ -668,7 +924,9 @@ let root_class = function
 let get_path_classes tenv t =
   let classes =
     match t with
-    | Parameter {path= (_, typ), accesses} | Opaque {path= (_, typ), accesses} ->
+    | Parameter {path= (_, typ), accesses}
+    | Opaque {path= (_, typ), accesses}
+    | Hop {path= (_, typ), accesses} ->
         classes_of_objects tenv typ accesses
     | Global _ | Class _ ->
         []
@@ -688,12 +946,23 @@ let describe fmt t =
   match t with
   | Class {typename} ->
       MF.wrap_monospaced describe_class_object fmt typename
-  | Global {path} | Parameter {path} | Opaque {path} ->
+  | Global {path} | Parameter {path} | Opaque {path} | Hop {path} ->
       F.fprintf fmt "%a%a" (MF.wrap_monospaced describe_path) path describe_root t
 
 
-(* [guarded.(i)] is the lock of the scoped guard passed at position [i], if any *)
-type subst = {addresses: t option Array.t; guarded: t option Array.t}
+(** An actual whose object a callee may type: [root], a parameter or a global with no accesses, then
+    [source] lead to a pointer as in [hop_candidate], and the callee's path says what it points to.
+*)
+type view = {root: t; source: access_list; from: Typ.t; displacement: displacement; arithmetic: bool}
+
+(* [guarded.(i)] is the lock of the scoped guard passed at position [i], if any; [views.(i)] the
+   view of the actual at position [i], if any, and [views] is empty when no actual has one; [tenv]
+   is there when hops are named at all *)
+type subst =
+  { addresses: t option Array.t
+  ; guarded: t option Array.t
+  ; views: view option Array.t
+  ; tenv: Tenv.t option }
 
 let pp_subst fmt {addresses} =
   PrettyPrintable.pp_collection fmt ~pp_item:(Pp.option pp) (Array.to_list addresses)
@@ -715,18 +984,55 @@ let rec make_opaque (hilexp : HilExp.t) =
       None
 
 
-let make_subst ?(guard_lock = fun _ -> None) formal_map actuals =
+let make_view tenv formal_map actual =
+  let open IOption.Let_syntax in
+  let* ({source; from; displacement; arithmetic} : hop_candidate) = hop_candidate tenv actual in
+  match HilExp.AccessExpression.to_accesses source with
+  | HilExp.AccessExpression.Base ((Var.ProgramVar pvar, _) as base), accesses ->
+      let* root =
+        if Pvar.is_global pvar then Some (Global {path= (base, [])})
+        else
+          let+ index = FormalMap.get_formal_index base formal_map in
+          Parameter {index; path= (base, [])}
+      in
+      let+ source = normalise_access_list accesses in
+      ({root; source; from; displacement; arithmetic} : view)
+  | _ ->
+      None
+
+
+let make_subst ?(guard_lock = fun _ -> None) ?hops formal_map actuals =
+  let views =
+    match hops with
+    | None ->
+        [||]
+    | Some ({tenv} : hops) ->
+        (* allocated at the first actual that has a view, so a call with none allocates nothing *)
+        List.foldi actuals ~init:[||] ~f:(fun i views actual ->
+            match make_view tenv formal_map actual with
+            | None ->
+                views
+            | Some _ as view ->
+                let views =
+                  if Array.is_empty views then Array.create ~len:(List.length actuals) None
+                  else views
+                in
+                views.(i) <- view ;
+                views )
+  in
   { addresses=
       Array.of_list_map actuals ~f:(fun actual ->
           (* an actual is resolved here as well as at a direct acquisition, so that one mutex does
              not get two different addresses depending on whether it was locked here or passed to
              a callee that locks it *)
-          match make formal_map actual |> Option.map ~f:resolve_reference with
+          match make ?hops formal_map actual |> Option.map ~f:resolve_reference with
           | None ->
               make_opaque actual
           | address ->
               address )
-  ; guarded= Array.of_list_map actuals ~f:guard_lock }
+  ; guarded= Array.of_list_map actuals ~f:guard_lock
+  ; views
+  ; tenv= Option.map hops ~f:(fun ({tenv} : hops) -> tenv) }
 
 
 let without_opaque subst =
@@ -735,10 +1041,26 @@ let without_opaque subst =
       Array.map subst.addresses ~f:(function Some (Opaque _) -> None | address -> address) }
 
 
-let apply_subst (subst : subst) t =
+(* The callee's [callee_path] from its parameter, when the callee's type for that parameter shows
+   that the view of the actual reaches a struct object of its own. *)
+let apply_view ?tenv ({root; source; from; displacement; arithmetic} : view)
+    ~callee_path:(((_, callee_typ), accesses) as callee_path) =
+  if not (hops_to ~used_at:callee_typ ~from) then None
+  else
+    match (root, source, arithmetic) with
+    | Parameter {index; path= (var, _), _}, [], false ->
+        (* a [void *] parameter, read at the callee's type as a cast at the call would *)
+        Some (Parameter {index; path= ((var, callee_typ), accesses)})
+    | Global {path= (var, _), _}, [], false ->
+        Some (Global {path= ((var, callee_typ), accesses)})
+    | Parameter {index; path= base, _}, source, _ ->
+        mk_hop ~tenv ~index ~root:base ~source ~displacement ~path:callee_path
+    | _ ->
+        None
+
+
+let apply_subst_to_parameter (subst : subst) t =
   match t with
-  | Global _ | Class _ | Opaque _ ->
-      Some t
   | Parameter {index; path= (var, _), []} -> (
     try
       (* Special case for when the parameter is used without additional accesses, eg [x] as opposed to [x.f[].g]. *)
@@ -775,4 +1097,39 @@ let apply_subst (subst : subst) t =
               Some (Opaque {path})
           | None ->
               None )
+      | Some (Hop ({path= _, []} as hop)) ->
+          (* the pointer itself, so the callee's type says what it points to *)
+          Some (Hop {hop with path})
+      | Some (Hop hop) ->
+          append ~on_to:hop.path path |> Option.map ~f:(fun path -> Hop {hop with path})
+    with Invalid_argument _ -> None )
+  | Global _ | Class _ | Opaque _ | Hop _ ->
+      Some t
+
+
+let apply_subst (subst : subst) t =
+  match t with
+  | Global _ | Class _ | Opaque _ ->
+      Some t
+  | Hop {index; source; displacement; path} -> (
+    try
+      (* the hop now starts from the actual: from a parameter of the caller it is still one hop,
+         from another hop it would be two, and from anything else it cannot be named *)
+      match subst.addresses.(index) with
+      | Some (Parameter {index= caller_index; path= root, accesses}) ->
+          normalise_access_list (accesses @ source)
+          |> Option.bind ~f:(fun source ->
+              mk_hop ~tenv:subst.tenv ~index:caller_index ~root ~source ~displacement ~path )
+      | _ ->
+          None
+    with Invalid_argument _ -> None )
+  | Parameter {index; path} -> (
+    try
+      let guarded = match path with _, [] -> subst.guarded.(index) | _ -> None in
+      let view = if Array.is_empty subst.views then None else subst.views.(index) in
+      match (guarded, Option.bind view ~f:(apply_view ?tenv:subst.tenv ~callee_path:path)) with
+      | None, (Some _ as viewed) ->
+          viewed
+      | _ ->
+          apply_subst_to_parameter subst t
     with Invalid_argument _ -> None )

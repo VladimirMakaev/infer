@@ -13,13 +13,221 @@ module Domain = StarvationDomain
 
 let pname_pp = MF.wrap_monospaced Procname.pp
 
+(** What one pass over a C, C++ or Objective-C procedure says about the values it may change.
+
+    [bindable]: the local pointer variables, with their types, whose address is never taken and
+    which one store sets, besides stores of a null pointer. What such a variable holds is what that
+    store put there, like an SSA temporary of the frontend, so a lock taken through it can be
+    expressed through that value, as [struct T* s = p] makes [s->m] a lock of [p]. A variable that
+    two stores set, such as a list cursor, would hold the first value on the first pass of a loop
+    only, so it is left out.
+
+    The other fields say where the procedure may write, so that [is_unchanged] can tell whether the
+    expression stored into such a variable still denotes the value stored wherever the variable is
+    read: [stored], the program variables stored to; [escaped], those whose address is used as a
+    value; [written_fields], the fields stored to; [writes_through_pointers], whether a store goes
+    through a plain pointer or into an element of an array other than one a local holds, either of
+    which may write any cell; [calls_may_write], whether it calls anything but a lock operation or a
+    builtin. A local array is written through its own name, or through a pointer, a field or a call
+    that the other facts count. *)
+type local_facts =
+  { bindable: Typ.t Pvar.Map.t
+  ; stored: Pvar.Set.t
+  ; escaped: Pvar.Set.t
+  ; written_fields: Fieldname.Set.t
+  ; writes_through_pointers: bool
+  ; calls_may_write: bool }
+
+let no_local_facts =
+  { bindable= Pvar.Map.empty
+  ; stored= Pvar.Set.empty
+  ; escaped= Pvar.Set.empty
+  ; written_fields= Fieldname.Set.empty
+  ; writes_through_pointers= false
+  ; calls_may_write= false }
+
+
 (* [escaped_formals]: the formals whose value or address the procedure stores in memory or passes
-   to calls other than methods of their own class *)
+   to calls other than methods of their own class; [locals]: see [local_facts] *)
 type analysis_data =
   { interproc: StarvationDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; escaped_formals: Var.Set.t Lazy.t
-  ; restoring_guard_formals: Var.Set.t Lazy.t }
+  ; restoring_guard_formals: Var.Set.t Lazy.t
+  ; locals: local_facts Lazy.t }
+
+let get_local_facts proc_desc =
+  let procname = Procdesc.get_proc_name proc_desc in
+  if not (Procname.is_clang procname) then no_local_facts
+  else
+    let pointers =
+      Procdesc.get_locals proc_desc
+      |> List.fold ~init:Pvar.Map.empty
+           ~f:(fun
+               pointers
+               ({name; typ; modify_in_block; has_cleanup_attribute} : ProcAttributes.var_data)
+             ->
+             let pvar = Pvar.mk name procname in
+             match typ.desc with
+             | Tptr (_, Pk_pointer)
+               when (not (modify_in_block || has_cleanup_attribute))
+                    && not (Pvar.is_ssa_frontend_tmp pvar || Pvar.is_return pvar) ->
+                 Pvar.Map.add pvar typ pointers
+             | _ ->
+                 pointers )
+    in
+    if Pvar.Map.is_empty pointers then no_local_facts
+    else
+      (* the variables of a location loaded from or stored to are read or written, not escaping:
+         only its root may be a variable, and the indices it uses are values *)
+      let rec location_vars (exp : Exp.t) =
+        match exp with
+        | Lvar _ ->
+            Sequence.empty
+        | Lfield ({exp}, _, _) ->
+            location_vars exp
+        | Lindex (exp, index) ->
+            Sequence.append (location_vars exp) (Exp.program_vars index)
+        | _ ->
+            Exp.program_vars exp
+      in
+      let escape facts vars =
+        {facts with escaped= Sequence.fold vars ~init:facts.escaped ~f:(Fn.flip Pvar.Set.add)}
+      in
+      let rec is_null (exp : Exp.t) =
+        match exp with Cast (_, exp) -> is_null exp | _ -> Exp.is_null_literal exp
+      in
+      let is_lock_operation callee actuals =
+        let actuals =
+          List.map actuals ~f:(fun (actual, typ) ->
+              HilExp.of_sil ~include_array_indexes:false
+                ~f_resolve_id:(fun _ -> None)
+                ~add_deref:false actual typ )
+        in
+        match ConcurrencyModels.get_lock_effect callee actuals with NoEffect -> false | _ -> true
+      in
+      let may_write (callee : Exp.t) actuals =
+        match callee with
+        | Const (Cfun callee) ->
+            let is_builtin =
+              BuiltinDecl.is_declared callee
+              && not (Procname.equal callee BuiltinDecl.__call_c_function_ptr)
+            in
+            not (is_builtin || is_lock_operation callee actuals)
+        | _ ->
+            true
+      in
+      (* the locals that hold their elements and fields in place: a store into an element of one
+         writes that local only *)
+      let in_place =
+        Procdesc.get_locals proc_desc
+        |> List.filter_map ~f:(fun ({name; typ} : ProcAttributes.var_data) ->
+            match typ.desc with Tarray _ | Tstruct _ -> Some (Pvar.mk name procname) | _ -> None )
+        |> Pvar.Set.of_list
+      in
+      let rec location_root (exp : Exp.t) =
+        match exp with
+        | Lvar pvar ->
+            Some pvar
+        | Lfield ({exp}, _, _) | Lindex (exp, _) ->
+            location_root exp
+        | _ ->
+            None
+      in
+      let facts, _stored_once =
+        Procdesc.fold_instrs proc_desc
+          ~init:({no_local_facts with bindable= pointers}, Pvar.Set.empty)
+          ~f:(fun ((facts, stored_once) as acc) _ (instr : Sil.instr) ->
+            match instr with
+            | Metadata _ ->
+                acc
+            | Load {e} ->
+                (escape facts (location_vars e), stored_once)
+            | Prune (e, _, _, _) ->
+                (escape facts (Exp.program_vars e), stored_once)
+            | Store {e1; e2} -> (
+                let facts = escape (escape facts (location_vars e1)) (Exp.program_vars e2) in
+                match e1 with
+                | Lvar pvar ->
+                    let facts = {facts with stored= Pvar.Set.add pvar facts.stored} in
+                    if is_null e2 then (facts, stored_once)
+                    else if Pvar.Set.mem pvar stored_once then
+                      ({facts with bindable= Pvar.Map.remove pvar facts.bindable}, stored_once)
+                    else (facts, Pvar.Set.add pvar stored_once)
+                | Lfield (_, field, _) ->
+                    ( {facts with written_fields= Fieldname.Set.add field facts.written_fields}
+                    , stored_once )
+                | Lindex _
+                  when Option.exists (location_root e1) ~f:(fun pvar -> Pvar.Set.mem pvar in_place)
+                  ->
+                    (facts, stored_once)
+                | _ ->
+                    ({facts with writes_through_pointers= true}, stored_once) )
+            | Call (_, callee, actuals, _, _) ->
+                let facts =
+                  List.fold actuals
+                    ~init:(escape facts (Exp.program_vars callee))
+                    ~f:(fun facts (actual, _) -> escape facts (Exp.program_vars actual))
+                in
+                ( {facts with calls_may_write= facts.calls_may_write || may_write callee actuals}
+                , stored_once ) )
+      in
+      { facts with
+        bindable=
+          Pvar.Map.filter (fun pvar _ -> not (Pvar.Set.mem pvar facts.escaped)) facts.bindable }
+
+
+(** Does nothing in the procedure change the value of [exp]? Only then does it stand for the value
+    of a local of [local_facts.bindable] that its one store set to [exp], wherever the local is
+    read. Every cell read on the way counts, the root variable included: a parameter neither stored
+    to nor with its address taken, a global likewise if the procedure writes no cell it cannot name,
+    since code elsewhere may hold the global's address; each field, element or pointee whose value
+    is read, neither written by a call, through a plain pointer, nor stored to as that field, a
+    pointee by no field store at all. *)
+let is_unchanged facts formals (exp : HilExp.AccessExpression.t) =
+  let ((var, _) as base) = HilExp.AccessExpression.get_base exp in
+  let _, accesses = HilExp.AccessExpression.to_accesses exp in
+  let writes_any_cell = facts.calls_may_write || facts.writes_through_pointers in
+  let root_unchanged =
+    match (var : Var.t) with
+    | LogicalVar _ ->
+        false
+    | ProgramVar pvar ->
+        Pvar.Map.mem pvar facts.bindable
+        || (not (Pvar.Set.mem pvar facts.stored || Pvar.Set.mem pvar facts.escaped))
+           && (FormalMap.is_formal base formals || (Pvar.is_global pvar && not writes_any_cell))
+  in
+  (* the cell the accesses before it reach, the root when there are none *)
+  let cell_unchanged (cell : HilExp.t option MemoryAccess.t option) =
+    match cell with
+    | None ->
+        true
+    | Some (FieldAccess field) ->
+        not (writes_any_cell || Fieldname.Set.mem field facts.written_fields)
+    | Some (ArrayAccess _) ->
+        not writes_any_cell
+    | Some Dereference ->
+        not (writes_any_cell || not (Fieldname.Set.is_empty facts.written_fields))
+    | Some TakeAddress ->
+        false
+  in
+  (* a cell is read when a dereference follows it, or when it is the last and its address is not
+     what is taken *)
+  let rec cells_unchanged previous (accesses : HilExp.t option MemoryAccess.t list) =
+    match (previous, accesses) with
+    | Some MemoryAccess.TakeAddress, [] ->
+        true
+    | _, [] ->
+        cell_unchanged previous
+    | _, Dereference :: rest ->
+        cell_unchanged previous && cells_unchanged (Some MemoryAccess.Dereference) rest
+    | Some MemoryAccess.TakeAddress, _ :: _ ->
+        false
+    | _, access :: rest ->
+        cells_unchanged (Some access) rest
+  in
+  root_unchanged && cells_unchanged None accesses
+
 
 let get_escaped_formals proc_desc =
   let formals = Procdesc.get_pvar_formals proc_desc in
@@ -199,6 +407,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
                 L.internal_error "Double resolved id %a in expression %a@\n" (Const.pp Pp.text) exp
                   Exp.pp silexp ) ;
             constant_var := Some exp ;
+            None
+        | StarvationDomain.AccessExpressionOrConst.Hop _ ->
+            (* only the locals [make] reads are bound to hops, never what is resolved here *)
             None )
     in
     let hil = HilExp.of_sil ~include_array_indexes:false ~f_resolve_id ~add_deref silexp typ in
@@ -322,6 +533,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     in
     if HilExp.is_null_literal rhs_exp then astate
     else Domain.set_non_null formals lhs_access_exp astate
+
+
+  (* only the local pointers of C, C++ and Objective-C procedures are bound, see
+     [local_facts] *)
+  let hops_of_locals tenv procname (astate : Domain.t) =
+    if Procname.is_clang procname then Some (Domain.hops ~tenv astate) else None
 
 
   let do_call ?(ignore_lock_state = false) ?release_held_locks
@@ -542,8 +759,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         ; get_callee_summary ]
       |> Option.map ~f:(fun summary ->
           let subst =
-            Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate) formals
-              actuals
+            Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate)
+              ?hops:(hops_of_locals tenv procname astate)
+              formals actuals
           in
           let callsite = CallSite.make callee loc in
           Domain.integrate_summary ?release_held_locks ~tenv ~procname ~lhs ~subst formals callsite
@@ -590,7 +808,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     in
     let lock_in_caller lock =
       let guard_lock = Domain.get_guard_lock astate in
-      Domain.Lock.(apply_subst (make_normalised_subst tenv ~guard_lock formals actuals) lock)
+      let hops = hops_of_locals tenv procname astate in
+      Domain.Lock.(apply_subst (make_normalised_subst tenv ~guard_lock ?hops formals actuals) lock)
     in
     let destructor_releases_one_lock (obj : HilExp.t) =
       match obj with
@@ -709,24 +928,77 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     match metadata with ExitScope (vars, _) -> Domain.remove_dead_vars astate vars | _ -> astate
 
 
-  let do_load tenv formals ~lhs rhs_exp rhs_typ (astate : Domain.t) =
-    let lhs_var = fst lhs in
-    let add_deref = match (lhs_var : Var.t) with LogicalVar _ -> true | ProgramVar _ -> false in
+  let bind_loaded tenv formals ~lhs (loaded : HilExp.t) (astate : Domain.t) =
     let rhs_hil_exp =
-      match hilexp_of_sil ~add_deref astate rhs_exp rhs_typ with
-      | AccessExpression acc_exp as hil_exp ->
+      match loaded with
+      | AccessExpression acc_exp ->
           Domain.FieldAliases.get acc_exp astate.field_aliases
-          |> Option.value_map ~default:hil_exp ~f:(fun alias -> HilExp.AccessExpression alias)
-      | hil_exp ->
-          hil_exp
+          |> Option.value_map ~default:loaded ~f:(fun alias -> HilExp.AccessExpression alias)
+      | _ ->
+          loaded
     in
     let astate =
       get_access_expr_or_const rhs_hil_exp
       |> Option.value_map ~default:astate ~f:(fun acc_exp ->
-          {astate with var_state= Domain.VarDomain.set lhs_var acc_exp astate.var_state} )
+          {astate with var_state= Domain.VarDomain.set (fst lhs) acc_exp astate.var_state} )
     in
     let lhs_hil_acc_exp = HilExp.AccessExpression.base lhs in
     do_assignment tenv formals lhs_hil_acc_exp rhs_hil_exp astate
+
+
+  let do_load tenv formals ~lhs rhs_exp rhs_typ (astate : Domain.t) =
+    let add_deref = match (fst lhs : Var.t) with LogicalVar _ -> true | ProgramVar _ -> false in
+    bind_loaded tenv formals ~lhs (hilexp_of_sil ~add_deref astate rhs_exp rhs_typ) astate
+
+
+  (** [id] loads [pvar], a local of [local_facts.bindable] declared of type [declared], so it gets
+      the value last stored into [pvar] when that is known *)
+  let do_local_load tenv formals ~id ~typ ~declared pvar (astate : Domain.t) =
+    let lhs = (Var.of_id id, typ) in
+    let stored : HilExp.t option =
+      match Domain.VarDomain.get (Var.of_pvar pvar) astate.var_state with
+      | Some (Domain.AccessExpressionOrConst.AE access) when Typ.equal_ignore_quals typ declared ->
+          Some (AccessExpression access)
+      | Some (Domain.AccessExpressionOrConst.AE (HilExp.AccessExpression.Base (var, _))) ->
+          (* a cast of the variable reads its value at the type of the cast, which is how the
+             frontend spells a cast of a load from a parameter *)
+          Some (AccessExpression (HilExp.AccessExpression.base (var, typ)))
+      | Some Domain.AccessExpressionOrConst.(AE _ | Const _ | Hop _) | None ->
+          (* the variable itself, as for any other local; [make] names a hop through it *)
+          None
+    in
+    match stored with
+    | Some stored ->
+        bind_loaded tenv formals ~lhs stored astate
+    | None ->
+        do_load tenv formals ~lhs (Exp.Lvar pvar) typ astate
+
+
+  (** a store of [rhs] into [pvar], a local of [local_facts.bindable] of type [typ] *)
+  let bind_local tenv formals locals pvar ~typ rhs (astate : Domain.t) =
+    let var = Var.of_pvar pvar in
+    (* nothing read through the variable before the store holds what it holds after it *)
+    let var_state =
+      Domain.VarDomain.forget_reads_of var astate.var_state |> Domain.VarDomain.remove var
+    in
+    let var_state =
+      match AbstractAddress.local_value tenv formals rhs ~used_at:typ with
+      | Some AbstractAddress.(Value access | HopFrom (access, _))
+        when Var.equal var (fst (HilExp.AccessExpression.get_base access))
+             || not (is_unchanged locals formals access) ->
+          (* read through the variable before the store, or a value the procedure may change: the
+             expression would not denote what the store put into the variable wherever it is read *)
+          var_state
+      | Some (AbstractAddress.Value access) ->
+          Domain.VarDomain.set var (Domain.AccessExpressionOrConst.AE access) var_state
+      | Some (AbstractAddress.HopFrom (source, displacement)) ->
+          Domain.VarDomain.set var
+            (Domain.AccessExpressionOrConst.Hop (source, displacement))
+            var_state
+      | None ->
+          var_state
+    in
+    {astate with var_state}
 
 
   let do_field_store formals typ lhs_acc_exp rhs_exp (astate : Domain.t) =
@@ -814,12 +1086,14 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr (astate : Domain.t)
-      ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals} as
+      ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals; locals} as
         analysis_data ) _ _ instr =
     let open ConcurrencyModels in
     let open StarvationModels in
-    let get_lock_path = Domain.Lock.make_normalised tenv formals in
     let procname = Procdesc.get_proc_name proc_desc in
+    let get_lock_path lock =
+      Domain.Lock.make_normalised ?hops:(hops_of_locals tenv procname astate) tenv formals lock
+    in
     let is_java = Procname.is_java procname in
     let do_lock locks loc astate =
       List.filter_map ~f:get_lock_path locks |> Domain.acquire ~tenv astate ~procname ~loc
@@ -851,12 +1125,25 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         do_assume formals hil_exp astate
     | Load {id} when Ident.is_none id ->
         astate
+    | Load {id; e= Lvar pvar as e; typ} -> (
+      match Pvar.Map.find_opt pvar (Lazy.force locals).bindable with
+      | Some declared ->
+          do_local_load tenv formals ~id ~typ ~declared pvar astate
+      | None ->
+          do_load tenv formals ~lhs:(Var.of_id id, typ) e typ astate )
     | Load {id; e; typ} ->
         do_load tenv formals ~lhs:(Var.of_id id, typ) e typ astate
     | Store {e1= Lvar lhs_pvar; typ; e2} when Pvar.is_ssa_frontend_tmp lhs_pvar ->
         do_load tenv formals ~lhs:(Var.of_pvar lhs_pvar, typ) e2 typ astate
     | Store {e1; typ; e2} ->
         let rhs_hil_exp = hilexp_of_sil ~add_deref:false astate e2 typ in
+        let astate =
+          match e1 with
+          | Lvar lhs_pvar when Pvar.Map.mem lhs_pvar (Lazy.force locals).bindable ->
+              bind_local tenv formals (Lazy.force locals) lhs_pvar ~typ rhs_hil_exp astate
+          | _ ->
+              astate
+        in
         hilexp_of_sil ~add_deref:true astate e1 (Typ.mk_ptr typ)
         |> get_access_expr
         |> Option.value_map ~default:astate ~f:(fun lhs_hil_acc_exp ->
@@ -1026,7 +1313,8 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let formals = FormalMap.make (Procdesc.get_attributes proc_desc) in
     let escaped_formals = lazy (get_escaped_formals proc_desc) in
     let restoring_guard_formals = lazy (get_restoring_guard_formals proc_desc) in
-    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals} in
+    let locals = lazy (get_local_facts proc_desc) in
+    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals; locals} in
     let loc = Procdesc.get_loc proc_desc in
     let locks_for_synchronized_proc =
       if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then

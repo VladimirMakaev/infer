@@ -39,12 +39,18 @@ end
 module Lock : sig
   include module type of AbstractAddress
 
-  val make_normalised : Tenv.t -> FormalMap.t -> HilExp.t -> t option
+  val make_normalised : ?hops:AbstractAddress.hops -> Tenv.t -> FormalMap.t -> HilExp.t -> t option
   (** name a capability's single inline wrapped mutex by the capability object *)
 
   val make_normalised_subst :
-    Tenv.t -> ?guard_lock:(HilExp.t -> t option) -> FormalMap.t -> HilExp.t list -> subst
-  (** preserve that identity when substituting a mutex passed to a callee *)
+       Tenv.t
+    -> ?guard_lock:(HilExp.t -> t option)
+    -> ?hops:AbstractAddress.hops
+    -> FormalMap.t
+    -> HilExp.t list
+    -> subst
+  (** preserve that identity when substituting a mutex passed to a callee; [hops] also names the
+      hops of actuals, see [AbstractAddress.make_subst] *)
 
   val pp_locks : F.formatter -> t -> unit
 
@@ -56,7 +62,13 @@ module Lock : sig
 end
 
 module AccessExpressionOrConst : sig
-  type t = AE of HilExp.AccessExpression.t | Const of Const.t [@@deriving equal]
+  type t =
+    | AE of HilExp.AccessExpression.t
+    | Const of Const.t
+    | Hop of HilExp.AccessExpression.t * AbstractAddress.displacement
+        (** a local pointer set by a hop from the value of the expression, see
+            [AbstractAddress.local_value] *)
+  [@@deriving equal]
 end
 
 (** Pointers stored into fields by a C++ constructor, eg [this->mutex_ = mutex] in a scoped guard,
@@ -83,6 +95,11 @@ module VarDomain : sig
   val get : key -> t -> AccessExpressionOrConst.t option
 
   val set : key -> AccessExpressionOrConst.t -> t -> t
+
+  val remove : key -> t -> t
+
+  val forget_reads_of : Var.t -> t -> t
+  (** drop every value read through the variable, eg before a store to it *)
 end
 
 module Event : sig
@@ -313,6 +330,9 @@ val is_guard : t -> HilExp.t -> bool
 
 val get_guard_lock : t -> HilExp.t -> Lock.t option
 (** The lock of the guard constructed on the expression, if it has exactly one. *)
+
+val hops : tenv:Tenv.t -> t -> AbstractAddress.hops
+(** the hops the local pointer variables were set by *)
 
 val remove_guard : t -> HilExp.t -> t
 (** Destroy the guard and release its locks. *)
