@@ -859,13 +859,15 @@ let simplify_shallow t =
                 raise_notrace LinArith.NotRepresentable )
         in
         match (is_t1_var_plus_int, Q.to_bigint m) with
-        | Some (t, z), Some m -> (
+        | Some (v, z), Some m -> (
           match Z.(z mod m) with
           | Some z_simpl when Z.(equal z_simpl zero) ->
-              Mod (t, t2)
+              Mod (v, t2)
           | Some z_simpl when Z.(not (equal z z_simpl)) ->
-              Mod (Add (t, Const (Q.of_bigint z_simpl)), t2)
+              Mod (Add (v, Const (Q.of_bigint z_simpl)), t2)
           | Some _ ->
+              (* [z] is already reduced: nothing to simplify. [(v + z) mod m] is not [v]: for
+                 [z = 7] and [m = 8], [(v + 7) mod 8 = 0] holds for [v = 1], not [v = 0]. *)
               t
           | None ->
               raise_notrace LinArith.NotRepresentable )

@@ -12,12 +12,12 @@
 //   m divides z      `(v + 2) % 2`  to  `v % 2`         right about zero, wrong value when
 //                                                        `v + 2` and `v` differ in sign
 //   z reducible      `(v + 4) % 3`  to  `(v + 1) % 3`   same sign problem
-//   z already small  `(v + 4) % 16` to  `v`             drops the `%`, wrong for every sign
 //   constant m first `6 % (v + 6)`  to  `v % 6`         reads the operands the wrong way round
 //
-// All four are applied, so the cases below that separate a rewrite from the real value are
+// All three are applied, so the cases below that separate a rewrite from the real value are
 // pinned as known false positives (FP_) and false negatives (FN_); they should flip once the
-// three wrong rewrites are removed and the first is restricted to where it is valid.
+// two wrong rewrites are removed and the first is restricted to where it is valid. When `z` is
+// already below `m`, as in `(v + 4) % 16`, the term is left alone: it is not `v`.
 //
 // Reaching any of them takes more than writing `%`. A sum consumed directly by `%` is held as a
 // single value, and none of them applies to it; that is `direct` below. An equality guard on the
@@ -99,7 +99,7 @@ void offset_check_sentinel_ok() {
   *p = 1;
 }
 
-// --- z already small, the shape of an alignment check ------------------------------------------
+// --- z already below m, the shape of an alignment check ----------------------------------------
 
 int aligned_offset(int sum, int v) {
   if (sum != v + 4) {
@@ -108,10 +108,9 @@ int aligned_offset(int sum, int v) {
   return sum % 16;
 }
 
-// FP: `aligned_offset(18, 14)` is `18 % 16`, which is 2. Dropping the `%` makes it `14`, so the
-// guard is taken. Every value here is non-negative: unlike the cases above, this one is wrong for
-// any sign.
-void FP_deref_after_aligned_offset_check_ok() {
+// `aligned_offset(18, 14)` is `18 % 16`, which is 2, so the pointer is never null. Reading the
+// remainder as `v`, that is `14`, took the guard; every value here is non-negative.
+void deref_after_aligned_offset_check_ok() {
   int* p = &global;
   if (aligned_offset(18, 14) != 2) {
     p = nullptr;
@@ -119,9 +118,9 @@ void FP_deref_after_aligned_offset_check_ok() {
   *p = 1;
 }
 
-// FN: the same call the other way round: the value really is 2, so the pointer really is null.
-// Dropping the `%` hides it.
-void FN_deref_after_aligned_offset_bad() {
+// TRUE POSITIVE: the same call the other way round: the value really is 2, so the pointer really
+// is null.
+void deref_after_aligned_offset_bad() {
   int* p = &global;
   if (aligned_offset(18, 14) == 2) {
     p = nullptr;
@@ -129,15 +128,108 @@ void FN_deref_after_aligned_offset_bad() {
   *p = 1;
 }
 
-// FN: `aligned_offset(20, 16)` is 4. Dropping the `%` leaves a range of -15 to 15 on `v` from the
-// remainder, and 16 is outside it, so the call itself is treated as impossible and nothing after
-// it is analysed: a lost report, not a wrong value.
-void FN_deref_after_aligned_offset_out_of_range_bad() {
+// TRUE POSITIVE: `aligned_offset(20, 16)` is 4. Reading the remainder as `v` bounded `v` to -15
+// to 15, so this call was treated as impossible and nothing after it was analysed.
+void deref_after_aligned_offset_out_of_range_bad() {
   int* p = &global;
   if (aligned_offset(20, 16) == 4) {
     p = nullptr;
   }
   *p = 1;
+}
+
+// --- an alignment check on a pointer, then a loop from it ------------------------------------
+
+// A view over N doubles that checks its pointer is aligned, as matrix libraries do in debug
+// builds. Walking from the pointer re-expresses `p % 8 == 0` through the iterator as
+// `(it + c) % 8 == 0` with `c` below 8. Read as `it == 0`, that made the second element's
+// address null, and a null dereference was reported on every such loop.
+
+template <int N>
+struct Vec {
+  double elems[N];
+  const double* data() const { return elems; }
+};
+
+struct ElemIter {
+  const double* p;
+  const double& operator*() const { return *p; }
+  ElemIter& operator++() {
+    ++p;
+    return *this;
+  }
+  bool operator!=(const ElemIter& other) const { return p != other.p; }
+};
+
+template <int N>
+struct AlignedSpan {
+  const double* ptr;
+  explicit AlignedSpan(const double* p) : ptr(p) {
+    if (reinterpret_cast<unsigned long>(p) % alignof(double) != 0) {
+      __builtin_abort();
+    }
+  }
+  ElemIter begin() const { return ElemIter{ptr}; }
+  ElemIter end() const { return ElemIter{ptr + N}; }
+};
+
+double sum_aligned_span_ok(const Vec<9>& v) {
+  AlignedSpan<9> span(v.data());
+  double sum = 0;
+  for (const double& x : span) {
+    sum += x;
+  }
+  return sum;
+}
+
+double sum_aligned_pointer_loop_ok(const Vec<9>& v) {
+  AlignedSpan<9> span(v.data());
+  double sum = 0;
+  for (const double* it = span.ptr; it != span.ptr + 9; ++it) {
+    sum += *it;
+  }
+  return sum;
+}
+
+// TRUE POSITIVE: a null pointer passes the alignment check, so the first element is a null
+// dereference.
+double sum_aligned_span_over_null_bad() {
+  AlignedSpan<9> span(nullptr);
+  double sum = 0;
+  for (const double& x : span) {
+    sum += x;
+  }
+  return sum;
+}
+
+// TRUE POSITIVE: the alignment check does not rule out null, so an explicit test for it still
+// has a null branch.
+void null_test_after_alignment_check_bad(const double* p) {
+  AlignedSpan<9> span(p);
+  int* q = &global;
+  if (span.ptr == nullptr) {
+    q = nullptr;
+  }
+  *q = 1;
+}
+
+// TRUE POSITIVE: two elements, so the loop exits and the dereference after it is reached. It is
+// latent here and manifest in the caller. Without it, a change that made the loop's exit
+// unreachable could pass for a fix of the cases above.
+double deref_after_aligned_span_loop_bad(const Vec<2>& v) {
+  AlignedSpan<2> span(v.data());
+  double sum = 0;
+  for (const double& x : span) {
+    sum += x;
+  }
+  int* q = nullptr;
+  *q = 1;
+  return sum;
+}
+
+double call_deref_after_aligned_span_loop_bad() {
+  Vec<2> v = {{1.0, 2.0}};
+  return deref_after_aligned_span_loop_bad(v);
 }
 
 // --- m divides z, the rewrite that is valid about zero ---------------------------------------
