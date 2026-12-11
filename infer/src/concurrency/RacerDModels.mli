@@ -60,6 +60,12 @@ val is_continuation_state_access : 'a MemoryAccess.t -> HilExp.AccessExpression.
     resumptions are serialised. Only the slot itself is confined: an access made through one is
     still an access to the program's own state, and callers should keep walking into it. *)
 
+val kotlin_resumption_arms : Tenv.t -> Procdesc.t -> Procdesc.Node.id list
+(** the prune nodes of the arms by which kotlinc's state machine for this method resumes it after a
+    suspension point, when following them adds nothing: each arm's suspension call is the coroutine
+    mutex's [lock] or cannot suspend, on the method's own continuation, and the arm joins code that
+    the call reaches directly; empty unless every arm qualifies *)
+
 val is_kotlin_captured_local_cell_access :
   'a MemoryAccess.t -> HilExp.AccessExpression.t -> Tenv.t -> bool
 (** check if an access is to the [kotlin.jvm.internal.Ref$*] cell holding a local [var] that a

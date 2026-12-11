@@ -612,6 +612,315 @@ let is_continuation_state_access (access : 'a MemoryAccess.t) prefix_exp tenv =
       false
 
 
+(* kotlinc compiles a suspend function into a state machine that switches on the [label] of the
+   method's own continuation: 0 starts the body, and k > 0 resumes it after the suspension point
+   that stored [label = k] and then called a suspending function with the continuation. The code of
+   arm k restores the spilled locals and joins the code that the call reaches directly when it
+   returns without suspending. Following arm k from the entry, with none of the state the body had
+   at the call, is only redundant when resuming there cannot see anything the direct path does not:
+
+   - the call is the coroutine mutex's [lock], which resumes its caller only once it holds the lock,
+     as the direct path assumes; or
+   - the call cannot suspend at all (see [never_suspends]), so arm k is never taken.
+
+   Every arm must meet one of these, on a dispatch that is kotlinc's for the current method of a
+   class kotlinc compiled: the prune, the store of its label and the call all use one variable
+   holding the method's own continuation, and the arm joins code the call reaches directly.
+   Otherwise no arm is returned and the method keeps its graph. The cheap tests come first: this
+   runs once per procedure. *)
+
+let kotlin_continuation_interface = Typ.Name.Java.from_string "kotlin.coroutines.Continuation"
+
+let is_kotlin_compiled tenv cls =
+  Tenv.lookup tenv cls
+  |> Option.exists ~f:(fun struct_typ ->
+      Annotations.struct_typ_has_annot struct_typ (fun item ->
+          Annotations.ia_ends_with item "kotlin.Metadata" ) )
+
+
+let is_continuation_type tenv (typ : Typ.t) =
+  match typ.desc with
+  | Tptr ({desc= Tstruct name}, _) ->
+      Typ.Name.equal name kotlin_continuation_interface
+      || PatternMatch.Java.is_kotlin_coroutine_continuation tenv name
+  | _ ->
+      false
+
+
+let is_coroutine_mutex_lock (callee : Procname.t) =
+  match callee with
+  | Java java_pname ->
+      String.equal (Procname.Java.get_class_name java_pname) "kotlinx.coroutines.sync.Mutex"
+      && List.mem ["lock"; "lock$default"] (Procname.Java.get_method java_pname) ~equal:String.equal
+  | _ ->
+      false
+
+
+(* the continuation classes kotlinc generates for method [method_name] of [cls] *)
+let own_continuation_prefix cls method_name = Typ.Name.name cls ^ "$" ^ method_name ^ "$"
+
+let is_virtual_call ({cf_virtual; cf_interface} : CallFlags.t) = cf_virtual || cf_interface
+
+(* A call to the suspend function [callee] cannot suspend when the continuation it is given reaches
+   nothing that could resume it later: it only goes to builtins, into the callee's own continuation
+   (whose completion it is), or to suspend functions that cannot suspend either, called directly.
+   Then the callee never returns the suspension marker with a way back, and the caller is never
+   resumed after it. *)
+let rec never_suspends tenv ~fuel callee =
+  fuel > 0
+  &&
+  match (callee, Procdesc.load callee) with
+  | Procname.Java java_pname, Some pdesc -> (
+    match List.last (Procdesc.get_formals pdesc) with
+    | Some (_, typ, _) when is_continuation_type tenv typ ->
+        let prefix =
+          own_continuation_prefix
+            (Procname.Java.get_class_type_name java_pname)
+            (Procname.Java.get_method java_pname)
+        in
+        let is_own_constructor pname =
+          Procname.is_constructor pname
+          && Procname.get_class_type_name pname
+             |> Option.exists ~f:(fun name -> String.is_prefix (Typ.Name.name name) ~prefix)
+        in
+        let mem ids id = List.mem ids id ~equal:Ident.equal in
+        let holds ids (exp : Exp.t) = match exp with Var id -> mem ids id | _ -> false in
+        let escapes =
+          Procdesc.fold_instrs pdesc ~init:(Some [])
+            ~f:(fun continuations _node (instr : Sil.instr) ->
+              Option.bind continuations ~f:(fun ids ->
+                  match instr with
+                  | Load {id; typ} when is_continuation_type tenv typ ->
+                      Some (id :: ids)
+                  | Store {e1= Lvar _; e2} when holds ids e2 ->
+                      Some ids
+                  | Store {e2} when holds ids e2 ->
+                      None
+                  | Call ((ret, _), Const (Cfun pname), args, _, flags)
+                    when List.exists args ~f:(fun (arg, _) -> holds ids arg) ->
+                      if Procname.equal pname BuiltinDecl.__cast then Some (ret :: ids)
+                      else if BuiltinDecl.is_declared pname || is_own_constructor pname then
+                        Some ids
+                      else if
+                        (not (is_virtual_call flags)) && never_suspends tenv ~fuel:(fuel - 1) pname
+                      then Some ids
+                      else None
+                  | Call (_, _, args, _, _) when List.exists args ~f:(fun (arg, _) -> holds ids arg)
+                    ->
+                      None
+                  | _ ->
+                      Some ids ) )
+        in
+        Option.is_some escapes
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+let kotlin_resumption_arms tenv proc_desc =
+  (* which variables hold this method's own continuation, if the method is a kotlinc state machine *)
+  let holds_own_continuation =
+    match Procdesc.get_proc_name proc_desc with
+    | Java java_pname ->
+        let cls = Procname.Java.get_class_type_name java_pname in
+        let method_name = Procname.Java.get_method java_pname in
+        let formals = Procdesc.get_formals proc_desc in
+        let completes_a_continuation =
+          match List.last formals with
+          | Some (_, {Typ.desc= Tptr ({desc= Tstruct name}, _)}, _) ->
+              Typ.Name.equal name kotlin_continuation_interface
+          | _ ->
+              false
+        in
+        if String.equal method_name "invokeSuspend" then
+          if
+            PatternMatch.Java.is_kotlin_coroutine_continuation tenv cls
+            && is_kotlin_compiled tenv cls
+          then Some (fun pvar -> Pvar.is_this pvar)
+          else None
+        else if completes_a_continuation && is_kotlin_compiled tenv cls then
+          (* the locals assigned only a new continuation of this method's own class, or the
+             completion cast to that class *)
+          let prefix = own_continuation_prefix cls method_name in
+          let is_own_class (typ : Typ.t) =
+            match typ.desc with
+            | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+                String.is_prefix (Typ.Name.name name) ~prefix
+                && PatternMatch.Java.is_kotlin_coroutine_continuation tenv name
+            | _ ->
+                false
+          in
+          let completion =
+            Option.map (List.last formals) ~f:(fun (name, _, _) ->
+                Pvar.mk name (Procname.Java java_pname) )
+          in
+          let good, bad =
+            Procdesc.fold_instrs proc_desc
+              ~init:(([], []), ([], []))
+              ~f:(fun ((owns, completions), (good, bad)) _node (instr : Sil.instr) ->
+                match instr with
+                | Call ((ret, _), Const (Cfun pname), [(Sizeof {typ}, _)], _, _)
+                  when Procname.equal pname BuiltinDecl.__new && is_own_class typ ->
+                    ((ret :: owns, completions), (good, bad))
+                | Load {id; e= Lvar pvar} when Option.exists completion ~f:(Pvar.equal pvar) ->
+                    ((owns, id :: completions), (good, bad))
+                | Call ((ret, _), Const (Cfun pname), [(Var id, _); (Sizeof {typ}, _)], _, _)
+                  when Procname.equal pname BuiltinDecl.__cast
+                       && List.mem completions id ~equal:Ident.equal
+                       && is_own_class typ ->
+                    ((ret :: owns, completions), (good, bad))
+                | Store {e1= Lvar pvar; e2= Var id} when List.mem owns id ~equal:Ident.equal ->
+                    ((owns, completions), (pvar :: good, bad))
+                | Store {e1= Lvar pvar} ->
+                    ((owns, completions), (good, pvar :: bad))
+                | _ ->
+                    ((owns, completions), (good, bad)) )
+            |> snd
+          in
+          let own = List.filter good ~f:(fun pvar -> not (List.mem bad pvar ~equal:Pvar.equal)) in
+          if List.is_empty own then None else Some (fun pvar -> List.mem own pvar ~equal:Pvar.equal)
+        else None
+    | _ ->
+        None
+  in
+  match holds_own_continuation with
+  | None ->
+      []
+  | Some holds_own ->
+      let is_label field = String.equal (Fieldname.get_field_name field) "label" in
+      let resumed_label (exp : Exp.t) =
+        match exp with Const (Cint k) when not (IntLit.iszero k) -> Some k | _ -> None
+      in
+      (* per node, in order: the variable each identifier was loaded from, and the arms, label
+         stores and calls on the continuation *)
+      let scan node =
+        let loaded = ref [] in
+        let source id = List.Assoc.find !loaded id ~equal:Ident.equal in
+        let label_of = ref [] in
+        let arms = ref [] and stores = ref [] and calls = ref [] in
+        Instrs.iter (Procdesc.Node.get_instrs node) ~f:(fun (instr : Sil.instr) ->
+            match instr with
+            | Load {id; e= Lvar pvar} when holds_own pvar ->
+                loaded := (id, pvar) :: !loaded
+            | Load {id; e= Lfield ({exp= Var base}, field, _)} when is_label field ->
+                Option.iter (source base) ~f:(fun pvar -> label_of := (id, pvar) :: !label_of)
+            | Prune (BinOp (Eq, Var id, value), _, _, _) | Prune (BinOp (Eq, value, Var id), _, _, _)
+              -> (
+              match (List.Assoc.find !label_of id ~equal:Ident.equal, resumed_label value) with
+              | Some pvar, Some k ->
+                  arms := (k, pvar) :: !arms
+              | _ ->
+                  () )
+            | Store {e1= Lfield ({exp= Var base}, field, _); e2= value} when is_label field -> (
+              match (source base, resumed_label value) with
+              | Some pvar, Some k ->
+                  stores := (k, pvar, List.length !calls) :: !stores
+              | _ ->
+                  () )
+            | Call (_, Const (Cfun callee), args, _, flags) ->
+                let continuations =
+                  List.filter_map args ~f:(fun (arg, _) ->
+                      match (arg : Exp.t) with Var id -> source id | _ -> None )
+                in
+                calls := (callee, flags, continuations) :: !calls
+            | _ ->
+                () ) ;
+        (List.rev !arms, List.rev !stores, List.rev !calls)
+      in
+      let scanned =
+        Procdesc.fold_nodes proc_desc ~init:[] ~f:(fun acc node -> (node, scan node) :: acc)
+      in
+      let scan_of node =
+        List.find_map scanned ~f:(fun (node', scanned) ->
+            Option.some_if (Procdesc.Node.equal node node') scanned )
+      in
+      let fuel = 3 in
+      (* the call that suspends after [label = k] on [pvar]: the first call after the store in its
+         node, or the first call of its only successor, and it must take that continuation *)
+      let suspension_call store_node pvar ~calls_before =
+        let takes (callee, flags, continuations) =
+          Option.some_if (List.mem continuations pvar ~equal:Pvar.equal) (callee, flags)
+        in
+        let _, _, calls = Option.value_exn (scan_of store_node) in
+        match List.drop calls calls_before with
+        | call :: _ ->
+            Option.map (takes call) ~f:(fun call -> (call, store_node))
+        | [] -> (
+          match Procdesc.Node.get_succs store_node with
+          | [next] -> (
+            match scan_of next with
+            | Some (_, _, call :: _) ->
+                Option.map (takes call) ~f:(fun call -> (call, next))
+            | _ ->
+                None )
+          | _ ->
+              None )
+      in
+      let justified (callee, flags) =
+        is_coroutine_mutex_lock callee
+        || ((not (is_virtual_call flags)) && never_suspends tenv ~fuel callee)
+      in
+      (* the node where arm [arm_node]'s straight-line code joins other code, if the call at
+         [call_node] reaches it directly within a few steps *)
+      let joins_direct_path arm_node call_node =
+        let is_join node = List.length (Procdesc.Node.get_preds node) >= 2 in
+        (* the joins the arm's straight-line code ends in: one join, or the branches of a test
+           that both paths make right after it *)
+        let rec joins node steps =
+          if steps <= 0 then None
+          else
+            match Procdesc.Node.get_succs node with
+            | [next] when is_join next ->
+                Some [next]
+            | [next] ->
+                joins next (steps - 1)
+            | _ :: _ :: _ as nexts when List.for_all nexts ~f:is_join ->
+                Some nexts
+            | _ ->
+                None
+        in
+        let rec reaches target frontier visited steps =
+          steps > 0
+          && ( List.exists frontier ~f:(Procdesc.Node.equal target)
+             ||
+             let visited = frontier @ visited in
+             let next =
+               List.concat_map frontier ~f:Procdesc.Node.get_succs
+               |> List.filter ~f:(fun node ->
+                   not (List.mem visited node ~equal:Procdesc.Node.equal) )
+             in
+             (not (List.is_empty next)) && reaches target next visited (steps - 1) )
+        in
+        Option.exists (joins arm_node 16)
+          ~f:
+            (List.for_all ~f:(fun target ->
+                 reaches target (Procdesc.Node.get_succs call_node) [call_node] 8 ) )
+      in
+      let arms =
+        List.concat_map scanned ~f:(fun (node, (arms, _, _)) ->
+            List.map arms ~f:(fun (k, pvar) -> (node, k, pvar)) )
+      in
+      let stores =
+        List.concat_map scanned ~f:(fun (node, (_, stores, _)) ->
+            List.map stores ~f:(fun (k, pvar, calls_before) -> (node, k, pvar, calls_before)) )
+      in
+      let paired (arm_node, k, pvar) =
+        Int.equal (List.count arms ~f:(fun (_, k', _) -> IntLit.eq k k')) 1
+        &&
+        match List.filter stores ~f:(fun (_, k', _, _) -> IntLit.eq k k') with
+        | [(store_node, _, pvar', calls_before)] when Pvar.equal pvar pvar' ->
+            suspension_call store_node pvar ~calls_before
+            |> Option.exists ~f:(fun (call, call_node) ->
+                justified call && joins_direct_path arm_node call_node )
+        | _ ->
+            false
+      in
+      if (not (List.is_empty arms)) && List.for_all arms ~f:paired then
+        List.map arms ~f:(fun (node, _, _) -> Procdesc.Node.get_id node)
+      else []
+
+
 (* A local [var] a Kotlin lambda captures is compiled into a [kotlin.jvm.internal.Ref$*] cell, and
    where that cell ends up depends on the lowering. For a plain lambda kotlinc 2.x puts the body in
    a method of the enclosing class and passes the cell as a parameter, so it is a formal and is

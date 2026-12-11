@@ -948,6 +948,50 @@ end
 
 module Analyzer = LowerHil.MakeAbstractInterpreter (TransferFunctions (ProcCfg.Normal))
 
+(* The control-flow graph without the edges out of the [cut] nodes. What only they reach is never
+   analysed, and joins see only the other predecessors. *)
+module CutCfg (Cut : sig
+  val nodes : Procdesc.IdSet.t
+end) =
+struct
+  include ProcCfg.Normal
+
+  let is_cut node = Procdesc.IdSet.mem (Procdesc.Node.get_id node) Cut.nodes
+
+  let fold_succs cfg node ~init ~f =
+    if is_cut node then init else ProcCfg.Normal.fold_succs cfg node ~init ~f
+
+
+  let fold_normal_succs cfg node ~init ~f =
+    if is_cut node then init else ProcCfg.Normal.fold_normal_succs cfg node ~init ~f
+
+
+  let fold_preds cfg node ~init ~f =
+    ProcCfg.Normal.fold_preds cfg node ~init ~f:(fun acc pred ->
+        if is_cut pred then acc else f acc pred )
+
+
+  let fold_normal_preds cfg node ~init ~f =
+    ProcCfg.Normal.fold_normal_preds cfg node ~init ~f:(fun acc pred ->
+        if is_cut pred then acc else f acc pred )
+end
+
+(* A Kotlin state machine is analysed without the arms that resume it after a suspension point
+   ([RacerDModels.kotlin_resumption_arms]): they would enter the body from the top, with no lock
+   held, and add accesses as unprotected wherever the fixpoint reaches the join with the direct
+   path from that side first, e.g. after a suspension point in a loop. *)
+let compute_post tenv analysis_data ~initial proc_desc =
+  match RacerDModels.kotlin_resumption_arms tenv proc_desc with
+  | [] ->
+      Analyzer.compute_post analysis_data ~initial proc_desc
+  | nodes ->
+      let module Cfg = CutCfg (struct
+        let nodes = Procdesc.IdSet.of_list nodes
+      end) in
+      let module CutAnalyzer = LowerHil.MakeAbstractInterpreter (TransferFunctions (Cfg)) in
+      CutAnalyzer.compute_post analysis_data ~initial proc_desc
+
+
 let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
   let open RacerDDomain in
   let proc_attrs = Procdesc.get_attributes proc_desc in
@@ -1016,6 +1060,6 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
     let analysis_data = {interproc; formals} in
-    Analyzer.compute_post analysis_data ~initial proc_desc
+    compute_post tenv analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary
