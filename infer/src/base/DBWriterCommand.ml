@@ -99,35 +99,135 @@ module Implementation : DBWriterS.S = struct
     |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
 
 
+  (** Of several rows for one procedure, the one kept is the one with a CFG, if any, then the one
+      whose attributes are greatest (on a tie, merges keep the stored row and [replace_attributes]
+      the new one); equal attributes need not mean equal CFGs or callees, so only the attributes
+      kept do not depend on the order of the rows. Java procedures without a CFG record a
+      [declaration]: when every row of such a procedure describes the same declaration, a captured
+      row wins over rows made up for callees found on the classpath, since it records more about the
+      same declaration (its file, whether it is native). Rows that disagree describe different
+      versions of the procedure, and the first rule applies to all of them. To make the outcome
+      independent of the order the rows arrive in, [declaration] becomes NULL once rows that
+      disagree have been seen, and [classpath_attributes] keeps the greatest attributes that a
+      captured row replaced.
+
+      [declaration_statement] adds to [dst] the rows of [src] that record a declaration, by that
+      rule; with [~existing_only], only those of procedures that [dst] has already. TRICK: older
+      versions of sqlite (prior to version 3.15.0 (2016-10-14)) do not support row values, so the
+      lexicographic orders are spelt out. *)
+  let declaration_statement ?(existing_only = false) ~dst ~src ~replace_ties () =
+    let sprintf = Printf.sprintf in
+    let lt = if replace_ties then "<=" else "<" in
+    (* the greatest attributes among both rows and the ones they kept *)
+    let greatest =
+      "NULLIF(MAX(COALESCE(main.proc_attributes, X''), COALESCE(main.classpath_attributes, X''), \
+       sub.proc_attributes, COALESCE(sub.classpath_attributes, X'')), X'')"
+    in
+    let agreed = "main.declaration = sub.declaration" in
+    (* the row kept: 1 for [sub], 2 for [main], 3 for the greatest attributes *)
+    let side =
+      sprintf
+        "(CASE WHEN main.proc_uid IS NULL THEN 1 WHEN main.cfg IS NOT NULL THEN 2 WHEN %s THEN \
+         CASE WHEN main.from_classpath > sub.from_classpath THEN 1 WHEN main.from_classpath < \
+         sub.from_classpath THEN 2 WHEN main.proc_attributes %s sub.proc_attributes THEN 1 ELSE 2 \
+         END ELSE 3 END)"
+        agreed lt
+    in
+    let attributes =
+      sprintf
+        "(CASE %s WHEN 1 THEN sub.proc_attributes WHEN 2 THEN main.proc_attributes ELSE %s END)"
+        side greatest
+    in
+    let from_classpath =
+      sprintf
+        "(CASE %s WHEN 1 THEN sub.from_classpath WHEN 2 THEN main.from_classpath ELSE CASE %s WHEN \
+         main.proc_attributes THEN main.from_classpath WHEN sub.proc_attributes THEN \
+         sub.from_classpath ELSE 1 END END)"
+        side greatest
+    in
+    let declaration =
+      sprintf
+        "(CASE WHEN main.proc_uid IS NULL THEN sub.declaration WHEN main.cfg IS NOT NULL THEN NULL \
+         WHEN %s THEN sub.declaration END)"
+        agreed
+    in
+    let classpath_attributes =
+      sprintf
+        "(CASE WHEN main.proc_uid IS NULL THEN sub.classpath_attributes WHEN main.cfg IS NOT NULL \
+         THEN NULL WHEN %s THEN NULLIF(%s, %s) END)"
+        agreed greatest attributes
+    in
+    sprintf
+      {|
+        INSERT OR REPLACE INTO %s
+        SELECT
+          sub.proc_uid,
+          %s,
+          CASE %s WHEN 2 THEN main.cfg END,
+          CASE %s WHEN 2 THEN main.callees ELSE sub.callees END,
+          %s,
+          %s,
+          %s
+        FROM %s AS sub %s JOIN %s AS main ON sub.proc_uid = main.proc_uid
+        WHERE sub.declaration IS NOT NULL
+          AND (%s <> 2 OR main.declaration IS NOT %s
+               OR main.classpath_attributes IS NOT %s)
+      |}
+      dst attributes side side declaration from_classpath classpath_attributes src
+      (if existing_only then "INNER" else "LEFT OUTER")
+      dst side declaration classpath_attributes
+
+
   let merge_procedures_table ~db ~to_db ~db_file =
-    (* Do the merge purely in SQL for great speed. The query works by doing a left join between the
-       sub-table and the main one, and applying the same "more defined" logic as in [replace_attributes] in the
-       cases where a proc_name is present in both the sub-table and the main one (main.proc_uid !=
-       NULL). All the rows that pass this filter are inserted/updated into the main table. *)
-    Database.get_database db
-    |> SqliteUtils.exec
-         ~log:(Printf.sprintf "copying procedures of database '%s'" db_file)
-         ~stmt:
-           (Printf.sprintf
-              {|
-                INSERT OR REPLACE INTO %s.procedures
-                SELECT
-                  sub.proc_uid,
-                  sub.proc_attributes,
-                  sub.cfg,
-                  sub.callees
-                FROM (
-                  attached.procedures AS sub
-                  LEFT OUTER JOIN %s.procedures AS main
-                  ON sub.proc_uid = main.proc_uid )
-                WHERE
-                  main.proc_uid IS NULL
-                  OR
-                  (main.cfg IS NOT NULL) < (sub.cfg IS NOT NULL)
-                  OR
-                  ((main.cfg IS NULL) = (sub.cfg IS NULL) AND main.proc_attributes < sub.proc_attributes)
-              |}
-              to_db to_db )
+    (* Do the merge purely in SQL for great speed. The rows of procedures already in the main table
+       that record a declaration go through [declaration_statement]. For the other rows, the query
+       does a left join between the sub-table and the main one, and applies the same "more defined"
+       logic as in [replace_attributes] in the cases where a proc_name is present in both the
+       sub-table and the main one (main.proc_uid != NULL). All the rows that pass this filter are
+       inserted/updated into the main table. *)
+    let main_db = Database.get_database db in
+    let log = Printf.sprintf "copying procedures of database '%s'" db_file in
+    let dst = to_db ^ ".procedures" in
+    (* most captures, eg any capture of C/C++/Objective-C, record no declaration: spare them the
+       preparation of the much larger statement *)
+    let records_declarations =
+      Sqlite3.prepare main_db
+        "SELECT EXISTS (SELECT 1 FROM attached.procedures WHERE declaration IS NOT NULL)"
+      |> SqliteUtils.result_single_column_option main_db ~log
+      |> function Some (Sqlite3.Data.INT n) -> not (Int64.equal n Int64.zero) | _ -> true
+    in
+    if records_declarations then
+      SqliteUtils.exec main_db ~log
+        ~stmt:
+          (declaration_statement ~existing_only:true ~dst ~src:"attached.procedures"
+             ~replace_ties:false () ) ;
+    SqliteUtils.exec main_db ~log
+      ~stmt:
+        (Printf.sprintf
+           {|
+             INSERT OR REPLACE INTO %s
+             SELECT
+               sub.proc_uid,
+               sub.proc_attributes,
+               sub.cfg,
+               sub.callees,
+               sub.declaration,
+               sub.from_classpath,
+               sub.classpath_attributes
+             FROM (
+               attached.procedures AS sub
+               LEFT OUTER JOIN %s AS main
+               ON sub.proc_uid = main.proc_uid )
+             WHERE
+               main.proc_uid IS NULL
+               OR
+               (sub.declaration IS NULL
+                AND ((main.cfg IS NOT NULL) < (sub.cfg IS NOT NULL)
+                     OR
+                     ((main.cfg IS NULL) = (sub.cfg IS NULL)
+                      AND main.proc_attributes < sub.proc_attributes)))
+           |}
+           dst dst )
 
 
   let merge_captures ~root ~infer_deps_file =
@@ -165,6 +265,7 @@ module Implementation : DBWriterS.S = struct
         L.die InternalError "Tried to merge in DB at %s but path does not exist.@\n" db_file ;
       let main_db = Database.get_database CaptureDatabase in
       SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+          Database.check_attached_procedures main_db ~db_name:"attached" ~db_file ;
           if records_no_source_file ~db_file then
             L.user_error
               "The capture in %s holds procedures but records no source file, so its capture did \
@@ -243,6 +344,7 @@ module Implementation : DBWriterS.S = struct
     List.iter infer_outs ~f:(fun results_dir ->
         let db_file = ResultsDirEntryName.get_path ~results_dir AnalysisDB in
         SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+            Database.check_attached_procedures main_db ~db_name:"attached" ~db_file ;
             merge_procedures_table ~db:AnalysisDatabase ~to_db:"main" ~db_file ;
             merge_specs_table ~db_file ;
             merge_issues_table ~db_file ) )
@@ -261,7 +363,7 @@ module Implementation : DBWriterS.S = struct
          values so the lexicographic ordering for (:cgf, :proc_attributes) is done by hand *)
       Database.register_statement db
         {|
-          INSERT OR REPLACE INTO procedures
+          INSERT OR REPLACE INTO procedures (proc_uid, proc_attributes, cfg, callees)
           SELECT :uid, :pattr, :cfg, :callees
           WHERE NOT EXISTS
           (
@@ -278,13 +380,23 @@ module Implementation : DBWriterS.S = struct
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in
+    let do_declaration_replace_statement db =
+      Database.register_statement db "%s"
+        (declaration_statement ~dst:"procedures"
+           ~src:
+             "(SELECT :uid AS proc_uid, :pattr AS proc_attributes, :callees AS callees, :decl AS \
+              declaration, :classpath AS from_classpath, NULL AS classpath_attributes)"
+           ~replace_ties:true () )
+    in
+    let declaration_replace_statement_adb = do_declaration_replace_statement AnalysisDatabase in
+    let declaration_replace_statement_cdb = do_declaration_replace_statement CaptureDatabase in
     let select_definition_statement db =
       Database.register_statement db
         "SELECT proc_attributes FROM procedures WHERE proc_uid = :k AND cfg IS NOT NULL"
     in
     let select_definition_statement_adb = select_definition_statement AnalysisDatabase in
     let select_definition_statement_cdb = select_definition_statement CaptureDatabase in
-    fun ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
+    fun ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~declaration ~analysis ->
       Option.iter check_stored_definition ~f:(fun check ->
           let stmt =
             if analysis then select_definition_statement_adb else select_definition_statement_cdb
@@ -307,8 +419,26 @@ module Implementation : DBWriterS.S = struct
             |> SqliteUtils.check_result_code db ~log:"replace bind callees" ;
             SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
       in
-      if analysis then run_query attribute_replace_statement_adb
-      else run_query attribute_replace_statement_cdb
+      let run_declaration_query stmt (digest, from_classpath) =
+        Database.with_registered_statement stmt ~f:(fun db replace_stmt ->
+            let bind name value =
+              Sqlite3.bind_name replace_stmt name value
+              |> SqliteUtils.check_result_code db ~log:("replace declaration bind " ^ name)
+            in
+            bind ":uid" (Sqlite3.Data.TEXT proc_uid) ;
+            bind ":pattr" proc_attributes ;
+            bind ":callees" callees ;
+            bind ":decl" (Sqlite3.Data.BLOB digest) ;
+            bind ":classpath" (Sqlite3.Data.INT (if from_classpath then Int64.one else Int64.zero)) ;
+            SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
+      in
+      match declaration with
+      | None ->
+          if analysis then run_query attribute_replace_statement_adb
+          else run_query attribute_replace_statement_cdb
+      | Some declaration ->
+          if analysis then run_declaration_query declaration_replace_statement_adb declaration
+          else run_declaration_query declaration_replace_statement_cdb declaration
 
 
   (** drop everything except reports *)
@@ -512,6 +642,7 @@ type t =
       ; proc_attributes: Sqlite3.Data.t
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
+      ; declaration: (string * bool) option
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
   | ShrinkAnalysisDB
@@ -588,10 +719,10 @@ let perform = function
       Implementation.merge_captures ~root ~infer_deps_file
   | MergeSummaries {infer_outs} ->
       Implementation.merge_summaries ~infer_outs
-  | ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition}
-    ->
+  | ReplaceAttributes
+      {proc_uid; proc_attributes; cfg; callees; declaration; analysis; check_stored_definition} ->
       Implementation.replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg
-        ~callees ~analysis
+        ~callees ~declaration ~analysis
   | ShrinkAnalysisDB ->
       Implementation.shrink_analysis_db ()
   | Start ->

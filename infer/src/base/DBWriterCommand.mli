@@ -31,6 +31,7 @@ type t =
       ; proc_attributes: Sqlite3.Data.t
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
+      ; declaration: (string * bool) option
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
   | ShrinkAnalysisDB

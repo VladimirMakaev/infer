@@ -18,6 +18,14 @@ type location =
 val schema_hum : string
 (** some human-readable string describing the tables *)
 
+val procedures_columns : string list
+(** the columns of the procedures table, in order *)
+
+val check_attached_procedures : Sqlite3.db -> db_name:string -> db_file:string -> unit
+(** dies with a user error when the procedures table of the database attached as [db_name], read
+    from [db_file], lacks a column of [procedures_columns], ie a different version of infer wrote it
+*)
+
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
 val get_database : id -> Sqlite3.db

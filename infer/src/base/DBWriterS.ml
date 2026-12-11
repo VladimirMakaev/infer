@@ -41,10 +41,13 @@ module type S = sig
     -> proc_attributes:Sqlite3.Data.t
     -> cfg:Sqlite3.Data.t
     -> callees:Sqlite3.Data.t
+    -> declaration:(string * bool) option
     -> analysis:bool
     -> unit
   (** [check_stored_definition] receives the attributes of the procedure already stored with a CFG
-      under [proc_uid], if any, before the row is replaced *)
+      under [proc_uid], if any, before the row is replaced. [declaration] is, for a Java procedure
+      without a CFG, the digest of its declaration and whether its attributes were made up from a
+      classpath reference (see the procedures table) *)
 
   val shrink_analysis_db : unit -> unit
   (** Delete all analysis summaries (by overwriting with [NULL]) and [VACUUM]ing. *)

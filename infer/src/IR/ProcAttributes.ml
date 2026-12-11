@@ -198,6 +198,29 @@ let to_return_type attributes =
   else attributes.ret_type
 
 
+let declaration_digest
+    { access
+    ; exceptions
+    ; formals
+    ; ret_type
+    ; ret_annots
+    ; is_abstract
+    ; is_native
+    ; is_bridge_method
+    ; is_synthetic_method
+    ; _ } =
+  Utils.better_hash
+    ( access
+    , exceptions
+    , formals
+    , ret_type
+    , ret_annots
+    , is_abstract
+    , is_native
+    , is_bridge_method
+    , is_synthetic_method )
+
+
 let default translation_unit proc_name =
   { access= Default
   ; captured= []

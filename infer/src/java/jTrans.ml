@@ -405,18 +405,32 @@ let create_callee_attributes tenv program cn ms procname =
   let f jclass =
     try
       let jmethod = Javalib.get_method jclass ms in
-      let access, (ret_annots, params_annotation), exceptions, is_abstract =
+      (* record the same flags as the frontend does for a declaration it captures, so that the
+         two agree on a method that is the same in both *)
+      let ( access
+          , (ret_annots, params_annotation)
+          , exceptions
+          , is_abstract
+          , is_native
+          , is_bridge_method
+          , is_synthetic_method ) =
         match jmethod with
         | Javalib.AbstractMethod am ->
             ( trans_access am.Javalib.am_access
             , JAnnotation.translate_method am.Javalib.am_annotations
             , List.map ~f:JBasics.cn_name am.Javalib.am_exceptions
-            , true )
+            , true
+            , false
+            , am.Javalib.am_bridge
+            , am.Javalib.am_synthetic )
         | Javalib.ConcreteMethod cm ->
             ( trans_access cm.Javalib.cm_access
             , JAnnotation.translate_method cm.Javalib.cm_annotations
             , List.map ~f:JBasics.cn_name cm.Javalib.cm_exceptions
-            , false )
+            , false
+            , is_java_native cm
+            , cm.Javalib.cm_bridge
+            , cm.Javalib.cm_synthetic )
       in
       let formals =
         construct_formals
@@ -434,7 +448,10 @@ let create_callee_attributes tenv program cn ms procname =
         ; formals
         ; ret_type
         ; ret_annots
-        ; is_abstract }
+        ; is_abstract
+        ; is_native
+        ; is_bridge_method
+        ; is_synthetic_method }
     with Stdlib.Not_found -> None
   in
   Option.bind ~f (JProgramDesc.lookup_node cn program)

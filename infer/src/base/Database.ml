@@ -11,7 +11,12 @@ module L = Logging
 
 let procedures_schema prefix =
   (* [proc_uid] is meant to only be used with [Procname.to_unique_id]
-     [Marshal]ed values must never be used as keys. *)
+     [Marshal]ed values must never be used as keys. The last three columns are NULL except for Java
+     procedures without a CFG, where they decide which of several rows is kept, see
+     [DBWriterCommand]: [declaration] identifies the declaration the attributes describe,
+     [from_classpath] is 1 when they were made up for a callee found on the classpath and 0 when
+     they were captured, and [classpath_attributes] keeps the greatest attributes that a captured
+     declaration replaced. *)
   Printf.sprintf
     {|
       CREATE TABLE IF NOT EXISTS %sprocedures
@@ -19,9 +24,41 @@ let procedures_schema prefix =
         , proc_attributes BLOB NOT NULL
         , cfg BLOB
         , callees BLOB NOT NULL
+        , declaration BLOB
+        , from_classpath INT
+        , classpath_attributes BLOB
         )
     |}
     prefix
+
+
+let procedures_columns =
+  [ "proc_uid"
+  ; "proc_attributes"
+  ; "cfg"
+  ; "callees"
+  ; "declaration"
+  ; "from_classpath"
+  ; "classpath_attributes" ]
+
+
+let check_attached_procedures db ~db_name ~db_file =
+  let columns =
+    Sqlite3.prepare db (Printf.sprintf "PRAGMA %s.table_info(procedures)" db_name)
+    |> SqliteUtils.result_fold_rows db ~log:"reading the columns of an attached database" ~init:[]
+         ~f:(fun columns stmt ->
+           match Sqlite3.column stmt 1 with
+           | Sqlite3.Data.TEXT name ->
+               name :: columns
+           | _ ->
+               columns )
+  in
+  List.find procedures_columns ~f:(fun column -> not (List.mem columns column ~equal:String.equal))
+  |> Option.iter ~f:(fun column ->
+      L.die UserError
+        "%s was written by a different version of infer: its procedures table has no column '%s'. \
+         Capture it again with this version of infer.@\n"
+        db_file column )
 
 
 let source_files_schema prefix =

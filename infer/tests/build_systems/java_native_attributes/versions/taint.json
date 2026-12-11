@@ -1,0 +1,7 @@
+{
+  "pulse-taint-sources": [{"method_with_annotation": "codetoanalyze.java.infer.SourceMarker"}],
+  "pulse-taint-sinks": [
+    {"procedure": "codetoanalyze.java.infer.VersionClient.publish"},
+    {"procedure": "codetoanalyze.java.infer.ReversedClient.publish"}
+  ]
+}

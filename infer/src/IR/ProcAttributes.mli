@@ -149,6 +149,11 @@ val to_return_type : t -> Typ.t
 (** the return type from method signature, taking into account if the procedure has added return
     parameter *)
 
+val declaration_digest : t -> string
+(** identifies the declaration that attributes without a body describe: a digest of what a Java
+    classpath reference records about a method, so that the attributes captured from the method's
+    declaration and those made up from a reference to the same version of it agree *)
+
 val get_this : t -> Pvar.t option
 (** if the procedures is an instance method then this is its [self] or [this] variable *)
 

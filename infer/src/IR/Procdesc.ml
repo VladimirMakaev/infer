@@ -1025,8 +1025,15 @@ let replace_attributes_degrading ~check_stored_definition ~proc_desc (attr : Pro
             too_big "callees" size "storing none" ;
             Procname.SQLiteList.serialize []
       in
+      let declaration =
+        (* only Java has attributes made up for callees found on the classpath, which can describe
+           the same declaration as captured ones *)
+        if Option.is_none proc_desc && Procname.is_java pname then
+          Some (ProcAttributes.declaration_digest attr, SourceFile.is_invalid attr.translation_unit)
+        else None
+      in
       DBWriter.replace_attributes ~check_stored_definition ~proc_uid:(Procname.to_unique_id pname)
-        ~proc_attributes ~cfg ~callees ~analysis
+        ~proc_attributes ~cfg ~callees ~declaration ~analysis
 
 
 let load_uid_ =
