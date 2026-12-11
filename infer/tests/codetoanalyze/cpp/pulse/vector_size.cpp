@@ -138,8 +138,8 @@ int FP_erase_all_ok() {
   v.clear();
   return 0;
 }
-// Existing conservative range-size gap.
-int FP_erase_empty_range_ok() {
+// An empty range erases nothing, so the size stays.
+int erase_empty_range_ok() {
   std::vector<int> v;
   v.push_back(1);
   v.erase(v.begin(), v.begin());

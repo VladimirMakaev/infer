@@ -378,8 +378,8 @@ void erase_tail_keep_front_ok(std::vector<int>& vec) {
   std::cout << elt << "\n";
 }
 
-// the position of end() is not related to the indices of the elements
-void FP_erase_empty_range_ok(std::vector<int>& vec) {
+// an empty range erases nothing
+void erase_empty_range_ok(std::vector<int>& vec) {
   int* elt = &vec[0];
   vec.erase(vec.end(), vec.end());
   std::cout << *elt << "\n";

@@ -150,6 +150,16 @@ module Iterator : sig
     -> AbductiveDomain.t
     -> (AbductiveDomain.t * (AbstractValue.t * ValueHistory.t)) AccessResult.t
 
+  val to_internal_pointer_deref :
+       PathContext.t
+    -> access_mode
+    -> Location.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> (AbductiveDomain.t * (AbstractValue.t * ValueHistory.t) * (AbstractValue.t * ValueHistory.t))
+       AccessResult.t
+  (** the internal pointer of an iterator and the position it holds *)
+
   val position_in_range :
        desc:string
     -> AbstractValue.t * ValueHistory.t

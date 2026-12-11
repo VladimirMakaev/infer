@@ -2012,7 +2012,8 @@ module Vector = struct
               match (access : Access.t) with
               | FieldAccess field
                 when Fieldname.equal field
-                       GenericArrayBackedCollection.Iterator.vector_positions_field ->
+                       GenericArrayBackedCollection.Iterator.vector_positions_field
+                     || Fieldname.equal field PulseOperations.ModeledField.vector_truncated ->
                   edges
               | _ ->
                   UnsafeMemory.Edges.add access value edges )
@@ -2038,6 +2039,73 @@ module Vector = struct
       in
       astate
     else Basic.ok_continue astate
+
+
+  (* [vector(const vector&)]: the copy of an element is a copy of its cells, as above, which keeps
+     what is known about it, except for [std::shared_ptr], whose copy constructor adds an owner:
+     a copy sharing the source's reference count would, when destroyed, delete what the source
+     still owns. Those elements, at the indices the source is known to have, are copied by the
+     model of that constructor, in the order of their indices. *)
+  let copy_constructor this init_vector ~desc : model =
+   fun ({path; location; callee_procname} as model_data) astate non_disj ->
+    let copied =
+      lift_model (init_copy_constructor this init_vector ~desc) model_data astate non_disj
+    in
+    match element_type callee_procname with
+    | Some ({desc= Tstruct class_name} as typ)
+      when is_shared_ptr class_name && not (is_move_constructor callee_procname) ->
+        let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
+        let copy_element copy (access, source) astate non_disj =
+          let ( let<**> ) x f = bind_sat_result non_disj x f in
+          let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
+          lift_model
+            (PulseModelsSmartPointers.SharedPtr.copy_or_move_constructor ~move:false
+               { FuncArg.arg_payload= dst
+               ; typ= pointer_typ
+               ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+               source ~desc )
+            model_data astate non_disj
+          |> continue_with (fun astate non_disj ->
+              (Basic.ok_continue (Memory.add_edge path copy access dst location astate), non_disj) )
+        in
+        continue_with
+          (fun astate non_disj ->
+            let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+            let<*> astate, (source_array, _) =
+              GenericArrayBackedCollection.eval path Read location init_vector astate
+            in
+            let<*> astate, copy =
+              GenericArrayBackedCollection.eval path Read location this astate
+            in
+            let size =
+              post_size GenericArrayBackedCollection.size_field init_vector astate
+              |> Option.bind ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
+            in
+            let elements =
+              Memory.fold_edges source_array astate ~init:[] ~f:(fun elements (access, element) ->
+                  match (access : Access.t) with
+                  | ArrayAccess (_, index) -> (
+                    match PulseArithmetic.as_constant_q astate index with
+                    | Some index
+                      when Q.compare index Q.zero >= 0
+                           && Option.for_all size ~f:(fun size -> Q.compare index size < 0) ->
+                        (index, (access, element)) :: elements
+                    | _ ->
+                        elements )
+                  | _ ->
+                      elements )
+              |> List.sort ~compare:(fun (i, _) (j, _) -> Q.compare i j)
+            in
+            List.fold elements
+              ~init:(Basic.ok_continue astate, non_disj)
+              ~f:(fun (outcomes, non_disj) (_, element) ->
+                let outcomes, non_disj =
+                  continue_with (copy_element copy element) (outcomes, non_disj)
+                in
+                (limit_disjuncts outcomes, non_disj) ) )
+          copied
+    | _ ->
+        copied
 
 
   let invalidate_references vector_f vector : model_no_non_disj =
@@ -2666,6 +2734,37 @@ module Vector = struct
           fallback model_data astate non_disj
 
 
+  (* Only the elements below [size] are left in [array], which is not replaced. A caller may know
+     elements of it that this procedure does not, so the bound is recorded on the array, the lowest
+     one when there are several (see [PulseInterproc]). *)
+  let record_truncation path location array (size, hist) astate =
+    let truncated = Access.FieldAccess PulseOperations.ModeledField.vector_truncated in
+    (* behind a cell, as the logical index of a position: the edges of an array lead to addresses *)
+    match
+      Memory.find_edge_opt (fst array) truncated astate
+      |> Option.bind ~f:(fun (cell, _) ->
+          Memory.find_edge_opt cell Dereference astate
+          |> Option.map ~f:(fun (previous, _) -> (cell, previous)) )
+    with
+    | None ->
+        let cell = (AbstractValue.mk_fresh (), hist) in
+        Sat
+          (Ok
+             ( Memory.add_edge path array truncated cell location astate
+             |> Memory.add_edge path cell Dereference (size, hist) location ) )
+    | Some (cell, previous) ->
+        let bound = AbstractValue.mk_fresh () in
+        let** astate =
+          PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand bound)
+            (AbstractValueOperand previous) astate
+        in
+        let++ astate =
+          PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand bound)
+            (AbstractValueOperand size) astate
+        in
+        Memory.add_edge path (cell, hist) Dereference (bound, hist) location astate
+
+
   let pop_storage vector ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<**> astate, last = last_index path location vector astate in
@@ -2679,6 +2778,9 @@ module Vector = struct
         (ArrayAccess (StdTyp.void, last))
         (AbstractValue.mk_fresh (), Hist.single_call path location desc)
         location astate
+    in
+    let<**> astate =
+      record_truncation path location array (last, Hist.single_call path location desc) astate
     in
     let<++> astate = GenericArrayBackedCollection.decrease_size path location vector ~desc astate in
     astate
@@ -3158,48 +3260,35 @@ module Vector = struct
         reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
       else Ok astate
     in
+    (* the elements at [size] and beyond are destroyed when the vector shrinks *)
+    let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+    let astate =
+      if may_grow then astate
+      else
+        Memory.fold_edges (fst array) astate ~init:astate ~f:(fun astate (access, element) ->
+            match (access : Access.t) with
+            | ArrayAccess (_, index)
+              when PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+                     (AbstractValueOperand (fst size))
+                     astate
+                   |> SatUnsat.sat |> Option.is_none ->
+                invalidate_element path location (StdVector Resize) element astate
+            | _ ->
+                astate )
+    in
+    let<**> astate =
+      record_truncation path location array (fst size, Hist.single_call path location desc) astate
+    in
     let<+> astate =
       GenericArrayBackedCollection.assign_size path location vector size ~desc astate
     in
     astate
 
 
-  (* Iterators store the position of [begin()] as the element at index 0 (see [vector_begin]) plus
-     an offset, whereas [operator[]] uses the index itself, and an element edge of the internal
-     array does not say which of the two it uses, so try both. *)
-  let is_before_position astate array_edges index position =
-    let logical_position = GenericArrayBackedCollection.Iterator.vector_index position astate in
-    let logical_index = GenericArrayBackedCollection.Iterator.vector_index index astate in
-    let provably_lt astate lhs =
-      PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand lhs)
-        (AbstractValueOperand position) astate
-      |> SatUnsat.sat |> Option.is_none
-    in
-    match logical_position with
-    | Some (position, _) ->
-        let index = Option.value_map logical_index ~default:index ~f:fst in
-        PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand index)
-          (AbstractValueOperand position) astate
-        |> SatUnsat.sat |> Option.is_none
-    | None ->
-        provably_lt astate index
-        || List.exists array_edges ~f:(fun (access, (first, _)) ->
-            match (access : Access.t) with
-            | ArrayAccess (_, zero) when PulseArithmetic.is_known_zero astate zero -> (
-              match
-                PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
-                  (AbstractValueOperand first) (AbstractValueOperand index) astate
-              with
-              | Sat (Ok (astate, offset_from_first)) ->
-                  provably_lt astate offset_from_first
-              | Sat (Recoverable _ | FatalError _) | Unsat _ ->
-                  false )
-            | _ ->
-                false )
-
-
   (** [erase] does not reallocate: the elements before [position] stay where they are and the others
-      are invalidated; a fresh internal array keeps the old and new iterators apart *)
+      are invalidated; a fresh internal array keeps the old and new iterators apart. The old array
+      records [position] and its successor, from which a caller applying the summary tells which of
+      the elements it knows survive (see [PulseInterproc]). *)
   let erase_from path location event vector position astate =
     let* astate, old_array =
       GenericArrayBackedCollection.eval path NoAccess location vector astate
@@ -3219,20 +3308,24 @@ module Vector = struct
       | Some registry ->
           let astate =
             Memory.fold_edges (fst registry) astate ~init:astate
-              ~f:(fun astate (_, (index, hist)) ->
-                if is_before_position astate [] index position then astate
+              ~f:(fun astate (_, (other, hist)) ->
+                if PulseOperations.StdVectorPosition.position_is_before astate other position then
+                  astate
                 else
                   PulseOperations.invalidate path UntraceableAccess location (StdVector Erase)
-                    (index, hist) astate )
+                    (other, hist) astate )
           in
           Memory.add_edge path new_array
             (FieldAccess GenericArrayBackedCollection.Iterator.vector_positions_field) registry
             location astate
     in
     let array_edges = Memory.fold_edges (fst old_array) astate ~init:[] ~f:(Fn.flip List.cons) in
+    let first = PulseOperations.StdVectorPosition.first_element astate array_edges in
+    let hist = Hist.single_event event in
     List.fold array_edges ~init:astate ~f:(fun astate (access, elem) ->
         match (access : Access.t) with
-        | ArrayAccess (_, index) when is_before_position astate array_edges index position ->
+        | ArrayAccess (_, index)
+          when PulseOperations.StdVectorPosition.index_is_before astate ~first index position ->
             Memory.add_edge path new_array access elem location astate
         | ArrayAccess _ ->
             PulseOperations.invalidate path
@@ -3243,9 +3336,14 @@ module Vector = struct
     (* for the callers, which do not know which of their elements are before [position] *)
     |> AddressAttributes.add_one (fst old_array)
          (StdVectorErased (Immediate {location; history= snd old_array}))
+    |> Memory.add_edge path old_array
+         (FieldAccess PulseOperations.ModeledField.vector_erased_position) (position, hist) location
+    |> Memory.add_edge path old_array (FieldAccess PulseOperations.ModeledField.vector_successor)
+         (fst new_array, hist)
+         location
 
 
-  let erase ~range vector first iter : model_no_non_disj =
+  let erase_nonempty ~range vector first iter : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let desc = "std::vector::erase()" in
     let event = Hist.call_event path location desc in
@@ -3261,6 +3359,18 @@ module Vector = struct
     in
     let logical_position = GenericArrayBackedCollection.Iterator.vector_index position astate in
     let<*> astate = erase_from path location event vector position astate in
+    let erased_an_element =
+      AddressAttributes.find_opt `Post position astate
+      |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+    in
+    (* The iterator passed to [erase] is invalid afterwards, and so are its copies, which share its
+       internal pointer: also in a caller that passes it to a function erasing it, where the step
+       that follows would otherwise be checked against nothing. Its position is not invalidated:
+       the elements before it keep their addresses, so a fresh iterator to the same place has the
+       same position and is valid. *)
+    let astate =
+      PulseOperations.invalidate path UntraceableAccess location (StdVector Erase) pointer astate
+    in
     match logical_position with
     | Some (index, _) ->
         let<+> astate =
@@ -3275,16 +3385,13 @@ module Vector = struct
            invalidated, so a caller applying the summary sees the result of [erase] as already
            invalid, even though it is a valid position in the new array. Point into the collection
            at an unknown index, as the branch above does once the index is known. *)
-        if
-          AddressAttributes.find_opt `Post position astate
-          |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
-        then vector_begin ~desc vector iter model_data astate
+        if erased_an_element then vector_begin ~desc vector iter model_data astate
         else
           (* Hand back a fresh position rather than [position] itself, which is one of the
              caller's elements and so is invalidated along with the rest of the old array when
              the summary is applied. Keep it ordered at or after the erased position, so that an
              iterator the caller proved to be before the erase is still provably before this
-             one, which is what [is_before_position] needs when there is no index to compare. *)
+             one. *)
           let new_position = AbstractValue.mk_fresh () in
           let<**> astate =
             PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand new_position)
@@ -3295,6 +3402,41 @@ module Vector = struct
               ~iter ~position:new_position astate
           in
           astate
+
+
+  let erase vector first iter = erase_nonempty ~range:false vector first iter
+
+  (* [erase(first, last)] with [first == last] erases nothing and returns [first]: the vector and
+     every iterator into it stay as they are *)
+  let erase_range vector first last iter : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let<*> astate, _, (first_position, _) =
+      GenericArrayBackedCollection.Iterator.to_internal_pointer_deref path Read location first
+        astate
+    in
+    let<*> astate, _, (last_position, _) =
+      GenericArrayBackedCollection.Iterator.to_internal_pointer_deref path Read location last astate
+    in
+    let empty =
+      let<**> astate =
+        PulseArithmetic.prune_binop ~negated:false Eq (AbstractValueOperand first_position)
+          (AbstractValueOperand last_position) astate
+      in
+      let event = Hist.call_event path location "std::vector::erase()" in
+      let<+> astate =
+        GenericArrayBackedCollection.Iterator.construct path location event ~init:first ~ref:iter
+          astate
+      in
+      astate
+    in
+    let nonempty =
+      let<**> astate =
+        PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand first_position)
+          (AbstractValueOperand last_position) astate
+      in
+      erase_nonempty ~range:true vector first iter model_data astate
+    in
+    empty @ nonempty
 
 
   (* An insertion returns an iterator into the new storage even when old references were
@@ -5663,8 +5805,7 @@ let simple_matchers =
       |> observe_matcher ~rule:"std.vector.vector.2"
     ; -"std" &:: "vector" &:: "vector" <>$ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "vector")
-      $+...$--> Vector.init_copy_constructor ~desc:"std::vector::vector()"
-      |> with_non_disj
+      $+...$--> Vector.copy_constructor ~desc:"std::vector::vector()"
       |> observe_matcher ~rule:"std.vector.vector.3"
     ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
@@ -5730,10 +5871,10 @@ let simple_matchers =
       $++$--> Vector.emplace_back ~desc:"std::vector::emplace_back()"
     ; (* the returned iterator is passed as the last argument *)
       -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.erase ~range:false |> with_non_disj
+      $--> Vector.erase |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.1"
-    ; -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg
-      $+ capt_arg_payload $--> Vector.erase ~range:true |> with_non_disj
+    ; -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
+      $+ capt_arg_payload $--> Vector.erase_range |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.2"
     ; -"std" &:: "vector" &:: "front" <>$ capt_arg_payload
       $--> Vector.front ~desc:"std::vector::front()"
@@ -5808,8 +5949,7 @@ let simple_matchers =
       |> observe_matcher ~rule:"folly.fbvector.fbvector.2"
     ; -"folly" &:: "fbvector" &:: "fbvector" <>$ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"folly" &:: "fbvector")
-      $+...$--> Vector.init_copy_constructor ~desc:"folly::fbvector::fbvector()"
-      |> with_non_disj
+      $+...$--> Vector.copy_constructor ~desc:"folly::fbvector::fbvector()"
       |> observe_matcher ~rule:"folly.fbvector.fbvector.3"
     ; -"folly" &:: "fbvector" &:: "assign" $ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")

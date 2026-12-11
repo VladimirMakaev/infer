@@ -240,6 +240,22 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  (* the logical index of a [std::vector] iterator position, behind a cell *)
+  let vector_index = Fieldname.make pulse_model_type "__infer_vector_index"
+
+  (* the positions of a [std::vector] internal array that iterators hold, keyed by themselves *)
+  let vector_positions = Fieldname.make pulse_model_type "__infer_vector_positions"
+
+  (* the position an [erase] removed from a [std::vector] internal array *)
+  let vector_erased_position = Fieldname.make pulse_model_type "__infer_vector_erased_position"
+
+  (* the internal array that replaced this one when an [erase] removed an element from it *)
+  let vector_successor = Fieldname.make pulse_model_type "__infer_vector_successor"
+
+  (* a bound on the size a [std::vector] internal array was cut down to without replacing it, as
+     by [pop_back] or [resize] *)
+  let vector_truncated = Fieldname.make pulse_model_type "__infer_vector_truncated"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let delegated_release = Fieldname.make pulse_model_type "__infer_model_delegated_release"
@@ -1225,6 +1241,60 @@ let invalidate_array_elements path location cause addr_trace astate =
       | _ ->
           astate )
 
+
+module StdVectorPosition = struct
+  let logical_index position astate =
+    Memory.find_edge_opt position (FieldAccess ModeledField.vector_index) astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+
+
+  let provably_lt astate lhs rhs =
+    PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand lhs)
+      (AbstractValueOperand rhs) astate
+    |> SatUnsat.sat |> Option.is_none
+
+
+  (** the element at index 0 among the edges of an internal array, the base the positions of
+      [begin()] and of the iterators derived from it are offsets from *)
+  let first_element astate array_edges =
+    List.find_map array_edges ~f:(fun (access, (first, _)) ->
+        match (access : Access.t) with
+        | ArrayAccess (_, zero) when PulseArithmetic.is_known_zero astate zero ->
+            Some first
+        | _ ->
+            None )
+
+
+  (* An element is keyed by its index and an iterator holds a position, which is the position of
+     the element at index 0 plus an offset: the two compare through the position's logical index,
+     or through the offset from [first], and not otherwise. *)
+  let index_is_before astate ~first index position =
+    match logical_index position astate with
+    | Some (logical, _) ->
+        provably_lt astate index logical
+    | None -> (
+      match first with
+      | None ->
+          false
+      | Some first -> (
+        match
+          PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+            (AbstractValueOperand first) (AbstractValueOperand index) astate
+        with
+        | Sat (Ok (astate, offset_from_first)) ->
+            provably_lt astate offset_from_first position
+        | Sat (Recoverable _ | FatalError _) | Unsat _ ->
+            false ) )
+
+
+  (* two positions of the same array: by their logical indices when both have one, else directly *)
+  let position_is_before astate other position =
+    match (logical_index other astate, logical_index position astate) with
+    | Some (other, _), Some (position, _) ->
+        provably_lt astate other position
+    | _ ->
+        provably_lt astate other position
+end
 
 let ask_dynamic_type_specialization astate (addr, _) =
   if PulseArithmetic.get_dynamic_type addr astate |> Option.is_none then

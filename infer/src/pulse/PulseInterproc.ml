@@ -1424,47 +1424,146 @@ let invalidates_all_elements call_state array_callee callee_attrs =
    them after [add_attributes] to keep the callee's own invalidation of the elements it accessed. *)
 let elements_of_reallocated_arrays call_state =
   UnsafeAttributes.fold
-    (fun addr_callee callee_attrs elems ->
+    (fun addr_callee callee_attrs arrays ->
       if invalidates_all_elements call_state addr_callee callee_attrs then
-        Option.value_map (to_caller_value call_state addr_callee) ~default:elems
+        Option.value_map (to_caller_value call_state addr_callee) ~default:arrays
           ~f:(fun (addr_caller, _) ->
-            Memory.fold_edges addr_caller call_state.astate ~init:elems
-              ~f:(fun elems (access, (elem, _)) ->
-                match (access : Access.t) with
-                | ArrayAccess _ ->
-                    let destroyed =
-                      match Attributes.get_invalid callee_attrs with
-                      | Some (StdVector Destructor, _) ->
-                          AbductiveDomain.reachable_addresses_from
-                            ~edge_filter:(function
-                              | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                            (Seq.return elem) call_state.astate `Post
-                      | _ ->
-                          AbstractValue.Set.singleton elem
-                    in
-                    AbstractValue.Set.fold
-                      (fun elem elems -> (addr_caller, elem) :: elems)
-                      destroyed elems
-                | _ ->
-                    elems ) )
-      else elems )
+            let elements =
+              Memory.fold_edges addr_caller call_state.astate ~init:[]
+                ~f:(fun elements (access, elem) ->
+                  match (access : Access.t) with
+                  | ArrayAccess _ ->
+                      let destroyed =
+                        match Attributes.get_invalid callee_attrs with
+                        | Some (StdVector Destructor, _) ->
+                            AbductiveDomain.reachable_addresses_from
+                              ~edge_filter:(function
+                                | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+                              (Seq.return (fst elem))
+                              call_state.astate `Post
+                        | _ ->
+                            AbstractValue.Set.singleton (fst elem)
+                      in
+                      (access, elem, destroyed) :: elements
+                  | _ ->
+                      elements )
+            in
+            (addr_caller, elements) :: arrays )
+      else arrays )
     call_state.callee_post.BaseDomain.attrs []
 
 
-let invalidate_elements_of_reallocated_arrays elems call_state =
+let invalidate_elements (cause, trace) elements astate =
+  List.fold elements ~init:astate ~f:(fun astate (_, _, destroyed) ->
+      AbstractValue.Set.fold
+        (fun elem astate -> AddressAttributes.add_one elem (Attribute.Invalid (cause, trace)) astate)
+        destroyed astate )
+
+
+let index_of_element (access : Access.t) =
+  match access with ArrayAccess (_, index) -> Some index | _ -> None
+
+
+(* [erase] keeps the elements before the position it removed, in the array that replaces the old
+   one (see [Vector.erase_from]). Follow the elements the caller knows before that position
+   through what the callee did to the storage after the erase: a later invalidation of the whole
+   array invalidates them too, with its own trace; a later [erase] or a truncation keeps only those
+   still provably before it; at the end of the chain they are elements of the surviving array, so
+   that the caller's own mutations reach them. *)
+let rec carry_kept_elements path call_state ~depth array erase_trace kept astate =
+  let successor =
+    Memory.find_edge_opt array (FieldAccess PulseOperations.ModeledField.vector_successor) astate
+  in
+  match successor with
+  | _ when List.is_empty kept ->
+      astate
+  | None ->
+      invalidate_elements (StdVector Erase, erase_trace) kept astate
+  | Some _ when depth > 8 ->
+      invalidate_elements (StdVector Erase, erase_trace) kept astate
+  | Some (next, next_hist) -> (
+      let next_attrs = AddressAttributes.find_opt `Post next astate in
+      match Option.bind next_attrs ~f:Attributes.get_invalid with
+      | Some ((StdVector _, _) as invalidation) ->
+          invalidate_elements invalidation kept astate
+      | _ -> (
+          let kept, astate =
+            match
+              Memory.find_edge_opt next (FieldAccess PulseOperations.ModeledField.vector_truncated)
+                astate
+              |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+            with
+            | None ->
+                (kept, astate)
+            | Some (bound, bound_hist) ->
+                let below, beyond =
+                  List.partition_tf kept ~f:(fun (access, _, _) ->
+                      Option.exists (index_of_element access) ~f:(fun index ->
+                          PulseOperations.StdVectorPosition.provably_lt astate index bound ) )
+                in
+                let trace =
+                  Trace.Immediate {location= call_state.call_location; history= bound_hist}
+                in
+                (below, invalidate_elements (StdVector Resize, trace) beyond astate)
+          in
+          let next_erased =
+            Option.bind next_attrs ~f:Attributes.get_std_vector_erased
+            |> Option.bind ~f:(fun trace ->
+                Memory.find_edge_opt next
+                  (FieldAccess PulseOperations.ModeledField.vector_erased_position) astate
+                |> Option.map ~f:(fun (position, _) -> (trace, position)) )
+          in
+          match next_erased with
+          | Some (next_trace, position) ->
+              let first =
+                Memory.fold_edges next astate ~init:[] ~f:(Fn.flip List.cons)
+                |> PulseOperations.StdVectorPosition.first_element astate
+              in
+              let before, after =
+                List.partition_tf kept ~f:(fun (access, _, _) ->
+                    Option.exists (index_of_element access) ~f:(fun index ->
+                        PulseOperations.StdVectorPosition.index_is_before astate ~first index
+                          position ) )
+              in
+              invalidate_elements (StdVector Erase, next_trace) after astate
+              |> carry_kept_elements path call_state ~depth:(depth + 1) next next_trace before
+          | None ->
+              List.fold kept ~init:astate ~f:(fun astate (access, elem, _) ->
+                  Memory.add_edge path (next, next_hist) access elem call_state.call_location astate )
+          ) )
+
+
+let invalidate_elements_of_reallocated_arrays path arrays call_state =
   let astate =
-    List.fold elems ~init:call_state.astate ~f:(fun astate (addr_caller, elem) ->
+    List.fold arrays ~init:call_state.astate ~f:(fun astate (addr_caller, elements) ->
         let attrs = AddressAttributes.find_opt `Post addr_caller astate in
-        let invalidation =
-          match Option.bind attrs ~f:Attributes.get_invalid with
-          | Some ((StdVector _, _) as invalidation) ->
-              Some invalidation
-          | _ ->
-              Option.bind attrs ~f:Attributes.get_std_vector_erased
-              |> Option.map ~f:(fun trace -> (Invalidation.StdVector Erase, trace))
-        in
-        Option.value_map invalidation ~default:astate ~f:(fun (cause, trace) ->
-            AddressAttributes.add_one elem (Attribute.Invalid (cause, trace)) astate ) )
+        match Option.bind attrs ~f:Attributes.get_invalid with
+        | Some ((StdVector _, _) as invalidation) ->
+            invalidate_elements invalidation elements astate
+        | _ -> (
+          match Option.bind attrs ~f:Attributes.get_std_vector_erased with
+          | None ->
+              astate
+          | Some erase_trace -> (
+            match
+              Memory.find_edge_opt addr_caller
+                (FieldAccess PulseOperations.ModeledField.vector_erased_position) astate
+            with
+            | None ->
+                invalidate_elements (StdVector Erase, erase_trace) elements astate
+            | Some (position, _) ->
+                let first =
+                  List.map elements ~f:(fun (access, elem, _) -> (access, elem))
+                  |> PulseOperations.StdVectorPosition.first_element astate
+                in
+                let kept, erased =
+                  List.partition_tf elements ~f:(fun (access, _, _) ->
+                      Option.exists (index_of_element access) ~f:(fun index ->
+                          PulseOperations.StdVectorPosition.index_is_before astate ~first index
+                            position ) )
+                in
+                invalidate_elements (StdVector Erase, erase_trace) erased astate
+                |> carry_kept_elements path call_state ~depth:0 addr_caller erase_trace kept ) ) )
   in
   {call_state with astate}
 
@@ -1476,7 +1575,7 @@ let apply_post analysis_data path call_state =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
-    >>| invalidate_elements_of_reallocated_arrays elems
+    >>| invalidate_elements_of_reallocated_arrays path elems
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data

@@ -63,6 +63,21 @@ module ModeledField : sig
 
   val vector_search_index : Fieldname.t
 
+  val vector_index : Fieldname.t
+  (** logical index of a [std::vector] iterator position, behind a cell *)
+
+  val vector_positions : Fieldname.t
+  (** registry of the iterator positions into a [std::vector] internal array *)
+
+  val vector_erased_position : Fieldname.t
+  (** the position an [erase] removed from a [std::vector] internal array *)
+
+  val vector_successor : Fieldname.t
+  (** the internal array that replaced this one when an [erase] removed an element from it *)
+
+  val vector_truncated : Fieldname.t
+  (** a bound on the size an internal array was cut down to without being replaced *)
+
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 
@@ -382,6 +397,27 @@ val invalidate_array_elements :
   -> t
   -> t AccessResult.t
 (** record that all the array elements that address points to is invalid *)
+
+module StdVectorPosition : sig
+  val logical_index : AbstractValue.t -> t -> (AbstractValue.t * ValueHistory.t) option
+  (** the logical index recorded with a [std::vector] iterator position *)
+
+  val provably_lt : t -> AbstractValue.t -> AbstractValue.t -> bool
+
+  val first_element :
+    t -> (Access.t * (AbstractValue.t * ValueHistory.t)) list -> AbstractValue.t option
+  (** the element at index 0 among the edges of an internal array *)
+
+  val index_is_before :
+    t -> first:AbstractValue.t option -> AbstractValue.t -> AbstractValue.t -> bool
+  (** [index_is_before astate ~first index position]: whether the element at [index] is provably
+      before [position], through the position's logical index or its offset from [first], the
+      array's element 0 *)
+
+  val position_is_before : t -> AbstractValue.t -> AbstractValue.t -> bool
+  (** [position_is_before astate other position]: whether the position [other] into the same array
+      is provably before [position] *)
+end
 
 val shallow_copy :
      ?ask_specialization:bool

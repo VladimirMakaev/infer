@@ -169,12 +169,9 @@ module Iterator = struct
 
   (* Logical vector positions are separate from the pointer-like values used by iterator models.
      Keep them behind a cell so deleting a pointee never invalidates an integer constant. *)
-  let vector_index_field = Fieldname.make PulseOperations.pulse_model_type "__infer_vector_index"
+  let vector_index_field = PulseOperations.ModeledField.vector_index
 
-  let vector_index position astate =
-    Memory.find_edge_opt position (FieldAccess vector_index_field) astate
-    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
-
+  let vector_index = PulseOperations.StdVectorPosition.logical_index
 
   let record_vector_index _path _location (position, hist) index astate =
     (* This is model bookkeeping, not a write through the source-level iterator. *)
@@ -191,9 +188,7 @@ module Iterator = struct
          astate )
 
 
-  let vector_positions_field =
-    Fieldname.make PulseOperations.pulse_model_type "__infer_vector_positions"
-
+  let vector_positions_field = PulseOperations.ModeledField.vector_positions
 
   let vector_positions array astate =
     Memory.find_edge_opt array (FieldAccess vector_positions_field) astate
@@ -258,20 +253,54 @@ module Iterator = struct
     else Ok astate
 
 
-  let to_elem_pointed_by_iterator path mode ?(step = None) location iterator astate =
+  (* A position is the position of the first element, the element at index 0, plus an offset
+     (see [point_into] and [apply_offset]), whereas [operator[]], [at], [front], [back] and the
+     insertions key the internal array by the index itself. The element a position designates is
+     the one at its index: the one recorded with the position when there is one, else its offset
+     from the first element. Keyed by the position itself, an iterator would read and write cells
+     no index ever reaches. *)
+  let index_of_position path location internal_array position astate =
+    match vector_index position astate with
+    | Some (index, _) ->
+        Sat (Ok (astate, index))
+    | None ->
+        let astate, zero = PulseArithmetic.absval_of_int astate IntLit.zero in
+        let=* astate, (first, _) = eval_element path location internal_array zero astate in
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (MinusA None)
+          (AbstractValueOperand position) (AbstractValueOperand first) astate
+
+
+  (* the checks of an access through [iterator]: not past the end (unless stepping back), and a
+     valid position into a valid internal array; returns the internal pointer, the position and
+     the internal array *)
+  let check_iterator path mode ?(step = None) location iterator astate =
     let* astate, pointer = to_internal_pointer path Read location iterator astate in
     let* astate, index =
       PulseOperations.eval_access path mode location pointer Dereference astate
     in
-    (* Check if not end iterator *)
     let is_minus_minus = match step with Some `MinusMinus -> true | _ -> false in
     let* astate =
       if is_minus_minus then Ok astate else check_not_end location ~index pointer astate
     in
-    (* We do not want to create internal array if iterator pointer has an invalid value *)
-    let* astate = PulseOperations.check_addr_access path Read location index astate in
-    let+ astate, elem = element path location iterator (fst index) astate in
-    (astate, pointer, index, elem)
+    (* A step does not look at the element the position designates, which is the position itself
+       for [begin()], so an element destroyed in place, as by [it->~T()], leaves the iterator
+       usable, as in the node-based containers' [check_iterator]. *)
+    let must_be_valid_reason = Option.map step ~f:(fun _ -> Invalidation.CppStorageOnly) in
+    let* astate =
+      PulseOperations.check_addr_access path ?must_be_valid_reason Read location index astate
+    in
+    let* astate, internal_array = eval path Read location iterator astate in
+    let+ astate = PulseOperations.check_addr_access path Read location internal_array astate in
+    (astate, pointer, index, internal_array)
+
+
+  let to_elem_pointed_by_iterator path mode location iterator astate =
+    let=* astate, pointer, index, internal_array =
+      check_iterator path mode location iterator astate
+    in
+    let** astate, elem_index = index_of_position path location internal_array (fst index) astate in
+    let=+ astate, elem = eval_element path location internal_array elem_index astate in
+    Ok (astate, pointer, index, elem)
 
 
   let construct path location event ~init ~ref astate =
@@ -535,7 +564,7 @@ module Iterator = struct
   let operator_star ~desc iter : model_no_non_disj =
    fun {path; location; ret; callee_procname; analysis_data= {proc_desc}} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate, pointer, _, (elem, _) =
+    let<++> astate, pointer, _, (elem, _) =
       to_elem_pointed_by_iterator path Read location iter astate
     in
     (* The backing array and position are model details, not source-level array indexing. *)
@@ -567,8 +596,8 @@ module Iterator = struct
   let operator_step step ~desc iter : model_no_non_disj =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
-    let<*> astate, pointer, (index, _), _ =
-      to_elem_pointed_by_iterator path Read ~step:(Some step) location iter astate
+    let<*> astate, pointer, (index, _), (array, _) =
+      check_iterator path Read ~step:(Some step) location iter astate
     in
     (* positions are related by the steps, so marking the position of [end()] detects stepping
        back to it, as in [--it; ++it] *)
@@ -588,12 +617,11 @@ module Iterator = struct
       offset_vector_index path location index binop (ConstOperand (Cint IntLit.one)) index_new
         (snd pointer) astate
     in
-    let<*> astate =
+    let astate =
       match vector_index index_new astate with
       | None ->
-          Ok astate
+          astate
       | Some _ ->
-          let+ astate, (array, _) = eval path Read location iter astate in
           register_vector_position array index_new (snd pointer) astate
     in
     (* the internal pointer is shared with the copies of the iterator, and with the other [end()]
