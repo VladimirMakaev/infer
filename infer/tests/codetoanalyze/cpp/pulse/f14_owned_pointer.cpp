@@ -23,7 +23,8 @@ template <class Key, class Value> struct F14BasicMap {
   ValueContainerIterator<std::pair<const Key, Value>> find(const Key&);
   void clear();
   void rehash(unsigned);
-  void erase(ValueContainerIterator<std::pair<const Key, Value>>);
+  ValueContainerIterator<std::pair<const Key, Value>> erase(
+      ValueContainerIterator<std::pair<const Key, Value>>);
 };
 } // namespace detail
 } // namespace f14
@@ -156,13 +157,13 @@ void owning_value_cleanup_ok() {
   map[1].reset(new int(7));
 }
 
-// Known lookup/erase and class-value gaps are separate from raw-pointee destruction.
+// Known lookup and class-value gaps are separate from raw-pointee destruction.
 int FN_unchecked_find_bad() {
   folly::F14FastMap<int, int*> map;
   return *map.find(1)->second;
 }
 
-void FN_iterator_after_erase_bad() {
+void iterator_after_erase_bad() {
   folly::F14FastMap<int, int*> map;
   map[1] = nullptr;
   auto iterator = map.begin();

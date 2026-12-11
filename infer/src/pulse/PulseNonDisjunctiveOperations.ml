@@ -958,10 +958,13 @@ let init_const_refable_parameters procdesc integer_type_widths tenv astates asta
             else astate_n ) )
 
 
-(* [UnsafeMemory] is legit here as we are going to normalize all the values we need *)
-let is_string_model_flag = function
+(* [UnsafeMemory] is legit here as we are going to normalize all the values we need. Model
+   bookkeeping cells record what a model knows, not what the program wrote: neither they nor the
+   edges to them count as modifications. *)
+let is_model_bookkeeping = function
   | Access.FieldAccess field ->
       Fieldname.equal field PulseOperations.ModeledField.string_contents_unknown
+      || Fieldname.equal field PulseOperations.ModeledField.map_pair_handouts
   | _ ->
       false
 
@@ -969,7 +972,7 @@ let is_string_model_flag = function
 let is_matching_edges ~get_repr ~edges_curr ~edges_orig =
   Option.value_map edges_orig ~default:true ~f:(fun edges_orig ->
       UnsafeMemory.Edges.for_all edges_curr ~f:(fun (access_curr, (addr_curr, _)) ->
-          is_string_model_flag access_curr
+          is_model_bookkeeping access_curr
           ||
           match UnsafeMemory.Edges.find_opt access_curr edges_orig with
           | Some (addr_orig, _) ->
@@ -1026,7 +1029,7 @@ let is_modified_since_detected addr ~is_param ~get_repr ~current_heap astate ~co
                 if explore_successors then
                   UnsafeMemory.Edges.fold edges_curr ~init:addr_to_explore
                     ~f:(fun acc (access, (addr, _)) ->
-                      if is_string_model_flag access then acc
+                      if is_model_bookkeeping access then acc
                       else (addr, not (is_weak_ptr_field access)) :: acc )
                 else addr_to_explore
               in
