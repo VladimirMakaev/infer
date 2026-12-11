@@ -44,6 +44,50 @@ module Closures : sig
   val check_captured_addresses :
     PathContext.t -> Location.t -> AbstractValue.t -> t -> t AccessResult.t
   (** assert the validity of the addresses captured by the lambda *)
+
+  val is_function_class : Typ.Name.t -> bool
+  (** [std::function] or [folly::Function] *)
+
+  val is_function_type : Typ.t -> bool
+  (** one of the classes of [is_function_class], or a pointer or reference to one *)
+
+  val is_lambda_class : Tenv.t -> Typ.Name.t -> bool
+
+  val is_lambda_closure : Tenv.t -> t -> AbstractValue.t -> bool
+  (** the dynamic type of the value is the class of a C++ lambda *)
+
+  val destroy_captures : Tenv.t -> ValueHistory.t -> AbstractValue.t -> t -> t
+  (** destroy the closure of a C++ lambda without calling it: the captures by value that are not
+      trivially destructible get the effect of an unknown destructor, [std::function]s in turn *)
+
+  val lambda_of : Tenv.t -> AbstractValue.t -> t -> (Typ.t * Procname.t * CapturedVar.t list) option
+  (** the dynamic type of a C++ lambda's closure, its call operator and its captures, when copying
+      and destroying each capture is modeled: a capture by reference, a [std::function], or a value
+      copied as its bytes *)
+
+  val capture_field : CapturedVar.t -> Fieldname.t
+
+  val closure_of : Tenv.t -> t -> AbstractValue.t -> PulseClosureInvocation.closure option
+  (** the closure as the values of its captures, when it is a C++ lambda whose captures, and those
+      of the lambdas it holds in [std::function]s captured by value, are all in the state *)
+
+  val capture_cells : Tenv.t -> t -> AbstractValue.t -> (Fieldname.t list * AbstractValue.t) list
+  (** the cells of the captures of a closure, nested ones included, each with its path of fields *)
+
+  val reachable_closures :
+    Tenv.t -> t -> is_pre:(AbstractValue.t -> bool) -> AbstractValue.t -> AbstractValue.t list
+  (** the closures reachable from the address for which [closure_of] answers, without going through
+      them; the closures satisfying [is_pre] are neither listed nor gone through *)
+
+  val copy_closure :
+       Tenv.t
+    -> PathContext.t
+    -> Location.t
+    -> AbstractValue.t * ValueHistory.t
+    -> t
+    -> (t * (AbstractValue.t * ValueHistory.t)) option
+  (** a copy of a C++ lambda's closure with capture cells of its own holding the same values, as
+      copying a [std::function] copies its target; [None] when the source is not a known lambda *)
 end
 
 val pulse_model_type : Typ.name

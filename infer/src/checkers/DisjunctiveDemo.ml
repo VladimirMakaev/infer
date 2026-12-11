@@ -32,6 +32,8 @@ module DisjDomain = struct
 
   let is_fatal_exit _ = false
 
+  let is_speculative _ = false
+
   let exceptional_to_normal _ = assert false (* no exceptional state anyway *)
 
   let is_active_loop _ = None

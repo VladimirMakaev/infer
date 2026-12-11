@@ -1046,7 +1046,7 @@ module Function = struct
      constructor initialised them: a [?:] branch temporary is copied field by field by the
      frontend, and that read is outside every model. *)
   let assign dest FuncArg.{arg_payload= src; typ= src_typ} ~desc : model_no_non_disj =
-   fun ({path; location; callee_procname} as model_data) astate ->
+   fun ({path; location; callee_procname; analysis_data} as model_data) astate ->
     let ret_id = fst model_data.ret in
     let event = Hist.call_event path location desc in
     let astate = initialize_declared_fields dest callee_procname model_data astate in
@@ -1082,14 +1082,36 @@ module Function = struct
     | None when PulseArithmetic.is_known_zero astate (fst src) ->
         write_empty_target astate
     | None -> (
-      (* with ask_specialization:true we make sure we will copy the dynamic type of the closure object *)
-      (* TODO: why do we realloc a closure here? Looks useless since closure are immuable values *)
-      match src_typ.Typ.desc with
-      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
-          Basic.shallow_copy ~ask_specialization:true path location event ret_id dest src astate
-      | _ ->
-          Basic.shallow_copy_value ~ask_specialization:true path location event ret_id dest src
-            astate )
+        (* the target of a copy or a move is a copy of the source's target: a C++ lambda's closure
+           gets capture cells of its own, so that code given one copy reaches what the captures
+           designate but never the other copy's captures by value *)
+        let copy_lambda callable astate =
+          PulseOperations.Closures.copy_closure analysis_data.tenv path location callable astate
+          |> Option.map ~f:(fun (astate, copy) ->
+              write_target astate (fst copy, Hist.add_event event (snd copy)) )
+        in
+        (* with ask_specialization:true we make sure we will copy the dynamic type of the closure
+           object *)
+        match src_typ.Typ.desc with
+        | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) -> (
+            let copy =
+              PulseOperations.eval_access path Read location src Dereference astate
+              |> PulseResult.ok
+              |> Option.bind ~f:(fun (astate', callable) -> copy_lambda callable astate')
+            in
+            match copy with
+            | Some result ->
+                result
+            | None ->
+                Basic.shallow_copy ~ask_specialization:true path location event ret_id dest src
+                  astate )
+        | _ -> (
+          match copy_lambda src astate with
+          | Some result ->
+              result
+          | None ->
+              Basic.shallow_copy_value ~ask_specialization:true path location event ret_id dest src
+                astate ) )
 end
 
 module ConditionVariable = struct

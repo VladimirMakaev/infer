@@ -322,6 +322,27 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
   let astate = Decompiler.add_call_source ret_val reason actuals astate in
   let astate = AbductiveDomain.declare_unknown_values astate in
+  let astate =
+    (* a closure that unknown code may have kept may be called by this unknown call, unless it only
+       creates or destroys an object *)
+    let held, astate =
+      if
+        Option.exists callee_pname_opt ~f:(fun pname ->
+            Procname.is_constructor pname || Procname.is_destructor pname )
+      then ([], astate)
+      else AbductiveDomain.take_held_closures astate
+    in
+    List.fold held ~init:astate ~f:(fun astate {PulseClosureInvocation.closure} ->
+        AbductiveDomain.add_pending_closure_invocation
+          { PulseClosureInvocation.kind=
+              Later {closure; aliases= List.map actuals ~f:(fun ((v, _), _) -> v)}
+          ; call= reason
+          ; location= call_loc
+          ; hist
+          ; depth= 0
+          ; modified= [] }
+          astate )
+  in
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
   let is_pure = ref true in
@@ -358,15 +379,170 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
+  let is_clang = Language.curr_language_is Clang in
+  let is_pre v = AbstractValue.Set.mem v (Lazy.force pre_values) in
+  (* the C++ lambda closures that the argument reaches, created or copied by this procedure: the
+     unknown callee can only call them, copy them or destroy them, so their captures are left out of
+     the effect of the call here. Once the instruction is executed, one execution gets the effect of
+     calling them and another one, where they are not called yet, the effect left out here (see
+     [evaluate_pending_closure_invocations]). A closure of the callers is reached again by them. *)
+  let closures_of actual =
+    if is_clang && Config.pulse_havoc_arguments then
+      PulseOperations.Closures.reachable_closures tenv astate0 ~is_pre actual
+    else []
+  in
+  let shallow_copies = lazy (AbductiveDomain.shallow_closure_copies astate0) in
+  let is_pre_edge src access dest =
+    AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
+      ~f:(fun (access', (dest', _)) ->
+        Access.equal access access' && AbstractValue.equal dest dest' )
+  in
+  (* callers apply the unknown effect of [actual] before the callee's writes, so they do not reach
+     what the callee linked to [actual]: tag the values of the pre at the end of edges missing from
+     the pre; callers reach the rest from [actual] and these values *)
+  let tags_of_edges ~reachable_in_pre srcs =
+    AbstractValue.Set.fold
+      (fun src tags ->
+        AbductiveDomain.Memory.fold_edges src astate0 ~init:tags ~f:(fun tags (access, (dest, _)) ->
+            if
+              AbstractValue.Set.mem dest reachable_in_pre
+              || (not (is_pre dest))
+              || is_pre_edge src access dest
+            then tags
+            else dest :: tags ) )
+      srcs []
+  in
+  (* what the call does to the memory that [actual] reaches only through the closure at [target],
+     when the closure is not called: the effect it has on the rest of [actual] *)
+  let usual_effect ~mode ~reachable_from_arg ~reachable_in_pre ~written_to target =
+    match mode with
+    | `NoEffect ->
+        PulseClosureInvocation.no_usual_effect
+    | (`Havoc | `TransferOwnership) as mode ->
+        let region =
+          AbstractValue.Set.diff
+            (AbductiveDomain.reachable_addresses_from ~stop_at:(Lazy.force shallow_copies)
+               (Seq.return target) astate0 `Post )
+            reachable_from_arg
+        in
+        let edges =
+          AbstractValue.Set.fold
+            (fun addr edges ->
+              AbductiveDomain.Memory.fold_edges addr astate0 ~init:edges
+                ~f:(fun edges (access, (dest, _)) -> (addr, access, dest) :: edges ) )
+            region []
+        in
+        let tags =
+          match mode with
+          | `Havoc ->
+              tags_of_edges ~reachable_in_pre:(Lazy.force reachable_in_pre) region
+          | `TransferOwnership ->
+              []
+        in
+        let written_to = match mode with `Havoc -> written_to | `TransferOwnership -> None in
+        { PulseClosureInvocation.mode
+        ; region= AbstractValue.Set.elements region
+        ; edges
+        ; tags
+        ; written_to }
+  in
+  let is_callable_type (typ : Typ.t) =
+    PulseOperations.Closures.is_function_type typ
+    ||
+    match typ.desc with
+    | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+        PulseOperations.Closures.is_lambda_class tenv name
+    | _ ->
+        false
+  in
+  (* destroying a [std::function] or a lambda's closure destroys the captures; it never calls the
+     closure *)
+  let destroys_closure ~index actual =
+    let open IOption.Let_syntax in
+    let* () = Option.some_if (Int.equal index 0 && is_clang) () in
+    let* pname = callee_pname_opt in
+    let* class_name = Procname.get_class_type_name pname in
+    let* () =
+      Option.some_if
+        ( Procname.is_destructor pname
+        && ( PulseOperations.Closures.is_function_class class_name
+           || PulseOperations.Closures.is_lambda_class tenv class_name ) )
+        ()
+    in
+    let* target, _ = AbductiveDomain.Memory.find_edge_opt actual Dereference astate0 in
+    let* () =
+      (* given to unknown code before without computing what calling it does: as before *)
+      Option.some_if
+        ( AddressAttributes.find_opt `Post target astate0
+        |> Option.bind ~f:Attributes.get_unknown_effect
+        |> Option.is_none )
+        ()
+    in
+    let* closure = PulseOperations.Closures.closure_of tenv astate0 target in
+    (* unknown code that got the closure may hold a copy of it: the destructor keeps its usual
+       effect *)
+    let+ () =
+      Option.some_if (not (AbductiveDomain.is_closure_given_to_unknown_code astate0 closure)) ()
+    in
+    target
+  in
   let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
+    let closures = lazy (closures_of actual) in
+    let stop_at = lazy (AbstractValue.Set.of_list (Lazy.force closures)) in
+    let reachable_from_arg =
+      lazy
+        (AbductiveDomain.reachable_addresses_from ~stop_at:(Lazy.force stop_at) (Seq.return actual)
+           astate0 `Post )
+    in
     let fold_on_reachable_from_arg astate f =
-      let reachable_from_arg =
-        AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Post
-      in
-      AbstractValue.Set.fold f reachable_from_arg astate
+      AbstractValue.Set.fold f (Lazy.force reachable_from_arg) astate
+    in
+    let reachable_in_pre =
+      lazy (AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Pre)
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
-    match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
+    let how = should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) in
+    let adds_written_to =
+      lazy
+        ( (not
+             (Option.exists callee_pname_opt ~f:(fun p ->
+                  Procname.is_constructor p
+                  || Option.exists (IRAttributes.load p) ~f:(fun attrs ->
+                      attrs.ProcAttributes.is_cpp_copy_assignment )
+                  || Procname.is_destructor p ) ) )
+        && not
+             ( Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
+             && Option.exists callee_pname_opt ~f:(is_const_version_available tenv) ) )
+    in
+    let invoke_later mode astate =
+      let written_to = if Lazy.force adds_written_to then Some timestamp else None in
+      let aliases =
+        List.filter_map actuals ~f:(fun ((v, _), _) ->
+            Option.some_if (not (AbstractValue.equal v actual)) v )
+      in
+      List.fold (Lazy.force closures) ~init:astate ~f:(fun astate target ->
+          let usual =
+            usual_effect ~mode ~reachable_from_arg:(Lazy.force reachable_from_arg) ~reachable_in_pre
+              ~written_to target
+          in
+          AbductiveDomain.add_pending_closure_invocation
+            { PulseClosureInvocation.kind= Invoke {target; usual; aliases= Some aliases}
+            ; call= reason
+            ; location= call_loc
+            ; hist
+            ; depth= 0
+            ; modified= [] }
+            astate )
+    in
+    match how with
+    | `ShouldHavoc when Option.is_some (destroys_closure ~index actual) ->
+        is_pure := false ;
+        let target = Option.value_exn (destroys_closure ~index actual) in
+        Stats.incr_pulse_closure_destructions () ;
+        let astate = PulseOperations.Closures.destroy_captures tenv hist target astate in
+        AbductiveDomain.Memory.add_edge path (actual, hist) Dereference
+          (AbstractValue.mk_fresh (), hist)
+          call_loc astate
     | `ShouldTransferOwnership ->
         (* The callee is left owning everything the argument reaches, so this procedure no longer
            has to release it. Nothing else changes: the values are not havoc'd and no [WrittenTo]
@@ -375,69 +551,45 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
         |> AddressAttributes.add_all actual
              (Attributes.singleton (OwnershipTransferred (reason, hist)))
+        |> if is_callable_type actual_typ then invoke_later `TransferOwnership else Fn.id
     | `ShouldHavoc ->
         is_pure := false ;
         (* this will deallocate anything reachable from the [actual] and havoc the values pointed to
            by [actual] *)
         let astate =
-          (* callers apply the unknown effect of [actual] before the callee's writes, so they do
-             not reach what the callee linked to [actual]: tag the values of the pre at the end of
-             edges missing from the pre; callers reach the rest from [actual] and these values *)
-          let reachable_in_pre =
-            AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Pre
-          in
-          let is_pre_edge src access dest =
-            AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
-              ~f:(fun (access', (dest', _)) ->
-                Access.equal access access' && AbstractValue.equal dest dest' )
-          in
-          fold_on_reachable_from_arg astate (fun src astate ->
-              AbductiveDomain.Memory.fold_edges src astate0 ~init:astate
-                ~f:(fun astate (access, (dest, _)) ->
-                  if
-                    AbstractValue.Set.mem dest reachable_in_pre
-                    || (not (AbstractValue.Set.mem dest (Lazy.force pre_values)))
-                    || is_pre_edge src access dest
-                  then astate
-                  else
-                    AddressAttributes.add_all dest
-                      (Attributes.singleton (UnknownEffect (reason, hist)))
-                      astate ) )
+          List.fold
+            (tags_of_edges ~reachable_in_pre:(Lazy.force reachable_in_pre)
+               (Lazy.force reachable_from_arg) )
+            ~init:astate
+            ~f:(fun astate dest ->
+              AddressAttributes.add_all dest
+                (Attributes.singleton (UnknownEffect (reason, hist)))
+                astate )
         in
         let astate =
-          AbductiveDomain.apply_unknown_effect hist actual astate
+          AbductiveDomain.apply_unknown_effect ~stop_at:(Lazy.force stop_at) hist actual astate
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
+          |> invoke_later `Havoc
         in
-        if
-          Option.exists callee_pname_opt ~f:(fun p ->
-              Procname.is_constructor p
-              || Option.exists (IRAttributes.load p) ~f:(fun attrs ->
-                  attrs.ProcAttributes.is_cpp_copy_assignment )
-              || Procname.is_destructor p )
-        then astate
+        if not (Lazy.force adds_written_to) then astate
         else
-          let is_const_version_available =
-            Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
-            && Option.exists callee_pname_opt ~f:(is_const_version_available tenv)
-          in
-          if is_const_version_available then astate
-          else
-            (* record the [WrittenTo] attribute for all reachable values
-               starting from actual argument so that we don't assume
-               that they are not modified in the unnecessary copy analysis. *)
-            let call_trace = Trace.Immediate {location= call_loc; history= hist} in
-            let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
-            fold_on_reachable_from_arg astate (fun reachable_actual acc ->
-                if
-                  Formula.is_known_non_pointer astate.AbductiveDomain.path_condition
-                    reachable_actual
-                then
-                  (* not add [WrittenTo] for the non-pointer value, because primitive constant value
-                     is immutable, i.e. cannot be modified. *)
-                  acc
-                else AddressAttributes.add_all reachable_actual written_attrs acc )
+          (* record the [WrittenTo] attribute for all reachable values
+             starting from actual argument so that we don't assume
+             that they are not modified in the unnecessary copy analysis. *)
+          let call_trace = Trace.Immediate {location= call_loc; history= hist} in
+          let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
+          fold_on_reachable_from_arg astate (fun reachable_actual acc ->
+              if Formula.is_known_non_pointer astate.AbductiveDomain.path_condition reachable_actual
+              then
+                (* not add [WrittenTo] for the non-pointer value, because primitive constant value
+                   is immutable, i.e. cannot be modified. *)
+                acc
+              else AddressAttributes.add_all reachable_actual written_attrs acc )
+    | `DoNotHavoc when is_callable_type actual_typ ->
+        (* a callable given by reference to const can still be called *)
+        invoke_later `NoEffect astate
     | `DoNotHavoc ->
         astate
     | `ShouldOnlyHavocResources ->
@@ -1048,6 +1200,21 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  let exec_states_callee =
+    (* a speculative execution of the callee only takes the room the others leave *)
+    let is_speculative (exec_state : ExecutionDomain.summary) =
+      match exec_state with
+      | ContinueProgram summary | ExceptionRaised summary ->
+          AbductiveDomain.is_speculative (summary :> AbductiveDomain.t)
+      | Stopped stopped ->
+          AbductiveDomain.is_speculative
+            (ExecutionDomain.summary_of_stopped_execution stopped :> AbductiveDomain.t)
+    in
+    if List.exists exec_states_callee ~f:is_speculative then
+      let speculative, others = List.partition_tf exec_states_callee ~f:is_speculative in
+      others @ speculative
+    else exec_states_callee
+  in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
@@ -1427,9 +1594,10 @@ let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~re
   (res, non_disj, contradiction, `UnknownCall)
 
 
-let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path
-    call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
-    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
+let call ?disjunct_limit ?(on_summary_used = fun _ -> ())
+    ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path call_loc ?unresolved_reason
+    ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals ~formals_opt call_kind call_flags
+    (astate : AbductiveDomain.t) non_disj_caller =
   (* An opaque effect may have changed a string even when the callee did not materialize its
      fields. Withhold old content facts before importing a summary's equality preconditions. *)
   let astate =
@@ -1741,6 +1909,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         iter_call ~max_iteration ~nth_iteration:0 ~is_pulse_specialization_limit_reached
           already_given summary.PulseSummary.main astate
       in
+      on_summary_used summary_used ;
       let has_continue_program =
         has_continue_program res || not (NonDisjDomain.astate_is_bottom non_disj)
       in
@@ -1816,3 +1985,748 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)
+
+
+(** {2 Closures given to code without a summary}
+
+    Such code can only call a C++ lambda's closure, copy it or destroy it. Calling it any number of
+    times, with any arguments, does what its call operator does: so the call operator's summary is
+    applied to a scratch copy of the closure, and the facts kept are those that every number of
+    calls keeps. A value written by some call is forgotten, unless the call provably writes back the
+    value it had. An allocation is released only if some call frees it or hands it over, and an
+    address that a call gives away (returns, or stores where the unknown code can read it) gets the
+    effect of an unknown call. Repeated calls are covered by computing the effect again from the
+    state where the effect of the previous calls is applied, until nothing more changes. *)
+
+let max_closure_rounds = 3
+
+let max_closure_invocation_depth = 2
+
+type closure_effect =
+  { written: (AbstractValue.t * Access.t) list  (** the edges a call can change *)
+  ; released: AbstractValue.Set.t  (** the allocations a call can free or hand over *)
+  ; escaped: AbstractValue.Set.t  (** the addresses a call can give to the unknown code *)
+  ; written_privately: Fieldname.t list list
+        (** the capture cells, by path, that a call can change *) }
+
+let empty_closure_effect =
+  { written= []
+  ; released= AbstractValue.Set.empty
+  ; escaped= AbstractValue.Set.empty
+  ; written_privately= [] }
+
+
+let mem_edge edges (addr, access) =
+  List.exists edges ~f:(fun (addr', access') ->
+      AbstractValue.equal addr addr' && Access.equal access access' )
+
+
+let union_edges edges1 edges2 =
+  List.fold edges2 ~init:edges1 ~f:(fun edges edge ->
+      if mem_edge edges edge then edges else edge :: edges )
+
+
+let mem_path paths path = List.mem paths path ~equal:(List.equal Fieldname.equal)
+
+let union_paths paths1 paths2 =
+  List.fold paths2 ~init:paths1 ~f:(fun paths path ->
+      if mem_path paths path then paths else path :: paths )
+
+
+let is_included_effect ~sub ~super =
+  List.for_all sub.written ~f:(mem_edge super.written)
+  && AbstractValue.Set.subset sub.released super.released
+  && AbstractValue.Set.subset sub.escaped super.escaped
+  && List.for_all sub.written_privately ~f:(mem_path super.written_privately)
+
+
+let union_effect e1 e2 =
+  { written= union_edges e1.written e2.written
+  ; released= AbstractValue.Set.union e1.released e2.released
+  ; escaped= AbstractValue.Set.union e1.escaped e2.escaped
+  ; written_privately= union_paths e1.written_privately e2.written_privately }
+
+
+let same_value astate v0 v1 =
+  AbstractValue.equal v0 v1
+  || AbductiveDomain.is_known_equal astate v0 v1
+  ||
+  match (PulseArithmetic.as_constant_q astate v0, PulseArithmetic.as_constant_q astate v1) with
+  | Some q0, Some q1 ->
+      Q.equal q0 q1
+  | _ ->
+      false
+
+
+let stack_values ?(pre_or_post = `Post) astate =
+  AbductiveDomain.Stack.fold ~pre_or_post
+    (fun _ vo values -> Seq.cons (ValueOrigin.value vo) values)
+    astate Seq.empty
+
+
+(** a scratch closure holding the values of [closure], with fresh values in the cells of
+    [fresh_paths]; returns its address and its capture cells by path, with the values put there *)
+let rec build_scratch_closure path location hist ~fresh_paths ~prefix astate
+    {PulseClosureInvocation.typ; captures} =
+  let closure = AbstractValue.mk_fresh () in
+  let astate = PulseArithmetic.and_dynamic_type_is_unsafe closure typ location astate in
+  let astate, cells =
+    List.fold captures ~init:(astate, []) ~f:(fun (astate, cells) (field, capture) ->
+        let path_to_cell = prefix @ [field] in
+        let cell = AbstractValue.mk_fresh () in
+        let astate, value, inner_cells =
+          match (capture : PulseClosureInvocation.capture) with
+          | _ when mem_path fresh_paths path_to_cell ->
+              (astate, AbstractValue.mk_fresh (), [])
+          | Value value ->
+              (astate, value, [])
+          | Opaque ->
+              (astate, AbstractValue.mk_fresh (), [])
+          | Function inner ->
+              (* the call operator reads a [std::function] captured by value through a reference:
+                 the capture designates an object that holds the callable *)
+              let astate, inner_closure, inner_cells =
+                build_scratch_closure path location hist ~fresh_paths ~prefix:path_to_cell astate
+                  inner
+              in
+              let holder = AbstractValue.mk_fresh () in
+              let astate =
+                AbductiveDomain.Memory.add_edge path (holder, hist) Dereference
+                  (inner_closure, hist) location astate
+              in
+              (astate, holder, inner_cells)
+        in
+        let astate =
+          AbductiveDomain.Memory.add_edge path (closure, hist) (FieldAccess field) (cell, hist)
+            location astate
+          |> AbductiveDomain.Memory.add_edge path (cell, hist) Dereference (value, hist) location
+          |> AddressAttributes.initialize cell
+        in
+        (astate, ((path_to_cell, cell), value) :: (inner_cells @ cells)) )
+  in
+  (astate, closure, cells)
+
+
+let call_operator_of_closure_typ tenv (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct name ->
+      Option.bind (Tenv.lookup tenv name) ~f:(fun {Struct.methods} ->
+          List.find_map methods ~f:(fun ({name} : Struct.tenv_method) ->
+              Option.some_if (Procname.is_cpp_lambda name) name ) )
+  | _ ->
+      None
+
+
+(** what one call of the closure, from [astate], can do to the memory [visible] from the caller.
+    [aliases] are the roots of the memory that a parameter of the call operator may designate:
+    [None] when they are not known. *)
+let closure_call_effect (analysis_data : PulseSummary.t InterproceduralAnalysis.t) path location
+    hist ~call_operator ~visible ~visible_memory ~globals ~aliases ~closure ~fresh_paths
+    ~evaluate_pending ~depth astate =
+  let open IResult.Let_syntax in
+  let* attrs = IRAttributes.load call_operator |> Result.of_option ~error:Stats.NoSummary in
+  let astate_scratch, scratch, cells =
+    build_scratch_closure path location hist ~fresh_paths ~prefix:[]
+      (AbductiveDomain.clear_closure_invocations astate)
+      closure
+  in
+  (* the closure is called as [std::function::operator()] calls it: with an object holding it *)
+  let holder = AbstractValue.mk_fresh () in
+  let astate_scratch =
+    AbductiveDomain.Memory.add_edge path (holder, hist) Dereference (scratch, hist) location
+      astate_scratch
+  in
+  let args =
+    List.drop attrs.ProcAttributes.formals 1
+    |> List.map ~f:(fun (_, typ, _) -> ((AbstractValue.mk_fresh (), hist), typ))
+  in
+  let ret = (Ident.create_fresh Ident.kprimed, attrs.ProcAttributes.ret_type) in
+  let actuals = ((holder, hist), Typ.mk_ptr closure.PulseClosureInvocation.typ) :: args in
+  let summary_used = ref None in
+  let results, _, _, resolution =
+    call
+      ~on_summary_used:(fun summary -> summary_used := Some summary)
+      analysis_data path location call_operator ~ret ~actuals ~formals_opt:None
+      PulseOperations.ResolvedCall CallFlags.default astate_scratch NonDisjDomain.bottom
+  in
+  let* () =
+    match resolution with `UnknownCall -> Error Stats.NoSummary | `KnownCall -> Result.Ok ()
+  in
+  let* () =
+    (* the summary applied, maybe a specialized one, must hold every disjunct *)
+    match !summary_used with
+    | Some {PulseSummary.non_disj} when NonDisjDomain.Summary.has_dropped_disjuncts non_disj ->
+        Error Stats.IncompleteSummary
+    | _ ->
+        Result.Ok ()
+  in
+  let posts =
+    List.filter_map results ~f:(function
+      | Ok (ExecutionDomain.ContinueProgram post | ExceptionRaised post)
+      | Recoverable ((ContinueProgram post | ExceptionRaised post), _) ->
+          Some post
+      | _ ->
+          (* a call that does not return leaves nothing for the unknown code to continue with *)
+          None )
+    |> List.concat_map ~f:(fun post -> evaluate_pending ~depth:(depth + 1) post)
+  in
+  (* a receiver that the call operator calls but whose dynamic type is not known here: what it
+     reaches gets the effect of an unknown call *)
+  let unresolved post =
+    AbstractValue.Set.diff post.AbductiveDomain.need_dynamic_type_specialization
+      astate_scratch.AbductiveDomain.need_dynamic_type_specialization
+  in
+  if List.exists posts ~f:(fun post -> not (AbstractValue.Set.is_empty (unresolved post))) then
+    Stats.incr_pulse_closure_unresolved_effects () ;
+  let arg_values = List.map args ~f:(fun ((arg, _), _) -> arg) in
+  let writes_through_parameters post =
+    AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq arg_values) post `Post
+    |> AbstractValue.Set.exists (fun addr ->
+        AbductiveDomain.Memory.exists_edge addr post ~f:(fun (access, (value, _)) ->
+            let old =
+              AbductiveDomain.Memory.fold_edges ~pre_or_post:`Pre addr post ~init:None
+                ~f:(fun found (access', (old, _)) ->
+                  if Access.equal access access' then Some old else found )
+            in
+            match old with Some old -> not (same_value post old value) | None -> true ) )
+  in
+  let* alias_edges =
+    (* the unknown code may give the call operator a pointer to memory the caller sees, from what
+       it got itself: what a write through a parameter may change *)
+    if not (List.exists posts ~f:writes_through_parameters) then Result.Ok []
+    else
+      match aliases with
+      | None ->
+          Error Stats.ParameterWrite
+      | Some aliases ->
+          let reached =
+            AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq aliases) astate `Post
+          in
+          Result.Ok
+            (AbstractValue.Set.fold
+               (fun addr edges ->
+                 if AbstractValue.Set.mem addr visible_memory then
+                   AbductiveDomain.Memory.fold_edges addr astate ~init:edges
+                     ~f:(fun edges (access, _) -> (addr, access) :: edges )
+                 else edges )
+               reached [] )
+  in
+  let effect_of_post post =
+    let untouched addr =
+      (* a summary application rebuilds only the cells it changes *)
+      match
+        ( AbductiveDomain.find_post_cell_opt addr astate
+        , AbductiveDomain.find_post_cell_opt addr post )
+      with
+      | Some (edges, _), Some (edges', _) ->
+          phys_equal edges edges'
+      | None, None ->
+          true
+      | _ ->
+          false
+    in
+    let written =
+      AbstractValue.Set.fold
+        (fun addr written ->
+          if untouched addr then written
+          else
+            AbductiveDomain.Memory.fold_edges addr post ~init:written
+              ~f:(fun written (access, (value, _)) ->
+                let old =
+                  match AbductiveDomain.Memory.find_edge_opt addr access astate with
+                  | Some (old, _) ->
+                      Some old
+                  | None ->
+                      (* read for the first time by the call: the value it had is in the pre *)
+                      AbductiveDomain.Memory.fold_edges ~pre_or_post:`Pre addr post ~init:None
+                        ~f:(fun found (access', (old, _)) ->
+                          if Access.equal access access' then Some old else found )
+                in
+                match old with
+                | Some old when same_value post old value ->
+                    written
+                | _ ->
+                    (addr, access) :: written ) )
+        visible []
+    in
+    let released =
+      let is_invalid addr astate =
+        AddressAttributes.find_opt `Post addr astate
+        |> Option.bind ~f:Attributes.get_invalid
+        |> Option.is_some
+      in
+      AbstractValue.Set.filter
+        (fun addr ->
+          Option.is_some (AddressAttributes.get_allocation_attr addr astate)
+          && ( Option.is_none (AddressAttributes.get_allocation_attr addr post)
+             || (is_invalid addr post && not (is_invalid addr astate)) ) )
+        visible
+    in
+    let escaped =
+      let outputs =
+        Option.to_list (PulseOperations.read_id (fst ret) post)
+        |> List.map ~f:fst |> List.append arg_values
+      in
+      let given =
+        AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq outputs) post `Post
+      in
+      let stored_in_globals =
+        List.filter_map written ~f:(fun (addr, access) ->
+            if AbstractValue.Set.mem addr globals then
+              AbductiveDomain.Memory.find_edge_opt addr access post |> Option.map ~f:fst
+            else None )
+        |> AbstractValue.Set.of_list
+      in
+      AbstractValue.Set.union given stored_in_globals
+      |> AbstractValue.Set.union (unresolved post)
+      |> AbstractValue.Set.inter visible_memory
+    in
+    let written_privately =
+      List.filter_map cells ~f:(fun ((path_to_cell, cell), value) ->
+          match AbductiveDomain.Memory.find_edge_opt cell Dereference post with
+          | Some (value', _) when not (same_value post value value') ->
+              Some path_to_cell
+          | _ ->
+              None )
+    in
+    {written; released; escaped; written_privately}
+  in
+  L.d_printfln "closure call: %d result(s), %d post(s) returning" (List.length results)
+    (List.length posts) ;
+  let eff =
+    List.fold posts ~init:empty_closure_effect ~f:(fun eff post ->
+        union_effect eff (effect_of_post post) )
+  in
+  Result.Ok {eff with written= union_edges eff.written alias_edges}
+
+
+let pp_closure_effect f {written; released; escaped; written_privately} =
+  let pp_edge f (addr, access) = F.fprintf f "%a.%a" AbstractValue.pp addr Access.pp access in
+  F.fprintf f "@[written=[%a];@ released=%a;@ escaped=%a;@ private=%d@]" (Pp.seq ~sep:"," pp_edge)
+    written AbstractValue.Set.pp released AbstractValue.Set.pp escaped
+    (List.length written_privately)
+
+
+let is_empty_effect eff = is_included_effect ~sub:eff ~super:empty_closure_effect
+
+(** [astate] with [eff] applied, except to the edges in [skip] or failing [applies_to_edge]. Without
+    [ownership], an allocation stays to be released and an escaped address only loses its values:
+    the closure may not have been called. *)
+let apply_closure_effect ?(ownership = true) path location hist call ~skip ~applies_to_edge eff
+    astate =
+  let astate =
+    List.fold eff.written ~init:astate ~f:(fun astate ((addr, access) as edge) ->
+        if mem_edge skip edge || not (applies_to_edge astate edge) then astate
+        else
+          AbductiveDomain.Memory.add_edge path (addr, hist) access
+            (AbstractValue.mk_fresh (), hist)
+            location astate
+          |> AddressAttributes.add_one addr
+               (WrittenTo (path.PathContext.timestamp, Trace.Immediate {location; history= hist})) )
+  in
+  if ownership then
+    let astate =
+      AbstractValue.Set.fold AddressAttributes.remove_allocation_attr eff.released astate
+    in
+    AbstractValue.Set.fold
+      (fun addr astate ->
+        AbductiveDomain.apply_unknown_effect hist addr astate
+        |> AddressAttributes.add_one addr (UnknownEffect (call, hist)) )
+      eff.escaped astate
+  else
+    AbstractValue.Set.fold
+      (fun addr astate ->
+        AbductiveDomain.Memory.fold_edges addr astate ~init:astate ~f:(fun astate (access, _) ->
+            if mem_edge skip (addr, access) then astate
+            else
+              AbductiveDomain.Memory.add_edge path (addr, hist) access
+                (AbstractValue.mk_fresh (), hist)
+                location astate ) )
+      eff.escaped astate
+
+
+(** what the unknown call does to the memory reached through the closure when the closure is not
+    called, as worked out when the call was made *)
+let apply_usual_effect ({kind; call; location; hist; modified} : PulseClosureInvocation.pending)
+    astate =
+  match kind with
+  | Invoke {usual= {mode= `NoEffect}} | Translated _ | Later _ ->
+      astate
+  | Invoke {usual= {mode= `TransferOwnership; region}} ->
+      List.fold region ~init:astate ~f:(fun astate addr ->
+          AddressAttributes.remove_allocation_attr addr astate )
+  | Invoke {usual= {mode= `Havoc; region; edges; tags; written_to}} -> (
+      let astate =
+        AbductiveDomain.apply_unknown_effect_on_region hist ~region ~edges
+          ~skip:(fun addr access -> mem_edge modified (addr, access))
+          astate
+      in
+      let astate =
+        List.fold tags ~init:astate ~f:(fun astate dest ->
+            AddressAttributes.add_all dest
+              (Attributes.singleton (UnknownEffect (call, hist)))
+              astate )
+      in
+      match written_to with
+      | None ->
+          astate
+      | Some timestamp ->
+          let written_attrs =
+            Attributes.singleton (WrittenTo (timestamp, Trace.Immediate {location; history= hist}))
+          in
+          List.fold region ~init:astate ~f:(fun astate addr ->
+              if Formula.is_known_non_pointer astate.AbductiveDomain.path_condition addr then astate
+              else AddressAttributes.add_all addr written_attrs astate ) )
+
+
+(** the attempts started and not concluded yet, so that an exception that cuts them short counts
+    them as abandoned *)
+let closure_attempts_in_flight = AnalysisGlobalState.make_dls ~init:(fun () -> ref 0)
+
+let conclude_attempt () =
+  let in_flight = DLS.get closure_attempts_in_flight in
+  in_flight := max 0 (!in_flight - 1)
+
+
+let count_computed () =
+  Stats.incr_pulse_closure_invocations_computed () ;
+  conclude_attempt ()
+
+
+let count_fallbacks failed =
+  List.iter failed ~f:(fun ((pending : PulseClosureInvocation.pending), reason) ->
+      L.d_printfln "closure invocation by %a not computed" CallEvent.pp pending.call ;
+      Stats.incr_pulse_closure_fallback reason ;
+      conclude_attempt () )
+
+
+type prepared =
+  { pending: PulseClosureInvocation.pending
+  ; closure: PulseClosureInvocation.closure
+  ; call_operator: Procname.t
+  ; target: AbstractValue.t option
+  ; aliases: AbstractValue.t list option
+  ; original_cells: (Fieldname.t list * AbstractValue.t) list
+  ; visible: AbstractValue.Set.t  (** what the caller can see and the closure reaches *)
+  ; visible_memory: AbstractValue.Set.t  (** the addresses of [visible] that hold something *) }
+
+let prepare tenv ~depth astate ({kind} as pending : PulseClosureInvocation.pending) =
+  let open IResult.Let_syntax in
+  Stats.incr_pulse_closure_invocations () ;
+  incr (DLS.get closure_attempts_in_flight) ;
+  let target, aliases =
+    match kind with
+    | Invoke {target; aliases} ->
+        (Some target, aliases)
+    | Translated _ ->
+        (None, None)
+    | Later {aliases} ->
+        (None, Some aliases)
+  in
+  let* () = if depth > max_closure_invocation_depth then Error Stats.DepthCap else Result.Ok () in
+  let* closure =
+    match kind with
+    | Invoke {target} ->
+        PulseOperations.Closures.closure_of tenv astate target
+        |> Result.of_option ~error:Stats.UnknownType
+    | Translated {closure} | Later {closure} ->
+        if PulseClosureInvocation.has_opaque closure then Error Stats.OpaqueCapture
+        else Result.Ok closure
+  in
+  let+ call_operator =
+    call_operator_of_closure_typ tenv closure.PulseClosureInvocation.typ
+    |> Result.of_option ~error:Stats.UnknownType
+  in
+  let visible =
+    let closure_roots =
+      Option.to_list target @ PulseClosureInvocation.values_of_closure closure |> Stdlib.List.to_seq
+    in
+    AbductiveDomain.reachable_addresses_from
+      (Seq.append (stack_values astate) closure_roots)
+      astate `Post
+  in
+  let visible_memory =
+    AbstractValue.Set.filter
+      (fun addr ->
+        AbductiveDomain.Memory.exists_edge addr astate ~f:(fun _ -> true)
+        || Option.is_some (AddressAttributes.get_allocation_attr addr astate) )
+      visible
+  in
+  let original_cells =
+    Option.value_map target ~default:[] ~f:(PulseOperations.Closures.capture_cells tenv astate)
+  in
+  {pending; closure; call_operator; target; aliases; original_cells; visible; visible_memory}
+
+
+let prepare_all tenv ~depth astate pendings =
+  List.partition_map pendings ~f:(fun pending ->
+      match prepare tenv ~depth astate pending with
+      | Result.Ok prepared ->
+          First prepared
+      | Error reason ->
+          Second (pending, reason) )
+
+
+(** the record of an invoked closure for the callers, when it reaches their memory: an edge of the
+    precondition that this procedure has not read yet is left to them, who know more about it *)
+let closure_reaches ~pre_values closure =
+  List.exists (PulseClosureInvocation.values_of_closure closure) ~f:(fun v ->
+      AbstractValue.Set.mem v (Lazy.force pre_values) )
+
+
+let record_for_callers kind ~pre_values astate {pending= {call; location; hist}; closure} =
+  if closure_reaches ~pre_values closure then (
+    Stats.incr_pulse_closure_records_made () ;
+    AbductiveDomain.add_closure_record
+      {PulseClosureInvocation.kind; closure; call; location; hist}
+      astate )
+  else astate
+
+
+(** the closures of a group all fall back when one of them does: the others' effects would be
+    computed from a state that the fallback changes *)
+let group_fallback failed prepared =
+  let failed_pendings = List.map failed ~f:fst in
+  failed
+  @ List.filter_map prepared ~f:(fun {pending} ->
+      if List.mem failed_pendings pending ~equal:phys_equal then None
+      else Some (pending, Stats.Sibling) )
+
+
+let rec evaluate_closure_invocations ({InterproceduralAnalysis.tenv} as analysis_data) path ~depth
+    astate : AbductiveDomain.t list =
+  let pendings, astate = AbductiveDomain.take_pending_closure_invocations astate in
+  if List.is_empty pendings then [astate]
+  else
+    let later, others =
+      List.partition_tf pendings ~f:(fun ({kind} : PulseClosureInvocation.pending) ->
+          match kind with Later _ -> true | Invoke _ | Translated _ -> false )
+    in
+    let translated, invoked =
+      List.partition_tf others ~f:(fun ({kind} : PulseClosureInvocation.pending) ->
+          match kind with Translated _ -> true | Invoke _ | Later _ -> false )
+    in
+    let astate =
+      List.fold later ~init:astate ~f:(fun astate pending ->
+          evaluate_later analysis_data path ~depth pending astate )
+    in
+    match evaluate_translated analysis_data path ~depth translated astate with
+    | None ->
+        []
+    | Some astate when List.is_empty invoked ->
+        [astate]
+    | Some astate ->
+        evaluate_invoked analysis_data path ~depth tenv invoked astate
+
+
+(** a closure that unknown code may have kept, when a later unknown call is made: some of its values
+    may be written, nothing is released *)
+and evaluate_later analysis_data path ~depth pending astate =
+  match prepare_all analysis_data.InterproceduralAnalysis.tenv ~depth astate [pending] with
+  | [prepared], [] -> (
+    match solve analysis_data path ~depth astate [prepared] with
+    | Result.Ok [({pending= {call; location; hist}}, eff)] ->
+        Stats.incr_pulse_closure_held_applied () ;
+        apply_closure_effect ~ownership:false path location hist call ~skip:[]
+          ~applies_to_edge:(fun _ _ -> true)
+          eff astate
+    | Result.Ok _ | Error _ ->
+        astate )
+  | prepared, failed ->
+      count_fallbacks (group_fallback failed prepared) ;
+      astate
+
+
+(** the closures a callee gave to unknown code, in the execution of the callee where the code called
+    them: that execution is speculative, the callee's other execution has the usual effect, so it is
+    dropped when one of them cannot be computed *)
+and evaluate_translated analysis_data path ~depth pendings astate =
+  if List.is_empty pendings then Some astate
+  else
+    match prepare_all analysis_data.InterproceduralAnalysis.tenv ~depth astate pendings with
+    | prepared, [] -> (
+      match solve analysis_data path ~depth astate prepared with
+      | Result.Ok computed ->
+          Some (apply_computed path ~kind:PulseClosureInvocation.Invoked astate computed)
+      | Error _ ->
+          None )
+    | prepared, failed ->
+        count_fallbacks (group_fallback failed prepared) ;
+        None
+
+
+(** closures given to unknown code: one execution where the code called them, and one where it did
+    not call them yet, which has the usual effect of the call and keeps them for a later unknown
+    call. The first one is speculative, and only exists when all of them can be computed. *)
+and evaluate_invoked analysis_data path ~depth tenv pendings astate =
+  let prepared, failed = prepare_all tenv ~depth astate pendings in
+  let computed =
+    if List.is_empty failed then
+      match solve analysis_data path ~depth astate prepared with
+      | Result.Ok computed ->
+          computed
+      | Error _ ->
+          []
+    else (
+      count_fallbacks (group_fallback failed prepared) ;
+      [] )
+  in
+  let not_called_yet =
+    List.fold pendings ~init:astate ~f:(fun astate pending -> apply_usual_effect pending astate)
+  in
+  let not_called_yet =
+    List.fold prepared ~init:not_called_yet
+      ~f:(fun astate {pending= {call; location; hist}; closure} ->
+        AbductiveDomain.add_closure_record
+          {PulseClosureInvocation.kind= Given; closure; call; location; hist}
+          astate )
+  in
+  let not_called_yet =
+    let pre_values =
+      lazy
+        (AbductiveDomain.reachable_addresses_from
+           (stack_values ~pre_or_post:`Pre astate)
+           astate `Pre )
+    in
+    List.fold computed ~init:not_called_yet
+      ~f:(fun astate ({pending= {call; location; hist}; closure}, eff) ->
+        (* callers may see more of what the closure does than this procedure does *)
+        if is_empty_effect eff && not (closure_reaches ~pre_values closure) then astate
+        else (
+          Stats.incr_pulse_closure_held_made () ;
+          AbductiveDomain.add_closure_record
+            {PulseClosureInvocation.kind= Held; closure; call; location; hist}
+            astate ) )
+  in
+  let only_one =
+    List.is_empty computed
+    || List.for_all computed ~f:(fun (_, eff) -> is_empty_effect eff)
+       && List.for_all pendings ~f:(fun ({kind} : PulseClosureInvocation.pending) ->
+           match kind with
+           | Invoke {usual= {mode= `NoEffect}} ->
+               true
+           | Invoke _ | Translated _ | Later _ ->
+               false )
+  in
+  if only_one then [not_called_yet]
+  else (
+    Stats.incr_pulse_closure_invocation_splits () ;
+    let called =
+      apply_computed path ~kind:PulseClosureInvocation.Invoked astate computed
+      |> AbductiveDomain.set_speculative
+    in
+    [called; not_called_yet] )
+
+
+(** the effects of calling the closures [prepared], each any number of times and in any order, from
+    [astate]: each round computes every call from the state where all the effects found so far are
+    applied, until nothing more changes. When one of them cannot be computed, the whole group falls
+    back. *)
+and solve analysis_data path ~depth astate prepared =
+  let globals =
+    AbductiveDomain.Stack.fold
+      (fun var vo globals ->
+        if Var.is_global var then AbstractValue.Set.add (ValueOrigin.value vo) globals else globals )
+      astate AbstractValue.Set.empty
+  in
+  let evaluate_pending ~depth post = evaluate_closure_invocations analysis_data path ~depth post in
+  let call_effect astate_round ({pending= {call; location; hist}; closure} as p) eff =
+    let open IResult.Let_syntax in
+    let+ eff' =
+      closure_call_effect analysis_data path location hist ~call_operator:p.call_operator
+        ~visible:p.visible ~visible_memory:p.visible_memory ~globals ~aliases:p.aliases ~closure
+        ~fresh_paths:eff.written_privately ~evaluate_pending ~depth astate_round
+    in
+    L.d_printfln "closure %a by %a: %a" PulseClosureInvocation.pp_closure closure CallEvent.pp call
+      pp_closure_effect eff' ;
+    (* the cells of a closure the unknown code holds are its own: written by a call, they are
+       written in that closure *)
+    List.fold eff'.written_privately ~init:eff' ~f:(fun eff' path_to_cell ->
+        match
+          List.find p.original_cells ~f:(fun (path', _) ->
+              List.equal Fieldname.equal path_to_cell path' )
+        with
+        | Some (_, cell) ->
+            {eff' with written= union_edges eff'.written [(cell, Access.Dereference)]}
+        | None ->
+            eff' )
+  in
+  let rec rounds n effs =
+    if n > max_closure_rounds then Error None
+    else (
+      Stats.incr_pulse_closure_invocation_rounds () ;
+      let astate_round =
+        List.fold effs ~init:astate
+          ~f:(fun astate ({pending= {call; location; hist; modified}}, eff) ->
+            apply_closure_effect path location hist call ~skip:modified
+              ~applies_to_edge:(fun _ _ -> true)
+              eff astate )
+      in
+      let step =
+        List.map effs ~f:(fun (p, eff) ->
+            call_effect astate_round p eff
+            |> Result.map ~f:(fun eff' -> (p, eff'))
+            |> Result.map_error ~f:(fun reason -> Some (p, reason)) )
+        |> Result.all
+      in
+      match step with
+      | Error _ as error ->
+          error
+      | Result.Ok effs' ->
+          if
+            List.for_all2_exn effs effs' ~f:(fun (_, eff) (_, eff') ->
+                is_included_effect ~sub:eff' ~super:eff )
+          then Result.Ok effs
+          else
+            rounds (n + 1)
+              (List.map2_exn effs effs' ~f:(fun (p, eff) (_, eff') -> (p, union_effect eff eff'))) )
+  in
+  if List.is_empty prepared then Result.Ok []
+  else
+    match
+      PulseReport.silently ~f:(fun () ->
+          rounds 1 (List.map prepared ~f:(fun p -> (p, empty_closure_effect))) )
+    with
+    | Result.Ok effs ->
+        List.iter effs ~f:(fun _ -> count_computed ()) ;
+        Result.Ok effs
+    | Error (Some (p, reason)) ->
+        let failed = group_fallback [(p.pending, reason)] prepared in
+        count_fallbacks failed ;
+        Error failed
+    | Error None ->
+        let failed = List.map prepared ~f:(fun p -> (p.pending, Stats.RoundCap)) in
+        count_fallbacks failed ;
+        Error failed
+
+
+(** [astate] with the computed effects applied, as in an execution where the closures were called;
+    an edge of the precondition that this procedure has not read yet is left to the callers *)
+and apply_computed path ~kind astate computed =
+  let pre_values =
+    lazy
+      (AbductiveDomain.reachable_addresses_from (stack_values ~pre_or_post:`Pre astate) astate `Pre)
+  in
+  let materialized astate (addr, access) =
+    Option.is_some (AbductiveDomain.Memory.find_edge_opt addr access astate)
+    || not (AbstractValue.Set.mem addr (Lazy.force pre_values))
+  in
+  List.fold computed ~init:astate
+    ~f:(fun astate (({pending= {call; location; hist; modified}} as p), eff) ->
+      apply_closure_effect path location hist call ~skip:modified ~applies_to_edge:materialized eff
+        astate
+      |> fun astate -> record_for_callers kind ~pre_values astate p )
+
+
+let evaluate_pending_closure_invocations analysis_data path astate =
+  let in_flight = DLS.get closure_attempts_in_flight in
+  in_flight := 0 ;
+  match evaluate_closure_invocations analysis_data path ~depth:0 astate with
+  | posts ->
+      posts
+  | exception exn ->
+      IExn.reraise_after exn ~f:(fun () ->
+          for _ = 1 to !in_flight do
+            Stats.incr_pulse_closure_abandoned ()
+          done ;
+          in_flight := 0 )

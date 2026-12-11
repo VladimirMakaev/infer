@@ -247,6 +247,28 @@ type t =
   ; pulse_unknown_calls_on_hack_resource: IntCounter.t Atomic.t
   ; pulse_unknown_calls_arity_mismatch: IntCounter.t Atomic.t
   ; pulse_swift_alloc_unknown_type: IntCounter.t Atomic.t
+  ; pulse_closure_invocations: IntCounter.t Atomic.t
+  ; pulse_closure_invocations_computed: IntCounter.t Atomic.t
+  ; pulse_closure_invocation_rounds: IntCounter.t Atomic.t
+  ; pulse_closure_records_made: IntCounter.t Atomic.t
+  ; pulse_closure_records_applied: IntCounter.t Atomic.t
+  ; pulse_closure_destructions: IntCounter.t Atomic.t
+  ; pulse_closure_invocation_splits: IntCounter.t Atomic.t
+  ; pulse_closure_unresolved_effects: IntCounter.t Atomic.t
+  ; pulse_closure_records_dropped: IntCounter.t Atomic.t
+  ; pulse_closure_held_made: IntCounter.t Atomic.t
+  ; pulse_closure_held_applied: IntCounter.t Atomic.t
+  ; pulse_closure_discovery_capped: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_unknown_type: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_no_summary: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_incomplete_summary: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_parameter_write: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_round_cap: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_depth_cap: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_opaque_capture: IntCounter.t Atomic.t
+  ; pulse_closure_fallback_sibling: IntCounter.t Atomic.t
+  ; pulse_closure_abandoned: IntCounter.t Atomic.t
+  ; pulse_closure_speculative_evicted: IntCounter.t Atomic.t
   ; pulse_summaries_contradictions: IntCounter.t Atomic.t
   ; pulse_summaries_unsat_for_caller: IntCounter.t Atomic.t
   ; pulse_summaries_unsat_for_caller_percent: IntCounter.t Atomic.t
@@ -322,7 +344,25 @@ let pp fmt stats =
     ~pulse_disjuncts_dropped:(pp_int_field fmt) ~pulse_interrupted_loops:(pp_int_field fmt)
     ~pulse_unknown_calls:(pp_int_field fmt) ~pulse_unknown_calls_on_hack_resource:(pp_int_field fmt)
     ~pulse_unknown_calls_arity_mismatch:(pp_int_field fmt)
-    ~pulse_swift_alloc_unknown_type:(pp_int_field fmt)
+    ~pulse_swift_alloc_unknown_type:(pp_int_field fmt) ~pulse_closure_invocations:(pp_int_field fmt)
+    ~pulse_closure_invocations_computed:(pp_int_field fmt)
+    ~pulse_closure_invocation_rounds:(pp_int_field fmt)
+    ~pulse_closure_records_made:(pp_int_field fmt) ~pulse_closure_records_applied:(pp_int_field fmt)
+    ~pulse_closure_destructions:(pp_int_field fmt)
+    ~pulse_closure_invocation_splits:(pp_int_field fmt)
+    ~pulse_closure_unresolved_effects:(pp_int_field fmt)
+    ~pulse_closure_records_dropped:(pp_int_field fmt) ~pulse_closure_held_made:(pp_int_field fmt)
+    ~pulse_closure_held_applied:(pp_int_field fmt)
+    ~pulse_closure_discovery_capped:(pp_int_field fmt)
+    ~pulse_closure_fallback_unknown_type:(pp_int_field fmt)
+    ~pulse_closure_fallback_no_summary:(pp_int_field fmt)
+    ~pulse_closure_fallback_incomplete_summary:(pp_int_field fmt)
+    ~pulse_closure_fallback_parameter_write:(pp_int_field fmt)
+    ~pulse_closure_fallback_round_cap:(pp_int_field fmt)
+    ~pulse_closure_fallback_depth_cap:(pp_int_field fmt)
+    ~pulse_closure_fallback_opaque_capture:(pp_int_field fmt)
+    ~pulse_closure_fallback_sibling:(pp_int_field fmt) ~pulse_closure_abandoned:(pp_int_field fmt)
+    ~pulse_closure_speculative_evicted:(pp_int_field fmt)
     ~pulse_summaries_contradictions:(pp_int_field fmt)
     ~pulse_summaries_count:(pp_pulse_summaries_count fmt)
     ~pulse_summaries_count_0_continue_program:(pp_int_field fmt)
@@ -352,6 +392,28 @@ let log_to_file
     ; pulse_unknown_calls
     ; pulse_unknown_calls_on_hack_resource
     ; pulse_unknown_calls_arity_mismatch
+    ; pulse_closure_invocations
+    ; pulse_closure_invocations_computed
+    ; pulse_closure_invocation_rounds
+    ; pulse_closure_records_made
+    ; pulse_closure_records_applied
+    ; pulse_closure_destructions
+    ; pulse_closure_invocation_splits
+    ; pulse_closure_unresolved_effects
+    ; pulse_closure_records_dropped
+    ; pulse_closure_held_made
+    ; pulse_closure_held_applied
+    ; pulse_closure_discovery_capped
+    ; pulse_closure_fallback_unknown_type
+    ; pulse_closure_fallback_no_summary
+    ; pulse_closure_fallback_incomplete_summary
+    ; pulse_closure_fallback_parameter_write
+    ; pulse_closure_fallback_round_cap
+    ; pulse_closure_fallback_depth_cap
+    ; pulse_closure_fallback_opaque_capture
+    ; pulse_closure_fallback_sibling
+    ; pulse_closure_abandoned
+    ; pulse_closure_speculative_evicted
     ; pulse_summaries_contradictions
     ; pulse_summaries_unsat_for_caller
     ; pulse_summaries_unsat_for_caller_percent
@@ -380,6 +442,30 @@ let log_to_file
     (Atomic.get pulse_unknown_calls_on_hack_resource) ;
   F.fprintf fmt "pulse_unknown_calls_arity_mismatch: %d@\n"
     (Atomic.get pulse_unknown_calls_arity_mismatch) ;
+  List.iter
+    [ ("pulse_closure_invocations", pulse_closure_invocations)
+    ; ("pulse_closure_invocations_computed", pulse_closure_invocations_computed)
+    ; ("pulse_closure_invocation_rounds", pulse_closure_invocation_rounds)
+    ; ("pulse_closure_records_made", pulse_closure_records_made)
+    ; ("pulse_closure_records_applied", pulse_closure_records_applied)
+    ; ("pulse_closure_destructions", pulse_closure_destructions)
+    ; ("pulse_closure_invocation_splits", pulse_closure_invocation_splits)
+    ; ("pulse_closure_unresolved_effects", pulse_closure_unresolved_effects)
+    ; ("pulse_closure_records_dropped", pulse_closure_records_dropped)
+    ; ("pulse_closure_held_made", pulse_closure_held_made)
+    ; ("pulse_closure_held_applied", pulse_closure_held_applied)
+    ; ("pulse_closure_discovery_capped", pulse_closure_discovery_capped)
+    ; ("pulse_closure_fallback_unknown_type", pulse_closure_fallback_unknown_type)
+    ; ("pulse_closure_fallback_no_summary", pulse_closure_fallback_no_summary)
+    ; ("pulse_closure_fallback_incomplete_summary", pulse_closure_fallback_incomplete_summary)
+    ; ("pulse_closure_fallback_parameter_write", pulse_closure_fallback_parameter_write)
+    ; ("pulse_closure_fallback_round_cap", pulse_closure_fallback_round_cap)
+    ; ("pulse_closure_fallback_depth_cap", pulse_closure_fallback_depth_cap)
+    ; ("pulse_closure_fallback_opaque_capture", pulse_closure_fallback_opaque_capture)
+    ; ("pulse_closure_fallback_sibling", pulse_closure_fallback_sibling)
+    ; ("pulse_closure_abandoned", pulse_closure_abandoned)
+    ; ("pulse_closure_speculative_evicted", pulse_closure_speculative_evicted) ]
+    ~f:(fun (name, counter) -> F.fprintf fmt "%s: %d@\n" name (Atomic.get counter)) ;
   F.fprintf fmt "pulse_summaries_contradictions: %d@\n" (Atomic.get pulse_summaries_contradictions) ;
   F.fprintf fmt "pulse_summaries_unsat_for_caller: %d@\n"
     (Atomic.get pulse_summaries_unsat_for_caller) ;
@@ -512,6 +598,65 @@ let incr_pulse_unknown_calls_on_hack_resource () = incr Fields.pulse_unknown_cal
 let incr_pulse_unknown_calls_arity_mismatch () = incr Fields.pulse_unknown_calls_arity_mismatch
 
 let incr_pulse_swift_alloc_unknown_type () = incr Fields.pulse_swift_alloc_unknown_type
+
+let incr_pulse_closure_invocations () = incr Fields.pulse_closure_invocations
+
+let incr_pulse_closure_invocations_computed () = incr Fields.pulse_closure_invocations_computed
+
+let incr_pulse_closure_invocation_rounds () = incr Fields.pulse_closure_invocation_rounds
+
+let incr_pulse_closure_records_made () = incr Fields.pulse_closure_records_made
+
+let incr_pulse_closure_records_applied () = incr Fields.pulse_closure_records_applied
+
+let incr_pulse_closure_destructions () = incr Fields.pulse_closure_destructions
+
+let incr_pulse_closure_invocation_splits () = incr Fields.pulse_closure_invocation_splits
+
+let incr_pulse_closure_unresolved_effects () = incr Fields.pulse_closure_unresolved_effects
+
+let incr_pulse_closure_records_dropped () = incr Fields.pulse_closure_records_dropped
+
+let incr_pulse_closure_held_made () = incr Fields.pulse_closure_held_made
+
+let incr_pulse_closure_held_applied () = incr Fields.pulse_closure_held_applied
+
+let incr_pulse_closure_discovery_capped () = incr Fields.pulse_closure_discovery_capped
+
+type closure_fallback =
+  | UnknownType
+  | NoSummary
+  | IncompleteSummary
+  | ParameterWrite
+  | RoundCap
+  | DepthCap
+  | OpaqueCapture
+  | Sibling
+
+let incr_pulse_closure_fallback = function
+  | UnknownType ->
+      incr Fields.pulse_closure_fallback_unknown_type
+  | NoSummary ->
+      incr Fields.pulse_closure_fallback_no_summary
+  | IncompleteSummary ->
+      incr Fields.pulse_closure_fallback_incomplete_summary
+  | ParameterWrite ->
+      incr Fields.pulse_closure_fallback_parameter_write
+  | RoundCap ->
+      incr Fields.pulse_closure_fallback_round_cap
+  | DepthCap ->
+      incr Fields.pulse_closure_fallback_depth_cap
+  | OpaqueCapture ->
+      incr Fields.pulse_closure_fallback_opaque_capture
+  | Sibling ->
+      incr Fields.pulse_closure_fallback_sibling
+
+
+let incr_pulse_closure_abandoned () = incr Fields.pulse_closure_abandoned
+
+let add_pulse_closure_speculative_evicted n =
+  if n > 0 then add Fields.pulse_closure_speculative_evicted n
+
 
 let incr_pulse_summaries_contradictions () = incr Fields.pulse_summaries_contradictions
 

@@ -225,6 +225,268 @@ module Closures = struct
       |> PulseArithmetic.and_positive closure_addr
     in
     (astate, closure_addr_hist)
+
+
+  (* {3 C++ lambda closures as the values of their captures} *)
+
+  let is_function_class name =
+    let name = Typ.Name.name name in
+    String.is_prefix name ~prefix:"std::function<"
+    || String.is_prefix name ~prefix:"folly::Function<"
+
+
+  let is_function_type (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+        is_function_class name
+    | _ ->
+        false
+
+
+  let capture_field {CapturedVar.pvar; typ; capture_mode} =
+    let captured_data =
+      {Fieldname.capture_mode; is_function_pointer= Typ.is_pointer_to_function typ}
+    in
+    Fieldname.mk_capture_field_in_closure (Pvar.get_name pvar) captured_data
+      ~is_weak:(Typ.is_weak_pointer typ)
+
+
+  (** a [std::function] or [folly::Function] captured by value: its value is the callable, as for a
+      variable of that type. An object captured by value is recorded with a reference type. *)
+  let is_function_captured_by_value {CapturedVar.typ; capture_mode} =
+    (not (CapturedVar.is_captured_by_ref capture_mode))
+    &&
+    match typ.Typ.desc with
+    | Tptr ({desc= Tstruct name}, (Pk_lvalue_reference | Pk_rvalue_reference)) | Tstruct name ->
+        is_function_class name
+    | _ ->
+        false
+
+
+  (** whether copying and destroying the capture are known without running code: a capture by
+      reference, a [std::function] (a copy holds a copy of its target), or a value whose copy is a
+      copy of its bytes. Copying an object whose class has a copy constructor of its own runs that
+      constructor, which can do anything. *)
+  let is_modeled_capture tenv ({CapturedVar.typ; capture_mode} as captured_var) =
+    CapturedVar.is_captured_by_ref capture_mode
+    || is_function_captured_by_value captured_var
+    ||
+    let typ =
+      match typ.Typ.desc with
+      | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          pointee
+      | _ ->
+          typ
+    in
+    match typ.desc with Tstruct _ | Tarray _ -> Tenv.is_trivially_copyable tenv typ | _ -> true
+
+
+  (** the dynamic type of a C++ lambda's closure, its call operator and its captures, when all of
+      them are modeled *)
+  let lambda_of tenv closure astate =
+    let open IOption.Let_syntax in
+    match PulseArithmetic.get_dynamic_type closure astate with
+    | Some {typ= {desc= Tstruct name} as typ} ->
+        let* {Struct.methods} = Tenv.lookup tenv name in
+        let* call_operator =
+          List.find_map methods ~f:(fun ({name} : Struct.tenv_method) ->
+              Option.some_if (Procname.is_cpp_lambda name) name )
+        in
+        let* {ProcAttributes.captured} = IRAttributes.load call_operator in
+        let+ () = Option.some_if (List.for_all captured ~f:(is_modeled_capture tenv)) () in
+        (typ, call_operator, captured)
+    | _ ->
+        None
+
+
+  let max_closure_depth = 3
+
+  let rec closure_of tenv astate ~depth closure : PulseClosureInvocation.closure option =
+    let open IOption.Let_syntax in
+    if depth > max_closure_depth then None
+    else
+      let* typ, _, captured = lambda_of tenv closure astate in
+      let+ captures =
+        List.map captured ~f:(fun captured_var ->
+            let field = capture_field captured_var in
+            let* cell, _ = Memory.find_edge_opt closure (FieldAccess field) astate in
+            let* value, _ = Memory.find_edge_opt cell Dereference astate in
+            if
+              is_function_captured_by_value captured_var
+              && not (PulseArithmetic.is_known_zero astate value)
+            then
+              let+ inner = closure_of tenv astate ~depth:(depth + 1) value in
+              (field, PulseClosureInvocation.Function inner)
+            else Some (field, PulseClosureInvocation.Value value) )
+        |> Option.all
+      in
+      {PulseClosureInvocation.typ; captures}
+
+
+  let closure_of tenv astate closure = closure_of tenv astate ~depth:0 closure
+
+  (** the cells of the captures of [closure], with the path of field names to each one *)
+  let rec capture_cells tenv astate ~depth ~path closure =
+    if depth > max_closure_depth then []
+    else
+      match lambda_of tenv closure astate with
+      | None ->
+          []
+      | Some (_, _, captured) ->
+          List.concat_map captured ~f:(fun captured_var ->
+              let field = capture_field captured_var in
+              match Memory.find_edge_opt closure (FieldAccess field) astate with
+              | None ->
+                  []
+              | Some (cell, _) ->
+                  let path = field :: path in
+                  let inner =
+                    match Memory.find_edge_opt cell Dereference astate with
+                    | Some (value, _) when is_function_captured_by_value captured_var ->
+                        capture_cells tenv astate ~depth:(depth + 1) ~path value
+                    | _ ->
+                        []
+                  in
+                  (List.rev path, cell) :: inner )
+
+
+  let capture_cells tenv astate closure = capture_cells tenv astate ~depth:0 ~path:[] closure
+
+  let is_lambda_class tenv name =
+    Option.exists (Tenv.lookup tenv name) ~f:(fun {Struct.methods} ->
+        List.exists methods ~f:(fun ({name} : Struct.tenv_method) -> Procname.is_cpp_lambda name) )
+
+
+  let is_lambda_closure tenv astate v =
+    match PulseArithmetic.get_dynamic_type v astate with
+    | Some {typ= {desc= Tstruct name}} ->
+        is_lambda_class tenv name
+    | _ ->
+        false
+
+
+  let is_trivially_destructible tenv (typ : Typ.t) =
+    let typ =
+      match typ.desc with
+      | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          pointee
+      | _ ->
+          typ
+    in
+    match typ.desc with Tstruct _ | Tarray _ -> Tenv.is_trivially_copyable tenv typ | _ -> true
+
+
+  (** What destroying a C++ lambda's closure does: each capture by value is destroyed, and nothing
+      calls the closure. A capture that is trivially destructible is left as it is; a
+      [std::function] is destroyed in turn; any other object gets the effect of an unknown
+      destructor, on what that capture reaches only. *)
+  let rec destroy_captures tenv hist ~depth target astate =
+    match lambda_of tenv target astate with
+    | Some (_, _, captured) when depth <= max_closure_depth ->
+        List.fold captured ~init:astate ~f:(fun astate ({CapturedVar.typ; capture_mode} as var) ->
+            let value =
+              let open IOption.Let_syntax in
+              let* cell, _ = Memory.find_edge_opt target (FieldAccess (capture_field var)) astate in
+              Memory.find_edge_opt cell Dereference astate |> Option.map ~f:fst
+            in
+            match value with
+            | None ->
+                astate
+            | Some _ when CapturedVar.is_captured_by_ref capture_mode ->
+                astate
+            | Some value when is_function_captured_by_value var ->
+                if PulseArithmetic.is_known_zero astate value then astate
+                else if is_lambda_closure tenv astate value then
+                  destroy_captures tenv hist ~depth:(depth + 1) value astate
+                else AbductiveDomain.apply_unknown_effect hist value astate
+            | Some _ when is_trivially_destructible tenv typ ->
+                astate
+            | Some value ->
+                AbductiveDomain.apply_unknown_effect hist value astate )
+    | _ ->
+        AbductiveDomain.apply_unknown_effect hist target astate
+
+
+  let destroy_captures tenv hist target astate = destroy_captures tenv hist ~depth:0 target astate
+
+  let max_visited = 2000
+
+  (** The C++ lambda closures reachable from [root] whose captures are all known and modeled,
+      without going through them, except the closures of [is_pre] (those of the callers, which reach
+      them again themselves). Unknown code can only call such a closure, copy it or destroy it. *)
+  let reachable_closures tenv astate ~is_pre root =
+    let capped = ref false in
+    let rec visit (visited, closures) v =
+      if AbstractValue.Set.mem v visited then (visited, closures)
+      else if AbstractValue.Set.cardinal visited > max_visited then (
+        capped := true ;
+        (visited, closures) )
+      else
+        let visited = AbstractValue.Set.add v visited in
+        if is_lambda_closure tenv astate v && is_pre v then (visited, closures)
+        else if is_lambda_closure tenv astate v && Option.is_some (closure_of tenv astate v) then
+          (visited, v :: closures)
+        else
+          Memory.fold_edges v astate ~init:(visited, closures) ~f:(fun acc (_, (dest, _)) ->
+              visit acc dest )
+    in
+    let closures = visit (AbstractValue.Set.empty, []) root |> snd |> List.rev in
+    if !capped then Stats.incr_pulse_closure_discovery_capped () ;
+    closures
+
+
+  (** a copy of a C++ lambda's closure, as copying a [std::function] copies its target: capture
+      cells of its own holding the same values, so that a by-reference capture designates the same
+      variable and a pointer the same object, while a capture by value is private to each copy. A
+      [std::function] captured by value is copied in turn. [None] when the source is not a known
+      lambda. *)
+  let rec copy_closure tenv path location ~depth (src, src_hist) astate =
+    let open IOption.Let_syntax in
+    if depth > max_closure_depth then None
+    else
+      let+ _, _, captured = lambda_of tenv src astate in
+      let dst = (AbstractValue.mk_fresh (), src_hist) in
+      let astate = PulseArithmetic.copy_type_constraints src (fst dst) astate in
+      (* an edge already in the state is read without [eval_edge], which would also rename the
+         value in the decompiler after the source's capture *)
+      let read addr_hist access astate =
+        match Memory.find_edge_opt (fst addr_hist) access astate with
+        | Some dest ->
+            (astate, dest)
+        | None ->
+            Memory.eval_edge addr_hist access astate
+      in
+      let astate =
+        (* a shallow copy would only hold the captures read already *)
+        if
+          List.exists captured ~f:(fun captured_var ->
+              Option.is_none
+                (Memory.find_edge_opt src (FieldAccess (capture_field captured_var)) astate) )
+        then AbductiveDomain.add_shallow_closure_copy (fst dst) astate
+        else astate
+      in
+      List.fold captured ~init:astate ~f:(fun astate captured_var ->
+          let field = capture_field captured_var in
+          let astate, src_cell = read (src, src_hist) (FieldAccess field) astate in
+          let astate, value = read src_cell Dereference astate in
+          let astate, value =
+            if
+              is_function_captured_by_value captured_var
+              && not (PulseArithmetic.is_known_zero astate (fst value))
+            then
+              copy_closure tenv path location ~depth:(depth + 1) value astate
+              |> Option.value ~default:(astate, value)
+            else (astate, value)
+          in
+          let dst_cell = (AbstractValue.mk_fresh (), snd src_cell) in
+          Memory.add_edge path dst (FieldAccess field) dst_cell location astate
+          |> Memory.add_edge path dst_cell Dereference value location
+          |> AddressAttributes.initialize (fst dst_cell) )
+      |> fun astate -> (astate, dst)
+
+
+  let copy_closure tenv path location src astate =
+    copy_closure tenv path location ~depth:0 src astate
 end
 
 let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])

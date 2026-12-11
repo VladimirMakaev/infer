@@ -232,6 +232,15 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (** the disjuncts that are not speculative, then the speculative ones, each in their order. A
+      speculative disjunct only takes the room the others leave, and dropping one loses nothing:
+      another disjunct covers its path. *)
+  let split_speculative l =
+    if List.exists l ~f:T.DisjDomain.is_speculative then
+      List.partition_tf l ~f:(fun disj -> not (T.DisjDomain.is_speculative disj))
+    else (l, [])
+
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -292,6 +301,35 @@ struct
       join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
 
 
+    (** the disjuncts of [rhs] that [join_up_to_with_leq ~limit leq ~into rhs] added, and the ones
+        of [into] that it kept *)
+    let split_added ~limit ~into (post, n, _) = List.split_n post (n - min (List.length into) limit)
+
+    (** [join_up_to_with_leq], except that the speculative disjuncts, whether in [into] or in [rhs],
+        only take the room that the others leave, those of [into] first: a disjunct that is not
+        speculative is never dropped while a speculative one is kept, even when [into] is full, and
+        only the former count as dropped. The disjuncts kept are in the usual order: the new ones,
+        then those of [into]. *)
+    let join_prioritized ~limit leq ~into rhs =
+      let into_n, into_s = split_speculative into in
+      let rhs_n, rhs_s = split_speculative rhs in
+      if List.is_empty into_s && List.is_empty rhs_s then join_up_to_with_leq ~limit leq ~into rhs
+      else
+        let rhs_n, rhs_s = if phys_equal into rhs then ([], []) else (rhs_n, rhs_s) in
+        let ((_, n, dropped) as joined_n) = join_up_to_with_leq ~limit leq ~into:into_n rhs_n in
+        let rhs_s = List.filter rhs_s ~f:(fun disj -> not (has_geq_disj ~leq ~than:disj into)) in
+        let limit_s = limit - n in
+        let ((_, n_s, _) as joined_s) = join_up_to_with_leq ~limit:limit_s leq ~into:into_s rhs_s in
+        Stats.add_pulse_closure_speculative_evicted (List.length into_s + List.length rhs_s - n_s) ;
+        let added_n, kept_n = split_added ~limit ~into:into_n joined_n in
+        let added_s, kept_s = split_added ~limit:limit_s ~into:into_s joined_s in
+        let mem l disj = List.mem l disj ~equal:phys_equal in
+        let post =
+          List.filter rhs ~f:(mem (added_n @ added_s)) @ List.filter into ~f:(mem (kept_n @ kept_s))
+        in
+        (post, n + n_s, dropped)
+
+
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
     let join _ _ = assert false
 
@@ -338,7 +376,7 @@ struct
       else
         let into = fst prev in
         let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+          join_prioritized ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
         in
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
         let res =
@@ -370,12 +408,17 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
-    let rec join_hd res nd res_n to_join =
+    let rec join_hd ?(speculative = false) res nd res_n to_join =
       if res_n >= disjunct_limit then
         let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
+          if speculative then (
+            Stats.add_pulse_closure_speculative_evicted
+              (Fqueue.fold to_join ~init:0 ~f:(fun n disjuncts -> n + List.length disjuncts)) ;
+            nd )
+          else
+            Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
+                DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+                T.remember_dropped_disjuncts disjuncts nd )
         in
         (res, nd)
       else
@@ -383,17 +426,35 @@ struct
         | None ->
             (res, nd)
         | Some ([], to_join) ->
-            join_hd res nd res_n to_join
+            join_hd ~speculative res nd res_n to_join
         | Some (hd :: tl, to_join) ->
             let res, res_n =
               if has_geq_disj ~leq ~than:hd res then (res, res_n) else (hd :: res, res_n + 1)
             in
-            join_hd res nd res_n (Fqueue.enqueue to_join tl)
+            join_hd ~speculative res nd res_n (Fqueue.enqueue to_join tl)
     in
-    let to_join =
-      List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
-    in
-    join_hd disjs_into nd_into (List.length disjs_into) to_join
+    let into_n, into_s = split_speculative disjs_into in
+    let speculative = List.map astates ~f:(fun (disjuncts, _) -> split_speculative disjuncts) in
+    if List.is_empty into_s && List.for_all speculative ~f:(fun (_, spec) -> List.is_empty spec)
+    then
+      let to_join =
+        List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
+      in
+      join_hd disjs_into nd_into (List.length disjs_into) to_join
+    else
+      (* the speculative disjuncts, those of [disjs_into] first, take the room the others leave *)
+      let res, nd =
+        List.map speculative ~f:(fun (disjuncts, _) -> List.rev disjuncts)
+        |> Fqueue.of_list
+        |> join_hd into_n nd_into (List.length into_n)
+      in
+      let res, nd =
+        Fqueue.of_list [List.rev into_s] |> join_hd ~speculative:true res nd (List.length res)
+      in
+      List.map speculative ~f:(fun (_, spec) -> List.rev spec)
+      |> List.filter ~f:(fun spec -> not (List.is_empty spec))
+      |> Fqueue.of_list
+      |> join_hd ~speculative:true res nd (List.length res)
 
 
   let join_all astates ~into =
@@ -448,17 +509,28 @@ struct
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    (* the disjuncts that are not speculative run first and their successors are admitted first *)
+    let pre_disjuncts =
+      let pre_n, pre_s = split_speculative pre_disjuncts in
+      pre_s @ pre_n
+    in
+    let (disjuncts, non_disj_astates), dropped, _, _, deferred =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), [], 0, 0, [])
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra, deferred)
             pre_disjunct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            let dropped =
+              if T.DisjDomain.is_speculative pre_disjunct then (
+                Stats.add_pulse_closure_speculative_evicted 1 ;
+                dropped )
+              else pre_disjunct :: dropped
+            in
+            (post_astate, dropped, n_disjuncts, 0, deferred) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -479,8 +551,23 @@ struct
                 let limit =
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
+                let disjuncts', speculative' = split_speculative disjuncts' in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , new_dropped @ dropped
+                , n
+                , limit - n
+                , List.rev_append speculative' deferred ) ) )
+    in
+    let disjuncts =
+      if List.is_empty deferred then disjuncts
+      else
+        let n_before = List.length disjuncts in
+        let disjuncts, n, _ =
+          Domain.join_up_to ~limit:(max global_limit n_before) ~into:disjuncts (List.rev deferred)
+        in
+        Stats.add_pulse_closure_speculative_evicted (List.length deferred - (n - n_before)) ;
+        disjuncts
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
@@ -509,13 +596,19 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
+    let limit =
+      (* the speculative disjuncts of the post only take the room that the others leave *)
+      disjunct_limit
+      - List.count (fst current_post) ~f:(fun disj -> not (T.DisjDomain.is_speculative disj))
+    in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
     let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+      Domain.join_prioritized ~limit:disjunct_limit
+        (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs)
+        ~into:(fst current_post) disjuncts
     in
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in

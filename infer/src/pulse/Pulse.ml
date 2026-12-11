@@ -2878,6 +2878,19 @@ module PulseTransferFunctions = struct
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in
+    let astates =
+      (* closures given to code without a summary during the instruction *)
+      List.concat_map astates ~f:(fun (exec_state : ExecutionDomain.t) ->
+          match exec_state with
+          | ContinueProgram astate when not (List.is_empty astate.closure_invocations.pending) ->
+              PulseCallOperations.evaluate_pending_closure_invocations analysis_data path astate
+              |> List.map ~f:(fun astate -> ExecutionDomain.ContinueProgram astate)
+          | ExceptionRaised astate when not (List.is_empty astate.closure_invocations.pending) ->
+              PulseCallOperations.evaluate_pending_closure_invocations analysis_data path astate
+              |> List.map ~f:(fun astate -> ExecutionDomain.ExceptionRaised astate)
+          | exec_state ->
+              [exec_state] )
+    in
     ( List.map astates ~f:(fun exec_state -> (exec_state, PathContext.post_exec_instr path))
     , astate_n )
 

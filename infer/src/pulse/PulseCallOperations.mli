@@ -21,6 +21,7 @@ val log_fnptr_model : Location.t -> Procname.t -> unit
 
 val call :
      ?disjunct_limit:int
+  -> ?on_summary_used:(PulseSummary.summary -> unit)
   -> PulseSummary.t InterproceduralAnalysis.t
   -> PathContext.t
   -> Location.t
@@ -39,7 +40,7 @@ val call :
      * PulseInterproc.contradiction option
      * [`KnownCall | `UnknownCall]
 (** perform an interprocedural call: apply the summary for the call proc name passed as argument if
-    it exists *)
+    it exists; [on_summary_used] gets the summary applied, which may be a specialized one *)
 
 val call_as_unknown :
      ?disjunct_limit:int
@@ -74,6 +75,15 @@ val unknown_call :
   -> AbductiveDomain.t AccessResult.t SatUnsat.t
 (** performs a call to a function with no summary by optimistically havoc'ing the by-ref actuals and
     the return value as appropriate *)
+
+val evaluate_pending_closure_invocations :
+     PulseSummary.t InterproceduralAnalysis.t
+  -> PathContext.t
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t list
+(** the executions after the C++ lambda closures given to code without a summary during the current
+    instruction: one where the code called them, computed from their call operators' summaries, and
+    one where it has not called them yet *)
 
 module GlobalForStats : sig
   val init_before_call : unit -> unit

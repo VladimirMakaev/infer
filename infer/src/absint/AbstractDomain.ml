@@ -35,6 +35,11 @@ module type Disjunct = sig
 
   val is_executable : t -> bool
 
+  val is_speculative : t -> bool
+  (** test if the abstract state is a speculative one: an execution that a disjunct limit may drop
+      first, without losing anything a non-speculative analysis would have, because a
+      non-speculative disjunct covers the same path *)
+
   val is_fatal_exit : t -> bool
   (** test if the abstract state is a path that ended in a FATAL exit, e.g. a failed assertion. Such
       a disjunct carries nothing forward, exactly like having no disjunct at all, so the places that
@@ -320,6 +325,8 @@ module PairDisjunct (Domain1 : Disjunct) (Domain2 : Disjunct) = struct
   let is_executable (x1, x2) = Domain1.is_executable x1 && Domain2.is_executable x2
 
   let is_fatal_exit (x1, x2) = Domain1.is_fatal_exit x1 || Domain2.is_fatal_exit x2
+
+  let is_speculative (x1, x2) = Domain1.is_speculative x1 || Domain2.is_speculative x2
 
   let exceptional_to_normal (x1, x2) =
     (Domain1.exceptional_to_normal x1, Domain2.exceptional_to_normal x2)

@@ -57,6 +57,63 @@ val incr_pulse_swift_alloc_unknown_type : unit -> unit
 (** a [swift_allocObject] call reached the Pulse model but the size argument was not a [Sizeof]
     expression, so we could not recover the dynamic type of the allocated object *)
 
+val incr_pulse_closure_invocations : unit -> unit
+(** an attempt to compute what calling a C++ lambda closure does, for code without a summary that
+    may call it; every attempt is either computed or falls back for one reason *)
+
+val incr_pulse_closure_invocations_computed : unit -> unit
+(** the effect of calling such a closure was computed from its call operator's summary *)
+
+val incr_pulse_closure_invocation_rounds : unit -> unit
+
+val incr_pulse_closure_records_made : unit -> unit
+
+val incr_pulse_closure_records_applied : unit -> unit
+
+val incr_pulse_closure_destructions : unit -> unit
+(** a closure was destroyed without being called *)
+
+val incr_pulse_closure_invocation_splits : unit -> unit
+(** the invoked execution and the not yet invoked one were both kept after an unknown call *)
+
+val incr_pulse_closure_unresolved_effects : unit -> unit
+(** a computed invocation gave the unknown effect to a callable it could not resolve *)
+
+val incr_pulse_closure_records_dropped : unit -> unit
+(** a record was not kept: the bound on records was reached *)
+
+val incr_pulse_closure_held_made : unit -> unit
+(** a closure kept by unknown code was recorded, to run at a later call *)
+
+val incr_pulse_closure_held_applied : unit -> unit
+(** a kept closure was run at a later unknown call *)
+
+val incr_pulse_closure_discovery_capped : unit -> unit
+(** the search for closures reached by an argument stopped at its bound *)
+
+(** why the effect of calling a closure given to unknown code was not computed, so that the call
+    kept its usual effect *)
+type closure_fallback =
+  | UnknownType  (** a caller's closure whose type is not known there *)
+  | NoSummary  (** the call operator has no summary *)
+  | IncompleteSummary  (** the call operator's summary dropped disjuncts *)
+  | ParameterWrite
+      (** the call operator writes through a parameter that may designate memory the caller sees *)
+  | RoundCap  (** repeated calls did not stabilize within the bound *)
+  | DepthCap  (** nested closure invocations went deeper than the bound *)
+  | OpaqueCapture  (** a callee's closure holds a value the caller cannot see *)
+  | Sibling  (** another closure given to the same call fell back *)
+
+val incr_pulse_closure_fallback : closure_fallback -> unit
+
+val incr_pulse_closure_abandoned : unit -> unit
+(** an attempt that an exception (a timeout, a restarted analysis) cut short, with neither outcome
+*)
+
+val add_pulse_closure_speculative_evicted : int -> unit
+(** speculative disjuncts that a disjunct limit removed or did not admit, to leave the room to
+    disjuncts that are not speculative *)
+
 val incr_pulse_summaries_contradictions : unit -> unit
 
 val incr_pulse_summaries_unsat_for_caller : unit -> unit

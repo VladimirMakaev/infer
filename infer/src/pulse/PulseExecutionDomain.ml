@@ -260,6 +260,14 @@ let is_fatal_exit (exec_state : t) : bool =
   match exec_state with Stopped (ExitProgram {exit= {kind= Fatal}}) -> true | _ -> false
 
 
+let is_speculative (exec_state : t) : bool =
+  match exec_state with
+  | ContinueProgram astate | ExceptionRaised astate ->
+      AbductiveDomain.is_speculative astate
+  | Stopped stopped ->
+      AbductiveDomain.is_speculative (summary_of_stopped_execution stopped :> AbductiveDomain.t)
+
+
 let exceptional_to_normal : t -> t = function
   | ExceptionRaised astate ->
       ContinueProgram astate

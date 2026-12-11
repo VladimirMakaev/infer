@@ -44,6 +44,11 @@ module type Disjunct = sig
   (** test if the abstract state represents executable states, e.g. [ContinueProgram] or
       [ExceptionRaised]. *)
 
+  val is_speculative : t -> bool
+  (** test if the abstract state is a speculative one: an execution that a disjunct limit may drop
+      first, without losing anything a non-speculative analysis would have, because a
+      non-speculative disjunct covers the same path *)
+
   val is_fatal_exit : t -> bool
   (** test if the abstract state is a path that ended in a FATAL exit, e.g. a failed assertion. Such
       a disjunct carries nothing forward, exactly like having no disjunct at all, so the places that

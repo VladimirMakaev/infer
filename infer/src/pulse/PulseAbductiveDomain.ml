@@ -89,7 +89,10 @@ type t =
   ; loop_header_info: (PulseLoopHeaderInfo.t[@yojson.opaque])
   ; loop_invariant_under_inference: (loop_invariant_under_inference option[@yojson.opaque])
   ; unknown_values: bool
-  ; skipped_calls: SkippedCalls.t }
+  ; skipped_calls: SkippedCalls.t
+  ; closure_invocations:
+      (PulseClosureInvocation.t[@yojson.opaque] [@yojson_drop_if PulseClosureInvocation.is_empty])
+  }
 
 and loop_invariant_under_inference =
   { header: (Procdesc.Node.id[@yojson.opaque])
@@ -110,7 +113,8 @@ let pp_ ~is_summary f
      ; loop_header_info
      ; loop_invariant_under_inference
      ; unknown_values
-     ; skipped_calls }
+     ; skipped_calls
+     ; closure_invocations }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_decompiler f =
     if Config.debug_level_analysis >= 3 then F.fprintf f "decompiler=%a;@;" Decompiler.pp decompiler
@@ -126,6 +130,10 @@ let pp_ ~is_summary f
         F.fprintf fmt "     loop_invariant_under_inference= header node %a@;" Procdesc.Node.pp_id
           header )
   in
+  let pp_closure_invocations fmt =
+    if not (PulseClosureInvocation.is_empty closure_invocations) then
+      F.fprintf fmt "closure_invocations=%a@;" PulseClosureInvocation.pp closure_invocations
+  in
   F.fprintf f
     "@[<v>%a@;\
      %t@;\
@@ -135,13 +143,13 @@ let pp_ ~is_summary f
      loop_header_info=%a@;\
      %tunknown_values=%b@;\
      skipped_calls=%a@;\
-     Topl=%a@;\
+     %tTopl=%a@;\
      TreeBorrows=%a@]"
     Formula.pp path_condition pp_pre_post pp_decompiler AbstractValue.Set.pp
     need_dynamic_type_specialization TransitiveInfo.pp transitive_info PulseMutualRecursion.Set.pp
     recursive_calls PulseLoopHeaderInfo.pp loop_header_info pp_loop_invariant_under_inference
-    unknown_values SkippedCalls.pp skipped_calls PulseTopl.pp_state topl PulseTreeBorrows.pp
-    tree_borrows
+    unknown_values SkippedCalls.pp skipped_calls pp_closure_invocations PulseTopl.pp_state topl
+    PulseTreeBorrows.pp tree_borrows
 
 
 let pp = pp_ ~is_summary:false
@@ -1832,7 +1840,8 @@ let empty =
   ; loop_header_info= PulseLoopHeaderInfo.empty
   ; loop_invariant_under_inference= None
   ; unknown_values= false
-  ; skipped_calls= SkippedCalls.empty }
+  ; skipped_calls= SkippedCalls.empty
+  ; closure_invocations= PulseClosureInvocation.empty }
 
 
 let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_post, attrs_post)
@@ -1850,7 +1859,8 @@ let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_
   ; loop_header_info
   ; loop_invariant_under_inference= None
   ; unknown_values
-  ; skipped_calls }
+  ; skipped_calls
+  ; closure_invocations= PulseClosureInvocation.empty }
 
 
 let canon_pointer_source' astate = function
@@ -2280,6 +2290,7 @@ let are_same_values_as_pre_formals proc_desc values astate =
 let leq ~lhs ~rhs =
   phys_equal lhs rhs
   || SkippedCalls.leq ~lhs:lhs.skipped_calls ~rhs:rhs.skipped_calls
+     && PulseClosureInvocation.leq ~lhs:lhs.closure_invocations ~rhs:rhs.closure_invocations
      && Formula.equal lhs.path_condition rhs.path_condition
      &&
      match
@@ -2644,6 +2655,15 @@ let filter_for_summary proc_name location astate0 =
   let astate, pre_live_addresses, post_live_addresses, dead_addresses =
     discard_unreachable_ ~for_summary:true astate
   in
+  let astate =
+    (* a caller can only translate the values of the precondition *)
+    let closure_invocations =
+      PulseClosureInvocation.records_for_summary astate.closure_invocations
+        ~keep:(fun v -> CanonValue.Set.mem (CanonValue.canon' astate v) pre_live_addresses)
+        ~canon:(fun v -> downcast (CanonValue.canon' astate v))
+    in
+    {astate with closure_invocations}
+  in
   let precondition_vocabulary =
     if PatternMatch.is_entry_point proc_name then
       (* report all latent issues at entry points *)
@@ -2681,8 +2701,8 @@ let should_havoc_if_unknown () =
       `ShouldHavoc
 
 
-let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
-  let x = CanonValue.canon' astate x in
+(** the unknown effect on the address [addr] itself: [heap] and [attrs] are those of the post *)
+let apply_unknown_effect_to_address ~havoc_filter hist astate addr (heap, attrs) =
   let havoc_accesses hist addr heap =
     match BaseMemory.find_opt addr heap with
     | None ->
@@ -2697,36 +2717,77 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
         in
         BaseMemory.add addr edges heap
   in
+  match should_havoc_if_unknown () with
+  | `ShouldHavoc ->
+      let attrs =
+        BaseAddressAttributes.remove_allocation_attr addr attrs
+        |> BaseAddressAttributes.initialize addr
+      in
+      let attrs =
+        match
+          BaseAddressAttributes.find_opt addr attrs
+          |> Option.bind ~f:Attributes.get_last_lookup_value
+        with
+        | Some (key, first_key, true) ->
+            BaseAddressAttributes.add_one addr
+              (Attribute.LastLookupValue {key; first_key; known_present= false})
+              attrs
+        | _ ->
+            attrs
+      in
+      let heap = havoc_accesses hist addr heap in
+      (heap, attrs)
+  | `ShouldOnlyHavocResources ->
+      let attrs = BaseAddressAttributes.remove_allocation_attr addr attrs in
+      (heap, attrs)
+
+
+let apply_unknown_effect ?(stop_at = AbstractValue.Set.empty) ?(havoc_filter = fun _ _ _ -> true)
+    hist x astate =
+  let x = CanonValue.canon' astate x in
+  (* the addresses in [stop_at] are neither havoc'd nor traversed *)
+  let already_visited =
+    AbstractValue.Set.fold
+      (fun v set -> CanonValue.Set.add (CanonValue.canon' astate v) set)
+      stop_at CanonValue.Set.empty
+  in
   let post = (astate.post :> BaseDomain.t) in
   let heap, attrs =
     GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:(post.heap, post.attrs)
-      ~already_visited:CanonValue.Set.empty
-      ~f:(fun (heap, attrs) addr _edges ->
-        match should_havoc_if_unknown () with
-        | `ShouldHavoc ->
-            let attrs =
-              BaseAddressAttributes.remove_allocation_attr addr attrs
-              |> BaseAddressAttributes.initialize addr
-            in
-            let attrs =
-              match
-                BaseAddressAttributes.find_opt addr attrs
-                |> Option.bind ~f:Attributes.get_last_lookup_value
-              with
-              | Some (key, first_key, true) ->
-                  BaseAddressAttributes.add_one addr
-                    (Attribute.LastLookupValue {key; first_key; known_present= false})
-                    attrs
-              | _ ->
-                  attrs
-            in
-            let heap = havoc_accesses hist addr heap in
-            Continue (heap, attrs)
-        | `ShouldOnlyHavocResources ->
-            let attrs = BaseAddressAttributes.remove_allocation_attr addr attrs in
-            Continue (heap, attrs) )
+      ~already_visited
+      ~f:(fun heap_attrs addr _edges ->
+        Continue (apply_unknown_effect_to_address ~havoc_filter hist astate addr heap_attrs) )
       ~finish:Fn.id
     |> snd
+  in
+  {astate with post= PostDomain.update ~attrs ~heap astate.post}
+
+
+let apply_unknown_effect_on_region hist ~region ~edges ~skip astate =
+  let edges_then =
+    List.fold edges ~init:AbstractValue.Map.empty ~f:(fun map (addr, access, value) ->
+        let addr = downcast (CanonValue.canon' astate addr) in
+        let value = downcast (CanonValue.canon' astate value) in
+        AbstractValue.Map.update addr
+          (fun edges -> Some ((access, value) :: Option.value edges ~default:[]))
+          map )
+  in
+  let havoc_filter addr access (value, _) =
+    (not (skip addr access))
+    && AbstractValue.Map.find_opt addr edges_then
+       |> Option.exists ~f:(fun edges ->
+           List.exists edges ~f:(fun (access', value') ->
+               PulseAccess.equal access access' && AbstractValue.equal value value' ) )
+  in
+  let region =
+    List.fold region ~init:CanonValue.Set.empty ~f:(fun set addr ->
+        CanonValue.Set.add (CanonValue.canon' astate addr) set )
+  in
+  let post = (astate.post :> BaseDomain.t) in
+  let heap, attrs =
+    CanonValue.Set.fold
+      (apply_unknown_effect_to_address ~havoc_filter hist astate)
+      region (post.heap, post.attrs)
   in
   {astate with post= PostDomain.update ~attrs ~heap astate.post}
 
@@ -2927,6 +2988,8 @@ module Summary = struct
   let contains_unknown_values {unknown_values} = unknown_values
 
   let get_skipped_calls {skipped_calls} = skipped_calls
+
+  let get_closure_records {closure_invocations} = closure_invocations.PulseClosureInvocation.records
 
   let is_heap_allocated = is_heap_allocated
 
@@ -3176,6 +3239,72 @@ let add_skipped_calls new_skipped_calls astate =
   if phys_equal skipped_calls astate.skipped_calls then astate else {astate with skipped_calls}
 
 
+let add_closure_record record astate =
+  { astate with
+    closure_invocations= PulseClosureInvocation.add_record record astate.closure_invocations }
+
+
+let add_pending_closure_invocation pending astate =
+  { astate with
+    closure_invocations= PulseClosureInvocation.add_pending pending astate.closure_invocations }
+
+
+let take_pending_closure_invocations astate =
+  if List.is_empty astate.closure_invocations.pending then ([], astate)
+  else
+    let pending, closure_invocations =
+      PulseClosureInvocation.take_pending astate.closure_invocations
+    in
+    (pending, {astate with closure_invocations})
+
+
+let take_held_closures astate =
+  if
+    not
+      (List.exists astate.closure_invocations.records
+         ~f:(fun (record : PulseClosureInvocation.record) ->
+           PulseClosureInvocation.equal_record_kind record.kind Held ) )
+  then ([], astate)
+  else
+    let held, closure_invocations = PulseClosureInvocation.take_held astate.closure_invocations in
+    (held, {astate with closure_invocations})
+
+
+let add_shallow_closure_copy v astate =
+  { astate with
+    closure_invocations= PulseClosureInvocation.add_shallow_copy v astate.closure_invocations }
+
+
+let shallow_closure_copies astate =
+  List.fold astate.closure_invocations.shallow_copies ~init:AbstractValue.Set.empty ~f:(fun set v ->
+      AbstractValue.Set.add (downcast (CanonValue.canon' astate v)) set )
+
+
+let is_closure_given_to_unknown_code astate closure =
+  let canon closure =
+    PulseClosureInvocation.map_closure_values closure ~f:(fun v ->
+        PulseClosureInvocation.Value (downcast (CanonValue.canon' astate v)) )
+  in
+  let closure = canon closure in
+  List.exists astate.closure_invocations.records ~f:(fun (record : PulseClosureInvocation.record) ->
+      PulseClosureInvocation.equal_record_kind record.kind Given
+      && PulseClosureInvocation.equal_closure (canon record.closure) closure )
+
+
+let is_speculative astate = astate.closure_invocations.speculative
+
+let set_speculative astate =
+  if astate.closure_invocations.speculative then astate
+  else
+    { astate with
+      closure_invocations= PulseClosureInvocation.set_speculative astate.closure_invocations }
+
+
+let clear_closure_invocations astate =
+  if PulseClosureInvocation.is_empty astate.closure_invocations then astate
+  else {astate with closure_invocations= PulseClosureInvocation.empty}
+
+
 let declare_unknown_values astate = {astate with unknown_values= true}
 
 let transfer_transitive_info_to_caller callee_pname call_loc summary caller_astate =
@@ -3263,9 +3392,16 @@ let fold_all ?(var_filter = fun _ -> true) ~init ~finish ~f ?f_revisit astate pr
   |> snd
 
 
-let reachable_addresses_from ?edge_filter addresses astate pre_or_post =
+let canon_stop_at astate stop_at =
+  AbstractValue.Set.fold
+    (fun v set -> CanonValue.Set.add (CanonValue.canon' astate v) set)
+    stop_at CanonValue.Set.empty
+
+
+let reachable_addresses_from ?(stop_at = AbstractValue.Set.empty) ?edge_filter addresses astate
+    pre_or_post =
   let edge_filter = Option.map edge_filter ~f:downcast_filter in
-  reachable_addresses_from ?edge_filter
+  reachable_addresses_from ~already_visited:(canon_stop_at astate stop_at) ?edge_filter
     (Seq.map (CanonValue.canon' astate) addresses)
     astate pre_or_post
   |> CanonValue.downcast_set

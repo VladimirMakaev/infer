@@ -325,10 +325,13 @@ let flush_deferred_leaks () =
               |> Option.iter ~f:(fun {leak} -> remember_reported_leak leak) ) )
 
 
+(** set while Pulse computes a hypothetical execution, whose issues are never reported *)
+let silent = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
 let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed ~latent
     ?location_override ?extra_trace ?reachable_from (diagnostic : Diagnostic.t) =
   let open Diagnostic in
-  let is_hidden = is_suppressed && not Config.pulse_report_issues_for_tests in
+  let is_hidden = (is_suppressed && not Config.pulse_report_issues_for_tests) || DLS.get silent in
   (* Which allocation a leak is about is asked only where the answer can be used: a hidden
      diagnostic is dropped on the next line, and reading its chain of calls would be work done
      for nobody. The allocations already reported are not consulted here any more: a leak is held
@@ -529,7 +532,9 @@ let node_at_location proc_desc (loc : Location.t) =
 
 let report_conditional_origin analysis_data
     {ExecutionDomain.origin= {proc_name}; original_diagnostic; is_suppressed} =
-  match Procdesc.load proc_name with
+  match if DLS.get silent then None else Procdesc.load proc_name with
+  | _ when DLS.get silent ->
+      ()
   | Some proc_desc ->
       let err_log = Errlog.empty () in
       let origin_data = InterproceduralAnalysis.for_procedure proc_desc err_log analysis_data in
@@ -550,6 +555,21 @@ let report_conditional_origin analysis_data
   | None ->
       (* A missing origin must not turn a pending error into a silent path. *)
       report analysis_data ~is_suppressed ~latent:false original_diagnostic
+
+
+let silently ~f =
+  let saved_silent = DLS.get silent in
+  let saved_scope = DLS.get reporting_scope in
+  let deferred = DLS.get deferred_leaks in
+  let saved_deferred = !deferred in
+  DLS.set silent true ;
+  DLS.set reporting_scope (Some {specialization= None; pending= []; exposed= false}) ;
+  Fun.protect
+    ~finally:(fun () ->
+      DLS.set silent saved_silent ;
+      DLS.set reporting_scope saved_scope ;
+      deferred := saved_deferred )
+    f
 
 
 let with_specialization analysis_data specialization ~f =

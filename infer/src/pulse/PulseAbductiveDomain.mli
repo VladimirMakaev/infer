@@ -76,7 +76,10 @@ type t = private
   ; loop_invariant_under_inference: loop_invariant_under_inference option
   ; unknown_values: bool  (** did we generate at least one unknown abstract value on this path? *)
   ; skipped_calls: SkippedCalls.t  (** metadata: procedure calls for which no summary was found *)
-  }
+  ; closure_invocations: PulseClosureInvocation.t
+        (** closures given to unknown code: the ones to report to callers, the ones unknown code may
+            have kept for a later call, and the ones whose invocation is to be computed after the
+            current instruction *) }
 
 and loop_invariant_under_inference =
   {header: Procdesc.Node.id; previous_astate_at_header: t list; astate_entry: t option}
@@ -388,14 +391,27 @@ end
 val should_havoc_if_unknown : unit -> [> `ShouldHavoc | `ShouldOnlyHavocResources]
 
 val apply_unknown_effect :
-     ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
+     ?stop_at:AbstractValue.Set.t
+  -> ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
   -> ValueHistory.t
   -> AbstractValue.t
   -> t
   -> t
 (** do as much as possible to assume "the best" happened at that location: deallocate and initialize
     everything reachable from the address, then havoc all the edges starting from the address
-    passing [havoc_filter] (by default everything passes the filter) *)
+    passing [havoc_filter] (by default everything passes the filter). The addresses in [stop_at] are
+    left alone and not traversed. *)
+
+val apply_unknown_effect_on_region :
+     ValueHistory.t
+  -> region:AbstractValue.t list
+  -> edges:(AbstractValue.t * PulseAccess.t * AbstractValue.t) list
+  -> skip:(AbstractValue.t -> PulseAccess.t -> bool)
+  -> t
+  -> t
+(** what [apply_unknown_effect] does to each address of [region], computed earlier: an edge is
+    havoc'd only when it is still one of [edges] and not in [skip], since an edge written since then
+    keeps the value written *)
 
 val transfer_ownership : AbstractValue.t -> t -> t
 (** release this procedure from the obligation to free anything reachable from the address, and do
@@ -454,12 +470,14 @@ val fold_all :
   -> 'final
 
 val reachable_addresses_from :
-     ?edge_filter:(Access.t -> bool)
+     ?stop_at:AbstractValue.Set.t
+  -> ?edge_filter:(Access.t -> bool)
   -> AbstractValue.t Seq.t
   -> t
   -> [`Pre | `Post]
   -> AbstractValue.Set.t
-(** Compute the set of abstract addresses that are reachable from given abstract addresses. *)
+(** Compute the set of abstract addresses that are reachable from given abstract addresses, without
+    going through the addresses in [stop_at], which are not in the result. *)
 
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
@@ -476,6 +494,33 @@ val add_recursive_calls : PulseMutualRecursion.Set.t -> t -> t
 val add_skipped_call : Procname.t -> Trace.t -> t -> t
 
 val add_skipped_calls : SkippedCalls.t -> t -> t
+
+val add_closure_record : PulseClosureInvocation.record -> t -> t
+(** a closure this procedure gave to unknown code, for the callers *)
+
+val add_pending_closure_invocation : PulseClosureInvocation.pending -> t -> t
+(** a closure invocation to compute once the current instruction is executed *)
+
+val take_pending_closure_invocations : t -> PulseClosureInvocation.pending list * t
+
+val take_held_closures : t -> PulseClosureInvocation.record list * t
+(** the closures that unknown code may have kept, which the current unknown call may call *)
+
+val add_shallow_closure_copy : AbstractValue.t -> t -> t
+(** a copy of a closure made before its captures were read *)
+
+val shallow_closure_copies : t -> AbstractValue.Set.t
+
+val clear_closure_invocations : t -> t
+
+val is_speculative : t -> bool
+(** see [PulseClosureInvocation.t] *)
+
+val set_speculative : t -> t
+
+val is_closure_given_to_unknown_code : t -> PulseClosureInvocation.closure -> bool
+(** whether a closure with the same captured values was given to unknown code that has not called it
+    yet *)
 
 val add_missed_captures : Typ.Name.Set.t -> t -> t
 
@@ -619,6 +664,8 @@ module Summary : sig
   val contains_unknown_values : summary -> bool
 
   val get_skipped_calls : summary -> SkippedCalls.t
+
+  val get_closure_records : summary -> PulseClosureInvocation.record list
 
   val is_heap_allocated : summary -> AbstractValue.t -> bool
   (** whether the abstract value provided has edges in the pre or post heap *)

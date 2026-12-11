@@ -19,6 +19,9 @@ val report_if_entry_point : _ InterproceduralAnalysis.t -> Trace.t -> Diagnostic
 val with_specialization :
   _ InterproceduralAnalysis.t -> Specialization.Pulse.t option -> f:(unit -> 'a) -> 'a
 
+val silently : f:(unit -> 'a) -> 'a
+(** run [f] without reporting anything, for an execution that may not happen *)
+
 val register_conditional : ExecutionDomain.conditional_manifest_report -> unit
 
 val has_exposed_context : unit -> bool

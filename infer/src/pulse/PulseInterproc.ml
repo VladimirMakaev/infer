@@ -1277,9 +1277,76 @@ let record_transitive_info {InterproceduralAnalysis.tenv} call_state =
     {call_state with astate}
 
 
-let apply_unknown_effects call_state =
+(** the caller's edges that the callee wrote: their callee values stand, whatever a closure invoked
+    by the callee's unknown callees does to them *)
+let modified_by_callee call_state =
+  let pre_heap = call_state.callee_pre.BaseDomain.heap in
+  UnsafeMemory.fold
+    (fun addr_callee edges_post modified ->
+      let edges_pre =
+        UnsafeMemory.find_opt addr_callee pre_heap |> Option.value ~default:BaseMemory.Edges.empty
+      in
+      match to_caller_value call_state addr_callee with
+      | None ->
+          modified
+      | Some (addr_caller, _) ->
+          UnsafeMemory.Edges.fold edges_post ~init:modified ~f:(fun modified (access, (post, _)) ->
+              let pre = UnsafeMemory.Edges.find_opt access edges_pre |> Option.map ~f:fst in
+              if Option.equal AbstractValue.equal (Some post) pre then modified
+              else (addr_caller, access) :: modified ) )
+    (AbductiveDomain.Summary.get_post call_state.callee_summary).heap []
+
+
+(** The closures a callee gave to unknown code, translated. The ones the unknown code may have
+    called are invoked once the call is executed; the ones it may have kept are kept by the caller,
+    to be called by a later unknown call. A value the caller does not know makes the closure opaque.
+*)
+let record_closure_invocations call_state =
+  let call_state =
+    (* the callee's execution where unknown code called a closure is speculative in the caller *)
+    if AbductiveDomain.is_speculative (call_state.callee_summary :> AbductiveDomain.t) then
+      {call_state with astate= AbductiveDomain.set_speculative call_state.astate}
+    else call_state
+  in
+  match AbductiveDomain.Summary.get_closure_records call_state.callee_summary with
+  | [] ->
+      call_state
+  | records ->
+      let modified = lazy (modified_by_callee call_state) in
+      let astate =
+        List.fold records ~init:call_state.astate
+          ~f:(fun astate ({PulseClosureInvocation.kind; closure; call; location; hist} as record) ->
+            Stats.incr_pulse_closure_records_applied () ;
+            let closure =
+              PulseClosureInvocation.map_closure_values closure ~f:(fun v ->
+                  match to_caller_value call_state v with
+                  | Some (v_caller, _) ->
+                      PulseClosureInvocation.Value v_caller
+                  | None ->
+                      PulseClosureInvocation.Opaque )
+            in
+            match (kind : PulseClosureInvocation.record_kind) with
+            | Invoked ->
+                AbductiveDomain.add_pending_closure_invocation
+                  { PulseClosureInvocation.kind= Translated {closure}
+                  ; call
+                  ; location
+                  ; hist
+                  ; depth= 0
+                  ; modified= Lazy.force modified }
+                  astate
+            | (Held | Given) when PulseClosureInvocation.has_opaque closure ->
+                astate
+            | Held | Given ->
+                AbductiveDomain.add_closure_record {record with closure} astate )
+      in
+      {call_state with astate}
+
+
+let apply_unknown_effects tenv call_state =
   let open IOption.Let_syntax in
   L.d_printfln "Applying unknown effects, call_state before = %a" pp_call_state call_state ;
+  let modified = lazy (modified_by_callee call_state) in
   let is_modified_by_call addr_caller access =
     match to_callee_addr call_state addr_caller with
     | None ->
@@ -1322,17 +1389,74 @@ let apply_unknown_effects call_state =
   let astate =
     BaseAddressAttributes.fold
       (fun addr_callee attrs astate ->
-        (let* _, havoc_hist = Attributes.get_unknown_effect attrs in
+        (let* call, havoc_hist = Attributes.get_unknown_effect attrs in
          let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
          (* NOTE: could be optimized to remember the addresses already visited in case many
             addresses have the [UnknownEffect] attribute and share important parts of the memory
             graph (unlikely) *)
          L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
+         (* the closures of the caller, created or copied by it, that the unknown code reaches:
+            their captures are left out here. Once the call is executed, one execution gets the
+            effect of calling them and another one, where they are not called yet, the effect left
+            out here. A closure of the caller's callers is reached again by them. *)
+         let closures =
+           if Language.curr_language_is Clang then
+             let pre_values =
+               lazy
+                 (AbductiveDomain.reachable_addresses_from
+                    (AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+                       (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+                       astate Seq.empty )
+                    astate `Pre )
+             in
+             PulseOperations.Closures.reachable_closures tenv astate addr_caller ~is_pre:(fun v ->
+                 AbstractValue.Set.mem v (Lazy.force pre_values) )
+           else []
+         in
+         let stop_at = AbstractValue.Set.of_list closures in
+         let reachable_without_closures =
+           lazy
+             (AbductiveDomain.reachable_addresses_from ~stop_at (Seq.return addr_caller) astate
+                `Post )
+         in
+         let usual_effect target =
+           let region =
+             AbstractValue.Set.diff
+               (AbductiveDomain.reachable_addresses_from
+                  ~stop_at:(AbductiveDomain.shallow_closure_copies astate)
+                  (Seq.return target) astate `Post )
+               (Lazy.force reachable_without_closures)
+           in
+           let edges =
+             AbstractValue.Set.fold
+               (fun addr edges ->
+                 AbductiveDomain.Memory.fold_edges addr astate ~init:edges
+                   ~f:(fun edges (access, (dest, _)) -> (addr, access, dest) :: edges ) )
+               region []
+           in
+           { PulseClosureInvocation.mode= `Havoc
+           ; region= AbstractValue.Set.elements region
+           ; edges
+           ; tags= []
+           ; written_to= None }
+         in
+         let usual_effects = List.map closures ~f:(fun target -> (target, usual_effect target)) in
          let astate =
-           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
+           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate ~stop_at
              ~havoc_filter:(fun addr_caller access _ ->
                (* havoc only fields that haven't been havoc'd already during the call *)
                not (is_modified_by_call addr_caller access) )
+         in
+         let astate =
+           List.fold usual_effects ~init:astate ~f:(fun astate (target, usual) ->
+               AbductiveDomain.add_pending_closure_invocation
+                 { PulseClosureInvocation.kind= Invoke {target; usual; aliases= None}
+                 ; call
+                 ; location= call_state.call_location
+                 ; hist= havoc_hist
+                 ; depth= 0
+                 ; modified= Lazy.force modified }
+                 astate )
          in
          L.d_printfln "@]" ;
          astate )
@@ -1473,7 +1597,9 @@ let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
   let r =
-    call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
+    call_state
+    |> apply_unknown_effects analysis_data.InterproceduralAnalysis.tenv
+    |> record_closure_invocations |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
