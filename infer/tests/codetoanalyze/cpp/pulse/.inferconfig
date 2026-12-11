@@ -29,6 +29,13 @@
         { "source_kinds": ["Endpoint"],
           "sink_kinds": ["SimpleSink"] }
       ]
+    },
+    { "short_description": "Untrusted data reaches a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted"],
+          "sanitizer_kinds": ["Validated"],
+          "sink_kinds": ["MemoryApi"] }
+      ]
     }
    ],
   "pulse-taint-sources": [
@@ -87,7 +94,9 @@
       "kinds": ["SimpleSource"],
       "taint_target": "InstanceReference"
     },
-    {"procedure": "makeRequest", "kinds": ["SimpleSource"]}
+    {"procedure": "makeRequest", "kinds": ["SimpleSource"]},
+    {"procedure": "taint_builtins::untrusted_size", "kinds": ["Untrusted"]},
+    {"procedure": "taint_builtins::untrusted_pointer", "kinds": ["Untrusted"]}
   ],
   "pulse-taint-sinks": [
     { "procedure": "__infer_taint_sink",
@@ -123,7 +132,22 @@
       "kinds": ["Simple"],
       "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]
     },
-    {"procedure": "requestSink", "kinds": ["SimpleSink"]}
+    {"procedure": "requestSink", "kinds": ["SimpleSink"]},
+    {
+      "procedure": "malloc",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    },
+    {
+      "procedure": "free",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    },
+    {
+      "procedure": "calloc",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    }
   ],
   "pulse-taint-sanitizers": [
      {
@@ -162,6 +186,11 @@
        "procedure": "sanitize_manipulated",
        "kinds": ["Simple"],
        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]
+     },
+     {
+       "procedure": "taint_builtins::validated_size",
+       "kinds": ["Validated"],
+       "taint_target": "ReturnValue"
      }
   ],
   "pulse-taint-propagators": [

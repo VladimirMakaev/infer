@@ -7,8 +7,24 @@
         }
       ],
       "privacy_effect": "SOME_PRIVACY_EFFECT"
+    },
+    { "short_description": "Untrusted data reaches a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted", "UntrustedFlow"],
+          "sanitizer_kinds": ["Validated"],
+          "sink_kinds": ["MemoryApi", "MemoryApiLog"]
+        }
+      ]
+    },
+    { "short_description": "Untrusted data flows to a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted"],
+          "sink_kinds": ["MemoryApiFlow"]
+        }
+      ]
     }
   ],
+  "pulse-taint-data-flow-kinds": ["MemoryApiFlow", "MemoryApiLog", "UntrustedFlow"],
   "pulse-taint-sources": [
       {"procedure": "int_source", "kinds": ["Simple"]},
       {"procedure": "float_source", "kinds": ["Simple"]},
@@ -18,7 +34,16 @@
         "taint_target": ["ArgumentPositions", [0]]},
       { "procedure": "taint_manipulated",
         "kinds": ["Simple"],
-        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]}
+        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]},
+      {"procedure": "untrusted_size", "kinds": ["Untrusted"]},
+      {"procedure": "untrusted_pointer", "kinds": ["Untrusted"]},
+      {"procedure": "untrusted_flow_size", "kinds": ["UntrustedFlow"]},
+      { "procedure": "read_untrusted_size",
+        "kinds": ["Untrusted"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "mark_untrusted",
+        "kinds": ["Untrusted"],
+        "taint_target": ["ArgumentPositions", [0]]}
   ],
   "pulse-taint-sinks": [
       {"procedure": "sink_int", "kinds": ["Simple"]},
@@ -27,12 +52,33 @@
       { "procedure": "sink_manipulated",
         "kinds": ["Simple"],
         "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]},
-      {"procedure": "sink_log", "kinds": ["Logger"]}
+      {"procedure": "sink_log", "kinds": ["Logger"]},
+      { "procedure": "malloc",
+        "kinds": ["MemoryApi", "MemoryApiFlow"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "free",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "calloc",
+        "kinds": ["MemoryApi", "MemoryApiFlow"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "memcpy",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [2]]},
+      { "procedure": "log_size",
+        "kinds": ["MemoryApiLog"],
+        "taint_target": ["ArgumentPositions", [0]]}
   ],
   "pulse-taint-sanitizers": [
       { "procedure": "sanitize_manipulated",
         "kinds": ["Simple"],
-        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]}
+        "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]},
+      { "procedure": "validated_size",
+        "kinds": ["Validated"],
+        "taint_target": "ReturnValue"},
+      { "procedure": "approve_size",
+        "kinds": ["Validated"],
+        "taint_target": ["ArgumentPositions", [0]]}
   ],
   "pulse-taint-propagators": [
       { "procedure": "propagate_to_manipulated",

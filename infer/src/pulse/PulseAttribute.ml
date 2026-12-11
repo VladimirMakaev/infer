@@ -96,6 +96,16 @@ module Attribute = struct
         (Trace.pp ~pp_immediate:(fun fmt -> TaintItem.pp_value_tuple_debug fmt sink))
         trace
         (time :> int)
+
+
+    let prefer_non_builtin ~pick sink1 sink2 =
+      match (TaintItem.is_on_builtin sink1.sink, TaintItem.is_on_builtin sink2.sink) with
+      | false, true ->
+          sink1
+      | true, false ->
+          sink2
+      | _ ->
+          pick sink1 sink2
   end
 
   module TaintSinkMap = PrettyPrintable.MakePPMap (TaintConfig.Kind)
@@ -1116,11 +1126,15 @@ module Attributes = struct
           if TaintSinkMap.is_empty new_sinks then attrs
           else
             (* If we find the same kind twice we keep the sink for which compare_value_tuple
-               is smaller. In particular we want to keep whichever one is Basic. *)
+               is smaller. In particular we want to keep whichever one is Basic. A sink on a
+               builtin never replaces another one, though. *)
             let sinks = get_must_not_be_tainted attrs in
-            let aux _kind (sink1 : TaintSink.t) (sink2 : TaintSink.t) =
-              if TaintItem.compare_value_tuple sink1.sink sink2.sink < 0 then Some sink1
-              else Some sink2
+            let aux _kind sink1 sink2 =
+              Some
+                (TaintSink.prefer_non_builtin sink1 sink2 ~pick:(fun sink1 sink2 ->
+                     if TaintItem.compare_value_tuple sink1.TaintSink.sink sink2.TaintSink.sink < 0
+                     then sink1
+                     else sink2 ) )
             in
             update (MustNotBeTainted (TaintSinkMap.union aux new_sinks sinks)) attrs
       | FailureOutcome new_origins ->

@@ -380,7 +380,12 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | MustBeValid _, MustBeValid _ ->
       (* TODO: join must_be_valid_reason *) Some attr1
   | MustNotBeTainted sinks1, MustNotBeTainted sinks2 ->
-      let sinks = Attribute.TaintSinkMap.union (fun _ sink1 _sink2 -> Some sink1) sinks1 sinks2 in
+      let sinks =
+        Attribute.TaintSinkMap.union
+          (fun _ sink1 sink2 ->
+            Some (Attribute.TaintSink.prefer_non_builtin sink1 sink2 ~pick:(fun sink1 _ -> sink1)) )
+          sinks1 sinks2
+      in
       Some (MustNotBeTainted sinks)
   | PropagateTaintFrom (reason1, taint_in1), PropagateTaintFrom (_reason2, taint_in2) ->
       (* TODO: merge reasons? or allow the attribute to have several reasons and their associated

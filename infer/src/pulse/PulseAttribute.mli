@@ -58,6 +58,11 @@ module TaintedSet : PrettyPrintable.PPSet with type elt = Tainted.t
 module TaintSink : sig
   type t = {sink: TaintItem.value_tuple; time: Timestamp.t; trace: Trace.t}
   [@@deriving compare, equal]
+
+  val prefer_non_builtin : pick:(t -> t -> t) -> t -> t -> t
+  (** Of two sinks of the same kind on one value, the one to keep: a sink on any other procedure
+      wins over a sink on one of Infer's builtins (e.g. [malloc]), so that sinks on builtins only
+      add findings; otherwise [pick] decides. *)
 end
 
 module TaintSinkMap : PrettyPrintable.PPMap with type key = TaintConfig.Kind.t

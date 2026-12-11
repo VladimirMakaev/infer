@@ -120,15 +120,22 @@ let is_set_field_origin {value_tuple} =
   is_set_field value_tuple
 
 
-let value_of_taint {value_tuple} =
-  let rec value_of value_tuple =
-    match value_tuple with
-    | Basic {value} ->
-        value
-    | FieldOf {value_tuple} | PointedToBy {value_tuple} ->
-        value_of value_tuple
-  in
-  value_of value_tuple
+let rec value_of_value_tuple value_tuple =
+  match value_tuple with
+  | Basic {value} ->
+      value
+  | FieldOf {value_tuple} | PointedToBy {value_tuple} ->
+      value_of_value_tuple value_tuple
+
+
+let value_of_taint {value_tuple} = value_of_value_tuple value_tuple
+
+let is_on_builtin value_tuple =
+  match value_of_value_tuple value_tuple with
+  | TaintProcedure proc_name ->
+      BuiltinDecl.is_declared proc_name
+  | TaintBlockPassedTo _ | TaintField _ ->
+      false
 
 
 let field_of_origin {value_tuple; kinds} fieldname =
