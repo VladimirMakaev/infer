@@ -354,6 +354,12 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | MustBeFreeable of Timestamp.t * Trace.t * Trace.t
+      (* [v -> MustBeFreeable (t, release, destruction)]: this procedure destroyed the object at
+         [v] in place (the second trace) and then gave its storage back with [free] (the first),
+         which is only valid in storage [free] may take back. Where that storage comes from is
+         the caller's to say, so the caller checks it. Pre-only; appended to preserve existing
+         ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -415,6 +421,8 @@ module Attribute = struct
   let csharp_resource_released_rank = Variants.csharpresourcereleased.rank
 
   let must_be_awaited_rank = Variants.mustbeawaited.rank
+
+  let must_be_freeable_rank = Variants.mustbefreeable.rank
 
   let must_be_initialized_rank = Variants.mustbeinitialized.rank
 
@@ -524,6 +532,13 @@ module Attribute = struct
           first_key known_present
     | MustBeAwaited ->
         F.fprintf f "MustBeAwaited"
+    | MustBeFreeable (timestamp, release, destruction) ->
+        F.fprintf f "MustBeFreeable(@[@[%a@],@;@[%a@],@;t=%d@])"
+          (Trace.pp ~pp_immediate:(pp_string_if_debug "released"))
+          release
+          (Trace.pp ~pp_immediate:(pp_string_if_debug "destroyed"))
+          destruction
+          (timestamp :> int)
     | MustBeInitialized (timestamp, trace) ->
         F.fprintf f "MustBeInitialized(@[@[%a@],@;t=%d@])"
           (Trace.pp ~pp_immediate:(pp_string_if_debug "read"))
@@ -598,6 +613,7 @@ module Attribute = struct
   let is_suitable_for_pre = function
     | DictReadConstKeys _
     | MustBeAwaited
+    | MustBeFreeable _
     | MustBeNonNull _
     | MustBeValid _
     | MustBeInitialized _
@@ -658,6 +674,7 @@ module Attribute = struct
     | DictReadConstKeys _
     | Invalid (ComparedToNullInThisProcedure _, _)
     | MustBeAwaited
+    | MustBeFreeable _
     | MustBeInitialized _
     | MustBeNonNull _
     | MustNotBeTainted _
@@ -750,6 +767,7 @@ module Attribute = struct
     | GlobalInitializerCalled
     | HackConstinitCalled
     | MustBeAwaited
+    | MustBeFreeable _
     | MustBeInitialized _
     | MustBeNonNull _
     | MustBeValid _
@@ -810,6 +828,8 @@ module Attribute = struct
         InReportedRetainCycle
     | Invalid (invalidation, trace) ->
         Invalid (invalidation, add_call_to_trace trace)
+    | MustBeFreeable (_timestamp, release, destruction) ->
+        MustBeFreeable (timestamp, add_call_to_trace release, add_call_to_trace destruction)
     | MustBeNonNull (_timestamp, trace, callee, position) ->
         MustBeNonNull (timestamp, add_call_to_trace trace, callee, position)
     | MustBeValid (_timestamp, trace, reason) ->
@@ -1017,6 +1037,7 @@ module Attribute = struct
       | LastLookup _
       | LastLookupValue _
       | MustBeAwaited
+      | MustBeFreeable _
       | MustBeInitialized _
       | MustBeNonNull _
       | MustBeValid _
@@ -1132,6 +1153,18 @@ module Attributes = struct
           add (update (StdVectorCapacity None) attrs) value
       | Invalid (OptionalEmpty, _) | WrittenTo _ | StdVectorCapacity _ ->
           update value attrs
+      | Invalid (CFree, _) -> (
+        (* freeing the storage of an object destroyed in place ends more than its lifetime: the
+           storage is gone too. Only one invalidation is kept per address and the first one wins,
+           so without this the block would still read as destroyed in place: a second [free] would
+           pass as a release of storage that is still there, placement new could reuse it, and the
+           allocation would read as never freed. Never the reverse: an object destroyed in freed
+           storage leaves it freed. One lookup decides all three cases. *)
+        match find_rank attrs invalid_rank with
+        | None | Some (Invalid (CppDestructedInPlace, _)) ->
+            update value attrs
+        | Some _ ->
+            attrs )
       | MustBeValid (_, _, Some Invalidation.FileDescriptorRelease)
         when Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
                | MustBeValid (_, _, Some Invalidation.FileDescriptorUse) ->
@@ -1143,7 +1176,7 @@ module Attributes = struct
       | MustBeValid (_, _, reason)
         when Invalidation.is_relevant_for_every_invalidation reason
              && Option.exists (find_rank attrs must_be_valid_rank) ~f:(function
-               | MustBeValid (_, _, Some Invalidation.CppStorageOnly) ->
+               | MustBeValid (_, _, Some (Invalidation.CppStorageOnly | CppStorageReleased)) ->
                    true
                | _ ->
                    false ) ->
@@ -1401,6 +1434,11 @@ module Attributes = struct
   let get_must_be_initialized =
     get_by_rank Attribute.must_be_initialized_rank ~dest:(function[@warning "-partial-match"]
         | MustBeInitialized (timestamp, trace) -> (timestamp, trace) )
+
+
+  let get_must_be_freeable =
+    get_by_rank Attribute.must_be_freeable_rank ~dest:(function[@warning "-partial-match"]
+        | MustBeFreeable (timestamp, release, destruction) -> (timestamp, release, destruction) )
 
 
   let get_static_type =

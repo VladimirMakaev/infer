@@ -156,6 +156,10 @@ type must_be_valid_reason =
           [void *] such as [memcpy]'s destination. Null and freed storage still fail it; an occupant
           destroyed in place does not, because leaving that behind is what placement new, and
           overwriting the storage, are for. *)
+  | CppStorageReleased
+      (** giving the storage back with [free]: as [CppStorageOnly], an occupant destroyed in place
+          is tolerated, but only in storage [free] may take back, which a caller checks of its own
+          storage when it applies the requirement *)
 [@@deriving compare, equal, yojson_of]
 
 val is_file_descriptor_reason : must_be_valid_reason -> bool

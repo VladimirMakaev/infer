@@ -328,6 +328,8 @@ let add_tainted address tainted memory = add_one address (Tainted tainted) memor
 
 let get_must_be_initialized = get_attribute Attributes.get_must_be_initialized
 
+let get_must_be_freeable = get_attribute Attributes.get_must_be_freeable
+
 let get_written_to = get_attribute Attributes.get_written_to
 
 let get_returned_from_unknown = get_attribute Attributes.get_returned_from_unknown
@@ -540,6 +542,8 @@ module type S = sig
   val get_returned_from_unknown : key -> t -> AbstractValue.t list option
 
   val get_must_be_initialized : key -> t -> (Timestamp.t * Trace.t) option
+
+  val get_must_be_freeable : key -> t -> (Timestamp.t * Trace.t * Trace.t) option
 
   val add_dict_contain_const_keys : key -> t -> t
 

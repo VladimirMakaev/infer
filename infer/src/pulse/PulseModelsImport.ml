@@ -419,8 +419,49 @@ module Basic = struct
       in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
+      let must_be_valid_reason, destruction =
+        (* [free] gives back storage and needs only the storage to be there: ending the lifetime
+           of its occupant first with [p->~T()] is how placement-new storage is released. That
+           holds only in storage [free] may take back, so an occupant destroyed in place is excused
+           only there, and the storage of a caller is checked by the caller. The [CFree] it records
+           supersedes that end of lifetime (see [Attributes.add]), so a second release still
+           fails. A delete-expression runs the destructor again and keeps needing a live object. *)
+        match (operation, invalidation) with
+        | `Free, Invalidation.CFree -> (
+            let destructed_in_place =
+              AddressAttributes.find_opt `Post deleted_addr astate
+              |> Option.bind ~f:Attributes.get_invalid
+              |> Option.bind ~f:(fun (invalidation, trace) ->
+                  Option.some_if
+                    (Invalidation.equal invalidation Invalidation.CppDestructedInPlace)
+                    trace )
+            in
+            match destructed_in_place with
+            | None ->
+                (Some Invalidation.CppStorageReleased, None)
+            | Some destruction when PulseOperations.may_free_release_storage astate deleted_addr ->
+                (Some Invalidation.CppStorageReleased, Some destruction)
+            | Some _ ->
+                (None, None) )
+        | (`Free | `Delete), _ ->
+            (None, None)
+      in
       let<**> astate =
-        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+        Sat
+          (PulseOperations.check_addr_access path ?must_be_valid_reason NoAccess location
+             deleted_access astate )
+      in
+      let astate =
+        (* the object was destroyed in place here and its storage is now released, which holds
+           only in storage [free] may take back: storage from the precondition is the caller's to
+           check, so it is told *)
+        Option.value_map destruction ~default:astate ~f:(fun destruction ->
+            AddressAttributes.abduce_one deleted_addr
+              (Attribute.MustBeFreeable
+                 ( path.PathContext.timestamp
+                 , Trace.Immediate {location; history= deleted_hist}
+                 , destruction ) )
+              astate )
       in
       let astates, non_disj =
         match operation with

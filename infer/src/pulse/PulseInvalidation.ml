@@ -298,10 +298,16 @@ type must_be_valid_reason =
   | FileDescriptorUse
   | FileDescriptorRelease
   | CppStorageOnly
-      (** the access only needs the STORAGE to be there, not a live object in it: it is the new
-          occupant's own initialisation, reached after a lifetime began here. Null and freed storage
-          still fail it; an occupant destroyed in place does not, because leaving that behind is
-          what placement new is for. *)
+      (** the access only needs the STORAGE to be there, not a live object in it: the new occupant's
+          own initialisation, reached after a lifetime began here, or a byte-wise write through a
+          [void *] such as [memcpy]'s destination. Null and freed storage still fail it; an occupant
+          destroyed in place does not, because leaving that behind is what placement new, and
+          overwriting the storage, are for. *)
+  | CppStorageReleased
+      (** giving the storage back with [free]: as [CppStorageOnly], an occupant destroyed in place
+          is tolerated, but only in storage [free] may take back, which a caller checks of its own
+          storage when it applies the requirement. Last, so that the other reasons keep their tags.
+      *)
 [@@deriving compare, equal, yojson_of]
 
 let is_file_descriptor_reason = function
@@ -309,6 +315,7 @@ let is_file_descriptor_reason = function
       true
   | BlockCall
   | CppStorageOnly
+  | CppStorageReleased
   | InsertionIntoCollectionKey
   | InsertionIntoCollectionValue
   | SelfOfNonPODReturnMethod _
@@ -327,7 +334,7 @@ let is_relevant_for_every_invalidation = function
       | SelfOfNonPODReturnMethod _
       | NullArgumentWhereNonNullExpected _ ) ->
       true
-  | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly) ->
+  | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly | CppStorageReleased) ->
       false
 
 
@@ -354,10 +361,10 @@ let is_relevant_for_reason must_be_valid_reason invalidation =
     | StdContainer _
     | CppMap _ ->
         false )
-  | Some CppStorageOnly ->
+  | Some (CppStorageOnly | CppStorageReleased) ->
       (* only an occupant destroyed in place is tolerated: the storage outlives it by definition.
          Everything else -- null, freed, deleted, out of scope -- means the storage itself is not
-         there to build in, which is a real bug at the placement new. *)
+         there to build in or give back, which is a real bug at the placement new or the free. *)
       not (equal invalidation CppDestructedInPlace)
   | Some
       ( BlockCall
@@ -388,6 +395,8 @@ let pp_must_be_valid_reason f = function
       F.fprintf f "FileDescriptorRelease"
   | Some CppStorageOnly ->
       F.fprintf f "CppStorageOnly"
+  | Some CppStorageReleased ->
+      F.fprintf f "CppStorageReleased"
 
 
 let issue_type_of_cause ~latent invalidation must_be_valid_reason =
@@ -398,7 +407,8 @@ let issue_type_of_cause ~latent invalidation must_be_valid_reason =
       IssueType.compared_to_null_and_dereferenced
   | ConstantDereference i when IntLit.iszero i -> (
     match must_be_valid_reason with
-    | None | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly) ->
+    | None | Some (FileDescriptorUse | FileDescriptorRelease | CppStorageOnly | CppStorageReleased)
+      ->
         IssueType.nullptr_dereference ~latent
     | Some BlockCall ->
         IssueType.nil_block_call ~latent

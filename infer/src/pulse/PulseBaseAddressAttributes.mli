@@ -93,6 +93,8 @@ module type S = sig
 
   val get_must_be_initialized : key -> t -> (Timestamp.t * Trace.t) option
 
+  val get_must_be_freeable : key -> t -> (Timestamp.t * Trace.t * Trace.t) option
+
   val add_dict_contain_const_keys : key -> t -> t
 
   val remove_dict_contain_const_keys : key -> t -> t

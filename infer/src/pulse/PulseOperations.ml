@@ -150,6 +150,57 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
       Ok astate
 
 
+(* the storage of a local variable of this procedure: its address, or a place inside it reached
+   through fields and array elements. A local that is no longer live has left the stack, but its
+   address stays marked as the address of a stack variable. *)
+let is_in_local_storage astate address =
+  AbductiveDomain.is_address_of_local astate address
+  || Option.is_some (AddressAttributes.get_address_of_stack_variable address astate)
+  ||
+  let live_local_addresses =
+    Stack.fold
+      (fun var vo addresses ->
+        if Var.is_pvar var && AbductiveDomain.is_local var astate then
+          Seq.cons (ValueOrigin.value vo) addresses
+        else addresses )
+      astate Seq.empty
+  in
+  let local_addresses =
+    BaseAddressAttributes.fold
+      (fun address attrs addresses ->
+        if Option.is_some (Attributes.get_address_of_stack_variable attrs) then
+          Seq.cons (CanonValue.downcast address) addresses
+        else addresses )
+      (astate.AbductiveDomain.post :> BaseDomain.t).attrs live_local_addresses
+  in
+  AbductiveDomain.reachable_addresses_from
+    ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+    local_addresses astate `Post
+  |> AbstractValue.Set.exists (AbductiveDomain.is_known_equal astate address)
+
+
+let may_free_release_storage astate address =
+  match AddressAttributes.get_allocation_attr address astate with
+  | Some ((CMalloc | CustomMalloc _ | CRealloc | CustomRealloc _), _) ->
+      true
+  | Some
+      ( ( CppNew
+        | CppNewArray
+        | JavaResource _
+        | CSharpResource _
+        | ObjCAlloc
+        | SwiftAlloc
+        | HackBuilderResource _
+        | Awaitable
+        | FileDescriptor _ )
+      , _ ) ->
+      false
+  | None ->
+      not
+        ( AbductiveDomain.is_derived_from_another_address astate address
+        || is_in_local_storage astate address )
+
+
 let check_non_null path location callee position (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
   AddressAttributes.check_non_null path access_trace callee position address astate

@@ -29,6 +29,14 @@ val check_addr_access :
     constant address, which is how a device register is legitimately addressed. A null dereference
     still reports. *)
 
+val may_free_release_storage : t -> AbstractValue.t -> bool
+(** whether [free] may take back the storage at [address], as far as this procedure can tell: it may
+    not when the storage provably is not [free]'s to take -- allocated by anything but the malloc
+    family, the storage of a local variable, or an address computed from another one, inside
+    whatever that one points into. Storage of an origin this procedure cannot see is assumed to be
+    [free]'s, as the program that frees it does; for a value of the precondition the caller asks
+    again of its own storage. *)
+
 val check_non_null :
      PathContext.t
   -> Location.t

@@ -1710,6 +1710,7 @@ let is_address_requirement (reason : Invalidation.must_be_valid_reason option) =
   | Some
       ( BlockCall
       | CppStorageOnly
+      | CppStorageReleased
       | InsertionIntoCollectionKey
       | InsertionIntoCollectionValue
       | SelfOfNonPODReturnMethod _
@@ -1748,6 +1749,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | Invalid _
   | LastLookup _
   | MustBeAwaited
+  | MustBeFreeable _
   | MustBeInitialized _
   | MustBeNonNull _
   | MustBeValid _

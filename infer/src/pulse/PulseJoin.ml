@@ -262,6 +262,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | HackBuilder _
   | Invalid _
   | MustBeAwaited
+  | MustBeFreeable _
   | MustBeInitialized _
   | MustBeNonNull _
   | MustBeValid _
@@ -375,6 +376,9 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
           None )
   | MustBeInitialized _, MustBeInitialized _ ->
       (* doesn't really matter which branch is doing the reading for now *) Some attr1
+  | MustBeFreeable _, MustBeFreeable _ ->
+      (* both branches release the storage after destroying the object: either one says so *)
+      Some attr1
   | MustBeNonNull _, MustBeNonNull _ ->
       (* arbitrary, doesn't matter much which side *) Some attr1
   | MustBeValid _, MustBeValid _ ->

@@ -260,6 +260,12 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | MustBeFreeable of Timestamp.t * Trace.t * Trace.t
+      (** [MustBeFreeable (t, release, destruction)]: this procedure destroyed the object at this
+          address in place ([destruction]) and then gave its storage back with [free] ([release]),
+          which is only valid in storage [free] may take back. Where the storage comes from is the
+          caller's to say, so the caller checks it. Pre-only. Appended to preserve existing ranks.
+      *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -393,6 +399,8 @@ module Attributes : sig
   val remove_must_be_initialized : t -> t
 
   val get_must_be_initialized : t -> (Timestamp.t * Trace.t) option
+
+  val get_must_be_freeable : t -> (Timestamp.t * Trace.t * Trace.t) option
 
   val get_unreachable_at : t -> Location.t option
 

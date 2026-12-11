@@ -1549,6 +1549,16 @@ let decompile_invalid_address ~source_actuals call_state astate ~addr_pre ~addr_
         Decompiler.find addr_caller astate )
 
 
+(** the object at the caller's address was destroyed in place, in storage [free] may not take back:
+    a release of it with [free] is not excused *)
+let is_destroyed_in_unfreeable_storage astate addr_caller =
+  AddressAttributes.find_opt `Post addr_caller astate
+  |> Option.bind ~f:Attributes.get_invalid
+  |> Option.exists ~f:(fun (invalidation, _) ->
+      Invalidation.equal invalidation Invalidation.CppDestructedInPlace )
+  && not (PulseOperations.may_free_release_storage astate addr_caller)
+
+
 let check_all_valid path ~source_actuals call_state =
   (* collect all the checks to perform then do each check in timestamp order to make sure we report
      the first issue if any *)
@@ -1577,6 +1587,13 @@ let check_all_valid path ~source_actuals call_state =
           | Some must_be_non_null_data ->
               (addr_pre, addr_hist_caller, `MustBeNonNull must_be_non_null_data) :: to_check
         in
+        let to_check =
+          match UnsafeAttributes.get_must_be_freeable addr_pre pre.BaseDomain.attrs with
+          | None ->
+              to_check
+          | Some must_be_freeable_data ->
+              (addr_pre, addr_hist_caller, `MustBeFreeable must_be_freeable_data) :: to_check
+        in
         match UnsafeAttributes.get_must_be_initialized addr_pre pre.BaseDomain.attrs with
         | None ->
             to_check
@@ -1587,6 +1604,7 @@ let check_all_valid path ~source_actuals call_state =
   let timestamp_of_check = function
     | `MustBeValid (timestamp, _, _)
     | `MustBeNonNull (timestamp, _, _, _)
+    | `MustBeFreeable (timestamp, _, _)
     | `MustBeInitialized (timestamp, _) ->
         timestamp
     | `MustBeAwaited ->
@@ -1621,11 +1639,15 @@ let check_all_valid path ~source_actuals call_state =
           (* a file descriptor passed by the caller, e.g. the constant [STDIN_FILENO], must not be
              checked as a pointer, neither here nor in the callers of the caller. A requirement
              the callee recorded as storage-only has to keep saying so too, or the caller that
-             destroyed the previous occupant -- the one placement new exists for -- fails it. *)
+             destroyed the previous occupant -- the one placement new exists for -- fails it.
+             When the callee recorded it by releasing the storage with [free], that excuse holds
+             only in storage [free] may take back, which only the caller can tell. *)
           let caller_must_be_valid_reason =
             Option.filter must_be_valid_reason ~f:(fun reason ->
                 Invalidation.is_file_descriptor_reason reason
-                || Invalidation.equal_must_be_valid_reason reason CppStorageOnly )
+                || Invalidation.equal_must_be_valid_reason reason CppStorageOnly
+                || Invalidation.equal_must_be_valid_reason reason CppStorageReleased
+                   && not (is_destroyed_in_unfreeable_storage astate addr_caller) )
           in
           AddressAttributes.check_valid path ?must_be_valid_reason:caller_must_be_valid_reason
             access_trace addr_caller astate
@@ -1645,6 +1667,33 @@ let check_all_valid path ~source_actuals call_state =
                           call_state.astate.AbductiveDomain.unknown_values
                       ; must_be_valid_reason }
                 ; astate } )
+      | `MustBeFreeable (_timestamp, release, destruction) ->
+          (* the callee destroyed the object in place and released its storage with [free]. In a
+             malloc-family block that is fine, and storage from our own precondition is our
+             caller's to judge; any other storage was not [free]'s to take *)
+          let release = mk_access_trace release in
+          let destruction = mk_access_trace destruction in
+          if PulseOperations.may_free_release_storage astate addr_caller then
+            Ok
+              (AddressAttributes.abduce_one addr_caller
+                 (Attribute.MustBeFreeable (path.PathContext.timestamp, release, destruction))
+                 astate )
+          else
+            Error
+              (AccessResult.ReportableError
+                 { diagnostic=
+                     AccessToInvalidAddress
+                       { calling_context= []
+                       ; invalid_address=
+                           decompile_invalid_address ~source_actuals call_state astate ~addr_pre
+                             ~addr_caller ~hist_caller
+                       ; invalidation= Invalidation.CppDestructedInPlace
+                       ; invalidation_trace= destruction
+                       ; access_trace= release
+                       ; may_depend_on_an_unknown_value=
+                           call_state.astate.AbductiveDomain.unknown_values
+                       ; must_be_valid_reason= None }
+                 ; astate } )
       | `MustBeNonNull (_timestamp, callee_access_trace, callee, position) ->
           let access_trace = mk_access_trace callee_access_trace in
           AddressAttributes.check_non_null path access_trace callee position addr_caller astate
