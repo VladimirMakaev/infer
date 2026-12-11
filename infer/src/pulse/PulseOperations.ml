@@ -238,6 +238,8 @@ module ModeledField = struct
     Fieldname.make pulse_model_type "__infer_model_string_contents_unknown"
 
 
+  let map_pair_handouts = Fieldname.make pulse_model_type "__infer_map_pair_handouts"
+
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"

@@ -205,6 +205,8 @@ type map_function =
   | EmplaceHint
   | OperatorBracket
   | Destructor
+  (* last, so that no constructor above it is renumbered in a serialised invalidation *)
+  | Erase
 [@@deriving compare, equal, yojson_of]
 
 let pp_map_type f = function
@@ -241,6 +243,8 @@ let pp_map_function f = function
       F.fprintf f "emplace_hint"
   | OperatorBracket ->
       F.fprintf f "operator[]"
+  | Erase ->
+      F.fprintf f "erase"
 
 
 (** the kind of view an out-of-bounds address was derived from; they report separately because the

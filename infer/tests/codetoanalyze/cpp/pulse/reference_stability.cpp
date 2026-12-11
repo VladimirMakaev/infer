@@ -1261,8 +1261,8 @@ int move_unknown_witness_bad(Map& map, int key) {
   touch_ref(moved, key);
   return ref;
 }
-// Erase is an existing unsupported invalidation, separate from the lookup
-// witness.
+// Erase is modelled only with folly's allocator parameter, which this skeleton
+// lacks (see f14_erase.cpp).
 int FN_erase_reference_bad(Map& map, int key) {
   int& ref = map[key];
   map.erase(key);

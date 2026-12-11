@@ -224,6 +224,18 @@ module Call : sig
        one_arg
   (** Captures one arg of the given type *)
 
+  val capt_arg_of_typ_such_that :
+       ('context, unit, _, 'arg_payload) name_matcher
+    -> f:(Typ.t -> bool)
+    -> ( 'context
+       , 'arg_payload FuncArg.t
+       , 'wrapped_arg
+       , 'wrapped_arg -> 'f
+       , 'f
+       , 'arg_payload )
+       one_arg
+  (** Captures one arg of the given type for which [f] holds *)
+
   val capt_arg_of_typ_exists :
        ('context, unit, _, 'arg_payload) name_matcher list
     -> ( 'context

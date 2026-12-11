@@ -92,6 +92,7 @@ type map_function =
   | EmplaceHint
   | OperatorBracket
   | Destructor
+  | Erase
 [@@deriving compare, equal, yojson_of]
 
 val pp_map_type : F.formatter -> map_type -> unit

@@ -23,7 +23,9 @@ template <class Key, class Value> struct F14BasicMap {
   ValueContainerIterator<std::pair<const Key, Value>> find(const Key&);
   void clear();
   void rehash(unsigned);
-  void erase(ValueContainerIterator<std::pair<const Key, Value>>);
+  ValueContainerIterator<std::pair<const Key, Value>> erase(
+      ValueContainerIterator<std::pair<const Key, Value>>);
+  unsigned long erase(const Key&);
 };
 } // namespace detail
 } // namespace f14
@@ -178,4 +180,52 @@ struct NonOwner {
 void FN_nonowner_pointee_leak_bad() {
   folly::F14FastMap<int, NonOwner> map;
   map[1].pointer = new int(7);
+}
+
+// Erasing an owning entry runs its destructor, which the erase model does not
+// represent: these maps keep the analysis of the erase call.
+void erase_owned_named_key_ok() {
+  folly::F14ValueMap<int, std::unique_ptr<int>> map;
+  int key = 1;
+  map[key].reset(new int(7));
+  map.erase(key);
+}
+
+void erase_owned_iterator_ok() {
+  folly::F14ValueMap<int, std::unique_ptr<int>> map;
+  map[1].reset(new int(7));
+  map.erase(map.begin());
+}
+
+void erase_owned_literal_key_ok() {
+  folly::F14ValueMap<int, std::unique_ptr<int>> map;
+  map[1].reset(new int(7));
+  map.erase(1);
+}
+
+void erase_other_key_owned_survives_ok() {
+  folly::F14ValueMap<int, std::unique_ptr<int>> map;
+  map[1].reset(new int(7));
+  map.erase(2);
+}
+
+struct DeletingOwner {
+  int* pointer = nullptr;
+  ~DeletingOwner() { delete pointer; }
+};
+
+void erase_deleting_owner_ok() {
+  folly::F14ValueMap<int, DeletingOwner> map;
+  int key = 1;
+  map[key].pointer = new int(7);
+  map.erase(key);
+}
+
+// Arithmetic entries and the default allocator: erase is modelled.
+int erase_arithmetic_iterator_bad() {
+  folly::F14ValueMap<int, int> map;
+  map[1] = 7;
+  auto iterator = map.begin();
+  map.erase(iterator);
+  return iterator->second;
 }

@@ -961,6 +961,12 @@ module Call = struct
 
   let capt_arg_of_typ m = {one_arg_matcher= match_typ (m <...>! ()); capture= capture_arg}
 
+  let capt_arg_of_typ_such_that m ~f =
+    let {match_arg} = match_typ (m <...>! ()) in
+    let match_arg context arg = match_arg context arg && f (FuncArg.typ arg) in
+    {one_arg_matcher= {match_arg}; capture= capture_arg}
+
+
   let capt_arg_of_typ_exists m =
     {one_arg_matcher= match_typ_exists (List.map m ~f:(fun m -> m <...>! ())); capture= capture_arg}
 

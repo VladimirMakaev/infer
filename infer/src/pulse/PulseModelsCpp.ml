@@ -4179,6 +4179,165 @@ module GenericMapCollection = struct
     Fieldname.make PulseOperations.pulse_model_type "__infer_map_lookup_present"
 
 
+  (* Every element handed out since the map's last reset shares the pair cell of [pair_field]. That
+     cell keeps a bookkeeping cell, reached through [ModeledField.map_pair_handouts] so that updating
+     it is not a modification of the map, whose contents say what was handed out of the pair:
+     [handouts_none] before any handout, [handouts_key] when every handout was a lookup of the key
+     in [handout_key_field], [handouts_one] after one handout of an unknown element (an iterator
+     from [begin] or an insertion), and anything else for several: [handouts_mixed], or a value of
+     the caller or of an unknown call. Erase invalidates the whole pair cell, so what was handed out
+     of it, only when every handout named the erased element. Each iterator handout also carries its
+     own token, which its copies share and an erase of it invalidates. All of this is kept only for
+     the maps whose erase is modelled, see [tracks_handouts]. *)
+  let handouts_access = Access.FieldAccess PulseOperations.ModeledField.map_pair_handouts
+
+  let iterator_token_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_map_iterator_token"
+
+
+  let iterator_token_access = Access.FieldAccess iterator_token_field
+
+  (* A key is identified by the cell holding it, unchanged: the address in [handout_key_field] and
+     the value, with its history, that the cell held, in [handout_key_value_field]. Equal values do
+     not prove equal keys: Pulse evaluates an integral cast of a non-constant value as the
+     identity, so a key narrowed to a smaller type shares the value of the original. *)
+  let handout_key_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_pair_key"
+
+  let handout_key_value_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_map_pair_key_value"
+
+
+  let handouts_none = 0
+
+  let handouts_key = 1
+
+  let handouts_one = 2
+
+  let handouts_mixed = 3
+
+  (* bookkeeping reads and writes: no access check and no [WrittenTo], as the program does neither *)
+  let read_edge_dsl cell edge : PulseModelsDSL.aval PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    exec_operation (fun astate ->
+        let astate, value = Memory.eval_edge cell edge astate in
+        (value, astate) )
+
+
+  let write_edge_dsl cell edge value : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    exec_command (set_buffer_edge cell edge value)
+
+
+  let write_handouts_state_dsl handouts state : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* state = int state in
+    write_edge_dsl handouts Dereference state
+
+
+  (* The bookkeeping cell of [pair] and its state. Nothing was handed out yet of a pair without one
+     that is the current pair of a [map] the caller cannot reach (made by an unknown constructor or
+     call in this procedure) and not a value of the caller either (swapped in from another map);
+     any other missing state is unknown. *)
+  let read_handouts_dsl ?map pair : (PulseModelsDSL.aval * int option) PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* cell = exec_pure_operation (Memory.find_edge_opt (fst pair) handouts_access) in
+    let* from_caller =
+      match (cell, map) with
+      | None, Some (map, _) ->
+          exec_pure_operation (fun astate ->
+              Memory.exists_edge ~pre_or_post:`Pre map astate ~f:(fun (access, _) ->
+                  Access.equal access pair_access )
+              || AbductiveDomain.is_read_from_pre_cell astate pair )
+      | _ ->
+          ret true
+    in
+    if Option.is_none cell && not from_caller then
+      let* handouts = fresh () in
+      write_handouts_state_dsl handouts handouts_none
+      @@> write_edge_dsl pair handouts_access handouts
+      @@> ret (handouts, Some handouts_none)
+    else
+      let* handouts = read_edge_dsl pair handouts_access in
+      let* state = read_edge_dsl handouts Dereference in
+      let* state = as_constant_int state in
+      ret (handouts, state)
+
+
+  (* Whether [key], a key cell and the value it holds, is the key recorded in [handouts]: the same
+     cell, still holding the recorded value with its history, so not written since. *)
+  let same_key_dsl handouts (cell, value) : bool PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* handed_cell = read_edge_dsl handouts (FieldAccess handout_key_field) in
+    let* handed_value = read_edge_dsl handouts (FieldAccess handout_key_value_field) in
+    exec_pure_operation (fun astate ->
+        let repr v = Formula.get_var_repr astate.AbductiveDomain.path_condition v in
+        AbstractValue.equal (repr (fst handed_cell)) (repr (fst cell))
+        && AbstractValue.equal (repr (fst handed_value)) (repr (fst value))
+        && ValueHistory.equal (snd handed_value) (snd value) )
+
+
+  (* record that [pair], the current pair of [map], was handed out, for [key] (a key cell and the
+     value it holds) when the lookup key is known *)
+  let record_handout_dsl ~map pair key : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* handouts, state = read_handouts_dsl ~map pair in
+    match (state, key) with
+    | Some state, Some (cell, value) when Int.equal state handouts_none ->
+        write_edge_dsl handouts (FieldAccess handout_key_field) cell
+        @@> write_edge_dsl handouts (FieldAccess handout_key_value_field) value
+        @@> write_handouts_state_dsl handouts handouts_key
+    | Some state, None when Int.equal state handouts_none ->
+        write_handouts_state_dsl handouts handouts_one
+    | Some state, Some key when Int.equal state handouts_key ->
+        let* same = same_key_dsl handouts key in
+        if same then ret () else write_handouts_state_dsl handouts handouts_mixed
+    | Some state, _ when Int.equal state handouts_mixed ->
+        ret ()
+    | _ ->
+        write_handouts_state_dsl handouts handouts_mixed
+
+
+  (* After a move, the map moved to holds the storage, so what was handed out of [map] before:
+     an erase from [map] names none of it. *)
+  let forget_handouts_dsl {FuncArg.arg_payload} : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* pair = access NoAccess arg_payload pair_access in
+    let* handouts = fresh () in
+    write_handouts_state_dsl handouts handouts_mixed
+    @@> write_edge_dsl pair handouts_access handouts
+
+
+  (* store an iterator over [pair] into the iterator object [it], with a token of its own *)
+  let store_iterator_dsl it pair : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* token, _ = fresh () in
+    store ~ref:it pair @@> write_field ~ref:it iterator_token_field (token, snd pair)
+
+
+  let find_token_dsl it : PulseModelsDSL.aval option PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    exec_pure_operation (Memory.find_edge_opt (fst it) iterator_token_access)
+
+
+  (* The iterator object [it] over [pair] was not erased. Only an iterator handed out by a map
+     whose erase is modelled has a token: any other is not checked. *)
+  let check_iterator_dsl it pair : unit PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* {path; location} = get_data in
+    let* token = find_token_dsl it in
+    match token with
+    | None ->
+        ret ()
+    | Some (token, _) ->
+        exec_partial_command (fun astate ->
+            Sat
+              (PulseOperations.check_addr_access path
+                 ~origin:(ValueOrigin.InMemory {src= it; access= Dereference; dest= pair})
+                 NoAccess location
+                 (token, snd pair)
+                 astate ) )
+
+
   let pair_type key_t value_t =
     Typ.CppClass
       { name= QualifiedCppName.of_qual_string "std::pair"
@@ -4288,6 +4447,30 @@ module GenericMapCollection = struct
     match typ.desc with Tptr ({desc= Tstruct pointee}, _) -> pointee | _ -> assert false
 
 
+  let rec strip_pointers (typ : Typ.t) =
+    match typ.desc with Tptr (typ, _) -> strip_pointers typ | _ -> typ
+
+
+  (* Erase is modelled only on maps, of type [map_typ] (or a pointer to it), whose key and mapped
+     types are arithmetic or enumerations, which are integers in SIL, and whose allocator is the
+     default one: destroying such an entry runs no code and frees no other object, so replacing
+     the erased entries loses no effect of the call. *)
+  let is_erase_modelled map_typ =
+    let arithmetic (typ : Typ.t) = match typ.desc with Tint _ | Tfloat _ -> true | _ -> false in
+    match (strip_pointers map_typ).Typ.desc with
+    | Tstruct
+        (CppClass
+           {template_spec_info= Template {args= [TType key; TType value; _; _; TType allocator]}} )
+      ->
+        arithmetic key && arithmetic value && default_allocator key value allocator
+    | _ ->
+        false
+
+
+  (* Handouts, their keys and iterator tokens are recorded only for the maps whose erase is
+     modelled, the only model that reads them: every other map is analysed without them. *)
+  let tracks_handouts {FuncArg.typ} = is_erase_modelled typ
+
   let destructor map_t classname {FuncArg.arg_payload} =
     let open PulseModelsDSL.Syntax in
     start_named_model ("folly::" ^ classname ^ "::~" ^ classname)
@@ -4333,38 +4516,77 @@ module GenericMapCollection = struct
         @@> store_field ~ref:arg_payload lookup_present_field present
 
 
-  let return_value_reference_dsl ({FuncArg.arg_payload} as map) : unit PulseModelsDSL.model_monad =
+  let return_value_reference_dsl ~key ({FuncArg.arg_payload} as map) :
+      unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     Option.value_map (extract_key_and_value_types map) ~default:(ret ()) ~f:(fun (key_t, value_t) ->
         let* pair = access Read arg_payload pair_access in
         let* value_ref = access Read pair (pair_second_access key_t value_t) in
-        assign_ret value_ref )
+        (if tracks_handouts map then record_handout_dsl ~map:arg_payload pair key else ret ())
+        @@> assign_ret value_ref )
 
 
-  let return_value_reference desc map =
+  (* Whether the callee's key, its first argument, has the integral key type of [map]. A
+     heterogeneous overload compares its key through the map's hasher and equality, which may
+     resolve it to another stored key, so its value identifies nothing. *)
+  let key_in_map_domain_dsl map : bool PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
-    start_named_model desc @@ fun () -> return_value_reference_dsl map
+    let* {callee_procname} = get_data in
+    ret
+      ( has_integral_key map
+      &&
+      match
+        ( extract_key_and_value_types map
+        , List.nth (IRAttributes.load_formal_types callee_procname) 1 )
+      with
+      | ( Some (key_t, _)
+        , Some {Typ.desc= Tptr (formal_t, (Pk_lvalue_reference | Pk_rvalue_reference))} ) ->
+          Typ.equal_ignore_quals formal_t key_t
+      | _ ->
+          false )
 
 
-  let return_it_dsl arg_payload it : unit PulseModelsDSL.model_monad =
+  (* The key of a lookup or erase whose key argument is the cell [key_payload], when the map tracks
+     handouts and the key is in its domain: the cell and the value it holds, read without an
+     access check, as the unknown calls these models replaced did not make one either. *)
+  let handout_key_dsl map key_payload :
+      (PulseModelsDSL.aval * PulseModelsDSL.aval) option PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let* in_domain = if tracks_handouts map then key_in_map_domain_dsl map else ret false in
+    if in_domain then
+      let* value = read_edge_dsl key_payload Dereference in
+      ret (Some (key_payload, value))
+    else ret None
+
+
+  let at desc map key_payload =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc
+    @@ fun () ->
+    let* key = handout_key_dsl map key_payload in
+    return_value_reference_dsl ~key map
+
+
+  (* store an iterator over the current pair of [map] into the iterator object [it] *)
+  let return_it_dsl ~key ({FuncArg.arg_payload} as map) it : unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* pair = access Read arg_payload pair_access in
-    store ~ref:it pair
+    if tracks_handouts map then
+      store_iterator_dsl it pair @@> record_handout_dsl ~map:arg_payload pair key
+    else store ~ref:it pair
 
 
-  let return_it desc arg_payload it =
+  let return_it desc map it =
     let open PulseModelsDSL.Syntax in
-    start_named_model desc @@ fun () -> return_it_dsl arg_payload it
+    start_named_model desc @@ fun () -> return_it_dsl ~key:None map it
 
 
   (* A number of map functions return pair<iterator, bool>. *)
   (* Make an iterator the first field of a pair and return it. *)
-  let return_it_pair_first_dsl map_payload FuncArg.{arg_payload; typ} :
-      unit PulseModelsDSL.model_monad =
+  let return_it_pair_first_dsl map FuncArg.{arg_payload; typ} : unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* it = fresh () in
-    let* pair = access Read map_payload pair_access in
-    store ~ref:it pair
+    return_it_dsl ~key:None map it
     @@> write_field ~ref:arg_payload (Fieldname.make (unwrap_pointer_to_struct_type typ) "first") it
 
 
@@ -4376,6 +4598,11 @@ module GenericMapCollection = struct
         let* pair = fresh () in
         write_field ~ref:pair (pair_first_field key_t value_t) first
         @@> write_field ~ref:pair (pair_second_field key_t value_t) second
+        @@> ( if tracks_handouts map then
+                let* handouts = fresh () in
+                write_handouts_state_dsl handouts handouts_none
+                @@> write_edge_dsl pair handouts_access handouts
+              else ret () )
         @@> write_field ~ref:arg_payload pair_field pair )
 
 
@@ -4489,6 +4716,12 @@ module GenericMapCollection = struct
         false
 
 
+  (* whether the callee, a constructor or an assignment, may move from its argument *)
+  let may_move callee_procname =
+    List.nth (IRAttributes.load_formal_types callee_procname) 1
+    |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
+
+
   (* The map is represented by [pair_field], so no model writes its own members -- folly's
      [table_.chunks_], [table_.values_] and the rest. Every F14 constructor initialises them, so
      record that, as fbvector and folly::Function do: see [initialize_declared_fields]. Only the
@@ -4517,13 +4750,12 @@ module GenericMapCollection = struct
                  (struct_name_of_type source.FuncArg.typ) )
               ~f:(fun (left, right) -> Typ.Name.equal left right)
           in
-          let may_move =
-            List.nth (IRAttributes.load_formal_types callee_procname) 1
-            |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
-          in
           (* A copy leaves its source's witness intact. Missing signature information must not
              justify keeping a witness for a possibly moved source. *)
-          if same_map_type && may_move then forget_key_membership_dsl source else ret ()
+          if same_map_type && may_move callee_procname then
+            forget_key_membership_dsl source
+            @@> if tracks_handouts map then forget_handouts_dsl source else ret ()
+          else ret ()
       | _ ->
           ret ()
     in
@@ -4559,6 +4791,27 @@ module GenericMapCollection = struct
     invalidate_references_dsl map_t map_f map
 
 
+  (* [map = source], as [invalidate_references] for [OperatorEqual]; a move also leaves what was
+     handed out of [source] to [map] *)
+  let assign map_t map args =
+    let open PulseModelsDSL.Syntax in
+    let desc =
+      Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function
+        Invalidation.OperatorEqual
+    in
+    start_named_model desc
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    let* () =
+      match args with
+      | source :: _ when tracks_handouts map && may_move callee_procname ->
+          forget_handouts_dsl source
+      | _ ->
+          ret ()
+    in
+    forget_key_membership_dsl map @@> invalidate_references_dsl map_t OperatorEqual map
+
+
   let operator_bracket desc map_t ({FuncArg.arg_payload} as map) key_payload =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
@@ -4591,27 +4844,28 @@ module GenericMapCollection = struct
             ; prune_ne_int present IntLit.one @@> unmatched
             ; prune_eq_int present IntLit.one @@> prune_ne previous key @@> unmatched ]
     in
+    let* key = handout_key_dsl map key_payload in
     update_last_dsl arg_payload key_payload
     @@> set_last_value_dsl ~known_present:true arg_payload key_value
-    @@> return_value_reference_dsl map
+    @@> return_value_reference_dsl ~key map
 
 
-  let emplace_hint desc map_t map_f ({FuncArg.arg_payload} as map) args =
+  let emplace_hint desc map_t map_f map args =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     (* We expect the last argument to be the returned iterator. *)
     (* This will only throw if SIL intermediate representation changes. *)
     let it = (List.last_exn args).FuncArg.arg_payload in
-    invalidate_references_dsl map_t map_f map @@> return_it_dsl arg_payload it
+    invalidate_references_dsl map_t map_f map @@> return_it_dsl ~key:None map it
 
 
-  let emplace desc map_t map_f ({FuncArg.arg_payload} as map) args =
+  let emplace desc map_t map_f map args =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     let last_arg = List.last_exn args in
-    invalidate_references_dsl map_t map_f map @@> return_it_pair_first_dsl arg_payload last_arg
+    invalidate_references_dsl map_t map_f map @@> return_it_pair_first_dsl map last_arg
 
 
   let try_emplace ~hinted map_t map_f map args =
@@ -4630,9 +4884,10 @@ module GenericMapCollection = struct
     start_named_model desc
     @@ fun () ->
     let* key_value = key_value_dsl map key_payload in
+    let* key = handout_key_dsl map key_payload in
     update_last_dsl arg_payload key_payload
     @@> set_last_value_dsl ~known_present:false arg_payload key_value
-    @@> return_it_dsl arg_payload it
+    @@> return_it_dsl ~key map it
 
 
   let swap map_t ({FuncArg.arg_payload} as map) ({FuncArg.arg_payload= other_payload} as other_map)
@@ -4666,20 +4921,130 @@ module GenericMapCollection = struct
             @@> store_field ~ref:other_payload lookup_present_field present )
 
 
+  let erase_desc map_t =
+    Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function
+      Invalidation.Erase
+
+
+  (* the class of [arg], an iterator or a pointer to one, without its template arguments, so that a
+     const and a mutable iterator have the same class *)
+  let iterator_class {FuncArg.typ} =
+    match (strip_pointers typ).Typ.desc with Tstruct (CppClass {name}) -> Some name | _ -> None
+
+
+  (* [arg], an F14 iterator or a pointer to one, iterates over the entries of [map]: its template
+     argument is (a pointer to) the [std::pair] of the map's key and mapped types *)
+  let iterates_over map {FuncArg.typ} =
+    let strip = strip_pointers in
+    match (extract_key_and_value_types map, (strip typ).Typ.desc) with
+    | ( Some (key_t, value_t)
+      , Tstruct (CppClass {template_spec_info= Template {args= TType entry :: _}}) ) -> (
+      match (strip entry).Typ.desc with
+      | Tstruct (CppClass {name; template_spec_info= Template {args= [TType key; TType value]}}) ->
+          standard_name name "pair" && Typ.equal_ignore_quals key key_t
+          && Typ.equal_ignore_quals value value_t
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  (* The erase models below are matched only on maps of [is_erase_modelled] types. *)
+
+  (* [erase(pos)] removes the element [pos] names: [pos] and its copies, which share its token, are
+     invalidated, and the whole pair cell -- every other handout of it -- only when every handout
+     named that element. The overload is recognised by its returned iterator, of the class of [pos]
+     and over this map like [pos]: anything else, such as a heterogeneous erase taking another map's
+     iterator as a key and returning a count, is an erase of an unknown key. *)
+  let erase_iterator map_t ({FuncArg.arg_payload} as map) pos ret_it =
+    let open PulseModelsDSL.Syntax in
+    start_named_model (erase_desc map_t)
+    @@ fun () ->
+    match (extract_key_and_value_types map, ret_it) with
+    | Some (key_t, value_t), Some ({FuncArg.arg_payload= it} as ret_it)
+      when iterates_over map pos && iterates_over map ret_it
+           && Option.equal QualifiedCppName.equal (iterator_class pos) (iterator_class ret_it) ->
+        let cause = Invalidation.CppMap (map_t, Erase) in
+        let pos = pos.FuncArg.arg_payload in
+        let* {path; location} = get_data in
+        let* pair = read_edge_dsl pos Dereference in
+        let* token = read_edge_dsl pos iterator_token_access in
+        let* _, state = read_handouts_dsl pair in
+        let one_element =
+          Option.exists state ~f:(fun state ->
+              Int.equal state handouts_key || Int.equal state handouts_one )
+        in
+        let invalidate_through_pos access value =
+          exec_command
+            (PulseOperations.invalidate path
+               (PulseOperations.MemoryAccess {pointer= pos; access; hist_obj_default= snd value})
+               location cause
+               (fst value, snd arg_payload) )
+        in
+        check_iterator_dsl pos pair
+        @@> invalidate_through_pos iterator_token_access token
+        @@> ( if one_element then
+                invalidate_through_pos Dereference pair
+                @@> invalidate_access cause pair (pair_first_access key_t value_t)
+                @@> invalidate_access cause pair (pair_second_access key_t value_t)
+              else ret () )
+        @@> reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+        @@> return_it_dsl ~key:None map it
+    | _ ->
+        reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+
+
+  (* [erase(key)] invalidates the pair cell, and what was handed out of it, only when every handout
+     was a lookup of that key: otherwise the cell may stand for other elements too, which stay. *)
+  let erase_key map_t ({FuncArg.arg_payload} as map) key_payload =
+    let open PulseModelsDSL.Syntax in
+    start_named_model (erase_desc map_t)
+    @@ fun () ->
+    let* key = handout_key_dsl map key_payload in
+    let* erased =
+      match key with
+      | None ->
+          ret false
+      | Some key -> (
+          let* pair = access NoAccess arg_payload pair_access in
+          let* handouts, state = read_handouts_dsl ~map:arg_payload pair in
+          match state with
+          | Some state when Int.equal state handouts_key ->
+              same_key_dsl handouts key
+          | _ ->
+              ret false )
+    in
+    (if erased then invalidate_references_dsl map_t Erase map else reset_backing_fields_dsl map)
+    @@> forget_key_membership_dsl map
+
+
   let iterator_star desc it =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     let* pair = load it in
-    assign_ret pair
+    check_iterator_dsl it pair @@> assign_ret pair
 
 
+  (* A copy names the same element: it shares the token. A copy of an iterator without one over
+     [it] holding one gets a token of its own, as [it] no longer names what [it]'s copies name. *)
   let iterator_copy desc it other =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     let* pair = load other in
+    let* token = find_token_dsl other in
+    let* held = find_token_dsl it in
+    let* token =
+      match (token, held) with
+      | None, Some _ ->
+          let* token, _ = fresh () in
+          ret (Some (token, snd pair))
+      | _ ->
+          ret token
+    in
     store ~ref:it pair
+    @@> Option.value_map token ~default:(ret ()) ~f:(write_field ~ref:it iterator_token_field)
     @@> lift_to_monad (lift_model (ForwardIterator.copy_position ~src:other ~dst:it))
 end
 
@@ -5409,7 +5774,7 @@ let map_matchers =
           $--> GenericMapCollection.destructor map_t map_s
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "operator="
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+...$--> GenericMapCollection.invalidate_references map_t OperatorEqual
+          $++$--> GenericMapCollection.assign map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "clear"
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $--> GenericMapCollection.invalidate_references map_t Clear
@@ -5421,8 +5786,8 @@ let map_matchers =
           $+...$--> GenericMapCollection.invalidate_references map_t Reserve
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "at"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+...$--> GenericMapCollection.return_value_reference
-                      (Format.asprintf "folly::%s::at" map_s)
+          $+ capt_arg_payload
+          $+...$--> GenericMapCollection.at (Format.asprintf "folly::%s::at" map_s)
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "emplace_hint"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $++$--> GenericMapCollection.emplace_hint "folly::F14FastMap::emplace_hint" map_t
@@ -5442,11 +5807,11 @@ let map_matchers =
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload $+ capt_arg_payload $--> GenericMapCollection.find map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "begin"
-          <>$ capt_arg_payload_of_typ (-"folly" <>:: map_s)
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
           $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::begin" map_s)
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "cbegin"
-          <>$ capt_arg_payload_of_typ (-"folly" <>:: map_s)
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
           $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::cbegin" map_s)
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "contains"
@@ -5457,6 +5822,32 @@ let map_matchers =
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
           $--> GenericMapCollection.update_last ~desc:"folly::f14::detail::F14BasicMap::count"
+          (* erase, only on the maps of [is_erase_modelled]: every other erase is analysed as a
+             call. An iterator argument, which [erase_iterator] checks with the returned iterator,
+             before a key, the remaining one-argument form. Vector storage declares its own. Range
+             erase and [eraseInto] stay unknown. *)
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "erase"
+          $ capt_arg_of_typ_such_that (-"folly" <>:: map_s)
+              ~f:GenericMapCollection.is_erase_modelled
+          $+ capt_arg_of_typ_exists it_matchers
+          $+? capt_arg
+          $--> GenericMapCollection.erase_iterator map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14VectorMapImpl" &:: "erase"
+          $ capt_arg_of_typ_such_that (-"folly" <>:: map_s)
+              ~f:GenericMapCollection.is_erase_modelled
+          $+ capt_arg_of_typ_exists it_matchers
+          $+? capt_arg
+          $--> GenericMapCollection.erase_iterator map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "erase"
+          $ capt_arg_of_typ_such_that (-"folly" <>:: map_s)
+              ~f:GenericMapCollection.is_erase_modelled
+          $+ capt_arg_payload
+          $--> GenericMapCollection.erase_key map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14VectorMapImpl" &:: "erase"
+          $ capt_arg_of_typ_such_that (-"folly" <>:: map_s)
+              ~f:GenericMapCollection.is_erase_modelled
+          $+ capt_arg_payload
+          $--> GenericMapCollection.erase_key map_t
         ; -"folly" <>:: map_s &:: "swap"
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_of_typ (-"folly" <>:: map_s)
