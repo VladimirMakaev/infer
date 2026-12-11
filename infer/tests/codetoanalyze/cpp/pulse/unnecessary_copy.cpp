@@ -2232,3 +2232,34 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+// A copy into a local is reported, but no autofix turns the local into a
+// reference: whether `auto& x` behaves like the copy depends on facts the
+// frontend does not capture (a copy constructor or destructor with side
+// effects, a use of `decltype(x)`), and what it captures about the copied
+// class can differ between translation units, so such an edit could change
+// behaviour or fail to compile. The std::move autofix for a copy into a field
+// is still offered.
+namespace reference_autofix_dropped {
+struct Value {
+  std::string str;
+};
+
+class Getter {
+  Value value;
+
+ public:
+  const Value& get() const { return value; }
+};
+
+void FN_reference_autofix_bad(const Getter& g) { auto x = g.get(); }
+
+void reference_ok(const Getter& g) { auto& x = g.get(); }
+
+class MovedIntoField_Bad {
+  Value field;
+
+ public:
+  MovedIntoField_Bad(Value v) : field(v) {}
+};
+} // namespace reference_autofix_dropped
