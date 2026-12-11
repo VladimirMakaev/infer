@@ -127,6 +127,7 @@ DIRECT_TESTS += \
   cpp_textual-field-types \
   cpp_textual-locations \
   cpp_textual-names \
+  cpp_textual-ptm \
   cpp_textual-repeated-base \
   cpp_textual-templates \
   cpp_textual-void-conditional \
@@ -758,12 +759,12 @@ direct_tests: $(DIRECT_TESTS:%=direct_%_test)
 # `make test`: `make textual_roundtrip_tests` is the entry point, run by its own CI job. Left out:
 # the suites that analyze no compiled source (frontend, sil, export-textual and treesitter tests,
 # and the recapture of an existing capture), the suites that test the Textual round trip of their
-# own sources (textual-field-types, textual-handlers, textual-locations, textual-names,
+# own sources (textual-field-types, textual-handlers, textual-locations, textual-names, textual-ptm,
 # textual-repeated-base, textual-sizeof, textual-templates, textual-void-conditional), the
 # Facebook-only suites, and ObjC/ObjC++, whose round trip has not been run on macOS yet.
 TEXTUAL_ROUNDTRIP_TESTS = $(filter-out \
   %_frontend %_frontend-17 %_frontend-20 %_sil %_export-textual c_treesitter \
-  %_textual-field-types %_textual-handlers %_textual-locations %_textual-names \
+  %_textual-field-types %_textual-handlers %_textual-locations %_textual-names %_textual-ptm \
   %_textual-repeated-base %_textual-sizeof \
   %_textual-templates %_textual-void-conditional \
   c_capture-max-blob-size-recapture c_fb-% cpp_fb-% java_fb-%, \

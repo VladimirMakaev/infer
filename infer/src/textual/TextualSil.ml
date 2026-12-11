@@ -1645,6 +1645,9 @@ module ExpBridge = struct
           Exn (aux exp)
       | Call {proc; args= [Const (Str name)]} when ProcDecl.is_class_const_builtin proc ->
           SilExp.Const (SilConst.Cclass (SilIdent.string_to_name name))
+      | Call {proc; args= [Typ _; Var id]} when ProcDecl.is_unassigned_builtin proc ->
+          (* the ident that no instruction assigns, as natively *)
+          Var (IdentBridge.to_sil id)
       | Call {proc; args= [Const (Str name)]} when ProcDecl.is_cfun_builtin proc ->
           (* the address of a C function: the conversion writes the function's unique name, for a
              static function [plain{crc}], and declares it with its [.plain_name], from which its

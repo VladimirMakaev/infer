@@ -341,6 +341,8 @@ let builtin_cast = "__sil_cast"
 
 let builtin_cfun = "__sil_cfun"
 
+let builtin_unassigned = "__sil_unassigned"
+
 let builtin_exn = "__sil_exn"
 
 let builtin_class = "__sil_class"
@@ -1962,6 +1964,8 @@ module ProcDecl = struct
 
   let cfun_name = make_toplevel_name builtin_cfun Location.Unknown
 
+  let unassigned_name = make_toplevel_name builtin_unassigned Location.Unknown
+
   let exn_name = make_toplevel_name builtin_exn Location.Unknown
 
   let class_const_name = make_toplevel_name builtin_class Location.Unknown
@@ -2113,6 +2117,8 @@ module ProcDecl = struct
 
   let is_cfun_builtin qualified_name = QualifiedProcName.equal cfun_name qualified_name
 
+  let is_unassigned_builtin qualified_name = QualifiedProcName.equal unassigned_name qualified_name
+
   let is_exn_builtin = QualifiedProcName.equal exn_name
 
   let is_class_const_builtin = QualifiedProcName.equal class_const_name
@@ -2151,6 +2157,7 @@ module ProcDecl = struct
   let is_side_effect_free_sil_expr ({enclosing_class; name} as qualified_name : QualifiedProcName.t)
       =
     is_cast_builtin qualified_name || is_cfun_builtin qualified_name
+    || is_unassigned_builtin qualified_name
     || is_sizeof_builtin qualified_name || is_exn_builtin qualified_name
     || is_class_const_builtin qualified_name
     ||

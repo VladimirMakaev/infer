@@ -694,6 +694,112 @@ let%expect_test "a void value a call assigns is stored as its ident" =
     |}]
 
 
+(* clang's [&C::f], whose value the frontend does not model: an ident that no instruction assigns is
+   stored in a temporary, passed to a call and returned; [~assigned] makes a call assign it first *)
+let fun_ptr = Typ.mk_ptr (Typ.mk (Tfun None))
+
+let pointer_to_member_proc cfg ~assigned =
+  let f = c_fun "f" in
+  let tmp = local_var f "tmp" in
+  let n0 = fresh () in
+  let n1 = fresh () in
+  let assign = if assigned then [call n0 fun_ptr (c_fun "g") []] else [] in
+  add_proc cfg f
+    ~locals:[("tmp", fun_ptr)]
+    ~formals:[] ~ret_type:fun_ptr
+    [ stmt
+        ( assign
+        @ [store tmp (Exp.Var n0) fun_ptr; call n1 StdTyp.void (c_fun "h") [(Exp.Var n0, fun_ptr)]]
+        )
+    ; stmt [ret_store f (Exp.Var n0) fun_ptr] ]
+
+
+(* the idents the procedure [name] of [cfg] reads where a value is stored, passed or returned, and
+   the ones its instructions assign *)
+let print_value_idents cfg name =
+  let assigned = ref [] in
+  Procdesc.iter_instrs
+    (fun _ instr ->
+      match instr with
+      | Sil.Store {e1= Lvar pvar; e2} when Pvar.is_return pvar ->
+          printf "read back: return of %a@\n" Exp.pp e2
+      | Sil.Store {e2} ->
+          printf "read back: store of %a@\n" Exp.pp e2
+      | Sil.Call ((id, _), _, args, _, _) ->
+          assigned := id :: !assigned ;
+          List.iter args ~f:(fun (e, _) -> printf "read back: argument %a@\n" Exp.pp e)
+      | Sil.Load {id} ->
+          assigned := id :: !assigned
+      | _ ->
+          () )
+    (find_proc cfg name) ;
+  printf "assigned: %a@\n" (Pp.seq ~sep:", " Ident.pp) (List.rev !assigned)
+
+
+let%expect_test
+    "a value no instruction assigns is written __sil_unassigned and reads back unassigned" =
+  let cfg = new_cfg () in
+  pointer_to_member_proc cfg ~assigned:false |> ignore ;
+  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"n0") ;
+  [%expect
+    {|
+          store &tmp <- __sil_unassigned(<*(fun _ -> _)>, n0):*(fun _ -> _) @?
+          n1 = h(__sil_unassigned(<*(fun _ -> _)>, n0)) @?
+          ret __sil_unassigned(<*(fun _ -> _)>, n0) @?
+    --
+    ACCEPTED
+    |}] ;
+  round_trip ~lang:C cfg ~f:(fun cfg -> print_value_idents cfg "f") ;
+  [%expect
+    {|
+    read back: return of n$0
+    read back: store of n$0
+    read back: argument n$0
+    assigned: n$1
+    |}]
+
+
+(* the control: a value a call assigns keeps its ident *)
+let%expect_test "a value a call assigns is written as its ident" =
+  let cfg = new_cfg () in
+  pointer_to_member_proc cfg ~assigned:true |> ignore ;
+  export_and_verify ~lang:C cfg ~keep:(String.is_substring ~substring:"n0") ;
+  [%expect
+    {|
+          n0 = g() @?
+          store &tmp <- n0:*(fun _ -> _) @?
+          n1 = h(n0) @?
+          ret n0 @?
+    --
+    ACCEPTED
+    |}]
+
+
+(* the reader gives back the ident itself, also one that an instruction assigns *)
+let%expect_test "__sil_unassigned reads back as its ident" =
+  let text =
+    {|
+    .source_language = "C"
+    declare g() : *(fun _ -> _)
+    define f() : *(fun _ -> _) {
+      local tmp: *(fun _ -> _)
+      #b0:
+        n0 = g()
+        store &tmp <- __sil_unassigned(<*(fun _ -> _)>, n0):*(fun _ -> _)
+        ret n0
+    }
+    |}
+  in
+  verify_text text ;
+  [%expect {| ACCEPTED |}] ;
+  with_sil text ~f:(fun cfg -> print_value_idents cfg "f") ;
+  [%expect {|
+    read back: store of n$0
+    read back: return of n$0
+    assigned: n$0
+    |}]
+
+
 let%expect_test "known bug T17b: sizeof is printed as a type expression" =
   let cfg = new_cfg () in
   let f = c_fun "f" and malloc = c_fun "malloc" in

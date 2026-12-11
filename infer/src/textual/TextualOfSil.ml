@@ -1453,7 +1453,31 @@ module InstrBridge = struct
           @ if is_cpp_structured_binding then [int_exp 1] else [] )
 
 
-  let of_sil_without_call_flags decls tenv (i : Sil.instr) =
+  (** [e], a value of type [typ] that an instruction stores, passes or returns. The clang frontend
+      gives the value of a pointer to member, [&C::f], an ident that no instruction assigns: it does
+      not model that value (cTrans.ml, [decl_ref_trans]). Textual rejects reading an ident that
+      nothing wrote, so such an ident in [unassigned] is written [__sil_unassigned(<typ>, n)], which
+      reads back as the same unassigned ident. *)
+  let value_of_sil decls tenv ~unassigned (e : SilExp.t) typ =
+    match e with
+    | Var id when SilIdent.Set.mem id unassigned ->
+        let typ = try TypBridge.qualified_of_sil typ with Unsupported _ -> TypBridge.of_sil typ in
+        Exp.call_non_virtual ProcDecl.unassigned_name [Typ typ; Var (IdentBridge.of_sil id)]
+    | Var _
+    | UnOp _
+    | BinOp _
+    | Exn _
+    | Closure _
+    | Const _
+    | Cast _
+    | Lvar _
+    | Lfield _
+    | Lindex _
+    | Sizeof _ ->
+        ExpBridge.of_sil decls tenv e
+
+
+  let of_sil_without_call_flags decls tenv ~unassigned (i : Sil.instr) =
     (* every instruction is named; the [Call] cases recognise builtins by the shape of their
        arguments, and the other shapes of those arguments are generic calls *)
     match[@warning "-fragile-match"] i with
@@ -1465,10 +1489,10 @@ module InstrBridge = struct
         let typ = Some (TypBridge.qualified_of_sil typ) in
         let loc = LocationBridge.of_sil loc in
         Load {id; exp; typ; loc}
-    | Store {e1; typ; e2; loc} ->
+    | Store {e1; typ= sil_typ; e2; loc} ->
         let exp1 = ExpBridge.of_sil decls tenv e1 in
-        let typ = Some (TypBridge.qualified_of_sil typ) in
-        let exp2 = ExpBridge.of_sil decls tenv e2 in
+        let typ = Some (TypBridge.qualified_of_sil sil_typ) in
+        let exp2 = value_of_sil decls tenv ~unassigned e2 sil_typ in
         let loc = LocationBridge.of_sil loc in
         Store {exp1; typ; exp2; loc}
     | Prune (e, loc, is_then_branch, if_kind) ->
@@ -1564,7 +1588,7 @@ module InstrBridge = struct
                     None )
           else []
         in
-        let args = List.map ~f:(fun (e, _) -> ExpBridge.of_sil decls tenv e) args in
+        let args = List.map ~f:(fun (e, typ) -> value_of_sil decls tenv ~unassigned e typ) args in
         let loc = LocationBridge.of_sil loc in
         let kind = if call_flags.cf_virtual then Exp.Virtual else Exp.NonVirtual in
         Let
@@ -1583,8 +1607,8 @@ module InstrBridge = struct
      a builtin's: [__new] null-checked by a C++ new-expression, for one. The annotations the caller
      gives the call's result ([cf_caller_ret_annots]) are [.annot] attributes there too; one whose
      parameters cannot be written is left out, as elsewhere *)
-  let of_sil decls tenv (i : Sil.instr) =
-    let instr = of_sil_without_call_flags decls tenv i in
+  let of_sil decls tenv ~unassigned (i : Sil.instr) =
+    let instr = of_sil_without_call_flags decls tenv ~unassigned i in
     (* every SIL instruction is named; the Textual instruction it became is only inspected for a
        call *)
     match[@warning "-fragile-match"] (i, instr) with
@@ -1644,8 +1668,8 @@ let split_at_last_return instrs =
   let rec aux rev_after = function
     | [] ->
         None
-    | (Sil.Store {e2} as instr) :: rev_before when instr_is_return instr ->
-        Some (List.rev rev_before, e2, rev_after)
+    | (Sil.Store {e2; typ} as instr) :: rev_before when instr_is_return instr ->
+        Some (List.rev rev_before, (e2, typ), rev_after)
     | ((Sil.Load _ | Sil.Store _ | Sil.Prune _ | Sil.Call _ | Sil.Metadata _) as instr)
       :: rev_before ->
         if instr_mentions_return instr then None else aux (instr :: rev_after) rev_before
@@ -1816,20 +1840,41 @@ module SingleAssignment = struct
         (node, instrs) )
 end
 
-(* clang stores the value of each branch of a conditional in the conditional's temporary, and gives
-   a branch whose value is void, such as the [void(0)] that [assert] expands to, an ident that no
-   instruction assigns. Textual rejects reading an ident that nothing wrote, so the procedure was
-   captured as a declaration. Nothing reads a void value: the store writes 0 instead. *)
-let zero_unassigned_void_stores nodes_instrs =
+(** the idents that the instructions of [nodes_instrs] read and none of them assigns *)
+let unassigned_idents nodes_instrs =
   let assigned =
     List.fold nodes_instrs ~init:SilIdent.Set.empty ~f:(fun acc (_, instrs) ->
         Array.fold instrs ~init:acc ~f:(fun acc instr ->
             Option.fold (SingleAssignment.assigned instr) ~init:acc ~f:(fun acc id ->
                 SilIdent.Set.add id acc ) ) )
   in
+  List.fold nodes_instrs ~init:SilIdent.Set.empty ~f:(fun acc (_, instrs) ->
+      Array.fold instrs ~init:acc ~f:(fun acc instr ->
+          List.fold (Sil.exps_of_instr instr) ~init:acc ~f:(fun acc e ->
+              Sequence.fold (SilExp.free_vars e) ~init:acc ~f:(fun acc id ->
+                  if SilIdent.Set.mem id assigned then acc else SilIdent.Set.add id acc ) ) ) )
+
+
+(* clang stores the value of each branch of a conditional in the conditional's temporary, and gives
+   a branch whose value is void, such as the [void(0)] that [assert] expands to, an ident that no
+   instruction assigns. Textual rejects reading an ident that nothing wrote, so the procedure was
+   captured as a declaration. Nothing reads a void value: the store writes 0 instead. *)
+let zero_unassigned_void_stores ~unassigned nodes_instrs =
   let is_unassigned (e : SilExp.t) =
-    SilExp.free_vars e
-    |> Sequence.exists ~f:(fun id -> SilExp.equal e (Var id) && not (SilIdent.Set.mem id assigned))
+    match e with
+    | Var id ->
+        SilIdent.Set.mem id unassigned
+    | UnOp _
+    | BinOp _
+    | Exn _
+    | Closure _
+    | Const _
+    | Cast _
+    | Lvar _
+    | Lfield _
+    | Lindex _
+    | Sizeof _ ->
+        false
   in
   List.map nodes_instrs ~f:(fun (node, instrs) ->
       let instrs =
@@ -1850,7 +1895,7 @@ module NodeBridge = struct
       exit node and the exceptions sink): Textual procedures get fresh ones from [TextualSil]. A
       block whose only successor is the exit node is therefore printed with a [ret] terminator
       instead of a jump to a node that would have no successor. *)
-  let of_sil decls tenv label_of_node ~instrs ~is_exit ~is_omitted ~ret_is_void node =
+  let of_sil decls tenv ~unassigned label_of_node ~instrs ~is_exit ~is_omitted ~ret_is_void node =
     let module Node = SilProcdesc.Node in
     let label = label_of_node node in
     let exn_succs =
@@ -1872,19 +1917,19 @@ module NodeBridge = struct
       (* a list of instructions: the last one is looked at for a store to [return], every other
          list falls through *)
       match[@warning "-fragile-match"] List.rev sil_instrs with
-      | (Sil.Store {e2} as last) :: rev_before
+      | (Sil.Store {e2; typ} as last) :: rev_before
         when instr_is_return last && (to_exit || not keeps_return_store) ->
-          (Some e2, List.rev rev_before)
+          (Some (e2, typ), List.rev rev_before)
       | _ when to_exit -> (
         match split_at_last_return sil_instrs with
-        | Some (before, e2, after)
+        | Some (before, ret, after)
           when (not keeps_return_store)
                || List.for_all after ~f:(function
                  | Sil.Metadata _ ->
                      true
                  | Sil.Load _ | Sil.Store _ | Sil.Prune _ | Sil.Call _ ->
                      false ) ->
-            (Some e2, before @ after)
+            (Some ret, before @ after)
         | Some _ | None ->
             (* in C and Java, a store to [return] followed by other instructions than metadata (the
                destructors C++ injects at a return) stays in place, and the block ends with the
@@ -1894,11 +1939,11 @@ module NodeBridge = struct
       | _ ->
           (None, sil_instrs)
     in
-    let instrs = List.map sil_instrs ~f:(InstrBridge.of_sil decls tenv) in
+    let instrs = List.map sil_instrs ~f:(InstrBridge.of_sil decls tenv ~unassigned) in
     let last : Terminator.t =
       match ret with
-      | Some e2 ->
-          Ret (ExpBridge.of_sil decls tenv e2)
+      | Some (e2, typ) ->
+          Ret (InstrBridge.value_of_sil decls tenv ~unassigned e2 typ)
       | None when to_exit && ret_is_void ->
           Ret (Exp.Const Const.Null)
       | None -> (
@@ -2378,8 +2423,9 @@ module ProcDescBridge = struct
     in
     let renamed = SilProcdesc.NodeHash.create 32 in
     (* in the order the nodes are printed, so that the first assignment printed keeps its ident *)
-    SingleAssignment.rename (List.rev (P.get_nodes pdesc))
-    |> zero_unassigned_void_stores
+    let nodes_instrs = SingleAssignment.rename (List.rev (P.get_nodes pdesc)) in
+    let unassigned = unassigned_idents nodes_instrs in
+    zero_unassigned_void_stores ~unassigned nodes_instrs
     |> List.iter ~f:(fun (node, instrs) -> SilProcdesc.NodeHash.replace renamed node instrs) ;
     let instrs node =
       match SilProcdesc.NodeHash.find_opt renamed node with
@@ -2413,7 +2459,7 @@ module ProcDescBridge = struct
       is_exit_or_sink n || ((not (P.Node.equal first_node sil_start)) && P.Node.equal n sil_start)
     in
     let node_of_sil =
-      NodeBridge.of_sil decls tenv ~instrs ~is_exit ~is_omitted
+      NodeBridge.of_sil decls tenv ~unassigned ~instrs ~is_exit ~is_omitted
         ~ret_is_void:(SilTyp.is_void ret_typ) label_of_node
     in
     let start_node = node_of_sil first_node in

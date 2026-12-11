@@ -994,6 +994,10 @@ and typeof_qualified_exp (exp : Exp.t) : (Exp.t * Typ.t) monad =
   | Call {proc; args= [Const (Str _)]} when ProcDecl.is_cfun_builtin proc ->
       (* [__sil_cfun("f")] is the address of the C function [f], the SIL constant [Cfun f] *)
       ret (exp, Typ.mk_ptr (Typ.Fun None))
+  | Call {proc; args= [Typ typ; Var _]} when ProcDecl.is_unassigned_builtin proc ->
+      (* [__sil_unassigned(<T>, n)] is the value of an ident that nothing assigns: it has the type
+         [T], and [n] is not read *)
+      ret (exp, typ)
   | Call {proc; args} when ProcDecl.is_sizeof_builtin proc ->
       typeof_sizeof_builtin lang proc args
   | Call {proc; args} when ProcDecl.is_exn_builtin proc ->

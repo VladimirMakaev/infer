@@ -919,6 +919,13 @@ module ProcDecl : sig
 
   val is_cfun_builtin : QualifiedProcName.t -> bool
 
+  val unassigned_name : QualifiedProcName.t
+  (** [__sil_unassigned(<T>, n)]: the value, of type [T], of an ident [n] that no instruction of the
+      procedure assigns, which reads back as [n] itself. The clang frontend gives the value of a
+      pointer to member, [&C::f], such an ident: it does not model that value. *)
+
+  val is_unassigned_builtin : QualifiedProcName.t -> bool
+
   val exn_name : QualifiedProcName.t
   (** [__sil_exn(e)]: SIL's exception expression [Exn e], the value a Java [throw] (or the rethrow
       at the end of a catch) stores into the return variable; it is a reserved name *)
