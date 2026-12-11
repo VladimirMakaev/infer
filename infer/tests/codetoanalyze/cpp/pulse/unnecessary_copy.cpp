@@ -2232,3 +2232,79 @@ void record_return_const_copy_assign_bad(ConstCopyHolder* holder) {
   holder->value = source;
 }
 } // namespace record_return_assignment
+
+// A reference avoids a copy whatever the move operations do, so a copy of a
+// type whose move constructor copies keeps the `auto&` autofix. Only
+// `std::move` is dropped for such a type.
+class HoldsMoveOpsThatCopy {
+  MoveOpsThatCopy m;
+
+ public:
+  const MoveOpsThatCopy& get_const_ref() const { return m; }
+};
+
+void copy_move_copies_const_refable_bad(const HoldsMoveOpsThatCopy& h) {
+  auto x = h.get_const_ref();
+}
+
+void bind_move_copies_const_refable_ok(const HoldsMoveOpsThatCopy& h) {
+  auto& x = h.get_const_ref();
+}
+
+// the same with the move constructor defined out of line: a unit that only
+// includes the class cannot read its body, and the autofix must not depend on
+// whether it can
+class HoldsOutOfLineMoveOpsThatCopy {
+  OutOfLineMoveOpsThatCopy m;
+
+ public:
+  const OutOfLineMoveOpsThatCopy& get_const_ref() const { return m; }
+};
+
+void copy_out_of_line_move_copies_bad(const HoldsOutOfLineMoveOpsThatCopy& h) {
+  auto x = h.get_const_ref();
+}
+
+class ConstructedIntoFieldMoveOpsThatCopy_Bad {
+  MoveOpsThatCopy field;
+
+ public:
+  // still reported without a `std::move` autofix: `field(a)` would select the
+  // move constructor, which copies
+  ConstructedIntoFieldMoveOpsThatCopy_Bad(MoveOpsThatCopy a) : field(a) {}
+};
+
+#include <type_traits>
+
+// The copies below are reported, but the `auto&` autofix is withheld where the
+// reference would not compile: bound to a const source the variable becomes
+// const, which a non-const member function rejects, and `decltype` names the
+// reference type.
+struct ReadsNonConst {
+  std::string data;
+  int read() { return 1; } // not const, though it modifies nothing
+};
+
+struct HoldsReadsNonConst {
+  ReadsNonConst m;
+  const ReadsNonConst& get_const() const { return m; }
+  ReadsNonConst& get() { return m; }
+};
+
+int copy_used_by_non_const_member_bad(const HoldsReadsNonConst& h) {
+  auto x = h.get_const();
+  return x.read();
+}
+
+int copy_type_queried_bad(const HoldsReadsNonConst& h) {
+  auto x = h.get_const();
+  static_assert(!std::is_reference<decltype(x)>::value, "x is a value");
+  return 1;
+}
+
+// keeps the autofix: the source is not const, so `auto&` binds a non-const
+// reference, which the non-const member function accepts
+int copy_of_non_const_used_by_non_const_member_bad(HoldsReadsNonConst& h) {
+  auto x = h.get();
+  return x.read();
+}

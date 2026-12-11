@@ -255,6 +255,8 @@ type t =
       ; has_no_move_operations: bool
       ; move_copies: bool
             (** the type's own move operation was found to copy, so [std::move] saves nothing *)
+      ; copy_used_as_non_const: bool
+            (** the copy's scope uses it where a non-const object is needed *)
       ; in_conditional_arm: bool }
 [@@deriving compare, equal, yojson_of]
 

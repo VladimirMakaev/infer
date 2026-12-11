@@ -1,0 +1,2 @@
+codetoanalyze/cpp/pulse-changed-files/move_operation.cpp, SharedValue::SharedValue, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-changed-files/shared.h, copy_from_shared_header_bad, 1, PULSE_UNNECESSARY_COPY, no_bucket, ERROR, [copied here (with type `SharedValue const &`)], +"auto x = "=>"auto& x = "@27:3

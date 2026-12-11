@@ -549,6 +549,32 @@ let instr_may_write_var var (instr : Sil.instr) =
       false
 
 
+(** Does [f] hold of a node the copy's scope reaches after the copying node? *)
+let exists_in_copy_scope ~copied_var node ~f =
+  let ends_scope n =
+    Procdesc.Node.get_instrs n
+    |> Instrs.exists ~f:(function
+      | Sil.Metadata (ExitScope (vars, _)) ->
+          List.mem vars copied_var ~equal:Var.equal
+      | _ ->
+          false )
+  in
+  let rec walk to_visit visited =
+    match to_visit with
+    | [] ->
+        false
+    | n :: rest ->
+        if Procdesc.NodeSet.mem n visited then walk rest visited
+        else if f n then true
+        else
+          let visited = Procdesc.NodeSet.add n visited in
+          (* a node that ends the scope is still checked, but nothing after it belongs to the copy *)
+          if ends_scope n then walk rest visited
+          else walk (Procdesc.Node.get_succs n @ rest) visited
+  in
+  walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
+
+
 (** Is any node the copy's scope can reach one the analysis never explored?
 
     "This copy is never modified" is a claim about every execution that continues past the copy, so
@@ -573,31 +599,33 @@ let instr_may_write_var var (instr : Sil.instr) =
     be hiding a modification, and the copies worth keeping are mostly of that shape: read once in a
     loop the analysis gave up on, never assigned. Without this the guard takes them too. *)
 let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
-  let ends_scope n =
-    Procdesc.Node.get_instrs n
-    |> Instrs.exists ~f:(function
-      | Sil.Metadata (ExitScope (vars, _)) ->
-          List.mem vars copied_var ~equal:Var.equal
-      | _ ->
-          false )
-  in
   let may_write_copy n =
     Procdesc.Node.get_instrs n |> Instrs.exists ~f:(instr_may_write_var copied_var)
   in
-  let rec walk to_visit visited =
-    match to_visit with
-    | [] ->
-        false
-    | n :: rest ->
-        if Procdesc.NodeSet.mem n visited then walk rest visited
-        else if is_node_unexplored n && may_write_copy n then true
-        else
-          let visited = Procdesc.NodeSet.add n visited in
-          (* a node that ends the scope is still checked, but nothing after it belongs to the copy *)
-          if ends_scope n then walk rest visited
-          else walk (Procdesc.Node.get_succs n @ rest) visited
+  exists_in_copy_scope ~copied_var node ~f:(fun n -> is_node_unexplored n && may_write_copy n)
+
+
+(** Does the copy's scope use it where a non-const object is needed? That is every instruction
+    [instr_may_write_var] counts, and also keeping the copy's address in a non-const pointer or
+    reference, through which it could be written later. Like that function, this reads the
+    instructions alone, so the answer does not depend on which callees this unit can analyse. A call
+    the analysis found harmless still counts: the copy is not modified, but a [const] reference in
+    its place would not compile there. *)
+let copy_scope_uses_as_non_const ~copied_var node =
+  let mentions_copy exp =
+    Exp.program_vars exp |> Sequence.exists ~f:(fun pvar -> Var.equal copied_var (Var.of_pvar pvar))
   in
-  walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
+  let uses_as_non_const (instr : Sil.instr) =
+    instr_may_write_var copied_var instr
+    ||
+    match instr with
+    | Store {e2; typ} ->
+        mentions_copy e2 && not (Typ.is_ptr_to_const typ)
+    | Load _ | Prune _ | Call _ | Metadata _ ->
+        false
+  in
+  exists_in_copy_scope ~copied_var node ~f:(fun n ->
+      Procdesc.Node.get_instrs n |> Instrs.exists ~f:uses_as_non_const )
 
 
 let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
@@ -664,6 +692,13 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
              (not has_no_move_operations)
              && move_operation_of_copied_type_copies analysis_data pname from source_typ
            in
+           let copy_used_as_non_const =
+             match (copied_into : Attribute.CopiedInto.t) with
+             | IntoVar {copied_var} ->
+                 copy_scope_uses_as_non_const ~copied_var node
+             | IntoField _ | IntoIntermediate _ ->
+                 false
+           in
            let diagnostic =
              Diagnostic.UnnecessaryCopy
                { copied_into
@@ -675,6 +710,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                ; location_instantiated
                ; from
                ; has_no_move_operations
+               ; copy_used_as_non_const
                ; in_conditional_arm=
                    Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                      (Stmt_node ConditionalStmtBranch) }

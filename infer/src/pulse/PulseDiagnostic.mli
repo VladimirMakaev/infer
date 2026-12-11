@@ -146,6 +146,11 @@ type t =
       ; move_copies: bool
             (** the copied type's own move operation was found, by analysing its body, to copy
                 rather than move, so [std::move] saves nothing *)
+      ; copy_used_as_non_const: bool
+            (** a copy into a local is used, after it is made, where a non-const object is needed:
+                written, passed to a non-const member function or reference or pointer parameter or
+                to an unresolved call, or its address kept in a non-const pointer. Read off the
+                instructions alone, whether or not the use modifies it. *)
       ; in_conditional_arm: bool
             (** the copy is made by an arm of a conditional expression whose result is a prvalue, so
                 binding a reference to the result would copy too *) }
