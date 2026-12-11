@@ -41,6 +41,17 @@ void drop_only_owner_bad(const char* path) {
   auto client = std::make_shared<Client>(fd);
 }
 
+// the list is local and dies with the function: the client is freed, its descriptor never closed
+void local_list_then_drop_bad(const char* path) {
+  int fd = open(path, 0);
+  if (fd < 0) {
+    return;
+  }
+  std::list<std::shared_ptr<Client>> clients;
+  auto client = std::make_shared<Client>(fd);
+  clients.push_back(client);
+}
+
 void log_client(const std::shared_ptr<Client>& client);
 
 // a callee that is not known to store its argument may only read it: the descriptor still leaks

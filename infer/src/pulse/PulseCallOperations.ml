@@ -377,6 +377,26 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
      value for the same inputs *)
   let is_pure = ref true in
   let callee_attrs = lazy (Option.bind callee_pname_opt ~f:IRAttributes.load) in
+  (* Whether the receiver of the call is a local variable of the current procedure: a container
+     there dies with the function, so storing a copy in it keeps nothing alive past the call. *)
+  let receiver_is_function_local =
+    lazy
+      ( match actuals with
+      | ((receiver, _), _) :: _ ->
+          let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+          let receiver = get_repr receiver in
+          AbductiveDomain.Stack.exists
+            (fun var vo ->
+              match (var : Var.t) with
+              | ProgramVar pvar ->
+                  Pvar.is_local pvar
+                  && AbstractValue.equal (get_repr (ValueOrigin.value vo)) receiver
+              | LogicalVar _ ->
+                  false )
+            astate
+      | [] ->
+          false )
+  in
   let should_havoc ~index actual_typ formal_typ_opt =
     match actual_typ.Typ.desc with
     | _ when not Config.pulse_havoc_arguments ->
@@ -399,7 +419,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         `ShouldTransferOwnership
     | Tptr ({desc= Tstruct (CppClass {name})}, _)
       when QualifiedCppName.Match.match_qualifiers shares_ownership_by_copy name
-           && is_container_storing_call callee_pname_opt ->
+           && is_container_storing_call callee_pname_opt
+           && not (Lazy.force receiver_is_function_local) ->
         `ShouldShareOwnership
     | _ ->
         `DoNotHavoc
@@ -431,9 +452,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         |> AddressAttributes.add_all actual
              (Attributes.singleton (OwnershipTransferred (reason, hist)))
     | `ShouldShareOwnership ->
-        (* The container stored a copy of the [shared_ptr]: its count is no longer known, so
-           destroying the caller's owner cannot be shown to destroy the object, and the container's
-           copy may release what the object owns. The object itself is not written. *)
+        (* A container that outlives the call (a member, a global, or one reached through a
+           reference) stored a copy of the [shared_ptr]: its count is no longer known, so destroying
+           the caller's owner cannot be shown to destroy the object, and the container's copy may
+           release what the object owns. The object itself is not written. *)
         let astate =
           match
             Memory.find_edge_opt actual (FieldAccess PulseOperations.ModeledField.shared_ptr_count)
