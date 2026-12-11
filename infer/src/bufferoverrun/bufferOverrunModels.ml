@@ -776,6 +776,118 @@ module StdArray = struct
     {exec; check= no_check}
 end
 
+(** [std::max], [std::min] and [std::clamp] return a reference to the argument they select. Read
+    through, that reference gives the join of all their arguments: the comparison that selected one
+    is lost. The models return a reference to a cell holding the selected value instead, for a call
+    where that value is the one any read of the reference gives:
+
+    - every argument is a C++ temporary, e.g. [std::max<int>(byte, 'a')]: a [const] object, so no
+      write can change it, and gone at the end of the full-expression, so no later read can see it;
+      a reference to a variable stays one, as later writes to the variable show through it;
+
+    - the template argument is a built-in integer type, so the comparison is the built-in one. An
+      enumeration, whose [operator<] may be user-defined, is an [int] in SIL, so the argument must
+      both be spelled as a built-in integer type in the name of the specialization and have that
+      kind in SIL. Any kind but [int] rules an enumeration out, and the one spelling of kind [int]
+      accepted is the keyword [int], which an enumeration cannot be named.
+
+    Other calls, e.g. of a class with its own [operator<], are analysed as usual. *)
+module StdMinMax = struct
+  (** The spelling of a built-in integer type in the name of a specialization, e.g. [max<int>] or
+      [min<unsigned_long>], with its kinds in SIL. [wchar_t], of kind [int] on some targets, is left
+      out: it is not a keyword under [-fno-wchar]. *)
+  let integer_template_args =
+    Typ.
+      [ ("bool", [IBool])
+      ; ("char", [IChar; IUChar])
+      ; ("signed_char", [ISChar])
+      ; ("unsigned_char", [IUChar])
+      ; ("char8_t", [IUChar])
+      ; ("char16_t", [IUShort])
+      ; ("char32_t", [IUInt])
+      ; ("short", [IShort])
+      ; ("unsigned_short", [IUShort])
+      ; ("int", [IInt])
+      ; ("unsigned_int", [IUInt])
+      ; ("long", [ILong])
+      ; ("unsigned_long", [IULong])
+      ; ("long_long", [ILongLong])
+      ; ("unsigned_long_long", [IULongLong])
+      ; ("__int128", [I128])
+      ; ("unsigned___int128", [IU128]) ]
+    |> List.map ~f:(fun (spelling, ikinds) -> ("<" ^ spelling ^ ">", ikinds))
+
+
+  let has_integer_template_arg (pname : Procname.t) =
+    match pname with
+    | C {c_name; c_template_args= Template {args= [TType {desc= Tint ikind}]}} ->
+        QualifiedCppName.extract_last c_name
+        |> Option.exists ~f:(fun (last, _) ->
+            List.exists integer_template_args ~f:(fun (suffix, ikinds) ->
+                String.is_suffix last ~suffix && List.mem ikinds ikind ~equal:Typ.equal_ikind ) )
+    | _ ->
+        false
+
+
+  let is_integer_temporary {exp; typ} =
+    match (exp, typ.Typ.desc) with
+    | Exp.Lvar pvar, Tptr ({desc= Tint _}, _) ->
+        Pvar.is_cpp_temporary pvar
+    | _ ->
+        false
+
+
+  (** [f] computes the selected value from the values the arguments reference, in order *)
+  let select args ~f =
+    let exec {pname; caller_pname; node_hash} ~ret:(id, _) mem =
+      let values = List.map args ~f:(fun {exp} -> Dom.Mem.find_set (Sem.eval_locs exp mem) mem) in
+      let traces =
+        List.fold values ~init:Trace.Set.bottom ~f:(fun acc v ->
+            Trace.Set.join acc (Dom.Val.get_traces v) )
+      in
+      let loc =
+        Allocsite.make pname ~caller_pname ~node_hash ~inst_num:0 ~dimension:0 ~path:None
+          ~represents_multiple_values:false
+        |> Loc.of_allocsite
+      in
+      let selected = f (List.map values ~f:Dom.Val.get_itv) in
+      Dom.Mem.add_heap loc (Dom.Val.of_itv ~traces selected) mem
+      |> Dom.Mem.add_stack (Loc.of_id id) (Dom.Val.of_pow_loc ~traces (PowLoc.singleton loc))
+    in
+    {exec; check= no_check}
+
+
+  let max_itv = Itv.max_sem ~use_minmax_bound:true
+
+  let min_itv = Itv.min_sem ~use_minmax_bound:true
+
+  let max x y = select [x; y] ~f:(List.reduce_exn ~f:max_itv)
+
+  let min x y = select [x; y] ~f:(List.reduce_exn ~f:min_itv)
+
+  (** [lo <= hi] is a precondition of [std::clamp]. The ends of the range come first: where the
+      bound of the result is not representable, e.g. [min(10, max(0, v))], its end is kept. *)
+  let clamp v lo hi =
+    select [v; lo; hi] ~f:(function [v; lo; hi] -> min_itv hi (max_itv lo v) | _ -> Itv.top)
+
+
+  let dispatch : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
+    let open ProcnameDispatcher.Call in
+    let dispatcher =
+      make_dispatcher
+        [ -"std" &:: "clamp" < any_typ >$ capt_arg $+ capt_arg $+ capt_arg $--> clamp
+        ; -"std" &:: "max" < any_typ >$ capt_arg $+ capt_arg $--> max
+        ; -"std" &:: "min" < any_typ >$ capt_arg $+ capt_arg $--> min ]
+    in
+    fun tenv pname args ->
+      match dispatcher tenv pname args with
+      | Some _ as model
+        when List.for_all args ~f:is_integer_temporary && has_integer_template_arg pname ->
+          model
+      | _ ->
+          None
+end
+
 module Iterator = struct
   (* This is used in C++11 where there is an intermediate step for linking iterator to a temp *)
   let new_ beg_exp temp_exp =
@@ -2222,7 +2334,7 @@ let std_iterator_libstdcpp_detail _ str =
 
 
 module Call = struct
-  let dispatch : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
+  let others : (Tenv.t, model, unit) ProcnameDispatcher.Call.dispatcher =
     let open ProcnameDispatcher.Call in
     let int_typ = Typ.mk (Typ.Tint Typ.IInt) in
     let char_typ = Typ.mk (Typ.Tint Typ.IChar) in
@@ -2709,4 +2821,7 @@ module Call = struct
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next
       ; +PatternMatch.Java.implements_view_parent
         &:: "getParent" <>$ capt_arg $!--> JavaLinkedList.next ]
+
+
+  let dispatch = ProcnameDispatcher.Call.merge_dispatchers StdMinMax.dispatch others
 end
