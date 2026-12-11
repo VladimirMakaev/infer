@@ -354,6 +354,11 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | UninitializedOrigin of AbstractValue.t
+      (* [v -> UninitializedOrigin o] on an uninitialized cell: implicit copies share its
+         unwritten value with every other cell marked with the same [o], a fresh value that only
+         names that unwritten value. Post-only, never in a summary; appended to preserve
+         existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +476,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | UninitializedOrigin origin ->
+        F.fprintf f "UninitializedOrigin(%a)" AbstractValue.pp origin
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +618,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UninitializedOrigin _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +680,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | UninitializedOrigin _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -715,7 +724,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | SourceOriginOfCopy _ | UninitializedOrigin _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -864,7 +873,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | SourceOriginOfCopy _ | UninitializedOrigin _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -996,6 +1005,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | UninitializedOrigin _
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1353,6 +1363,13 @@ module Attributes = struct
 
 
   let remove_uninitialized = remove_by_rank Attribute.uninitialized_rank
+
+  let get_uninitialized_origin =
+    get_by_rank Attribute.Variants.uninitializedorigin.rank
+      ~dest:(function[@warning "-partial-match"] UninitializedOrigin origin -> origin )
+
+
+  let remove_uninitialized_origin = remove_by_rank Attribute.Variants.uninitializedorigin.rank
 
   let remove_initialized = remove_by_rank Attribute.initialized_rank
 

@@ -281,11 +281,15 @@ let make_suitable_for_post_summary = map_attributes ~f:Attributes.make_suitable_
 let remove_all_taint_related_attrs = map_attributes ~f:Attributes.remove_all_taint_related
 
 let initialize address memory =
-  add_one address Initialized memory |> remove_attribute Attributes.remove_uninitialized address
+  add_one address Initialized memory
+  |> remove_attribute Attributes.remove_uninitialized address
+  |> remove_attribute Attributes.remove_uninitialized_origin address
 
 
+(* a new unwritten value, shared with no other cell yet *)
 let uninitialize address typ memory =
   remove_attribute Attributes.remove_initialized address memory
+  |> remove_attribute Attributes.remove_uninitialized_origin address
   |> add_one address (Uninitialized typ)
 
 

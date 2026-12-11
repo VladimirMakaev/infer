@@ -662,7 +662,8 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
                   AddressAttributes.find_opt `Post src_field astate
                   |> Option.bind ~f:Attributes.get_uninitialized
                   |> Option.value_map ~default:astate ~f:(fun typ ->
-                      AddressAttributes.uninitialize dst_field typ astate ) )
+                      AddressAttributes.copy_uninitialized ~src:src_field ~dst:dst_field typ astate )
+              )
             | _ ->
                 astate )
   in

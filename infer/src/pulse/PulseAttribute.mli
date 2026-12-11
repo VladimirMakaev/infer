@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | UninitializedOrigin of AbstractValue.t
+      (** on an uninitialized cell: implicit copies share its unwritten value with every other cell
+          marked with the same origin, a fresh value that only names that unwritten value, so that
+          it is reported once. Post-only and never in a summary. Appended to preserve existing
+          ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -387,6 +392,10 @@ module Attributes : sig
   val get_uninitialized : t -> UninitializedTyp.t option
 
   val remove_uninitialized : t -> t
+
+  val get_uninitialized_origin : t -> AbstractValue.t option
+
+  val remove_uninitialized_origin : t -> t
 
   val remove_initialized : t -> t
 

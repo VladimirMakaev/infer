@@ -259,8 +259,17 @@ module AddressAttributes : sig
   val initialize : AbstractValue.t -> t -> t
   (** Remove "Uninitialized" attribute of the given address *)
 
+  val initialize_with_copies : AbstractValue.t -> t -> t
+  (** [initialize] the given address and every uninitialized address that holds the same unwritten
+      value through implicit copies: the copies of it and the cell they were copied from *)
+
   val uninitialize : AbstractValue.t -> Attribute.UninitializedTyp.t -> t -> t
-  (** the value at the given address becomes uninitialized *)
+  (** the value at the given address becomes uninitialized, with a new unwritten value *)
+
+  val copy_uninitialized :
+    src:AbstractValue.t -> dst:AbstractValue.t -> Attribute.UninitializedTyp.t -> t -> t
+  (** an implicit copy copies the unwritten value of [src] into [dst]: [dst] becomes uninitialized
+      and both have the same origin for [initialize_with_copies] *)
 
   val set_uninitialized :
        Tenv.t

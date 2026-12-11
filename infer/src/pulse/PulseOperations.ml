@@ -142,8 +142,9 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
                 Diagnostic.ReadUninitialized {typ; calling_context= []; trace= access_trace}
             ; astate } )
       |> AccessResult.of_result_f path ~f:(fun _ ->
-          (* do not report further uninitialized reads errors on this value *)
-          AddressAttributes.initialize address astate )
+          (* do not report further uninitialized reads errors on this value, including through
+             the copies of it and the cell it was copied from *)
+          AddressAttributes.initialize_with_copies address astate )
   | Write ->
       Ok (AddressAttributes.initialize address astate)
   | NoAccess ->

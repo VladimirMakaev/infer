@@ -3471,8 +3471,49 @@ module AddressAttributes = struct
 
   let initialize v astate = SafeAttributes.initialize (CanonValue.canon' astate v) astate
 
+  let get_uninitialized_origin v astate =
+    SafeAttributes.find_opt `Post v astate |> Option.bind ~f:Attributes.get_uninitialized_origin
+
+
+  (* The origin is explicit rather than the contents value the copies share: equal contents can also
+     come from a proven equality between two values that were left unwritten separately. *)
+  let initialize_with_copies v astate =
+    let v = CanonValue.canon' astate v in
+    let origin = get_uninitialized_origin v astate in
+    let astate = SafeAttributes.initialize v astate in
+    match origin with
+    | None ->
+        astate
+    | Some origin ->
+        BaseAddressAttributes.fold
+          (fun addr attrs astate ->
+            if
+              Option.is_some (Attributes.get_uninitialized attrs)
+              && Option.exists
+                   (Attributes.get_uninitialized_origin attrs)
+                   ~f:(AbstractValue.equal origin)
+            then SafeAttributes.initialize addr astate
+            else astate )
+          (astate.post :> base_domain).attrs astate
+
+
   let uninitialize v typ astate =
     SafeAttributes.uninitialize (CanonValue.canon' astate v) typ astate
+
+
+  let copy_uninitialized ~src ~dst typ astate =
+    let src = CanonValue.canon' astate src in
+    let dst = CanonValue.canon' astate dst in
+    let origin, astate =
+      match get_uninitialized_origin src astate with
+      | Some origin ->
+          (origin, astate)
+      | None ->
+          let origin = AbstractValue.mk_fresh () in
+          (origin, SafeAttributes.add_one src (Attribute.UninitializedOrigin origin) astate)
+    in
+    SafeAttributes.uninitialize dst typ astate
+    |> SafeAttributes.add_one dst (Attribute.UninitializedOrigin origin)
 
 
   let set_uninitialized tenv {PathContext.timestamp} src typ location astate =
