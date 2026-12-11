@@ -211,10 +211,24 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
           AbductiveDomain.add_need_dynamic_type_specialization (ValueOrigin.value function_ptr)
             astate
         in
+        let actuals =
+          List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
+            ~f:(fun FuncArg.{arg_payload; exp} typ -> (ValueOrigin.value arg_payload, typ, exp) )
+        in
+        (* as for other unknown callees, the address of an object's first member lets the
+           callee initialize the whole object *)
+        let objects =
+          List.filter_map actuals ~f:(fun (actual, typ, exp) ->
+              if Config.pulse_havoc_arguments && Typ.is_pointer typ && not (Typ.is_ptr_to_const typ)
+              then
+                PulseCallOperations.object_of_first_member_address
+                  analysis_data.InterproceduralAnalysis.tenv astate actual exp
+              else None )
+        in
         apply_unknown_callee_effect_on_actuals ~desc hist
-          (List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
-             ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) ) )
+          (List.map actuals ~f:(fun (actual, typ, _) -> (actual, typ)))
           astate
+        |> PulseOperations.conservatively_initialize_args objects
       in
       (res, non_disj)
 

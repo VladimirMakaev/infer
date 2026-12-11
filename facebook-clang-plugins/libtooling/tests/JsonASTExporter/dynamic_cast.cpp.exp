@@ -1080,6 +1080,7 @@
       },
       {
         "is_pod" : true,
+        "is_standard_layout" : true,
         "is_trivially_copyable" : true
       }
     ]],

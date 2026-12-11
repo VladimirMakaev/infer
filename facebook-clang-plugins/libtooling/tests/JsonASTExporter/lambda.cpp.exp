@@ -712,6 +712,7 @@
                                     "is_complete_definition" : true
                                   },
                                   {
+                                    "is_standard_layout" : true,
                                     "is_trivially_copyable" : true,
                                     "destructor" : {
                                       "kind" : "CXXDestructor",
@@ -1287,6 +1288,7 @@
                                         "is_complete_definition" : true
                                       },
                                       {
+                                        "is_standard_layout" : true,
                                         "is_trivially_copyable" : true,
                                         "destructor" : {
                                           "kind" : "CXXDestructor",
@@ -4246,6 +4248,7 @@
                                     "is_complete_definition" : true
                                   },
                                   {
+                                    "is_standard_layout" : true,
                                     "is_trivially_copyable" : true,
                                     "destructor" : {
                                       "kind" : "CXXDestructor",
@@ -5109,6 +5112,7 @@
                                         "is_complete_definition" : true
                                       },
                                       {
+                                        "is_standard_layout" : true,
                                         "is_trivially_copyable" : true,
                                         "destructor" : {
                                           "kind" : "CXXDestructor",

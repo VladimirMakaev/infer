@@ -2236,6 +2236,7 @@ int ASTExporter<ATDWriter>::CXXRecordDeclTupleSize() {
 //@atd   ~vbases : type_ptr list;
 //@atd   ~transitive_vbases : type_ptr list;
 //@atd   ~is_pod : bool;
+//@atd   ~is_standard_layout : bool;
 //@atd   ~is_trivially_copyable : bool;
 //@atd   ?destructor : decl_ref option;
 //@atd   ?lambda_call_operator : decl_ref option;
@@ -2270,6 +2271,9 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   unsigned numTransitiveVBases = D->getNumVBases();
   bool HasTransitiveVBases = numTransitiveVBases > 0;
   bool IsPOD = D->isPOD();
+  // an object of a standard-layout class has the address of its first
+  // non-static data member
+  bool IsStandardLayout = D->isStandardLayout();
   bool IsTriviallyCopyable = D->isTriviallyCopyable();
   const CXXDestructorDecl *DestructorDecl = D->getDestructor();
   const CXXMethodDecl *LambdaCallOperator = D->getLambdaCallOperator();
@@ -2277,8 +2281,9 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
   auto I = D->captures_begin(), E = D->captures_end();
   ObjectScope Scope(OF,
                     0 + HasNonVBases + HasVBases + HasTransitiveVBases + IsPOD +
-                        IsTriviallyCopyable + (bool)DestructorDecl +
-                        (bool)LambdaCallOperator + (I != E));
+                        IsStandardLayout + IsTriviallyCopyable +
+                        (bool)DestructorDecl + (bool)LambdaCallOperator +
+                        (I != E));
 
   if (HasNonVBases) {
     OF.emitTag("bases");
@@ -2302,6 +2307,7 @@ void ASTExporter<ATDWriter>::VisitCXXRecordDecl(const CXXRecordDecl *D) {
     }
   }
   OF.emitFlag("is_pod", IsPOD);
+  OF.emitFlag("is_standard_layout", IsStandardLayout);
   OF.emitFlag("is_trivially_copyable", IsTriviallyCopyable);
 
   if (DestructorDecl) {

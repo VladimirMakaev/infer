@@ -399,6 +399,20 @@ let get_superclass_decls decl =
       []
 
 
+(* Whether [get_struct_fields] puts first a field that is not at the start of the record: the record
+   (or the base that declares its fields) starts with an unnamed bit-field, which takes up space but
+   is not a field. *)
+let rec starts_with_unnamed_bitfield decl =
+  let open Clang_ast_t in
+  match List.find (get_struct_decls decl) ~f:(function FieldDecl _ -> true | _ -> false) with
+  | Some (FieldDecl (_, {ni_qual_name= "" :: _}, _, {fldi_bit_width_expr= Some _})) ->
+      true
+  | Some _ ->
+      false
+  | None ->
+      List.exists (get_superclass_decls decl) ~f:starts_with_unnamed_bitfield
+
+
 let translate_as_type_ptr_matcher =
   QualifiedCppName.Match.of_fuzzy_qual_names ["infer_traits::TranslateAsType"]
 
@@ -964,10 +978,17 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
           @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
-          else []
+          let is_standard_layout =
+            (* a C struct always is: C has no access control, virtual functions or bases *)
+            Option.value_map cxx_record_decl_info ~default:true
+              ~f:(fun {Clang_ast_t.xrdi_is_standard_layout} -> xrdi_is_standard_layout )
+            && not (starts_with_unnamed_bitfield definition_decl)
+          in
+          if is_standard_layout then [Struct.standard_layout] else []
         in
         let class_info =
           let is_trivially_copyable =

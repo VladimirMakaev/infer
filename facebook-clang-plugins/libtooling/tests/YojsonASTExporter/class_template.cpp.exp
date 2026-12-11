@@ -489,6 +489,7 @@
                 },
                 {
                   "is_pod" : true,
+                  "is_standard_layout" : true,
                   "is_trivially_copyable" : true
                 },
                 "",
@@ -608,6 +609,7 @@
             "is_dependent_type" : true
           },
           {
+            "is_standard_layout" : true,
             "is_trivially_copyable" : true
           },
           "",
@@ -1305,6 +1307,7 @@
           },
           {
             "is_pod" : true,
+            "is_standard_layout" : true,
             "is_trivially_copyable" : true,
             "destructor" : {
               "kind" : <"CXXDestructor">,

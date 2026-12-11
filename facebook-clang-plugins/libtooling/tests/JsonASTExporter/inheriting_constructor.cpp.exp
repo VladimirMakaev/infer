@@ -460,6 +460,7 @@
         "is_complete_definition" : true
       },
       {
+        "is_standard_layout" : true,
         "is_trivially_copyable" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
@@ -906,6 +907,7 @@
         "bases" : [
           49
         ],
+        "is_standard_layout" : true,
         "is_trivially_copyable" : true
       }
     ]],

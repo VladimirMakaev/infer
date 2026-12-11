@@ -69,6 +69,13 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val standard_layout : Annot.t
+(** Clang capture proof that an object of the record has the address of the first of its [fields]: a
+    C struct, which is always so, or a C++ standard-layout class, and no unnamed bit-field comes
+    before that field. *)
+
+val is_standard_layout : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

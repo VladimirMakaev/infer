@@ -790,8 +790,8 @@ module PulseTransferFunctions = struct
       let formals_opt = get_pvar_formals callee_pname in
       let call_kind = call_kind_of call_exp in
       if call_as_unknown then
-        PulseCallOperations.call_as_unknown ~disjunct_limit analysis_data path call_loc callee_pname
-          ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
+        PulseCallOperations.call_as_unknown ~disjunct_limit ?arg_exps:tb_arg_exps analysis_data path
+          call_loc callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
       else
         PulseCallOperations.call ~disjunct_limit analysis_data path call_loc ?unresolved_reason
           ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
@@ -811,8 +811,9 @@ module PulseTransferFunctions = struct
              PulseOperations.conservatively_initialize_args arg_values astate
            in
            let<++> astate =
+             let arg_exps = List.map func_args ~f:(fun {FuncArg.exp} -> exp) in
              PulseCallOperations.unknown_call tenv path call_loc (SkippedUnknownCall call_exp)
-               callee_pname ~ret ~actuals ~formals_opt:None astate
+               ~arg_exps callee_pname ~ret ~actuals ~formals_opt:None astate
            in
            astate )
         , non_disj
