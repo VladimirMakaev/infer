@@ -432,6 +432,41 @@ module SharedPtr = struct
     match this_exp with Lvar pvar -> Pvar.is_cpp_temporary pvar | _ -> false
 
 
+  (** Whether a [shared_ptr] other than [this] owns the control block [control] and is reachable
+      from a program variable that is not a C++ temporary, e.g. the named owner a temporary was
+      copied from, or a by-value argument made from it. Such an owner outlives the temporary. *)
+  let has_named_co_owner ~this ~control astate =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let this = get_repr this in
+    let control = get_repr control in
+    let roots =
+      AbductiveDomain.Stack.fold
+        (fun var vo roots ->
+          match (var : Var.t) with
+          | ProgramVar pvar when Pvar.is_cpp_temporary pvar ->
+              roots
+          | _ ->
+              ValueOrigin.value vo :: roots )
+        astate []
+    in
+    let owns_control owner =
+      (not (AbstractValue.equal (get_repr owner) this))
+      &&
+      match Memory.find_edge_opt owner count_access astate with
+      | None ->
+          false
+      | Some (cell, _) -> (
+        match Memory.find_edge_opt cell Dereference astate with
+        | Some (owned, _) ->
+            AbstractValue.equal (get_repr owned) control
+        | None ->
+            false )
+    in
+    List.exists roots ~f:owns_control
+    || AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots) astate `Post
+       |> AbstractValue.Set.exists owns_control
+
+
   let destructor FuncArg.{arg_payload= this; typ; exp= this_exp} ~desc : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -453,9 +488,14 @@ module SharedPtr = struct
     (* A temporary owner whose count came from an unknown call is not deleted here, because owners
        Pulse cannot see may keep the object alive. Nothing in the program keeps it alive, though: a
        copy taken from the object (e.g. [const auto x = get()->field;]) is the only way to use the
-       value safely after the temporary is gone, so it is not reported as unnecessary. *)
+       value safely after the temporary is gone, so it is not reported as unnecessary. A temporary
+       copy of a named owner (a by-value argument, [shared_ptr<T>(owner)]) is different: the named
+       owner keeps the object alive after it, so its copies keep their reports. *)
     let non_disj =
-      if (not may_be_last_owner) && is_cpp_temporary this_exp then
+      if
+        (not may_be_last_owner) && is_cpp_temporary this_exp
+        && not (has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate)
+      then
         PulseNonDisjunctiveOperations.mark_copies_of_shared_object ~address:value_addr astate
           non_disj
       else non_disj
