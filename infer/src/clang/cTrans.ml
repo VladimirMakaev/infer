@@ -1342,6 +1342,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let instrs =
           CStructUtils.struct_copy context.CContext.tenv sil_loc (fst res_trans_e1.return)
             (fst res_trans_e2.return) ~typ:res_typ ~struct_name
+            ~dst_volatile:(is_volatile_lvalue s1) ~src_volatile:(is_volatile_lvalue s2)
         in
         [res_trans_e1.control; res_trans_e2.control; {empty_control with instrs}]
         |> PriorityNode.compute_controls_to_parent trans_state_pri sil_loc node_name stmt_info
@@ -1376,9 +1377,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           exec_with_block_priority_exception instruction trans_state' s2 stmt_info
         in
         let binop_control, return =
+          let lhs_is_volatile = is_volatile_lvalue s1 in
           let exp_op, instr_bin =
+            (* the [Store] (and the [Load] of a compound assignment) accesses [s1], so it carries
+               [s1]'s [volatile], which [res_typ] does not have in C *)
+            let instr_typ =
+              if is_binary_assign_op binary_operator_info then
+                CType.add_volatile ~volatile:lhs_is_volatile res_typ
+              else res_typ
+            in
             CArithmetic_trans.binary_operation_instruction stmt_info.Clang_ast_t.si_source_range
-              binary_operator_info exp_typ1 res_typ exp_typ2 sil_loc
+              binary_operator_info exp_typ1 instr_typ exp_typ2 sil_loc
           in
           (* Create a node if the priority if free and there are instructions *)
           let creating_node =
@@ -1398,7 +1407,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
               (* assignment.  *)
               (* As no node is created here ids are passed to the parent *)
               let id = Ident.create_fresh Ident.knormal in
-              let res_instr = Sil.Load {id; e= exp1; typ= typ1; loc= sil_loc} in
+              (* this reads [s1] again, so it carries [s1]'s [volatile] too; [typ1] is a member's
+                 declared type, which lacks the volatility of a volatile object *)
+              let typ = CType.add_volatile ~volatile:lhs_is_volatile typ1 in
+              let res_instr = Sil.Load {id; e= exp1; typ; loc= sil_loc} in
               ([res_instr], Exp.Var id)
             else ([], exp_op)
           in
@@ -4195,8 +4207,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           else
             match cstruct_name_opt with
             | Some struct_name ->
+                (* the copy reads the initializer's object, volatile or not *)
+                let src_volatile =
+                  match init_expr with
+                  | `ImplicitCastExpr (_, [src], _, _, _) ->
+                      is_volatile_lvalue src
+                  | src ->
+                      is_volatile_lvalue src
+                in
                 CStructUtils.struct_copy context.CContext.tenv sil_loc var_exp sil_e1' ~typ:var_typ
-                  ~struct_name
+                  ~struct_name ~src_volatile
+                  ~dst_volatile:(Typ.is_volatile var_typ.Typ.quals)
             | None ->
                 [Sil.Store {e1= var_exp; typ= ie_typ; e2= sil_e1'; loc= sil_loc}]
         in
@@ -4605,7 +4626,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let exp_typ = res_trans_stmt.return in
     (* This gives the difference among cast operations kind *)
     let cast_inst, cast_exp =
-      cast_operation ?objc_bridge_cast_kind
+      cast_operation ?objc_bridge_cast_kind ~lvalue_is_volatile:(is_volatile_lvalue stmt)
         context.CContext.translation_unit_context.integer_type_widths cast_kind exp_typ typ sil_loc
     in
     { res_trans_stmt with
@@ -4672,8 +4693,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       CType_decl.qual_type_to_sil_type context.CContext.tenv expr_info.Clang_ast_t.ei_qual_type
     in
     let exp_op, instr_op =
+      (* the [Load] and [Store] of [++]/[--] access the operand, so they carry its [volatile],
+         which [ret_typ] does not have in C or for a C++ postfix operator *)
+      let instr_typ =
+        match unary_operator_info.Clang_ast_t.uoi_kind with
+        | `PostInc | `PreInc | `PostDec | `PreDec ->
+            CType.add_volatile ~volatile:(is_volatile_lvalue stmt) ret_typ
+        | _ ->
+            ret_typ
+      in
       CArithmetic_trans.unary_operation_instruction context.translation_unit_context
-        unary_operator_info sil_e' ret_typ sil_loc
+        unary_operator_info sil_e' instr_typ sil_loc
     in
     let unary_op_control = {empty_control with instrs= instr_op} in
     let all_control = [res_trans_stmt.control; unary_op_control] in
@@ -4784,7 +4814,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         (* return (exp:struct); *)
         return_stmt stmt ~mk_ret_instrs:(fun ret_exp ret_typ res_trans_stmt ->
             CStructUtils.struct_copy context.CContext.tenv sil_loc ret_exp
-              (fst res_trans_stmt.return) ~typ:ret_typ ~struct_name )
+              (fst res_trans_stmt.return) ~typ:ret_typ ~struct_name
+              ~src_volatile:(is_volatile_lvalue stmt) )
     | [stmt], _ ->
         (* return exp; *)
         return_stmt stmt ~mk_ret_instrs:(fun ret_exp ret_typ res_trans_stmt ->
