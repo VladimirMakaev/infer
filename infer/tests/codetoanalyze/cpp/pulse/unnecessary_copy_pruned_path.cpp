@@ -132,3 +132,249 @@ int copy_overwritten_in_unexplored_loop_ok(
   }
   return copied.size() + acc;
 }
+
+// The tests below have the shape of copy_overwritten_in_unexplored_loop_ok: the
+// second loop is the only code after the copy that uses it, and the analysis
+// never explores it. Only what that loop does with the copy changes, and the
+// copy reports exactly when the loop cannot write it.
+#define DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS    \
+  int acc = 0;                                    \
+  if (a) {                                        \
+    acc += 1;                                     \
+  }                                               \
+  if (b) {                                        \
+    acc += 2;                                     \
+  }                                               \
+  if (c) {                                        \
+    acc += 4;                                     \
+  }                                               \
+  if (d) {                                        \
+    acc += 8;                                     \
+  }                                               \
+  if (e) {                                        \
+    acc += 16;                                    \
+  }                                               \
+  if (f) {                                        \
+    acc += 32;                                    \
+  }                                               \
+  for (unsigned int i = 0; i < iterations; i++) { \
+    acc += scale(i);                              \
+  }
+
+struct ConstStringReader {
+  void read(const std::string&) const;
+};
+
+// A loop that only reads the copy cannot be hiding a write to it.
+int copy_read_through_direct_const_callee_in_unexplored_loop_bad(
+    unsigned int iterations, int a, int b, int c, int d, int e, int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    sink(copied);
+  }
+  return copied.size() + acc;
+}
+
+// The same read through a function pointer: the formal's const-ness is in the
+// pointer's type.
+int copy_read_through_const_ref_fn_ptr_in_unexplored_loop_bad(
+    void (*fp)(const std::string&),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(copied);
+  }
+  return copied.size() + acc;
+}
+
+int copy_read_through_const_ptr_fn_ptr_in_unexplored_loop_bad(
+    void (*fp)(const std::string*),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(&copied);
+  }
+  return copied.size() + acc;
+}
+
+// A function pointer taking the copy by non-const reference may write it.
+int copy_written_through_ref_fn_ptr_in_unexplored_loop_ok(
+    void (*fp)(std::string&),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(copied);
+  }
+  return copied.size() + acc;
+}
+
+int copy_written_through_ptr_fn_ptr_in_unexplored_loop_ok(
+    void (*fp)(std::string*),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(&copied);
+  }
+  return copied.size() + acc;
+}
+
+// A variadic argument has no formal to say it is only read.
+int copy_passed_variadic_through_fn_ptr_in_unexplored_loop_ok(
+    void (*fp)(const char*, ...),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp("%p", &copied);
+  }
+  return copied.size() + acc;
+}
+
+// FN: a call through a pointer to member function carries no prototype (the
+// pointer is typed void), so the read counts as a possible write.
+int FN_copy_read_through_const_member_fn_ptr_in_unexplored_loop_bad(
+    void (ConstStringReader::*pm)(const std::string&) const,
+    const ConstStringReader& r,
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    (r.*pm)(copied);
+  }
+  return copied.size() + acc;
+}
+
+// FP: a const formal is taken to only read the copy, as Pulse does for a
+// callee it cannot see into, and a direct call is judged by the callee's
+// prototype even when its body is visible. A callee that writes the copy
+// anyway, through a const_cast or a mutable field, goes unseen, and the copy
+// is reported although the loop modifies it.
+void append_through_const_view(const std::string& view) {
+  const_cast<std::string&>(view).append("modified");
+}
+
+struct LabelWithUseCount {
+  std::string label;
+  mutable int uses;
+};
+
+const LabelWithUseCount& get_label_with_use_count();
+void inspect_label_with_use_count(const LabelWithUseCount&);
+void count_use_through_const_ref(const LabelWithUseCount& counted) {
+  ++counted.uses;
+}
+
+int FP_copy_written_through_const_cast_in_unexplored_loop_ok(
+    unsigned int iterations, int a, int b, int c, int d, int e, int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    append_through_const_view(copied);
+  }
+  return copied.size() + acc;
+}
+
+// The same writes through a function pointer, whose prototype is all there is.
+int FP_copy_written_through_const_cast_fn_ptr_in_unexplored_loop_ok(
+    void (*fp)(const std::string&),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  std::string copied = get_session().getBeginString();
+  sink(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(copied);
+  }
+  return copied.size() + acc;
+}
+
+int FP_mutable_field_of_copy_written_in_unexplored_loop_ok(
+    unsigned int iterations, int a, int b, int c, int d, int e, int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  LabelWithUseCount copied = get_label_with_use_count();
+  inspect_label_with_use_count(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    count_use_through_const_ref(copied);
+  }
+  return copied.uses + acc;
+}
+
+int FP_mutable_field_of_copy_written_through_fn_ptr_in_unexplored_loop_ok(
+    void (*fp)(const LabelWithUseCount&),
+    unsigned int iterations,
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f) {
+  DROP_DISJUNCTS_THEN_ABANDON_ITERATIONS
+  LabelWithUseCount copied = get_label_with_use_count();
+  inspect_label_with_use_count(copied);
+  for (unsigned int j = 0; j < iterations; j++) {
+    fp(copied);
+  }
+  return copied.uses + acc;
+}
+
+int pass_writing_targets_to_fn_ptr_tests(
+    unsigned int n, int a, int b, int c, int d, int e, int f) {
+  return FP_copy_written_through_const_cast_fn_ptr_in_unexplored_loop_ok(
+             append_through_const_view, n, a, b, c, d, e, f) +
+         FP_mutable_field_of_copy_written_through_fn_ptr_in_unexplored_loop_ok(
+             count_use_through_const_ref, n, a, b, c, d, e, f);
+}

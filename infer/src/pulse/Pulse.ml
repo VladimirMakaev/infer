@@ -522,6 +522,15 @@ let instr_may_write_var var (instr : Sil.instr) =
   match instr with
   | Store {e1} ->
       mentions_var e1
+  | Call (_, Const (Cfun callee), (_, {Typ.desc= Tfun (Some {params_type})}) :: actuals, _, _)
+    when Procname.equal callee BuiltinDecl.__call_c_function_ptr ->
+      (* [fp(args)] through a function pointer is a call to this builtin with [fp] first, typed with
+         the pointer's prototype: that is where the const-ness of the formals is, as the builtin has
+         no attributes of its own. An actual with no formal in the prototype, a variadic argument or
+         the slot of a returned object, may write. Calling through [fp] does not write [fp]. *)
+      List.existsi actuals ~f:(fun index (actual, _) ->
+          mentions_var actual
+          && not (List.nth params_type index |> Option.exists ~f:Typ.is_ptr_to_const) )
   | Call (_, Const (Cfun callee), args, _, {cf_injected_destructor}) ->
       if cf_injected_destructor || Procname.is_destructor callee then
         (* destroying the copy is not modifying it, and every by-value local has such a call at the
