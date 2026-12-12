@@ -38,6 +38,16 @@ val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list ->
     no-argument [lock] and [unlock] methods, for a tracked guard with an empty lock-state summary.
     Other ordinary annotated methods keep their body semantics. *)
 
+val is_uncaptured_guard_constructor : Procname.t -> bool
+(** A C++ constructor whose body was not captured and whose only parameter is an object of a
+    modelled lock type, by reference or by pointer, as in [Guard(std::mutex&)] declared but not
+    defined: how a project RAII guard implemented in a translation unit that was not captured looks.
+    A constructor with any other parameter (a second lock, a try-lock or adopt tag) is not one, nor
+    is a constructor of a modelled lock type itself. *)
+
+val is_uncaptured_destructor : Procname.t -> bool
+(** A C++ destructor whose body was not captured. *)
+
 val is_guard_type : Tenv.t -> Typ.name -> bool
 (** A built-in scope guard or a class annotated [scoped_lockable]. Uses the same built-in list and
     unmodelled-mutex exclusion as guard construction. This says nothing about an instance's state.

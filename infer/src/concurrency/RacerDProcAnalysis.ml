@@ -14,7 +14,10 @@ type analysis_data =
   { interproc: RacerDDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; record_whole_global: is_write:bool -> Pvar.t -> bool
-        (** whether this procedure records its own access to a whole global *) }
+        (** whether this procedure records its own access to a whole global *)
+  ; uncaptured_guards: Pvar.Set.t Lazy.t
+        (** the local guard objects whose acquisition and release are paired, see
+            [uncaptured_guard_locals] *) }
 
 (* A global that a callee returns by value resolves, at each use of the returned value, to a new
    read of the global, while the callee has already read it: this procedure does not record its own
@@ -759,9 +762,43 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
-    let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
+  (* A project RAII guard whose implementation was not captured has no summary to take its lock
+     effect from. A named local guard built with a constructor taking just a modelled lock acquires
+     it, and its destructor releases it, when the procedure does nothing else with that local (see
+     [uncaptured_guard_locals]), so that each acquisition has its release on every path and the
+     other way round. Any other object of such a class (a temporary, a member, a formal, a local
+     used in another way) is left alone. *)
+  let uncaptured_guard_lock_effect proc_desc formals uncaptured_guards callee_pname actuals :
+      ConcurrencyModels.lock_effect =
+    match actuals with
+    | guard :: rest when local_guard_object proc_desc formals guard -> (
+        let built_here () =
+          List.exists (HilExp.get_access_exprs guard) ~f:(fun access_exp ->
+              AccessExpression.get_base access_exp
+              |> fst |> Var.get_pvar
+              |> Option.exists ~f:(fun pvar -> Pvar.Set.mem pvar (Lazy.force uncaptured_guards)) )
+        in
+        match rest with
+        | [lock]
+          when ConcurrencyModels.is_uncaptured_guard_constructor callee_pname && built_here () ->
+            GuardConstruct {guard; locks= [lock]; acquire_now= true}
+        | [] when ConcurrencyModels.is_uncaptured_destructor callee_pname && built_here () ->
+            GuardDestroy guard
+        | _ ->
+            NoEffect )
+    | _ ->
+        NoEffect
+
+
+  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals uncaptured_guards
+      ret_access_exp callee_pname actuals loc (astate : Domain.t) =
+    let lock_effect =
+      match ConcurrencyModels.get_lock_effect callee_pname actuals with
+      | NoEffect ->
+          uncaptured_guard_lock_effect proc_desc formals uncaptured_guards callee_pname actuals
+      | lock_effect ->
+          lock_effect
+    in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
     let astate =
@@ -831,12 +868,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; uncaptured_guards}
+      (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals uncaptured_guards
+         ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -1008,6 +1046,43 @@ end
 
 module Analyzer = LowerHil.MakeAbstractInterpreter (TransferFunctions (ProcCfg.Normal))
 
+(** The named local variables of [proc_desc] that are built by a constructor of an uncaptured guard,
+    destroyed by an uncaptured destructor, and used in no other way, see [analysis_data]. The
+    frontend destroys a named local on every path out of its scope, so each acquisition has its
+    release on the same object. A temporary may be destroyed on some paths only (in a short-circuit
+    operand), so temporaries are left out. Any other use could release the lock early (an unseen
+    [unlock], a move into another object, passing the object or taking its address), and an object
+    without a destructor call (a class without a destructor) would hold the lock to the exit and in
+    every caller. *)
+let uncaptured_guard_locals proc_desc =
+  let add_mentioned exps others =
+    List.fold exps ~init:others ~f:(fun others exp ->
+        Sequence.fold (Exp.program_vars exp) ~init:others ~f:(fun others pvar ->
+            Pvar.Set.add pvar others ) )
+  in
+  let built, destroyed, others =
+    Procdesc.fold_instrs proc_desc ~init:(Pvar.Set.empty, Pvar.Set.empty, Pvar.Set.empty)
+      ~f:(fun ((built, destroyed, others) as acc) _node (instr : Sil.instr) ->
+        match instr with
+        | Call (_, Const (Cfun callee), (Lvar pvar, _) :: rest, _, _)
+          when ConcurrencyModels.is_uncaptured_guard_constructor callee ->
+            (Pvar.Set.add pvar built, destroyed, add_mentioned (List.map rest ~f:fst) others)
+        | Call (_, Const (Cfun callee), (Lvar pvar, _) :: rest, _, _)
+          when ConcurrencyModels.is_uncaptured_destructor callee ->
+            (built, Pvar.Set.add pvar destroyed, add_mentioned (List.map rest ~f:fst) others)
+        | Metadata _ ->
+            (* scope bookkeeping, not a use *)
+            acc
+        | Load {id; e= Lvar _} when Ident.is_none id ->
+            (* the frontend dereferences an object before a call on it, the call is the use *)
+            acc
+        | _ ->
+            (built, destroyed, add_mentioned (Sil.exps_of_instr instr) others) )
+  in
+  Pvar.Set.diff (Pvar.Set.inter built destroyed) others
+  |> Pvar.Set.filter (fun pvar -> not (Pvar.is_frontend_tmp pvar))
+
+
 let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
   let open RacerDDomain in
   let proc_attrs = Procdesc.get_attributes proc_desc in
@@ -1075,7 +1150,10 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals; record_whole_global= whole_global_filter interproc} in
+    let uncaptured_guards = lazy (uncaptured_guard_locals proc_desc) in
+    let analysis_data =
+      {interproc; formals; record_whole_global= whole_global_filter interproc; uncaptured_guards}
+    in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

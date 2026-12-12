@@ -107,6 +107,10 @@ module Clang : sig
 
   val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 
+  val is_uncaptured_guard_constructor : Procname.t -> bool
+
+  val is_uncaptured_destructor : Procname.t -> bool
+
   val is_recursive_lock_type : QualifiedCppName.t -> bool
 
   val lock_type_recursion : QualifiedCppName.t -> bool option
@@ -580,6 +584,33 @@ end = struct
     else NoEffect
 
 
+  let is_uncaptured_guard_constructor pname =
+    match (pname : Procname.t) with
+    (* a lock built from another lock (a monitor over a mutex) is a lock, not a guard *)
+    | ObjC_Cpp {kind= CPPConstructor _; class_name}
+      when not (is_known_lock_type (Typ.Name.qual_name class_name)) -> (
+      match Attributes.load pname with
+      | Some {ProcAttributes.is_defined= false; formals= [_receiver; (_, (lock : Typ.t), _)]} -> (
+        match lock.desc with
+        | Tptr ({desc= Tstruct name}, (Pk_pointer | Pk_lvalue_reference)) ->
+            is_known_lock_type (Typ.Name.qual_name name)
+        | _ ->
+            false )
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let is_uncaptured_destructor pname =
+    match (pname : Procname.t) with
+    | ObjC_Cpp {kind= CPPDestructor _} ->
+        Attributes.load pname
+        |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> not is_defined)
+    | _ ->
+        false
+
+
   let get_lock_effect pname actuals =
     let fst_arg = match actuals with x :: _ -> [x] | _ -> [] in
     if is_std_lock pname then make_lock pname actuals
@@ -830,6 +861,10 @@ let runs_on_ui_thread tenv pname =
 
 
 let get_scoped_capability_lock_effect = Clang.get_scoped_capability_lock_effect
+
+let is_uncaptured_guard_constructor = Clang.is_uncaptured_guard_constructor
+
+let is_uncaptured_destructor = Clang.is_uncaptured_destructor
 
 let is_guard_type tenv typename =
   Clang.is_guard_type typename
