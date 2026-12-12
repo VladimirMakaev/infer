@@ -1061,6 +1061,31 @@ let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   || Atom.Set.mem (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms
 
 
+(** whether [l ≤ c] (with [~below:true]), resp. [c ≤ l], pins [l] to [c]: [l] is a variable [v] with
+    [is_int(v, ikind)] and [c] is the lower, resp. upper, bound of [ikind]'s range. For example, the
+    exit of [for (unsigned i = 0; i < n; i++)] gives [n ≤ 0], that is [n = 0]. Pinning [v] itself
+    rather than letting the tableau represent [v ≤ 0] as [v = -a] keeps [v] the representative, as
+    [n == 0] would. *)
+let pins_to_ikind_bound {var_eqs; atoms} l c ~below =
+  let open IOption.Let_syntax in
+  let* v = LinArith.get_as_var l in
+  let repr = (VarUF.find var_eqs v :> Var.t) in
+  let* ikind =
+    match Atom.Set.find_opt (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms with
+    | Some (Equal (IsInt (_, ikind), _)) ->
+        Some ikind
+    | _ ->
+        None
+  in
+  let+ integer_widths = PulseContext.integer_widths () in
+  let lower, upper = IntegerWidths.range_of_ikind integer_widths ikind in
+  Q.equal c (Q.of_bigint (if below then lower else upper))
+
+
+let pins_to_ikind_bound phi l c ~below =
+  Option.value ~default:false (pins_to_ikind_bound phi l c ~below)
+
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig
@@ -1977,6 +2002,20 @@ end = struct
         let v = Option.value_exn (LinArith.get_as_var l) in
         let+ phi_new_eqs' = solve_normalized_term_eq ~fuel new_eqs t v phi in
         (false, phi_new_eqs')
+    | Atom.LessEqual (Linear l, Const c) when pins_to_ikind_bound phi l c ~below:true ->
+        let+ phi', new_eqs = solve_lin_eq ~fuel new_eqs l (LinArith.of_q c) phi in
+        (true, (phi', new_eqs))
+    | Atom.LessEqual (Const c, Linear l) when pins_to_ikind_bound phi l c ~below:false ->
+        let+ phi', new_eqs = solve_lin_eq ~fuel new_eqs l (LinArith.of_q c) phi in
+        (true, (phi', new_eqs))
+    | Atom.LessThan (Linear l, Const c) when pins_to_ikind_bound phi l (Q.sub c Q.one) ~below:true
+      ->
+        let+ phi', new_eqs = solve_lin_eq ~fuel new_eqs l (LinArith.of_q (Q.sub c Q.one)) phi in
+        (true, (phi', new_eqs))
+    | Atom.LessThan (Const c, Linear l) when pins_to_ikind_bound phi l (Q.add c Q.one) ~below:false
+      ->
+        let+ phi', new_eqs = solve_lin_eq ~fuel new_eqs l (LinArith.of_q (Q.add c Q.one)) phi in
+        (true, (phi', new_eqs))
     | Atom.LessEqual (Linear l, Const c) ->
         let+ phi', new_eqs = solve_lin_ineq ~fuel new_eqs l (LinArith.of_q c) phi in
         (true, (phi', new_eqs))

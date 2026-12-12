@@ -31,6 +31,54 @@ void signed_int_bad() {
   }
 }
 
+void unsigned_nonzero_then_nonpositive_ok(unsigned int x) {
+  if (x != 0 && x <= 0) {
+    // unreachable
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void unsigned_nonpositive_then_nonzero_ok(unsigned int x) {
+  if (x <= 0 && x != 0) {
+    // unreachable
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void signed_nonzero_then_nonpositive_bad(int x) {
+  if (x != 0 && x <= 0) {
+    // reachable when x < 0
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void unsigned_nonpositive_bad(unsigned int x) {
+  if (x <= 0) {
+    // reachable when x == 0
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void unsigned_less_than_one_bad(unsigned int x) {
+  if (x < 1) {
+    // reachable when x == 0
+    int* p = NULL;
+    *p = 42;
+  }
+}
+
+void after_decrement_loop_bad(unsigned int n) {
+  while (n-- > 0) {
+  }
+  // reachable: the loop exits with n == 0 and stores n - 1
+  int* p = NULL;
+  *p = 42;
+}
+
 // pointers to integers
 
 unsigned int* returnUnsignedPointer();
