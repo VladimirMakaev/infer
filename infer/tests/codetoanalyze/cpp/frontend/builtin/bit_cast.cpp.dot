@@ -1,0 +1,122 @@
+/* @generated */
+digraph cfg {
+"same_class#821530696871664964.da27c2e0e55bae7d_1" [label="1: Start same_class\nFormals:  p:Pair&\nLocals:  q:Pair 0$?%__sil_tmpSIL_materialize_temp__n$1:Pair \n  " color=yellow style=filled]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_1" -> "same_class#821530696871664964.da27c2e0e55bae7d_6" ;
+"same_class#821530696871664964.da27c2e0e55bae7d_2" [label="2: Exit same_class \n  " color=yellow style=filled]
+	
+
+"same_class#821530696871664964.da27c2e0e55bae7d_3" [label="3:  Return Stmt \n   n$0=*&q.a:unsigned int [line 33, column 10]\n " shape="box"]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_3" -> "same_class#821530696871664964.da27c2e0e55bae7d_4" ;
+"same_class#821530696871664964.da27c2e0e55bae7d_4" [label="4:  Return Stmt \n   *&return:unsigned int=n$0 [line 33, column 3]\n " shape="box"]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_4" -> "same_class#821530696871664964.da27c2e0e55bae7d_2" ;
+"same_class#821530696871664964.da27c2e0e55bae7d_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$1:Pair); [line 32, column 12]\n  n$2=*&p:Pair& [line 32, column 37]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$1:Pair=(Pair)(Pair*)n$2 [line 32, column 12]\n " shape="box"]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_5" -> "same_class#821530696871664964.da27c2e0e55bae7d_7" ;
+"same_class#821530696871664964.da27c2e0e55bae7d_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(q:Pair); [line 32, column 3]\n " shape="box"]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_6" -> "same_class#821530696871664964.da27c2e0e55bae7d_5" ;
+"same_class#821530696871664964.da27c2e0e55bae7d_7" [label="7:  DeclStmt \n   n$3=_fun_Pair::Pair(&q:Pair*,&0$?%__sil_tmpSIL_materialize_temp__n$1:Pair&) [line 32, column 12]\n " shape="box"]
+	
+
+	 "same_class#821530696871664964.da27c2e0e55bae7d_7" -> "same_class#821530696871664964.da27c2e0e55bae7d_3" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_1" [label="1: Start scalar_to_struct\nFormals:  x:unsigned long long\nLocals:  p:Pair 0$?%__sil_tmpSIL_materialize_temp__n$1:Pair \n  " color=yellow style=filled]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_1" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_6" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_2" [label="2: Exit scalar_to_struct \n  " color=yellow style=filled]
+	
+
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_3" [label="3:  Return Stmt \n   n$0=*&p.a:unsigned int [line 28, column 10]\n " shape="box"]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_3" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_4" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_4" [label="4:  Return Stmt \n   *&return:unsigned int=n$0 [line 28, column 3]\n " shape="box"]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_4" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_2" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$1:Pair); [line 27, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$1:Pair=(Pair)(unsigned long long*)&x [line 27, column 12]\n " shape="box"]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_5" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_7" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(p:Pair); [line 27, column 3]\n " shape="box"]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_6" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_5" ;
+"scalar_to_struct#7336277502294029.204265491c9bd4ee_7" [label="7:  DeclStmt \n   n$2=_fun_Pair::Pair(&p:Pair*,&0$?%__sil_tmpSIL_materialize_temp__n$1:Pair&) [line 27, column 12]\n " shape="box"]
+	
+
+	 "scalar_to_struct#7336277502294029.204265491c9bd4ee_7" -> "scalar_to_struct#7336277502294029.204265491c9bd4ee_3" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_1" [label="1: Start struct_to_struct\nFormals:  p:Pair&\nLocals:  w:Wide 0$?%__sil_tmpSIL_materialize_temp__n$1:Wide \n  " color=yellow style=filled]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_1" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_6" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_2" [label="2: Exit struct_to_struct \n  " color=yellow style=filled]
+	
+
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_3" [label="3:  Return Stmt \n   n$0=*&w.w:unsigned long long [line 23, column 10]\n " shape="box"]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_3" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_4" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_4" [label="4:  Return Stmt \n   *&return:unsigned long long=n$0 [line 23, column 3]\n " shape="box"]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_4" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_2" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$1:Wide); [line 22, column 12]\n  n$2=*&p:Pair& [line 22, column 37]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$1:Wide=(Wide)(Pair*)n$2 [line 22, column 12]\n " shape="box"]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_5" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_7" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(w:Wide); [line 22, column 3]\n " shape="box"]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_6" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_5" ;
+"struct_to_struct#1251403365295077.f0b0626c5990aeb6_7" [label="7:  DeclStmt \n   n$3=_fun_Wide::Wide(&w:Wide*,&0$?%__sil_tmpSIL_materialize_temp__n$1:Wide&) [line 22, column 12]\n " shape="box"]
+	
+
+	 "struct_to_struct#1251403365295077.f0b0626c5990aeb6_7" -> "struct_to_struct#1251403365295077.f0b0626c5990aeb6_3" ;
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_1" [label="1: Start Pair::Pair\nFormals:  this:Pair* __param_0:Pair&&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_1" -> "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_5" ;
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_2" [label="2: Exit Pair::Pair \n  " color=yellow style=filled]
+	
+
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_3" [label="3:  Constructor Init \n   n$1=*&this:Pair* [line 13, column 8]\n " shape="box"]
+	
+
+	 "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_3" -> "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_4" ;
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_4" [label="4:  Constructor Init \n   n$2=*&__param_0:Pair&& [line 13, column 8]\n  n$3=*(Pair&&)n$2.b:unsigned int [line 13, column 8]\n  *n$1.b:unsigned int=n$3 [line 13, column 8]\n " shape="box"]
+	
+
+	 "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_4" -> "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_2" ;
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_5" [label="5:  Constructor Init \n   n$4=*&this:Pair* [line 13, column 8]\n " shape="box"]
+	
+
+	 "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_5" -> "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_6" ;
+"Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_6" [label="6:  Constructor Init \n   n$5=*&__param_0:Pair&& [line 13, column 8]\n  n$6=*(Pair&&)n$5.a:unsigned int [line 13, column 8]\n  *n$4.a:unsigned int=n$6 [line 13, column 8]\n " shape="box"]
+	
+
+	 "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_6" -> "Pair#Pair#{134697468889049701}.7bd85b6b2213b31a_3" ;
+"Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_1" [label="1: Start Wide::Wide\nFormals:  this:Wide* __param_0:Wide&&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_1" -> "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_3" ;
+"Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_2" [label="2: Exit Wide::Wide \n  " color=yellow style=filled]
+	
+
+"Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_3" [label="3:  Constructor Init \n   n$1=*&this:Wide* [line 17, column 8]\n " shape="box"]
+	
+
+	 "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_3" -> "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_4" ;
+"Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_4" [label="4:  Constructor Init \n   n$2=*&__param_0:Wide&& [line 17, column 8]\n  n$3=*(Wide&&)n$2.w:unsigned long long [line 17, column 8]\n  *n$1.w:unsigned long long=n$3 [line 17, column 8]\n " shape="box"]
+	
+
+	 "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_4" -> "Wide#Wide#{1374405453683264982}.9371a9bc0a035e50_2" ;
+}

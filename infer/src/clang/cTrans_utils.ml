@@ -620,6 +620,16 @@ let is_lossy_integral_cast integer_type_widths typ cast_typ =
       false
 
 
+(** the type of the object an lvalue of type [typ] designates: a class passed by value is a
+    reference in SIL *)
+let designated_object_typ (typ : Typ.t) =
+  match typ.desc with
+  | Tptr (({desc= Tstruct _} as object_typ), (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+      object_typ
+  | _ ->
+      typ
+
+
 let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
     ((exp, typ) as exp_typ) cast_typ sil_loc =
   match cast_kind with
@@ -658,10 +668,19 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
        as its address, so a bit_cast whose result is a struct keeps the address, but one whose
        result is a scalar must load -- including when the operand is a struct, which is the
        [struct -> double] shape. Keying this on the operand's type instead would leave a struct
-       address standing in for a scalar, which is the bug this case exists to fix. *)
+       address standing in for a scalar, which is the bug this case exists to fix. The address
+       kept has the TARGET type, as for [BitCast]: it initialises a variable of that type.
+
+       A class or union object is initialised by storing that address, so nothing reads the
+       operand: the address is marked [(cast_typ)(operand_typ* )exp], with the operand's type and
+       qualifiers, and the analyses check the read there. A C struct is copied field by field
+       from the operand, which reads it. *)
     match cast_typ with
+    | {Typ.desc= Tstruct (CppClass _ | CUnion _)} ->
+        let operand = Exp.Cast (Typ.mk_ptr (designated_object_typ typ), exp) in
+        ([], (Exp.Cast (cast_typ, operand), cast_typ))
     | {Typ.desc= Tstruct _} ->
-        ([], exp_typ)
+        ([], (exp, cast_typ))
     | _ ->
         let instr, deref_exp = dereference_var_sil (exp, cast_typ) sil_loc in
         ([instr], (deref_exp, cast_typ)) )

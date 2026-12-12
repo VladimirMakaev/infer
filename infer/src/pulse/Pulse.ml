@@ -2114,6 +2114,16 @@ module PulseTransferFunctions = struct
         Sat (Ok astate)
 
 
+  (** [(T)(S* )e] with [T] a class or union: the frontend's mark for an object of type [S] at [e]
+      reinterpreted as a [T] in place, which reads the object; returns [S] *)
+  let reinterpreted_object_typ (exp : Exp.t) =
+    match exp with
+    | Cast ({desc= Tstruct _}, Cast ({desc= Tptr (object_typ, _)}, _)) ->
+        Some object_typ
+    | _ ->
+        None
+
+
   (** like loaded values, call results are in the range of their integer type *)
   let and_is_int_ret (ret_id, (ret_typ : Typ.t)) astates =
     match ret_typ.desc with
@@ -2563,10 +2573,25 @@ module PulseTransferFunctions = struct
               else astate
             in
             let+* astate =
-              match lhs_exp with
-              | Lfield ({exp}, fieldname, _) when Language.curr_language_is Python ->
+              match (lhs_exp, reinterpreted_object_typ rhs_exp) with
+              | Lfield ({exp}, fieldname, _), _ when Language.curr_language_is Python ->
                   let+* astate, ref = PulseOperations.eval path Read loc exp astate in
                   PulseOperations.write_field path loc ~ref fieldname ~obj:(rhs_addr, hist) astate
+              | _, Some object_typ
+                when not
+                       ( PulseModelsCpp.InitializerList.is_type typ
+                       && PulseModelsCpp.InitializerList.is_type object_typ ) ->
+                  (* an object reinterpreted as another type, as [__builtin_bit_cast] does: [lhs]
+                     receives its address, but the cast reads it. No model of copies of the target
+                     type applies, except between two lists, which share their layout. *)
+                  Sat
+                    (let* astate =
+                       PulseOperations.check_addr_access path
+                         ~volatile_access:(Typ.is_volatile object_typ.quals)
+                         Read loc (rhs_addr, hist) astate
+                     in
+                     PulseOperations.write_deref_with_origin ~tenv ~proc_desc ~element_typ:typ path
+                       ~volatile_access loc ~ref:lhs_value_origin ~obj:(rhs_addr, hist) astate )
               | _ when PulseModelsCpp.InitializerList.is_type typ ->
                   Sat
                     (PulseModelsCpp.InitializerList.copy_value path loc ~src:(rhs_addr, hist)

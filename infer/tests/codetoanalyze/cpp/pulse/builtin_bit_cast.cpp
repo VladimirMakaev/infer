@@ -81,4 +81,71 @@ long address_of_temporary_as_integer_bad() {
   return (long)&(const int&)42;
 }
 
+// ------------------------------ struct in, struct out ------------------------
+
+struct Wide {
+  unsigned long long w;
+};
+
+// no load, and the result has the TARGET type -- the field read here exists
+// only in the target type
+unsigned long long bit_cast_struct_to_struct_field_ok() {
+  return __builtin_bit_cast(Wide, psrc()).w;
+}
+
+unsigned long long bit_cast_struct_to_struct_local_ok() {
+  Pair p = psrc();
+  Wide w = __builtin_bit_cast(Wide, p);
+  return w.w;
+}
+
+// the result keeps the operand's address, but the cast still reads the operand
+unsigned long long bit_cast_struct_from_null_bad() {
+  Pair* p = nullptr;
+  Wide w = __builtin_bit_cast(Wide, *p);
+  return w.w;
+}
+
+unsigned long long bit_cast_struct_from_deleted_bad() {
+  Pair* p = new Pair{1, 2};
+  delete p;
+  Wide w = __builtin_bit_cast(Wide, *p);
+  return w.w;
+}
+
+unsigned long long bit_cast_struct_from_valid_pointer_ok() {
+  Pair* p = new Pair{1, 2};
+  Wide w = __builtin_bit_cast(Wide, *p);
+  delete p;
+  return w.w;
+}
+
+// a volatile operand at a fixed non-zero address is a device register, as for
+// a volatile load
+struct Reg {
+  unsigned payload;
+};
+
+struct OtherReg {
+  unsigned word;
+};
+
+void bit_cast_mmio_class_ok() {
+  auto* src = reinterpret_cast<volatile Reg*>(0x40000000);
+  OtherReg result = __builtin_bit_cast(OtherReg, *src);
+  (void)sizeof(result);
+}
+
+void bit_cast_mmio_scalar_ok() {
+  auto* src = reinterpret_cast<volatile unsigned*>(0x40000000);
+  OtherReg result = __builtin_bit_cast(OtherReg, *src);
+  (void)sizeof(result);
+}
+
+void bit_cast_volatile_null_bad() {
+  volatile Reg* src = nullptr;
+  OtherReg result = __builtin_bit_cast(OtherReg, *src);
+  (void)sizeof(result);
+}
+
 } // namespace builtin_bit_cast
