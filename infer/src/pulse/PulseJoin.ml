@@ -213,6 +213,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AbsentFromContainer
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
+  (* the value on the other path may be any address, null included *)
+  | RealObjectAddress
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
@@ -298,6 +300,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | InReportedRetainCycle, InReportedRetainCycle
   | Initialized, Initialized
   | JavaResourceReleased, JavaResourceReleased
+  | RealObjectAddress, RealObjectAddress
   | StdMoved, StdMoved
   | StdVectorReserve, StdVectorReserve ->
       Some attr1

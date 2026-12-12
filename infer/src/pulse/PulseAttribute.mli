@@ -260,6 +260,12 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | RealObjectAddress
+      (** the address of a block of memory allocated by this program: neither it nor the address of
+          any of its sub-objects can be null. It says nothing about whether the block is still live
+          or who must release it, which [Allocated] tracks, so an unknown call that may free or
+          adopt the block leaves this attribute in place. Post-only, payload-free; appended to
+          preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +299,8 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val is_real_object_address : t -> bool
 
   val remove_allocation : t -> t
 

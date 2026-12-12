@@ -1299,7 +1299,10 @@ module Internal = struct
         BaseAddressAttributes.fold
           (fun address attributes roots ->
             if
-              Option.is_some (Attributes.get_allocation attributes)
+              ( Option.is_some (Attributes.get_allocation attributes)
+              (* an unknown call drops [Allocated], as it may free or adopt the object, but it
+                 cannot move the object to address 0 *)
+              || Attributes.is_real_object_address attributes )
               && Option.is_none (Attributes.get_invalid attributes)
             then AbstractValue.Set.add (downcast address) roots
             else roots )
