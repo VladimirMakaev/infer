@@ -26,6 +26,10 @@ val to_diagnostic : t -> Diagnostic.t
 
 val should_report : AbductiveDomain.Summary.t -> Diagnostic.t -> [> `DelayReport of t | `ReportNow]
 
+val forget_invalid_address_value : t -> t
+(** drop the abstract value of the invalid address, so that {!add_call} cannot map it to a value of
+    the caller *)
+
 val add_call :
      CallEvent.t * Location.t
   -> (AbstractValue.t * ValueHistory.t) AbstractValue.Map.t * ValueHistory.t CellId.Map.t

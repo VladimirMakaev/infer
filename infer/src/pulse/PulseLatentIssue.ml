@@ -80,6 +80,15 @@ let add_call_to_calling_context call_and_loc = function
       ErlangError (Try_clause {calling_context= call_and_loc :: calling_context; location})
 
 
+let forget_invalid_address_value = function
+  | AccessToInvalidAddress invalid_access ->
+      AccessToInvalidAddress
+        { invalid_access with
+          invalid_address= DecompilerExpr.reset_abstract_value invalid_access.invalid_address }
+  | ErlangError _ as latent_issue ->
+      latent_issue
+
+
 let add_call call_and_loc call_substs astate latent_issue =
   let latent_issue =
     match latent_issue with

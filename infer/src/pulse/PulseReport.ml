@@ -905,6 +905,16 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
           if is_suppressed then L.d_printfln "DelayReport suppressed error" ;
           if Config.pulse_report_latent_issues then
             report_latent_issue analysis_data ~is_suppressed latent_issue ;
+          let latent_issue =
+            if is_constant_deref_without_invalidation then
+              (* the invalidation is not on the access path, so the address may be any value equal
+                 to the constant or compared to null: a caller must not substitute one of its own
+                 values for it, whose history would bring an invalidation unrelated to this access;
+                 the caller histories named by the access trace's cell ids, those of the
+                 dereferenced value's own cells, still apply *)
+              LatentIssue.forget_invalid_address_value latent_issue
+            else latent_issue
+          in
           Some (Stopped (LatentAbortProgram {astate= summary; latent_issue})) )
   | WithSummary _ ->
       (* impossible thanks to prior application of [summary_error_of_error] *)
