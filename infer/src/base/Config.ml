@@ -244,7 +244,8 @@ let allow_listed_cpp_methods =
 (* Allow lists for C++ library classes *)
 
 let std_allow_listed_cpp_classes =
-  [ "std::back_insert_iterator"
+  [ "std::array" (* its iterators point into its elements, which an unknown call would hide *)
+  ; "std::back_insert_iterator"
   ; "std::equal_to"
   ; "std::front_insert_iterator"
   ; "std::greater"
@@ -273,6 +274,7 @@ let std_allow_listed_cpp_classes =
 let libstdcxx_allow_listed_cpp_classes =
   (* libstdc++ internal support class for std::get<std::pair> *)
   [ "__gnu_cxx::__normal_iterator" (* libstdc++ internal name of vector iterator *)
+  ; "std::__array_traits" (* storage accessors of std::array *)
   ; "std::__pair_get" ]
 
 

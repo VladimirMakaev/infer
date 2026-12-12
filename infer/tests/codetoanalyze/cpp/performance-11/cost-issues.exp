@@ -96,7 +96,7 @@ codetoanalyze/cpp/performance/set.cpp, loop_over_set_size_linear, 2 + 3 ⋅ s->e
 codetoanalyze/cpp/performance/set.cpp, move_assignment_set_linear_FN, 5,  OnUIThread:false, []
 codetoanalyze/cpp/performance/set.cpp, search_in_rest_nlogn_FN, 26,  OnUIThread:false, []
 codetoanalyze/cpp/performance/set.cpp, while_not_empty_erase_val_slogs_FN, 8 + log(s->elements.length.ub),  OnUIThread:false, [{s->elements.length.ub},Modeled call to Container.erase]
-codetoanalyze/cpp/performance/std_array.cpp, loop_over_arr_max_size_constant, 60,  OnUIThread:false, []
+codetoanalyze/cpp/performance/std_array.cpp, loop_over_arr_max_size_constant, 90,  OnUIThread:false, []
 codetoanalyze/cpp/performance/std_array.cpp, loop_over_arr_size_constant, 35,  OnUIThread:false, []
 codetoanalyze/cpp/performance/string_test.cpp, call_google_strlen_linear, 2 + str->strlen.ub,  OnUIThread:false, [{str->strlen.ub},Modeled call to google::StrLen]
 codetoanalyze/cpp/performance/string_test.cpp, call_google_strlen_with_loop_linear, 4 + 3 ⋅ str->strlen.ub + str->strlen.ub + 2 ⋅ (str->strlen.ub + 1),  OnUIThread:false, [{str->strlen.ub + 1},Loop,{str->strlen.ub},Modeled call to google::StrLen,{str->strlen.ub},Loop]
