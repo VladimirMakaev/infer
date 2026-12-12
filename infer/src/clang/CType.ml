@@ -13,6 +13,12 @@ module L = Logging
 
 let add_pointer_to_typ typ = Typ.mk (Tptr (typ, Typ.Pk_pointer))
 
+let add_volatile ~volatile (typ : Typ.t) =
+  if volatile && not (Typ.is_volatile typ.quals) then
+    {typ with quals= Typ.mk_type_quals ~default:typ.quals ~is_volatile:true ()}
+  else typ
+
+
 let objc_classname_of_desc desc =
   match (desc : Typ.desc) with
   | Tstruct name ->
