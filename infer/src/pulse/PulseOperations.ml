@@ -525,8 +525,17 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
-let eval_integral_cast typ value_origin astate =
+(** whether converting an address to [ikind] can drop some of its bits *)
+let is_narrower_than_an_address ikind =
+  PulseContext.integer_widths ()
+  |> Option.exists ~f:(fun (widths : IntegerWidths.t) ->
+      IntegerWidths.width_of_ikind widths ikind < widths.longlong_width )
+
+
+(** casts of values not known to be constants are the identity, except for an object's address
+    converted to a narrower integer: the address is known not to be 0 but the result can be, so it
+    gets a value of its own *)
+let eval_integral_cast (typ : Typ.t) value_origin astate =
   match integral_cast_range typ with
   | None ->
       (astate, value_origin)
@@ -540,8 +549,13 @@ let eval_integral_cast typ value_origin astate =
             let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
             (astate, ValueOrigin.Unknown (v', hist))
-      | _ ->
-          (astate, value_origin) )
+      | _ -> (
+        match typ.desc with
+        | Tint ikind
+          when is_narrower_than_an_address ikind && AbductiveDomain.is_object_address astate v ->
+            (astate, ValueOrigin.Unknown (AbstractValue.mk_fresh (), hist))
+        | _ ->
+            (astate, value_origin) ) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :

@@ -157,6 +157,8 @@ module Basic = struct
           astate
       else PulseArithmetic.and_dynamic_type_is_unsafe value typ location astate
     in
+    (* no [Allocated]: the model's owner, e.g. a [shared_ptr], releases it *)
+    let astate = AddressAttributes.add_one value Attribute.RealObjectAddress astate in
     let++ astate = PulseArithmetic.and_positive value astate in
     (astate, (value, hist))
 

@@ -1299,7 +1299,10 @@ module Internal = struct
         BaseAddressAttributes.fold
           (fun address attributes roots ->
             if
-              Option.is_some (Attributes.get_allocation attributes)
+              ( Option.is_some (Attributes.get_allocation attributes)
+              (* an unknown call drops [Allocated], as it may free or adopt the object, but it
+                 cannot move the object to address 0 *)
+              || Attributes.is_real_object_address attributes )
               && Option.is_none (Attributes.get_invalid attributes)
             then AbstractValue.Set.add (downcast address) roots
             else roots )
@@ -3197,6 +3200,52 @@ let is_address_of_local astate v =
 
 let is_known_equal astate v1 v2 =
   CanonValue.equal (CanonValue.canon' astate v1) (CanonValue.canon' astate v2)
+
+
+let is_object_address astate v =
+  let post = (astate.post :> base_domain) in
+  let is_object v_canon =
+    let v = downcast v_canon in
+    let is_allocation =
+      BaseAddressAttributes.find_opt v_canon post.attrs
+      |> Option.exists ~f:(fun attrs ->
+          Option.is_some (Attributes.get_allocation attrs)
+          || Attributes.is_real_object_address attrs )
+    in
+    (* cheap filters before the walks: only a variable's address or the end of a sub-object edge
+       can be in their results *)
+    let may_be_in_object () =
+      SafeStack.exists
+        (fun var vo -> Var.is_pvar var && CanonValue.equal (ValueOrigin.value vo) v_canon)
+        astate
+      || RawMemory.exists
+           (fun _ edges ->
+             RawMemory.Edges.exists edges ~f:(fun (access, (dest, _)) ->
+                 ( match (access : RawMemory.Access.t) with
+                   | FieldAccess field ->
+                       not (Fieldname.is_internal field)
+                   | ArrayAccess _ ->
+                       true
+                   | Dereference ->
+                       false )
+                 && CanonValue.equal (CanonValue.canon' astate dest) v_canon ) )
+           post.heap
+    in
+    is_allocation
+    || may_be_in_object ()
+       && ( AbstractValue.Set.mem v (get_stack_allocated astate)
+          || AbstractValue.Set.mem v (get_live_allocation_sub_objects astate) )
+  in
+  let v_canon = CanonValue.canon' astate v in
+  (* an address computed from one by pointer arithmetic counts too; one step, as its base was
+     computed before it *)
+  let is_derived_from_object () =
+    BaseAddressAttributes.get_derived_from v_canon post.attrs
+    |> Option.exists ~f:(fun base ->
+        let base = CanonValue.canon' astate base in
+        (not (CanonValue.equal base v_canon)) && is_object base )
+  in
+  is_object v_canon || is_derived_from_object ()
 
 
 let cannot_be_equal_to_local_address astate v1 v2 =
