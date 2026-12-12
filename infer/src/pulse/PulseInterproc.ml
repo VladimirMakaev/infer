@@ -473,9 +473,26 @@ let and_aliasing_arith ~addr_callee ~addr_caller0 call_state =
         in
         raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
     | Some (addr_caller', _) when not (AbstractValue.equal addr_caller' addr_caller0) ->
+        let path_condition = call_state.astate.AbductiveDomain.path_condition in
         let path_condition, new_eqs =
-          Formula.and_equal_vars addr_caller0 addr_caller'
-            call_state.astate.AbductiveDomain.path_condition
+          ( match
+              Formula.get_constant_condition_depth
+                (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
+                addr_callee
+            with
+            | Some depth ->
+                (* The callee's path condition makes [addr_callee] equal to a constant, so the
+                   equality of the two caller values is an assumption of that path, like the
+                   callee's own condition, not a fact. Every value equal to a constant is one value,
+                   so the two cells can be unrelated, e.g. a flag the callee found false and a
+                   global it found null: as a fact, a caller that makes one cell 0 would make the
+                   other cell 0 too, and an error that needs the other cell to be 0 would no longer
+                   be latent. *)
+                Formula.prune_binop ~depth:(depth + 1) ~negated:false Binop.Eq
+                  (Formula.AbstractValueOperand addr_caller0)
+                  (Formula.AbstractValueOperand addr_caller') path_condition
+            | None ->
+                Formula.and_equal_vars addr_caller0 addr_caller' path_condition )
           |> raise_if_unsat
         in
         let+ call_state = incorporate_new_eqs new_eqs call_state |> raise_if_unsat in
