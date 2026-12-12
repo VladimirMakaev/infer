@@ -1243,6 +1243,10 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
           let null =
             let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
             let<++> astate = PulseArithmetic.and_eq_int ret_val IntLit.zero astate in
+            (* a zero the path already has may now stand for the returned value: keep the call's
+               name for reads of the returned value, or a dereference of it on this path is
+               described without it *)
+            let astate = Decompiler.keep_source_of_merged ~held_by:(fst ret) ret_val astate in
             PulseOperations.invalidate path
               (StackAddress (Var.of_id (fst ret), hist))
               call_loc (ConstantDereference IntLit.zero) (ret_val, hist) astate
@@ -1260,7 +1264,7 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
 (** The clang frontend records the parameters of C functions and C++ methods that must not be null
     as [Nonnull] or [NonnullParameter] annotations. When the callee has no implementation these
     annotations are all we know about its requirements. *)
-let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals astate =
+let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ~arg_exps astate =
   if
     Config.pulse_nullability_annotations && Language.curr_language_is Clang
     && Procname.is_clang callee_pname
@@ -1269,18 +1273,27 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
     match IRAttributes.load callee_pname with
     | Some {ProcAttributes.formals; is_clang_variadic; is_defined= false} -> (
         let actuals =
+          (* each actual with the identifier it was read from, to name it in a report *)
+          match List.zip actuals arg_exps with
+          | Ok actual_exps ->
+              List.map actual_exps ~f:(fun (actual, exp) ->
+                  (actual, PulseOperations.read_from_ident exp) )
+          | Unequal_lengths ->
+              List.map actuals ~f:(fun actual -> (actual, None))
+        in
+        let actuals =
           if is_clang_variadic then List.take actuals (List.length formals) else actuals
         in
         match List.zip formals actuals with
         | Ok formals_actuals ->
             PulseResult.list_foldi formals_actuals ~init:astate
-              ~f:(fun index astate ((_, _, annot), (addr_hist, _)) ->
+              ~f:(fun index astate ((_, _, annot), ((addr_hist, _), read_from)) ->
                 if
                   Annotations.ia_is_nonnull annot
                   || Annotations.ia_ends_with annot Annotations.nonnull_parameter
                 then
-                  PulseOperations.check_non_null path call_loc (CallEvent.Call callee_pname)
-                    (index + 1) addr_hist astate
+                  PulseOperations.check_non_null path ?read_from call_loc
+                    (CallEvent.Call callee_pname) (index + 1) addr_hist astate
                 else Ok astate )
         | Unequal_lengths ->
             Ok astate )
@@ -1289,7 +1302,7 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
   else Ok astate
 
 
-let call_aux_unknown ?(summary_fields = []) ~cause limit
+let call_aux_unknown ?(summary_fields = []) ?(arg_exps = []) ~cause limit
     ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   if not (is_trusted_callable_destructor tenv callee_pname actuals astate) then
@@ -1298,7 +1311,7 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
   let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
   let<**> astate_unknown =
     let=* astate =
-      check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals astate
+      check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ~arg_exps astate
     in
     PulseOperations.conservatively_initialize_args arg_values astate
     |> unknown_call tenv path call_loc
@@ -1561,8 +1574,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   in
   let call_as_unknown ?(summary_fields = []) cause =
     let results, (non_disj, contradiction) =
-      call_aux_unknown ~summary_fields ~cause disjunct_limit analysis_data path call_loc
-        callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+      call_aux_unknown ~summary_fields ~arg_exps:tb_arg_exps ~cause disjunct_limit analysis_data
+        path call_loc callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate
+        non_disj_caller
     in
     if Option.is_some contradiction then (
       L.debug Analysis Verbose
@@ -1944,7 +1958,8 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       | None ->
           check_uninit_method analysis_data call_loc callee_pname actuals astate ) ;
       let res, (non_disj, contradiction) =
-        call_aux_unknown ~cause:NoSummary disjunct_limit analysis_data path call_loc callee_pname
-          ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+        call_aux_unknown ~arg_exps:tb_arg_exps ~cause:NoSummary disjunct_limit analysis_data path
+          call_loc callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate
+          non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)

@@ -16,6 +16,7 @@ val check_addr_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
   -> ?origin:ValueOrigin.t
+  -> ?read_from:Ident.t
   -> ?volatile_access:bool
   -> access_mode
   -> Location.t
@@ -27,10 +28,17 @@ val check_addr_access :
     [volatile_access] marks an access through a volatile-qualified lvalue: a memory-mapped register
     rather than ordinary program memory. Such an access does not report a dereference of a NON-ZERO
     constant address, which is how a device register is legitimately addressed. A null dereference
-    still reports. *)
+    still reports.
+
+    [read_from], the identifier the address was read from, also only names the address: see
+    {!PulseAbductiveDecompiler.find_held_by}. *)
+
+val read_from_ident : Exp.t -> Ident.t option
+(** The identifier an address expression reads, if any, for [?read_from] *)
 
 val check_non_null :
      PathContext.t
+  -> ?read_from:Ident.t
   -> Location.t
   -> CallEvent.t
   -> int
@@ -182,6 +190,7 @@ val eval_access :
 val eval_access_to_value_origin :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
+  -> ?read_from:Ident.t
   -> ?volatile_access:bool
   -> access_mode
   -> Location.t

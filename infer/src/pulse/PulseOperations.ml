@@ -65,16 +65,28 @@ let is_volatile_excused_constant history volatile_access (invalidation : Invalid
       false
 
 
-let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = false) access_mode
-    location (address, history) astate =
-  let access_trace = Trace.Immediate {location; history} in
-  let decompile astate =
-    match origin with
-    | Some value_origin ->
-        Decompiler.find_from_origin value_origin astate
+(* the identifier an address expression reads, for [decompile_address] *)
+let rec read_from_ident (exp : Exp.t) =
+  match exp with Var ident -> Some ident | Cast (_, exp) -> read_from_ident exp | _ -> None
+
+
+(* [read_from] is the identifier the address was read from, if any *)
+let decompile_address ?origin ?read_from address astate =
+  match origin with
+  | Some value_origin ->
+      Decompiler.find_from_origin value_origin astate
+  | None -> (
+    match Option.bind read_from ~f:(fun ident -> Decompiler.find_held_by ident address astate) with
+    | Some expr ->
+        expr
     | None ->
-        Decompiler.find address astate
-  in
+        Decompiler.find address astate )
+
+
+let check_addr_access path ?must_be_valid_reason ?origin ?read_from ?(volatile_access = false)
+    access_mode location (address, history) astate =
+  let access_trace = Trace.Immediate {location; history} in
+  let decompile astate = decompile_address ?origin ?read_from address astate in
   let* astate =
     let check_valid_result =
       match
@@ -150,7 +162,7 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
       Ok astate
 
 
-let check_non_null path location callee position (address, history) astate =
+let check_non_null path ?read_from location callee position (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
   AddressAttributes.check_non_null path access_trace callee position address astate
   |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
@@ -159,7 +171,7 @@ let check_non_null path location callee position (address, history) astate =
         { diagnostic=
             Diagnostic.AccessToInvalidAddress
               { calling_context= []
-              ; invalid_address= Decompiler.find address astate
+              ; invalid_address= decompile_address ?read_from address astate
               ; invalidation
               ; invalidation_trace
               ; access_trace
@@ -333,10 +345,11 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
-let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
-    access astate =
+let eval_access_to_value_origin path ?must_be_valid_reason ?read_from ?volatile_access mode location
+    addr_hist access astate =
   let+ astate =
-    check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
+    check_addr_access path ?must_be_valid_reason ?read_from ?volatile_access mode location addr_hist
+      astate
   in
   let astate, dest = Memory.eval_edge addr_hist access astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access; dest})
@@ -638,13 +651,14 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
           | Read | Write | NoAccess ->
               degrade_mode addr astate mode
         in
-        eval_access_to_value_origin path ?volatile_access mode location addr_hist
-          (FieldAccess field) astate )
+        eval_access_to_value_origin path ?read_from:(read_from_ident exp') ?volatile_access mode
+          location addr_hist (FieldAccess field) astate )
   | Lindex (exp', exp_index) ->
       let** astate, addr_hist_index = eval path Read location exp_index astate in
       let+* astate, addr_hist = eval path ?volatile_access Read location exp' astate in
       (* An array subscript computes an address, not a read or write of the contents. *)
-      eval_access_to_value_origin path ?volatile_access NoAccess location addr_hist
+      eval_access_to_value_origin path ?read_from:(read_from_ident exp') ?volatile_access NoAccess
+        location addr_hist
         (ArrayAccess (StdTyp.void, fst addr_hist_index))
         astate
   | Closure {name; captured_vars} ->
@@ -932,7 +946,8 @@ let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access locat
   (* An opaque call may affect this element without affecting its parent allocation. *)
   let mode = degrade_mode (fst addr_hist) astate mode in
   let+ astate =
-    check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
+    check_addr_access path ?must_be_valid_reason ?read_from:(read_from_ident exp) ?volatile_access
+      mode location addr_hist astate
   in
   let astate, dest_addr_hist = Memory.eval_edge addr_hist Dereference astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access= Dereference; dest= dest_addr_hist})

@@ -2071,6 +2071,7 @@ module PulseTransferFunctions = struct
 
   let exit_scope limit vars location path astate astate_n
       ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) =
+    let astate = Decompiler.drop_borrowed_names vars astate in
     if Procname.is_java (Procdesc.get_proc_name proc_desc) then
       (remove_vars vars location [ContinueProgram astate], astate_n)
     else
