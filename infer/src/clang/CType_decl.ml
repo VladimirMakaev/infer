@@ -930,14 +930,17 @@ and get_struct_methods struct_decl tenv =
 and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_info type_ptr =
   let sil_typename = get_record_typename ~tenv definition_decl in
   let sil_desc = Typ.Tstruct sil_typename in
+  let is_translatable_definition =
+    let open Clang_ast_t in
+    record_decl_info.rdi_is_complete_definition && not record_decl_info.rdi_is_dependent_type
+  in
   match Tenv.lookup tenv sil_typename with
-  | Some _ ->
+  | Some {Struct.dummy} when not (dummy && is_translatable_definition) ->
       sil_desc (* just reuse what is already in tenv *)
-  | None ->
-      let is_translatable_definition =
-        let open Clang_ast_t in
-        record_decl_info.rdi_is_complete_definition && not record_decl_info.rdi_is_dependent_type
-      in
+  | None | Some _ ->
+      (* Two different specializations can get the same name, e.g. when their template arguments
+         differ only by an enum type (see [get_template_args]). If the one translated first is
+         only declared, it leaves a dummy under that name, which the definition replaces. *)
       if is_translatable_definition then (
         CAst_utils.update_sil_types_map type_ptr sil_desc ;
         let fields = get_struct_fields tenv ?cxx_record_decl_info definition_decl in
