@@ -24,7 +24,10 @@ type procname_from_decl =
 let sanitize_name = String.tr_multi ~target:"/ " ~replacement:"_" |> Staged.unstage
 
 (** Here we simplify the name "lambda_at_path" to keep just the file name and line and column, these
-    are sufficient as identifiers and the full path to the file causes too long names. *)
+    are sufficient as identifiers and the full path to the file causes too long names. The hash
+    keeps lambdas of files with the same name apart; the plugin spells the path relative to the
+    project root ([NAMES_RELATIVE_TO] in [ClangCommand]), so it does not depend on the build's
+    directory. *)
 let reduce_lambda_anon_name name =
   let path = String.chop_prefix_if_exists ~prefix:"lambda_" name in
   let path_items = String.split ~on:'/' path in

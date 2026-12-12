@@ -85,6 +85,12 @@ test: build/FacebookClangPlugin.dylib
 	       EXTRA_PLUGIN_FLAGS="-Xclang -plugin-arg-$$P -Xclang";                      \
 	       EXTRA_PLUGIN_FLAGS="$$EXTRA_PLUGIN_FLAGS SKIP_BODIES_PATH_REGEX=skip_bodies_path_regex_header\.h$$"; \
 	     fi;                                                                        \
+	     case "$(SRCFILE_FORMULA)" in                                               \
+	     tests/made_up_names_iso*.cpp )                                             \
+	       EXTRA_PLUGIN_FLAGS="-Xclang -plugin-arg-$$P -Xclang NAMES_RELATIVE_TO=tests";   \
+	       EXTRA_PLUGIN_FLAGS="$$EXTRA_PLUGIN_FLAGS -Xclang -plugin-arg-$$P -Xclang NAMES_ISOLATION_ROOT=out"; \
+	       ;;                                                                       \
+	     esac;                                                                      \
 	     $(RUNTEST) "$$TEST" $(FILTERFILE_FORMULA)                                  \
 	       $(CLANG_FRONTEND) $$EXTRA_FLAGS -Xclang -plugin -Xclang $$P              \
 	       -Xclang -plugin-arg-$$P -Xclang -                                        \

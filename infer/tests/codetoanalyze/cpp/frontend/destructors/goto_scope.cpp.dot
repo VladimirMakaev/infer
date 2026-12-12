@@ -1,16 +1,16 @@
 /* @generated */
 digraph cfg {
-"call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_1" [label="1: Start goto_scope::call<5a8a64fe9b43687f>\nFormals:  f:lambda_goto_scope.cpp:98_6f68066f&\nLocals:  \n  " color=yellow style=filled]
+"call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_1" [label="1: Start goto_scope::call<ad98a84a56c67275>\nFormals:  f:lambda_goto_scope.cpp:98_2e135eee&\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_1" -> "call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_3" ;
-"call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_2" [label="2: Exit goto_scope::call<5a8a64fe9b43687f> \n  " color=yellow style=filled]
+	 "call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_1" -> "call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_3" ;
+"call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_2" [label="2: Exit goto_scope::call<ad98a84a56c67275> \n  " color=yellow style=filled]
 	
 
-"call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_3" [label="3:  Call _fun_lambda_goto_scope.cpp:98_6f68066f::operator() \n   n$1=*&f:lambda_goto_scope.cpp:98_6f68066f& [line 90, column 3]\n  n$2=_fun_lambda_goto_scope.cpp:98_6f68066f::operator()(n$1:lambda_goto_scope.cpp:98_6f68066f&) [line 90, column 3]\n " shape="box"]
+"call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_3" [label="3:  Call _fun_lambda_goto_scope.cpp:98_2e135eee::operator() \n   n$1=*&f:lambda_goto_scope.cpp:98_2e135eee& [line 90, column 3]\n  n$2=_fun_lambda_goto_scope.cpp:98_2e135eee::operator()(n$1:lambda_goto_scope.cpp:98_2e135eee&) [line 90, column 3]\n " shape="box"]
 	
 
-	 "call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_3" -> "call<5a8a64fe9b43687f>#goto_scope.f28eba142ee894fa_2" ;
+	 "call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_3" -> "call<ad98a84a56c67275>#goto_scope.88cf79b2c7371cd0_2" ;
 "goto_and_extended_temporaries#got.afa02ad385179b4f_1" [label="1: Start goto_scope::goto_and_extended_temporaries\nFormals:  b:_Bool\nLocals:  x2:goto_scope::X const & 0$?%__sil_tmpSIL_materialize_temp__n$1:goto_scope::X const  x1:goto_scope::X const & 0$?%__sil_tmpSIL_materialize_temp__n$0:goto_scope::X const  \n  " color=yellow style=filled]
 	
 
@@ -142,7 +142,7 @@ digraph cfg {
 	
 
 	 "goto_backward_past_declaration#go.b60fb6422a03564f_10" -> "goto_backward_past_declaration#go.b60fb6422a03564f_7" ;
-"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_1" [label="1: Start goto_scope::goto_in_lambda_capture\nFormals:  b:_Bool\nLocals:  f:lambda_goto_scope.cpp:110_b8221473 x1:goto_scope::X r:int 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_b8221473 \n  " color=yellow style=filled]
+"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_1" [label="1: Start goto_scope::goto_in_lambda_capture\nFormals:  b:_Bool\nLocals:  f:lambda_goto_scope.cpp:110_77d22fec x1:goto_scope::X r:int 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_77d22fec \n  " color=yellow style=filled]
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_1" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_16" ;
@@ -194,19 +194,19 @@ digraph cfg {
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_13" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_15" ;
-"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_14" [label="14:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_b8221473); [line 110, column 12]\n " shape="box"]
+"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_14" [label="14:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_77d22fec); [line 110, column 12]\n " shape="box"]
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_14" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_12" ;
-"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_15" [label="15:  DeclStmt \n   n$14=*&i:int [line 110, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_b8221473=(_fun_lambda_goto_scope.cpp:110_b8221473::operator(),([by value]n$14 &i:int)) [line 110, column 12]\n " shape="box"]
+"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_15" [label="15:  DeclStmt \n   n$14=*&i:int [line 110, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_77d22fec=(_fun_lambda_goto_scope.cpp:110_77d22fec::operator(),([by value]n$14 &i:int)) [line 110, column 12]\n " shape="box"]
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_15" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_17" ;
-"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_16" [label="16:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_goto_scope.cpp:110_b8221473); [line 110, column 3]\n " shape="box"]
+"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_16" [label="16:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_goto_scope.cpp:110_77d22fec); [line 110, column 3]\n " shape="box"]
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_16" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_14" ;
-"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_17" [label="17:  DeclStmt \n   n$23=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_b8221473& [line 110, column 12]\n  *&f:lambda_goto_scope.cpp:110_b8221473*=n$23 [line 110, column 12]\n " shape="box"]
+"goto_in_lambda_capture#goto_scope.ee8fb51631da1896_17" [label="17:  DeclStmt \n   n$23=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_goto_scope.cpp:110_77d22fec& [line 110, column 12]\n  *&f:lambda_goto_scope.cpp:110_77d22fec*=n$23 [line 110, column 12]\n " shape="box"]
 	
 
 	 "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_17" -> "goto_in_lambda_capture#goto_scope.ee8fb51631da1896_2" ;
@@ -363,7 +363,7 @@ digraph cfg {
 	
 
 	 "goto_out_of_nested_scopes#goto_sc.a1925ccb5fbc84e4_13" -> "goto_out_of_nested_scopes#goto_sc.a1925ccb5fbc84e4_12" ;
-"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_1" [label="1: Start goto_scope::goto_same_label_in_lambda\nFormals:  b:_Bool\nLocals:  0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_6f68066f 0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_6f68066f x2:goto_scope::X x1:goto_scope::X \n  " color=yellow style=filled]
+"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_1" [label="1: Start goto_scope::goto_same_label_in_lambda\nFormals:  b:_Bool\nLocals:  0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_2e135eee 0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_2e135eee x2:goto_scope::X x1:goto_scope::X \n  " color=yellow style=filled]
 	
 
 	 "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_1" -> "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_12" ;
@@ -394,11 +394,11 @@ digraph cfg {
 	
 
 	 "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_8" -> "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_7" ;
-"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_6f68066f); [line 98, column 8]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_6f68066f=(_fun_lambda_goto_scope.cpp:98_6f68066f::operator()) [line 98, column 8]\n " shape="box"]
+"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_2e135eee); [line 98, column 8]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_2e135eee=(_fun_lambda_goto_scope.cpp:98_2e135eee::operator()) [line 98, column 8]\n " shape="box"]
 	
 
 	 "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_9" -> "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_10" ;
-"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_10" [label="10:  Compound statement \n   n$18=*&0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_6f68066f& [line 98, column 8]\n  *&0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_6f68066f*=n$18 [line 98, column 8]\n  n$15=_fun_goto_scope::call<5a8a64fe9b43687f>(&0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_6f68066f) [line 98, column 3]\n " shape="box"]
+"goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_10" [label="10:  Compound statement \n   n$18=*&0$?%__sil_tmpSIL_materialize_temp__n$12:lambda_goto_scope.cpp:98_2e135eee& [line 98, column 8]\n  *&0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_2e135eee*=n$18 [line 98, column 8]\n  n$15=_fun_goto_scope::call<ad98a84a56c67275>(&0$?%__sil_tmp__temp_construct_n$13:lambda_goto_scope.cpp:98_2e135eee) [line 98, column 3]\n " shape="box"]
 	
 
 	 "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_10" -> "goto_same_label_in_lambda#goto_sc.4274d07543bfb2fe_5" ;
@@ -497,34 +497,34 @@ digraph cfg {
 	
 
 	 "~X#X#goto_scope#(6966424127827119.fffcd2bfff996d85_3" -> "~X#X#goto_scope#(6966424127827119.fffcd2bfff996d85_2" ;
-"operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_1" [label="1: Start lambda_goto_scope.cpp:110_b8221473::operator()\nFormals:  this:lambda_goto_scope.cpp:110_b8221473 const *\nLocals: \nCaptured:  [by value]&i:int \n  " color=yellow style=filled]
+"operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_1" [label="1: Start lambda_goto_scope.cpp:110_77d22fec::operator()\nFormals:  this:lambda_goto_scope.cpp:110_77d22fec const *\nLocals: \nCaptured:  [by value]&i:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_1" -> "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_3" ;
-"operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_2" [label="2: Exit lambda_goto_scope.cpp:110_b8221473::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_1" -> "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_3" ;
+"operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_2" [label="2: Exit lambda_goto_scope.cpp:110_77d22fec::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 120, column 28]\n " shape="box"]
+"operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 120, column 28]\n " shape="box"]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_3" -> "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_4" ;
-"operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 120, column 21]\n " shape="box"]
+	 "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_3" -> "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_4" ;
+"operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 120, column 21]\n " shape="box"]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_4" -> "operator()#lambda_goto_scope.cpp:.ef977bd31dcb4a22_2" ;
-"operator()#lambda_goto_scope.cpp:.85adeb68594ead57_1" [label="1: Start lambda_goto_scope.cpp:98_6f68066f::operator()\nFormals:  this:lambda_goto_scope.cpp:98_6f68066f const *\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_4" -> "operator()#lambda_goto_scope.cpp:.a5b451edebcf96de_2" ;
+"operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_1" [label="1: Start lambda_goto_scope.cpp:98_2e135eee::operator()\nFormals:  this:lambda_goto_scope.cpp:98_2e135eee const *\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_1" -> "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_4" ;
-"operator()#lambda_goto_scope.cpp:.85adeb68594ead57_2" [label="2: Exit lambda_goto_scope.cpp:98_6f68066f::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_1" -> "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_4" ;
+"operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_2" [label="2: Exit lambda_goto_scope.cpp:98_2e135eee::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_goto_scope.cpp:.85adeb68594ead57_3" [label="3:  Return Stmt \n  " shape="box"]
+"operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_3" [label="3:  Return Stmt \n  " shape="box"]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_3" -> "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_2" ;
-"operator()#lambda_goto_scope.cpp:.85adeb68594ead57_4" [label="4: Skip GotoLabel_out \n  " color="gray"]
+	 "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_3" -> "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_2" ;
+"operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_4" [label="4: Skip GotoLabel_out \n  " color="gray"]
 	
 
-	 "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_4" -> "operator()#lambda_goto_scope.cpp:.85adeb68594ead57_3" ;
+	 "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_4" -> "operator()#lambda_goto_scope.cpp:.e208e059d2eb0d44_3" ;
 }

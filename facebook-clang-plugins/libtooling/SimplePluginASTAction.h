@@ -55,6 +55,25 @@ struct PluginASTOptionsBase {
   bool keepExternalPaths = false;
   /* Resolve symlinks to their real path. */
   bool resolveSymlinks = false;
+  /* The root the file part of a made-up name (an anonymous record or
+   * namespace, a lambda) is made relative to, so that the name does not
+   * depend on where the build runs or how it reaches the file; see
+   * canonicalNamePath. Empty: names use the file as the compiler spelled it.
+   */
+  std::string namesRoot;
+  /* namesRoot with its symlinks resolved, when that differs */
+  std::string namesRootReal;
+  /* namesRoot as the working directory spells it through a symlink (its real
+   * path checked to be the root's), when that differs */
+  std::string namesRootLogical;
+  /* The directory, relative to namesRoot, a build tool keeps its outputs in
+   * as <namesIsolationRoot>/<isolation dir>/: the isolation dir is spelled
+   * one fixed way in made-up names (FileUtils::canonicalizeIsolationDir).
+   * Empty: no such rule. */
+  std::string namesIsolationRoot;
+  /* the directory the compiler runs in, which relative paths are against:
+   * spelled from namesRoot when it is under it, else its real path */
+  std::string namesWorkingDir;
   /* do not emit string literals larger than this size */
   unsigned long maxStringSize = 65535;
 
@@ -66,6 +85,9 @@ struct PluginASTOptionsBase {
   /* cache for normalizeSourcePath */
   std::unique_ptr<std::unordered_map<const char *, std::string>>
       normalizationCache;
+  /* cache for canonicalNamePath */
+  std::unique_ptr<std::unordered_map<std::string, std::string>>
+      canonicalNameCache;
 
  protected:
   static const std::string envPrefix;
@@ -86,6 +108,8 @@ struct PluginASTOptionsBase {
   PluginASTOptionsBase() {
     normalizationCache.reset(
         new std::unordered_map<const char *, std::string>());
+    canonicalNameCache.reset(
+        new std::unordered_map<std::string, std::string>());
   };
 
   void loadValuesFromEnvAndMap(const argmap_t map);
@@ -96,6 +120,13 @@ struct PluginASTOptionsBase {
 
   const std::string &normalizeSourcePath(const char *path) const;
   const std::string &normalizeSourcePath(llvm::StringRef path) const;
+
+  /* The file part of a made-up name: made absolute against the working
+   * directory (".." and "." simplified, symlinks kept) and, when that is under
+   * namesRoot, relative to it, with the isolation dir under namesIsolationRoot
+   * spelled one fixed way. The path as given when it is not under namesRoot,
+   * or when namesRoot is empty. */
+  std::string canonicalNamePath(llvm::StringRef path) const;
 };
 
 struct EmptyPreprocessorHandlerData {};

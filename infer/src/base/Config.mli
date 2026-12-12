@@ -172,6 +172,8 @@ val buck_dependency_depth : int option
 
 val buck_mode : BuckMode.t option
 
+val buck_out : string
+
 val buck_out_gen : string
 
 val buck_swift : bool

@@ -39,6 +39,8 @@ duplicates.txt
 /infer/tests/build_systems/clang_compilation_db_failures/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_relpath/compile_commands.json
 /infer/tests/build_systems/clang_compile_errors/compile_commands.json
+/infer/tests/build_systems/clang_made_up_names/layouts/
+/infer/tests/build_systems/clang_made_up_names/layout-*.txt
 /infer/tests/build_systems/clang_skip_analysis_in_path/compile_commands.json
 /infer/tests/build_systems/clang_test_determinator/*.test
 /infer/tests/build_systems/export_changed_functions/*.test

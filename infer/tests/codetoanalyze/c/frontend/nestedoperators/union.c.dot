@@ -11,7 +11,7 @@ digraph cfg {
 	
 
 	 "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_3" -> "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_2" ;
-"main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_4" [label="4:  BinaryOperatorStmt: Assign \n   n$0=*&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$x:anonymous_struct_nestedoperators_union.c:10:1* [line 34, column 11]\n  n$1=*n$0.b:int [line 34, column 11]\n  *&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$y.g.w:int=n$1 [line 34, column 3]\n " shape="box"]
+"main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_4" [label="4:  BinaryOperatorStmt: Assign \n   n$0=*&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$x:anonymous_struct_codetoanalyze_c_frontend_nestedoperators_union.c:10:1* [line 34, column 11]\n  n$1=*n$0.b:int [line 34, column 11]\n  *&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$y.g.w:int=n$1 [line 34, column 3]\n " shape="box"]
 	
 
 	 "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_4" -> "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_3" ;
@@ -23,7 +23,7 @@ digraph cfg {
 	
 
 	 "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_6" -> "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_5" ;
-"main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_7" [label="7:  BinaryOperatorStmt: Assign \n   n$3=*&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$x:anonymous_struct_nestedoperators_union.c:10:1* [line 30, column 3]\n  *n$3.a:int=1 [line 30, column 3]\n " shape="box"]
+"main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_7" [label="7:  BinaryOperatorStmt: Assign \n   n$3=*&#GB<codetoanalyze/c/frontend/nestedoperators/union.c>$x:anonymous_struct_codetoanalyze_c_frontend_nestedoperators_union.c:10:1* [line 30, column 3]\n  *n$3.a:int=1 [line 30, column 3]\n " shape="box"]
 	
 
 	 "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_7" -> "main#f2e1ef30de6eacce6c0ba794eaab.ceecb2d0c6842446_6" ;

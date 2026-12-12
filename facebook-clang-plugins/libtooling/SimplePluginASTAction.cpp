@@ -115,15 +115,91 @@ void PluginASTOptionsBase::loadValuesFromEnvAndMap(const argmap_t map) {
   loadBool(map, "PREPEND_CURRENT_DIR", needBasePath);
   loadBool(map, "RESOLVE_SYMLINKS", resolveSymlinks);
   loadString(map, "STRIP_ISYSROOT", iSysRoot);
+  loadString(map, "NAMES_RELATIVE_TO", namesRoot);
+  loadString(map, "NAMES_ISOLATION_ROOT", namesIsolationRoot);
 
-  if (needBasePath) {
+  if (needBasePath || namesRoot != "") {
     llvm::SmallString<1024> CurrentDir;
     if (llvm::sys::fs::current_path(CurrentDir)) {
       llvm::errs() << "Failed to retrieve current working directory\n";
     } else {
-      basePath = CurrentDir.str().str();
+      if (needBasePath) {
+        basePath = CurrentDir.str().str();
+      }
+      namesWorkingDir = CurrentDir.str().str();
     }
   }
+  if (namesRoot != "") {
+    // a trailing separator names the same directory
+    while (namesRoot.size() > 1 && namesRoot.back() == '/') {
+      namesRoot.pop_back();
+    }
+    namesRoot = FileUtils::makeAbsolutePath(namesWorkingDir, namesRoot);
+    llvm::SmallString<1024> RealRoot;
+    bool HasRealRoot = !llvm::sys::fs::real_path(namesRoot, RealRoot);
+    if (HasRealRoot && RealRoot.str() != namesRoot) {
+      namesRootReal = RealRoot.str().str();
+    }
+    // The working directory can be spelled through a symlink (the shell's
+    // PWD) while the root is not, or the other way round. Relative paths are
+    // resolved against a spelling the root's prefixes match: from the root
+    // when the real working directory is under the real root, else the real
+    // working directory itself (the kernel resolves them physically anyway).
+    // The root spelled through the working directory's symlink is another
+    // prefix, once its real path is checked to be the root's.
+    llvm::SmallString<1024> RealWorkingDir;
+    if (HasRealRoot && namesWorkingDir != "" &&
+        !llvm::sys::fs::real_path(namesWorkingDir, RealWorkingDir)) {
+      llvm::StringRef Real = RealWorkingDir.str();
+      llvm::StringRef Root = RealRoot.str();
+      std::string Logical = namesWorkingDir;
+      std::string LogicalRoot;
+      if (Real == Root || Real.starts_with((Root + "/").str())) {
+        std::string Suffix = Real.substr(Root.size()).str();
+        namesWorkingDir = namesRoot + Suffix;
+        if (llvm::StringRef(Logical).ends_with(Suffix)) {
+          LogicalRoot = Logical.substr(0, Logical.size() - Suffix.size());
+        }
+      } else {
+        namesWorkingDir = Real.str();
+        if (Root.starts_with((Real + "/").str())) {
+          LogicalRoot = Logical + Root.substr(Real.size()).str();
+        }
+      }
+      llvm::SmallString<1024> RealLogicalRoot;
+      if (LogicalRoot != "" && LogicalRoot != namesRoot &&
+          LogicalRoot != namesRootReal &&
+          !llvm::sys::fs::real_path(LogicalRoot, RealLogicalRoot) &&
+          RealLogicalRoot.str() == Root) {
+        namesRootLogical = LogicalRoot;
+      }
+    }
+  }
+}
+
+std::string PluginASTOptionsBase::canonicalNamePath(
+    llvm::StringRef path) const {
+  if (namesRoot == "") {
+    return path.str();
+  }
+  std::string Key = path.str();
+  auto I = canonicalNameCache->find(Key);
+  if (I != canonicalNameCache->end()) {
+    return I->second;
+  }
+  // a file outside the root keeps the spelling it was given
+  std::string Result = Key;
+  std::string AbsPath = FileUtils::makeAbsolutePath(namesWorkingDir, Key);
+  for (const std::string *Root :
+       {&namesRoot, &namesRootReal, &namesRootLogical}) {
+    if (*Root != "" && llvm::StringRef(AbsPath).starts_with(*Root + "/")) {
+      Result = FileUtils::canonicalizeIsolationDir(
+          AbsPath.substr(Root->size() + 1), namesIsolationRoot);
+      break;
+    }
+  }
+  (*canonicalNameCache)[Key] = Result;
+  return Result;
 }
 
 void PluginASTOptionsBase::setObjectFile(const std::string &path) {

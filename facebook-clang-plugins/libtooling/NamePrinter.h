@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "SimplePluginASTAction.h"
 #include "atdlib/ATDWriter.h"
 namespace ASTLib {
 
@@ -24,8 +25,25 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
   typedef typename ATDWriter::TupleScope TupleScope;
   typedef typename ATDWriter::VariantScope VariantScope;
 
+  // the file clang spells in a template argument such as "(lambda at
+  // <file>:<line>:<col>)" goes through the same canonical form as the file
+  // part of the names this class makes up
+  struct CanonicalPaths final : PrintingCallbacks {
+    const ASTPluginLib::PluginASTOptionsBase &Options;
+    explicit CanonicalPaths(const ASTPluginLib::PluginASTOptionsBase &Options)
+        : Options(Options) {}
+    std::string remapPath(StringRef Path) const override {
+      return Options.canonicalNamePath(Path);
+    }
+  };
+
   const SourceManager &SM;
   ATDWriter &OF;
+  const ASTPluginLib::PluginASTOptionsBase &Options;
+  CanonicalPaths Paths;
+  // NamedDecl::getNameAsString's policy plus Paths, built once: building
+  // LangOptions for every name costs more than printing it
+  PrintingPolicy NamePolicy;
 
   struct CachedTemplateArgs {
     const TemplateArgument *Data;
@@ -40,7 +58,24 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
                             const ArrayRef<TemplateArgument> Args);
 
  public:
-  NamePrinter(const SourceManager &SM, ATDWriter &OF) : SM(SM), OF(OF) {}
+  NamePrinter(const SourceManager &SM,
+              ATDWriter &OF,
+              const ASTPluginLib::PluginASTOptionsBase &Options)
+      : SM(SM),
+        OF(OF),
+        Options(Options),
+        Paths(Options),
+        NamePolicy(LangOptions()) {
+    NamePolicy.Callbacks = &Paths;
+  }
+  // NamePolicy points to this object's Paths
+  NamePrinter(const NamePrinter &) = delete;
+  NamePrinter &operator=(const NamePrinter &) = delete;
+
+  // D's name as NamedDecl::getNameAsString spells it, but with the file of an
+  // unnamed record or lambda the name mentions in canonical form: the name of
+  // a constructor or destructor of one, or of a conversion function to one
+  std::string nameAsString(const NamedDecl &D) const;
 
   // implementation is inspired by NamedDecl::printQualifiedName
   // but with better handling for anonymous structs,unions and namespaces
@@ -183,7 +218,7 @@ void NamePrinter<ATDWriter>::printDeclName(const NamedDecl &D) {
 
 template <class ATDWriter>
 void NamePrinter<ATDWriter>::VisitNamedDecl(const NamedDecl *D) {
-  OF.emitString(D->getNameAsString());
+  OF.emitString(nameAsString(*D));
 }
 
 template <class ATDWriter>
@@ -192,7 +227,7 @@ void NamePrinter<ATDWriter>::VisitNamespaceDecl(const NamespaceDecl *ND) {
     PresumedLoc PLoc = SM.getPresumedLoc(ND->getLocation());
     std::string file = "invalid_loc";
     if (PLoc.isValid()) {
-      file = PLoc.getFilename();
+      file = Options.canonicalNamePath(PLoc.getFilename());
     }
     OF.emitString("anonymous_namespace_" + file);
   } else {
@@ -218,8 +253,8 @@ void NamePrinter<ATDWriter>::VisitTagDecl(const TagDecl *D) {
     }
     PresumedLoc PLoc = SM.getPresumedLoc(D->getLocation());
     if (PLoc.isValid()) {
-      StrOS << "_" << PLoc.getFilename() << ':' << PLoc.getLine() << ':'
-            << PLoc.getColumn();
+      StrOS << "_" << Options.canonicalNamePath(PLoc.getFilename()) << ':'
+            << PLoc.getLine() << ':' << PLoc.getColumn();
     }
   }
   if (const ClassTemplateSpecializationDecl *Spec =
@@ -243,7 +278,37 @@ void NamePrinter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *FD) {
     printTemplateArgList(StrOS, *FD, TemplateArgs->asArray());
     template_str = StrOS.str().str();
   }
-  OF.emitString(FD->getNameAsString() + template_str);
+  OF.emitString(nameAsString(*FD) + template_str);
+}
+
+template <class ATDWriter>
+std::string NamePrinter<ATDWriter>::nameAsString(const NamedDecl &D) const {
+  DeclarationName DN = D.getDeclName();
+  switch (DN.getNameKind()) {
+  case DeclarationName::CXXConstructorName:
+  case DeclarationName::CXXDestructorName:
+  case DeclarationName::CXXConversionFunctionName:
+  case DeclarationName::CXXDeductionGuideName:
+    break;
+  default:
+    // a name without a type in it has no file in it either
+    return D.getNameAsString();
+  }
+  std::string Name;
+  llvm::raw_string_ostream OS(Name);
+  if (DN.getNameKind() == DeclarationName::CXXConversionFunctionName) {
+    if (const auto *Rec = DN.getCXXNameType()->getAs<RecordType>()) {
+      // DeclarationName::print streams such a target with the ASTContext's
+      // policy, which has no callbacks: do the same with the paths remapped
+      PrintingPolicy Policy = D.getASTContext().getPrintingPolicy();
+      Policy.Callbacks = &Paths;
+      OS << "operator ";
+      Rec->getDecl()->printName(OS, Policy);
+      return OS.str();
+    }
+  }
+  DN.print(OS, NamePolicy);
+  return OS.str();
 }
 
 template <class ATDWriter>
@@ -257,8 +322,9 @@ PrintingPolicy NamePrinter<ATDWriter>::getPrintingPolicy() {
   Policy.SuppressScope = false;
   // don't print inline and anonymous namespaces
   Policy.SuppressUnwrittenScope = true;
-  // print locations of anonymous tags
+  // print locations of anonymous tags, with their file in canonical form
   Policy.AnonymousTagLocations = true;
+  Policy.Callbacks = &Paths;
   // don't add 'struct' inside a name regardless of language
   Policy.SuppressTagKeyword = true;
 

@@ -31,4 +31,18 @@ std::string makeRelativePath(const std::string &repoRoot,
                              bool allowSiblingsToRoot,
                              const std::string &path);
 
+/**
+ * A build tool may keep its outputs under <outputRoot>/<isolation dir>/, the
+ * isolation dir naming one build of several. For a relative path under
+ * <outputRoot>/<some dir>/, replace <some dir> with the fixed name
+ * "isolation", so that the path does not depend on which build made it; any
+ * other path, or any path when outputRoot is empty, is returned as is. The
+ * directory after outputRoot is replaced whatever it holds: for a tool that
+ * keeps several kinds of output (or configuration hashes) right below
+ * outputRoot instead, those directories are merged, so files at the same
+ * place below two of them get the same made-up names.
+ */
+std::string canonicalizeIsolationDir(const std::string &path,
+                                     const std::string &outputRoot);
+
 } // namespace FileUtils

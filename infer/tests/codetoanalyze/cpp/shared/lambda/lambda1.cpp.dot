@@ -1,13 +1,13 @@
 /* @generated */
 digraph cfg {
-"array_capture_by_value#2166349826.c2bac01bffb3533d_1" [label="1: Start array_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:149_9404e6fd 0$?%__sil_tmpSIL_array_init_loop__n$3:int[2*4] 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_9404e6fd a:int[2*4] \n  " color=yellow style=filled]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_1" [label="1: Start array_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:149_178cfaeb 0$?%__sil_tmpSIL_array_init_loop__n$3:int[2*4] 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_178cfaeb a:int[2*4] \n  " color=yellow style=filled]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_1" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_10" ;
 "array_capture_by_value#2166349826.c2bac01bffb3533d_2" [label="2: Exit array_capture_by_value \n  " color=yellow style=filled]
 	
 
-"array_capture_by_value#2166349826.c2bac01bffb3533d_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:149_9404e6fd::operator()(&f:lambda_lambda1.cpp:149_9404e6fd&) [line 150, column 10]\n " shape="box"]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:149_178cfaeb::operator()(&f:lambda_lambda1.cpp:149_178cfaeb&) [line 150, column 10]\n " shape="box"]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_3" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_4" ;
@@ -19,19 +19,19 @@ digraph cfg {
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_5" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_7" ;
-"array_capture_by_value#2166349826.c2bac01bffb3533d_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_9404e6fd); [line 149, column 12]\n " shape="box"]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_178cfaeb); [line 149, column 12]\n " shape="box"]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_6" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_5" ;
-"array_capture_by_value#2166349826.c2bac01bffb3533d_7" [label="7:  DeclStmt \n   *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_9404e6fd=(_fun_lambda_lambda1.cpp:149_9404e6fd::operator(),([by value]&0$?%__sil_tmpSIL_array_init_loop__n$3 &a:int[2*4](&))) [line 149, column 12]\n " shape="box"]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_7" [label="7:  DeclStmt \n   *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_178cfaeb=(_fun_lambda_lambda1.cpp:149_178cfaeb::operator(),([by value]&0$?%__sil_tmpSIL_array_init_loop__n$3 &a:int[2*4](&))) [line 149, column 12]\n " shape="box"]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_7" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_9" ;
-"array_capture_by_value#2166349826.c2bac01bffb3533d_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:149_9404e6fd); [line 149, column 3]\n " shape="box"]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:149_178cfaeb); [line 149, column 3]\n " shape="box"]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_8" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_6" ;
-"array_capture_by_value#2166349826.c2bac01bffb3533d_9" [label="9:  DeclStmt \n   n$14=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_9404e6fd& [line 149, column 12]\n  *&f:lambda_lambda1.cpp:149_9404e6fd*=n$14 [line 149, column 12]\n " shape="box"]
+"array_capture_by_value#2166349826.c2bac01bffb3533d_9" [label="9:  DeclStmt \n   n$14=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:149_178cfaeb& [line 149, column 12]\n  *&f:lambda_lambda1.cpp:149_178cfaeb*=n$14 [line 149, column 12]\n " shape="box"]
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_9" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_3" ;
@@ -39,14 +39,14 @@ digraph cfg {
 	
 
 	 "array_capture_by_value#2166349826.c2bac01bffb3533d_10" -> "array_capture_by_value#2166349826.c2bac01bffb3533d_8" ;
-"bar#13629960763458822780.27859d4aca4c920a_1" [label="1: Start bar\nFormals: \nLocals:  func:lambda_lambda1.cpp:9_47763053 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_47763053 \n  " color=yellow style=filled]
+"bar#13629960763458822780.27859d4aca4c920a_1" [label="1: Start bar\nFormals: \nLocals:  func:lambda_lambda1.cpp:9_8e042b31 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_8e042b31 \n  " color=yellow style=filled]
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_1" -> "bar#13629960763458822780.27859d4aca4c920a_6" ;
 "bar#13629960763458822780.27859d4aca4c920a_2" [label="2: Exit bar \n  " color=yellow style=filled]
 	
 
-"bar#13629960763458822780.27859d4aca4c920a_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:9_47763053::operator()(&func:lambda_lambda1.cpp:9_47763053&) [line 13, column 14]\n " shape="box"]
+"bar#13629960763458822780.27859d4aca4c920a_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:9_8e042b31::operator()(&func:lambda_lambda1.cpp:9_8e042b31&) [line 13, column 14]\n " shape="box"]
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_3" -> "bar#13629960763458822780.27859d4aca4c920a_4" ;
@@ -54,19 +54,19 @@ digraph cfg {
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_4" -> "bar#13629960763458822780.27859d4aca4c920a_2" ;
-"bar#13629960763458822780.27859d4aca4c920a_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_47763053); [line 9, column 15]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_47763053=(_fun_lambda_lambda1.cpp:9_47763053::operator()) [line 9, column 15]\n " shape="box"]
+"bar#13629960763458822780.27859d4aca4c920a_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_8e042b31); [line 9, column 15]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_8e042b31=(_fun_lambda_lambda1.cpp:9_8e042b31::operator()) [line 9, column 15]\n " shape="box"]
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_5" -> "bar#13629960763458822780.27859d4aca4c920a_7" ;
-"bar#13629960763458822780.27859d4aca4c920a_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(func:lambda_lambda1.cpp:9_47763053); [line 9, column 3]\n " shape="box"]
+"bar#13629960763458822780.27859d4aca4c920a_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(func:lambda_lambda1.cpp:9_8e042b31); [line 9, column 3]\n " shape="box"]
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_6" -> "bar#13629960763458822780.27859d4aca4c920a_5" ;
-"bar#13629960763458822780.27859d4aca4c920a_7" [label="7:  DeclStmt \n   n$12=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_47763053& [line 9, column 15]\n  *&func:lambda_lambda1.cpp:9_47763053*=n$12 [line 9, column 15]\n " shape="box"]
+"bar#13629960763458822780.27859d4aca4c920a_7" [label="7:  DeclStmt \n   n$12=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:9_8e042b31& [line 9, column 15]\n  *&func:lambda_lambda1.cpp:9_8e042b31*=n$12 [line 9, column 15]\n " shape="box"]
 	
 
 	 "bar#13629960763458822780.27859d4aca4c920a_7" -> "bar#13629960763458822780.27859d4aca4c920a_3" ;
-"capture_by_ref#437560124929606904.1d794578c048d96b_1" [label="1: Start capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_ac60becc x:int \n  " color=yellow style=filled]
+"capture_by_ref#437560124929606904.1d794578c048d96b_1" [label="1: Start capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_1f7237b6 x:int \n  " color=yellow style=filled]
 	
 
 	 "capture_by_ref#437560124929606904.1d794578c048d96b_1" -> "capture_by_ref#437560124929606904.1d794578c048d96b_7" ;
@@ -81,11 +81,11 @@ digraph cfg {
 	
 
 	 "capture_by_ref#437560124929606904.1d794578c048d96b_4" -> "capture_by_ref#437560124929606904.1d794578c048d96b_2" ;
-"capture_by_ref#437560124929606904.1d794578c048d96b_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_ac60becc); [line 36, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_ac60becc=(_fun_lambda_lambda1.cpp:36_ac60becc::operator(),&x) [line 36, column 3]\n " shape="box"]
+"capture_by_ref#437560124929606904.1d794578c048d96b_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_1f7237b6); [line 36, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_1f7237b6=(_fun_lambda_lambda1.cpp:36_1f7237b6::operator(),&x) [line 36, column 3]\n " shape="box"]
 	
 
 	 "capture_by_ref#437560124929606904.1d794578c048d96b_5" -> "capture_by_ref#437560124929606904.1d794578c048d96b_6" ;
-"capture_by_ref#437560124929606904.1d794578c048d96b_6" [label="6:  Compound statement \n   n$3=_fun_lambda_lambda1.cpp:36_ac60becc::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_ac60becc&) [line 36, column 3]\n " shape="box"]
+"capture_by_ref#437560124929606904.1d794578c048d96b_6" [label="6:  Compound statement \n   n$3=_fun_lambda_lambda1.cpp:36_1f7237b6::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$1:lambda_lambda1.cpp:36_1f7237b6&) [line 36, column 3]\n " shape="box"]
 	
 
 	 "capture_by_ref#437560124929606904.1d794578c048d96b_6" -> "capture_by_ref#437560124929606904.1d794578c048d96b_3" ;
@@ -93,14 +93,14 @@ digraph cfg {
 	
 
 	 "capture_by_ref#437560124929606904.1d794578c048d96b_7" -> "capture_by_ref#437560124929606904.1d794578c048d96b_5" ;
-"foo#972162870672026475.86d7db357d6a3608_1" [label="1: Start foo\nFormals: \nLocals:  y:lambda_lambda1.cpp:18_a7671274 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_a7671274 unused:lambda_lambda1.cpp:17_395d4b06 0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_395d4b06 \n  " color=yellow style=filled]
+"foo#972162870672026475.86d7db357d6a3608_1" [label="1: Start foo\nFormals: \nLocals:  y:lambda_lambda1.cpp:18_6161c3e5 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_6161c3e5 unused:lambda_lambda1.cpp:17_624d95c9 0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_624d95c9 \n  " color=yellow style=filled]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_1" -> "foo#972162870672026475.86d7db357d6a3608_9" ;
 "foo#972162870672026475.86d7db357d6a3608_2" [label="2: Exit foo \n  " color=yellow style=filled]
 	
 
-"foo#972162870672026475.86d7db357d6a3608_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:18_a7671274::operator()(&y:lambda_lambda1.cpp:18_a7671274&,3:int) [line 19, column 19]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:18_6161c3e5::operator()(&y:lambda_lambda1.cpp:18_6161c3e5&,3:int) [line 19, column 19]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_3" -> "foo#972162870672026475.86d7db357d6a3608_4" ;
@@ -108,38 +108,38 @@ digraph cfg {
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_4" -> "foo#972162870672026475.86d7db357d6a3608_2" ;
-"foo#972162870672026475.86d7db357d6a3608_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_a7671274); [line 18, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_a7671274=(_fun_lambda_lambda1.cpp:18_a7671274::operator()) [line 18, column 12]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_6161c3e5); [line 18, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_6161c3e5=(_fun_lambda_lambda1.cpp:18_6161c3e5::operator()) [line 18, column 12]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_5" -> "foo#972162870672026475.86d7db357d6a3608_7" ;
-"foo#972162870672026475.86d7db357d6a3608_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(y:lambda_lambda1.cpp:18_a7671274); [line 18, column 3]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(y:lambda_lambda1.cpp:18_6161c3e5); [line 18, column 3]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_6" -> "foo#972162870672026475.86d7db357d6a3608_5" ;
-"foo#972162870672026475.86d7db357d6a3608_7" [label="7:  DeclStmt \n   n$9=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_a7671274& [line 18, column 12]\n  *&y:lambda_lambda1.cpp:18_a7671274*=n$9 [line 18, column 12]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_7" [label="7:  DeclStmt \n   n$9=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:18_6161c3e5& [line 18, column 12]\n  *&y:lambda_lambda1.cpp:18_6161c3e5*=n$9 [line 18, column 12]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_7" -> "foo#972162870672026475.86d7db357d6a3608_3" ;
-"foo#972162870672026475.86d7db357d6a3608_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_395d4b06); [line 17, column 17]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_395d4b06=(_fun_lambda_lambda1.cpp:17_395d4b06::operator()) [line 17, column 17]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_624d95c9); [line 17, column 17]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_624d95c9=(_fun_lambda_lambda1.cpp:17_624d95c9::operator()) [line 17, column 17]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_8" -> "foo#972162870672026475.86d7db357d6a3608_10" ;
-"foo#972162870672026475.86d7db357d6a3608_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(unused:lambda_lambda1.cpp:17_395d4b06); [line 17, column 3]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(unused:lambda_lambda1.cpp:17_624d95c9); [line 17, column 3]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_9" -> "foo#972162870672026475.86d7db357d6a3608_8" ;
-"foo#972162870672026475.86d7db357d6a3608_10" [label="10:  DeclStmt \n   n$8=*&0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_395d4b06& [line 17, column 17]\n  *&unused:lambda_lambda1.cpp:17_395d4b06*=n$8 [line 17, column 17]\n " shape="box"]
+"foo#972162870672026475.86d7db357d6a3608_10" [label="10:  DeclStmt \n   n$8=*&0$?%__sil_tmpSIL_materialize_temp__n$4:lambda_lambda1.cpp:17_624d95c9& [line 17, column 17]\n  *&unused:lambda_lambda1.cpp:17_624d95c9*=n$8 [line 17, column 17]\n " shape="box"]
 	
 
 	 "foo#972162870672026475.86d7db357d6a3608_10" -> "foo#972162870672026475.86d7db357d6a3608_6" ;
-"fooOK#5521302935427608539.9c36ec052efdd509_1" [label="1: Start fooOK\nFormals: \nLocals:  y:lambda_lambda1.cpp:24_d1db7639 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_d1db7639 \n  " color=yellow style=filled]
+"fooOK#5521302935427608539.9c36ec052efdd509_1" [label="1: Start fooOK\nFormals: \nLocals:  y:lambda_lambda1.cpp:24_76a4eba9 0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_76a4eba9 \n  " color=yellow style=filled]
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_1" -> "fooOK#5521302935427608539.9c36ec052efdd509_6" ;
 "fooOK#5521302935427608539.9c36ec052efdd509_2" [label="2: Exit fooOK \n  " color=yellow style=filled]
 	
 
-"fooOK#5521302935427608539.9c36ec052efdd509_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:24_d1db7639::operator()(&y:lambda_lambda1.cpp:24_d1db7639&,3:int) [line 25, column 19]\n " shape="box"]
+"fooOK#5521302935427608539.9c36ec052efdd509_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:24_76a4eba9::operator()(&y:lambda_lambda1.cpp:24_76a4eba9&,3:int) [line 25, column 19]\n " shape="box"]
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_3" -> "fooOK#5521302935427608539.9c36ec052efdd509_4" ;
@@ -147,19 +147,19 @@ digraph cfg {
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_4" -> "fooOK#5521302935427608539.9c36ec052efdd509_2" ;
-"fooOK#5521302935427608539.9c36ec052efdd509_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_d1db7639); [line 24, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_d1db7639=(_fun_lambda_lambda1.cpp:24_d1db7639::operator()) [line 24, column 12]\n " shape="box"]
+"fooOK#5521302935427608539.9c36ec052efdd509_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_76a4eba9); [line 24, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_76a4eba9=(_fun_lambda_lambda1.cpp:24_76a4eba9::operator()) [line 24, column 12]\n " shape="box"]
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_5" -> "fooOK#5521302935427608539.9c36ec052efdd509_7" ;
-"fooOK#5521302935427608539.9c36ec052efdd509_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(y:lambda_lambda1.cpp:24_d1db7639); [line 24, column 3]\n " shape="box"]
+"fooOK#5521302935427608539.9c36ec052efdd509_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(y:lambda_lambda1.cpp:24_76a4eba9); [line 24, column 3]\n " shape="box"]
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_6" -> "fooOK#5521302935427608539.9c36ec052efdd509_5" ;
-"fooOK#5521302935427608539.9c36ec052efdd509_7" [label="7:  DeclStmt \n   n$17=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_d1db7639& [line 24, column 12]\n  *&y:lambda_lambda1.cpp:24_d1db7639*=n$17 [line 24, column 12]\n " shape="box"]
+"fooOK#5521302935427608539.9c36ec052efdd509_7" [label="7:  DeclStmt \n   n$17=*&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:24_76a4eba9& [line 24, column 12]\n  *&y:lambda_lambda1.cpp:24_76a4eba9*=n$17 [line 24, column 12]\n " shape="box"]
 	
 
 	 "fooOK#5521302935427608539.9c36ec052efdd509_7" -> "fooOK#5521302935427608539.9c36ec052efdd509_3" ;
-"init_capture1#1158298567562796256.58b9ce334267f411_1" [label="1: Start init_capture1\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_c382da63 \n  " color=yellow style=filled]
+"init_capture1#1158298567562796256.58b9ce334267f411_1" [label="1: Start init_capture1\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_3926f36a \n  " color=yellow style=filled]
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_1" -> "init_capture1#1158298567562796256.58b9ce334267f411_4" ;
@@ -170,15 +170,15 @@ digraph cfg {
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_3" -> "init_capture1#1158298567562796256.58b9ce334267f411_5" ;
-"init_capture1#1158298567562796256.58b9ce334267f411_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_c382da63); [line 41, column 10]\n " shape="box"]
+"init_capture1#1158298567562796256.58b9ce334267f411_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_3926f36a); [line 41, column 10]\n " shape="box"]
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_4" -> "init_capture1#1158298567562796256.58b9ce334267f411_3" ;
-"init_capture1#1158298567562796256.58b9ce334267f411_5" [label="5:  DeclStmt \n   n$2=*&i:int [line 41, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_c382da63=(_fun_lambda_lambda1.cpp:41_c382da63::operator(),([by value]n$2 &i:int)) [line 41, column 10]\n " shape="box"]
+"init_capture1#1158298567562796256.58b9ce334267f411_5" [label="5:  DeclStmt \n   n$2=*&i:int [line 41, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_3926f36a=(_fun_lambda_lambda1.cpp:41_3926f36a::operator(),([by value]n$2 &i:int)) [line 41, column 10]\n " shape="box"]
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_5" -> "init_capture1#1158298567562796256.58b9ce334267f411_6" ;
-"init_capture1#1158298567562796256.58b9ce334267f411_6" [label="6:  Return Stmt \n   n$3=_fun_lambda_lambda1.cpp:41_c382da63::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_c382da63&) [line 41, column 10]\n " shape="box"]
+"init_capture1#1158298567562796256.58b9ce334267f411_6" [label="6:  Return Stmt \n   n$3=_fun_lambda_lambda1.cpp:41_3926f36a::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:41_3926f36a&) [line 41, column 10]\n " shape="box"]
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_6" -> "init_capture1#1158298567562796256.58b9ce334267f411_7" ;
@@ -186,7 +186,7 @@ digraph cfg {
 	
 
 	 "init_capture1#1158298567562796256.58b9ce334267f411_7" -> "init_capture1#1158298567562796256.58b9ce334267f411_2" ;
-"init_capture2#1158214344972094216.039b5039af3b7807_1" [label="1: Start init_capture2\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_5c3eddeb i:int \n  " color=yellow style=filled]
+"init_capture2#1158214344972094216.039b5039af3b7807_1" [label="1: Start init_capture2\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_e25a55f2 i:int \n  " color=yellow style=filled]
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_1" -> "init_capture2#1158214344972094216.039b5039af3b7807_10" ;
@@ -205,15 +205,15 @@ digraph cfg {
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_5" -> "init_capture2#1158214344972094216.039b5039af3b7807_4" ;
-"init_capture2#1158214344972094216.039b5039af3b7807_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_5c3eddeb); [line 46, column 10]\n " shape="box"]
+"init_capture2#1158214344972094216.039b5039af3b7807_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_e25a55f2); [line 46, column 10]\n " shape="box"]
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_6" -> "init_capture2#1158214344972094216.039b5039af3b7807_5" ;
-"init_capture2#1158214344972094216.039b5039af3b7807_7" [label="7:  DeclStmt \n   n$5=*&a:int [line 46, column 10]\n  n$3=*&b:int [line 46, column 10]\n  n$2=*&c:int [line 46, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_5c3eddeb=(_fun_lambda_lambda1.cpp:46_5c3eddeb::operator(),([by value]n$5 &a:int),([by value]n$3 &b:int),([by value]n$2 &c:int)) [line 46, column 10]\n " shape="box"]
+"init_capture2#1158214344972094216.039b5039af3b7807_7" [label="7:  DeclStmt \n   n$5=*&a:int [line 46, column 10]\n  n$3=*&b:int [line 46, column 10]\n  n$2=*&c:int [line 46, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_e25a55f2=(_fun_lambda_lambda1.cpp:46_e25a55f2::operator(),([by value]n$5 &a:int),([by value]n$3 &b:int),([by value]n$2 &c:int)) [line 46, column 10]\n " shape="box"]
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_7" -> "init_capture2#1158214344972094216.039b5039af3b7807_8" ;
-"init_capture2#1158214344972094216.039b5039af3b7807_8" [label="8:  Return Stmt \n   n$6=_fun_lambda_lambda1.cpp:46_5c3eddeb::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_5c3eddeb&) [line 46, column 10]\n " shape="box"]
+"init_capture2#1158214344972094216.039b5039af3b7807_8" [label="8:  Return Stmt \n   n$6=_fun_lambda_lambda1.cpp:46_e25a55f2::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:46_e25a55f2&) [line 46, column 10]\n " shape="box"]
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_8" -> "init_capture2#1158214344972094216.039b5039af3b7807_9" ;
@@ -225,18 +225,18 @@ digraph cfg {
 	
 
 	 "init_capture2#1158214344972094216.039b5039af3b7807_10" -> "init_capture2#1158214344972094216.039b5039af3b7807_6" ;
-"normal_capture#553302976425431985.11493b249dddd657_1" [label="1: Start normal_capture\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_68ac50e6 y:int x:int \n  " color=yellow style=filled]
+"normal_capture#553302976425431985.11493b249dddd657_1" [label="1: Start normal_capture\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_634a5897 y:int x:int \n  " color=yellow style=filled]
 	
 
 	 "normal_capture#553302976425431985.11493b249dddd657_1" -> "normal_capture#553302976425431985.11493b249dddd657_7" ;
 "normal_capture#553302976425431985.11493b249dddd657_2" [label="2: Exit normal_capture \n  " color=yellow style=filled]
 	
 
-"normal_capture#553302976425431985.11493b249dddd657_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_68ac50e6); [line 31, column 10]\n  n$3=*&x:int [line 31, column 10]\n  n$2=*&y:int [line 31, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_68ac50e6=(_fun_lambda_lambda1.cpp:31_68ac50e6::operator(),([by value]n$3 &x:int),([by value]n$2 &y:int)) [line 31, column 10]\n " shape="box"]
+"normal_capture#553302976425431985.11493b249dddd657_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_634a5897); [line 31, column 10]\n  n$3=*&x:int [line 31, column 10]\n  n$2=*&y:int [line 31, column 10]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_634a5897=(_fun_lambda_lambda1.cpp:31_634a5897::operator(),([by value]n$3 &x:int),([by value]n$2 &y:int)) [line 31, column 10]\n " shape="box"]
 	
 
 	 "normal_capture#553302976425431985.11493b249dddd657_3" -> "normal_capture#553302976425431985.11493b249dddd657_4" ;
-"normal_capture#553302976425431985.11493b249dddd657_4" [label="4:  Return Stmt \n   n$4=_fun_lambda_lambda1.cpp:31_68ac50e6::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_68ac50e6&) [line 31, column 10]\n " shape="box"]
+"normal_capture#553302976425431985.11493b249dddd657_4" [label="4:  Return Stmt \n   n$4=_fun_lambda_lambda1.cpp:31_634a5897::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:31_634a5897&) [line 31, column 10]\n " shape="box"]
 	
 
 	 "normal_capture#553302976425431985.11493b249dddd657_4" -> "normal_capture#553302976425431985.11493b249dddd657_5" ;
@@ -252,7 +252,7 @@ digraph cfg {
 	
 
 	 "normal_capture#553302976425431985.11493b249dddd657_7" -> "normal_capture#553302976425431985.11493b249dddd657_6" ;
-"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_1" [label="1: Start ref_capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_eda4da0f xref:int& x:int \n  " color=yellow style=filled]
+"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_1" [label="1: Start ref_capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_6ee46e0a xref:int& x:int \n  " color=yellow style=filled]
 	
 
 	 "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_1" -> "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_8" ;
@@ -267,11 +267,11 @@ digraph cfg {
 	
 
 	 "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_4" -> "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_2" ;
-"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_eda4da0f); [line 100, column 3]\n  n$4=*&xref:int& [line 100, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_eda4da0f=(_fun_lambda_lambda1.cpp:100_eda4da0f::operator(),([by ref]n$4 &xref:int&)) [line 100, column 3]\n " shape="box"]
+"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_6ee46e0a); [line 100, column 3]\n  n$4=*&xref:int& [line 100, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_6ee46e0a=(_fun_lambda_lambda1.cpp:100_6ee46e0a::operator(),([by ref]n$4 &xref:int&)) [line 100, column 3]\n " shape="box"]
 	
 
 	 "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_5" -> "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_6" ;
-"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_6" [label="6:  Compound statement \n   n$5=_fun_lambda_lambda1.cpp:100_eda4da0f::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_eda4da0f&) [line 100, column 3]\n " shape="box"]
+"ref_capture_by_ref#14681721236694.e4fbc78377bc879f_6" [label="6:  Compound statement \n   n$5=_fun_lambda_lambda1.cpp:100_6ee46e0a::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:100_6ee46e0a&) [line 100, column 3]\n " shape="box"]
 	
 
 	 "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_6" -> "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_3" ;
@@ -283,7 +283,7 @@ digraph cfg {
 	
 
 	 "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_8" -> "ref_capture_by_ref#14681721236694.e4fbc78377bc879f_7" ;
-"ref_capture_by_value#480657408898.61621d058ca5955e_1" [label="1: Start ref_capture_by_value\nFormals: \nLocals:  ret:int f:lambda_lambda1.cpp:84_d154032c 0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_d154032c xref:int& x:int \n  " color=yellow style=filled]
+"ref_capture_by_value#480657408898.61621d058ca5955e_1" [label="1: Start ref_capture_by_value\nFormals: \nLocals:  ret:int f:lambda_lambda1.cpp:84_75137832 0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_75137832 xref:int& x:int \n  " color=yellow style=filled]
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_1" -> "ref_capture_by_value#480657408898.61621d058ca5955e_10" ;
@@ -298,19 +298,19 @@ digraph cfg {
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_4" -> "ref_capture_by_value#480657408898.61621d058ca5955e_2" ;
-"ref_capture_by_value#480657408898.61621d058ca5955e_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(ret:int); [line 85, column 3]\n  n$2=_fun_lambda_lambda1.cpp:84_d154032c::operator()(&f:lambda_lambda1.cpp:84_d154032c&) [line 85, column 13]\n  *&ret:int=n$2 [line 85, column 3]\n " shape="box"]
+"ref_capture_by_value#480657408898.61621d058ca5955e_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(ret:int); [line 85, column 3]\n  n$2=_fun_lambda_lambda1.cpp:84_75137832::operator()(&f:lambda_lambda1.cpp:84_75137832&) [line 85, column 13]\n  *&ret:int=n$2 [line 85, column 3]\n " shape="box"]
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_5" -> "ref_capture_by_value#480657408898.61621d058ca5955e_3" ;
-"ref_capture_by_value#480657408898.61621d058ca5955e_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_d154032c); [line 84, column 12]\n  n$4=*&xref:int& [line 84, column 12]\n  n$5=*n$4:int [line 84, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_d154032c=(_fun_lambda_lambda1.cpp:84_d154032c::operator(),([by value]n$5 &xref:int)) [line 84, column 12]\n " shape="box"]
+"ref_capture_by_value#480657408898.61621d058ca5955e_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_75137832); [line 84, column 12]\n  n$4=*&xref:int& [line 84, column 12]\n  n$5=*n$4:int [line 84, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_75137832=(_fun_lambda_lambda1.cpp:84_75137832::operator(),([by value]n$5 &xref:int)) [line 84, column 12]\n " shape="box"]
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_6" -> "ref_capture_by_value#480657408898.61621d058ca5955e_8" ;
-"ref_capture_by_value#480657408898.61621d058ca5955e_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:84_d154032c); [line 84, column 3]\n " shape="box"]
+"ref_capture_by_value#480657408898.61621d058ca5955e_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:84_75137832); [line 84, column 3]\n " shape="box"]
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_7" -> "ref_capture_by_value#480657408898.61621d058ca5955e_6" ;
-"ref_capture_by_value#480657408898.61621d058ca5955e_8" [label="8:  DeclStmt \n   n$16=*&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_d154032c& [line 84, column 12]\n  *&f:lambda_lambda1.cpp:84_d154032c*=n$16 [line 84, column 12]\n " shape="box"]
+"ref_capture_by_value#480657408898.61621d058ca5955e_8" [label="8:  DeclStmt \n   n$16=*&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:84_75137832& [line 84, column 12]\n  *&f:lambda_lambda1.cpp:84_75137832*=n$16 [line 84, column 12]\n " shape="box"]
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_8" -> "ref_capture_by_value#480657408898.61621d058ca5955e_5" ;
@@ -322,7 +322,7 @@ digraph cfg {
 	
 
 	 "ref_capture_by_value#480657408898.61621d058ca5955e_10" -> "ref_capture_by_value#480657408898.61621d058ca5955e_9" ;
-"ref_init_capture_by_ref#840841123.399b89cb2bc43219_1" [label="1: Start ref_init_capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_fe87bedf xref:int& x:int \n  " color=yellow style=filled]
+"ref_init_capture_by_ref#840841123.399b89cb2bc43219_1" [label="1: Start ref_init_capture_by_ref\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_e551e882 xref:int& x:int \n  " color=yellow style=filled]
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_1" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_10" ;
@@ -341,15 +341,15 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_5" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_7" ;
-"ref_init_capture_by_ref#840841123.399b89cb2bc43219_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_fe87bedf); [line 107, column 3]\n " shape="box"]
+"ref_init_capture_by_ref#840841123.399b89cb2bc43219_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_e551e882); [line 107, column 3]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_6" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_5" ;
-"ref_init_capture_by_ref#840841123.399b89cb2bc43219_7" [label="7:  DeclStmt \n   n$5=*&xlambda:int& [line 107, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_fe87bedf=(_fun_lambda_lambda1.cpp:107_fe87bedf::operator(),([by ref]n$5 &xlambda:int&)) [line 107, column 3]\n " shape="box"]
+"ref_init_capture_by_ref#840841123.399b89cb2bc43219_7" [label="7:  DeclStmt \n   n$5=*&xlambda:int& [line 107, column 3]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_e551e882=(_fun_lambda_lambda1.cpp:107_e551e882::operator(),([by ref]n$5 &xlambda:int&)) [line 107, column 3]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_7" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_8" ;
-"ref_init_capture_by_ref#840841123.399b89cb2bc43219_8" [label="8:  Compound statement \n   n$6=_fun_lambda_lambda1.cpp:107_fe87bedf::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_fe87bedf&) [line 107, column 3]\n " shape="box"]
+"ref_init_capture_by_ref#840841123.399b89cb2bc43219_8" [label="8:  Compound statement \n   n$6=_fun_lambda_lambda1.cpp:107_e551e882::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$2:lambda_lambda1.cpp:107_e551e882&) [line 107, column 3]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_8" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_3" ;
@@ -361,7 +361,7 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_ref#840841123.399b89cb2bc43219_10" -> "ref_init_capture_by_ref#840841123.399b89cb2bc43219_9" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_1" [label="1: Start ref_init_capture_by_value\nFormals: \nLocals:  ret:int f:lambda_lambda1.cpp:92_377e76cc 0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_377e76cc xref:int& x:int \n  " color=yellow style=filled]
+"ref_init_capture_by_value#2039100.6db03403e4946224_1" [label="1: Start ref_init_capture_by_value\nFormals: \nLocals:  ret:int f:lambda_lambda1.cpp:92_ff937e22 0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_ff937e22 xref:int& x:int \n  " color=yellow style=filled]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_1" -> "ref_init_capture_by_value#2039100.6db03403e4946224_12" ;
@@ -376,7 +376,7 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_4" -> "ref_init_capture_by_value#2039100.6db03403e4946224_2" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(ret:int); [line 93, column 3]\n  n$2=_fun_lambda_lambda1.cpp:92_377e76cc::operator()(&f:lambda_lambda1.cpp:92_377e76cc&) [line 93, column 13]\n  *&ret:int=n$2 [line 93, column 3]\n " shape="box"]
+"ref_init_capture_by_value#2039100.6db03403e4946224_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(ret:int); [line 93, column 3]\n  n$2=_fun_lambda_lambda1.cpp:92_ff937e22::operator()(&f:lambda_lambda1.cpp:92_ff937e22&) [line 93, column 13]\n  *&ret:int=n$2 [line 93, column 3]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_5" -> "ref_init_capture_by_value#2039100.6db03403e4946224_3" ;
@@ -384,19 +384,19 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_6" -> "ref_init_capture_by_value#2039100.6db03403e4946224_8" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_377e76cc); [line 92, column 12]\n " shape="box"]
+"ref_init_capture_by_value#2039100.6db03403e4946224_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_ff937e22); [line 92, column 12]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_7" -> "ref_init_capture_by_value#2039100.6db03403e4946224_6" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_8" [label="8:  DeclStmt \n   n$6=*&xlambda:int [line 92, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_377e76cc=(_fun_lambda_lambda1.cpp:92_377e76cc::operator(),([by value]n$6 &xlambda:int)) [line 92, column 12]\n " shape="box"]
+"ref_init_capture_by_value#2039100.6db03403e4946224_8" [label="8:  DeclStmt \n   n$6=*&xlambda:int [line 92, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_ff937e22=(_fun_lambda_lambda1.cpp:92_ff937e22::operator(),([by value]n$6 &xlambda:int)) [line 92, column 12]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_8" -> "ref_init_capture_by_value#2039100.6db03403e4946224_10" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:92_377e76cc); [line 92, column 3]\n " shape="box"]
+"ref_init_capture_by_value#2039100.6db03403e4946224_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:92_ff937e22); [line 92, column 3]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_9" -> "ref_init_capture_by_value#2039100.6db03403e4946224_7" ;
-"ref_init_capture_by_value#2039100.6db03403e4946224_10" [label="10:  DeclStmt \n   n$11=*&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_377e76cc& [line 92, column 12]\n  *&f:lambda_lambda1.cpp:92_377e76cc*=n$11 [line 92, column 12]\n " shape="box"]
+"ref_init_capture_by_value#2039100.6db03403e4946224_10" [label="10:  DeclStmt \n   n$11=*&0$?%__sil_tmpSIL_materialize_temp__n$3:lambda_lambda1.cpp:92_ff937e22& [line 92, column 12]\n  *&f:lambda_lambda1.cpp:92_ff937e22*=n$11 [line 92, column 12]\n " shape="box"]
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_10" -> "ref_init_capture_by_value#2039100.6db03403e4946224_5" ;
@@ -408,30 +408,30 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_12" -> "ref_init_capture_by_value#2039100.6db03403e4946224_11" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_1" [label="1: Start struct_capture\nFormals: \nLocals:  f:lambda_lambda1.cpp:77_53b2556e 0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e y:SomeStruct x:SomeStruct \n  " color=yellow style=filled]
+"struct_capture#777350784751027428.f3db763dc0b20b24_1" [label="1: Start struct_capture\nFormals: \nLocals:  f:lambda_lambda1.cpp:77_0105d5cd 0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd y:SomeStruct x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_1" -> "struct_capture#777350784751027428.f3db763dc0b20b24_9" ;
 "struct_capture#777350784751027428.f3db763dc0b20b24_2" [label="2: Exit struct_capture \n  " color=yellow style=filled]
 	
 
-"struct_capture#777350784751027428.f3db763dc0b20b24_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:77_53b2556e::operator()(&f:lambda_lambda1.cpp:77_53b2556e&) [line 78, column 10]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:77_0105d5cd::operator()(&f:lambda_lambda1.cpp:77_0105d5cd&) [line 78, column 10]\n " shape="box"]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_3" -> "struct_capture#777350784751027428.f3db763dc0b20b24_4" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 78, column 3]\n  _=*&f:lambda_lambda1.cpp:77_53b2556e [line 78, column 12]\n  n$3=_fun_lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c(&f:lambda_lambda1.cpp:77_53b2556e*) injected [line 78, column 12]\n  _=*&y:SomeStruct [line 78, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&y:SomeStruct*) injected [line 78, column 12]\n  _=*&x:SomeStruct [line 78, column 12]\n  n$7=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 78, column 12]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 78, column 3]\n  _=*&f:lambda_lambda1.cpp:77_0105d5cd [line 78, column 12]\n  n$3=_fun_lambda_lambda1.cpp:77_0105d5cd::lambda_lambda1.cpp:77_60756d24(&f:lambda_lambda1.cpp:77_0105d5cd*) injected [line 78, column 12]\n  _=*&y:SomeStruct [line 78, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&y:SomeStruct*) injected [line 78, column 12]\n  _=*&x:SomeStruct [line 78, column 12]\n  n$7=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 78, column 12]\n " shape="box"]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_4" -> "struct_capture#777350784751027428.f3db763dc0b20b24_2" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e); [line 77, column 12]\n  n$12=*&x:SomeStruct& [line 77, column 12]\n  n$11=*&y:SomeStruct& [line 77, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e=(_fun_lambda_lambda1.cpp:77_53b2556e::operator(),([by value]n$12 &x:SomeStruct&),([by value]n$11 &y:SomeStruct&)) [line 77, column 12]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd); [line 77, column 12]\n  n$12=*&x:SomeStruct& [line 77, column 12]\n  n$11=*&y:SomeStruct& [line 77, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd=(_fun_lambda_lambda1.cpp:77_0105d5cd::operator(),([by value]n$12 &x:SomeStruct&),([by value]n$11 &y:SomeStruct&)) [line 77, column 12]\n " shape="box"]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_5" -> "struct_capture#777350784751027428.f3db763dc0b20b24_6" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_6" [label="6:  Destruction(temporaries cleanup) \n   n$22=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e& [line 77, column 12]\n  *&f:lambda_lambda1.cpp:77_53b2556e*=n$22 [line 77, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e [line 77, column 41]\n  n$15=_fun_lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c(&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e*) injected [line 77, column 41]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_6" [label="6:  Destruction(temporaries cleanup) \n   n$22=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd& [line 77, column 12]\n  *&f:lambda_lambda1.cpp:77_0105d5cd*=n$22 [line 77, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd [line 77, column 41]\n  n$15=_fun_lambda_lambda1.cpp:77_0105d5cd::lambda_lambda1.cpp:77_60756d24(&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_0105d5cd*) injected [line 77, column 41]\n " shape="box"]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_6" -> "struct_capture#777350784751027428.f3db763dc0b20b24_3" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:77_53b2556e); [line 77, column 3]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:77_0105d5cd); [line 77, column 3]\n " shape="box"]
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_7" -> "struct_capture#777350784751027428.f3db763dc0b20b24_5" ;
@@ -443,14 +443,14 @@ digraph cfg {
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_9" -> "struct_capture#777350784751027428.f3db763dc0b20b24_8" ;
-"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_1" [label="1: Start struct_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:121_adee64af 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_adee64af xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_1" [label="1: Start struct_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:121_cec50c04 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_cec50c04 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_1" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_9" ;
 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_2" [label="2: Exit struct_capture_by_ref \n  " color=yellow style=filled]
 	
 
-"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:121_adee64af::operator()(&f:lambda_lambda1.cpp:121_adee64af&) [line 125, column 10]\n " shape="box"]
+"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:121_cec50c04::operator()(&f:lambda_lambda1.cpp:121_cec50c04&) [line 125, column 10]\n " shape="box"]
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_3" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_4" ;
@@ -458,15 +458,15 @@ digraph cfg {
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_4" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_2" ;
-"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_adee64af); [line 121, column 12]\n  n$6=*&xref:SomeStruct& [line 121, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_adee64af=(_fun_lambda_lambda1.cpp:121_adee64af::operator(),&x,([by ref]n$6 &xref:SomeStruct&)) [line 121, column 12]\n " shape="box"]
+"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_cec50c04); [line 121, column 12]\n  n$6=*&xref:SomeStruct& [line 121, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_cec50c04=(_fun_lambda_lambda1.cpp:121_cec50c04::operator(),&x,([by ref]n$6 &xref:SomeStruct&)) [line 121, column 12]\n " shape="box"]
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_5" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_7" ;
-"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:121_adee64af); [line 121, column 3]\n " shape="box"]
+"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:121_cec50c04); [line 121, column 3]\n " shape="box"]
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_6" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_5" ;
-"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_7" [label="7:  DeclStmt \n   n$13=*&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_adee64af& [line 121, column 12]\n  *&f:lambda_lambda1.cpp:121_adee64af*=n$13 [line 121, column 12]\n " shape="box"]
+"struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_7" [label="7:  DeclStmt \n   n$13=*&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_cec50c04& [line 121, column 12]\n  *&f:lambda_lambda1.cpp:121_cec50c04*=n$13 [line 121, column 12]\n " shape="box"]
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_7" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_3" ;
@@ -478,30 +478,30 @@ digraph cfg {
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_9" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_8" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_1" [label="1: Start struct_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:114_8f63c59e 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_1" [label="1: Start struct_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:114_0e064674 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_1" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_9" ;
 "struct_capture_by_value#116991472.903e0c9fb8b98128_2" [label="2: Exit struct_capture_by_value \n  " color=yellow style=filled]
 	
 
-"struct_capture_by_value#116991472.903e0c9fb8b98128_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:114_8f63c59e::operator()(&f:lambda_lambda1.cpp:114_8f63c59e&) [line 115, column 10]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:114_0e064674::operator()(&f:lambda_lambda1.cpp:114_0e064674&) [line 115, column 10]\n " shape="box"]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_3" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_4" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 115, column 3]\n  _=*&f:lambda_lambda1.cpp:114_8f63c59e [line 115, column 12]\n  n$3=_fun_lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22(&f:lambda_lambda1.cpp:114_8f63c59e*) injected [line 115, column 12]\n  _=*&x:SomeStruct [line 115, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 115, column 12]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 115, column 3]\n  _=*&f:lambda_lambda1.cpp:114_0e064674 [line 115, column 12]\n  n$3=_fun_lambda_lambda1.cpp:114_0e064674::lambda_lambda1.cpp:114_cf949281(&f:lambda_lambda1.cpp:114_0e064674*) injected [line 115, column 12]\n  _=*&x:SomeStruct [line 115, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 115, column 12]\n " shape="box"]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_4" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_2" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 12]\n  n$10=*&x:SomeStruct& [line 114, column 12]\n  n$9=*&xref:SomeStruct& [line 114, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e=(_fun_lambda_lambda1.cpp:114_8f63c59e::operator(),([by value]n$10 &x:SomeStruct&),([by value]n$9 &xref:SomeStruct&)) [line 114, column 12]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674); [line 114, column 12]\n  n$10=*&x:SomeStruct& [line 114, column 12]\n  n$9=*&xref:SomeStruct& [line 114, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674=(_fun_lambda_lambda1.cpp:114_0e064674::operator(),([by value]n$10 &x:SomeStruct&),([by value]n$9 &xref:SomeStruct&)) [line 114, column 12]\n " shape="box"]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_5" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_6" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_6" [label="6:  Destruction(temporaries cleanup) \n   n$20=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e& [line 114, column 12]\n  *&f:lambda_lambda1.cpp:114_8f63c59e*=n$20 [line 114, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e [line 114, column 47]\n  n$13=_fun_lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e*) injected [line 114, column 47]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_6" [label="6:  Destruction(temporaries cleanup) \n   n$20=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674& [line 114, column 12]\n  *&f:lambda_lambda1.cpp:114_0e064674*=n$20 [line 114, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674 [line 114, column 47]\n  n$13=_fun_lambda_lambda1.cpp:114_0e064674::lambda_lambda1.cpp:114_cf949281(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_0e064674*) injected [line 114, column 47]\n " shape="box"]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_6" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_3" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 3]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:114_0e064674); [line 114, column 3]\n " shape="box"]
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_7" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_5" ;
@@ -513,14 +513,14 @@ digraph cfg {
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_9" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_8" ;
-"struct_init_capture_by_ref#920509.142e205b831e508a_1" [label="1: Start struct_init_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:140_41385ab3 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_41385ab3 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_init_capture_by_ref#920509.142e205b831e508a_1" [label="1: Start struct_init_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:140_694606d3 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_694606d3 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_1" -> "struct_init_capture_by_ref#920509.142e205b831e508a_12" ;
 "struct_init_capture_by_ref#920509.142e205b831e508a_2" [label="2: Exit struct_init_capture_by_ref \n  " color=yellow style=filled]
 	
 
-"struct_init_capture_by_ref#920509.142e205b831e508a_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:140_41385ab3::operator()(&f:lambda_lambda1.cpp:140_41385ab3&) [line 144, column 10]\n " shape="box"]
+"struct_init_capture_by_ref#920509.142e205b831e508a_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:140_694606d3::operator()(&f:lambda_lambda1.cpp:140_694606d3&) [line 144, column 10]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_3" -> "struct_init_capture_by_ref#920509.142e205b831e508a_4" ;
@@ -536,19 +536,19 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_6" -> "struct_init_capture_by_ref#920509.142e205b831e508a_5" ;
-"struct_init_capture_by_ref#920509.142e205b831e508a_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_41385ab3); [line 140, column 12]\n " shape="box"]
+"struct_init_capture_by_ref#920509.142e205b831e508a_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_694606d3); [line 140, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_7" -> "struct_init_capture_by_ref#920509.142e205b831e508a_6" ;
-"struct_init_capture_by_ref#920509.142e205b831e508a_8" [label="8:  DeclStmt \n   n$8=*&xlambda:SomeStruct& [line 140, column 12]\n  n$7=*&xreflambda:SomeStruct& [line 140, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_41385ab3=(_fun_lambda_lambda1.cpp:140_41385ab3::operator(),([by ref]n$8 &xlambda:SomeStruct&),([by ref]n$7 &xreflambda:SomeStruct&)) [line 140, column 12]\n " shape="box"]
+"struct_init_capture_by_ref#920509.142e205b831e508a_8" [label="8:  DeclStmt \n   n$8=*&xlambda:SomeStruct& [line 140, column 12]\n  n$7=*&xreflambda:SomeStruct& [line 140, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_694606d3=(_fun_lambda_lambda1.cpp:140_694606d3::operator(),([by ref]n$8 &xlambda:SomeStruct&),([by ref]n$7 &xreflambda:SomeStruct&)) [line 140, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_8" -> "struct_init_capture_by_ref#920509.142e205b831e508a_10" ;
-"struct_init_capture_by_ref#920509.142e205b831e508a_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:140_41385ab3); [line 140, column 3]\n " shape="box"]
+"struct_init_capture_by_ref#920509.142e205b831e508a_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:140_694606d3); [line 140, column 3]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_9" -> "struct_init_capture_by_ref#920509.142e205b831e508a_7" ;
-"struct_init_capture_by_ref#920509.142e205b831e508a_10" [label="10:  DeclStmt \n   n$15=*&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_41385ab3& [line 140, column 12]\n  *&f:lambda_lambda1.cpp:140_41385ab3*=n$15 [line 140, column 12]\n " shape="box"]
+"struct_init_capture_by_ref#920509.142e205b831e508a_10" [label="10:  DeclStmt \n   n$15=*&0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_694606d3& [line 140, column 12]\n  *&f:lambda_lambda1.cpp:140_694606d3*=n$15 [line 140, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_10" -> "struct_init_capture_by_ref#920509.142e205b831e508a_3" ;
@@ -560,18 +560,18 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_12" -> "struct_init_capture_by_ref#920509.142e205b831e508a_11" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_1" [label="1: Start struct_init_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:131_815acded 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_1" [label="1: Start struct_init_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:131_a8541ef2 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_1" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_12" ;
 "struct_init_capture_by_value#3463.b06cb2db506297a6_2" [label="2: Exit struct_init_capture_by_value \n  " color=yellow style=filled]
 	
 
-"struct_init_capture_by_value#3463.b06cb2db506297a6_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:131_815acded::operator()(&f:lambda_lambda1.cpp:131_815acded&) [line 134, column 10]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_3" [label="3:  Return Stmt \n   n$1=_fun_lambda_lambda1.cpp:131_a8541ef2::operator()(&f:lambda_lambda1.cpp:131_a8541ef2&) [line 134, column 10]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_3" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_4" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 134, column 3]\n  _=*&f:lambda_lambda1.cpp:131_815acded [line 134, column 12]\n  n$3=_fun_lambda_lambda1.cpp:131_815acded::lambda_lambda1.cpp:131_dfe5c888(&f:lambda_lambda1.cpp:131_815acded*) injected [line 134, column 12]\n  _=*&x:SomeStruct [line 134, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 134, column 12]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 134, column 3]\n  _=*&f:lambda_lambda1.cpp:131_a8541ef2 [line 134, column 12]\n  n$3=_fun_lambda_lambda1.cpp:131_a8541ef2::lambda_lambda1.cpp:131_bc03a5a6(&f:lambda_lambda1.cpp:131_a8541ef2*) injected [line 134, column 12]\n  _=*&x:SomeStruct [line 134, column 12]\n  n$5=_fun_SomeStruct::~SomeStruct(&x:SomeStruct*) injected [line 134, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_4" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_2" ;
@@ -583,19 +583,19 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_6" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_5" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded); [line 131, column 12]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2); [line 131, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_7" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_6" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_8" [label="8:  DeclStmt \n   n$13=*&xlambda:SomeStruct& [line 131, column 12]\n  n$11=*&xreflambda:SomeStruct& [line 131, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded=(_fun_lambda_lambda1.cpp:131_815acded::operator(),([by value]n$13 &xlambda:SomeStruct&),([by value]n$11 &xreflambda:SomeStruct&)) [line 131, column 12]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_8" [label="8:  DeclStmt \n   n$13=*&xlambda:SomeStruct& [line 131, column 12]\n  n$11=*&xreflambda:SomeStruct& [line 131, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2=(_fun_lambda_lambda1.cpp:131_a8541ef2::operator(),([by value]n$13 &xlambda:SomeStruct&),([by value]n$11 &xreflambda:SomeStruct&)) [line 131, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_8" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_9" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_9" [label="9:  Destruction(temporaries cleanup) \n   n$19=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded& [line 131, column 12]\n  *&f:lambda_lambda1.cpp:131_815acded*=n$19 [line 131, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded [line 133, column 3]\n  n$16=_fun_lambda_lambda1.cpp:131_815acded::lambda_lambda1.cpp:131_dfe5c888(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded*) injected [line 133, column 3]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_9" [label="9:  Destruction(temporaries cleanup) \n   n$19=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2& [line 131, column 12]\n  *&f:lambda_lambda1.cpp:131_a8541ef2*=n$19 [line 131, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2 [line 133, column 3]\n  n$16=_fun_lambda_lambda1.cpp:131_a8541ef2::lambda_lambda1.cpp:131_bc03a5a6(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_a8541ef2*) injected [line 133, column 3]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_9" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_3" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:131_815acded); [line 131, column 3]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:131_a8541ef2); [line 131, column 3]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_10" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_7" ;
@@ -607,79 +607,79 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_12" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_11" ;
-"capture_this_explicit#Capture#(13.2dba35a78268b10a_1" [label="1: Start Capture::capture_this_explicit\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:51_dcfc757f 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_dcfc757f \n  " color=yellow style=filled]
+"capture_this_explicit#Capture#(13.2dba35a78268b10a_1" [label="1: Start Capture::capture_this_explicit\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:51_9bcb7316 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_9bcb7316 \n  " color=yellow style=filled]
 	
 
 	 "capture_this_explicit#Capture#(13.2dba35a78268b10a_1" -> "capture_this_explicit#Capture#(13.2dba35a78268b10a_4" ;
 "capture_this_explicit#Capture#(13.2dba35a78268b10a_2" [label="2: Exit Capture::capture_this_explicit \n  " color=yellow style=filled]
 	
 
-"capture_this_explicit#Capture#(13.2dba35a78268b10a_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_dcfc757f); [line 51, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_dcfc757f=(_fun_lambda_lambda1.cpp:51_dcfc757f::operator(),&this) [line 51, column 19]\n " shape="box"]
+"capture_this_explicit#Capture#(13.2dba35a78268b10a_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_9bcb7316); [line 51, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_9bcb7316=(_fun_lambda_lambda1.cpp:51_9bcb7316::operator(),&this) [line 51, column 19]\n " shape="box"]
 	
 
 	 "capture_this_explicit#Capture#(13.2dba35a78268b10a_3" -> "capture_this_explicit#Capture#(13.2dba35a78268b10a_5" ;
-"capture_this_explicit#Capture#(13.2dba35a78268b10a_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:51_dcfc757f); [line 51, column 5]\n " shape="box"]
+"capture_this_explicit#Capture#(13.2dba35a78268b10a_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:51_9bcb7316); [line 51, column 5]\n " shape="box"]
 	
 
 	 "capture_this_explicit#Capture#(13.2dba35a78268b10a_4" -> "capture_this_explicit#Capture#(13.2dba35a78268b10a_3" ;
-"capture_this_explicit#Capture#(13.2dba35a78268b10a_5" [label="5:  DeclStmt \n   n$7=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_dcfc757f& [line 51, column 19]\n  *&lambda:lambda_lambda1.cpp:51_dcfc757f*=n$7 [line 51, column 19]\n " shape="box"]
+"capture_this_explicit#Capture#(13.2dba35a78268b10a_5" [label="5:  DeclStmt \n   n$7=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:51_9bcb7316& [line 51, column 19]\n  *&lambda:lambda_lambda1.cpp:51_9bcb7316*=n$7 [line 51, column 19]\n " shape="box"]
 	
 
 	 "capture_this_explicit#Capture#(13.2dba35a78268b10a_5" -> "capture_this_explicit#Capture#(13.2dba35a78268b10a_2" ;
-"capture_this_with_auto#Capture#(1.38be242109186a45_1" [label="1: Start Capture::capture_this_with_auto\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:65_2095d5b0 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_2095d5b0 \n  " color=yellow style=filled]
+"capture_this_with_auto#Capture#(1.38be242109186a45_1" [label="1: Start Capture::capture_this_with_auto\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:65_1887bc57 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_1887bc57 \n  " color=yellow style=filled]
 	
 
 	 "capture_this_with_auto#Capture#(1.38be242109186a45_1" -> "capture_this_with_auto#Capture#(1.38be242109186a45_4" ;
 "capture_this_with_auto#Capture#(1.38be242109186a45_2" [label="2: Exit Capture::capture_this_with_auto \n  " color=yellow style=filled]
 	
 
-"capture_this_with_auto#Capture#(1.38be242109186a45_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_2095d5b0); [line 65, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_2095d5b0=(_fun_lambda_lambda1.cpp:65_2095d5b0::operator(),&this) [line 65, column 19]\n " shape="box"]
+"capture_this_with_auto#Capture#(1.38be242109186a45_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_1887bc57); [line 65, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_1887bc57=(_fun_lambda_lambda1.cpp:65_1887bc57::operator(),&this) [line 65, column 19]\n " shape="box"]
 	
 
 	 "capture_this_with_auto#Capture#(1.38be242109186a45_3" -> "capture_this_with_auto#Capture#(1.38be242109186a45_5" ;
-"capture_this_with_auto#Capture#(1.38be242109186a45_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:65_2095d5b0); [line 65, column 5]\n " shape="box"]
+"capture_this_with_auto#Capture#(1.38be242109186a45_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:65_1887bc57); [line 65, column 5]\n " shape="box"]
 	
 
 	 "capture_this_with_auto#Capture#(1.38be242109186a45_4" -> "capture_this_with_auto#Capture#(1.38be242109186a45_3" ;
-"capture_this_with_auto#Capture#(1.38be242109186a45_5" [label="5:  DeclStmt \n   n$21=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_2095d5b0& [line 65, column 19]\n  *&lambda:lambda_lambda1.cpp:65_2095d5b0*=n$21 [line 65, column 19]\n " shape="box"]
+"capture_this_with_auto#Capture#(1.38be242109186a45_5" [label="5:  DeclStmt \n   n$21=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:65_1887bc57& [line 65, column 19]\n  *&lambda:lambda_lambda1.cpp:65_1887bc57*=n$21 [line 65, column 19]\n " shape="box"]
 	
 
 	 "capture_this_with_auto#Capture#(1.38be242109186a45_5" -> "capture_this_with_auto#Capture#(1.38be242109186a45_2" ;
-"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_1" [label="1: Start Capture::capture_star_this\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:55_2d65d568 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_2d65d568 \n  " color=yellow style=filled]
+"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_1" [label="1: Start Capture::capture_star_this\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:55_d2de3c6a 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_d2de3c6a \n  " color=yellow style=filled]
 	
 
 	 "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_1" -> "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_4" ;
 "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_2" [label="2: Exit Capture::capture_star_this \n  " color=yellow style=filled]
 	
 
-"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_2d65d568); [line 55, column 19]\n  n$1=*&this:Capture* [line 55, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_2d65d568=(_fun_lambda_lambda1.cpp:55_2d65d568::operator(),([by value]n$1 &this:Capture*)) [line 55, column 19]\n " shape="box"]
+"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_d2de3c6a); [line 55, column 19]\n  n$1=*&this:Capture* [line 55, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_d2de3c6a=(_fun_lambda_lambda1.cpp:55_d2de3c6a::operator(),([by value]n$1 &this:Capture*)) [line 55, column 19]\n " shape="box"]
 	
 
 	 "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_3" -> "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_5" ;
-"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:55_2d65d568); [line 55, column 5]\n " shape="box"]
+"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:55_d2de3c6a); [line 55, column 5]\n " shape="box"]
 	
 
 	 "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_4" -> "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_3" ;
-"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_5" [label="5:  DeclStmt \n   n$10=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_2d65d568& [line 55, column 19]\n  *&lambda:lambda_lambda1.cpp:55_2d65d568*=n$10 [line 55, column 19]\n " shape="box"]
+"capture_star_this#Capture#(250649.63fd6aa2a7efbd48_5" [label="5:  DeclStmt \n   n$10=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:55_d2de3c6a& [line 55, column 19]\n  *&lambda:lambda_lambda1.cpp:55_d2de3c6a*=n$10 [line 55, column 19]\n " shape="box"]
 	
 
 	 "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_5" -> "capture_star_this#Capture#(250649.63fd6aa2a7efbd48_2" ;
-"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_1" [label="1: Start Capture::capture_this_with_equal\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:61_d4c594cc 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_d4c594cc \n  " color=yellow style=filled]
+"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_1" [label="1: Start Capture::capture_this_with_equal\nFormals:  this:Capture*\nLocals:  lambda:lambda_lambda1.cpp:61_44ce74b9 0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_44ce74b9 \n  " color=yellow style=filled]
 	
 
 	 "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_1" -> "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_4" ;
 "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_2" [label="2: Exit Capture::capture_this_with_equal \n  " color=yellow style=filled]
 	
 
-"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_d4c594cc); [line 61, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_d4c594cc=(_fun_lambda_lambda1.cpp:61_d4c594cc::operator(),&this) [line 61, column 19]\n " shape="box"]
+"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_44ce74b9); [line 61, column 19]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_44ce74b9=(_fun_lambda_lambda1.cpp:61_44ce74b9::operator(),&this) [line 61, column 19]\n " shape="box"]
 	
 
 	 "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_3" -> "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_5" ;
-"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:61_d4c594cc); [line 61, column 5]\n " shape="box"]
+"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(lambda:lambda_lambda1.cpp:61_44ce74b9); [line 61, column 5]\n " shape="box"]
 	
 
 	 "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_4" -> "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_3" ;
-"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_5" [label="5:  DeclStmt \n   n$18=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_d4c594cc& [line 61, column 19]\n  *&lambda:lambda_lambda1.cpp:61_d4c594cc*=n$18 [line 61, column 19]\n " shape="box"]
+"capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_5" [label="5:  DeclStmt \n   n$18=*&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_lambda1.cpp:61_44ce74b9& [line 61, column 19]\n  *&lambda:lambda_lambda1.cpp:61_44ce74b9*=n$18 [line 61, column 19]\n " shape="box"]
 	
 
 	 "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_5" -> "capture_this_with_equal#Capture#(.ecd73e9a4e2bef0d_2" ;
@@ -719,388 +719,388 @@ digraph cfg {
 	
 
 	 "SomeStruct#SomeStruct#{5541518238.5d8896530afc0233_4" -> "SomeStruct#SomeStruct#{5541518238.5d8896530afc0233_2" ;
-"operator()#lambda_lambda1.cpp:100.40821e06bdec4174_1" [label="1: Start lambda_lambda1.cpp:100_eda4da0f::operator()\nFormals:  this:lambda_lambda1.cpp:100_eda4da0f const *\nLocals: \nCaptured:  [by ref]&xref:int& \n  " color=yellow style=filled]
+"operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_1" [label="1: Start lambda_lambda1.cpp:100_6ee46e0a::operator()\nFormals:  this:lambda_lambda1.cpp:100_6ee46e0a const *\nLocals: \nCaptured:  [by ref]&xref:int& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:100.40821e06bdec4174_1" -> "operator()#lambda_lambda1.cpp:100.40821e06bdec4174_3" ;
-"operator()#lambda_lambda1.cpp:100.40821e06bdec4174_2" [label="2: Exit lambda_lambda1.cpp:100_eda4da0f::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_1" -> "operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_3" ;
+"operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_2" [label="2: Exit lambda_lambda1.cpp:100_6ee46e0a::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:100.40821e06bdec4174_3" [label="3:  UnaryOperator \n   n$0=*&xref:int& [line 100, column 15]\n  n$1=*n$0:int [line 100, column 15]\n  *n$0:int=(n$1 + 1) [line 100, column 15]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_3" [label="3:  UnaryOperator \n   n$0=*&xref:int& [line 100, column 15]\n  n$1=*n$0:int [line 100, column 15]\n  *n$0:int=(n$1 + 1) [line 100, column 15]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:100.40821e06bdec4174_3" -> "operator()#lambda_lambda1.cpp:100.40821e06bdec4174_2" ;
-"operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_1" [label="1: Start lambda_lambda1.cpp:107_fe87bedf::operator()\nFormals:  this:lambda_lambda1.cpp:107_fe87bedf const *\nLocals: \nCaptured:  [by ref]&xlambda:int& \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_3" -> "operator()#lambda_lambda1.cpp:100.c14c30f14770f7a7_2" ;
+"operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_1" [label="1: Start lambda_lambda1.cpp:107_e551e882::operator()\nFormals:  this:lambda_lambda1.cpp:107_e551e882 const *\nLocals: \nCaptured:  [by ref]&xlambda:int& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_1" -> "operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_3" ;
-"operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_2" [label="2: Exit lambda_lambda1.cpp:107_fe87bedf::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_1" -> "operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_3" ;
+"operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_2" [label="2: Exit lambda_lambda1.cpp:107_e551e882::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_3" [label="3:  UnaryOperator \n   n$0=*&xlambda:int& [line 107, column 26]\n  n$1=*n$0:int [line 107, column 26]\n  *n$0:int=(n$1 + 1) [line 107, column 26]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_3" [label="3:  UnaryOperator \n   n$0=*&xlambda:int& [line 107, column 26]\n  n$1=*n$0:int [line 107, column 26]\n  *n$0:int=(n$1 + 1) [line 107, column 26]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_3" -> "operator()#lambda_lambda1.cpp:107.a41f5691d40c54fa_2" ;
-"operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_1" [label="1: Start lambda_lambda1.cpp:114_8f63c59e::operator()\nFormals:  this:lambda_lambda1.cpp:114_8f63c59e const *\nLocals: \nCaptured:  [by value]&x:SomeStruct& [by value]&xref:SomeStruct& \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_3" -> "operator()#lambda_lambda1.cpp:107.7e47a084239ecfea_2" ;
+"operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_1" [label="1: Start lambda_lambda1.cpp:114_0e064674::operator()\nFormals:  this:lambda_lambda1.cpp:114_0e064674 const *\nLocals: \nCaptured:  [by value]&x:SomeStruct& [by value]&xref:SomeStruct& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_1" -> "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_3" ;
-"operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_2" [label="2: Exit lambda_lambda1.cpp:114_8f63c59e::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_1" -> "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_3" ;
+"operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_2" [label="2: Exit lambda_lambda1.cpp:114_0e064674::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct const & [line 114, column 33]\n  n$1=*n$0.f:int [line 114, column 33]\n  n$2=*&xref:SomeStruct const & [line 114, column 39]\n  n$3=*n$2.f:int [line 114, column 39]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct const & [line 114, column 33]\n  n$1=*n$0.f:int [line 114, column 33]\n  n$2=*&xref:SomeStruct const & [line 114, column 39]\n  n$3=*n$2.f:int [line 114, column 39]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_3" -> "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_4" ;
-"operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 114, column 26]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_3" -> "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_4" ;
+"operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 114, column 26]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_4" -> "operator()#lambda_lambda1.cpp:114.1f0b0894318c1d25_2" ;
-"__infer_inner_destructor_lambda_l.52f94ea465c95165_1" [label="1: Start lambda_lambda1.cpp:114_8f63c59e::__infer_inner_destructor_lambda_lambda1.cpp:114_3411cb22\nFormals:  this:lambda_lambda1.cpp:114_8f63c59e*\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_4" -> "operator()#lambda_lambda1.cpp:114.af37f2ca09938b17_2" ;
+"__infer_inner_destructor_lambda_l.edf591734d0e876a_1" [label="1: Start lambda_lambda1.cpp:114_0e064674::__infer_inner_destructor_lambda_lambda1.cpp:114_cf949281\nFormals:  this:lambda_lambda1.cpp:114_0e064674*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "__infer_inner_destructor_lambda_l.52f94ea465c95165_1" -> "__infer_inner_destructor_lambda_l.52f94ea465c95165_3" ;
-"__infer_inner_destructor_lambda_l.52f94ea465c95165_2" [label="2: Exit lambda_lambda1.cpp:114_8f63c59e::__infer_inner_destructor_lambda_lambda1.cpp:114_3411cb22 \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.edf591734d0e876a_1" -> "__infer_inner_destructor_lambda_l.edf591734d0e876a_3" ;
+"__infer_inner_destructor_lambda_l.edf591734d0e876a_2" [label="2: Exit lambda_lambda1.cpp:114_0e064674::__infer_inner_destructor_lambda_lambda1.cpp:114_cf949281 \n  " color=yellow style=filled]
 	
 
-"__infer_inner_destructor_lambda_l.52f94ea465c95165_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:114_8f63c59e* [line 114, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 114, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 114, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 114, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 114, column 12]\n " shape="box"]
+"__infer_inner_destructor_lambda_l.edf591734d0e876a_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:114_0e064674* [line 114, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 114, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 114, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 114, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 114, column 12]\n " shape="box"]
 	
 
-	 "__infer_inner_destructor_lambda_l.52f94ea465c95165_3" -> "__infer_inner_destructor_lambda_l.52f94ea465c95165_2" ;
-"lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_1" [label="1: Start lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22\nFormals:  this:lambda_lambda1.cpp:114_8f63c59e*\nLocals:  \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.edf591734d0e876a_3" -> "__infer_inner_destructor_lambda_l.edf591734d0e876a_2" ;
+"lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_1" [label="1: Start lambda_lambda1.cpp:114_0e064674::lambda_lambda1.cpp:114_cf949281\nFormals:  this:lambda_lambda1.cpp:114_0e064674*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_1" -> "lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_3" ;
-"lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_2" [label="2: Exit lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22 \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_1" -> "lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_3" ;
+"lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_2" [label="2: Exit lambda_lambda1.cpp:114_0e064674::lambda_lambda1.cpp:114_cf949281 \n  " color=yellow style=filled]
 	
 
-"lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:114_8f63c59e* [line 114, column 12]\n  _=*n$0:lambda_lambda1.cpp:114_8f63c59e [line 114, column 12]\n  n$2=_fun_lambda_lambda1.cpp:114_8f63c59e::__infer_inner_destructor_lambda_lambda1.cpp:114_3411cb22(n$0:lambda_lambda1.cpp:114_8f63c59e*) injected [line 114, column 12]\n " shape="box"]
+"lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:114_0e064674* [line 114, column 12]\n  _=*n$0:lambda_lambda1.cpp:114_0e064674 [line 114, column 12]\n  n$2=_fun_lambda_lambda1.cpp:114_0e064674::__infer_inner_destructor_lambda_lambda1.cpp:114_cf949281(n$0:lambda_lambda1.cpp:114_0e064674*) injected [line 114, column 12]\n " shape="box"]
 	
 
-	 "lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_3" -> "lambda_lambda1.cpp:114_3411cb22#l.ccc645eba366f6cc_2" ;
-"operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_1" [label="1: Start lambda_lambda1.cpp:121_adee64af::operator()\nFormals:  this:lambda_lambda1.cpp:121_adee64af const *\nLocals: \nCaptured:  [by ref]&x:SomeStruct& [by ref]&xref:SomeStruct& \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_3" -> "lambda_lambda1.cpp:114_cf949281#l.738e2683fd2c04af_2" ;
+"operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_1" [label="1: Start lambda_lambda1.cpp:121_cec50c04::operator()\nFormals:  this:lambda_lambda1.cpp:121_cec50c04 const *\nLocals: \nCaptured:  [by ref]&x:SomeStruct& [by ref]&xref:SomeStruct& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_1" -> "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_5" ;
-"operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_2" [label="2: Exit lambda_lambda1.cpp:121_adee64af::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_1" -> "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_5" ;
+"operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_2" [label="2: Exit lambda_lambda1.cpp:121_cec50c04::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct& [line 123, column 12]\n  n$1=*n$0.f:int [line 123, column 12]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct& [line 123, column 12]\n  n$1=*n$0.f:int [line 123, column 12]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_3" -> "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_4" ;
-"operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 123, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_3" -> "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_4" ;
+"operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 123, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_4" -> "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_2" ;
-"operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_5" [label="5:  UnaryOperator \n   n$2=*&xref:SomeStruct& [line 122, column 5]\n  n$3=*n$2.f:int [line 122, column 5]\n  *n$2.f:int=(n$3 + 1) [line 122, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_4" -> "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_2" ;
+"operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_5" [label="5:  UnaryOperator \n   n$2=*&xref:SomeStruct& [line 122, column 5]\n  n$3=*n$2.f:int [line 122, column 5]\n  *n$2.f:int=(n$3 + 1) [line 122, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_5" -> "operator()#lambda_lambda1.cpp:121.6320e415b8bfe8aa_3" ;
-"operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_1" [label="1: Start lambda_lambda1.cpp:131_815acded::operator()\nFormals:  this:lambda_lambda1.cpp:131_815acded const *\nLocals: \nCaptured:  [by value]&xlambda:SomeStruct& [by value]&xreflambda:SomeStruct& \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_5" -> "operator()#lambda_lambda1.cpp:121.224dd5c23e923fd3_3" ;
+"operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_1" [label="1: Start lambda_lambda1.cpp:131_a8541ef2::operator()\nFormals:  this:lambda_lambda1.cpp:131_a8541ef2 const *\nLocals: \nCaptured:  [by value]&xlambda:SomeStruct& [by value]&xreflambda:SomeStruct& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_1" -> "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_3" ;
-"operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_2" [label="2: Exit lambda_lambda1.cpp:131_815acded::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_1" -> "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_3" ;
+"operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_2" [label="2: Exit lambda_lambda1.cpp:131_a8541ef2::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_3" [label="3:  Return Stmt \n   n$0=*&xlambda:SomeStruct const & [line 132, column 12]\n  n$1=*n$0.f:int [line 132, column 12]\n  n$2=*&xreflambda:SomeStruct const & [line 132, column 24]\n  n$3=*n$2.f:int [line 132, column 24]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_3" [label="3:  Return Stmt \n   n$0=*&xlambda:SomeStruct const & [line 132, column 12]\n  n$1=*n$0.f:int [line 132, column 12]\n  n$2=*&xreflambda:SomeStruct const & [line 132, column 24]\n  n$3=*n$2.f:int [line 132, column 24]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_3" -> "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_4" ;
-"operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 132, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_3" -> "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_4" ;
+"operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 132, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_4" -> "operator()#lambda_lambda1.cpp:131.386c7c9c833b5f1f_2" ;
-"__infer_inner_destructor_lambda_l.1a5650d74a96b165_1" [label="1: Start lambda_lambda1.cpp:131_815acded::__infer_inner_destructor_lambda_lambda1.cpp:131_dfe5c888\nFormals:  this:lambda_lambda1.cpp:131_815acded*\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_4" -> "operator()#lambda_lambda1.cpp:131.47a6c1b5bbf9b50e_2" ;
+"__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_1" [label="1: Start lambda_lambda1.cpp:131_a8541ef2::__infer_inner_destructor_lambda_lambda1.cpp:131_bc03a5a6\nFormals:  this:lambda_lambda1.cpp:131_a8541ef2*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "__infer_inner_destructor_lambda_l.1a5650d74a96b165_1" -> "__infer_inner_destructor_lambda_l.1a5650d74a96b165_3" ;
-"__infer_inner_destructor_lambda_l.1a5650d74a96b165_2" [label="2: Exit lambda_lambda1.cpp:131_815acded::__infer_inner_destructor_lambda_lambda1.cpp:131_dfe5c888 \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_1" -> "__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_3" ;
+"__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_2" [label="2: Exit lambda_lambda1.cpp:131_a8541ef2::__infer_inner_destructor_lambda_lambda1.cpp:131_bc03a5a6 \n  " color=yellow style=filled]
 	
 
-"__infer_inner_destructor_lambda_l.1a5650d74a96b165_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:131_815acded* [line 131, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 131, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 131, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 131, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 131, column 12]\n " shape="box"]
+"__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:131_a8541ef2* [line 131, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 131, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 131, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 131, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 131, column 12]\n " shape="box"]
 	
 
-	 "__infer_inner_destructor_lambda_l.1a5650d74a96b165_3" -> "__infer_inner_destructor_lambda_l.1a5650d74a96b165_2" ;
-"lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_1" [label="1: Start lambda_lambda1.cpp:131_815acded::lambda_lambda1.cpp:131_dfe5c888\nFormals:  this:lambda_lambda1.cpp:131_815acded*\nLocals:  \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_3" -> "__infer_inner_destructor_lambda_l.8ff8e8158f8a17e0_2" ;
+"lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_1" [label="1: Start lambda_lambda1.cpp:131_a8541ef2::lambda_lambda1.cpp:131_bc03a5a6\nFormals:  this:lambda_lambda1.cpp:131_a8541ef2*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_1" -> "lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_3" ;
-"lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_2" [label="2: Exit lambda_lambda1.cpp:131_815acded::lambda_lambda1.cpp:131_dfe5c888 \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_1" -> "lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_3" ;
+"lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_2" [label="2: Exit lambda_lambda1.cpp:131_a8541ef2::lambda_lambda1.cpp:131_bc03a5a6 \n  " color=yellow style=filled]
 	
 
-"lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:131_815acded* [line 131, column 12]\n  _=*n$0:lambda_lambda1.cpp:131_815acded [line 131, column 12]\n  n$2=_fun_lambda_lambda1.cpp:131_815acded::__infer_inner_destructor_lambda_lambda1.cpp:131_dfe5c888(n$0:lambda_lambda1.cpp:131_815acded*) injected [line 131, column 12]\n " shape="box"]
+"lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:131_a8541ef2* [line 131, column 12]\n  _=*n$0:lambda_lambda1.cpp:131_a8541ef2 [line 131, column 12]\n  n$2=_fun_lambda_lambda1.cpp:131_a8541ef2::__infer_inner_destructor_lambda_lambda1.cpp:131_bc03a5a6(n$0:lambda_lambda1.cpp:131_a8541ef2*) injected [line 131, column 12]\n " shape="box"]
 	
 
-	 "lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_3" -> "lambda_lambda1.cpp:131_dfe5c888#l.8ad8f46b58908db2_2" ;
-"operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_1" [label="1: Start lambda_lambda1.cpp:140_41385ab3::operator()\nFormals:  this:lambda_lambda1.cpp:140_41385ab3 const *\nLocals: \nCaptured:  [by ref]&xlambda:SomeStruct& [by ref]&xreflambda:SomeStruct& \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_3" -> "lambda_lambda1.cpp:131_bc03a5a6#l.9bc9e1790c0f3488_2" ;
+"operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_1" [label="1: Start lambda_lambda1.cpp:140_694606d3::operator()\nFormals:  this:lambda_lambda1.cpp:140_694606d3 const *\nLocals: \nCaptured:  [by ref]&xlambda:SomeStruct& [by ref]&xreflambda:SomeStruct& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_1" -> "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_5" ;
-"operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_2" [label="2: Exit lambda_lambda1.cpp:140_41385ab3::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_1" -> "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_5" ;
+"operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_2" [label="2: Exit lambda_lambda1.cpp:140_694606d3::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_3" [label="3:  Return Stmt \n   n$0=*&xlambda:SomeStruct& [line 142, column 12]\n  n$1=*n$0.f:int [line 142, column 12]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_3" [label="3:  Return Stmt \n   n$0=*&xlambda:SomeStruct& [line 142, column 12]\n  n$1=*n$0.f:int [line 142, column 12]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_3" -> "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_4" ;
-"operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 142, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_3" -> "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_4" ;
+"operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 142, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_4" -> "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_2" ;
-"operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_5" [label="5:  UnaryOperator \n   n$2=*&xreflambda:SomeStruct& [line 141, column 5]\n  n$3=*n$2.f:int [line 141, column 5]\n  *n$2.f:int=(n$3 + 1) [line 141, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_4" -> "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_2" ;
+"operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_5" [label="5:  UnaryOperator \n   n$2=*&xreflambda:SomeStruct& [line 141, column 5]\n  n$3=*n$2.f:int [line 141, column 5]\n  *n$2.f:int=(n$3 + 1) [line 141, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_5" -> "operator()#lambda_lambda1.cpp:140.2255730fc712aa4d_3" ;
-"operator()#lambda_lambda1.cpp:149.e56558b00a930083_1" [label="1: Start lambda_lambda1.cpp:149_9404e6fd::operator()\nFormals:  this:lambda_lambda1.cpp:149_9404e6fd const *\nLocals: \nCaptured:  [by value]&a:int[2*4](&) \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_5" -> "operator()#lambda_lambda1.cpp:140.8abf9414883bdda2_3" ;
+"operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_1" [label="1: Start lambda_lambda1.cpp:149_178cfaeb::operator()\nFormals:  this:lambda_lambda1.cpp:149_178cfaeb const *\nLocals: \nCaptured:  [by value]&a:int[2*4](&) \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:149.e56558b00a930083_1" -> "operator()#lambda_lambda1.cpp:149.e56558b00a930083_3" ;
-"operator()#lambda_lambda1.cpp:149.e56558b00a930083_2" [label="2: Exit lambda_lambda1.cpp:149_9404e6fd::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_1" -> "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_3" ;
+"operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_2" [label="2: Exit lambda_lambda1.cpp:149_178cfaeb::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:149.e56558b00a930083_3" [label="3:  Return Stmt \n   n$0=*&a:int[2*4] const (&) [line 149, column 27]\n  n$1=*n$0[0]:int [line 149, column 27]\n  n$2=*&a:int[2*4] const (&) [line 149, column 34]\n  n$3=*n$2[1]:int [line 149, column 34]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_3" [label="3:  Return Stmt \n   n$0=*&a:int[2*4] const (&) [line 149, column 27]\n  n$1=*n$0[0]:int [line 149, column 27]\n  n$2=*&a:int[2*4] const (&) [line 149, column 34]\n  n$3=*n$2[1]:int [line 149, column 34]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:149.e56558b00a930083_3" -> "operator()#lambda_lambda1.cpp:149.e56558b00a930083_4" ;
-"operator()#lambda_lambda1.cpp:149.e56558b00a930083_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 149, column 20]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_3" -> "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_4" ;
+"operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 149, column 20]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:149.e56558b00a930083_4" -> "operator()#lambda_lambda1.cpp:149.e56558b00a930083_2" ;
-"operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_1" [label="1: Start lambda_lambda1.cpp:17_395d4b06::operator()\nFormals:  this:lambda_lambda1.cpp:17_395d4b06 const *\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_4" -> "operator()#lambda_lambda1.cpp:149.476c33f0014a2f6a_2" ;
+"operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_1" [label="1: Start lambda_lambda1.cpp:17_624d95c9::operator()\nFormals:  this:lambda_lambda1.cpp:17_624d95c9 const *\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_1" -> "operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_3" ;
-"operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_2" [label="2: Exit lambda_lambda1.cpp:17_395d4b06::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_1" -> "operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_3" ;
+"operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_2" [label="2: Exit lambda_lambda1.cpp:17_624d95c9::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_3" [label="3:  Return Stmt \n   *&return:int=(1 / 0) [line 17, column 24]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_3" [label="3:  Return Stmt \n   *&return:int=(1 / 0) [line 17, column 24]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_3" -> "operator()#lambda_lambda1.cpp:17_.654f5fca1e89edfe_2" ;
-"operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_1" [label="1: Start lambda_lambda1.cpp:18_a7671274::operator()\nFormals:  this:lambda_lambda1.cpp:18_a7671274 const * i:int\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_3" -> "operator()#lambda_lambda1.cpp:17_.2d580b9b09c2eb3b_2" ;
+"operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_1" [label="1: Start lambda_lambda1.cpp:18_6161c3e5::operator()\nFormals:  this:lambda_lambda1.cpp:18_6161c3e5 const * i:int\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_1" -> "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_3" ;
-"operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_2" [label="2: Exit lambda_lambda1.cpp:18_a7671274::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_1" -> "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_3" ;
+"operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_2" [label="2: Exit lambda_lambda1.cpp:18_6161c3e5::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 18, column 31]\n  *&i:int=(n$0 + 1) [line 18, column 31]\n  n$1=*&i:int [line 18, column 31]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 18, column 31]\n  *&i:int=(n$0 + 1) [line 18, column 31]\n  n$1=*&i:int [line 18, column 31]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_3" -> "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_4" ;
-"operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 18, column 24]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_3" -> "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_4" ;
+"operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_4" [label="4:  Return Stmt \n   *&return:int=n$1 [line 18, column 24]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_4" -> "operator()#lambda_lambda1.cpp:18_.8ad6c1c74fc6203a_2" ;
-"operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_1" [label="1: Start lambda_lambda1.cpp:24_d1db7639::operator()\nFormals:  this:lambda_lambda1.cpp:24_d1db7639 const * i:int\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_4" -> "operator()#lambda_lambda1.cpp:18_.c30ec27399f6d662_2" ;
+"operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_1" [label="1: Start lambda_lambda1.cpp:24_76a4eba9::operator()\nFormals:  this:lambda_lambda1.cpp:24_76a4eba9 const * i:int\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_1" -> "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_3" ;
-"operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_2" [label="2: Exit lambda_lambda1.cpp:24_d1db7639::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_1" -> "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_3" ;
+"operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_2" [label="2: Exit lambda_lambda1.cpp:24_76a4eba9::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 24, column 31]\n  *&i:int=(n$0 + 1) [line 24, column 31]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 24, column 31]\n  *&i:int=(n$0 + 1) [line 24, column 31]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_3" -> "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_4" ;
-"operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 24, column 24]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_3" -> "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_4" ;
+"operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 24, column 24]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_4" -> "operator()#lambda_lambda1.cpp:24_.9c1a93d92f3920ae_2" ;
-"operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_1" [label="1: Start lambda_lambda1.cpp:31_68ac50e6::operator()\nFormals:  this:lambda_lambda1.cpp:31_68ac50e6 const *\nLocals: \nCaptured:  [by value]&x:int [by value]&y:int \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_4" -> "operator()#lambda_lambda1.cpp:24_.b1beacf3e8b8219e_2" ;
+"operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_1" [label="1: Start lambda_lambda1.cpp:31_634a5897::operator()\nFormals:  this:lambda_lambda1.cpp:31_634a5897 const *\nLocals: \nCaptured:  [by value]&x:int [by value]&y:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_1" -> "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_3" ;
-"operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_2" [label="2: Exit lambda_lambda1.cpp:31_68ac50e6::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_1" -> "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_3" ;
+"operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_2" [label="2: Exit lambda_lambda1.cpp:31_634a5897::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 31, column 28]\n  n$1=*&y:int [line 31, column 32]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 31, column 28]\n  n$1=*&y:int [line 31, column 32]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_3" -> "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_4" ;
-"operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + n$1) [line 31, column 21]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_3" -> "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_4" ;
+"operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + n$1) [line 31, column 21]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_4" -> "operator()#lambda_lambda1.cpp:31_.a54d1bb636824b4d_2" ;
-"operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_1" [label="1: Start lambda_lambda1.cpp:36_ac60becc::operator()\nFormals:  this:lambda_lambda1.cpp:36_ac60becc const *\nLocals: \nCaptured:  [by ref]&x:int& \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_4" -> "operator()#lambda_lambda1.cpp:31_.a6687fb7b54a87b5_2" ;
+"operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_1" [label="1: Start lambda_lambda1.cpp:36_1f7237b6::operator()\nFormals:  this:lambda_lambda1.cpp:36_1f7237b6 const *\nLocals: \nCaptured:  [by ref]&x:int& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_1" -> "operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_3" ;
-"operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_2" [label="2: Exit lambda_lambda1.cpp:36_ac60becc::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_1" -> "operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_3" ;
+"operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_2" [label="2: Exit lambda_lambda1.cpp:36_1f7237b6::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_3" [label="3:  UnaryOperator \n   n$0=*&x:int& [line 36, column 12]\n  n$1=*n$0:int [line 36, column 12]\n  *n$0:int=(n$1 + 1) [line 36, column 12]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_3" [label="3:  UnaryOperator \n   n$0=*&x:int& [line 36, column 12]\n  n$1=*n$0:int [line 36, column 12]\n  *n$0:int=(n$1 + 1) [line 36, column 12]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_3" -> "operator()#lambda_lambda1.cpp:36_.71e5f93758d26971_2" ;
-"operator()#lambda_lambda1.cpp:41_.0149236d739d2030_1" [label="1: Start lambda_lambda1.cpp:41_c382da63::operator()\nFormals:  this:lambda_lambda1.cpp:41_c382da63 const *\nLocals: \nCaptured:  [by value]&i:int \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_3" -> "operator()#lambda_lambda1.cpp:36_.9d0dacbd8fa9905d_2" ;
+"operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_1" [label="1: Start lambda_lambda1.cpp:41_3926f36a::operator()\nFormals:  this:lambda_lambda1.cpp:41_3926f36a const *\nLocals: \nCaptured:  [by value]&i:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_1" -> "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_3" ;
-"operator()#lambda_lambda1.cpp:41_.0149236d739d2030_2" [label="2: Exit lambda_lambda1.cpp:41_c382da63::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_1" -> "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_3" ;
+"operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_2" [label="2: Exit lambda_lambda1.cpp:41_3926f36a::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:41_.0149236d739d2030_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 41, column 29]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 41, column 29]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_3" -> "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_4" ;
-"operator()#lambda_lambda1.cpp:41_.0149236d739d2030_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 41, column 22]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_3" -> "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_4" ;
+"operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 41, column 22]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_4" -> "operator()#lambda_lambda1.cpp:41_.0149236d739d2030_2" ;
-"operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_1" [label="1: Start lambda_lambda1.cpp:46_5c3eddeb::operator()\nFormals:  this:lambda_lambda1.cpp:46_5c3eddeb const *\nLocals: \nCaptured:  [by value]&a:int [by value]&b:int [by value]&c:int \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_4" -> "operator()#lambda_lambda1.cpp:41_.bba3e38855406a7b_2" ;
+"operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_1" [label="1: Start lambda_lambda1.cpp:46_e25a55f2::operator()\nFormals:  this:lambda_lambda1.cpp:46_e25a55f2 const *\nLocals: \nCaptured:  [by value]&a:int [by value]&b:int [by value]&c:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_1" -> "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_3" ;
-"operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_2" [label="2: Exit lambda_lambda1.cpp:46_5c3eddeb::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_1" -> "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_3" ;
+"operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_2" [label="2: Exit lambda_lambda1.cpp:46_e25a55f2::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_3" [label="3:  Return Stmt \n   n$0=*&a:int [line 46, column 43]\n  n$1=*&b:int [line 46, column 47]\n  n$2=*&c:int [line 46, column 51]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_3" [label="3:  Return Stmt \n   n$0=*&a:int [line 46, column 43]\n  n$1=*&b:int [line 46, column 47]\n  n$2=*&c:int [line 46, column 51]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_3" -> "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_4" ;
-"operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_4" [label="4:  Return Stmt \n   *&return:int=((n$0 + n$1) + n$2) [line 46, column 36]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_3" -> "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_4" ;
+"operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_4" [label="4:  Return Stmt \n   *&return:int=((n$0 + n$1) + n$2) [line 46, column 36]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_4" -> "operator()#lambda_lambda1.cpp:46_.cb2ac6b7e9512244_2" ;
-"operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_1" [label="1: Start lambda_lambda1.cpp:51_dcfc757f::operator()\nFormals:  this:lambda_lambda1.cpp:51_dcfc757f const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_4" -> "operator()#lambda_lambda1.cpp:46_.3a86abc8908e33a9_2" ;
+"operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_1" [label="1: Start lambda_lambda1.cpp:51_9bcb7316::operator()\nFormals:  this:lambda_lambda1.cpp:51_9bcb7316 const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_1" -> "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_3" ;
-"operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_2" [label="2: Exit lambda_lambda1.cpp:51_dcfc757f::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_1" -> "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_3" ;
+"operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_2" [label="2: Exit lambda_lambda1.cpp:51_9bcb7316::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 51, column 37]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 51, column 37]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_3" -> "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_4" ;
-"operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 51, column 30]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_3" -> "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_4" ;
+"operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 51, column 30]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_4" -> "operator()#lambda_lambda1.cpp:51_.ed56bd1a92d1b582_2" ;
-"operator()#lambda_lambda1.cpp:55_.c6ddb88da4117e3a_1" [label="1: Start lambda_lambda1.cpp:55_2d65d568::operator()\nFormals:  this:lambda_lambda1.cpp:55_2d65d568 const *\nLocals: \nCaptured:  [by value]&this:Capture* \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_4" -> "operator()#lambda_lambda1.cpp:51_.009e3e61a1832cb8_2" ;
+"operator()#lambda_lambda1.cpp:55_.388a46978a5561bc_1" [label="1: Start lambda_lambda1.cpp:55_d2de3c6a::operator()\nFormals:  this:lambda_lambda1.cpp:55_d2de3c6a const *\nLocals: \nCaptured:  [by value]&this:Capture* \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:55_.c6ddb88da4117e3a_1" -> "operator()#lambda_lambda1.cpp:55_.c6ddb88da4117e3a_2" ;
-"operator()#lambda_lambda1.cpp:55_.c6ddb88da4117e3a_2" [label="2: Exit lambda_lambda1.cpp:55_2d65d568::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:55_.388a46978a5561bc_1" -> "operator()#lambda_lambda1.cpp:55_.388a46978a5561bc_2" ;
+"operator()#lambda_lambda1.cpp:55_.388a46978a5561bc_2" [label="2: Exit lambda_lambda1.cpp:55_d2de3c6a::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_1" [label="1: Start lambda_lambda1.cpp:61_d4c594cc::operator()\nFormals:  this:lambda_lambda1.cpp:61_d4c594cc const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
+"operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_1" [label="1: Start lambda_lambda1.cpp:61_44ce74b9::operator()\nFormals:  this:lambda_lambda1.cpp:61_44ce74b9 const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_1" -> "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_3" ;
-"operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_2" [label="2: Exit lambda_lambda1.cpp:61_d4c594cc::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_1" -> "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_3" ;
+"operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_2" [label="2: Exit lambda_lambda1.cpp:61_44ce74b9::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 61, column 34]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 61, column 34]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_3" -> "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_4" ;
-"operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 61, column 27]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_3" -> "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_4" ;
+"operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 61, column 27]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_4" -> "operator()#lambda_lambda1.cpp:61_.5fa895ac2beb0885_2" ;
-"operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_1" [label="1: Start lambda_lambda1.cpp:65_2095d5b0::operator()\nFormals:  this:lambda_lambda1.cpp:65_2095d5b0 const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_4" -> "operator()#lambda_lambda1.cpp:61_.7786d11e61537c89_2" ;
+"operator()#lambda_lambda1.cpp:65_.a30b07286259444b_1" [label="1: Start lambda_lambda1.cpp:65_1887bc57::operator()\nFormals:  this:lambda_lambda1.cpp:65_1887bc57 const *\nLocals: \nCaptured:  [by ref]&this:Capture* \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_1" -> "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_3" ;
-"operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_2" [label="2: Exit lambda_lambda1.cpp:65_2095d5b0::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_1" -> "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_3" ;
+"operator()#lambda_lambda1.cpp:65_.a30b07286259444b_2" [label="2: Exit lambda_lambda1.cpp:65_1887bc57::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 65, column 34]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:65_.a30b07286259444b_3" [label="3:  Return Stmt \n   n$0=*&this:Capture* [line 65, column 34]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_3" -> "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_4" ;
-"operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 65, column 27]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_3" -> "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_4" ;
+"operator()#lambda_lambda1.cpp:65_.a30b07286259444b_4" [label="4:  Return Stmt \n   *&return:Capture*=n$0 [line 65, column 27]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_4" -> "operator()#lambda_lambda1.cpp:65_.9a9e787b50399134_2" ;
-"operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_1" [label="1: Start lambda_lambda1.cpp:77_53b2556e::operator()\nFormals:  this:lambda_lambda1.cpp:77_53b2556e const *\nLocals: \nCaptured:  [by value]&x:SomeStruct& [by value]&y:SomeStruct& \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_4" -> "operator()#lambda_lambda1.cpp:65_.a30b07286259444b_2" ;
+"operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_1" [label="1: Start lambda_lambda1.cpp:77_0105d5cd::operator()\nFormals:  this:lambda_lambda1.cpp:77_0105d5cd const *\nLocals: \nCaptured:  [by value]&x:SomeStruct& [by value]&y:SomeStruct& \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_1" -> "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_3" ;
-"operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_2" [label="2: Exit lambda_lambda1.cpp:77_53b2556e::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_1" -> "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_3" ;
+"operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_2" [label="2: Exit lambda_lambda1.cpp:77_0105d5cd::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct const & [line 77, column 30]\n  n$1=*n$0.f:int [line 77, column 30]\n  n$2=*&y:SomeStruct const & [line 77, column 36]\n  n$3=*n$2.f:int [line 77, column 36]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_3" [label="3:  Return Stmt \n   n$0=*&x:SomeStruct const & [line 77, column 30]\n  n$1=*n$0.f:int [line 77, column 30]\n  n$2=*&y:SomeStruct const & [line 77, column 36]\n  n$3=*n$2.f:int [line 77, column 36]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_3" -> "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_4" ;
-"operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 77, column 23]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_3" -> "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_4" ;
+"operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_4" [label="4:  Return Stmt \n   *&return:int=(n$1 + n$3) [line 77, column 23]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_4" -> "operator()#lambda_lambda1.cpp:77_.e3498e1de6f7f400_2" ;
-"__infer_inner_destructor_lambda_l.dfa4baf3eb932926_1" [label="1: Start lambda_lambda1.cpp:77_53b2556e::__infer_inner_destructor_lambda_lambda1.cpp:77_52e1a36c\nFormals:  this:lambda_lambda1.cpp:77_53b2556e*\nLocals:  \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_4" -> "operator()#lambda_lambda1.cpp:77_.3e3b2efd4160ba5b_2" ;
+"__infer_inner_destructor_lambda_l.043107bdd957798f_1" [label="1: Start lambda_lambda1.cpp:77_0105d5cd::__infer_inner_destructor_lambda_lambda1.cpp:77_60756d24\nFormals:  this:lambda_lambda1.cpp:77_0105d5cd*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "__infer_inner_destructor_lambda_l.dfa4baf3eb932926_1" -> "__infer_inner_destructor_lambda_l.dfa4baf3eb932926_3" ;
-"__infer_inner_destructor_lambda_l.dfa4baf3eb932926_2" [label="2: Exit lambda_lambda1.cpp:77_53b2556e::__infer_inner_destructor_lambda_lambda1.cpp:77_52e1a36c \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.043107bdd957798f_1" -> "__infer_inner_destructor_lambda_l.043107bdd957798f_3" ;
+"__infer_inner_destructor_lambda_l.043107bdd957798f_2" [label="2: Exit lambda_lambda1.cpp:77_0105d5cd::__infer_inner_destructor_lambda_lambda1.cpp:77_60756d24 \n  " color=yellow style=filled]
 	
 
-"__infer_inner_destructor_lambda_l.dfa4baf3eb932926_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:77_53b2556e* [line 77, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 77, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 77, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 77, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 77, column 12]\n " shape="box"]
+"__infer_inner_destructor_lambda_l.043107bdd957798f_3" [label="3:  Destruction(fields) \n   n$0=*&this:lambda_lambda1.cpp:77_0105d5cd* [line 77, column 12]\n  _=*n$0.__anon_field_1:SomeStruct [line 77, column 12]\n  n$4=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_1:SomeStruct*) injected [line 77, column 12]\n  _=*n$0.__anon_field_0:SomeStruct [line 77, column 12]\n  n$2=_fun_SomeStruct::~SomeStruct(n$0.__anon_field_0:SomeStruct*) injected [line 77, column 12]\n " shape="box"]
 	
 
-	 "__infer_inner_destructor_lambda_l.dfa4baf3eb932926_3" -> "__infer_inner_destructor_lambda_l.dfa4baf3eb932926_2" ;
-"lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_1" [label="1: Start lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c\nFormals:  this:lambda_lambda1.cpp:77_53b2556e*\nLocals:  \n  " color=yellow style=filled]
+	 "__infer_inner_destructor_lambda_l.043107bdd957798f_3" -> "__infer_inner_destructor_lambda_l.043107bdd957798f_2" ;
+"lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_1" [label="1: Start lambda_lambda1.cpp:77_0105d5cd::lambda_lambda1.cpp:77_60756d24\nFormals:  this:lambda_lambda1.cpp:77_0105d5cd*\nLocals:  \n  " color=yellow style=filled]
 	
 
-	 "lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_1" -> "lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_3" ;
-"lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_2" [label="2: Exit lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_1" -> "lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_3" ;
+"lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_2" [label="2: Exit lambda_lambda1.cpp:77_0105d5cd::lambda_lambda1.cpp:77_60756d24 \n  " color=yellow style=filled]
 	
 
-"lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:77_53b2556e* [line 77, column 12]\n  _=*n$0:lambda_lambda1.cpp:77_53b2556e [line 77, column 12]\n  n$2=_fun_lambda_lambda1.cpp:77_53b2556e::__infer_inner_destructor_lambda_lambda1.cpp:77_52e1a36c(n$0:lambda_lambda1.cpp:77_53b2556e*) injected [line 77, column 12]\n " shape="box"]
+"lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:lambda_lambda1.cpp:77_0105d5cd* [line 77, column 12]\n  _=*n$0:lambda_lambda1.cpp:77_0105d5cd [line 77, column 12]\n  n$2=_fun_lambda_lambda1.cpp:77_0105d5cd::__infer_inner_destructor_lambda_lambda1.cpp:77_60756d24(n$0:lambda_lambda1.cpp:77_0105d5cd*) injected [line 77, column 12]\n " shape="box"]
 	
 
-	 "lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_3" -> "lambda_lambda1.cpp:77_52e1a36c#la.3dd5725bf6479a1f_2" ;
-"operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_1" [label="1: Start lambda_lambda1.cpp:84_d154032c::operator()\nFormals:  this:lambda_lambda1.cpp:84_d154032c const *\nLocals: \nCaptured:  [by value]&xref:int \n  " color=yellow style=filled]
+	 "lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_3" -> "lambda_lambda1.cpp:77_60756d24#la.60febbddcc8e2e71_2" ;
+"operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_1" [label="1: Start lambda_lambda1.cpp:84_75137832::operator()\nFormals:  this:lambda_lambda1.cpp:84_75137832 const *\nLocals: \nCaptured:  [by value]&xref:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_1" -> "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_3" ;
-"operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_2" [label="2: Exit lambda_lambda1.cpp:84_d154032c::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_1" -> "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_3" ;
+"operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_2" [label="2: Exit lambda_lambda1.cpp:84_75137832::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_3" [label="3:  Return Stmt \n   n$0=*&xref:int [line 84, column 30]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_3" [label="3:  Return Stmt \n   n$0=*&xref:int [line 84, column 30]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_3" -> "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_4" ;
-"operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + 1) [line 84, column 23]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_3" -> "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_4" ;
+"operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + 1) [line 84, column 23]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_4" -> "operator()#lambda_lambda1.cpp:84_.b8a638673672b9f8_2" ;
-"operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_1" [label="1: Start lambda_lambda1.cpp:92_377e76cc::operator()\nFormals:  this:lambda_lambda1.cpp:92_377e76cc const *\nLocals: \nCaptured:  [by value]&xlambda:int \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_4" -> "operator()#lambda_lambda1.cpp:84_.d3f5d63dc035bc98_2" ;
+"operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_1" [label="1: Start lambda_lambda1.cpp:92_ff937e22::operator()\nFormals:  this:lambda_lambda1.cpp:92_ff937e22 const *\nLocals: \nCaptured:  [by value]&xlambda:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_1" -> "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_3" ;
-"operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_2" [label="2: Exit lambda_lambda1.cpp:92_377e76cc::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_1" -> "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_3" ;
+"operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_2" [label="2: Exit lambda_lambda1.cpp:92_ff937e22::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_3" [label="3:  Return Stmt \n   n$0=*&xlambda:int [line 92, column 40]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_3" [label="3:  Return Stmt \n   n$0=*&xlambda:int [line 92, column 40]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_3" -> "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_4" ;
-"operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + 1) [line 92, column 33]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_3" -> "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_4" ;
+"operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_4" [label="4:  Return Stmt \n   *&return:int=(n$0 + 1) [line 92, column 33]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_4" -> "operator()#lambda_lambda1.cpp:92_.8d651e1749c901d4_2" ;
-"operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_1" [label="1: Start lambda_lambda1.cpp:9_47763053::operator()\nFormals:  this:lambda_lambda1.cpp:9_47763053 const *\nLocals:  i:int \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_4" -> "operator()#lambda_lambda1.cpp:92_.1b63f70850785b70_2" ;
+"operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_1" [label="1: Start lambda_lambda1.cpp:9_8e042b31::operator()\nFormals:  this:lambda_lambda1.cpp:9_8e042b31 const *\nLocals:  i:int \n  " color=yellow style=filled]
 	
 
-	 "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_1" -> "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_5" ;
-"operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_2" [label="2: Exit lambda_lambda1.cpp:9_47763053::operator() \n  " color=yellow style=filled]
+	 "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_1" -> "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_5" ;
+"operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_2" [label="2: Exit lambda_lambda1.cpp:9_8e042b31::operator() \n  " color=yellow style=filled]
 	
 
-"operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 11, column 12]\n " shape="box"]
+"operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_3" [label="3:  Return Stmt \n   n$0=*&i:int [line 11, column 12]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_3" -> "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_4" ;
-"operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 11, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_3" -> "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_4" ;
+"operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 11, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_4" -> "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_2" ;
-"operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 10, column 5]\n  *&i:int=0 [line 10, column 5]\n " shape="box"]
+	 "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_4" -> "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_2" ;
+"operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 10, column 5]\n  *&i:int=0 [line 10, column 5]\n " shape="box"]
 	
 
-	 "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_5" -> "operator()#lambda_lambda1.cpp:9_4.ad1cb13178349b24_3" ;
+	 "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_5" -> "operator()#lambda_lambda1.cpp:9_8.f44c1da8ac818e14_3" ;
 }

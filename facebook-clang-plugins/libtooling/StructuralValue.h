@@ -16,6 +16,8 @@
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <functional>
+
 namespace ASTLib {
 
 // An identity, not a diagnostic rendering: APValue::printPretty rounds floating
@@ -25,6 +27,8 @@ class StructuralValuePrinter {
   clang::ASTContext &Context;
   clang::MangleContext &Mangler;
   llvm::raw_ostream &Out;
+  // the file of a location, spelled as the names that hold it spell files
+  std::function<std::string(llvm::StringRef)> RemapPath;
 
   void atom(llvm::StringRef S) { Out << S.size() << ':' << S; }
 
@@ -45,7 +49,7 @@ class StructuralValuePrinter {
   void location(clang::SourceLocation L) {
     const auto &SM = Context.getSourceManager();
     L = SM.getExpansionLoc(L);
-    atom(SM.getFilename(L));
+    atom(RemapPath(SM.getFilename(L)));
     Out << SM.getFileOffset(L) << ';';
   }
 
@@ -73,8 +77,12 @@ class StructuralValuePrinter {
  public:
   StructuralValuePrinter(clang::ASTContext &Context,
                          clang::MangleContext &Mangler,
-                         llvm::raw_ostream &Out)
-      : Context(Context), Mangler(Mangler), Out(Out) {}
+                         llvm::raw_ostream &Out,
+                         std::function<std::string(llvm::StringRef)> RemapPath)
+      : Context(Context),
+        Mangler(Mangler),
+        Out(Out),
+        RemapPath(std::move(RemapPath)) {}
 
   void print(clang::QualType T, const clang::APValue &V) {
     type(T);

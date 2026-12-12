@@ -92,4 +92,18 @@ std::string makeRelativePath(const std::string &repoRoot,
   return "";
 }
 
+std::string canonicalizeIsolationDir(const std::string &path,
+                                     const std::string &outputRoot) {
+  llvm::StringRef rest(path);
+  if (outputRoot == "" || !rest.consume_front(outputRoot + "/")) {
+    return path;
+  }
+  // rest = "<isolation dir>/..."
+  auto [isolation, afterIsolation] = rest.split('/');
+  if (isolation.empty() || afterIsolation.empty()) {
+    return path;
+  }
+  return outputRoot + "/isolation/" + afterIsolation.str();
+}
+
 } // namespace FileUtils

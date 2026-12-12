@@ -1,0 +1,51 @@
+=== root: rel ckA ckB lnk sub above
+anonymous_namespace_inc_anon.h::null_in_anon_ns{15823718322018586526}
+anonymous_namespace_main.cpp::null_here{1788363681028468097}
+call_it<(lambda_at_inc_anon.h:44:18)>{15386076837737822637}
+class Box<WithAnonMember::anonymous_struct_inc_anon.h:21:3>::get(6462034897011465861)
+class lambda_anon.h:44_2d6d8f17::__invoke(3561653973569543021)
+class lambda_anon.h:44_2d6d8f17::lambda_anon.h:44_d16581ca(12841302782022814761)
+class lambda_anon.h:44_2d6d8f17::operator()(1587645756519685133)
+class lambda_anon.h:44_2d6d8f17::operator_int_(*)()(10315067879934798595)
+class lambda_anon.h:59_74b3838e::__invoke(15248602677110357753)
+class lambda_anon.h:59_74b3838e::lambda_anon.h:59_f1a7e4af(8348011568429038069)
+class lambda_anon.h:59_74b3838e::operator()(12314961108089744817)
+class lambda_anon.h:59_74b3838e::operator_int_(*)()(5813738262412056279)
+class lambda_main.cpp:17_f4442cdd::__invoke(15852083831613992876)
+class lambda_main.cpp:17_f4442cdd::lambda_~(lambda_at_main.cpp:17_a76556a5(3341320613968170375)
+class lambda_main.cpp:17_f4442cdd::operator()(2777325432240479468)
+class lambda_main.cpp:17_f4442cdd::operator_int_(*)(int_*)(14485573873547833596)
+class WithAnonMember::anonymous_struct_inc_anon.h:21:3::deref(3320971622671392598)
+lambda_npe{14444813359773860678}
+--- issues
+deref_in_anon_ns, 0, NULLPTR_DEREFERENCE, `anonymous_namespace_inc_anon.h::null_in_anon_ns()` could be null (from the call to `anonymous_namespace_inc_anon.h::null_in_anon_ns()` on line 35) and is dereferenced.
+lambda_anon.h:59_74b3838e::operator(), 2, NULLPTR_DEREFERENCE, `p` could be null (null value originating from line 60) and is dereferenced.
+use_main_anon_ns, 0, NULLPTR_DEREFERENCE, `anonymous_namespace_main.cpp::null_here()` could be null (from the call to `anonymous_namespace_main.cpp::null_here()` on line 14) and is dereferenced.
+use_main_lambda, 2, NULLPTR_DEREFERENCE, null (null value originating from line 18) is dereferenced in the call to `lambda_main.cpp:17_f4442cdd::operator()()`.
+WithAnonMember::anonymous_struct_inc_anon.h:21:3::deref, 2, NULLPTR_DEREFERENCE, `p` could be null (null value originating from line 23) and is dereferenced.
+--- hashes
+WithAnonMember::anonymous_struct_inc_anon.h:21:3::deref 40250404fbf0bfa9d733c0dc798365a6
+deref_in_anon_ns c3f63ce547459064f14bc23ff68955e9
+lambda_anon.h:59_74b3838e::operator() 89d5ca504e524a078fba06a5b63640c7
+use_main_anon_ns 1569e345b69eee83f08b3f77dcf2583a
+use_main_lambda ba5e113649dd2abc6010b89a722d4381
+--- ckA: same as rel
+--- ckB: same as rel
+--- lnk: same as rel
+--- sub: same as rel
+--- above: same as rel
+=== outside: outA outB
+anonymous_namespace_main.cpp::null_here{1788363681028468097}
+class lambda_main.cpp:17_f4442cdd::__invoke(15852083831613992876)
+class lambda_main.cpp:17_f4442cdd::lambda_~(lambda_at_main.cpp:17_a76556a5(3341320613968170375)
+class lambda_main.cpp:17_f4442cdd::operator()(2777325432240479468)
+class lambda_main.cpp:17_f4442cdd::operator_int_(*)(int_*)(14485573873547833596)
+class WithAnonMember::anonymous_struct_.._shared_anon.h:21:3::deref(3320971622671392598)
+lambda_npe{14444813359773860678}
+--- issues
+use_main_anon_ns, 0, NULLPTR_DEREFERENCE, `anonymous_namespace_main.cpp::null_here()` could be null (from the call to `anonymous_namespace_main.cpp::null_here()` on line 14) and is dereferenced.
+use_main_lambda, 2, NULLPTR_DEREFERENCE, null (null value originating from line 18) is dereferenced in the call to `lambda_main.cpp:17_f4442cdd::operator()()`.
+--- hashes
+use_main_anon_ns 1569e345b69eee83f08b3f77dcf2583a
+use_main_lambda ba5e113649dd2abc6010b89a722d4381
+--- outB: same as outA

@@ -368,7 +368,7 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
         ExaminedFinalLineStart(~0U),
         ExaminedValid(false),
         FC(0),
-        NamePrint(Context.getSourceManager(), OF) {}
+        NamePrint(Context.getSourceManager(), OF, Opts) {}
 
   void dumpDecl(const Decl *D);
   void dumpStmt(const Stmt *S);
@@ -921,7 +921,7 @@ void ASTExporter<ATDWriter>::dumpName(const NamedDecl &Decl) {
   OF.emitTag("name");
 
   bool IsTemplateParamObject = false;
-  std::string name = Decl.getNameAsString();
+  std::string name = NamePrint.nameAsString(Decl);
   if (name.length() == 0) {
     if (const auto *Ivar = dyn_cast<ObjCIvarDecl>(&Decl)) {
       // ObjCIvarDecl inherits FieldDecl, but getFieldIndex requires a
@@ -947,8 +947,9 @@ void ASTExporter<ATDWriter>::dumpName(const NamedDecl &Decl) {
       // it distinct constants are indistinguishable to anything reading the AST.
       std::string Value;
       llvm::raw_string_ostream OS(Value);
-      StructuralValuePrinter(Context, *Mangler, OS)
-          .print(TPO->getType(), TPO->getValue());
+      StructuralValuePrinter(Context, *Mangler, OS, [this](StringRef Path) {
+        return Options.canonicalNamePath(Path);
+      }).print(TPO->getType(), TPO->getValue());
       name = "__template_param_object_" + Value;
       IsTemplateParamObject = true;
     }
@@ -2373,8 +2374,9 @@ void ASTExporter<ATDWriter>::dumpTemplateArgument(const TemplateArgument &Arg) {
     OF.emitTag("value");
     std::string Value;
     llvm::raw_string_ostream OS(Value);
-    StructuralValuePrinter(Context, *Mangler, OS)
-        .print(Arg.getStructuralValueType(), Arg.getAsStructuralValue());
+    StructuralValuePrinter(Context, *Mangler, OS, [this](StringRef Path) {
+      return Options.canonicalNamePath(Path);
+    }).print(Arg.getStructuralValueType(), Arg.getAsStructuralValue());
     OF.emitString(Value);
     break;
   }

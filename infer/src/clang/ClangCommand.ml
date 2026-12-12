@@ -365,6 +365,14 @@ let with_plugin_args args =
          ; "-"
          ; plugin_arg_flag
          ; "PREPEND_CURRENT_DIR=1"
+         ; (* the file in the names of anonymous records and namespaces and of lambdas is made
+              relative to the project root, with the isolation directory under the build tool's
+              output directory spelled one way, so that they do not depend on the directory the
+              build runs in, the way it reaches the file, or which isolated build made it *)
+           plugin_arg_flag
+         ; "NAMES_RELATIVE_TO=" ^ Config.project_root
+         ; plugin_arg_flag
+         ; "NAMES_ISOLATION_ROOT=" ^ Config.buck_out
          ; plugin_arg_flag
          ; "MAX_STRING_SIZE=" ^ string_of_int CFrontend_config.biniou_buffer_size ]
   in
