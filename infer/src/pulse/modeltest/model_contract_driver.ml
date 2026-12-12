@@ -191,7 +191,8 @@ let call ?(optional_value_caught = false) ~object_name ~method_name ~parameters 
         ; callee_procname= callee
         ; location
         ; ret= (ret, return_typ)
-        ; call_flags= {CallFlags.default with cf_optional_value_caught= optional_value_caught} }
+        ; call_flags= {CallFlags.default with cf_optional_value_caught= optional_value_caught}
+        ; disjunct_limit= Config.pulse_max_disjuncts }
       in
       (* [havoc_id] materializes a return only when the SSA binding exists. *)
       let heap =
@@ -339,7 +340,8 @@ let operation json state =
       ; callee_procname= Procname.from_string_c_fun "__delete"
       ; location
       ; ret= (Ident.create_fresh Ident.knormal, Typ.mk Tvoid)
-      ; call_flags= CallFlags.default }
+      ; call_flags= CallFlags.default
+      ; disjunct_limit= Config.pulse_max_disjuncts }
     in
     let outcomes, _ =
       PulseModelsImport.Basic.free_or_delete `Delete Invalidation.CppDelete (arg slot) data

@@ -1508,8 +1508,8 @@ module PulseTransferFunctions = struct
         foo(exp_0, ..., exp_(n-1), exp_n, ..., exp_(n+k-1))
      at call site we shrink [func_args] to contain only n values. The n_th value is a fresh
      vector that contain the value corresponding to [exp_n, ..., exp_(n+k-1)] *)
-  let prepare_args_if_hack_variadic dispatch_call_eval_args analysis_data path ret func_args
-      call_loc astate callee_procname =
+  let prepare_args_if_hack_variadic ~disjunct_limit dispatch_call_eval_args analysis_data path ret
+      func_args call_loc astate callee_procname =
     (let open IOption.Let_syntax in
      let* callee_procname in
      let* n, callee_procname = load_is_hack_variadic_attribute callee_procname in
@@ -1521,7 +1521,8 @@ module PulseTransferFunctions = struct
        ; callee_procname
        ; location= call_loc
        ; ret
-       ; call_flags= CallFlags.default }
+       ; call_flags= CallFlags.default
+       ; disjunct_limit }
      in
      let args =
        List.map variadic_args ~f:(fun {FuncArg.arg_payload} -> ValueOrigin.addr_hist arg_payload)
@@ -1627,7 +1628,7 @@ module PulseTransferFunctions = struct
     let astate, func_args = add_self_for_hack_traits path call_loc astate method_info func_args in
     let astate, callee_pname, func_args =
       if Language.curr_language_is Hack then
-        prepare_args_if_hack_variadic
+        prepare_args_if_hack_variadic ~disjunct_limit
           (dispatch_call_eval_args disjunct_limit)
           analysis_data path ret func_args call_loc astate callee_pname
       else (astate, callee_pname, func_args)
@@ -1721,7 +1722,8 @@ module PulseTransferFunctions = struct
               ; callee_procname
               ; location= call_loc
               ; ret
-              ; call_flags }
+              ; call_flags
+              ; disjunct_limit }
               astate non_disj
           in
           if Config.log_pulse_disjunct_increase_after_model_call && List.length astates > 1 then
@@ -1797,7 +1799,8 @@ module PulseTransferFunctions = struct
                           ; callee_procname= saved_name
                           ; location= call_loc
                           ; ret
-                          ; call_flags }
+                          ; call_flags
+                          ; disjunct_limit }
                         in
                         let awaitable_val, astate =
                           let reason () =

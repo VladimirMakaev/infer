@@ -119,6 +119,24 @@ void push_back_const_lvalue_copies_ok() {
   }
 }
 
+// the registration first checks that the key is absent: the search of the
+// still empty vector has to fail, or the key is never pushed
+struct CheckedRegistry {
+  std::vector<Cached> targets;
+  void ensure(int k) {
+    if (find_cached(targets, k) == nullptr) {
+      targets.push_back({k, 0});
+    }
+  }
+  void refresh(int k) { ++find_cached(targets, k)->stamp; }
+};
+
+void ensure_then_refresh_ok(int k) {
+  CheckedRegistry r;
+  r.ensure(k);
+  r.refresh(k);
+}
+
 // controls: these lookups really fail, or the element really changed
 
 void copy_written_element_bad() {

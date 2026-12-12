@@ -30,7 +30,9 @@ type model_data =
   ; ret: Ident.t * Typ.t
   ; call_flags: CallFlags.t
         (** the [CallFlags] of the originating SIL call, including any per-call return annotations
-            recovered by the frontend (see [CallFlags.cf_caller_ret_annots]) *) }
+            recovered by the frontend (see [CallFlags.cf_caller_ret_annots]) *)
+  ; disjunct_limit: int
+        (** the disjunct limit of the call, for a model that applies the callee's summary *) }
 
 type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 

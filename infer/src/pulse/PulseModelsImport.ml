@@ -30,7 +30,8 @@ type model_data =
   ; callee_procname: Procname.t
   ; location: Location.t
   ; ret: Ident.t * Typ.t
-  ; call_flags: CallFlags.t }
+  ; call_flags: CallFlags.t
+  ; disjunct_limit: int }
 
 type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 
