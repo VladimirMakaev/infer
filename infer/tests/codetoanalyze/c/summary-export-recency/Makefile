@@ -11,7 +11,9 @@ TESTS_DIR = ../../..
 
 SOURCES = $(sort $(wildcard *.c))
 CLANG_OPTIONS = -fsigned-char -c
-INFER_OPTIONS = --no-default-checkers --pulse --bufferoverrun --debug-exceptions \
+# --summary-export-target: the capture records each unit's target (translation_units[].target)
+INFER_OPTIONS = --summary-export-target \
+  --no-default-checkers --pulse --bufferoverrun --debug-exceptions \
   --pulse-recency-limit 2 \
   --project-root $(TESTS_DIR) --jobs 1
 

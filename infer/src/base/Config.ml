@@ -3777,6 +3777,16 @@ and summary_export_reverse_raw_order =
      edges, inside the summary export; the export must not change."
 
 
+and summary_export_target =
+  CLOpt.mk_bool ~long:"summary-export-target" ~default:false
+    ~in_help:InferCommand.[(Capture, manual_clang)]
+    "Record each translation unit's target (triple, analysing compiler, target macros) for the \
+     summary export: the clang capture runs Infer's clang twice more on an empty input per \
+     distinct flag set. Without it the capture runs no such probe, and the summary export marks \
+     every unit $(b,target_unknown) (\"not probed at capture\"). Capture and analysis are the same \
+     either way."
+
+
 and suppress_lint_ignore_types =
   CLOpt.mk_bool ~long:"suppress-lint-ignore-types" ~default:false
     "[DEPRECATED] Check only the presence of @SuppressLint but not the issues types specified as \
@@ -5279,6 +5289,8 @@ and suffix_match_changed_files = !suffix_match_changed_files
 and summaries_lru_max_size = !summaries_lru_max_size
 
 and summary_export_reverse_raw_order = !summary_export_reverse_raw_order
+
+and summary_export_target = !summary_export_target
 
 and suppress_lint_ignore_types = !suppress_lint_ignore_types
 

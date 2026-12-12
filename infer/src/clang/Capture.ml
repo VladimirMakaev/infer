@@ -214,9 +214,12 @@ let cc1_capture clang_cmd =
     | Some fname ->
         run_and_validate_clang_frontend (`File fname)
     | None -> (
-        (* the unit's target as Infer's clang sees it, for the summary export; when it cannot be read
-         the unit is captured all the same, and its export record says the target is unknown *)
-        let target = ClangCommand.Target.probe clang_cmd in
+        (* the unit's target as Infer's clang sees it, for the summary export, probed only with
+           --summary-export-target; when it is not probed or cannot be read the unit is captured all
+           the same, and its export record says the target is unknown *)
+        let target =
+          ClangCommand.Target.at_capture ~enabled:Config.summary_export_target clang_cmd
+        in
         match
           run_plugin_and_frontend source_path
             (fun chan_in -> run_clang_frontend ~target (`BiniouPipe chan_in))

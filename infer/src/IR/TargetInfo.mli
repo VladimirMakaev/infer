@@ -45,6 +45,10 @@ val make :
     the analysis; the summary export marks the unit's record as unusable for replay. *)
 type probe = Known of t | Unknown of string [@@deriving compare, equal]
 
+val not_probed_at_capture : string
+(** the reason of a unit captured without [--summary-export-target]: no probe ran, so the summary
+    export marks the unit [target_unknown] *)
+
 val load : SourceFile.t -> probe option
 
 module SQLite : sig

@@ -118,6 +118,8 @@ let make ~triple ~defined ~baseline ~undefined_by_command_line =
 
 type probe = Known of t | Unknown of string [@@deriving compare, equal]
 
+let not_probed_at_capture = "not probed at capture"
+
 module SQLite = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
   type t = probe
 end)

@@ -56,4 +56,8 @@ module Target : sig
       the command has no [-triple] or a probe exits non-zero, is killed, runs over [timeout_s]
       (default 60) or prints anything but [#define] lines; nothing is cached then. Never raises: the
       unit is captured and analysed either way. *)
+
+  val at_capture : ?cache_dir:string -> ?timeout_s:float -> enabled:bool -> t -> TargetInfo.probe
+  (** what the capture records: [probe] when [enabled] (the capture's [--summary-export-target]),
+      else [Unknown TargetInfo.not_probed_at_capture] without running anything *)
 end

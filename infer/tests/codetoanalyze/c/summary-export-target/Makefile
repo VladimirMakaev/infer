@@ -14,10 +14,13 @@ CLANG_OPTIONS = -fsigned-char -c
 INFER_OPTIONS = --no-default-checkers --pulse --bufferoverrun --debug-exceptions \
   --project-root $(TESTS_DIR) --jobs 1
 
-# two captures into one results directory, each with its own macros, then the analysis
-CAPTURE = $(INFER_BIN) capture --results-dir $(INFER_OUT) --project-root $(TESTS_DIR) -- \
+# two captures into one results directory, each with its own macros (and the target probe:
+# --summary-export-target), then the analysis
+CAPTURE = $(INFER_BIN) capture --summary-export-target --results-dir $(INFER_OUT) \
+    --project-root $(TESTS_DIR) -- \
     clang $(CLANG_OPTIONS) -DMODE_A -DLEVEL=1 a.c && \
-  $(INFER_BIN) capture --continue --results-dir $(INFER_OUT) --project-root $(TESTS_DIR) -- \
+  $(INFER_BIN) capture --continue --summary-export-target --results-dir $(INFER_OUT) \
+    --project-root $(TESTS_DIR) -- \
     clang $(CLANG_OPTIONS) -DLEVEL=2 -U__STDC_HOSTED__ -DGONE -UGONE -UBACK -DBACK=3 b.c && \
   $(INFER_BIN) analyze --results-dir $(INFER_OUT) $(INFER_OPTIONS)
 
