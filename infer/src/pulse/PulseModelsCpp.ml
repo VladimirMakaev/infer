@@ -1668,6 +1668,46 @@ module Vector = struct
         false
 
 
+  let fbvector_with_standard_allocator callee =
+    let open ProcnameDispatcher.TypName in
+    let fbvector = make_dispatcher [-"folly" &:: "fbvector" &::.*--> ()] in
+    let allocator = make_dispatcher [-"std" &:: "allocator" &::.*--> ()] in
+    match Procname.get_class_type_name callee with
+    | Some
+        ( CppClass {template_spec_info= Template {args= TType _ :: TType {desc= Tstruct alloc} :: _}}
+          as name ) ->
+        Option.is_some (fbvector () name) && Option.is_some (allocator () alloc)
+    | _ ->
+        false
+
+
+  (* the containers whose elements [std::allocator] constructs, with no effect of its own *)
+  let constructs_with_standard_allocator callee =
+    has_standard_allocator callee || fbvector_with_standard_allocator callee
+
+
+  (* [dst] gets copies of [src]'s own subobjects -- fields and array elements, nested ones included
+     -- holding the very values [src]'s subobjects hold: a copy of the object's bytes. Subobjects are
+     copied cells, so a later write to either object stays in that object, while a pointer value is
+     the same pointer in both. Only the subobjects [src] already has in the state are copied, at most
+     [budget] of them; the others are as unknown in [dst] as they are in [src]. *)
+  let copy_subobjects ~hist path location ~src dst astate =
+    let rec copy ~depth src dst (astate, budget) =
+      Memory.fold_edges src astate ~init:(astate, budget)
+        ~f:(fun (astate, budget) (access, ((target, _) as target_hist)) ->
+          match (access : Access.t) with
+          | Dereference ->
+              (Memory.add_edge path dst access target_hist location astate, budget)
+          | (FieldAccess _ | ArrayAccess _) when depth > 0 && budget > 0 ->
+              let subobject = (AbstractValue.mk_fresh (), hist) in
+              let astate = Memory.add_edge path dst access subobject location astate in
+              copy ~depth:(depth - 1) target subobject (astate, budget - 1)
+          | FieldAccess _ | ArrayAccess _ ->
+              (astate, budget) )
+    in
+    copy ~depth:8 src dst (astate, 64) |> fst
+
+
   (* This is a lower bound, not an exact capacity. Only concrete bounds are retained: symbolic
      growth keeps the existing reserved-vector approximation without adding summary preconditions. *)
   let capacity_lower_bound vector astate =
@@ -1790,6 +1830,24 @@ module Vector = struct
         is_shared_ptr_typ pointee
     | _ ->
         false
+
+
+  let is_unique_ptr =
+    let open ProcnameDispatcher.TypName in
+    let dispatch = make_dispatcher [-"std" &:: "unique_ptr" &::.*--> ()] in
+    fun name -> Option.is_some (dispatch () name)
+
+
+  (* [std::unique_ptr<T, std::default_delete<T>>]: the deleter moves with nothing to observe *)
+  let has_default_delete =
+    let open ProcnameDispatcher.TypName in
+    let dispatch = make_dispatcher [-"std" &:: "default_delete" &::.*--> ()] in
+    fun name ->
+      match Typ.Name.get_template_spec_info name with
+      | Some (Template {args= [_; TType {desc= Tstruct deleter}]}) ->
+          Option.is_some (dispatch () deleter)
+      | _ ->
+          false
 
 
   (* Whether an insertion's source is one the element's move constructor can take. A container
@@ -2018,6 +2076,26 @@ module Vector = struct
                   UnsafeMemory.Edges.add access value edges )
         in
         AbductiveDomain.set_post_edges copy edges astate
+    in
+    (* The elements copied above share their own fields with the source's elements: copy those too,
+       or a write to a field of one vector's element would change the other vector's. *)
+    let astate =
+      if move then astate
+      else
+        Memory.fold_edges (fst init_list) astate ~init:astate
+          ~f:(fun astate (access, (element, _)) ->
+            match (access : Access.t) with
+            | ArrayAccess _ -> (
+              match Memory.find_edge_opt copy access astate with
+              | Some ((element_copy, _) as element_copy_hist)
+                when not (AbstractValue.equal element element_copy) ->
+                  AbductiveDomain.set_post_edges element_copy UnsafeMemory.Edges.empty astate
+                  |> copy_subobjects ~hist:(snd element_copy_hist) path location ~src:element
+                       element_copy_hist
+              | _ ->
+                  astate )
+            | FieldAccess _ | Dereference ->
+                astate )
     in
     let<*> astate =
       PulseOperations.write_deref_field path location ~ref:this GenericArrayBackedCollection.field
@@ -2893,6 +2971,75 @@ module Vector = struct
       astate
 
 
+  (* attach a constructed element [dst] to the vector, which grows by one *)
+  let place_element vector ~vector_f ~desc ~ret ({path; location} as model_data) dst astate non_disj
+      =
+    let ( let<**> ) x f = bind_sat_result non_disj x f in
+    let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+    let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
+    let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
+    let<**> astate, last = last_index path location vector astate in
+    let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+    let astate = Memory.add_edge path array (ArrayAccess (StdTyp.void, last)) dst location astate in
+    let ret_value =
+      match ret with
+      | `Vector ->
+          vector
+      | `Element ->
+          (* since C++17 the new element is returned by reference *)
+          (fst dst, Hist.add_call path location desc (snd dst))
+    in
+    (Basic.ok_continue (PulseOperations.write_id (fst model_data.ret) ret_value astate), non_disj)
+
+
+  (* A trivially copyable element is a copy of its source's bytes: [dst] gets the source's own
+     fields, nested records included, and they hold the very values the source's fields hold. The
+     fields are copies rather than shared cells, so a later write to either side stays on its side.
+     Only the fields the source already has in the state are copied; the others are as unknown in
+     the element as they are in the source. *)
+  (* [push_back] or [emplace_back] of a trivially copyable class from an object of that class, with
+     [std::allocator]: the element is a copy of the object. A [const T&] or [T&&] source selects the
+     class's copy or move constructor, which is trivial: it copies the bytes and does nothing else,
+     and its declaration is often not in the tenv anyway. A non-const lvalue may select a
+     constructor template instead, and another allocator's [construct] may do more, so those keep
+     [fallback]. *)
+  let copy_trivially_copyable_element vector (args : _ FuncArg.t list) typ ~vector_f ~desc ~ret
+      ~fallback : model =
+   fun ({path; location; callee_procname} as model_data) astate non_disj ->
+    let source_typs =
+      match IRAttributes.load_formal_types callee_procname with
+      | _this :: formals when Int.equal (List.length formals) (List.length args) ->
+          formals
+      | _ ->
+          List.map args ~f:(fun (arg : _ FuncArg.t) -> arg.FuncArg.typ)
+    in
+    let selects_trivial_copy_or_move (source_typ : Typ.t) =
+      match source_typ.desc with
+      | Tptr (source, Pk_lvalue_reference) ->
+          Typ.is_const source.Typ.quals && Typ.equal_ignore_quals source typ
+      | Tptr (source, Pk_rvalue_reference) ->
+          (not (Typ.is_const source.Typ.quals)) && Typ.equal_ignore_quals source typ
+      | _ ->
+          false
+    in
+    match (args, source_typs) with
+    | [arg], [source_typ]
+      when constructs_with_standard_allocator callee_procname
+           && selects_trivial_copy_or_move source_typ ->
+        let ( let<**> ) x f = bind_sat_result non_disj x f in
+        let src = arg.FuncArg.arg_payload in
+        let<**> astate = Sat (PulseOperations.check_addr_access path Read location src astate) in
+        let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
+        let astate =
+          copy_subobjects
+            ~hist:(Hist.single_call path location desc)
+            path location ~src:(fst src) dst astate
+        in
+        place_element vector ~vector_f ~desc ~ret model_data dst astate non_disj
+    | _ ->
+        fallback model_data astate non_disj
+
+
   (* Build the new element by running its real C++ constructor on a fresh cell and hanging that
      cell off the array, instead of storing an argument as if it were already the element.
      [read_pushed_value] ties an argument to the new element only when both are scalars -- its own
@@ -2905,7 +3052,10 @@ module Vector = struct
       model =
    fun ({path; location; callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
     match element_type callee_procname with
-    | Some ({desc= Tstruct class_name} as typ) when not (Tenv.is_trivially_copyable tenv typ) ->
+    | Some ({desc= Tstruct _} as typ) when Tenv.is_trivially_copyable tenv typ ->
+        copy_trivially_copyable_element vector args typ ~vector_f ~desc ~ret ~fallback model_data
+          astate non_disj
+    | Some ({desc= Tstruct class_name} as typ) ->
         let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
         (* the callee's own formals give the declared parameter types; fall back to the actuals'
            types when they do not line up *)
@@ -2917,33 +3067,8 @@ module Vector = struct
               List.map args ~f:(fun (arg : _ FuncArg.t) -> arg.FuncArg.typ)
         in
         let actuals = pointer_typ :: source_typs in
-        (* attach a constructed element to the vector; shared by the tenv-constructor path and the
-           modelled-constructor path below *)
-        let place_in_vector dst astate non_disj =
-          let ( let<**> ) x f = bind_sat_result non_disj x f in
-          let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-          let<**> astate =
-            GenericArrayBackedCollection.increase_size path location vector ~desc astate
-          in
-          let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
-          let<**> astate, last = last_index path location vector astate in
-          let<*> astate, array =
-            GenericArrayBackedCollection.eval path Read location vector astate
-          in
-          let astate =
-            Memory.add_edge path array (ArrayAccess (StdTyp.void, last)) dst location astate
-          in
-          let ret_value =
-            match ret with
-            | `Vector ->
-                vector
-            | `Element ->
-                (* since C++17 the new element is returned by reference *)
-                (fst dst, Hist.add_call path location desc (snd dst))
-          in
-          ( Basic.ok_continue (PulseOperations.write_id (fst model_data.ret) ret_value astate)
-          , non_disj )
-        in
+        (* shared by the tenv-constructor path and the modelled-constructor paths below *)
+        let place_in_vector = place_element vector ~vector_f ~desc ~ret model_data in
         let constructor =
           let exact_reference formal actual =
             Typ.equal_ignore_quals formal actual
@@ -3010,7 +3135,44 @@ module Vector = struct
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
-        if not supported then fallback model_data astate non_disj
+        (* A [std::unique_ptr] moved in, the only way one gets into a vector: when the tenv cannot
+           run its move constructor (the constructor or the destructor is missing, as they often
+           are under C++20), the element still takes the pointer and the source is left empty, as
+           for shared_ptr below. Otherwise the element would be a fresh unique_ptr owning an
+           unknown object, and the moved-in object owned by nothing. Only for a move of the same
+           specialization with [std::default_delete] into a vector using [std::allocator], where
+           the move does nothing else. *)
+        let moves_in_unique_ptr =
+          match (args, source_typs) with
+          | [_], [({desc= Tptr (source, Pk_rvalue_reference)} as source_typ)] ->
+              is_unique_ptr class_name && is_move_source source_typ
+              (* the same specialization: a converting move may adjust the pointer or convert the
+                 deleter *)
+              && Typ.equal_ignore_quals source typ
+              && has_default_delete class_name
+              && constructs_with_standard_allocator callee_procname
+              && ((not supported) || Option.is_none constructor)
+          | _ ->
+              false
+        in
+        let move_in_unique_ptr arg =
+          let ( let<**> ) x f = bind_sat_result non_disj x f in
+          let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
+          let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+          lift_model
+            (PulseModelsSmartPointers.UniquePtr.move_constructor
+               {FuncArg.arg_payload= dst; typ= pointer_typ; exp= fake_exp}
+               arg.FuncArg.arg_payload ~desc )
+            model_data astate non_disj
+          |> continue_with (place_in_vector dst)
+        in
+        if moves_in_unique_ptr then
+          match args with
+          | [arg] ->
+              move_in_unique_ptr arg
+          | _ ->
+              fallback model_data astate non_disj
+        else if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then
           (* The element's class is not in the tenv. For libstdc++ that is the normal state of
              affairs rather than an anomaly: captures routinely skip its headers. Pulse does model
