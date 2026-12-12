@@ -206,6 +206,21 @@ end
 
 module CapturedSources = AbstractDomain.FiniteSet (CapturedSource)
 module ClosureCaptures = AbstractDomain.FiniteMultiMap (AbstractValue) (CapturedSource)
+
+(** The address through which a closure reached code that may keep it. A C++ temporary is destroyed
+    at the end of its full-expression, after which nothing can call the closure through its address;
+    any other address may stay usable for the rest of the procedure. *)
+module EscapeRoot = struct
+  type t = Temporary of AbstractValue.t | Kept [@@deriving compare]
+
+  let pp fmt = function
+    | Temporary address ->
+        F.fprintf fmt "temporary %a" AbstractValue.pp address
+    | Kept ->
+        F.pp_print_string fmt "kept"
+end
+
+module EscapedSources = AbstractDomain.FiniteMultiMap (EscapeRoot) (CapturedSource)
 module EscapedCopies = AbstractDomain.FiniteSet (CopyVar)
 
 (** The value domain [Val] is conceptually a collection, i.e. a set or a map, that has a bottom
@@ -320,7 +335,7 @@ module IntraDomElt = struct
     ; destructor_checked: DestructorChecked.t
     ; captured: Captured.t
     ; closure_captures: ClosureCaptures.t
-    ; escaped_sources: CapturedSources.t
+    ; escaped_sources: EscapedSources.t
     ; escaped_copies: EscapedCopies.t
     ; locked: Locked.t
     ; loads: Loads.t
@@ -355,7 +370,7 @@ module IntraDomElt = struct
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
-      intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
+      intermediates_with_moved_source ClosureCaptures.pp closure_captures EscapedSources.pp
       escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
 
 
@@ -365,7 +380,7 @@ module IntraDomElt = struct
     ; destructor_checked= DestructorChecked.empty
     ; captured= Captured.bottom
     ; closure_captures= ClosureCaptures.bottom
-    ; escaped_sources= CapturedSources.empty
+    ; escaped_sources= EscapedSources.bottom
     ; escaped_copies= EscapedCopies.empty
     ; locked= Locked.bottom
     ; loads= Loads.bottom
@@ -402,7 +417,7 @@ module IntraDomElt = struct
     && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
     && Stores.is_bottom stores && PassedTo.is_bottom passed_to
     && ClosureCaptures.is_bottom closure_captures
-    && CapturedSources.is_bottom escaped_sources
+    && EscapedSources.is_bottom escaped_sources
     && EscapedCopies.is_bottom escaped_copies
 
 
@@ -874,6 +889,57 @@ module IntraDomElt = struct
       sources CapturedSources.empty
 
 
+  let is_destroyed_temporary astate address =
+    AbductiveDomain.AddressAttributes.find_opt `Post address astate
+    |> Option.exists
+         ~f:
+           (Attributes.exists ~f:(function
+             | Attribute.AddressOfCppTemporary _ ->
+                 true
+             | _ ->
+                 false ))
+
+
+  (* The root of what escapes through [address], an argument of a call that may keep the closure
+     it reaches. Liveness ends the scope of a named variable at its last use, long before C++
+     destroys it, and a temporary bound to a reference lives as long as the reference: only the
+     address of an unbound temporary stops being usable when that temporary's scope ends. *)
+  let escape_root astate address : EscapeRoot.t =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let is_address value = AbstractValue.equal (get_repr value) (get_repr address) in
+    let is_temporary =
+      AbductiveDomain.Stack.exists
+        (fun var value -> Var.is_cpp_temporary var && is_address (ValueOrigin.value value))
+        astate
+      || is_destroyed_temporary astate address
+    in
+    let is_bound var value =
+      (not (Var.is_cpp_temporary var))
+      && AbductiveDomain.Memory.find_edge_opt (ValueOrigin.value value) Dereference astate
+         |> Option.exists ~f:(fun (pointee, _) -> is_address pointee)
+    in
+    if is_temporary && not (AbductiveDomain.Stack.exists is_bound astate) then
+      EscapeRoot.Temporary address
+    else EscapeRoot.Kept
+
+
+  let add_escaped root sources escaped_sources =
+    CapturedSources.fold (EscapedSources.add root) sources escaped_sources
+
+
+  (* Code that kept a closure's address cannot call it once the temporary at that address has been
+     destroyed, so the sources that escaped only that way are not used by later calls. *)
+  let live_escaped_sources astate escaped_sources =
+    EscapedSources.fold
+      (fun root source live ->
+        match (root : EscapeRoot.t) with
+        | EscapeRoot.Temporary address when is_destroyed_temporary astate address ->
+            live
+        | EscapeRoot.Temporary _ | EscapeRoot.Kept ->
+            CapturedSources.add source live )
+      escaped_sources CapturedSources.empty
+
+
   let record_closure_store loc timestamp ~rhs_addr ~is_escape astate astate_n =
     let is_cpp_closure =
       Option.exists (Formula.get_dynamic_type rhs_addr astate.AbductiveDomain.path_condition)
@@ -901,10 +967,15 @@ module IntraDomElt = struct
     let sources = captured_sources_of_addresses [rhs_addr] astate astate_n in
     if CapturedSources.is_bottom sources || not (is_escape ()) then astate_n
     else
-      let sources = freeze_escaped_sources loc timestamp sources astate in
-      let escaped_sources = CapturedSources.join astate_n.escaped_sources sources in
-      record_capture_uses loc timestamp ~escapes:true escaped_sources astate
-        {astate_n with escaped_sources}
+      (* what is stored, a closure or its address, may stay wherever it was stored *)
+      let escaped_sources =
+        add_escaped EscapeRoot.Kept
+          (freeze_escaped_sources loc timestamp sources astate)
+          astate_n.escaped_sources
+      in
+      record_capture_uses loc timestamp ~escapes:true
+        (live_escaped_sources astate escaped_sources)
+        astate {astate_n with escaped_sources}
 
 
   let record_closure_load ~src ~dst astate astate_n =
@@ -922,7 +993,7 @@ module IntraDomElt = struct
   let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate astate_n =
     if
       ClosureCaptures.is_bottom astate_n.closure_captures
-      && CapturedSources.is_bottom astate_n.escaped_sources
+      && EscapedSources.is_bottom astate_n.escaped_sources
     then astate_n
     else
       let is_lambda_constructor =
@@ -963,16 +1034,30 @@ module IntraDomElt = struct
                  (Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
                       attrs.ProcAttributes.is_defined ) ) )
       in
-      let escaping_sources =
-        if is_copy_or_alias then CapturedSources.empty
-        else if is_opaque then sources
-        else captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+      (* each argument is the root of what escapes through it *)
+      let escaping =
+        if CapturedSources.is_bottom sources then EscapedSources.bottom
+        else
+          let filter = if is_opaque then None else Some has_new_unknown_effect in
+          List.fold actuals ~init:EscapedSources.bottom ~f:(fun escaping actual ->
+              let sources = captured_sources_of_addresses ?filter [actual] astate astate_n in
+              if CapturedSources.is_bottom sources then escaping
+              else
+                add_escaped (escape_root astate actual)
+                  (freeze_escaped_sources loc timestamp sources astate)
+                  escaping )
       in
-      let escaping_sources = freeze_escaped_sources loc timestamp escaping_sources astate in
-      let escaped_sources = CapturedSources.join astate_n.escaped_sources escaping_sources in
+      (* what escapes at this call is usable at this call, whatever its root *)
+      let live =
+        EscapedSources.fold
+          (fun _ source live -> CapturedSources.add source live)
+          escaping
+          (live_escaped_sources astate astate_n.escaped_sources)
+      in
+      let escaped_sources = EscapedSources.join astate_n.escaped_sources escaping in
       let astate_n = {astate_n with escaped_sources} in
       record_capture_uses loc timestamp ~escapes:false sources astate astate_n
-      |> record_capture_uses loc timestamp ~escapes:true escaped_sources astate
+      |> record_capture_uses loc timestamp ~escapes:true live astate
 
 
   let set_locked astate_n = {astate_n with locked= true}
