@@ -18,7 +18,7 @@ digraph cfg {
 "init_class_in_header#181929391833.02fc198379f1411d_2" [label="2: Exit init_class_in_header \n  " color=yellow style=filled]
 	
 
-"init_class_in_header#181929391833.02fc198379f1411d_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(x:ClassInHeader); [line 29, column 31]\n  *&x.f:int=52 [line 29, column 46]\n " shape="box"]
+"init_class_in_header#181929391833.02fc198379f1411d_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(x:ClassInHeader); [line 29, column 31]\n  *&x.super_f:int=42 [line 29, column 47]\n  *&x.f:int=52 [line 29, column 46]\n " shape="box"]
 	
 
 	 "init_class_in_header#181929391833.02fc198379f1411d_3" -> "init_class_in_header#181929391833.02fc198379f1411d_2" ;
