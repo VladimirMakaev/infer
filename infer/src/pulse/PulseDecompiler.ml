@@ -44,26 +44,88 @@ end = struct
   let pp fmt m = AbstractValue.Map.pp ~pp_value:DecompilerExpr.pp_source_expr fmt m
 end
 
-type t = Invalid  (** to store in summaries *) | Map of Map.t [@@deriving show {with_path= false}]
+type t =
+  | Invalid  (** to store in summaries *)
+  | Map of
+      { exprs: Map.t
+      ; borrowed: (Ident.t * DecompilerExpr.source_expr) list
+            (** expressions given by [keep_source] to the values held by identifiers *) }
 
-let empty = Map Map.empty
+let pp fmt = function
+  | Invalid ->
+      F.pp_print_string fmt "Invalid"
+  | Map {exprs; borrowed= []} ->
+      F.fprintf fmt "Map %a" Map.pp exprs
+  | Map {exprs; borrowed} ->
+      let pp_borrowed fmt (ident, source_expr) =
+        F.fprintf fmt "%a=%a" Ident.pp ident DecompilerExpr.pp_source_expr source_expr
+      in
+      F.fprintf fmt "Map %a borrowed [%a]" Map.pp exprs (Pp.seq ~sep:"; " pp_borrowed) borrowed
+
+
+let empty = Map {exprs= Map.empty; borrowed= []}
 
 let invalid = Invalid
 
 let assert_valid = function
   | Invalid ->
       L.die InternalError "Invalid decompiler found!"
-  | Map m ->
-      m
+  | Map {exprs} ->
+      exprs
 
 
-let map_valid decompiler f = Map (f (assert_valid decompiler))
+let map_valid decompiler f =
+  match decompiler with
+  | Invalid ->
+      L.die InternalError "Invalid decompiler found!"
+  | Map {exprs; borrowed} ->
+      Map {exprs= f exprs; borrowed}
+
 
 let ( let+ ) = map_valid
 
 let find v decompiler =
   let decompiler = assert_valid decompiler in
   Map.find v decompiler
+
+
+let keep_source ~src ~held_by v decompiler =
+  match decompiler with
+  | Invalid ->
+      L.die InternalError "Invalid decompiler found!"
+  | Map {exprs; borrowed} -> (
+    match (Map.find v exprs, Map.find src exprs) with
+    | Unknown _, SourceExpr (source_expr, _) ->
+        let borrowed =
+          (held_by, source_expr)
+          :: List.filter borrowed ~f:(fun (ident, _) -> not (Ident.equal ident held_by))
+        in
+        Map {exprs; borrowed}
+    | _ ->
+        decompiler )
+
+
+let find_held_by ident v decompiler =
+  match decompiler with
+  | Invalid | Map {borrowed= []} ->
+      None
+  | Map {borrowed} ->
+      List.Assoc.find borrowed ~equal:Ident.equal ident
+      |> Option.map ~f:(fun source_expr -> DecompilerExpr.SourceExpr (source_expr, Some v))
+
+
+let has_borrowed = function Invalid | Map {borrowed= []} -> false | Map _ -> true
+
+let drop_borrowed idents decompiler =
+  match decompiler with
+  | Invalid | Map {borrowed= []} ->
+      decompiler
+  | Map {exprs; borrowed} ->
+      Map
+        { exprs
+        ; borrowed=
+            List.filter borrowed ~f:(fun (ident, _) ->
+                not (List.mem idents ident ~equal:Ident.equal) ) }
 
 
 let add_var_source v var decompiler =

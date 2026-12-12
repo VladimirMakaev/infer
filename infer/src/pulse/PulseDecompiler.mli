@@ -43,3 +43,18 @@ val add_iterator_source : key -> CallEvent.t -> src:key -> is_reference_receiver
     and position. Unknown receivers retain their existing provenance. *)
 
 val find : AbstractValue.t -> t -> DecompilerExpr.t
+
+val keep_source : src:key -> held_by:Ident.t -> key -> t -> t
+(** The identifier [held_by] holds [src], which now stands for the value, e.g. after the two were
+    found equal. Unless the value has an expression of its own, or [src] has none, describe the
+    value as [src] when it is read from [held_by], see {!find_held_by}. Other expressions that
+    evaluate to the value keep their description. *)
+
+val find_held_by : Ident.t -> key -> t -> DecompilerExpr.t option
+(** The expression {!keep_source} gave to the value read from the identifier, if any. *)
+
+val has_borrowed : t -> bool
+(** Whether {!keep_source} gave an expression that {!drop_borrowed} has not dropped yet. *)
+
+val drop_borrowed : Ident.t list -> t -> t
+(** The identifiers go out of scope: forget the expressions {!keep_source} gave for them. *)

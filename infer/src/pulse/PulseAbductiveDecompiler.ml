@@ -21,6 +21,30 @@ let add_call_source v call actuals astate =
 
 let find v {AbductiveDomain.decompiler} = Decompiler.find v decompiler
 
+let keep_source_of_merged ~held_by v astate =
+  let repr = PulseFormula.get_var_repr astate.AbductiveDomain.path_condition v in
+  if AbstractValue.equal repr v then astate
+  else
+    AbductiveDomain.map_decompiler astate ~f:(fun decompiler ->
+        Decompiler.keep_source ~src:v ~held_by repr decompiler )
+
+
+let find_held_by ident v {AbductiveDomain.decompiler} = Decompiler.find_held_by ident v decompiler
+
+let drop_borrowed_names vars astate =
+  if not (Decompiler.has_borrowed astate.AbductiveDomain.decompiler) then astate
+  else
+    match
+      List.filter_map vars ~f:(fun (var : Var.t) ->
+          match var with LogicalVar id -> Some id | ProgramVar _ -> None )
+    with
+    | [] ->
+        astate
+    | idents ->
+        AbductiveDomain.map_decompiler astate ~f:(fun decompiler ->
+            Decompiler.drop_borrowed idents decompiler )
+
+
 (* The decompiler holds one expression per abstract value, so expressions that evaluate to the same
    value share an entry and the last one recorded wins. Every zero of a path is one value, so an
    unrelated zero, a container's size among them, can end up holding the name of a null pointer. A
@@ -36,12 +60,19 @@ let find_from_origin value_origin astate =
   in
   let expr =
     match (value_origin : ValueOrigin.t) with
-    | OnStack {var; addr_hist= v, _} ->
-        (* reading a temporary rewraps its origin as the temporary's own; the load that bound it
-           left the richer origin on the stack *)
-        AbductiveDomain.Stack.find_opt var astate
-        |> Option.filter ~f:(fun origin -> AbstractValue.equal (ValueOrigin.value origin) v)
-        |> Option.bind ~f:of_origin
+    | OnStack {var; addr_hist= v, _} -> (
+        let held_by_ident =
+          match var with LogicalVar ident -> find_held_by ident v astate | ProgramVar _ -> None
+        in
+        match held_by_ident with
+        | Some _ ->
+            held_by_ident
+        | None ->
+            (* reading a temporary rewraps its origin as the temporary's own; the load that bound
+               it left the richer origin on the stack *)
+            AbductiveDomain.Stack.find_opt var astate
+            |> Option.filter ~f:(fun origin -> AbstractValue.equal (ValueOrigin.value origin) v)
+            |> Option.bind ~f:of_origin )
     | InMemory _ | Unknown _ ->
         of_origin value_origin
   in
