@@ -118,6 +118,7 @@ DIRECT_TESTS += \
   cpp_report-block-list-none \
   cpp_sil \
   cpp_siof \
+  cpp_skipped-header-bases \
   cpp_starvation \
   cpp_starvation-20 \
   cpp_starvation-dedup \
