@@ -470,6 +470,52 @@ module Writer = struct
       (String.equal text (jcs S.string_of_export doc ^ "\n"))
 end
 
+let%expect_test "a unit whose target is unknown: its procedures as usual, its record marked" =
+  let open Writer in
+  let tenvs = [("a.c", tenv []); ("b.c", tenv [])] in
+  let procs = [fn "a.c" "k" [("x", StdTyp.int)]; fn "b.c" "u" [("x", StdTyp.int)]] in
+  let target tu =
+    match SourceFile.to_string tu with
+    | "a.c" ->
+        Some
+          (TargetInfo.Known
+             { triple= "x86_64-unknown-linux-gnu"
+             ; compiler= {id= "clang"; version= "18.1.8"}
+             ; macros= [("__x86_64__", Some "1")] } )
+    | _ ->
+        Some (TargetInfo.Unknown "timed out after 60s")
+  in
+  let find pname = List.find procs ~f:(fun p -> Procname.equal p.pname pname) in
+  let src =
+    T.source ~target
+      ~attributes:(fun pname -> Option.bind (find pname) ~f:(fun p -> p.attributes))
+      ~sections:(fun pname ->
+        match find pname with Some {summary= true; sections} -> Some sections | _ -> None )
+      ~tenv:(fun tu -> List.Assoc.find tenvs ~equal:String.equal (SourceFile.to_string tu))
+      ~procdesc:(fun pname ->
+        Option.bind (find pname) ~f:(fun p -> Option.bind p.attributes ~f:p.cfg) )
+      ~unit_procedures:(fun _ -> [])
+      ~int_widths:(fun _ -> None)
+      ()
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error = write ~source:src ~tenvs ~path procs in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      let doc = S.export_of_string (In_channel.read_all path) in
+      F.printf "procedures: %s@\n"
+        (List.map doc.procedures ~f:(fun p -> p.J.id) |> String.concat ~sep:" ") ;
+      List.iter doc.translation_units ~f:(fun u ->
+          F.printf "%s@\n" (jcs S.string_of_translation_unit u) ) ) ;
+  [%expect
+    {|
+    procedures: k u
+    {"file":"a.c","target":{"compiler":{"id":"clang","version":"18.1.8"},"macros":{"__x86_64__":"1"},"triple":"x86_64-unknown-linux-gnu"}}
+    {"file":"b.c","target_unknown":"timed out after 60s"}
+    |}]
+
+
 let%expect_test "the records of a procedure left out do not reach the file" =
   let open Writer in
   let s = c_struct "s" in

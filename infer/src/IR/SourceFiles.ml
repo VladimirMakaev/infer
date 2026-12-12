@@ -129,7 +129,8 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
       | None ->
           Sqlite3.Data.NULL )
     ~target:
-      (* the clang frontend's target facts of the unit (TargetInfo); NULL for other frontends *)
+      (* the clang frontend's target facts of the unit, or why they are unknown (TargetInfo); NULL
+         for other frontends *)
       (serialize_or_empty "target" TargetInfo.SQLite.serialize target ~empty:(fun () -> None) ) ;
   (* The procedures go in only once the file they belong to is recorded. Each of them is
      attributed to this file, so storing them first leaves every one of them without a type

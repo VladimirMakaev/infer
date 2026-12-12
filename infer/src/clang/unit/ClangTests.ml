@@ -138,6 +138,17 @@ let cc1 =
   ; "-emit-obj"
   ; "-main-file-name"
   ; "a.c"
+  ; "-fdebug-compilation-dir=/build/a"
+  ; "-I"
+  ; "include/a"
+  ; "-Iinclude/b"
+  ; "-isystem"
+  ; "sys/a"
+  ; "-Wall"
+  ; "-Wno-unused-parameter"
+  ; "-fcolor-diagnostics"
+  ; "-O2"
+  ; "-std=gnu11"
   ; "-D"
   ; "FOO=1"
   ; "-DBAR"
@@ -157,15 +168,16 @@ let cc1 =
   ; "a.c" ]
 
 
-(* the input, the output, the action, the dependency outputs and the forced include go; the target
-   flags and the language stay *)
+(* the input, the output, the action, the dependency outputs and the forced include go, and so do the
+   flags that cannot change the predefined macros (file name, include paths, warnings, diagnostics,
+   debug paths); the target flags, -O, -std and the language stay *)
 let macro_args_keep_flags _ =
   assert_args
     [ "-cc1"
     ; "-triple"
     ; "aarch64-unknown-linux-android24"
-    ; "-main-file-name"
-    ; "a.c"
+    ; "-O2"
+    ; "-std=gnu11"
     ; "-D"
     ; "FOO=1"
     ; "-DBAR"
@@ -185,8 +197,8 @@ let macro_args_baseline _ =
     [ "-cc1"
     ; "-triple"
     ; "aarch64-unknown-linux-android24"
-    ; "-main-file-name"
-    ; "a.c"
+    ; "-O2"
+    ; "-std=gnu11"
     ; "-x"
     ; "c"
     ; "-E"
@@ -267,11 +279,136 @@ let make_last_flag_wins _ =
     (pp_macros t.macros)
 
 
+let replace ~old ~by args = List.map args ~f:(fun arg -> if String.equal arg old then by else arg)
+
+(* another unit of the same target: another file, output, dependency file, -I set and debug dir *)
+let cc1_other_file =
+  List.map cc1 ~f:(function
+    | "a.c" ->
+        "b.c"
+    | "a.o" ->
+        "b.o"
+    | "a.d" ->
+        "b.d"
+    | "include/a" ->
+        "include/c"
+    | "-fdebug-compilation-dir=/build/a" ->
+        "-fdebug-compilation-dir=/build/b"
+    | arg ->
+        arg )
+
+
+(* the probe key (the probe's own arguments) is the same for units that differ only where the
+   predefined macros cannot, and differs for a flag that can change them *)
+let probe_key _ =
+  let key ~baseline args = String.concat ~sep:" " (ClangCommand.Target.macro_args ~baseline args) in
+  List.iter [false; true] ~f:(fun baseline ->
+      OUnit2.assert_equal ~msg:"another file of the same target" ~printer:Fn.id (key ~baseline cc1)
+        (key ~baseline cc1_other_file) ) ;
+  List.iter
+    [ ("another -D", replace ~old:"FOO=1" ~by:"FOO=2" cc1)
+    ; ( "another triple"
+      , replace ~old:"aarch64-unknown-linux-android24" ~by:"x86_64-unknown-linux-gnu" cc1 )
+    ; ("another -O", replace ~old:"-O2" ~by:"-O0" cc1)
+    ; ("another -std", replace ~old:"-std=gnu11" ~by:"-std=c17" cc1) ]
+    ~f:(fun (msg, other) ->
+      OUnit2.assert_bool msg
+        (not (String.equal (key ~baseline:false cc1) (key ~baseline:false other))) )
+
+
+(* a fake clang for the probe in a fresh directory: it records each run in [dir/runs], then runs
+   [script] *)
+let with_fake_clang ~script f =
+  let dir = IFilename.temp_dir "clang_target" "" in
+  let runs_file = dir ^/ "runs" in
+  let prog = dir ^/ "probe.sh" in
+  Out_channel.write_all prog ~data:("#!/bin/sh\necho run >> " ^ runs_file ^ "\n" ^ script) ;
+  Unix.chmod prog ~perm:0o755 ;
+  let cache_dir = dir ^/ "cache" in
+  Unix.mkdir cache_dir ~perm:0o755 ;
+  let runs () =
+    if ISys.file_exists runs_file then List.length (In_channel.read_lines runs_file) else 0
+  in
+  Exn.protect ~f:(fun () -> f ~prog ~cache_dir ~runs) ~finally:(fun () -> Utils.rmtree dir)
+
+
+let mk_cc1 prog args = ClangCommand.mk ~is_driver:false ClangQuotes.SingleQuotes ~prog ~args
+
+let defines_script =
+  "printf '#define __clang__ 1\\n#define __x86_64__ 1\\n'\n\
+   for a in \"$@\"; do case \"$a\" in -D?*) echo \"#define ${a#-D} 1\" ;; esac; done\n"
+
+
+(* one probe per distinct flag set in a capture: a second unit of the same target runs nothing; a
+   unit with another -D set runs only the with-flags half (the baseline is the same); a unit for
+   another target runs a whole probe *)
+let probe_once_per_flag_set _ =
+  with_fake_clang ~script:defines_script (fun ~prog ~cache_dir ~runs ->
+      let capture args =
+        match ClangCommand.Target.probe ~cache_dir (mk_cc1 prog args) with
+        | TargetInfo.Known _ ->
+            ()
+        | TargetInfo.Unknown why ->
+            OUnit2.assert_failure ("target unknown: " ^ why)
+      in
+      let assert_runs n = OUnit2.assert_equal ~printer:Int.to_string n (runs ()) in
+      capture cc1 ;
+      assert_runs 2 ;
+      capture cc1_other_file ;
+      assert_runs 2 ;
+      capture cc1 ;
+      assert_runs 2 ;
+      capture (replace ~old:"FOO=1" ~by:"FOO=2" cc1) ;
+      assert_runs 3 ;
+      capture (replace ~old:"aarch64-unknown-linux-android24" ~by:"x86_64-unknown-linux-gnu" cc1) ;
+      assert_runs 5 )
+
+
+(* a probe that fails never raises: the target is [Unknown] with the reason (the capture goes on,
+   the export marks the unit), and nothing is cached *)
+let assert_probe_fails ?timeout_s ?(args = cc1) ~script reason =
+  with_fake_clang ~script (fun ~prog ~cache_dir ~runs:_ ->
+      match ClangCommand.Target.probe ~cache_dir ?timeout_s (mk_cc1 prog args) with
+      | TargetInfo.Known _ ->
+          OUnit2.assert_failure ("the target is known; expected unknown: " ^ reason)
+      | TargetInfo.Unknown why ->
+          OUnit2.assert_bool
+            (Printf.sprintf "%S does not name %S" why reason)
+            (String.is_substring why ~substring:reason) ;
+          OUnit2.assert_equal ~msg:"nothing cached" ~printer:(String.concat ~sep:" ") []
+            (Stdlib.Sys.readdir cache_dir |> Array.to_list) )
+
+
+let probe_exit_non_zero _ =
+  assert_probe_fails ~script:"echo '#define __clang__ 1'\nexit 3\n" "exited with code 3"
+
+
+let probe_timeout _ =
+  assert_probe_fails ~timeout_s:0.5 ~script:"exec sleep 30\n" "timed out after 0.5s"
+
+
+let probe_unparsable _ =
+  assert_probe_fails ~script:"echo 'error: unknown argument'\n" "unparsable output" ;
+  assert_probe_fails ~script:"true\n" "unparsable output: no #define line"
+
+
+let probe_no_triple _ =
+  assert_probe_fails ~script:defines_script
+    ~args:(List.filter cc1 ~f:(fun a -> not (String.is_substring a ~substring:"triple")))
+    "has no -triple"
+
+
 let target_tests =
   let open OUnit2 in
   "clang_target"
   >::: [ "macro_args_keep_flags" >:: macro_args_keep_flags
        ; "macro_args_baseline" >:: macro_args_baseline
+       ; "probe_key" >:: probe_key
+       ; "probe_once_per_flag_set" >:: probe_once_per_flag_set
+       ; "probe_exit_non_zero" >:: probe_exit_non_zero
+       ; "probe_timeout" >:: probe_timeout
+       ; "probe_unparsable" >:: probe_unparsable
+       ; "probe_no_triple" >:: probe_no_triple
        ; "parse_defines" >:: parse_defines
        ; "make_diff" >:: make_diff
        ; "make_two_units" >:: make_two_units

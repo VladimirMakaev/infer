@@ -23,7 +23,7 @@ type source =
   ; procdesc: Procname.t -> Procdesc.t option
   ; unit_procedures: SourceFile.t -> Procname.t list
   ; int_widths: SourceFile.t -> IntegerWidths.t option
-  ; target: SourceFile.t -> TargetInfo.t option
+  ; target: SourceFile.t -> TargetInfo.probe option
   ; end_of_unit: unit -> unit  (** nothing the unit read is read again *)
   ; created: string -> unit
         (** called with the file being written, in its staging directory, once it is created and
@@ -617,8 +617,17 @@ let write_document (source : source) ~unexported by_unit oc =
                 ; ("long long", w.longlong_width)
                 ; ("short", w.short_width) ] )
         in
-        let target = Option.map (source.target tu) ~f:target_of in
-        {J.file= SourceFile.to_string tu; int_widths; target} )
+        let target, target_unknown =
+          match source.target tu with
+          | Some (TargetInfo.Known target) ->
+              (Some (target_of target), None)
+          | Some (TargetInfo.Unknown why) ->
+              (* fails closed for replay: no guessed platform, the record says why *)
+              (None, Some why)
+          | None ->
+              (None, None)
+        in
+        {J.file= SourceFile.to_string tu; int_widths; target; target_unknown} )
   in
   let types =
     Hashtbl.data records

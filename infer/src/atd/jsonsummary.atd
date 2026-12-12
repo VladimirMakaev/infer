@@ -53,6 +53,10 @@ type translation_unit = {
     (** bits of "char", "int", "long", "long long", "short", as captured *)
   ?target: target option;
     (** since 1.1: the target the unit was analysed for, as Infer's clang saw it *)
+  ?target_unknown: string option;
+    (** since 1.1: why the unit's target could not be read (then target is absent); the unit's
+        platform branches cannot be resolved, so the unit is unusable for replay. Its analysis is
+        not affected *)
 }
 
 type target = {

@@ -44,11 +44,16 @@ module Target : sig
   val macro_args : baseline:bool -> string list -> string list
   (** the arguments of a [-cc1] command (without the program) that preprocess an empty input with
       the command's flags and print every macro ([-E -dM]): the main input, the output, the action
-      and the files the command would write or force-include are dropped. With [~baseline:true] the
-      [-D] and [-U] flags are dropped too. *)
+      and the files the command would write or force-include are dropped, and so are the flags that
+      cannot change the predefined macros of an empty input (the main file's name, include search
+      paths, diagnostics, debug-info and coverage paths). With [~baseline:true] the [-D] and [-U]
+      flags are dropped too. The program and these arguments are the probe's cache key. *)
 
-  val of_command : t -> TargetInfo.t option
+  val probe : ?cache_dir:string -> ?timeout_s:float -> t -> TargetInfo.probe
   (** the target facts of a normalized [-cc1] command, as Infer's clang sees them: its [-triple],
-      and the macros of [macro_args], each preprocessing run once per distinct flag set in a capture
-      (cached in the results directory). [None], with a warning, when a run fails. *)
+      and the macros of [macro_args]. Each probe runs once per distinct key in a capture, cached in
+      [cache_dir] (default: the results directory's temporary [clang-target]). [Unknown why] when
+      the command has no [-triple] or a probe exits non-zero, is killed, runs over [timeout_s]
+      (default 60) or prints anything but [#define] lines; nothing is cached then. Never raises: the
+      unit is captured and analysed either way. *)
 end
