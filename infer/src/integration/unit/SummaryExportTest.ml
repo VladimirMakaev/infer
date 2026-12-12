@@ -516,6 +516,40 @@ let%expect_test "a unit whose target is unknown: its procedures as usual, its re
     |}]
 
 
+let%expect_test "a unit captured without --summary-export-target: target_unknown, not probed" =
+  let open Writer in
+  let tenvs = [("a.c", tenv [])] in
+  let procs = [fn "a.c" "k" [("x", StdTyp.int)]] in
+  let find pname = List.find procs ~f:(fun p -> Procname.equal p.pname pname) in
+  let src =
+    T.source
+      ~target:(fun _ -> Some (TargetInfo.Unknown TargetInfo.not_probed_at_capture))
+      ~attributes:(fun pname -> Option.bind (find pname) ~f:(fun p -> p.attributes))
+      ~sections:(fun pname ->
+        match find pname with Some {summary= true; sections} -> Some sections | _ -> None )
+      ~tenv:(fun tu -> List.Assoc.find tenvs ~equal:String.equal (SourceFile.to_string tu))
+      ~procdesc:(fun pname ->
+        Option.bind (find pname) ~f:(fun p -> Option.bind p.attributes ~f:p.cfg) )
+      ~unit_procedures:(fun _ -> [])
+      ~int_widths:(fun _ -> None)
+      ()
+  in
+  in_temp_dir (fun dir ->
+      let path = Filename.concat dir "summary-export.json" in
+      let error = write ~source:src ~tenvs ~path procs in
+      ignore [%expect.output] ;
+      print_error ~dir error ;
+      let doc = S.export_of_string (In_channel.read_all path) in
+      F.printf "procedures: %s@\n"
+        (List.map doc.procedures ~f:(fun p -> p.J.id) |> String.concat ~sep:" ") ;
+      List.iter doc.translation_units ~f:(fun u ->
+          F.printf "%s@\n" (jcs S.string_of_translation_unit u) ) ) ;
+  [%expect {|
+    procedures: k
+    {"file":"a.c","target_unknown":"not probed at capture"}
+    |}]
+
+
 let%expect_test "the records of a procedure left out do not reach the file" =
   let open Writer in
   let s = c_struct "s" in

@@ -710,4 +710,11 @@ module Target = struct
         L.(debug Capture Quiet)
           "Target of the unit unknown, its export record is marked so: %s@\n" why ;
         TargetInfo.Unknown why
+
+
+  (* the probe runs only when the capture is asked for it ([--summary-export-target]); otherwise
+     nothing runs and the export marks the unit as not probed *)
+  let at_capture ?cache_dir ?timeout_s ~enabled cmd =
+    if enabled then probe ?cache_dir ?timeout_s cmd
+    else TargetInfo.Unknown TargetInfo.not_probed_at_capture
 end

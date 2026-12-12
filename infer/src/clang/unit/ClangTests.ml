@@ -339,13 +339,32 @@ let defines_script =
    for a in \"$@\"; do case \"$a\" in -D?*) echo \"#define ${a#-D} 1\" ;; esac; done\n"
 
 
+(* by default (no --summary-export-target) a capture runs no probe at all: the fake clang never
+   runs, nothing is cached, and every unit is recorded as not probed *)
+let capture_without_flag_runs_no_probe _ =
+  with_fake_clang ~script:defines_script (fun ~prog ~cache_dir ~runs ->
+      List.iter
+        [ cc1
+        ; cc1_other_file
+        ; replace ~old:"aarch64-unknown-linux-android24" ~by:"x86_64-unknown-linux-gnu" cc1 ]
+        ~f:(fun args ->
+          match ClangCommand.Target.at_capture ~cache_dir ~enabled:false (mk_cc1 prog args) with
+          | TargetInfo.Unknown why ->
+              OUnit2.assert_equal ~printer:Fn.id TargetInfo.not_probed_at_capture why
+          | TargetInfo.Known _ ->
+              OUnit2.assert_failure "a target was probed without --summary-export-target" ) ;
+      OUnit2.assert_equal ~msg:"probe runs" ~printer:Int.to_string 0 (runs ()) ;
+      OUnit2.assert_equal ~msg:"cache files" ~printer:Int.to_string 0
+        (Array.length (Stdlib.Sys.readdir cache_dir)) )
+
+
 (* one probe per distinct flag set in a capture: a second unit of the same target runs nothing; a
    unit with another -D set runs only the with-flags half (the baseline is the same); a unit for
    another target runs a whole probe *)
 let probe_once_per_flag_set _ =
   with_fake_clang ~script:defines_script (fun ~prog ~cache_dir ~runs ->
       let capture args =
-        match ClangCommand.Target.probe ~cache_dir (mk_cc1 prog args) with
+        match ClangCommand.Target.at_capture ~cache_dir ~enabled:true (mk_cc1 prog args) with
         | TargetInfo.Known _ ->
             ()
         | TargetInfo.Unknown why ->
@@ -404,6 +423,7 @@ let target_tests =
   >::: [ "macro_args_keep_flags" >:: macro_args_keep_flags
        ; "macro_args_baseline" >:: macro_args_baseline
        ; "probe_key" >:: probe_key
+       ; "capture_without_flag_runs_no_probe" >:: capture_without_flag_runs_no_probe
        ; "probe_once_per_flag_set" >:: probe_once_per_flag_set
        ; "probe_exit_non_zero" >:: probe_exit_non_zero
        ; "probe_timeout" >:: probe_timeout

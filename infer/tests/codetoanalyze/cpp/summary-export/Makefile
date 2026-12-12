@@ -14,7 +14,9 @@ TESTS_DIR = ../../..
 SOURCES = $(sort $(wildcard *.cpp))
 HEADERS = $(wildcard *.h)
 CLANG_OPTIONS = -x c++ -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -fsigned-char -c
-INFER_OPTIONS = --no-default-checkers --pulse --bufferoverrun --debug-exceptions \
+# --summary-export-target: the capture records each unit's target (translation_units[].target)
+INFER_OPTIONS = --summary-export-target \
+  --no-default-checkers --pulse --bufferoverrun --debug-exceptions \
   --project-root $(TESTS_DIR) --jobs 1
 
 include $(TESTS_DIR)/summary-export.make
