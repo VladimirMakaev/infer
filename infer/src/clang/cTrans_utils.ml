@@ -553,6 +553,14 @@ let dereference_var_sil (exp, typ) sil_loc =
   (sil_instr, Exp.Var id)
 
 
+let is_volatile_lvalue (stmt : Clang_ast_t.stmt) =
+  match Clang_ast_proj.get_expr_tuple stmt with
+  | Some (_, _, {Clang_ast_t.ei_qual_type}) ->
+      ei_qual_type.Clang_ast_t.qt_is_volatile
+  | None ->
+      false
+
+
 let dereference_value_from_result ?(strip_pointer = false) source_range sil_loc trans_result =
   let obj_sil, class_typ = trans_result.return in
   let typ_no_ptr =
@@ -620,8 +628,11 @@ let is_lossy_integral_cast integer_type_widths typ cast_typ =
       false
 
 
-let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
+let cast_operation_of_kind ?objc_bridge_cast_kind ~lvalue_is_volatile integer_type_widths cast_kind
     ((exp, typ) as exp_typ) cast_typ sil_loc =
+  (* the [Load] of an lvalue-to-rvalue conversion is typed with the lvalue's [volatile], which the
+     conversion's own type has lost; the value passed to the parent keeps [cast_typ] *)
+  let load_typ = CType.add_volatile ~volatile:lvalue_is_volatile cast_typ in
   match cast_kind with
   | `NoOp when Typ.is_rvalue_reference cast_typ ->
       ([], (Exp.Cast (cast_typ, exp), cast_typ))
@@ -651,7 +662,7 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
     | _ ->
         (* Takes an LValue and allow it to use it as RValue. *)
         (* So we assign the LValue to a temp and we pass it to the parent.*)
-        let instr, deref_exp = dereference_var_sil (exp, cast_typ) sil_loc in
+        let instr, deref_exp = dereference_var_sil (exp, load_typ) sil_loc in
         ([instr], (deref_exp, cast_typ)) )
   | `LValueToRValueBitCast -> (
     (* The exemption is on the TYPE PRODUCED, not the one consumed: SIL carries a struct around
@@ -663,7 +674,7 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
     | {Typ.desc= Tstruct _} ->
         ([], exp_typ)
     | _ ->
-        let instr, deref_exp = dereference_var_sil (exp, cast_typ) sil_loc in
+        let instr, deref_exp = dereference_var_sil (exp, load_typ) sil_loc in
         ([instr], (deref_exp, cast_typ)) )
   | `NullToPointer | `NullToMemberPointer ->
       (* the operand is a null pointer constant or any expression of type [std::nullptr_t], possibly
@@ -707,8 +718,8 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+let cast_operation ?objc_bridge_cast_kind ?(lvalue_is_volatile = false) integer_type_widths
+    cast_kind ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
     match (cast_kind, cast_typ.Typ.desc) with
     | `IntegralCast, Tint ikind ->
@@ -720,8 +731,8 @@ let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _
   | Some exp ->
       ([], (exp, cast_typ))
   | None ->
-      cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind exp_typ cast_typ
-        sil_loc
+      cast_operation_of_kind ?objc_bridge_cast_kind ~lvalue_is_volatile integer_type_widths
+        cast_kind exp_typ cast_typ sil_loc
 
 
 let trans_assertion_failure sil_loc (context : CContext.t) =

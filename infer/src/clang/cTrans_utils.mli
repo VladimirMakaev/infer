@@ -114,6 +114,10 @@ val is_null_stmt : Clang_ast_t.stmt -> bool
 
 val dereference_var_sil : Exp.t * Typ.t -> Location.t -> Sil.instr * Exp.t
 
+val is_volatile_lvalue : Clang_ast_t.stmt -> bool
+(** whether the expression [stmt] is a volatile-qualified lvalue, typedefs included; see
+    [CType.add_volatile] *)
+
 val dereference_value_from_result :
   ?strip_pointer:bool -> Clang_ast_t.source_range -> Location.t -> trans_result -> trans_result
 (** Given a [trans_result], create a temporary variable with dereferenced value of an expression
@@ -121,12 +125,16 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> ?lvalue_is_volatile:bool
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [lvalue_is_volatile] (default [false]): the operand of an lvalue-to-rvalue conversion is a
+    volatile lvalue. The [Load] that conversion emits is then volatile-qualified, see
+    [CType.add_volatile]. *)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 
