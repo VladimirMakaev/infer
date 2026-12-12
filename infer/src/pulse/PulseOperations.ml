@@ -544,6 +544,62 @@ let eval_integral_cast typ value_origin astate =
           (astate, value_origin) )
 
 
+(** whether [exp] is a local array of the current procedure whose elements have a positive size (C
+    admits empty structs and zero-length arrays as extensions) *)
+let is_local_array_of_sized_elements (exp : Exp.t) =
+  match (exp, PulseContext.proc_desc ()) with
+  | Lvar pvar, Some proc_desc when Language.curr_language_is Clang && Pvar.is_local pvar -> (
+      let name = Pvar.get_name pvar in
+      List.filter (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local} ->
+          Mangled.equal local name )
+      |> function
+      | [] ->
+          false
+      | declarations ->
+          List.for_all declarations ~f:(fun {ProcAttributes.typ} ->
+              match typ.Typ.desc with
+              | Tarray {stride= Some stride} ->
+                  IntLit.lt IntLit.zero stride
+              | _ ->
+                  false ) )
+  | _ ->
+      false
+
+
+(** Order the new element [element] at constant subscript [index] of the array at [array_addr]
+    against element 0, or, when [index] is 0, every element at a constant subscript against it.
+    Offset 0 is the same address whatever the width of the access that created a sibling cell, and
+    an order, unlike an exact distance, stays true in any unit and never equates an element with a
+    pointer computed by arithmetic. *)
+let order_against_element_zero array_addr ~index element astate =
+  let as_integer v =
+    match PulseArithmetic.as_constant_q astate v with
+    | Some q when Z.equal (Q.den q) Z.one ->
+        Some (Q.num q)
+    | _ ->
+        None
+  in
+  match as_integer index with
+  | None ->
+      Sat (Ok astate)
+  | Some c ->
+      let is_ordered_against z = (not (Z.equal z c)) && (Z.equal z Z.zero || Z.equal c Z.zero) in
+      Memory.fold_edges array_addr astate ~init:(Sat (Ok astate))
+        ~f:(fun result (access, (sibling, _)) ->
+          match access with
+          | ArrayAccess (_, sibling_index) -> (
+            match as_integer sibling_index with
+            | Some z when is_ordered_against z ->
+                let** astate = result in
+                let lower, higher = if Z.lt c z then (element, sibling) else (sibling, element) in
+                PulseArithmetic.and_less_than (AbstractValueOperand lower)
+                  (AbstractValueOperand higher) astate
+            | _ ->
+                result )
+          | _ ->
+              result )
+
+
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
     (t * (AbstractValue.t * ValueHistory.t)) PulseOperationResult.t =
   let++ astate, value_origin =
@@ -641,12 +697,22 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         eval_access_to_value_origin path ?volatile_access mode location addr_hist
           (FieldAccess field) astate )
   | Lindex (exp', exp_index) ->
-      let** astate, addr_hist_index = eval path Read location exp_index astate in
-      let+* astate, addr_hist = eval path ?volatile_access Read location exp' astate in
+      let** astate, (index, _) = eval path Read location exp_index astate in
+      let** astate, ((array_addr, _) as addr_hist) =
+        eval path ?volatile_access Read location exp' astate
+      in
+      let access = ArrayAccess (StdTyp.void, index) in
+      let is_new_element = Option.is_none (Memory.find_edge_opt array_addr access astate) in
       (* An array subscript computes an address, not a read or write of the contents. *)
-      eval_access_to_value_origin path ?volatile_access NoAccess location addr_hist
-        (ArrayAccess (StdTyp.void, fst addr_hist_index))
-        astate
+      let=* astate, value_origin =
+        eval_access_to_value_origin path ?volatile_access NoAccess location addr_hist access astate
+      in
+      if is_new_element && is_local_array_of_sized_elements exp' then
+        let++ astate =
+          order_against_element_zero array_addr ~index (ValueOrigin.value value_origin) astate
+        in
+        (astate, value_origin)
+      else Sat (Ok (astate, value_origin))
   | Closure {name; captured_vars} ->
       if Procname.is_cpp_lambda name || Procname.is_objc_block name || Procname.is_swift name then
         let++ astate, v_hist = record_closure astate path location name captured_vars in
