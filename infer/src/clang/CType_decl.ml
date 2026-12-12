@@ -988,6 +988,10 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           sil_typename
         |> ignore ;
         CAst_utils.update_sil_types_map type_ptr sil_desc ;
+        (* the fields of the bases are listed above under the bases' names: add the bases too,
+           which a header not translated adds otherwise only when a translated type names them *)
+        List.iter (get_superclass_decls definition_decl) ~f:(fun base_decl ->
+            ignore (get_record_declaration_type tenv base_decl) ) ;
         sil_desc )
       else (
         (* There is no definition for that struct in whole translation unit.
