@@ -881,6 +881,23 @@ let conjoin_callee_arith callee_path_condition call_state =
   incorporate_new_eqs new_eqs call_state |> raise_if_unsat
 
 
+(* The callee's array elements are matched with the caller's only after [conjoin_callee_arith],
+   which gives their indices a meaning in the caller, so the callee's conditions on an element were
+   recorded on a fresh value that the matching has since found equal to a caller value. Record them
+   again on that caller value, from the path condition [pre_call] the caller had before: otherwise
+   a test on an element against a value that the caller knows to differ from it stays a condition
+   on unknown values, and an issue on that path is latent instead of manifest. Conditions added
+   since [after_callee], while matching the elements, are kept. *)
+let conjoin_callee_conditions_again ~pre_call ~after_callee callee_path_condition call_state =
+  let path_condition =
+    Formula.and_callee_conditions_again ~pre_call ~after_callee
+      ~subst:(raw_map_of_to_caller_subst call_state.subst)
+      call_state.astate.path_condition ~callee:callee_path_condition
+    |> raise_if_unsat
+  in
+  {call_state with astate= AbductiveDomain.set_path_condition path_condition call_state.astate}
+
+
 let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs =
   let subst_ref = ref call_state.subst in
   let f_subst v =
@@ -1010,16 +1027,26 @@ let forget_must_be_initialized_below_unknown_effects call_state =
 
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
+  let callee_path_condition =
+    AbductiveDomain.Summary.get_path_condition call_state.callee_summary
+  in
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
     >>= materialize_pre_for_globals path
-    >>=
+    >>= (fun call_state ->
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
-    conjoin_callee_arith (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
-    >>= materialize_pre_from_array_indices >>| forget_must_be_initialized_below_unknown_effects
+    let pre_call = call_state.astate.path_condition in
+    conjoin_callee_arith callee_path_condition call_state
+    >>= fun call_state ->
+    if List.is_empty call_state.array_indices_to_visit then Ok call_state
+    else
+      let after_callee = call_state.astate.path_condition in
+      materialize_pre_from_array_indices call_state
+      >>| conjoin_callee_conditions_again ~pre_call ~after_callee callee_path_condition )
+    >>| forget_must_be_initialized_below_unknown_effects
     >>| fun call_state -> add_attributes `Pre path call_state.callee_pre.attrs call_state
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;

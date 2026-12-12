@@ -221,6 +221,21 @@ val and_callee_formula :
   -> callee:t
   -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
 
+val and_callee_conditions_again :
+     pre_call:t
+  -> after_callee:t
+  -> subst:(Var.t * 'metadata) Var.Map.t
+  -> t
+  -> callee:t
+  -> t SatUnsat.t
+(** [and_callee_conditions_again ~pre_call ~after_callee ~subst formula ~callee]: [after_callee] is
+    [pre_call] after [and_callee_formula] with [callee], [formula] is what [after_callee] has become
+    since, and [subst] has since mapped more callee values to caller ones. Record the callee's
+    conditions again from [pre_call], each callee value now translated to the representative of its
+    caller value in [formula]; these replace the conditions of [after_callee] in [formula], and the
+    conditions added to [formula] since [after_callee] are kept. Callee values missing from [subst]
+    leave [formula] unchanged. *)
+
 val implies_conditions_up_to :
      subst:Var.t Var.Map.t
   -> t
