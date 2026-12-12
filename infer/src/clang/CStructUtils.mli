@@ -19,7 +19,19 @@ val unrolled_member_array_length : Tenv.t -> Exp.t -> Typ.t -> int option
     of one, [None] otherwise *)
 
 val struct_copy :
-  Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> struct_name:Typ.name -> Sil.instr list
+     ?src_volatile:bool
+  -> ?dst_volatile:bool
+  -> Tenv.t
+  -> Location.t
+  -> Exp.t
+  -> Exp.t
+  -> typ:Typ.t
+  -> struct_name:Typ.name
+  -> Sil.instr list
+(** [struct_copy tenv loc e1 e2 ~typ ~struct_name] copies the struct of type [typ] at [e2] to [e1]
+    member by member. [src_volatile] (resp. [dst_volatile]), default [false]: the object at [e2]
+    (resp. [e1]) is volatile, so the loads (resp. stores) are volatile-qualified, see
+    [CType.add_volatile] *)
 
 val array_copy : Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> Sil.instr list
 (** [array_copy tenv loc e1 e2 ~typ] copies the array of type [typ] at [e2] to [e1], element by
