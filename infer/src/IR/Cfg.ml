@@ -43,8 +43,83 @@ let iter_sorted cfg ~f = get_sorted_procs cfg |> List.iter ~f
 
 let fold_sorted cfg ~init ~f = get_sorted_procs cfg |> List.fold ~init ~f
 
-let store source_file cfg =
+(* [Typ.Name.CFunction] and [Typ.Name.ObjcBlock] are the dynamic types Pulse gives the closure of a
+   C function and of an Objective-C block ([PulseOperations.record_closure], at analysis time): no
+   frontend builds them, so no captured procedure has them, and the Textual round trip does not
+   carry them. [store] counts the captured procedures that have one, in Textual mode only. *)
+let has_closure_type pdesc =
+  let rec in_typ (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct name ->
+        in_name name
+    | Tptr (typ, _) | Tarray {elt= typ} ->
+        in_typ typ
+    | Tfun (Some {params_type; return_type}) ->
+        List.exists params_type ~f:in_typ || in_typ return_type
+    | Tint _ | Tfloat _ | Tvoid | Tfun None | TVar _ ->
+        false
+  and in_name (name : Typ.Name.t) =
+    match name with
+    | CFunction _ | ObjcBlock _ ->
+        true
+    | CppClass {template_spec_info= Template {args}} ->
+        List.exists args ~f:(fun (arg : Typ.template_arg) ->
+            match arg with
+            | TType typ | TStructuralValue {typ} ->
+                in_typ typ
+            | TInt _ | TNull | TNullPtr | TOpaque ->
+                false )
+    | _ ->
+        false
+  in
+  let rec in_exp (exp : Exp.t) =
+    match exp with
+    | Cast (typ, e) ->
+        in_typ typ || in_exp e
+    | Sizeof {typ; dynamic_length} ->
+        in_typ typ || Option.exists dynamic_length ~f:in_exp
+    | Lfield ({exp}, _, typ) ->
+        in_typ typ || in_exp exp
+    | UnOp (_, e, typ) ->
+        Option.exists typ ~f:in_typ || in_exp e
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        in_exp e1 || in_exp e2
+    | Exn e ->
+        in_exp e
+    | Closure {captured_vars} ->
+        List.exists captured_vars ~f:(fun (exp, ({typ} : CapturedVar.t)) ->
+            in_typ typ || in_exp exp )
+    | Var _ | Const _ | Lvar _ ->
+        false
+  in
+  let in_instr (instr : Sil.instr) =
+    match instr with
+    | Load {e; typ} ->
+        in_typ typ || in_exp e
+    | Store {e1; typ; e2} ->
+        in_typ typ || in_exp e1 || in_exp e2
+    | Prune (e, _, _, _) ->
+        in_exp e
+    | Call ((_, typ), e, args, _, _) ->
+        in_typ typ || in_exp e || List.exists args ~f:(fun (e, typ) -> in_typ typ || in_exp e)
+    | Metadata (VariableLifetimeBegins {typ}) ->
+        in_typ typ
+    | Metadata _ ->
+        false
+  in
+  let attrs = Procdesc.get_attributes pdesc in
+  in_typ attrs.ret_type
+  || List.exists attrs.formals ~f:(fun (_, typ, _) -> in_typ typ)
+  || List.exists attrs.locals ~f:(fun ({typ} : ProcAttributes.var_data) -> in_typ typ)
+  || List.exists attrs.captured ~f:(fun ({typ} : CapturedVar.t) -> in_typ typ)
+  || Procdesc.fold_instrs pdesc ~init:false ~f:(fun found _ instr -> found || in_instr instr)
+
+
+let closure_type_procedures_label = "capture_closure_type_procedures"
+
+let store ?(check_closure_types = Config.store_textual) source_file cfg =
   let duplicate_definitions = ref 0 in
+  let closure_type_procedures = ref 0 in
   (* Only one definition per procedure name is kept, so a non-static C/C++ function defined in
      several files of the capture loses all but one of them. Definitions with the same location,
      eg inline functions of a header, are the same code. *)
@@ -59,6 +134,14 @@ let store source_file cfg =
         attributes.loc.file )
   in
   let save_proc pname proc_desc =
+    (* Textual mode only: a closure type in a captured procedure is counted and the procedure is
+       stored as any other; native capture does not walk the procedure *)
+    if check_closure_types && has_closure_type proc_desc then (
+      incr closure_type_procedures ;
+      L.debug Capture Quiet
+        "the captured procedure %a has the type of a C function's or an Objective-C block's \
+         closure (Typ.Name.CFunction, Typ.Name.ObjcBlock), which only Pulse builds@\n"
+        Procname.pp pname ) ;
     let attributes = Procdesc.get_attributes proc_desc in
     let loc = attributes.loc in
     let attributes' =
@@ -77,7 +160,9 @@ let store source_file cfg =
   in
   Procname.Hash.iter save_proc cfg ;
   if !duplicate_definitions > 0 then
-    StatsLogging.log_count ~label:"capture_duplicate_definitions" ~value:!duplicate_definitions
+    StatsLogging.log_count ~label:"capture_duplicate_definitions" ~value:!duplicate_definitions ;
+  if !closure_type_procedures > 0 then
+    StatsLogging.log_count ~label:closure_type_procedures_label ~value:!closure_type_procedures
 
 
 let pp_proc_signatures fmt cfg =

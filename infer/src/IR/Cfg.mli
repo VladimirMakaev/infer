@@ -16,9 +16,20 @@ type t = Procdesc.t Procname.Hash.t
 val get_all_defined_proc_names : t -> Procname.t list
 (** get all the procedure names that are defined in the current file *)
 
-val store : SourceFile.t -> t -> unit
+val has_closure_type : Procdesc.t -> bool
+(** the procedure has the type of a C function's or an Objective-C block's closure
+    ([Typ.Name.CFunction], [Typ.Name.ObjcBlock]) somewhere: only Pulse builds them, so no captured
+    procedure should have one *)
+
+val closure_type_procedures_label : string
+(** the capture stats count ([count.capture_closure_type_procedures]) of the procedures [store]
+    found with a closure type *)
+
+val store : ?check_closure_types:bool -> SourceFile.t -> t -> unit
 (** Save the individual [Procdesc.t] and [ProcAttributes.t] to the database for the procedures in
-    the cfg. *)
+    the cfg. With [check_closure_types] (default: [--store-textual]), each procedure is also checked
+    with [has_closure_type]; one that has a closure type is stored all the same and counted in the
+    capture stats under [closure_type_procedures_label]. *)
 
 (** {2 Functions for manipulating an interprocedural CFG} *)
 
