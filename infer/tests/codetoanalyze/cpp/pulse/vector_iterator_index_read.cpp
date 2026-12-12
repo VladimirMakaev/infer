@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <algorithm>
 #include <vector>
 
 namespace vector_iterator_index_read {
@@ -96,12 +97,11 @@ void scalar_range_for_nonnull_ok() {
 
 // --- struct elements: the field of an element read back through an iterator ---
 //
-// These need the memberwise element transfer as well, which is a separate
-// change: pushing a class object by value leaves the element unwritten, so
-// there is no stored field for any accessor to find. The indexed case is in
-// the list to show the gap is in the write, not in which cell is read.
+// Pushing a trivially copyable object copies its fields into the element, so
+// indexing finds the stored field. An iterator still reads a different cell, as
+// for scalar elements above.
 
-void FN_struct_index_null_bad() {
+void struct_index_null_bad() {
   std::vector<Holder> holders;
   holders.push_back(Holder{nullptr});
   holders[0].target->use();
@@ -122,8 +122,8 @@ void FN_struct_range_for_null_bad() {
   }
 }
 
-// Silent today because the element is unwritten rather than because the value
-// is known non-null; it becomes meaningful once the transfer lands.
+// Silent, but because the iterator reads a different cell rather than because
+// the value is known non-null.
 void struct_range_for_nonnull_ok() {
   Target target;
   std::vector<Holder> holders;
@@ -241,6 +241,50 @@ void FN_index_write_null_then_iterate_bad() {
   targets.push_back(&target);
   targets[0] = nullptr;
   (*targets.begin())->use();
+}
+
+// The same two cells for a record pushed whole: indexing reads the fields push_back stored, and a
+// write through an iterator, begin()'s or a found one, goes to the other cell.
+
+struct KeyedHolder {
+  Target* target;
+  int key;
+};
+
+struct Stamped {
+  int key;
+  int stamp;
+};
+
+void FP_record_iterator_write_then_index_ok() {
+  Target target;
+  std::vector<Holder> holders;
+  holders.push_back(Holder{nullptr});
+  holders.begin()->target = &target;
+  holders[0].target->use();
+}
+
+void FP_record_found_write_then_index_ok(int k) {
+  Target target;
+  std::vector<KeyedHolder> holders;
+  holders.push_back(KeyedHolder{nullptr, k});
+  auto it = std::find_if(holders.begin(), holders.end(),
+                         [k](const KeyedHolder& h) { return h.key == k; });
+  if (it == holders.end()) {
+    return;
+  }
+  it->target = &target;
+  holders[0].target->use();
+}
+
+void FN_record_iterator_write_guard_bad() {
+  std::vector<Stamped> stamps;
+  stamps.push_back(Stamped{0, 0});
+  stamps.begin()->stamp = 5;
+  if (stamps[0].stamp == 5) {
+    int* p = nullptr;
+    *p = 1;
+  }
 }
 
 } // namespace vector_iterator_index_read
