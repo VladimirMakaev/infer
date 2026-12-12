@@ -172,10 +172,14 @@ val record_closure_call :
   -> Timestamp.t
   -> callee:Procname.t option
   -> actuals:AbstractValue.t list
+  -> private_visitor:AbstractValue.t option Lazy.t
   -> has_new_unknown_effect:(AbstractValue.t -> bool)
   -> AbductiveDomain.t
   -> t
   -> t
+(** [private_visitor], forced only for a callee without a body, is the argument that callee merely
+    calls before returning, when that argument's own code leaves its reference captures unobservable
+    afterwards: those captures are used by the call but do not escape through it. *)
 
 val set_locked : t -> t
 

@@ -151,4 +151,213 @@ bool snapshot_direct_ok(const std::vector<Op>& body,
 
 } // namespace unnecessary_copy_visit
 
+#include <functional>
+#include <memory>
+
+// std::visit calls its visitor before returning and keeps no reference to it, so a variable the
+// visitor captures by reference does not escape through the call: a later copy of it that nothing
+// uses afterwards is still unnecessary.
+namespace unnecessary_copy_after_visit {
+
+struct First {};
+struct Second {};
+using Choice = std::variant<First, Second>;
+
+struct State {
+  int kind = 0;
+  std::vector<int> payload;
+};
+
+class Registry {
+ public:
+  // keeps a copy of the owner it is given in a member container
+  std::shared_ptr<State> add(std::shared_ptr<State> state) {
+    if (!state) {
+      return nullptr;
+    }
+    states_.push_back(state);
+    return state;
+  }
+
+  std::shared_ptr<State> add_after_visit_bad(const Choice& choice) {
+    auto state = std::make_shared<State>();
+    std::visit(
+        [&](auto&& alternative) {
+          using T = std::decay_t<decltype(alternative)>;
+          state->kind = std::is_same_v<T, First> ? 1 : 2;
+        },
+        choice);
+    return add(state);
+  }
+
+  std::shared_ptr<State> add_moved_after_visit_ok(const Choice& choice) {
+    auto state = std::make_shared<State>();
+    std::visit(
+        [&](auto&& alternative) {
+          using T = std::decay_t<decltype(alternative)>;
+          state->kind = std::is_same_v<T, First> ? 1 : 2;
+        },
+        choice);
+    return add(std::move(state));
+  }
+
+  // the same copy without any visit is reported too
+  std::shared_ptr<State> add_without_visit_bad() {
+    auto state = std::make_shared<State>();
+    state->kind = 1;
+    return add(state);
+  }
+
+ private:
+  std::vector<std::shared_ptr<State>> states_;
+};
+
+// no body: may keep the callback and call it later
+void keep_callback(const std::function<void()>& callback);
+
+// A callee without a body may keep the callback and run it after the copy, when it would see the
+// moved-from owner: the copy is needed.
+std::shared_ptr<State> copy_after_kept_callback_ok(Registry& registry) {
+  auto state = std::make_shared<State>();
+  keep_callback([&]() { state->kind = 3; });
+  return registry.add(state);
+}
+
+// no body
+void run_kept_callbacks();
+void read_owner(const std::shared_ptr<State>* owner);
+
+// The visitor itself hands a callback capturing the owner to a callee without a body, which may run
+// it after the copy: the copy is needed.
+std::shared_ptr<State> copy_after_visitor_keeps_callback_ok(Registry& registry,
+                                                           const Choice& choice) {
+  auto state = std::make_shared<State>();
+  std::visit([&](auto&&) { keep_callback([&]() { state->kind = 3; }); }, choice);
+  auto result = registry.add(state);
+  run_kept_callbacks();
+  return result;
+}
+
+// The visitor returns the owner's address, which is read after the copy: the copy is needed.
+std::shared_ptr<State> copy_after_visit_returns_alias_ok(Registry& registry,
+                                                        const Choice& choice) {
+  auto state = std::make_shared<State>();
+  auto alias = std::visit([&](auto&&) { return &state; }, choice);
+  auto result = registry.add(state);
+  read_owner(alias);
+  return result;
+}
+
+namespace other {
+struct Choice {};
+// no body, and not std::visit: may keep the callback
+void visit(const std::function<void()>& callback, const Choice& choice);
+} // namespace other
+
+std::shared_ptr<State> copy_after_other_visit_ok(Registry& registry,
+                                                const other::Choice& choice) {
+  auto state = std::make_shared<State>();
+  other::visit([&]() { state->kind = 3; }, choice);
+  auto result = registry.add(state);
+  run_kept_callbacks();
+  return result;
+}
+
+// The visitors below make the owner observable after the visit, each in its own way, so the copy
+// taken after the visit is needed: moving instead would let a later reader see the moved-from owner.
+
+// no bodies
+void check(const std::shared_ptr<State>& owner);
+extern const std::shared_ptr<State>* g_owner;
+void read_global_owner();
+
+struct Holder {
+  const std::shared_ptr<State>* owner = nullptr;
+};
+void read_holder(const Holder& holder);
+
+// stores a callback capturing the owner into a std::function of the caller
+std::shared_ptr<State> copy_after_visitor_stores_callback_ok(Registry& registry,
+                                                            const Choice& choice) {
+  auto state = std::make_shared<State>();
+  std::function<void()> deferred;
+  std::visit([&](auto&&) { deferred = [&]() { check(state); }; }, choice);
+  auto result = registry.add(state);
+  deferred();
+  return result;
+}
+
+// stores the owner's address into a struct of the caller
+std::shared_ptr<State> copy_after_visitor_stores_address_ok(Registry& registry,
+                                                           const Choice& choice) {
+  auto state = std::make_shared<State>();
+  Holder holder;
+  std::visit([&](auto&&) { holder.owner = &state; }, choice);
+  auto result = registry.add(state);
+  read_holder(holder);
+  return result;
+}
+
+class Keeper {
+ public:
+  // stores the owner's address into a member, through the captured [this]
+  std::shared_ptr<State> copy_after_visitor_stores_into_member_ok(Registry& registry,
+                                                                 const Choice& choice) {
+    auto state = std::make_shared<State>();
+    std::visit([&](auto&&) { last_ = &state; }, choice);
+    auto result = registry.add(state);
+    read_last();
+    return result;
+  }
+
+  void read_last() const; // no body
+
+ private:
+  const std::shared_ptr<State>* last_ = nullptr;
+};
+
+// hands the owner's address to a function pointer
+std::shared_ptr<State> copy_after_visitor_calls_function_pointer_ok(
+    Registry& registry, const Choice& choice, void (*keep)(const std::shared_ptr<State>*)) {
+  auto state = std::make_shared<State>();
+  std::visit([&](auto&&) { keep(&state); }, choice);
+  auto result = registry.add(state);
+  run_kept_callbacks();
+  return result;
+}
+
+// stores the owner's address into a global
+std::shared_ptr<State> copy_after_visitor_stores_global_ok(Registry& registry,
+                                                          const Choice& choice) {
+  auto state = std::make_shared<State>();
+  std::visit([&](auto&&) { g_owner = &state; }, choice);
+  auto result = registry.add(state);
+  read_global_owner();
+  return result;
+}
+
+struct Out {
+  const std::shared_ptr<State>** where;
+};
+using Slot = std::variant<Out, First>;
+
+// writes the owner's address through a pointer held by the visited alternative
+std::shared_ptr<State> copy_after_visitor_writes_through_alternative_ok(Registry& registry) {
+  auto state = std::make_shared<State>();
+  const std::shared_ptr<State>* seen = nullptr;
+  Slot slot{Out{&seen}};
+  std::visit(
+      [&](const auto& alternative) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(alternative)>, Out>) {
+          *alternative.where = &state;
+        }
+      },
+      slot);
+  auto result = registry.add(state);
+  read_owner(seen);
+  return result;
+}
+
+} // namespace unnecessary_copy_after_visit
+
 #endif

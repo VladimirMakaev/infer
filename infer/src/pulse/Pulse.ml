@@ -219,6 +219,81 @@ let move_operation_of_copied_type_copies {InterproceduralAnalysis.tenv; analyze_
                       false ) ) ) )
 
 
+(** the free function [std::visit] (not a member [visit], nor another namespace's): it calls its
+    visitor before it returns and does not keep it *)
+let is_std_visit_function (pname : Procname.t) =
+  match pname with
+  | C _ -> (
+    match QualifiedCppName.to_rev_list (Procname.get_qualifiers pname) with
+    | [name; "std"] ->
+        String.equal name "visit" || String.is_prefix name ~prefix:"visit<"
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(** Is [pname] an accessor of a [std::shared_ptr] or [std::unique_ptr] that hands out the managed
+    object: [operator->], [operator*] or [get]? It returns that object, never the address of the
+    owner it is called on, and keeps nothing. *)
+let is_smart_pointer_accessor (pname : Procname.t) =
+  match QualifiedCppName.to_rev_list (Procname.get_qualifiers pname) with
+  | meth :: cls :: "std" :: _ ->
+      (* the class qualifier carries its template arguments, e.g. [shared_ptr<T>] *)
+      let cls = match String.lsplit2 cls ~on:'<' with Some (cls, _) -> cls | None -> cls in
+      List.mem
+        ["shared_ptr"; "__shared_ptr"; "__shared_ptr_access"; "unique_ptr"]
+        cls ~equal:String.equal
+      && List.mem ["operator->"; "operator*"; "get"] meth ~equal:String.equal
+  | _ ->
+      false
+
+
+(** Can the captures by reference of a visitor of type [visitor_typ] stay observable once a call of
+    it returns? Decided from the code of its call operators, on every path rather than on the paths
+    an analysis kept: each must have a body and return nothing (so no reference comes back), make no
+    call other than a smart pointer accessor (so nothing is handed to code that could keep it), and
+    write nothing but scalars (so no address, and no object that could hold one, is stored
+    anywhere). A visitor that writes through its captures, e.g. [state->kind = 1], passes. *)
+let visitor_keeps_captures_private {InterproceduralAnalysis.tenv} (visitor_typ : Typ.t) =
+  let is_scalar (typ : Typ.t) =
+    match typ.desc with Tint _ | Tfloat _ | Tvoid -> true | _ -> false
+  in
+  let instr_keeps_captures (instr : Sil.instr) =
+    match instr with
+    | Load _ | Prune _ | Metadata _ ->
+        true
+    | Store {typ} ->
+        is_scalar typ
+    | Call (_, Const (Cfun callee), _, _, _) ->
+        is_smart_pointer_accessor callee
+    | Call _ ->
+        false
+  in
+  let body_keeps_captures pname =
+    Option.exists (IRAttributes.load pname) ~f:(fun {ProcAttributes.is_defined; ret_type} ->
+        is_defined && Typ.is_void ret_type )
+    && Option.exists (Procdesc.load pname) ~f:(fun proc_desc ->
+        Procdesc.fold_instrs proc_desc ~init:true ~f:(fun keeps _node instr ->
+            keeps && instr_keeps_captures instr ) )
+  in
+  match (Typ.strip_ptr visitor_typ).desc with
+  | Tstruct name -> (
+    match Tenv.lookup tenv name with
+    | Some {Struct.methods} ->
+        let call_operators =
+          List.filter_map methods ~f:(fun ({name= pname} : Struct.tenv_method) ->
+              Option.some_if
+                (String.is_prefix (Procname.get_method pname) ~prefix:"operator()")
+                pname )
+        in
+        (not (List.is_empty call_operators)) && List.for_all call_operators ~f:body_keeps_captures
+    | None ->
+        false )
+  | _ ->
+      false
+
+
 let is_non_deleted_copy (tenv_method : Struct.tenv_method) =
   let pname = tenv_method.name in
   (* TODO: Default is set to true for now because we can't get the attributes of library calls right now. *)
@@ -2683,7 +2758,7 @@ module PulseTransferFunctions = struct
           in
           let astate_n =
             List.fold closure_calls ~init:astate_n
-              ~f:(fun astate_n (astate, callee, actuals, afters) ->
+              ~f:(fun astate_n (astate, callee, actual_values, afters) ->
                 let unknown_effect addr astate =
                   AddressAttributes.find_opt `Post addr astate
                   |> Option.bind ~f:Attributes.get_unknown_effect
@@ -2727,8 +2802,18 @@ module PulseTransferFunctions = struct
                     | _ ->
                         false )
                 in
-                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
-                  ~has_new_unknown_effect astate astate_n )
+                let private_visitor =
+                  lazy
+                    ( match (callee, actual_values, actuals) with
+                    | Some pname, visitor :: _, (_, visitor_typ) :: _
+                      when is_std_visit_function pname
+                           && visitor_keeps_captures_private analysis_data visitor_typ ->
+                        Some visitor
+                    | _ ->
+                        None )
+                in
+                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals:actual_values
+                  ~private_visitor ~has_new_unknown_effect astate astate_n )
           in
           let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
           let astate_n =
