@@ -1208,6 +1208,8 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
+let mask_bound formula v = Formula.mask_bound formula.phi v
+
 let is_manifest ~is_allocated formula =
   Atom.Map.for_all
     (fun atom depth ->

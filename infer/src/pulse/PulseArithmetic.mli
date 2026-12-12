@@ -153,4 +153,7 @@ val absval_of_string : AbductiveDomain.t -> string -> AbductiveDomain.t * Abstra
 
 val as_constant_q : AbductiveDomain.t -> AbstractValue.t -> Q.t option
 
+val mask_bound : AbductiveDomain.t -> AbstractValue.t -> Z.t option
+(** see {!PulseFormula.mask_bound} *)
+
 val as_constant_string : AbductiveDomain.t -> AbstractValue.t -> string option

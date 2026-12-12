@@ -256,6 +256,10 @@ val fold_variables : t -> init:'a -> f:('a -> Var.t -> 'a) -> 'a
 
 val is_non_pointer : t -> Var.t -> bool
 
+val mask_bound : t -> Var.t -> Z.t option
+(** [Some c] when [x] is known to be [y & c] for an integer [c ≥ 0], or [0 | x'] for such an [x'],
+    hence [0 ≤ x ≤ c] *)
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig

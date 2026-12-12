@@ -523,7 +523,9 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
+(** casts of values not known to be constants are the identity, except for a masked value whose
+    bound the arithmetic relies on (see {!PulseArithmetic.mask_bound}) and that the target type may
+    not hold: the cast may change it, so its result is a new value *)
 let eval_integral_cast typ value_origin astate =
   match integral_cast_range typ with
   | None ->
@@ -538,8 +540,12 @@ let eval_integral_cast typ value_origin astate =
             let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
             (astate, ValueOrigin.Unknown (v', hist))
-      | _ ->
-          (astate, value_origin) )
+      | _ -> (
+        match PulseArithmetic.mask_bound astate v with
+        | Some bound when Z.(gt bound upper || gt lower zero) ->
+            (astate, ValueOrigin.Unknown (AbstractValue.mk_fresh (), hist))
+        | _ ->
+            (astate, value_origin) ) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :

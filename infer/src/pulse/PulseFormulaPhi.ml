@@ -1061,6 +1061,37 @@ let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   || Atom.Set.mem (Equal (IsInt (Var repr, Typ.IInt (* ignored *)), Term.one)) atoms
 
 
+(** the first [f t] for the terms [t] that [x] is known to be equal to *)
+let find_map_definition phi x ~f =
+  let x = (get_repr phi x :> Var.t) in
+  Var.Map.find_opt x phi.term_eqs_occurrences
+  |> Option.bind ~f:(fun occurrences ->
+      TermDomainOrRange.Set.to_seq occurrences
+      |> Seq.find_map (fun ((t : Term.t), (domain_or_range : TermDomainOrRange.domain_or_range)) ->
+          match domain_or_range with
+          | (Range | DomainAndRange) when Option.exists (get_term_eq phi t) ~f:(Var.equal x) ->
+              f t
+          | _ ->
+              None ) )
+
+
+(** [Some c] when [x] is known to be [y & c] for an integer [c ≥ 0], or [0 | x'] for such an [x'],
+    hence [0 ≤ x ≤ c] *)
+let mask_bound phi x =
+  let rec aux ~depth x =
+    find_map_definition phi x ~f:(fun (t : Term.t) ->
+        match t with
+        | BitAnd (_, Const c) | BitAnd (Const c, _) ->
+            Term.integer_of_q c |> Option.filter ~f:(fun c -> Z.(geq c zero))
+        | (BitOr (Const zero, Var y) | BitOr (Var y, Const zero)) when Q.is_zero zero && depth < 2
+          ->
+            aux ~depth:(depth + 1) y
+        | _ ->
+            None )
+  in
+  aux ~depth:0 x
+
+
 (** module that breaks invariants more often that the rest, with an interface that is safer to use
 *)
 module Normalizer : sig
@@ -1152,10 +1183,24 @@ end = struct
   (** same as [normalize_linear] but for slack variables, used for inequalities *)
   let normalize_restricted phi l = normalize_linear_ phi phi.tableau l
 
+  (** [term_eqs] are shallow, so [mask & x] does not show that [x = y & bound] may be known: use it
+      for {!Term.mask_clears_bounded}, eg a flag bit tested on a value whose flag bits were cleared
+  *)
+  let clear_masked_bounded phi (t : Term.t) =
+    match t with
+    | BitAnd (Const mask, Var x) | BitAnd (Var x, Const mask) ->
+        if Option.exists (mask_bound phi x) ~f:(fun bound -> Term.mask_clears_bounded ~mask ~bound)
+        then Term.zero
+        else t
+    | _ ->
+        t
+
+
   let normalize_var_const phi t =
     Debug.p "normalize_var_const initial term is %a@\n" (Term.pp Var.pp) t ;
     let t' =
-      Term.subst_variables t ~f:(fun v ->
+      Term.subst_variables t
+        ~f:(fun v ->
           let v_canon = (get_repr phi v :> Var.t) in
           match Var.Map.find_opt v_canon phi.linear_eqs with
           | None -> (
@@ -1172,6 +1217,7 @@ end = struct
                 (* replace vars by constants when available to possibly trigger further
                      simplifications in atoms. This is not actually needed for [term_eqs]. *)
                 QSubst q ) )
+        ~f_post:(fun ~prev:_ () t -> ((), clear_masked_bounded phi t))
       |> Term.simplify_linear
     in
     Debug.p "normalized term is %a@\n" (Term.pp Var.pp) t' ;

@@ -772,6 +772,28 @@ let eval_const_shallow t =
       Sat t'
 
 
+let integer_of_q q = if Q.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None
+
+(** whether [mask & x = 0] for every [x] with [0 ≤ x ≤ bound]: [mask] has no bit below the bit
+    length [k] of [bound]. As [x < 2^k], this also holds when [x] went through a conversion that the
+    analysis does not see, to [bool] or to a narrower unsigned type. *)
+let mask_clears_bounded ~mask ~bound =
+  match integer_of_q mask with
+  | Some mask when Z.(geq bound zero) ->
+      Z.(equal (logand mask (pred (shift_left one (numbits bound)))) zero)
+  | _ ->
+      false
+
+
+(** [mask & (t1 & t2) = 0] for a constant operand [t1] or [t2] *)
+let mask_clears_masked ~mask t1 t2 =
+  match (t1, t2) with
+  | _, Const bound | Const bound, _ ->
+      Option.exists (integer_of_q bound) ~f:(fun bound -> mask_clears_bounded ~mask ~bound)
+  | _ ->
+      false
+
+
 (* defend in depth against exceptions and debug *)
 let simplify_shallow t =
   let exception Undefined in
@@ -874,6 +896,10 @@ let simplify_shallow t =
         | _ ->
             t )
     | BitAnd (t1, t2) when is_zero t1 || is_zero t2 ->
+        zero
+    | (BitAnd (Const mask, BitAnd (t1, t2)) | BitAnd (BitAnd (t1, t2), Const mask))
+      when mask_clears_masked ~mask t1 t2 ->
+        (* [mask & (t & bound) = 0], see [mask_clears_bounded] *)
         zero
     | BitXor (t1, t2) when equal_syntax t1 t2 ->
         zero

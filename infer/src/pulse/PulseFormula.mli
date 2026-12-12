@@ -173,6 +173,11 @@ val as_constant_string : t -> Var.t -> string option
 
 val is_known_non_pointer : t -> Var.t -> bool
 
+val mask_bound : t -> Var.t -> Z.t option
+(** [Some c] when the value is known to be [y & c] for an integer [c ≥ 0] (possibly through
+    [0 | _]), hence between [0] and [c]: a mask applied to it with no bit below the bit length of
+    [c] gives [0] *)
+
 val get_constant_condition_depth : t -> Var.t -> int option
 (** the smallest call depth of the conditions of the form [a·v+b=c] (for constants [a], [b], and
     [c]) if any, i.e. of the conditions that make [v] equal to a constant on their own (see
