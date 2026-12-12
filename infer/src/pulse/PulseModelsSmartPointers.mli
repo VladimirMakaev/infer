@@ -32,6 +32,17 @@ val nullable_return :
     types. [nullable_origin] is attached to the managed pointer on the null result, so that a
     smart-pointer return can be a source for the same rules a raw pointer already is. *)
 
+module UniquePtr : sig
+  val move_constructor :
+       (AbstractValue.t * ValueHistory.t) FuncArg.t
+    -> AbstractValue.t * ValueHistory.t
+    -> desc:string
+    -> model_no_non_disj
+  (** [move_constructor dst src]: [dst] takes [src]'s pointer (and function-pointer deleter) and
+      [src] is left empty. Exposed for container models, for the reason given at
+      [SharedPtr.copy_or_move_constructor]. *)
+end
+
 module SharedPtr : sig
   val assign_count :
        PathContext.t
