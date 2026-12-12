@@ -354,6 +354,9 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | CopySourceReleased
+      (* On a copy variable's address: the named owner of what it copies was released on this
+         path. Intra-procedural, payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -381,6 +384,8 @@ module Attribute = struct
   let copied_return_rank = Variants.copiedreturn.rank
 
   let copy_origin_rank = Variants.sourceoriginofcopy.rank
+
+  let copy_source_released_rank = Variants.copysourcereleased.rank
 
   let cpp_lifetime_begun_rank = Variants.cpplifetimebegun.rank
 
@@ -471,6 +476,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | CopySourceReleased ->
+        F.pp_print_string f "CopySourceReleased"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -635,6 +642,7 @@ module Attribute = struct
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
     | SourceOriginOfCopy _
+    | CopySourceReleased
     | StaticType _
     | StdMoved
     | StdVectorErased _
@@ -695,6 +703,7 @@ module Attribute = struct
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
     | SourceOriginOfCopy _
+    | CopySourceReleased
     | StaticType _
     | StdMoved
     | StdVectorErased _
@@ -715,7 +724,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | SourceOriginOfCopy _ | CopySourceReleased ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -864,7 +873,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | SourceOriginOfCopy _ | CopySourceReleased ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -1022,6 +1031,7 @@ module Attribute = struct
       | MustBeValid _
       | MustNotBeTainted _
       | SourceOriginOfCopy _
+      | CopySourceReleased
       | StaticType _
       | StdMoved
       | StdVectorErased _
@@ -1301,6 +1311,8 @@ module Attributes = struct
   let is_end_of_collection = mem_by_rank Attribute.end_of_collection_rank
 
   let is_std_moved = mem_by_rank Attribute.std_moved_rank
+
+  let is_copy_source_released = mem_by_rank Attribute.copy_source_released_rank
 
   let get_std_vector_capacity =
     get_by_rank Attribute.std_vector_capacity_rank ~dest:(function[@warning "-partial-match"]

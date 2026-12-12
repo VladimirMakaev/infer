@@ -514,16 +514,39 @@ module SharedPtr = struct
        copy of a named owner (a by-value argument, [shared_ptr<T>(owner)]) is different: the named
        owner keeps the object alive after it, so its copies keep their reports. So is an object a
        parameter points to, e.g. [this] owned by the result of [shared_from_this()]: the caller
-       keeps it alive. *)
-    let non_disj =
-      if
-        (not may_be_last_owner) && is_cpp_temporary this_exp
-        && (not (has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate))
-        && not (is_object_of_a_parameter proc_desc ~obj:value_addr astate)
-      then
-        PulseNonDisjunctiveOperations.mark_copies_of_shared_object ~address:value_addr astate
-          non_disj
-      else non_disj
+       keeps it alive. A named owner keeps the object alive only while it owns it, and releasing it,
+       at the end of its scope or by [reset] or assignment, may end the object's lifetime unless a
+       parameter points to it: a copy of the object or of one of its subobjects that this path reads
+       after that point is needed. The copies are marked here, on this path only, and a later read
+       of one on the same path records that it is needed. *)
+    let astate, non_disj =
+      if may_be_last_owner then (astate, non_disj)
+      else if is_cpp_temporary this_exp then
+        if
+          (not (List.is_empty (NonDisjDomain.get_unmodified_copy_vars non_disj)))
+          && (not (has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate))
+          && not (is_object_of_a_parameter proc_desc ~obj:value_addr astate)
+        then
+          ( astate
+          , PulseNonDisjunctiveOperations.mark_copies_of_shared_object ~address:value_addr astate
+              non_disj )
+        else (astate, non_disj)
+      else
+        match
+          PulseNonDisjunctiveOperations.live_copies_of_object_parts ~address:value_addr astate
+            non_disj
+        with
+        | [] ->
+            (astate, non_disj)
+        | copies ->
+            if
+              has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate
+              || is_object_of_a_parameter proc_desc ~obj:value_addr astate
+            then (astate, non_disj)
+            else
+              ( List.fold copies ~init:astate ~f:(fun astate copy_addr ->
+                    AddressAttributes.add_one copy_addr CopySourceReleased astate )
+              , non_disj )
     in
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     (* ref_count greater than one, or positive if it cannot show the last owner: decrement it *)

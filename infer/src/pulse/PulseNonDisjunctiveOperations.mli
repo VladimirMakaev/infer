@@ -51,6 +51,17 @@ val mark_copies_of_shared_object :
     snapshot: the caller's last visible owner of the object is gone, and only owners Pulse cannot
     see keep it alive. *)
 
+val live_copies_of_object_parts :
+  address:AbstractValue.t -> AbductiveDomain.t -> NonDisjDomain.t -> AbstractValue.t list
+(** The addresses of the variables, still alive and not yet destroyed, holding an unmodified copy of
+    the object at [address] or of one of its subobjects, i.e. of something that ends with that
+    object. *)
+
+val mark_copies_read_after_owner_release :
+  Var.t list -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+(** The variables are read now: those whose address carries [CopySourceReleased] on this path hold a
+    copy that is needed, since the object it was taken from may be gone. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 

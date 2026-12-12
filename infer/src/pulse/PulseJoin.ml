@@ -247,6 +247,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
+  (* a release on one side may still be followed by a read of the copy *)
+  | CopySourceReleased
   | StdMoved
   | StdVectorErased _
   | UsedAsBranchCond _
@@ -299,6 +301,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | Initialized, Initialized
   | JavaResourceReleased, JavaResourceReleased
   | StdMoved, StdMoved
+  | CopySourceReleased, CopySourceReleased
   | StdVectorReserve, StdVectorReserve ->
       Some attr1
   | Attribute.StdVectorCapacity capacity1, Attribute.StdVectorCapacity capacity2 ->
