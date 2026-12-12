@@ -40,6 +40,7 @@ let () =
         ; HilExpTests.tests
         ; IListTests.tests
         ; JavaClassNameTests.tests
+        ; KotlincTests.tests
         ; LivenessTests.tests
         ; ProcCfgTests.tests
         ; PulseFormulaOpaqueTests.tests

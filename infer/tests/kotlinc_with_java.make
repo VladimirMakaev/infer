@@ -18,7 +18,8 @@ PROJECT_ROOT ?= $(TESTS_DIR)
 
 JAVAC_FLAGS = -g --release 21
 
-KOTLINC_FLAGS = -nowarn
+# see kotlinc.make
+KOTLINC_FLAGS = -nowarn $${KOTLIN_HOME:+-kotlin-home "$$KOTLIN_HOME"}
 
 infer-out$(TEST_SUFFIX)/report.json: $(JAVA_DEPS) $(JAVA_SOURCES) $(KOTLIN_SOURCES) $(MAKEFILE_LIST)
 	$(QUIET)$(call silent_on_success,Testing infer/java/kotlin in $(TEST_REL_DIR),\

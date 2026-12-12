@@ -14,7 +14,9 @@ include $(TESTS_DIR)/java.make
 
 CLEAN_EXTRA = *.class META-INF
 
-KOTLINC_FLAGS = -nowarn
+# $(KOTLINC) can be a wrapper that gives kotlinc its Kotlin home itself, out of Infer's sight: name
+# the configured home, if any, so that Infer adds the same kotlin-stdlib that kotlinc compiles with.
+KOTLINC_FLAGS = -nowarn $${KOTLIN_HOME:+-kotlin-home "$$KOTLIN_HOME"}
 
 infer-out$(TEST_SUFFIX)/report.json: $(SOURCES) $(MAKEFILE_LIST)
 	$(QUIET)$(call silent_on_success,Testing infer/kotlin in $(TEST_REL_DIR),\

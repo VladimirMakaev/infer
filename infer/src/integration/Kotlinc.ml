@@ -64,32 +64,106 @@ let kotlin_sources_from_args args =
   !source_files
 
 
+let expand_arg_files args =
+  List.concat_map args ~f:(fun arg ->
+      match String.chop_prefix ~prefix:"@" arg with
+      | None ->
+          [arg]
+      | Some arg_file ->
+          In_channel.read_lines arg_file )
+
+
+let strip_quotes = String.strip ~drop:(fun char -> Char.equal char '"')
+
 (* The classpath kotlinc was given. Unlike javac, kotlinc is not run with a flag that reports the
    library classes it loaded, so this is the only way the Java frontend learns where to find
    them; without it every library class becomes a dummy entry with no supertypes. *)
 let kotlin_classpath_from_args args =
   let rec find = function
     | ("-cp" | "-classpath") :: classpath :: _ ->
-        Some (String.strip ~drop:(fun char -> Char.equal char '"') classpath)
+        Some (strip_quotes classpath)
     | _ :: rest ->
         find rest
     | [] ->
         None
   in
-  let expanded =
-    List.concat_map args ~f:(fun arg ->
-        match String.chop_prefix ~prefix:"@" arg with
-        | None ->
-            [arg]
-        | Some arg_file ->
-            In_channel.read_lines arg_file )
+  find (expand_arg_files args)
+
+
+(* The Kotlin distribution a kotlinc launcher belongs to. A distribution's launcher is
+   [<home>/bin/kotlinc] and finds [<home>] from its own location with symbolic links resolved, so
+   a [kotlinc] found on the PATH, or linked from another directory, leads to its distribution. *)
+let distribution_home prog =
+  let is_executable path =
+    PolyVariantEqual.(ISys.is_file path = `Yes)
+    && match Unix.access path ~perm:[X_OK] with () -> true | exception Unix.Unix_error _ -> false
   in
-  find expanded
+  let launcher =
+    if String.mem prog '/' then Some prog
+    else
+      let open IOption.Let_syntax in
+      let* path = Sys.getenv "PATH" in
+      List.find_map (String.split path ~on:':') ~f:(fun dir ->
+          let dir = if String.is_empty dir then Filename.current_dir_name else dir in
+          Option.some_if (is_executable (dir ^/ prog)) (dir ^/ prog) )
+  in
+  Option.bind launcher ~f:(fun launcher ->
+      match Utils.realpath ~warn_on_error:false launcher with
+      | real ->
+          Some (Filename.dirname (Filename.dirname real))
+      | exception Unix.Unix_error _ ->
+          None )
+
+
+let implicit_classpath_from_args ~prog args =
+  let args = expand_arg_files args in
+  let given flag = List.mem args flag ~equal:String.equal in
+  let libraries =
+    (if given "-no-stdlib" then [] else ["kotlin-stdlib.jar"; "kotlin-script-runtime.jar"])
+    @ if given "-no-stdlib" || given "-no-reflect" then [] else ["kotlin-reflect.jar"]
+  in
+  (* kotlinc keeps the last [-kotlin-home] it is given *)
+  let rec explicit_home last = function
+    | "-kotlin-home" :: home :: rest ->
+        explicit_home (Some (strip_quotes home)) rest
+    | arg :: rest ->
+        let home = String.chop_prefix arg ~prefix:"-kotlin-home=" |> Option.map ~f:strip_quotes in
+        explicit_home (Option.first_some home last) rest
+    | [] ->
+        last
+  in
+  let home () =
+    match explicit_home None args with
+    | Some home ->
+        (* relative to the directory kotlinc runs in, which is not where the Java frontend
+           resolves relative classpath entries *)
+        Some (Utils.filename_to_absolute ~root:(Stdlib.Sys.getcwd ()) home)
+    | None ->
+        distribution_home prog
+  in
+  match if List.is_empty libraries then None else home () with
+  | None ->
+      []
+  | Some home ->
+      (* kotlinc only warns about a library its home lacks, and compiles without it *)
+      List.filter_map libraries ~f:(fun library ->
+          let path = home ^/ "lib" ^/ library in
+          Option.some_if (ISys.file_exists path) path )
 
 
 let capture ~prog ~args =
   compile prog args ;
-  if not (InferCommand.equal Config.command Compile) then
+  if not (InferCommand.equal Config.command Compile) then (
     let sources = kotlin_sources_from_args args in
-    let classpath = kotlin_classpath_from_args args in
-    JMain.from_arguments ?classpath Config.javac_classes_out ~sources
+    let implicit = implicit_classpath_from_args ~prog args in
+    L.debug Capture Quiet "kotlinc's own libraries: %a@." (Pp.seq F.pp_print_string) implicit ;
+    (* after the classpath kotlinc was given, so that a library the build names explicitly, such
+       as its own kotlin-stdlib, is the one the Java frontend resolves *)
+    let classpath =
+      match Option.to_list (kotlin_classpath_from_args args) @ implicit with
+      | [] ->
+          None
+      | paths ->
+          Some (String.concat ~sep:(if Sys.win32 then ";" else ":") paths)
+    in
+    JMain.from_arguments ?classpath Config.javac_classes_out ~sources )
