@@ -1708,6 +1708,13 @@ module Vector = struct
     copy ~depth:8 src dst (astate, 64) |> fst
 
 
+  (* what the array of a vector whose iterators are raw pointers records at each [end]: that
+     past-the-end pointer and the size then, for a search over the raw-pointer range
+     ([end_pointer], [Algorithm.pointer_range]) *)
+  let raw_end_field = Fieldname.make PulseOperations.pulse_model_type "__infer_raw_end"
+
+  let raw_size_field = Fieldname.make PulseOperations.pulse_model_type "__infer_raw_size"
+
   (* This is a lower bound, not an exact capacity. Only concrete bounds are retained: symbolic
      growth keeps the existing reserved-vector approximation without adding summary preconditions. *)
   let capacity_lower_bound vector astate =
@@ -2070,7 +2077,9 @@ module Vector = struct
               match (access : Access.t) with
               | FieldAccess field
                 when Fieldname.equal field
-                       GenericArrayBackedCollection.Iterator.vector_positions_field ->
+                       GenericArrayBackedCollection.Iterator.vector_positions_field
+                     || Fieldname.equal field raw_end_field
+                     || Fieldname.equal field raw_size_field ->
                   edges
               | _ ->
                   UnsafeMemory.Edges.add access value edges )
@@ -2342,12 +2351,33 @@ module Vector = struct
 
 
   (* For a container whose iterator is a raw pointer the past-the-end position is the return
-     value itself, so there is no iterator object to point into the way [vector_end] does. *)
+     value itself, so there is no iterator object to point into the way [vector_end] does.
+
+     There is no iterator object to record a search range in, so the array, which [begin] returns,
+     records the past-the-end pointer [end] returns and the size the vector has then, as
+     [vector_end] does in the iterator: a search over the raw-pointer range can then enumerate the
+     elements ([Algorithm]). The past-the-end pointer itself gets no edges: an address with edges
+     is a cell of its own, distinct from the array's, and an empty vector's begin and end are
+     equal. *)
   let end_pointer ~desc vector : model_no_non_disj =
-   fun {path; location; ret= ret_id, _} astate ->
+   fun {path; location; callee_procname; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate, (pointer_addr, pointer_hist) =
+    let<*> astate, ((pointer_addr, pointer_hist) as pointer) =
       GenericArrayBackedCollection.eval_pointer_to_last_element path location vector astate
+    in
+    let<+> astate =
+      if fbvector_with_standard_allocator callee_procname then
+        let* astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+        let+ astate, size =
+          GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+        in
+        let record field value astate =
+          let cell = (AbstractValue.mk_fresh (), pointer_hist) in
+          Memory.add_edge path array (FieldAccess field) cell location astate
+          |> Memory.add_edge path cell Dereference value location
+        in
+        record raw_end_field pointer astate |> record raw_size_field size
+      else Ok astate
     in
     PulseOperations.write_id ret_id (pointer_addr, Hist.add_event event pointer_hist) astate
 
@@ -3622,7 +3652,96 @@ module Algorithm = struct
     else None
 
 
-  let predicate tenv (pred : _ FuncArg.t) _astate =
+  (* The same for a container whose iterators are raw pointers: [first] is the vector's array
+     itself, as its [begin] returns it, and [last] the past-the-end pointer of its [end]; the array
+     records that pointer and the size the vector had then ([Vector.end_pointer]). *)
+  let pointer_range first (last, _) astate =
+    let open IOption.Let_syntax in
+    let* recorded_end, _ = stored Vector.raw_end_field first astate in
+    let* size, _ = stored Vector.raw_size_field first astate in
+    let invalid value =
+      AddressAttributes.find_opt `Post value astate
+      |> Option.bind ~f:Attributes.get_invalid
+      |> Option.is_some
+    in
+    if
+      AbstractValue.equal last recorded_end
+      && AddressAttributes.is_end_of_collection last astate
+      && (not (invalid (fst first)))
+      && not (invalid last)
+    then Some (0, size, last)
+    else None
+
+
+  let int_rank : Typ.ikind -> int option = function
+    | ISChar | IUChar ->
+        Some 1
+    | IShort | IUShort ->
+        Some 2
+    | IInt | IUInt ->
+        Some 3
+    | ILong | IULong ->
+        Some 4
+    | ILongLong | IULongLong ->
+        Some 5
+    | I128 | IU128 ->
+        Some 6
+    | IChar | IBool ->
+        None
+
+
+  (* The predicate has to receive the element itself: through a reference to the element's type,
+     or as an integer of a type that holds all the element's values. Any other parameter converts
+     the element, which the search does not model, and the elements of [std::vector<bool>] are
+     proxies. *)
+  let receives_element ~(element : Typ.t) (formal : Typ.t) =
+    match (element.desc, formal.desc) with
+    | Tint IBool, _ ->
+        false
+    | _, Tptr (referenced, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        Typ.equal_ignore_quals referenced element
+    | Tint element_kind, Tint formal_kind -> (
+        Typ.equal_ikind element_kind formal_kind
+        ||
+        match (int_rank element_kind, int_rank formal_kind) with
+        | Some element_rank, Some formal_rank ->
+            let element_unsigned = Typ.ikind_is_unsigned element_kind in
+            let formal_unsigned = Typ.ikind_is_unsigned formal_kind in
+            (Bool.equal element_unsigned formal_unsigned && formal_rank >= element_rank)
+            || (element_unsigned && (not formal_unsigned) && formal_rank > element_rank)
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  (* the first template argument of a class type, through one pointer or reference *)
+  let template_element (typ : Typ.t) =
+    match (match typ.desc with Tptr (typ, _) -> typ | _ -> typ).Typ.desc with
+    | Tstruct name -> (
+      match Typ.Name.get_template_spec_info name with
+      | Some (Template {args= TType element :: _}) ->
+          Some element
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (* the element type of a vector iterator: [__wrap_iter<T*>] or [__normal_iterator<T*, C>] *)
+  let iterator_element typ =
+    match template_element typ with
+    | Some {Typ.desc= Tptr (element, Pk_pointer)} ->
+        Some element
+    | _ ->
+        None
+
+
+  let pointee (typ : Typ.t) =
+    match typ.desc with Tptr (element, Pk_pointer) -> Some element | _ -> None
+
+
+  let predicate tenv ~element (pred : _ FuncArg.t) _astate =
     let open IOption.Let_syntax in
     let* name =
       match pred.FuncArg.typ.Typ.desc with
@@ -3646,13 +3765,8 @@ module Algorithm = struct
             match IRAttributes.load_formal_types name with
             | [this_typ; element_typ]
               when attrs.ProcAttributes.is_defined
-                   && ( Typ.is_int element_typ
-                      ||
-                      match element_typ.Typ.desc with
-                      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
-                          true
-                      | _ ->
-                          false ) ->
+                   && Option.exists element ~f:(fun element ->
+                       receives_element ~element element_typ ) ->
                 Some (name, this_typ, element_typ)
             | _ ->
                 None )
@@ -3660,27 +3774,113 @@ module Algorithm = struct
     match call_operators with [callee] -> Some callee | _ -> None
 
 
-  let find_if (first : _ FuncArg.t) (last : _ FuncArg.t) (pred : _ FuncArg.t) result : model =
-   fun ({path; location; analysis_data= {tenv} as analysis_data} as model_data) astate non_disj ->
-    let desc = "std::find_if()" in
-    let fallback =
-      lift_model (Iterator.position_in_range ~desc first.arg_payload [result]) model_data
+  (* The search proper, over the elements [start] to [last_index] (excluded): [element_at] is the
+     element at an index, [return_found] and [return_end] build the result. A finish known to be
+     at most two elements away is enumerated; an unknown one is split into an empty range, one or
+     two elements, and the rest, which keeps [fallback]. Callees see symbolic sizes. Keeping the
+     size condition in their precondition lets the caller's size select the applicable result. *)
+  let search ~start ~last_index ~element_at ~return_found ~return_end ~fallback
+      (callee, this_typ, element_typ) (pred : _ FuncArg.t) : model =
+   fun ({path; location; analysis_data} as model_data) astate non_disj ->
+    let rec seek finish index astate non_disj =
+      if index >= finish then return_end model_data astate non_disj
+      else
+        let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+        let astate, index_value = PulseArithmetic.absval_of_int astate (IntLit.of_int index) in
+        let<*> astate, element = element_at index_value astate in
+        let<*> astate, actual =
+          if Typ.is_int element_typ then
+            PulseOperations.eval_access path Read location element Dereference astate
+          else Ok (astate, element)
+        in
+        let predicate_ret = (Ident.create_fresh Ident.kprimed, Typ.mk (Tint IBool)) in
+        match
+          PulseCallOperations.call analysis_data path location callee ~ret:predicate_ret
+            ~actuals:[(pred.arg_payload, this_typ); (actual, element_typ)]
+            ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+        with
+        | results, non_disj, _, `KnownCall ->
+            let holds, fails, stopped =
+              ConditionVariable.split_on_predicate (fst predicate_ret) results
+            in
+            let found, non_disj =
+              NonDisjDomain.bind (holds, non_disj) ~f:(fun holds non_disj ->
+                  bind_sat_result non_disj (Sat holds) (fun astate ->
+                      return_found index element model_data astate non_disj ) )
+            in
+            let not_found, non_disj =
+              NonDisjDomain.bind (fails, non_disj) ~f:(fun fails non_disj ->
+                  bind_sat_result non_disj (Sat fails) (fun astate ->
+                      seek finish (index + 1) astate non_disj ) )
+            in
+            (found @ not_found @ stopped, non_disj)
+        | _ ->
+            fallback model_data astate non_disj
     in
-    match (range first.arg_payload last.arg_payload astate, predicate tenv pred astate) with
-    | Some (start, last_index, end_position), Some (callee, this_typ, element_typ) -> (
+    let prune_end ~negated finish astate =
+      PulseArithmetic.prune_binop ~negated Eq (AbstractValueOperand last_index)
+        (ConstOperand (Cint (IntLit.of_int finish)))
+        astate
+    in
+    let concrete_finish =
+      PulseArithmetic.as_constant_q astate last_index
+      |> Option.bind ~f:(fun finish ->
+          if Z.equal (Q.den finish) Z.one && Z.fits_int (Q.num finish) then
+            Some (Z.to_int (Q.num finish))
+          else None )
+    in
+    match concrete_finish with
+    | Some finish when finish >= start && finish - start <= 2 ->
+        seek finish start astate non_disj
+    | Some _ ->
+        fallback model_data astate non_disj
+    | None ->
+        (* An empty range is one of the cases: without it a caller's empty vector takes the
+           fallback, whose result may be any position, and a lookup that must fail may seem to
+           succeed. *)
+        let endings = [start; start + 1; start + 2] in
+        let results, non_disj =
+          List.fold endings ~init:([], non_disj) ~f:(fun (prior, non_disj) finish ->
+              let results, non_disj =
+                bind_sat_result non_disj (prune_end ~negated:false finish astate) (fun astate ->
+                    seek finish start astate non_disj )
+              in
+              (prior @ results, non_disj) )
+        in
+        let other, non_disj =
+          let ( let<**> ) x f = bind_sat_result non_disj x f in
+          let rec prune_all endings astate =
+            match endings with
+            | [] ->
+                fallback model_data astate non_disj
+            | finish :: endings ->
+                let<**> astate = prune_end ~negated:true finish astate in
+                prune_all endings astate
+          in
+          prune_all endings astate
+        in
+        (results @ other, non_disj)
+
+
+  (* a search over iterator objects, [result] the out-parameter receiving the found iterator *)
+  let find_if_iterators ~desc ~fallback (first : _ FuncArg.t) (last : _ FuncArg.t)
+      (pred : _ FuncArg.t) result : model =
+   fun ({path; location; analysis_data= {tenv}} as model_data) astate non_disj ->
+    let element = iterator_element first.typ in
+    match
+      (range first.arg_payload last.arg_payload astate, predicate tenv ~element pred astate)
+    with
+    | Some (start, last_index, end_position), Some predicate ->
         let event = Hist.call_event path location desc in
-        let return_end astate non_disj =
-          lift_model
-            (fun _ astate ->
+        let return_end =
+          lift_model (fun _ astate ->
               let<+> astate =
                 Iterator.construct path location event ~init:last.arg_payload ~ref:result astate
               in
               astate )
-            model_data astate non_disj
         in
-        let return_found index astate non_disj =
-          lift_model
-            (fun _ astate ->
+        let return_found index _element =
+          lift_model (fun _ astate ->
               let astate, index = PulseArithmetic.absval_of_int astate (IntLit.of_int index) in
               let<*> astate =
                 Iterator.point_into path location event ~collection:first.arg_payload ~iter:result
@@ -3696,84 +3896,247 @@ module Algorithm = struct
                   astate
               | None ->
                   Basic.ok_continue astate )
-            model_data astate non_disj
         in
-        let rec seek finish index astate non_disj =
-          if index >= finish then return_end astate non_disj
-          else
-            let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-            let astate, index_value = PulseArithmetic.absval_of_int astate (IntLit.of_int index) in
-            let<*> astate, element =
-              GenericArrayBackedCollection.element path location first.arg_payload index_value
-                astate
-            in
-            let<*> astate, actual =
-              if Typ.is_int element_typ then
-                PulseOperations.eval_access path Read location element Dereference astate
-              else Ok (astate, element)
-            in
-            let predicate_ret = (Ident.create_fresh Ident.kprimed, Typ.mk (Tint IBool)) in
-            match
-              PulseCallOperations.call analysis_data path location callee ~ret:predicate_ret
-                ~actuals:[(pred.arg_payload, this_typ); (actual, element_typ)]
-                ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
-            with
-            | results, non_disj, _, `KnownCall ->
-                let holds, fails, stopped =
-                  ConditionVariable.split_on_predicate (fst predicate_ret) results
-                in
-                let found, non_disj =
-                  NonDisjDomain.bind (holds, non_disj) ~f:(fun holds non_disj ->
-                      bind_sat_result non_disj (Sat holds) (fun astate ->
-                          return_found index astate non_disj ) )
-                in
-                let not_found, non_disj =
-                  NonDisjDomain.bind (fails, non_disj) ~f:(fun fails non_disj ->
-                      bind_sat_result non_disj (Sat fails) (fun astate ->
-                          seek finish (index + 1) astate non_disj ) )
-                in
-                (found @ not_found @ stopped, non_disj)
-            | _ ->
-                fallback astate non_disj
+        let element_at index astate =
+          GenericArrayBackedCollection.element path location first.arg_payload index astate
         in
-        let prune_end ~negated finish astate =
-          PulseArithmetic.prune_binop ~negated Eq (AbstractValueOperand last_index)
-            (ConstOperand (Cint (IntLit.of_int finish)))
+        search ~start ~last_index ~element_at ~return_found ~return_end ~fallback predicate pred
+          model_data astate non_disj
+    | _ ->
+        fallback model_data astate non_disj
+
+
+  let find_if (first : _ FuncArg.t) last pred result : model =
+    let desc = "std::find_if()" in
+    let fallback = lift_model (Iterator.position_in_range ~desc first.arg_payload [result]) in
+    find_if_iterators ~desc ~fallback first last pred result
+
+
+  (* A search whose iterators are raw pointers into [array], which is what [begin] returns: the
+     result is [array + i] for the element at index [i], the pointer [begin() + i] is, or the
+     past-the-end pointer [end_value]. The elements' contents are read where the vector stores them,
+     at their index; a dereference of the result reads the pointer like any other raw pointer. *)
+  let find_if_pointers_over ~desc ~fallback ~array ~element ~start ~last_index ~end_value
+      (pred : _ FuncArg.t) : model =
+   fun ({path; location; analysis_data= {tenv}; ret= ret_id, _} as model_data) astate non_disj ->
+    match predicate tenv ~element pred astate with
+    | Some predicate ->
+        let event = Hist.call_event path location desc in
+        let return_end =
+          lift_model (fun _ astate ->
+              Basic.ok_continue
+                (PulseOperations.write_id ret_id
+                   (fst end_value, Hist.add_event event (snd end_value))
+                   astate ) )
+        in
+        let return_found index _element =
+          lift_model (fun _ astate ->
+              let<**> astate, found =
+                if Int.equal index 0 then Sat (Ok (astate, fst array))
+                else
+                  PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) PlusPI
+                    (AbstractValueOperand (fst array))
+                    (ConstOperand (Cint (IntLit.of_int index)))
+                    astate
+              in
+              let<++> astate =
+                PulseArithmetic.prune_binop ~negated:true Eq (AbstractValueOperand found)
+                  (AbstractValueOperand (fst end_value))
+                  astate
+              in
+              PulseOperations.write_id ret_id (found, Hist.add_event event (snd array)) astate )
+        in
+        let element_at index astate =
+          GenericArrayBackedCollection.eval_element path location array index astate
+        in
+        search ~start ~last_index ~element_at ~return_found ~return_end ~fallback predicate pred
+          model_data astate non_disj
+    | None ->
+        fallback model_data astate non_disj
+
+
+  (* What a search model does when it cannot enumerate: apply the callee's own summary, as if there
+     were no model. Dispatching the call again would match the model again. *)
+  let apply_summary args : model =
+   fun {analysis_data; path; location; ret; callee_procname; call_flags} astate non_disj ->
+    let actuals = List.map args ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ)) in
+    let formals_opt =
+      Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt ResolvedCall call_flags astate non_disj
+    in
+    (results, non_disj)
+
+
+  (* [first, last) of raw pointers spanning a whole modelled vector ([pointer_range]) *)
+  let find_if_raw_range ~desc ~fallback (first : _ FuncArg.t) (last : _ FuncArg.t) pred : model =
+   fun model_data astate non_disj ->
+    match (pointer_range first.arg_payload last.arg_payload astate, pointee first.typ) with
+    | Some (start, last_index, _), Some element ->
+        find_if_pointers_over ~desc ~fallback ~array:first.arg_payload ~element:(Some element)
+          ~start ~last_index ~end_value:last.arg_payload pred model_data astate non_disj
+    | _ ->
+        fallback model_data astate non_disj
+
+
+  (* [std::find_if] not over vector iterators, which the model above takes: over the raw pointers
+     of a whole [folly::fbvector], the search; anything else, the callee's own summary, as without
+     a model *)
+  let find_if_pointers (args : _ FuncArg.t list) : model =
+    let desc = "std::find_if()" in
+    let fallback = apply_summary args in
+    match args with
+    | [first; last; pred] when Option.is_some (pointee first.FuncArg.typ) ->
+        find_if_raw_range ~desc ~fallback first last pred
+    | _ ->
+        fallback
+
+
+  let named_type names =
+    let open ProcnameDispatcher.TypName in
+    let dispatch =
+      make_dispatcher (List.map names ~f:(fun (ns, name) -> -ns &:: name &::.*--> ()))
+    in
+    fun (typ : Typ.t) ->
+      match (match typ.desc with Tptr (typ, _) -> typ | _ -> typ).Typ.desc with
+      | Tstruct name ->
+          Option.is_some (dispatch () name)
+      | _ ->
+          false
+
+
+  let is_identity = named_type [("std", "identity")]
+
+  let is_vector_iterator = named_type [("std", "__wrap_iter"); ("__gnu_cxx", "__normal_iterator")]
+
+  let is_standard_allocator = named_type [("std", "allocator")]
+
+  (* a container of the given name whose second template argument is [std::allocator] *)
+  let with_standard_allocator names =
+    let is_container = named_type names in
+    fun (typ : Typ.t) ->
+      is_container typ
+      &&
+      match (match typ.desc with Tptr (typ, _) -> typ | _ -> typ).Typ.desc with
+      | Tstruct name -> (
+        match Typ.Name.get_template_spec_info name with
+        | Some (Template {args= [_; TType allocator]}) ->
+            is_standard_allocator allocator
+        | _ ->
+            false )
+      | _ ->
+          false
+
+
+  let is_std_vector = with_standard_allocator [("std", "vector")]
+
+  let is_fbvector = with_standard_allocator [("folly", "fbvector")]
+
+  let is_raw_pointer (typ : Typ.t) = match typ.desc with Tptr (_, Pk_pointer) -> true | _ -> false
+
+  (* [std::ranges::find_if] ([std::ranges::__find_if] in libc++, [std::ranges::__find_if_fn] in
+     libstdc++), whose bodies are not translated: the same search with the identity projection,
+     over a pair of vector iterators or raw pointers, or over a whole [std::vector] or
+     [folly::fbvector]; the callee's summary otherwise. *)
+  let ranges_find_if (args : _ FuncArg.t list) : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    let desc = "std::ranges::find_if()" in
+    let fallback = apply_summary args in
+    match args with
+    | [_this; first; last; pred; proj; result]
+      when is_vector_iterator first.FuncArg.typ && is_identity proj.FuncArg.typ ->
+        find_if_iterators ~desc ~fallback first last pred result.FuncArg.arg_payload model_data
+          astate non_disj
+    | [_this; first; last; pred; proj]
+      when is_raw_pointer first.FuncArg.typ && is_identity proj.FuncArg.typ ->
+        find_if_raw_range ~desc ~fallback first last pred model_data astate non_disj
+    | [_this; vector; pred; proj; result]
+      when is_std_vector vector.FuncArg.typ && is_identity proj.FuncArg.typ
+           (* an rvalue range gives [std::ranges::dangling] instead of an iterator *)
+           && is_vector_iterator result.FuncArg.typ -> (
+        let range_end =
+          let* astate, (size, _) =
+            GenericArrayBackedCollection.to_internal_size_deref path Read location
+              vector.arg_payload astate
+          in
+          let* astate, end_pointer =
+            GenericArrayBackedCollection.eval_pointer_to_last_element path location
+              vector.arg_payload astate
+          in
+          let+ astate, (end_position, _) =
+            PulseOperations.eval_access path NoAccess location end_pointer Dereference astate
+          in
+          (astate, size, end_pointer, end_position)
+        in
+        bind_sat_result non_disj (Sat range_end)
+        @@ fun (astate, size, end_pointer, end_position) ->
+        match
+          predicate model_data.analysis_data.tenv ~element:(template_element vector.typ) pred astate
+        with
+        | None ->
+            fallback model_data astate non_disj
+        | Some predicate ->
+            let event = Hist.call_event path location desc in
+            let result = result.FuncArg.arg_payload in
+            let return_end =
+              lift_model (fun _ astate ->
+                  let<+> astate =
+                    let* astate, (array, array_hist) =
+                      GenericArrayBackedCollection.eval path Read location vector.arg_payload astate
+                    in
+                    let* astate =
+                      PulseOperations.write_deref_field path location ~ref:result
+                        GenericArrayBackedCollection.field
+                        ~obj:(array, Hist.add_event event array_hist)
+                        astate
+                    in
+                    PulseOperations.write_field path location ~ref:result Iterator.internal_pointer
+                      ~obj:end_pointer astate
+                  in
+                  astate )
+            in
+            let return_found index _element =
+              lift_model (fun _ astate ->
+                  let astate, index = PulseArithmetic.absval_of_int astate (IntLit.of_int index) in
+                  let<*> astate =
+                    Iterator.point_into path location event ~collection:vector.arg_payload
+                      ~iter:result ~index astate
+                  in
+                  match position result astate with
+                  | Some (_, (found, _)) ->
+                      let<++> astate =
+                        PulseArithmetic.prune_binop ~negated:true Eq (AbstractValueOperand found)
+                          (AbstractValueOperand end_position) astate
+                      in
+                      astate
+                  | None ->
+                      Basic.ok_continue astate )
+            in
+            let element_at index astate =
+              GenericArrayBackedCollection.element path location vector.arg_payload index astate
+            in
+            search ~start:0 ~last_index:size ~element_at ~return_found ~return_end ~fallback
+              predicate pred model_data astate non_disj )
+    | [_this; vector; pred; proj]
+      when is_fbvector vector.FuncArg.typ && is_identity proj.FuncArg.typ ->
+        let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+        let<*> astate, end_value =
+          GenericArrayBackedCollection.eval_pointer_to_last_element path location vector.arg_payload
             astate
         in
-        let concrete_finish =
-          PulseArithmetic.as_constant_q astate last_index
-          |> Option.bind ~f:(fun finish ->
-              if Z.equal (Q.den finish) Z.one && Z.fits_int (Q.num finish) then
-                Some (Z.to_int (Q.num finish))
-              else None )
+        let<*> astate, (size, _) =
+          GenericArrayBackedCollection.to_internal_size_deref path Read location vector.arg_payload
+            astate
         in
-        match concrete_finish with
-        | Some finish when finish >= start && finish - start <= 2 ->
-            seek finish start astate non_disj
-        | Some _ ->
-            fallback astate non_disj
-        | None ->
-            (* Callees see symbolic sizes. Keep the size condition in their precondition, so
-               the caller's pushed size selects the applicable search result. *)
-            let endings = [start + 1; start + 2] in
-            let results, non_disj =
-              List.fold endings ~init:([], non_disj) ~f:(fun (prior, non_disj) finish ->
-                  let results, non_disj =
-                    bind_sat_result non_disj (prune_end ~negated:false finish astate) (fun astate ->
-                        seek finish start astate non_disj )
-                  in
-                  (prior @ results, non_disj) )
-            in
-            let other, non_disj =
-              let ( let<**> ) x f = bind_sat_result non_disj x f in
-              let<**> astate = prune_end ~negated:true (start + 1) astate in
-              let<**> astate = prune_end ~negated:true (start + 2) astate in
-              fallback astate non_disj
-            in
-            (results @ other, non_disj) )
+        let<*> astate, array =
+          GenericArrayBackedCollection.eval path Read location vector.arg_payload astate
+        in
+        find_if_pointers_over ~desc ~fallback ~array ~element:(template_element vector.typ) ~start:0
+          ~last_index:size ~end_value pred model_data astate non_disj
     | _ ->
-        fallback astate non_disj
+        fallback model_data astate non_disj
 end
 
 (** A [std::span] is a view of a contiguous sequence it does not own. It gets the representation of
@@ -5755,6 +6118,11 @@ let simple_matchers =
     ; -"std" &:: "find_if"
       $ capt_arg_of_typ_exists [-"std" &:: "__wrap_iter"; -"__gnu_cxx" &:: "__normal_iterator"]
       $+ capt_arg $+ capt_arg $+ capt_arg_payload $--> Algorithm.find_if
+    ; -"std" &:: "find_if" &++> Algorithm.find_if_pointers
+      (* the function object of std::ranges::find_if: [__find_if] in libc++, [__find_if_fn] in
+         libstdc++ *)
+    ; -"std" &:: "ranges" &:: "__find_if" &:: "operator()" &++> Algorithm.ranges_find_if
+    ; -"std" &:: "ranges" &:: "__find_if_fn" &:: "operator()" &++> Algorithm.ranges_find_if
     ; -"std" &:: "less" &:: "operator()"
       &--> Basic.nondet ~desc:"std::less::operator()"
       |> with_non_disj
