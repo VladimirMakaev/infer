@@ -14,6 +14,7 @@
   "pulse-model-cheap-copy-type":  "my_proj::CheapToCopy",
   "pulse-model-returns-copy-pattern": "ns::creates_copy",
   "pulse-model-return-nonnull": "Handle::get",
+  "pulse-model-return-nonnull-list": ["folly::small_vector<.*>::Data::heap"],
   "pulse-model-skip-pattern": "skip_model::SkipAll::.*\\|.*SkipSome<.*>::skip_me",
   "pulse-taint-policies": [
     { "short_description": "Simple Test",
