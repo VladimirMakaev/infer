@@ -467,6 +467,54 @@ module Target = struct
     ; "-module-file-deps" ]
 
 
+  (* flags that cannot change the predefined macros of an empty input with no forced include: the
+     main file's name, include search paths, diagnostics, and debug-info and coverage paths. They
+     differ from unit to unit (the file name, a target's -I set) without changing the target, so
+     dropping them lets such units share one probe: with a value ... *)
+  let no_predefines_with_value =
+    [ "-main-file-name"
+    ; "-I"
+    ; "-isystem"
+    ; "-iquote"
+    ; "-idirafter"
+    ; "-internal-isystem"
+    ; "-internal-externc-isystem"
+    ; "-iprefix"
+    ; "-iwithprefix"
+    ; "-iwithprefixbefore"
+    ; "-ivfsoverlay"
+    ; "-fdebug-compilation-dir"
+    ; "-fcoverage-compilation-dir"
+    ; "-dwarf-debug-flags"
+    ; "-split-dwarf-file"
+    ; "-split-dwarf-output"
+    ; "-coverage-notes-file"
+    ; "-coverage-data-file"
+    ; "-ferror-limit"
+    ; "-fmessage-length" ]
+
+
+  (* ... joined to their value, warnings ... *)
+  let no_predefines_prefixes =
+    [ "-I"
+    ; "-isystem"
+    ; "-iquote"
+    ; "-idirafter"
+    ; "-fdebug-compilation-dir="
+    ; "-fcoverage-compilation-dir="
+    ; "-fdebug-prefix-map="
+    ; "-ffile-prefix-map="
+    ; "-fmacro-prefix-map="
+    ; "-fcoverage-prefix-map="
+    ; "-ferror-limit="
+    ; "-fmessage-length="
+    ; "-fdiagnostics-"
+    ; "-W" ]
+
+
+  (* ... or alone *)
+  let no_predefines_alone = ["-w"; "-fcolor-diagnostics"; "-fno-color-diagnostics"]
+
   let is_macro_flag arg =
     String.length arg > 2 && (String.is_prefix arg ~prefix:"-D" || String.is_prefix arg ~prefix:"-U")
 
@@ -487,14 +535,19 @@ module Target = struct
     let rec drop acc = function
       | [] ->
           List.rev acc
-      | flag :: _ :: tl when List.mem dropped_with_value flag ~equal:String.equal ->
+      | flag :: _ :: tl
+        when List.mem dropped_with_value flag ~equal:String.equal
+             || List.mem no_predefines_with_value flag ~equal:String.equal ->
           drop acc tl
       | ("-D" | "-U") :: _ :: tl when baseline ->
           drop acc tl
       | arg :: tl when baseline && is_macro_flag arg ->
           drop acc tl
       | arg :: tl
-        when List.mem dropped_alone arg ~equal:String.equal || String.is_prefix arg ~prefix:"-emit-"
+        when List.mem dropped_alone arg ~equal:String.equal
+             || List.mem no_predefines_alone arg ~equal:String.equal
+             || String.is_prefix arg ~prefix:"-emit-"
+             || List.exists no_predefines_prefixes ~f:(fun prefix -> String.is_prefix arg ~prefix)
         ->
           drop acc tl
       | arg :: tl ->
@@ -503,34 +556,107 @@ module Target = struct
     drop [] without_input @ ["-E"; "-dM"; "/dev/null"]
 
 
-  let cache_dir =
-    lazy
-      (let dir = ResultsDir.get_path Temporary ^/ "clang-target" in
-       Utils.create_dir dir ;
-       dir )
+  exception Probe_failed of string
+
+  let probe_timeout_s = 60.
+
+  let default_cache_dir () =
+    let dir = ResultsDir.get_path Temporary ^/ "clang-target" in
+    Utils.create_dir dir ;
+    dir
 
 
-  (* the [-E -dM] output of [cmd]'s program run with [args], read from the capture's cache when
-     another unit already ran the same flag set *)
-  let defines cmd args =
+  (* run [prog args] and read its standard output within [timeout_s] seconds; [Error why] when it
+     exits non-zero, is killed by a signal or times out (then it is killed) *)
+  let run_probe ~timeout_s prog args =
+    let {IUnix.Process_info.pid; stdin; stdout; stderr} = IUnix.create_process ~prog ~args in
+    Unix.close stdin ;
+    let out = Buffer.create 65536 in
+    let buf = Bytes.create 65536 in
+    let deadline = Unix.gettimeofday () +. timeout_s in
+    let rec read_all fds =
+      if List.is_empty fds then `Done
+      else
+        let left = deadline -. Unix.gettimeofday () in
+        if Float.(left <= 0.) then `Timed_out
+        else
+          let {IUnix.Select_fds.read; _} =
+            IUnix.select ~restart:true ~read:fds ~write:[] ~except:[]
+              ~timeout:(`After (Time_ns.Span.of_sec left))
+              ()
+          in
+          List.fold read ~init:fds ~f:(fun fds fd ->
+              let n = IUnix.read ~pos:0 ~len:(Bytes.length buf) fd ~buf in
+              if Int.equal n 0 then List.filter fds ~f:(fun fd' -> not (phys_equal fd fd'))
+              else (
+                if phys_equal fd stdout then Buffer.add_subbytes out buf ~pos:0 ~len:n ;
+                fds ) )
+          |> read_all
+    in
+    let outcome = read_all [stdout; stderr] in
+    ( match outcome with
+    | `Timed_out -> (
+      try Unix.kill ~pid:(Pid.to_int pid) ~signal:(Signal.to_caml_int Signal.kill)
+      with Unix.Unix_error _ -> () )
+    | `Done ->
+        () ) ;
+    let status = IUnix.waitpid pid in
+    Unix.close stdout ;
+    Unix.close stderr ;
+    match (outcome, status) with
+    | `Timed_out, _ ->
+        Error (Printf.sprintf "timed out after %gs" timeout_s)
+    | `Done, Ok () ->
+        Ok (String.split_lines (Buffer.contents out))
+    | `Done, (Error _ as status) ->
+        Error (IUnix.Exit_or_signal.to_string_hum status)
+
+
+  (* [-E -dM] prints only [#define] lines, and always some: anything else is not a macro list *)
+  let check_defines lines =
+    match List.filter lines ~f:(fun line -> not (String.is_empty (String.strip line))) with
+    | [] ->
+        Error "unparsable output: no #define line"
+    | lines -> (
+      match List.find lines ~f:(fun line -> not (String.is_prefix line ~prefix:"#define ")) with
+      | Some line ->
+          Error (Printf.sprintf "unparsable output: %S is not a #define line" line)
+      | None ->
+          Ok lines )
+
+
+  (* the [-E -dM] output of [cmd]'s program run with [args]. The cache key is the exact probe:
+     the program and every argument it runs with, so units with the same flag set run it once per
+     capture (concurrent capture processes share the files). [Error why] when the probe fails;
+     nothing is cached then. *)
+  let defines ~cache_dir ~timeout_s cmd args =
     let key =
       String.concat ~sep:"\000" (get_exec cmd :: args)
       |> Stdlib.Digest.string |> Stdlib.Digest.to_hex
     in
-    let cached = Lazy.force cache_dir ^/ key in
-    if ISys.file_exists cached then Some (In_channel.read_lines cached)
+    let cached = cache_dir ^/ key in
+    if ISys.file_exists cached then Ok (In_channel.read_lines cached)
     else
       let run = with_args cmd args in
-      match Utils.with_process_in (command_to_run run) In_channel.input_lines with
-      | lines, Ok () ->
+      let probe =
+        match to_unescaped_args run with
+        | prog :: args ->
+            run_probe ~timeout_s prog args
+        | [] ->
+            Error "empty command"
+      in
+      match Result.bind probe ~f:check_defines with
+      | Ok lines ->
           (* written to a temporary file and renamed, so a unit captured concurrently reads all of
              it or none *)
           Utils.with_intermediate_temp_file_out cached ~f:(fun oc ->
               Out_channel.output_lines oc lines ) ;
-          Some lines
-      | _, Error _ ->
-          L.external_warning "Could not read the predefined macros of: %a@\n" pp run ;
-          None
+          Ok lines
+      | Error why ->
+          (* the command goes to the log only: the reason reaches the export, which must not carry the
+             command's paths *)
+          L.external_warning "Target probe failed (%s): %a@\n" why pp run ;
+          Error why
 
 
   (* the names of the command's -U flags, separate or joined *)
@@ -548,25 +674,40 @@ module Target = struct
     go [] args
 
 
-  let of_command cmd =
+  let of_command ~cache_dir ~timeout_s cmd =
     let args = List.tl (get_orig_argv cmd) |> Option.value ~default:[] in
     let triple =
       List.find_mapi args ~f:(fun i arg ->
           if String.equal arg "-triple" then List.nth args (i + 1) else None )
     in
-    match triple with
-    | None ->
-        None
-    | Some triple -> (
-      match
-        (defines cmd (macro_args ~baseline:false args), defines cmd (macro_args ~baseline:true args))
-      with
-      | Some defined, Some baseline ->
-          Some
-            (TargetInfo.make ~triple
-               ~defined:(TargetInfo.parse_defines defined)
-               ~baseline:(TargetInfo.parse_defines baseline)
-               ~undefined_by_command_line:(undefined_names args) )
-      | _ ->
-          None )
+    let triple =
+      match triple with
+      | Some triple ->
+          triple
+      | None ->
+          raise (Probe_failed "the -cc1 command has no -triple")
+    in
+    let defines args =
+      match defines ~cache_dir ~timeout_s cmd args with
+      | Ok lines ->
+          TargetInfo.parse_defines lines
+      | Error why ->
+          raise (Probe_failed why)
+    in
+    let defined = defines (macro_args ~baseline:false args) in
+    let baseline = defines (macro_args ~baseline:true args) in
+    TargetInfo.make ~triple ~defined ~baseline ~undefined_by_command_line:(undefined_names args)
+
+
+  (* a unit whose target cannot be read is captured and analysed exactly as any other: only its
+     export record says the target is unknown, and why *)
+  let probe ?cache_dir ?(timeout_s = probe_timeout_s) cmd =
+    let cache_dir = match cache_dir with Some dir -> dir | None -> default_cache_dir () in
+    match of_command ~cache_dir ~timeout_s cmd with
+    | target ->
+        TargetInfo.Known target
+    | exception Probe_failed why ->
+        L.(debug Capture Quiet)
+          "Target of the unit unknown, its export record is marked so: %s@\n" why ;
+        TargetInfo.Unknown why
 end

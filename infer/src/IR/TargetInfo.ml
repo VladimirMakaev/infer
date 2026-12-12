@@ -116,8 +116,10 @@ let make ~triple ~defined ~baseline ~undefined_by_command_line =
   {triple; compiler= {id= "clang"; version}; macros}
 
 
+type probe = Known of t | Unknown of string [@@deriving compare, equal]
+
 module SQLite = SqliteUtils.MarshalledNullableDataNOTForComparison (struct
-  type nonrec t = t
+  type t = probe
 end)
 
 let load =

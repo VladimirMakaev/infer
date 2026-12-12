@@ -18,7 +18,7 @@ type translation_unit_context =
   ; source_file: SourceFile.t
   ; integer_type_widths: IntegerWidths.t
   ; is_objc_arc_on: bool
-  ; target: TargetInfo.t option }
+  ; target: TargetInfo.probe option }
 
 type decl_trans_context = [`DeclTraversal | `Translation | `CppLambdaExprTranslation]
 

@@ -40,8 +40,13 @@ val make :
     name of [undefined_by_command_line] (the command's [-U] names) that [defined] does not define
     (the last flag wins) *)
 
-val load : SourceFile.t -> t option
+(** what the capture learnt of a unit's target: the facts, or why they could not be read (the probe
+    failed, timed out or printed something else than macros). An unknown target changes nothing in
+    the analysis; the summary export marks the unit's record as unusable for replay. *)
+type probe = Known of t | Unknown of string [@@deriving compare, equal]
+
+val load : SourceFile.t -> probe option
 
 module SQLite : sig
-  val serialize : t option -> Sqlite3.Data.t
+  val serialize : probe option -> Sqlite3.Data.t
 end
