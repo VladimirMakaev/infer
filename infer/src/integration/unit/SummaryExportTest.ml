@@ -1126,3 +1126,75 @@ let%expect_test "the writer, end to end" =
     the file is the JCS of its document and a newline: true
     files: summary-export.json
     |}]
+
+
+(* capture.db's source_files column of the unit's target changed its [Marshal]ed type with the
+   unknown-target follow-up ([TargetInfo.t option] -> [TargetInfo.probe option]); it is renamed
+   [target_v2], so that an infer-out of an older build fails the format check every reader goes
+   through instead of being read with the new type. The fixture is the [results_dir_format] of an
+   infer-out made by the previous frontier build, verbatim from its [.infer_runstate.json]. *)
+let results_dir_format_before_target_v2 =
+  "db_filename: infer-out/results.db\ndb_schema: "
+  ^ {old|
+      CREATE TABLE IF NOT EXISTS procedures
+        ( proc_uid TEXT PRIMARY KEY NOT NULL
+        , proc_attributes BLOB NOT NULL
+        , cfg BLOB
+        , callees BLOB NOT NULL
+        )
+    ;
+
+      CREATE TABLE IF NOT EXISTS source_files
+        ( source_file TEXT PRIMARY KEY
+        , type_environment BLOB NOT NULL
+        , integer_type_widths BLOB
+        , procedure_names BLOB NOT NULL
+        , freshly_captured INT NOT NULL
+        , textual TEXT
+        , target BLOB )
+    ;
+
+      CREATE TABLE IF NOT EXISTS specs
+        ( proc_uid TEXT PRIMARY KEY NOT NULL
+        , proc_name BLOB NOT NULL
+        , report_summary BLOB NOT NULL
+        , summary_metadata BLOB
+        , AnnotMap BLOB, BufferOverrunAnalysis BLOB, BufferOverrunChecker BLOB, ConfigImpactAnalysis BLOB, Cost BLOB, DisjunctiveDemo BLOB, StaticConstructorStallChecker BLOB, LabResourceLeaks BLOB, LithoRequiredProps BLOB, Pulse BLOB, Purity BLOB, RacerD BLOB, ScopeLeakage BLOB, SIOF BLOB, Lineage BLOB, LineageShape BLOB, Starvation BLOB
+        )
+    ;
+
+      CREATE TABLE IF NOT EXISTS issue_logs
+        ( checker STRING NOT NULL
+        , source_file TEXT NOT NULL
+        , issue_log BLOB NOT NULL
+        , PRIMARY KEY (checker, source_file)
+        )
+    |old}
+
+
+let%expect_test "an infer-out of a build before target_v2 is refused, not read" =
+  let verdict found =
+    match ResultsDir.RunState.check_format ~found with
+    | Ok () ->
+        "read"
+    | Error msg ->
+        "refused: " ^ List.hd_exn (String.split_lines msg)
+  in
+  F.printf "previous build's infer-out: %s@\n" (verdict results_dir_format_before_target_v2) ;
+  F.printf "the previous schema has [target BLOB]: %b@\n"
+    (String.is_substring results_dir_format_before_target_v2 ~substring:", target BLOB )") ;
+  F.printf "this build's schema has [target_v2 BLOB]: %b@\n"
+    (String.is_substring Database.schema_hum ~substring:", target_v2 BLOB )") ;
+  let this_format =
+    Printf.sprintf "db_filename: %s\ndb_schema: %s"
+      (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
+      Database.schema_hum
+  in
+  F.printf "this build's infer-out: %s@\n" (verdict this_format) ;
+  [%expect
+    {|
+    previous build's infer-out: refused: Incompatible formats: found
+    the previous schema has [target BLOB]: true
+    this build's schema has [target_v2 BLOB]: true
+    this build's infer-out: read
+    |}]

@@ -25,7 +25,11 @@ let procedures_schema prefix =
 
 
 let source_files_schema prefix =
-  (* [Marshal]ed values must never be used as keys. [source_file] has a custom serialiser *)
+  (* [Marshal]ed values must never be used as keys. [source_file] has a custom serialiser.
+     [target_v2] holds a [Marshal]ed [TargetInfo.probe option]. It was [target], holding a
+     [TargetInfo.t option]; renaming the column changes [schema_hum], so a results directory of
+     an older build fails the format check (ResultsDir) instead of being read with the new type. A
+     column whose [Marshal]ed type changes gets a new name. *)
   Printf.sprintf
     {|
       CREATE TABLE IF NOT EXISTS %ssource_files
@@ -35,7 +39,7 @@ let source_files_schema prefix =
         , procedure_names BLOB NOT NULL
         , freshly_captured INT NOT NULL
         , textual TEXT
-        , target BLOB )
+        , target_v2 BLOB )
     |}
     prefix
 

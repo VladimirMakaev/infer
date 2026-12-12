@@ -31,6 +31,17 @@ module RunState = struct
         Runstate_j.string_of_t !state |> Out_channel.output_string oc )
 
 
+  (* a results directory written with another format (another database schema) is refused: it is
+     never read *)
+  let check_format ~found =
+    let expected = state0.Runstate_t.results_dir_format in
+    if String.equal found expected then Ok ()
+    else
+      Error
+        (Printf.sprintf "Incompatible formats: found\n  %s\n\nbut expected this format:\n  %s\n\n"
+           found expected )
+
+
   let load_and_validate () =
     let error msg =
       Printf.ksprintf
@@ -48,13 +59,13 @@ module RunState = struct
       error "save state not found: '%s' does not exist" state_file_path
     else
       match Atdgen_runtime.Util.Json.from_file Runstate_j.read_t state_file_path with
-      | {Runstate_t.results_dir_format} as loaded_state
-        when String.equal !state.Runstate_t.results_dir_format results_dir_format ->
-          state := loaded_state ;
-          Ok ()
-      | {Runstate_t.results_dir_format} ->
-          error "Incompatible formats: found\n  %s\n\nbut expected this format:\n  %s\n\n"
-            results_dir_format !state.Runstate_t.results_dir_format
+      | {Runstate_t.results_dir_format} as loaded_state -> (
+        match check_format ~found:results_dir_format with
+        | Ok () ->
+            state := loaded_state ;
+            Ok ()
+        | Error msg ->
+            error "%s" msg )
       | exception e ->
           error "could not read the save state '%s': %s" state_file_path (Exn.to_string e)
 

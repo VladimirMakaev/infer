@@ -138,7 +138,7 @@ module Implementation : DBWriterS.S = struct
            ~stmt:
              {|
               INSERT OR REPLACE INTO memdb.source_files
-              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target
+              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2
               FROM attached.source_files
             |}
     in

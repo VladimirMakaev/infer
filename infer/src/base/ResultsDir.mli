@@ -13,6 +13,11 @@ module RunState : sig
 
   val current_run : unit -> string
   (** the date of the current run, also in its worker processes *)
+
+  val check_format : found:string -> (unit, string) result
+  (** the format check of an existing results directory: [Ok] when [found], the format its run state
+      records, is this build's (the database schema), else the "Incompatible formats" error; such a
+      directory is never read *)
 end
 
 val get_path : ResultsDirEntryName.id -> string

@@ -125,7 +125,7 @@ end)
 let load =
   let load_statement =
     Database.register_statement CaptureDatabase
-      "SELECT target FROM source_files WHERE source_file = :k AND target IS NOT NULL"
+      "SELECT target_v2 FROM source_files WHERE source_file = :k AND target_v2 IS NOT NULL"
   in
   fun source ->
     Database.with_registered_statement load_statement ~f:(fun db load_stmt ->
