@@ -65,6 +65,80 @@ void volatile_array_write_ok() {
   bank[2] = 3;
 }
 
+// Reads. A read converts the lvalue to a value, which drops the qualifier from the expression's
+// type, so the access must take `volatile` from the lvalue itself.
+unsigned volatile_scalar_read_ok() {
+  return *reinterpret_cast<volatile unsigned*>(0x60000004u);
+}
+
+unsigned volatile_pointer_read_ok() {
+  volatile unsigned* p = reinterpret_cast<volatile unsigned*>(0x60000004u);
+  return *p;
+}
+
+unsigned volatile_array_read_ok() {
+  volatile unsigned* bank = reinterpret_cast<volatile unsigned*>(0x60000200u);
+  return bank[2];
+}
+
+void volatile_poll_ok() {
+  volatile unsigned* p = reinterpret_cast<volatile unsigned*>(0x60000004u);
+  while ((*p & 1u) == 0) {
+  }
+}
+
+unsigned const_volatile_read_ok() {
+  return *reinterpret_cast<const volatile unsigned*>(0x60000004u);
+}
+
+typedef volatile unsigned reg32_t;
+
+unsigned volatile_typedef_read_ok() { return *reinterpret_cast<reg32_t*>(0x60000004u); }
+
+// a volatile object whose fields are not declared volatile: the qualifier comes from the object
+unsigned volatile_object_read_ok() {
+  volatile PlainRegs* r = reinterpret_cast<volatile PlainRegs*>(0x60000000u);
+  return r->status;
+}
+
+void volatile_object_write_ok() {
+  volatile PlainRegs* r = reinterpret_cast<volatile PlainRegs*>(0x60000000u);
+  r->ctrl = 1;
+}
+
+// a postfix increment is a value, not an lvalue, so its type has no qualifier either
+void volatile_post_increment_ok() {
+  volatile unsigned* p = reinterpret_cast<volatile unsigned*>(0x60000004u);
+  (*p)++;
+}
+
+unsigned volatile_reference_read_ok() {
+  volatile unsigned& reg = *reinterpret_cast<volatile unsigned*>(0x60000004u);
+  return reg;
+}
+
+// a register reached by an offset from a register base
+unsigned volatile_base_plus_offset_read_ok() {
+  volatile unsigned* base = reinterpret_cast<volatile unsigned*>(0x60000000u);
+  return *(base + 1);
+}
+
+// a zero index or offset does not make a register address null: the register access is excused
+// and the null dereference after it is reported
+int volatile_zero_index_then_null_bad() {
+  volatile int* reg = reinterpret_cast<volatile int*>(0x60000000u);
+  int index = 0;
+  *(reg + index) = 1;
+  int* q = nullptr;
+  return *q;
+}
+
+void volatile_register_from_zero_offset_ok() {
+  unsigned long offset = 0;
+  volatile int* reg = reinterpret_cast<volatile int*>(0x60000000ul + offset);
+  *reg = 1;
+}
+
 // ---------------- controls that MUST keep reporting ----------------
 
 // the same overlay WITHOUT volatile: not a register, still reported
@@ -76,6 +150,12 @@ unsigned nonvolatile_struct_read_bad() {
 void nonvolatile_struct_write_bad() {
   PlainRegs* r = reinterpret_cast<PlainRegs*>(0x60000000u);
   r->ctrl = 1;
+}
+
+// the scalar read of the same address WITHOUT volatile
+unsigned nonvolatile_scalar_read_bad() {
+  unsigned* p = reinterpret_cast<unsigned*>(0x60000004u);
+  return *p;
 }
 
 // a plain small constant address, no volatile anywhere
@@ -107,6 +187,23 @@ void volatile_struct_null_store_bad() {
   r->ctrl = 1;
 }
 
+// and through a null volatile object
+unsigned volatile_object_null_read_bad() {
+  volatile PlainRegs* r = nullptr;
+  return r->status;
+}
+
+// an offset from a null volatile pointer is not a register address
+unsigned volatile_null_plus_offset_read_bad() {
+  volatile unsigned* p = nullptr;
+  return *(p + 1);
+}
+
+void volatile_null_plus_offset_write_bad() {
+  volatile unsigned* p = nullptr;
+  *(p + 1) = 1;
+}
+
 // ---------------- the documented, owner-accepted cost of option O1 ----------------
 
 // A volatile write at a tiny address looks like a bug, but with no magnitude gate `volatile`
@@ -117,20 +214,6 @@ void volatile_struct_null_store_bad() {
 // back, so the magnitude of the address is not evidence either way and only `volatile` is.
 void FN_volatile_small_constant_bad() {
   *reinterpret_cast<volatile int*>(4) = 1;
-}
-
-// ---------------- the remaining gap: a volatile READ through a bare pointer ----------------
-
-// C++ strips cv-qualifiers from the prvalue of a non-class lvalue-to-rvalue conversion, so the
-// SIL `Load` type of a volatile read is unqualified -- `n$0=*1610612740:unsigned int`. For a
-// field the qualifier is recovered from the field's declared type in the type environment, but a
-// dereference of a bare pointer keeps no pointer type in SIL at all, so there is nothing left to
-// read the volatility from. Writes are unaffected: a `Store`'s type is the lvalue's own type and
-// still says `unsigned int volatile`, which is why `volatile_scalar_write_ok` above is silent.
-// Fixing this needs the clang frontend to carry the lvalue type on `Load`, which is a wider
-// change than option O1 and is not attempted here.
-unsigned FP_volatile_scalar_read_ok() {
-  return *reinterpret_cast<volatile unsigned*>(0x60000004u);
 }
 
 } // namespace constant_address_volatile

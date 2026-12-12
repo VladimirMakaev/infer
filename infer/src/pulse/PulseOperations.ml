@@ -54,15 +54,20 @@ let null_invalidation_of_history history (invalidation : Invalidation.t) =
    Only a NON-ZERO constant is excused. [ConstantDereference IntLit.zero] is a null dereference,
    which is a bug through a volatile pointer just as much as through any other, so it keeps
    reporting. The test is applied to the invalidation AFTER [null_invalidation_of_history], so a
-   constant that is really a null arriving through this value cannot slip through either. *)
-let is_volatile_excused_constant history volatile_access (invalidation : Invalidation.t) =
+   constant that is really a null arriving through this value cannot slip through either. Nor is a
+   non-zero constant computed by pointer arithmetic from a null BASE excused: [*(p + 1)] with [p]
+   null is an offset from a null pointer, not the address of a register. Only the base of the
+   arithmetic counts, followed through intermediate pointer computations: an integer offset or
+   index that happens to be zero, as in [reg + 0], leaves a register address a register address. *)
+let is_volatile_excused_constant astate address history volatile_access
+    (invalidation : Invalidation.t) =
   volatile_access
-  &&
-  match null_invalidation_of_history history invalidation with
-  | ConstantDereference i ->
-      not (IntLit.iszero i)
-  | _ ->
-      false
+  && ( match null_invalidation_of_history history invalidation with
+    | ConstantDereference i ->
+        not (IntLit.iszero i)
+    | _ ->
+        false )
+  && not (AbductiveDomain.is_derived_from_null astate address)
 
 
 let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = false) access_mode
@@ -81,7 +86,7 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
         AddressAttributes.check_valid path ?must_be_valid_reason access_trace address astate
       with
       | Error (invalidation, _)
-        when is_volatile_excused_constant history volatile_access invalidation ->
+        when is_volatile_excused_constant astate address history volatile_access invalidation ->
           (* volatile access to a constant address: an MMIO register, not a bug. [Result.Ok], not
              [Ok]: in this file the latter resolves to [PulseResult.Ok]. *)
           Result.Ok astate

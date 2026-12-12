@@ -3690,6 +3690,11 @@ let is_derived_from_another_address astate v =
   not (is_known_equal astate v (derivation_root astate v))
 
 
+let is_derived_from_null astate v =
+  Option.is_some (AddressAttributes.get_derived_from v astate)
+  && Formula.is_known_zero astate.path_condition (derivation_root astate v)
+
+
 let is_read_from_pre_cell astate (v, hist) =
   (* the result of an unknown call is a fresh value, but its history carries the cell ids of the
      actuals *)

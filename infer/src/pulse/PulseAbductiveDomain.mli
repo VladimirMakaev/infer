@@ -429,6 +429,10 @@ val is_local : Var.t -> t -> bool
 val is_known_equal : t -> AbstractValue.t -> AbstractValue.t -> bool
 (** the state already proves that the two values are equal *)
 
+val is_derived_from_null : t -> AbstractValue.t -> bool
+(** whether [v] was computed by pointer arithmetic, possibly in several steps, from a base address
+    that the state proves null. Only the base of the arithmetic counts, not its integer operands. *)
+
 val is_derived_from_another_address : t -> AbstractValue.t -> bool
 (** whether [v] was computed by pointer arithmetic from a base address that is not [v] itself, and
     so names a location inside whatever object that base points into. A round trip that adds an

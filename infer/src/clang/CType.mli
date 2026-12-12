@@ -11,6 +11,14 @@ open! IStd
 
 val add_pointer_to_typ : Typ.t -> Typ.t
 
+val add_volatile : volatile:bool -> Typ.t -> Typ.t
+(** [typ], volatile-qualified if [volatile] holds. This is the type for a [Load] or [Store] that
+    accesses a volatile lvalue: the frontend types such an instruction with the type of the
+    expression it translates, and that type has lost the qualifier in four cases. An
+    lvalue-to-rvalue conversion strips it in C and C++. In C, an assignment, a compound assignment
+    or [++]/[--] has the unqualified type of its operand. A C++ postfix [++]/[--] is a prvalue. A
+    struct copy accesses the fields with their declared types. *)
+
 val objc_classname_of_type : Typ.t -> Typ.Name.t
 
 val objc_classname_of_desc : Typ.desc -> Typ.Name.t

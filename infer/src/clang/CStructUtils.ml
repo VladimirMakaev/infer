@@ -82,36 +82,50 @@ let unrolled_member_array_length tenv exp typ =
   if Option.is_some (member_class_name exp) then unrolled_copy_length tenv ~dest:exp typ else None
 
 
-let rec copy tenv ~unroll loc e1 e2 (typ : Typ.t) rev_acc =
+(* [src_volatile] and [dst_volatile]: the object read from, resp. written to, is volatile, which
+   its members' declared types do not say; each side's loads, resp. stores, carry it on their own *)
+let rec copy tenv ~unroll ~src_volatile ~dst_volatile loc e1 e2 (typ : Typ.t) rev_acc =
+  (* a member or element declared volatile is volatile in both objects, and so is all of it *)
+  let src_volatile = src_volatile || Typ.is_volatile typ.quals in
+  let dst_volatile = dst_volatile || Typ.is_volatile typ.quals in
   let copy_whole rev_acc =
     let id = Ident.create_fresh Ident.knormal in
-    Sil.Store {e1; typ; e2= Exp.Var id; loc} :: Sil.Load {id; e= e2; typ; loc} :: rev_acc
+    Sil.Store {e1; typ= CType.add_volatile ~volatile:dst_volatile typ; e2= Exp.Var id; loc}
+    :: Sil.Load {id; e= e2; typ= CType.add_volatile ~volatile:src_volatile typ; loc}
+    :: rev_acc
   in
   match (typ.desc, unrolled_array_length typ) with
   | Tstruct ((CStruct _ | CUnion _ | CppClass _) as struct_name), _ ->
-      copy_fields tenv ~unroll loc e1 e2 typ struct_name rev_acc
+      copy_fields tenv ~unroll ~src_volatile ~dst_volatile loc e1 e2 typ struct_name rev_acc
   | Tarray {elt}, Some length when unroll ->
       (* copying an array as a whole does not copy its elements, which are separate from it, but
          some analyses, such as bufferoverrun, model arrays as a whole *)
       List.fold (List.init length ~f:Fn.id) ~init:(copy_whole rev_acc) ~f:(fun rev_acc i ->
           let mk_index e = Exp.Lindex (e, Exp.int (IntLit.of_int i)) in
-          copy tenv ~unroll loc (mk_index e1) (mk_index e2) elt rev_acc )
+          copy tenv ~unroll ~src_volatile ~dst_volatile loc (mk_index e1) (mk_index e2) elt rev_acc )
   | _ ->
       copy_whole rev_acc
 
 
-and copy_fields tenv ~unroll loc e1 e2 typ struct_name rev_acc =
+and copy_fields tenv ~unroll ~src_volatile ~dst_volatile loc e1 e2 typ struct_name rev_acc =
   let {Struct.fields} = Option.value_exn (Tenv.lookup tenv struct_name) in
   List.fold fields ~init:rev_acc ~f:(fun rev_acc {Struct.name= field_name; typ= field_typ} ->
       let mk_field e = Exp.Lfield ({exp= e; is_implicit= false}, field_name, typ) in
-      copy tenv ~unroll loc (mk_field e1) (mk_field e2) field_typ rev_acc )
+      copy tenv ~unroll ~src_volatile ~dst_volatile loc (mk_field e1) (mk_field e2) field_typ
+        rev_acc )
 
 
-let struct_copy tenv loc e1 e2 ~typ ~struct_name =
+let struct_copy ?(src_volatile = false) ?(dst_volatile = false) tenv loc e1 e2 ~typ ~struct_name =
   if Exp.equal e1 e2 then []
-  else copy_fields tenv ~unroll:(is_copy_unrolled tenv typ) loc e1 e2 typ struct_name [] |> List.rev
+  else
+    copy_fields tenv ~unroll:(is_copy_unrolled tenv typ) ~src_volatile ~dst_volatile loc e1 e2 typ
+      struct_name []
+    |> List.rev
 
 
 let array_copy tenv loc e1 e2 ~typ =
   if Exp.equal e1 e2 then []
-  else copy tenv ~unroll:(is_copy_unrolled tenv typ) loc e1 e2 typ [] |> List.rev
+  else
+    copy tenv ~unroll:(is_copy_unrolled tenv typ) ~src_volatile:false ~dst_volatile:false loc e1 e2
+      typ []
+    |> List.rev

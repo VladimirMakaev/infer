@@ -2350,12 +2350,10 @@ module PulseTransferFunctions = struct
       instr
 
 
-  (* Is the lvalue accessed by a [Load] or a [Store] volatile-qualified? A [Store]'s type is the
-     lvalue's own type and carries the qualifier, but C++ strips cv-qualifiers from the prvalue of
-     a non-class lvalue-to-rvalue conversion, so a [Load]'s type never does: for a field access the
-     qualifier is recovered from the field's declared type instead. A dereference of a bare
-     volatile pointer keeps no pointer type at all in SIL, so there is nothing left to recover it
-     from -- see FP_volatile_scalar_read_ok in the tests. *)
+  (* Is the lvalue accessed by a [Load] or a [Store] volatile-qualified? The clang frontend puts the
+     accessed lvalue's [volatile] on the instruction's type (see [CType.add_volatile]); a
+     field declared volatile is also recognised from its declared type, for frontends that do
+     not. *)
   let rec accessed_lvalue_is_volatile tenv (typ : Typ.t) (exp : Exp.t) =
     Typ.is_volatile typ.quals
     ||
