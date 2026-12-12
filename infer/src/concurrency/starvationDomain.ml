@@ -713,6 +713,8 @@ module LockState : sig
       one; only for deciding whether a class's destructor is the releasing half of a scoped guard *)
 
   val get_unlocked : t -> Lock.t list
+
+  val held_count : Lock.t -> t -> int
 end = struct
   (* abstraction limit for lock counts *)
   let max_lock_depth_allowed = 5
@@ -776,6 +778,11 @@ end = struct
 
 
   let get_unlocked {unlocked} = UnlockedMap.bindings unlocked |> List.map ~f:fst
+
+  let held_count lock {held} =
+    HeldMap.find_opt lock held
+    |> Option.value_map ~default:0 ~f:(fun (count : LockCount.t) -> (count :> int))
+
 
   let pp fmt {held; unlocked; may_unlocked; acquisitions} =
     F.fprintf fmt "{@[map= %a;@;unlocked= %a;@;may_unlocked= %a;@;acquisitions= %a@]}" HeldMap.pp
@@ -1246,6 +1253,7 @@ module Attribute = struct
     | Nothing
     | ThreadGuard
     | FutureDoneGuard of HilExp.AccessExpression.t
+    | GuardOwnsLock of HilExp.t
     | FutureDoneState of bool
     | Runnable of Procname.t
     | LazyCoroutine of Procname.t * HilExp.t list
@@ -1270,6 +1278,8 @@ module Attribute = struct
         F.pp_print_string fmt "ThreadGuard"
     | FutureDoneGuard exp ->
         F.fprintf fmt "FutureDoneGuard(%a)" HilExp.AccessExpression.pp exp
+    | GuardOwnsLock guard ->
+        F.fprintf fmt "GuardOwnsLock(%a)" HilExp.pp guard
     | FutureDoneState state ->
         F.fprintf fmt "FutureDoneState(%b)" state
     | LazyCoroutine (coroproc, _) ->
@@ -1320,11 +1330,16 @@ end
 
 module ScheduledWorkDomain = AbstractDomain.FiniteSet (ScheduledWorkItem)
 module IgnoreBlockingCalls = AbstractDomain.BooleanOr
+module GuardSet = AbstractDomain.InvertedSet (HilExp)
+module Pruned = AbstractDomain.BooleanOr
 
 type t =
   { ignore_blocking_calls: IgnoreBlockingCalls.t
   ; guard_map: GuardToLockMap.t
   ; reverse_guard_map: GuardToLockMap.t
+  ; owned_by_guard: GuardSet.t
+  ; definite_owners: GuardSet.t
+  ; tested_unowned: GuardSet.t
   ; lock_state: LockState.t
   ; critical_pairs: NullLocsCriticalPairs.t
   ; attributes: AttributeDomain.t
@@ -1334,13 +1349,26 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; pruned: Pruned.t }
 [@@deriving abstract_domain]
+
+(* a pruned state is unreachable: the bottom of the order *)
+let join lhs rhs = if lhs.pruned then rhs else if rhs.pruned then lhs else join lhs rhs
+
+let widen ~prev ~next ~num_iters =
+  if prev.pruned then next else if next.pruned then prev else widen ~prev ~next ~num_iters
+
+
+let leq ~lhs ~rhs = lhs.pruned || ((not rhs.pruned) && leq ~lhs ~rhs)
 
 let initial =
   { ignore_blocking_calls= false
   ; guard_map= GuardToLockMap.empty
   ; reverse_guard_map= GuardToLockMap.empty
+  ; owned_by_guard= GuardSet.empty
+  ; definite_owners= GuardSet.empty
+  ; tested_unowned= GuardSet.empty
   ; lock_state= LockState.top
   ; critical_pairs= NullLocsCriticalPairs.empty
   ; attributes= AttributeDomain.empty
@@ -1350,12 +1378,17 @@ let initial =
   ; field_aliases= FieldAliases.top
   ; null_locs= NullLocs.empty
   ; lazily_initalized= LazilyInitialized.empty
-  ; return_alias= ReturnAliasDomain.bottom }
+  ; return_alias= ReturnAliasDomain.bottom
+  ; pruned= false }
 
 
 let pp fmt astate =
   F.fprintf fmt
     "{@[guard_map= %a;@;\
+     owned_by_guard= %a;@;\
+     definite_owners= %a;@;\
+     pruned= %b;@;\
+     tested_unowned= %a;@;\
      lock_state= %a;@;\
      critical_pairs= %a;@;\
      attributes= %a;@;\
@@ -1367,11 +1400,12 @@ let pp fmt astate =
      lazily_initialized= %a\n\
      return_alias= %a\n\
     \     @]}"
-    GuardToLockMap.pp astate.guard_map LockState.pp astate.lock_state NullLocsCriticalPairs.pp
-    astate.critical_pairs AttributeDomain.pp astate.attributes ThreadDomain.pp astate.thread
-    ScheduledWorkDomain.pp astate.scheduled_work VarDomain.pp astate.var_state FieldAliases.pp
-    astate.field_aliases NullLocs.pp astate.null_locs LazilyInitialized.pp astate.lazily_initalized
-    ReturnAliasDomain.pp astate.return_alias
+    GuardToLockMap.pp astate.guard_map GuardSet.pp astate.owned_by_guard GuardSet.pp
+    astate.definite_owners astate.pruned GuardSet.pp astate.tested_unowned LockState.pp
+    astate.lock_state NullLocsCriticalPairs.pp astate.critical_pairs AttributeDomain.pp
+    astate.attributes ThreadDomain.pp astate.thread ScheduledWorkDomain.pp astate.scheduled_work
+    VarDomain.pp astate.var_state FieldAliases.pp astate.field_aliases NullLocs.pp astate.null_locs
+    LazilyInitialized.pp astate.lazily_initalized ReturnAliasDomain.pp astate.return_alias
 
 
 let add_critical_pair ~tenv_opt lock_state null_locs event ~loc acc =
@@ -1491,8 +1525,36 @@ let release ({lock_state} as astate) locks =
     lock_state= List.fold locks ~init:lock_state ~f:(fun acc l -> LockState.release l acc) }
 
 
+(* [guard] takes its single lock while no other acquisition of it is counted, so the count of that
+   lock is the guard's own acquisition until something else changes it *)
+let acquires_alone astate locks =
+  match locks with
+  | [lock] ->
+      Int.equal 0 (LockState.held_count lock astate.lock_state)
+  | _ ->
+      false
+
+
+(* the guard's own acquisition is the only one counted for its lock; it also definitely owns it,
+   having just taken it *)
+let set_owned_by_guard astate guard ~owned =
+  let update set = if owned then GuardSet.add guard set else GuardSet.remove guard set in
+  { astate with
+    owned_by_guard= update astate.owned_by_guard
+  ; definite_owners= update astate.definite_owners }
+
+
+let forget_guard astate guard =
+  { astate with
+    owned_by_guard= GuardSet.remove guard astate.owned_by_guard
+  ; definite_owners= GuardSet.remove guard astate.definite_owners
+  ; tested_unowned= GuardSet.remove guard astate.tested_unowned }
+
+
 let add_guard ~acquire_now ~procname ~loc tenv astate guard locks =
+  let owned = acquire_now && acquires_alone astate locks in
   let astate = {astate with guard_map= GuardToLockMap.add_guard ~guard ~locks astate.guard_map} in
+  let astate = set_owned_by_guard (forget_guard astate guard) guard ~owned in
   if acquire_now then acquire ~tenv astate ~procname ~loc locks else astate
 
 
@@ -1500,13 +1562,14 @@ let remove_guard astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
       let locks = FlatLocks.get locks_opt |> Option.value ~default:[] in
-      let astate = release astate locks in
+      let astate = release (forget_guard astate guard) locks in
       {astate with guard_map= GuardToLockMap.remove_guard astate.guard_map guard} )
 
 
 (* a moved-from guard owns nothing, so the entry moves rather than being copied; the locks
    themselves stay held, the object holding them is simply another one *)
 let transfer_guard astate ~guard ~from =
+  let astate = forget_guard (forget_guard astate from) guard in
   GuardToLockMap.find_opt from astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks ->
       { astate with
@@ -1550,13 +1613,59 @@ let get_guard_lock astate guard =
 let unlock_guard astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
-      FlatLocks.get locks_opt |> Option.value ~default:[] |> release astate )
+      FlatLocks.get locks_opt |> Option.value ~default:[] |> release (forget_guard astate guard) )
 
 
 let lock_guard ~procname ~loc tenv astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
-      FlatLocks.get locks_opt |> Option.value ~default:[] |> acquire ~tenv astate ~procname ~loc )
+      match FlatLocks.get locks_opt |> Option.value ~default:[] with
+      | [lock]
+        when GuardSet.mem guard astate.tested_unowned
+             && GuardSet.mem guard astate.owned_by_guard
+             && Int.equal 1 (LockState.held_count lock astate.lock_state) ->
+          (* The guard was just found not to own its lock, and the one counted acquisition of that
+             lock is the guard's own: [lock()] takes it back rather than taking it a second time. *)
+          let astate = acquire ~tenv (release astate [lock]) ~procname ~loc [lock] in
+          {astate with definite_owners= GuardSet.add guard astate.definite_owners}
+      | locks ->
+          let owned = acquires_alone astate locks in
+          set_owned_by_guard (acquire ~tenv astate ~procname ~loc locks) guard ~owned )
+
+
+(* A guard that definitely owns its lock cannot be found not to own it: that branch is pruned. *)
+let note_guard_test_failed astate guard =
+  if GuardSet.mem guard astate.definite_owners then {astate with pruned= true}
+  else {astate with tested_unowned= GuardSet.add guard astate.tested_unowned}
+
+
+let has_guard_facts astate =
+  not
+    ( GuardSet.is_empty astate.owned_by_guard
+    && GuardSet.is_empty astate.definite_owners
+    && GuardSet.is_empty astate.tested_unowned )
+
+
+let after_call ~before ~keep ~passed astate =
+  let count_of (state : t) guard =
+    get_guard_lock state guard
+    |> Option.map ~f:(fun lock -> LockState.held_count lock state.lock_state)
+  in
+  let unchanged facts guard =
+    (not (GuardSet.mem guard facts))
+    || Option.equal Int.equal (count_of before guard) (count_of astate guard)
+  in
+  let owned_by_guard =
+    GuardSet.filter
+      (fun guard -> keep guard && unchanged before.owned_by_guard guard)
+      astate.owned_by_guard
+  in
+  let definite_owners =
+    GuardSet.filter
+      (fun guard -> keep guard && (not (passed guard)) && unchanged before.definite_owners guard)
+      astate.definite_owners
+  in
+  {astate with owned_by_guard; definite_owners; tested_unowned= GuardSet.empty}
 
 
 let schedule_work loc thread_constraint astate procname =

@@ -19,7 +19,8 @@ type analysis_data =
   { interproc: StarvationDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; escaped_formals: Var.Set.t Lazy.t
-  ; restoring_guard_formals: Var.Set.t Lazy.t }
+  ; restoring_guard_formals: Var.Set.t Lazy.t
+  ; escaping_locals: Pvar.Set.t Lazy.t }
 
 let get_escaped_formals proc_desc =
   let formals = Procdesc.get_pvar_formals proc_desc in
@@ -73,6 +74,104 @@ let get_escaped_formals proc_desc =
           List.fold args ~init:escaped ~f:(fun escaped (arg, _) -> add_formals escaped arg)
       | _ ->
           escaped )
+
+
+let unique_lock_modelled_methods =
+  QualifiedCppName.Match.of_fuzzy_qual_names
+    [ "std::unique_lock::lock"
+    ; "std::unique_lock::unlock"
+    ; "std::unique_lock::owns_lock"
+    ; "std::unique_lock::operator_bool" ]
+
+
+let is_unique_lock_modelled_method callee =
+  QualifiedCppName.Match.match_qualifiers unique_lock_modelled_methods
+    (Procname.get_qualifiers callee)
+
+
+let is_std callee =
+  match QualifiedCppName.to_list (Procname.get_qualifiers callee) with
+  | "std" :: _ ->
+      true
+  | _ ->
+      false
+
+
+(** The callee does nothing with the guard it receives as its [index]th argument but lock, unlock
+    and test it, directly or through callees that pass this check too, [depth] calls down at most.
+    Whatever else it could do (swap, move, release it, keep its address) could change what the guard
+    owns or which lock it is bound to. *)
+let rec only_locks_guard_formal ~depth callee index =
+  depth > 0
+  && (not (is_std callee))
+  &&
+  match Procdesc.load callee with
+  | None ->
+      false
+  | Some pdesc -> (
+    match List.nth (Procdesc.get_pvar_formals pdesc) index with
+    | None ->
+        false
+    | Some (formal, _) ->
+        let ids =
+          Procdesc.fold_instrs pdesc ~init:Ident.Set.empty ~f:(fun ids _ (instr : Sil.instr) ->
+              match instr with
+              | Load {id; e= Lvar pvar} when Pvar.equal pvar formal ->
+                  Ident.Set.add id ids
+              | _ ->
+                  ids )
+        in
+        let mentions exp =
+          Sequence.exists (Exp.free_vars exp) ~f:(fun id -> Ident.Set.mem id ids)
+          || Sequence.exists (Exp.program_vars exp) ~f:(Pvar.equal formal)
+        in
+        let is_guard (exp : Exp.t) = match exp with Var id -> Ident.Set.mem id ids | _ -> false in
+        Procdesc.fold_instrs pdesc ~init:true ~f:(fun ok _ (instr : Sil.instr) ->
+            ok
+            &&
+            match instr with
+            | Load _ | Metadata _ ->
+                (* reading through the guard, as the frontend does before calling a method on a
+                   reference, changes nothing *)
+                true
+            | Call (_, Const (Cfun callee), actuals, _, {CallFlags.cf_virtual}) ->
+                List.for_alli actuals ~f:(fun j (actual, _) ->
+                    (not (mentions actual))
+                    || is_guard actual
+                       && ( (Int.equal j 0 && is_unique_lock_modelled_method callee)
+                          || (not cf_virtual)
+                             && only_locks_guard_formal ~depth:(depth - 1) callee j ) )
+            | _ ->
+                not (List.exists (Sil.exps_of_instr instr) ~f:mentions) ) )
+
+
+(* [escaping_locals]: the local variables whose address the procedure lets reach code that could
+   move, swap or release the object (a guard) they hold: anything but their own construction,
+   destruction, the lock, unlock and ownership test methods of [std::unique_lock], and user
+   callees that only lock and test it ([only_locks_guard_formal]) *)
+let get_escaping_locals proc_desc =
+  let add_pvars escaping exp =
+    Sequence.fold (Exp.program_vars exp) ~init:escaping ~f:(fun escaping pvar ->
+        Pvar.Set.add pvar escaping )
+  in
+  Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun escaping _ (instr : Sil.instr) ->
+      match instr with
+      | Metadata _ | Load _ ->
+          escaping
+      | Call (_, Const (Cfun callee), actuals, _, {CallFlags.cf_virtual}) ->
+          List.foldi actuals ~init:escaping ~f:(fun j escaping (actual, _) ->
+              match (actual : Exp.t) with
+              | Lvar _
+                when Int.equal j 0
+                     && ( is_unique_lock_modelled_method callee
+                        || Procname.is_constructor callee || Procname.is_destructor callee ) ->
+                  escaping
+              | Lvar _ when (not cf_virtual) && only_locks_guard_formal ~depth:3 callee j ->
+                  escaping
+              | _ ->
+                  add_pvars escaping actual )
+      | _ ->
+          List.fold (Sil.exps_of_instr instr) ~init:escaping ~f:add_pvars )
 
 
 (* [restoring_guard_formals]: the guard formals this procedure always leaves as it found them,
@@ -232,6 +331,46 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
   let get_access_expr_list actuals = List.map actuals ~f:get_access_expr
 
+  let unique_lock_ownership_tests =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      ["std::unique_lock::owns_lock"; "std::unique_lock::operator_bool"]
+
+
+  (** The guard whose ownership of its lock the call tests: [owns_lock()] or [operator bool] of a
+      [std::unique_lock] tracked as a guard. *)
+  let get_tested_guard astate callee (actuals : HilExp.t list) =
+    match actuals with
+    | guard :: _
+      when Domain.is_guard astate guard
+           && QualifiedCppName.Match.match_qualifiers unique_lock_ownership_tests
+                (Procname.get_qualifiers callee) ->
+        Some guard
+    | _ ->
+        None
+
+
+  (** A value the program cannot write again, so a test result held in it stays the result: an SSA
+      identifier or a frontend temporary. *)
+  let is_fresh_value (access_expr : HilExp.AccessExpression.t) =
+    match access_expr with
+    | Base (LogicalVar _, _) ->
+        true
+    | Base (ProgramVar pvar, _) ->
+        Pvar.is_ssa_frontend_tmp pvar
+    | _ ->
+        false
+
+
+  (** Remember that [ret] is the result of such a test, for [do_assume]. *)
+  let mark_guard_test callee actuals ret (astate : Domain.t) =
+    get_tested_guard astate callee actuals
+    |> Option.value_map ~default:astate ~f:(fun guard ->
+        let attributes =
+          Domain.AttributeDomain.add ret (Domain.Attribute.GuardOwnsLock guard) astate.attributes
+        in
+        {astate with attributes} )
+
+
   let do_assume formals assume_exp (astate : Domain.t) =
     let open Domain in
     let add_thread_choice (acc : Domain.t) bool_value =
@@ -255,6 +394,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       | [access_expr] when AttributeDomain.is_future_done_guard access_expr astate.attributes ->
           HilExp.eval_boolean_exp access_expr assume_exp
           |> Option.fold ~init:astate ~f:(add_future_done_choice access_expr)
+      | [access_expr] when is_fresh_value access_expr -> (
+        match AttributeDomain.find_opt access_expr astate.attributes with
+        | Some (Attribute.GuardOwnsLock guard)
+          when Option.exists (HilExp.eval_boolean_exp access_expr assume_exp) ~f:not ->
+            Domain.note_guard_test_failed astate guard
+        | _ ->
+            astate )
       | _ ->
           astate
     in
@@ -813,7 +959,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     astate
 
 
-  let exec_instr (astate : Domain.t)
+  let exec_instr_impl (astate : Domain.t)
       ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals} as
         analysis_data ) _ _ instr =
     let open ConcurrencyModels in
@@ -924,7 +1070,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         | GuardDestroy guard ->
             Domain.remove_guard astate guard
         | LockedIfTrue _ | LockedIfZero _ | GuardLockedIfTrue _ ->
-            astate
+            mark_guard_test callee actuals (HilExp.AccessExpression.base ret_base) astate
         | NoEffect when is_synchronized_library_call tenv callee ->
             (* model a synchronized call without visible internal behaviour *)
             let locks = List.hd actuals |> Option.to_list in
@@ -946,10 +1092,56 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             (* in C++/Obj C we only care about deadlocks, not starvation errors *)
             let ret_exp = HilExp.AccessExpression.base ret_base in
             do_call_with_inferred_guards analysis_data ~assign_last_arg:cf_assign_last_arg ret_exp
-              callee actuals loc astate )
+              callee actuals loc astate
+            |> mark_guard_test callee actuals ret_exp )
     | Call ((id, _), _, _, _, _) ->
         (* call havocs LHS *)
         Domain.remove_dead_vars astate [Var.of_id id]
+
+
+  (** A guard keeps its ownership facts across a call only if its address cannot reach code that
+      could move, swap or release it, and the call left the count of its lock unchanged; a guard
+      handed to the call no longer definitely owns its lock ([Domain.after_call]). A pruned state is
+      unreachable. *)
+  let exec_instr (astate : Domain.t) ({escaping_locals} as analysis_data) node idx
+      (instr : Sil.instr) =
+    if astate.pruned then astate
+    else
+      let astate' = exec_instr_impl astate analysis_data node idx instr in
+      match instr with
+      | Call (_, callee_exp, sil_actuals, _, _) when Domain.has_guard_facts astate' ->
+          let guard_pvar (guard : HilExp.t) =
+            match guard with
+            | AccessExpression (AddressOf (Base (ProgramVar pvar, _))) ->
+                Some pvar
+            | _ ->
+                None
+          in
+          let keep guard =
+            guard_pvar guard
+            |> Option.exists ~f:(fun pvar -> not (Pvar.Set.mem pvar (Lazy.force escaping_locals)))
+          in
+          let own_method =
+            match (callee_exp : Exp.t) with
+            | Const (Cfun callee) ->
+                is_unique_lock_modelled_method callee
+                || Procname.is_constructor callee || Procname.is_destructor callee
+            | _ ->
+                false
+          in
+          let passed guard =
+            guard_pvar guard
+            |> Option.exists ~f:(fun pvar ->
+                List.existsi sil_actuals ~f:(fun j ((actual : Exp.t), _) ->
+                    match actual with
+                    | Lvar actual_pvar ->
+                        Pvar.equal actual_pvar pvar && not (Int.equal j 0 && own_method)
+                    | _ ->
+                        false ) )
+          in
+          Domain.after_call ~before:astate ~keep ~passed astate'
+      | _ ->
+          astate'
 
 
   let pp_session_name _node fmt = F.pp_print_string fmt "starvation"
@@ -1026,7 +1218,10 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let formals = FormalMap.make (Procdesc.get_attributes proc_desc) in
     let escaped_formals = lazy (get_escaped_formals proc_desc) in
     let restoring_guard_formals = lazy (get_restoring_guard_formals proc_desc) in
-    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals} in
+    let escaping_locals = lazy (get_escaping_locals proc_desc) in
+    let proc_data =
+      {interproc; formals; escaped_formals; restoring_guard_formals; escaping_locals}
+    in
     let loc = Procdesc.get_loc proc_desc in
     let locks_for_synchronized_proc =
       if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then

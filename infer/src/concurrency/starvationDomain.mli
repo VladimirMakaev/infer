@@ -195,6 +195,9 @@ module Attribute : sig
     | Nothing
     | ThreadGuard  (** is boolean equivalent to whether on UI thread *)
     | FutureDoneGuard of HilExp.AccessExpression.t  (** boolean equivalent to [Future.isDone()] *)
+    | GuardOwnsLock of HilExp.t
+        (** boolean equivalent to whether the guard holds its lock, as [owns_lock()] or
+            [operator bool] of a [std::unique_lock] answer *)
     | FutureDoneState of bool  (** is a [Future] ready for non-blocking consumption *)
     | Runnable of Procname.t  (** is a Runnable/Callable with given "run" procname *)
     | LazyCoroutine of Procname.t * HilExp.t list
@@ -236,10 +239,19 @@ module NullLocs : AbstractDomain.InvertedSetS with type elt = HilExp.AccessExpre
 
 module LazilyInitialized : AbstractDomain.FiniteSetS with type elt = HilExp.AccessExpression.t
 
+module GuardSet : AbstractDomain.InvertedSetS with type elt = HilExp.t
+
 type t =
   { ignore_blocking_calls: bool
   ; guard_map: GuardToLockMap.t
   ; reverse_guard_map: GuardToLockMap.t
+  ; owned_by_guard: GuardSet.t
+        (** guards whose own acquisition is the only one counted for their single lock *)
+  ; definite_owners: GuardSet.t
+        (** among those, the guards that definitely own their lock: nothing that could release it
+            has run since they took it *)
+  ; tested_unowned: GuardSet.t
+        (** guards found not to own their lock by a test since the last call *)
   ; lock_state: LockState.t
   ; critical_pairs: NullLocsCriticalPairs.t
   ; attributes: AttributeDomain.t
@@ -249,7 +261,8 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; pruned: bool  (** the state is unreachable, the bottom of the order *) }
 
 include AbstractDomain.S with type t := t
 
@@ -319,6 +332,18 @@ val remove_guard : t -> HilExp.t -> t
 
 val unlock_guard : t -> HilExp.t -> t
 (** Release the locks the guard was constructed with. *)
+
+val note_guard_test_failed : t -> HilExp.t -> t
+(** A fresh test found that the guard does not own its lock. If the guard definitely owns it, the
+    branch is pruned. Otherwise its [lock()], if it is the next call and the guard's own acquisition
+    is the only one counted for that lock, takes that acquisition back instead of acquiring the lock
+    a second time. *)
+
+val has_guard_facts : t -> bool
+
+val after_call : before:t -> keep:(HilExp.t -> bool) -> passed:(HilExp.t -> bool) -> t -> t
+(** Drop the test results; the guards' facts unless [keep], or when the call changed the count of
+    their lock; and definite ownership of the guards [passed] to the call. *)
 
 val schedule_work :
   Location.t -> StarvationModels.scheduler_thread_constraint -> t -> Procname.t -> t
