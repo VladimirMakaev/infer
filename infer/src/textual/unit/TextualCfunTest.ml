@@ -208,3 +208,114 @@ let%expect_test "the address of a static C function reads back as its procname" 
     n9 = register_callback(__sil_cfun("obj_free{1a57012866dcca30}")) @?
     read back: obj_free{1a57012866dcca30}, the same procname as captured: true
     |}]
+
+
+(* A function the module names by a constant is declared like any other: [__sil_cfun("hook")]
+   only names it. Declaring it [hook() : void] used to replace the declaration of its call site
+   when the constant came later, as the false branch of [if (hook) hook(fd, a, b);] testing a weak
+   function does, and the call was then rejected for its number of arguments, its caller captured
+   as a declaration. A function only named by a constant, such as a callback, has the declaration
+   its procdesc gives it. *)
+
+let long = Typ.mk (Tint ILong)
+
+let add_declared cfg pname ~formals ~ret_type =
+  let attrs =
+    { (ProcAttributes.default sourcefile pname) with
+      is_defined= false
+    ; formals=
+        List.map formals ~f:(fun (name, typ) -> (Mangled.from_string name, typ, Annot.Item.empty))
+    ; ret_type }
+  in
+  Cfg.create_proc_desc cfg attrs |> ignore
+
+
+let int_arg n typ = (Exp.Const (Cint (IntLit.of_int n)), typ)
+
+let print_declarations text =
+  String.split_lines text
+  |> List.filter ~f:(String.is_prefix ~prefix:"declare")
+  |> List.iter ~f:print_endline
+
+
+let export cfg = TextualOfSil.to_string ~lang:C ~filename:"cfun.sil" (Tenv.create ()) cfg
+
+let print_and_verify = function
+  | None ->
+      print_endline "no textual"
+  | Some text ->
+      print_declarations text ;
+      verify text
+
+
+(* void hook(int fd, long expected, long next) __attribute__((weak));
+   void tag() { hook(1, 2, 3); if (!hook) ...; } *)
+let%expect_test "a function tested after its call keeps the declaration of its call site" =
+  let hook = Procname.from_string_c_fun "hook" in
+  let cfg = Cfg.create () in
+  add_declared cfg hook
+    ~formals:[("fd", StdTyp.int); ("expected", long); ("next", long)]
+    ~ret_type:StdTyp.void ;
+  add_proc cfg
+    (Procname.from_string_c_fun "tag")
+    ~ret_type:StdTyp.void
+    [ Sil.Call
+        ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+        , Const (Cfun hook)
+        , [int_arg 1 StdTyp.int; int_arg 2 long; int_arg 3 long]
+        , loc
+        , CallFlags.default )
+    ; Sil.Prune (UnOp (LNot, Const (Cfun hook), None), loc, true, Ik_if) ] ;
+  let text = export cfg in
+  ignore ([%expect.output] : string) ;
+  print_and_verify text ;
+  [%expect
+    {|
+    declare hook(fd: int, expected: int<long>, next: int<long>) : void
+    ACCEPTED
+    |}]
+
+
+(* int ext_callback(int* p, long n);  void g() { register_callback(ext_callback); } *)
+let%expect_test "a function only named by a constant has its own declaration" =
+  let ext_callback = Procname.from_string_c_fun "ext_callback" in
+  let cfg = Cfg.create () in
+  add_declared cfg ext_callback
+    ~formals:[("p", Typ.mk_ptr StdTyp.int); ("n", long)]
+    ~ret_type:StdTyp.int ;
+  add_declared cfg register ~formals:[("cb", fun_ptr)] ~ret_type:StdTyp.void ;
+  add_proc cfg (Procname.from_string_c_fun "g") ~ret_type:StdTyp.void
+    [ Sil.Call
+        ( (Ident.create_fresh Ident.knormal, StdTyp.void)
+        , Const (Cfun register)
+        , [(Const (Cfun ext_callback), fun_ptr)]
+        , loc
+        , CallFlags.default ) ] ;
+  let text = export cfg in
+  ignore ([%expect.output] : string) ;
+  print_and_verify text ;
+  [%expect
+    {|
+    declare ext_callback(p: *int, n: int<long>) : int
+    declare register_callback(cb: *(fun _ -> _)) : void
+    ACCEPTED
+    |}]
+
+
+(* the call of a function declared with fewer formals than it is given is still rejected *)
+let%expect_test "a call with more arguments than its callee's formals is rejected" =
+  verify
+    {|
+.source_language = "C"
+
+declare hook(int) : void
+
+define tag() : void {
+  #entry:
+      n0 = hook(1, 2, 3)
+      prune __sil_lnot(__sil_cfun("hook"))
+      ret null
+}
+|} ;
+  [%expect
+    {| SIL: Consistency Error: function hook called with 3 arguments while declared with 1 parameters in cfun.sil at line 8, column 6 |}]

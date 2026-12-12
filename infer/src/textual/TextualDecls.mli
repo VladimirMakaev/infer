@@ -21,6 +21,9 @@ val declare_global : t -> Textual.Global.t -> unit
 
 val declare_proc : t -> ProcEntry.t -> unit
 
+val is_proc_declared : t -> Textual.ProcDecl.t -> bool
+(** a procedure with the signature of this declaration is declared or defined *)
+
 val declare_struct : t -> Textual.Struct.t -> unit
 
 val fold_globals : t -> init:'a -> f:('a -> Textual.VarName.t -> Textual.Global.t -> 'a) -> 'a

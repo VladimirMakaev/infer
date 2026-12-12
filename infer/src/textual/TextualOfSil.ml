@@ -1361,9 +1361,12 @@ module ExpBridge = struct
         Const (Str (F.asprintf "%a" SilProcname.describe name))
     | Const (SilConst.Cfun pname) ->
         (* Function pointer constants (e.g. &assign_NULL in C): emit as __sil_cfun(procname)
-           so the procedure identity is preserved through the textual roundtrip. *)
+           so the procedure identity is preserved through the textual roundtrip. The constant
+           only names the procedure: it declares it when nothing has yet, and a call site's
+           declaration, or the procedure's own (see [of_sil] below), replaces that one. *)
         let procdecl = ProcDeclBridge.of_sil pname (SilTyp.mk SilTyp.Tvoid) [] in
-        let () = TextualDecls.declare_proc decls (Decl procdecl) in
+        if TextualDecls.is_proc_declared decls procdecl then ()
+        else TextualDecls.declare_proc decls (Decl procdecl) ;
         call_non_virtual ProcDecl.cfun_name [Const (Str procdecl.qualified_name.name.value)]
     | Const (SilConst.Cclass name) ->
         (* a Java class literal [C.class]: [__sil_class("C")], read back by TextualSil *)
@@ -2815,6 +2818,19 @@ module ModuleBridge = struct
       arities []
 
 
+  (* the procedures [cfg] calls by name; another procedure it names, such as a function whose
+     address is taken or tested, is only named by a constant *)
+  let callees_by_name cfg =
+    Cfg.fold_sorted cfg ~init:SilProcname.Set.empty ~f:(fun callees pdesc ->
+        SilProcdesc.fold_instrs pdesc ~init:callees ~f:(fun callees _ (instr : Sil.instr) ->
+            (* every instruction is named; the operands are only looked at for one shape *)
+            match[@warning "-fragile-match"] instr with
+            | Call (_, Const (Cfun callee), _, _, _) ->
+                SilProcname.Set.add callee callees
+            | Call _ | Load _ | Store _ | Prune _ | Metadata _ ->
+                callees ) )
+
+
   (* [typ] and [typ'] are the same type but for their qualifiers or pointer kinds, at some depth *)
   let differ_only_in_qualifiers_or_kinds (typ : SilTyp.t) (typ' : SilTyp.t) =
     let rec unqualified ({desc} : SilTyp.t) : SilTyp.t =
@@ -3159,10 +3175,14 @@ module ModuleBridge = struct
           | exception Unsupported _ ->
               () ) ;
     (* a variadic procedure's own declaration accepts every call, and replaces the declaration of
-       its first call site *)
+       its first call site; a procedure that is never called by name, only named by a constant
+       (a weak function tested before its call, a callback), has its own declaration too *)
+    let called = callees_by_name cfg in
     List.iter (List.rev !undefined) ~f:(fun pdesc ->
         Option.iter (declaration_of pdesc) ~f:(fun procdecl ->
             match IString.Map.find_opt (name_of procdecl) call_site_decls with
+            | _ when not (SilProcname.Set.mem (SilProcdesc.get_proc_name pdesc) called) ->
+                TextualDecls.declare_proc env (Decl procdecl)
             | None ->
                 TextualDecls.declare_proc env (Decl procdecl)
             | Some _ when ProcDecl.is_c_variadic procdecl ->

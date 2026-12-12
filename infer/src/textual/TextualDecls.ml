@@ -164,6 +164,10 @@ let declare_proc decls (proc : ProcEntry.t) =
       ProcSig.Hashtbl.replace decls.procs procsig proc
 
 
+let is_proc_declared decls procdecl =
+  ProcSig.Hashtbl.mem decls.procs (ProcDecl.to_sig procdecl decls.lang)
+
+
 let declare_struct decls (s : Struct.t) = TypeName.Hashtbl.replace decls.structs s.name s
 
 let is_struct_declared decls (s : Struct.t) = TypeName.Hashtbl.mem decls.structs s.name
