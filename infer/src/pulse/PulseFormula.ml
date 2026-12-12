@@ -1305,6 +1305,32 @@ let and_callee_formula ~default ~subst formula ~callee:formula_callee =
   (subst, formula, RevList.append new_eqs' new_eqs)
 
 
+let and_callee_conditions_again ~pre_call ~after_callee ~subst formula ~callee =
+  let exception Unmapped in
+  let f_var () v_callee =
+    match Var.Map.find_opt v_callee subst with
+    | Some (v_caller, _) ->
+        ((), get_var_repr formula v_caller)
+    | None ->
+        raise_notrace Unmapped
+  in
+  match and_conditions_fold_subst_variables pre_call ~up_to_f:callee ~init:() ~f:f_var with
+  | exception Unmapped ->
+      Sat formula
+  | conditions_again ->
+      let+ (), {conditions= conditions_again}, _new_eqs = conditions_again in
+      (* the conditions added since [after_callee] are not the callee's: keep them *)
+      let conditions =
+        Atom.Map.fold
+          (fun atom depth conditions ->
+            if Option.exists (Atom.Map.find_opt atom after_callee.conditions) ~f:(Int.equal depth)
+            then conditions
+            else add_condition (atom, depth) conditions )
+          formula.conditions conditions_again
+      in
+      {formula with conditions}
+
+
 let fold_variables {conditions; phi} ~init ~f =
   let init =
     let f atom _depth acc = Atom.fold_variables atom ~init:acc ~f in
