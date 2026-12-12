@@ -5714,19 +5714,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       ( Exp.Sizeof {typ; nbytes= None; dynamic_length= None; subtype= Subtype.exact; nullable= false}
       , void_typ )
     in
-    let class_tname =
-      Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
-        (QualifiedCppName.of_list ["std"; "type_info"])
-    in
-    let field_name = Fieldname.make class_tname "__type_name" in
     let ret_exp = Exp.Var ret_id in
-    let field_exp = Exp.Lfield ({exp= ret_exp; is_implicit= false}, field_name, typ) in
     let args =
-      type_info_objc :: (field_exp, void_typ)
+      type_info_objc
       :: Option.value_map ~default:[] res_trans_subexpr ~f:(fun trans_result ->
           [trans_result.return] )
     in
-    let call_instr = Sil.Call ((ret_id, typ), sil_fun, args, sil_loc, CallFlags.default) in
+    (* a typeid expression is an lvalue: the builtin returns the address of the [std::type_info]
+       object, which the result designates as other lvalues do *)
+    let call_instr =
+      Sil.Call ((ret_id, Typ.mk_ptr typ), sil_fun, args, sil_loc, CallFlags.default)
+    in
     let res_control = {empty_control with instrs= [call_instr]} in
     let all_res_trans =
       match res_trans_subexpr with
