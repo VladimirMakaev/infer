@@ -1706,16 +1706,6 @@ module Vector = struct
      of that: see its comment. *)
   let initialize_backing_storage = initialize_declared_fields
 
-  let default_constructor vector ~desc : model_no_non_disj =
-   fun ({path; location; callee_procname} as model_data) astate ->
-    let<**> astate =
-      GenericArrayBackedCollection.assign_size_constant path location vector ~constant:IntLit.zero
-        ~desc astate
-    in
-    let astate = initialize_backing_storage vector callee_procname model_data astate in
-    record_capacity vector (Some Q.zero) astate |> Basic.ok_continue
-
-
   let invalidate_element path location cause element astate =
     let addresses =
       AbductiveDomain.reachable_addresses_from
@@ -1909,6 +1899,72 @@ module Vector = struct
       trace astate
 
 
+  (* What a known size says about [end()] is whether the vector is empty, and nothing more:
+     deriving the past-the-end position as [begin() + size] would tie it to the number of
+     iterations of a loop, and a callee's summary covers its loops only up to the unrolling bound,
+     so every caller whose vector is longer would lose its paths after the call. At a known
+     positive size the past-the-end position is therefore a fresh value different from the
+     position of the first element, so a summary of a loop that ran zero times over the vector,
+     which needs the two equal, does not apply to it. At any other size the position is
+     forgotten, so the fact cannot outlive the size it was drawn from, and in a callee's summary
+     that replaces the caller's position; only a model that [grows] the vector keeps a position
+     it does not hold, as the vector is still not empty if the caller knew it was not. Every model
+     that writes a size ends with this, but [clear] and the reallocations to an unknown size,
+     which refresh the position themselves. *)
+  let update_past_the_end ?(grows = false) path location vector ~desc astate =
+    let trace = Hist.single_call path location desc in
+    let known_positive =
+      post_size GenericArrayBackedCollection.size_field vector astate
+      |> Option.bind ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
+      |> Option.exists ~f:(fun size -> Q.compare size Q.zero > 0)
+    in
+    if known_positive then
+      let index_zero = AbstractValue.mk_fresh () in
+      let** astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
+      let=* astate, (first, _) =
+        GenericArrayBackedCollection.element path location vector index_zero astate
+      in
+      let=* astate = havoc_past_the_end path location vector trace astate in
+      let=* astate, pointer =
+        GenericArrayBackedCollection.eval_pointer_to_last_element path location vector astate
+      in
+      let=* astate, (position, _) =
+        PulseOperations.eval_access path NoAccess location pointer Dereference astate
+      in
+      PulseArithmetic.and_not_equal (AbstractValueOperand position) (AbstractValueOperand first)
+        astate
+    else if
+      grows
+      && Option.is_none
+           (Memory.find_edge_opt (fst vector) (FieldAccess GenericArrayBackedCollection.last_field)
+              astate )
+    then
+      (* a vector that grew is no emptier than before, so a caller's position stays right about
+         that *)
+      Sat (Ok astate)
+    else
+      (* even when this state holds no position: a caller's may say that the vector is not empty *)
+      Sat (havoc_past_the_end path location vector trace astate)
+
+
+  (* [update_past_the_end] on every state [model] continues with *)
+  let then_update_past_the_end ?grows vector ~desc (model : model_no_non_disj) : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let update astate =
+      let<++> astate = update_past_the_end ?grows path location vector ~desc astate in
+      astate
+    in
+    model model_data astate
+    |> List.concat_map ~f:(fun outcome ->
+        match outcome with
+        | Ok (ContinueProgram astate) ->
+            update astate
+        | Recoverable (ContinueProgram astate, errors) ->
+            List.map (update astate) ~f:(fun result -> PulseResult.append_errors errors result)
+        | _ ->
+            [outcome] )
+
+
   let reallocate_internal_array path trace vector (vector_f : Invalidation.std_vector_function)
       location astate =
     let* astate, array_address =
@@ -1951,6 +2007,18 @@ module Vector = struct
       astate
 
 
+  (* a vector constructed again at the address of a previous one has no past-the-end position *)
+  let default_constructor vector ~desc : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let<**> astate =
+      GenericArrayBackedCollection.assign_size_constant path location vector ~constant:IntLit.zero
+        ~desc astate
+    in
+    let<**> astate = update_past_the_end path location vector ~desc astate in
+    let astate = initialize_backing_storage vector callee_procname model_data astate in
+    record_capacity vector (Some Q.zero) astate |> Basic.ok_continue
+
+
   let init_list_constructor this init_list ~desc : model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
     let astate = initialize_backing_storage this callee_procname model_data astate in
@@ -1968,7 +2036,8 @@ module Vector = struct
       Option.bind size ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
     in
     let astate = record_capacity this capacity astate in
-    let<+> astate = shallow_copy_init_list path location this init_list ~desc astate in
+    let<*> astate = shallow_copy_init_list path location this init_list ~desc astate in
+    let<++> astate = update_past_the_end path location this ~desc astate in
     astate
 
 
@@ -2024,6 +2093,7 @@ module Vector = struct
         ~obj:(copy, Hist.add_call path location desc (snd init_list))
         astate
     in
+    let<**> astate = update_past_the_end path location this ~desc astate in
     if move then
       let astate = record_capacity init_vector None astate in
       let<*> astate =
@@ -2032,10 +2102,11 @@ module Vector = struct
           (Hist.single_call path location desc)
           astate
       in
-      let<++> astate =
+      let<**> astate =
         GenericArrayBackedCollection.assign_size_constant path location init_vector
           ~constant:IntLit.zero ~desc astate
       in
+      let<++> astate = update_past_the_end path location init_vector ~desc astate in
       astate
     else Basic.ok_continue astate
 
@@ -2069,7 +2140,9 @@ module Vector = struct
    fun ({path; location} as model_data) astate ->
     let desc = Format.asprintf "%a()" Invalidation.pp_std_vector_function vector_f in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
-    invalidate_references vector_f vector model_data astate
+    then_update_past_the_end ~grows:true vector ~desc
+      (invalidate_references vector_f vector)
+      model_data astate
 
 
   let assign_known_size vector size ~desc model_data astate =
@@ -2083,9 +2156,10 @@ module Vector = struct
 
   let assign_initializer_list vector list : model_no_non_disj =
    fun model_data astate ->
+    let desc = "std::vector::assign()" in
     let size = post_size InitializerList.size_field list astate in
-    let<*> astate = assign_known_size vector size ~desc:"std::vector::assign()" model_data astate in
-    invalidate_references Assign vector model_data astate
+    let<*> astate = assign_known_size vector size ~desc model_data astate in
+    then_update_past_the_end vector ~desc (invalidate_references Assign vector) model_data astate
 
 
   let insert_count vector (count : _ FuncArg.t) : model_no_non_disj =
@@ -2117,7 +2191,9 @@ module Vector = struct
               (GenericArrayBackedCollection.assign_size path location vector (size, hist)
                  ~desc:"std::vector::insert()" astate )
       in
-      invalidate_references Insert vector model_data astate
+      then_update_past_the_end ~grows:true vector ~desc:"std::vector::insert()"
+        (invalidate_references Insert vector)
+        model_data astate
 
 
   let insert_initializer_list vector list : model_no_non_disj =
@@ -2140,7 +2216,9 @@ module Vector = struct
       | _ ->
           Sat (havoc_size path location vector ~desc:"std::vector::insert()" astate)
     in
-    invalidate_references Insert vector model_data astate
+    then_update_past_the_end ~grows:true vector ~desc:"std::vector::insert()"
+      (invalidate_references Insert vector)
+      model_data astate
 
 
   let assign_count vector FuncArg.{arg_payload= count; typ} : model_no_non_disj =
@@ -2151,7 +2229,9 @@ module Vector = struct
         GenericArrayBackedCollection.assign_size path location vector count
           ~desc:"std::vector::assign()" astate
       in
-      invalidate_references Assign vector model_data astate
+      then_update_past_the_end vector ~desc:"std::vector::assign()"
+        (invalidate_references Assign vector)
+        model_data astate
     else invalidate_references_unknown_size Assign vector model_data astate
 
 
@@ -2195,6 +2275,15 @@ module Vector = struct
             GenericArrayBackedCollection.assign_size_constant path location rhs.arg_payload
               ~constant:IntLit.zero ~desc:"std::vector::operator=()" astate
           in
+          let<**> astate =
+            update_past_the_end path location rhs.arg_payload ~desc:"std::vector::operator=()"
+              astate
+          in
+          (* after the source's reset: a vector moved into itself is its own source, and must not
+             read the buffer that [invalidate_references] has just invalidated *)
+          let<**> astate =
+            update_past_the_end path location vector ~desc:"std::vector::operator=()" astate
+          in
           (Basic.ok_continue (PulseOperations.write_id (fst model_data.ret) vector astate), non_disj) )
     else
       let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -2208,15 +2297,12 @@ module Vector = struct
           post_size GenericArrayBackedCollection.size_field rhs.arg_payload astate
         else None
       in
-      let<*> astate =
-        match size with
-        | Some size ->
-            GenericArrayBackedCollection.assign_size path location vector size
-              ~desc:"std::vector::operator=()" astate
-        | None ->
-            Ok astate
-      in
-      lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
+      let desc = "std::vector::operator=()" in
+      (* without the source's size the size is unknown: the old one says nothing about it now *)
+      let<*> astate = assign_known_size vector size ~desc model_data astate in
+      lift_model
+        (then_update_past_the_end vector ~desc (invalidate_references_with_ret Assign vector))
+        model_data astate non_disj
 
 
   let at ~desc vector index : model_no_non_disj =
@@ -2680,7 +2766,8 @@ module Vector = struct
         (AbstractValue.mk_fresh (), Hist.single_call path location desc)
         location astate
     in
-    let<++> astate = GenericArrayBackedCollection.decrease_size path location vector ~desc astate in
+    let<**> astate = GenericArrayBackedCollection.decrease_size path location vector ~desc astate in
+    let<++> astate = update_past_the_end path location vector ~desc astate in
     astate
 
 
@@ -2881,13 +2968,14 @@ module Vector = struct
     (* [pushed] is [None] for a class element whose constructor was not run: keep the argument
        reachable from the vector, as [emplace_back] does, so that what it owns is not left
        without an owner *)
-    let<++> astate =
+    let<**> astate =
       match (pushed, value) with
       | None, Some value ->
           tie_unconstructed_args path location vector [value] astate
       | _ ->
           Sat (Ok astate)
     in
+    let<++> astate = update_past_the_end ~grows:true path location vector ~desc astate in
     PulseOperations.write_id ret_id
       (fst vector, Hist.add_call path location desc (snd vector))
       astate
@@ -2933,6 +3021,7 @@ module Vector = struct
           let astate =
             Memory.add_edge path array (ArrayAccess (StdTyp.void, last)) dst location astate
           in
+          let<**> astate = update_past_the_end ~grows:true path location vector ~desc astate in
           let ret_value =
             match ret with
             | `Vector ->
@@ -3139,6 +3228,7 @@ module Vector = struct
       if Option.is_none pushed then tie_unconstructed_args path location vector args astate
       else Sat (Ok astate)
     in
+    let<**> astate = update_past_the_end ~grows:true path location vector ~desc astate in
     (* since C++17 the new element is returned by reference *)
     let<**> astate, last = last_index path location vector astate in
     let<+> astate, (elem, _) =
@@ -3163,23 +3253,28 @@ module Vector = struct
     let<*> astate, (old_size, _) =
       GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
     in
-    (* shrinking never reallocates; when the vector may grow, assume that it reallocates without
-       splitting the state, as for [push_back] *)
-    let may_grow =
-      PulseArithmetic.prune_binop ~negated:true Le
+    let provably binop =
+      PulseArithmetic.prune_binop ~negated:true binop
         (AbstractValueOperand (fst size))
         (AbstractValueOperand old_size) astate
-      |> SatUnsat.sat |> Option.is_some
+      |> SatUnsat.sat |> Option.is_none
     in
-    let<*> astate =
-      if may_grow then
-        reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
-      else Ok astate
-    in
-    let<+> astate =
-      GenericArrayBackedCollection.assign_size path location vector size ~desc astate
-    in
-    astate
+    (* resizing to the current size changes nothing, [end()] included *)
+    if provably Eq then Basic.ok_continue astate
+    else
+      (* shrinking never reallocates; when the vector may grow, assume that it reallocates without
+         splitting the state, as for [push_back] *)
+      let may_grow = not (provably Le) in
+      let<*> astate =
+        if may_grow then
+          reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
+        else Ok astate
+      in
+      let<*> astate =
+        GenericArrayBackedCollection.assign_size path location vector size ~desc astate
+      in
+      let<++> astate = update_past_the_end path location vector ~desc astate in
+      astate
 
 
   (* Iterators store the position of [begin()] as the element at index 0 (see [vector_begin]) plus
@@ -3279,6 +3374,7 @@ module Vector = struct
     in
     let logical_position = GenericArrayBackedCollection.Iterator.vector_index position astate in
     let<*> astate = erase_from path location event vector position astate in
+    let<**> astate = update_past_the_end path location vector ~desc astate in
     match logical_position with
     | Some (index, _) ->
         let<+> astate =
@@ -3404,12 +3500,7 @@ module Vector = struct
           PulseOperations.invalidate path UntraceableAccess location (StdVector Insert) position
             astate
         in
-        let<*> astate =
-          PulseOperations.havoc_deref_field path location vector
-            GenericArrayBackedCollection.last_field
-            (Hist.single_call path location desc)
-            astate
-        in
+        let<**> astate = update_past_the_end path location vector ~desc astate in
         let event = Hist.call_event path location desc in
         let<+> astate =
           GenericArrayBackedCollection.Iterator.point_into path location event ~collection:vector
