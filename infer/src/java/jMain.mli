@@ -8,8 +8,11 @@
 
 open! IStd
 
-val from_arguments : ?classpath:string -> sources:string list -> string -> unit
-(** loads the source files from command line arguments and translates them *)
+val from_arguments :
+  ?classpath:string list -> ?fallback_classpath:string list -> sources:string list -> string -> unit
+(** loads the source files from command line arguments and translates them, resolving library
+    classes against [classpath] before the compiled classes, and against [fallback_classpath] after
+    them *)
 
 val from_verbose_out : string -> unit
 (** loads the source files from javac's verbose output translates them *)

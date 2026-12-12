@@ -11,3 +11,6 @@ INFERPRINT_OPTIONS = --issues-tests
 INFER_OPTIONS = --pulse-only --debug-exceptions --no-pulse-force-continue
 
 include $(TESTS_DIR)/kotlinc.make
+
+# StdlibShadow.kt declares a class in a kotlin package
+KOTLINC_FLAGS += -Xallow-kotlin-package

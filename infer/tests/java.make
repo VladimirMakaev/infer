@@ -17,6 +17,11 @@ JSR305 = $(DEPENDENCIES_DIR)/java/jsr-305/jsr305.jar
 KOTLIN_ANNOTATIONS = $(DEPENDENCIES_DIR)/java/kotlin-annotations/kotlin-annotations-jvm-1.3.72.jar
 SUNTOOLS = $(DEPENDENCIES_DIR)/java/sun-tools/tools.jar
 
+# kotlinc's Kotlin home, when one is configured. $(KOTLINC) can be a wrapper that gives kotlinc a
+# home itself, out of Infer's sight: name it on the command line, so that Infer adds the libraries
+# kotlinc compiles with.
+KOTLIN_HOME_FLAGS = $${KOTLIN_HOME:+-kotlin-home "$$KOTLIN_HOME"}
+
 # the last '.' is where javac writes the classes it compiles, and stays as it is: a relative path
 # needs no conversion, and every user of $(CLASSPATH) runs javac in the directory it refers to
 CLASSPATH = $(call classpath_of,$(ANDROID) $(ANDROIDX_COLLECTION) $(ANDROIDSUPPORT) \

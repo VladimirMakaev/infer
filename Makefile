@@ -367,6 +367,15 @@ DIRECT_TESTS += \
   kotlin_resources \
   kotlin_scopeleakage \
 
+# these tests need the classes of kotlinc's own libraries, which the capture finds only when kotlinc
+# is told its Kotlin home
+ifneq ($(KOTLIN_HOME),)
+DIRECT_TESTS += \
+  kotlin_export-textual \
+  kotlin_racerd-stdlib \
+
+endif
+
 BUILD_SYSTEMS_TESTS += pulse_messages_kotlin \
 
 ifeq ($(IS_FACEBOOK_TREE),yes)

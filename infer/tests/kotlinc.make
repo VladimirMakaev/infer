@@ -14,7 +14,7 @@ include $(TESTS_DIR)/java.make
 
 CLEAN_EXTRA = *.class META-INF
 
-KOTLINC_FLAGS = -nowarn
+KOTLINC_FLAGS = -nowarn $(KOTLIN_HOME_FLAGS)
 
 infer-out$(TEST_SUFFIX)/report.json: $(SOURCES) $(MAKEFILE_LIST)
 	$(QUIET)$(call silent_on_success,Testing infer/kotlin in $(TEST_REL_DIR),\

@@ -29,6 +29,7 @@ type file_entry = Singleton of SourceFile.t | Duplicate of (string list * Source
 
 type t =
   { classpath_channel: Javalib.class_path
+  ; fallback_channel: Javalib.class_path option
   ; sources: file_entry IString.Map.t
   ; classes: JBasics.ClassSet.t }
 
@@ -174,7 +175,7 @@ let load_from_verbose_output =
     | None ->
         let paths = if Config.java_read_modules then read_modules paths else paths in
         let classpath = classpath_of_paths (IString.Set.elements roots @ paths) in
-        {classpath_channel= Javalib.class_path classpath; sources; classes}
+        {classpath_channel= Javalib.class_path classpath; fallback_channel= None; sources; classes}
     | Some line when Str.string_match class_filename_re line 0 -> (
         let path =
           try Str.matched_group 5 line
@@ -265,7 +266,7 @@ let search_sources sources =
         initial_map sourcepath
 
 
-let load_from_arguments ?classpath:compiler_classpath classes_out_path sources =
+let load_from_arguments ~compiler_classpath ~fallback_classpath classes_out_path sources =
   let roots, classes = search_classes classes_out_path in
   let split cp_option = Option.value_map ~f:split_classpath ~default:[] cp_option in
   let paths =
@@ -273,7 +274,7 @@ let load_from_arguments ?classpath:compiler_classpath classes_out_path sources =
        [compiler_classpath] is what the compiler itself was given: without it a capture that does
        not go through javac's verbose output, such as a Kotlin one, cannot resolve any library
        class, and records it in the type environment as a supertype-less dummy instead. *)
-    split Config.bootclasspath @ split Config.classpath @ split compiler_classpath
+    split Config.bootclasspath @ split Config.classpath @ compiler_classpath
     @ IString.Set.elements roots
   in
   (* a module image is not an archive javalib can read, so a caller that points at one on the
@@ -294,20 +295,35 @@ let load_from_arguments ?classpath:compiler_classpath classes_out_path sources =
           classpath_of_paths (paths @ read_modules [modules]) )
     else classpath
   in
-  {classpath_channel= Javalib.class_path classpath; sources= search_sources sources; classes}
+  (* [fallback_classpath] holds libraries the compiler adds by itself. They get a class path of
+     their own, searched after the complete one above: neither the classes given nor the platform
+     classes can be shadowed by one of theirs, and none of theirs can pass for the platform. *)
+  let fallback_channel =
+    match classpath_of_paths fallback_classpath with
+    | "" ->
+        (* [Javalib.class_path ""] is the current directory *)
+        None
+    | fallback_classpath ->
+        Some (Javalib.class_path fallback_classpath)
+  in
+  { classpath_channel= Javalib.class_path classpath
+  ; fallback_channel
+  ; sources= search_sources sources
+  ; classes }
 
 
 type source =
   | FromVerboseOut of {verbose_out_file: string}
-  | FromArguments of {path: string; sources: string list; classpath: string option}
+  | FromArguments of
+      {path: string; sources: string list; classpath: string list; fallback_classpath: string list}
 
 let with_classpath ~f source =
   let classpath =
     match source with
     | FromVerboseOut {verbose_out_file} ->
         load_from_verbose_output verbose_out_file
-    | FromArguments {path; sources; classpath} ->
-        load_from_arguments ?classpath path sources
+    | FromArguments {path; sources; classpath; fallback_classpath} ->
+        load_from_arguments ~compiler_classpath:classpath ~fallback_classpath path sources
   in
   if IString.Map.is_empty classpath.sources then
     L.user_warning "No Java source code loaded. Analyzing JAR/WAR files directly" ;
@@ -318,4 +334,5 @@ let with_classpath ~f source =
     (IString.Map.cardinal classpath.sources)
     (JBasics.ClassSet.cardinal classpath.classes) ;
   f classpath ;
-  Javalib.close_class_path classpath.classpath_channel
+  Javalib.close_class_path classpath.classpath_channel ;
+  Option.iter classpath.fallback_channel ~f:Javalib.close_class_path

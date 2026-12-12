@@ -1,0 +1,13 @@
+[
+  {
+    "source": "codetoanalyze/kotlin/export-textual/StdlibFields.kt",
+    "sil": "StdlibFields.sil",
+    "procedures": [
+      "int StdlibFieldsKt.charsetsField()",
+      "int StdlibFieldsKt.intRefField()",
+      "void StdlibFieldsKt.intRefField$increment(Ref$IntRef)",
+      "int StdlibFieldsKt.plainControl(int)",
+      "Object StdlibFieldsKt.unitField()"
+    ]
+  }
+]

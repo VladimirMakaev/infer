@@ -148,6 +148,10 @@ val cpus : int
 val zip_fold : init:'a -> f:('a -> Zip.in_file -> Zip.entry -> 'a) -> zip_filename:string -> 'a
 (** fold over each file in the given [zip_filename]. *)
 
+val zip_can_open : string -> bool
+(** whether the file opens as a zip archive, central directory included, rather than raising
+    [Zip.Error] as [Zip.open_in] does on a truncated or broken one *)
+
 val is_term_dumb : unit -> bool
 (** Check if the terminal is "dumb" or otherwise has very limited functionality. For example, Emacs'
     eshell reports itself as a dumb terminal. *)

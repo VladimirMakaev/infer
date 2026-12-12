@@ -531,6 +531,15 @@ let zip_fold ~init ~f ~zip_filename =
   result
 
 
+let zip_can_open zip_filename =
+  match Zip.open_in zip_filename with
+  | file_in ->
+      Zip.close_in file_in ;
+      true
+  | exception (Zip.Error _ | Sys_error _ | End_of_file) ->
+      false
+
+
 let is_term_dumb () =
   match Sys.getenv "TERM" with
   | Some kind when String.(equal "dumb" (lowercase kind)) ->

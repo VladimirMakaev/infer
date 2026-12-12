@@ -12,6 +12,7 @@
 #
 # Optional:
 #   PARSE_EXPORTED — set to "no" to skip parsing exported .sil files back
+#   PARSE_ERROR_PATTERN — grep pattern for the messages that fail parsing back (syntax errors)
 #   MANIFEST_FILTER — optional command to filter manifest.json (e.g. to strip model entries)
 
 include $(TESTS_DIR)/base.make
@@ -22,6 +23,7 @@ default: test
 
 EXPORT_DIR = export-out
 PARSE_EXPORTED ?= yes
+PARSE_ERROR_PATTERN ?= syntax error
 MANIFEST_FILTER ?= cat
 
 .PHONY: export
@@ -32,19 +34,23 @@ export: capture
 manifest.test: export
 	$(QUIET)$(MANIFEST_FILTER) < $(EXPORT_DIR)/manifest.json > manifest.test
 
-# Verify that exported textual files exist, are non-empty, and can be parsed back.
+# Verify that exported textual files exist, are non-empty, and can be parsed back. The messages are
+# read in full before they are searched: under the pipefail of $(SHELL), [infer | grep -q] fails
+# when grep stops at the first match and infer, still writing, dies of the broken pipe.
 .PHONY: parse
 parse: export
 ifeq ($(PARSE_EXPORTED),yes)
 	$(QUIET)error=0; for sil in $(EXPORT_DIR)/*.sil ; do \
 	  if [ ! -s "$$sil" ]; then \
 	    echo "EMPTY: $$sil" ; error=1 ; \
-	  elif $(INFER_BIN) --capture-textual "$$sil" 2>&1 \
-	       | grep -q "syntax error" ; then \
-	    echo "PARSE ERROR in $$sil:" ; \
-	    $(INFER_BIN) --capture-textual "$$sil" 2>&1 \
-	      | grep "syntax error" ; \
-	    error=1 ; \
+	  else \
+	    messages=$$($(INFER_BIN) --capture-textual "$$sil" 2>&1 || true) ; \
+	    errors=$$(printf '%s\n' "$$messages" | grep "$(PARSE_ERROR_PATTERN)" || true) ; \
+	    if [ -n "$$errors" ]; then \
+	      echo "PARSE ERROR in $$sil:" ; \
+	      printf '%s\n' "$$errors" ; \
+	      error=1 ; \
+	    fi ; \
 	  fi ; \
 	done ; \
 	if [ $$error = 1 ]; then exit 1; fi

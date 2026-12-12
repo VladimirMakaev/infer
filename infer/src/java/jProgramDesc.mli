@@ -29,6 +29,9 @@ val load : JClasspath.t -> t
 val lookup_node : JBasics.class_name -> t -> JCode.jcode Javalib.interface_or_class option
 (** retrieve a Java node from the classname *)
 
+val is_from_fallback : t -> JBasics.class_name -> bool
+(** whether [lookup_node] found the class only among the libraries the compiler adds by itself *)
+
 val add_missing_callee : t -> Procname.t -> JBasics.class_name -> JBasics.method_signature -> unit
 (** add the class name of method signature to the list of callees *)
 
