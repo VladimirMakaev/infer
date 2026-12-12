@@ -1,0 +1,81 @@
+/* @generated */
+digraph cfg {
+"typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_1" [label="1: Start typeid_bound_to_reference\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_1" -> "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_3" ;
+"typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_2" [label="2: Exit typeid_bound_to_reference \n  " color=yellow style=filled]
+	
+
+"typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_3" [label="3:  Return Stmt \n   n$0=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void) [line 31, column 60]\n " shape="box"]
+	
+
+	 "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_3" -> "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_4" ;
+"typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_4" [label="4:  Return Stmt \n   *&return:std::type_info const &=n$0 [line 31, column 53]\n " shape="box"]
+	
+
+	 "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_4" -> "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_2" ;
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_1" [label="1: Start typeid_non_polymorphic_operand\nFormals:  p:NonPolymorphic&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_1" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_3" ;
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_2" [label="2: Exit typeid_non_polymorphic_operand \n  " color=yellow style=filled]
+	
+
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_3" [label="3:  Return Stmt \n   n$0=*&p:NonPolymorphic& [line 26, column 17]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:NonPolymorphic&) [line 26, column 10]\n  _=*n$1:std::type_info const  [line 26, column 10]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 26, column 10]\n " shape="box"]
+	
+
+	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_3" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" ;
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 26, column 3]\n " shape="box"]
+	
+
+	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_2" ;
+"typeid_polymorphic_operand#730914.d5269816867e15db_1" [label="1: Start typeid_polymorphic_operand\nFormals:  p:Polymorphic&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_polymorphic_operand#730914.d5269816867e15db_1" -> "typeid_polymorphic_operand#730914.d5269816867e15db_3" ;
+"typeid_polymorphic_operand#730914.d5269816867e15db_2" [label="2: Exit typeid_polymorphic_operand \n  " color=yellow style=filled]
+	
+
+"typeid_polymorphic_operand#730914.d5269816867e15db_3" [label="3:  Return Stmt \n   n$0=*&p:Polymorphic& [line 22, column 72]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:Polymorphic&) [line 22, column 65]\n  _=*n$1:std::type_info const  [line 22, column 65]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 22, column 65]\n " shape="box"]
+	
+
+	 "typeid_polymorphic_operand#730914.d5269816867e15db_3" -> "typeid_polymorphic_operand#730914.d5269816867e15db_4" ;
+"typeid_polymorphic_operand#730914.d5269816867e15db_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 22, column 58]\n " shape="box"]
+	
+
+	 "typeid_polymorphic_operand#730914.d5269816867e15db_4" -> "typeid_polymorphic_operand#730914.d5269816867e15db_2" ;
+"typeid_type_operand#3900466753128.556419e88f6cbdd7_1" [label="1: Start typeid_type_operand\nFormals:  p:Polymorphic&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_type_operand#3900466753128.556419e88f6cbdd7_1" -> "typeid_type_operand#3900466753128.556419e88f6cbdd7_3" ;
+"typeid_type_operand#3900466753128.556419e88f6cbdd7_2" [label="2: Exit typeid_type_operand \n  " color=yellow style=filled]
+	
+
+"typeid_type_operand#3900466753128.556419e88f6cbdd7_3" [label="3:  Return Stmt \n   n$1=*&p:Polymorphic& [line 29, column 58]\n  n$2=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$1:Polymorphic&) [line 29, column 51]\n  n$3=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void) [line 29, column 64]\n  n$4=_fun_std::type_info::operator==(n$2:std::type_info const &,n$3:std::type_info const &) [line 29, column 51]\n " shape="box"]
+	
+
+	 "typeid_type_operand#3900466753128.556419e88f6cbdd7_3" -> "typeid_type_operand#3900466753128.556419e88f6cbdd7_4" ;
+"typeid_type_operand#3900466753128.556419e88f6cbdd7_4" [label="4:  Return Stmt \n   *&return:_Bool=n$4 [line 29, column 44]\n " shape="box"]
+	
+
+	 "typeid_type_operand#3900466753128.556419e88f6cbdd7_4" -> "typeid_type_operand#3900466753128.556419e88f6cbdd7_2" ;
+"__infer_inner_destructor_~Polymor.5b5e6280d90a1c5d_1" [label="1: Start Polymorphic::__infer_inner_destructor_~Polymorphic\nFormals:  this:Polymorphic*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~Polymor.5b5e6280d90a1c5d_1" -> "__infer_inner_destructor_~Polymor.5b5e6280d90a1c5d_2" ;
+"__infer_inner_destructor_~Polymor.5b5e6280d90a1c5d_2" [label="2: Exit Polymorphic::__infer_inner_destructor_~Polymorphic \n  " color=yellow style=filled]
+	
+
+"~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_1" [label="1: Start Polymorphic::~Polymorphic\nFormals:  this:Polymorphic*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_1" -> "~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_3" ;
+"~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_2" [label="2: Exit Polymorphic::~Polymorphic \n  " color=yellow style=filled]
+	
+
+"~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:Polymorphic* [line 13, column 27]\n  _=*n$0:Polymorphic [line 13, column 27]\n  n$2=_fun_Polymorphic::__infer_inner_destructor_~Polymorphic(n$0:Polymorphic*) injected virtual [line 13, column 27]\n " shape="box"]
+	
+
+	 "~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_3" -> "~Polymorphic#Polymorphic#(1014238.7b64e5b9c26d04ac_2" ;
+}
