@@ -1048,14 +1048,32 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  let is_continuing = function
+    | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+        true
+    | _ ->
+        false
+  in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
-        if
+        let at_limit =
           (not path.PathContext.is_non_disj)
           && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
-        then (
+        in
+        (* Beyond the limit one pre/post that returns is still applied when none of the applied
+           ones returns, so that the limit does not cut off what follows the call. Applied last, it
+           is the head of [posts], the position the interpreter considers last; it keeps it as the
+           one disjunct it allows beyond the limit, after everything the limit keeps (see
+           [Domain.split_extra] in AbstractInterpreter). *)
+        let beyond_limit =
+          at_limit && Config.pulse_max_disjuncts > 0
+          && (not should_keep_at_most_one_disjunct)
+          && (match callee_exec_state with ContinueProgram _ -> true | _ -> false)
+          && not (List.exists posts ~f:is_continuing)
+        in
+        if at_limit && not beyond_limit then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
           (posts, contradiction) )
         else (

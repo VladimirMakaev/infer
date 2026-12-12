@@ -292,6 +292,40 @@ struct
       join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
 
 
+    (** The limit chooses by position and counts paths that already ended in a fatal exit, so it can
+        keep only such paths and drop every path that can still execute; nothing after this point
+        would then be analysed, as if it were unreachable. When that happens one live disjunct is
+        kept BEYOND the limit, as an extra: nothing the limit kept is given up, since a stopped path
+        can still be the evidence a caller needs. The extra is the head of a list that is one longer
+        than the limit, the position the next transfer functions and joins consider last, so it only
+        runs after the disjuncts the limit kept, and only while none of them is live.
+
+        Without a limit above zero (the over-approximate analysis alone) there is no extra.
+
+        [split_extra l] separates the extra from the disjuncts the limit kept. *)
+    let split_extra l =
+      match l with
+      | extra :: kept when disjunct_limit > 0 && List.length l > disjunct_limit ->
+          (Some extra, kept)
+      | _ ->
+          (None, l)
+
+
+    (** [with_extra ~kept live] adds [live] as the extra when [kept] is full and has no live
+        disjunct (a list that is not full kept everything it was given, and only a full list can be
+        told apart from one with an extra); returns the new list and the disjunct left out, if any.
+    *)
+    let with_extra ~kept live =
+      match live with
+      | Some live
+        when disjunct_limit > 0
+             && List.length kept >= disjunct_limit
+             && not (List.exists kept ~f:T.DisjDomain.is_executable) ->
+          (live :: kept, None)
+      | _ ->
+          (kept, live)
+
+
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
     let join _ _ = assert false
 
@@ -370,18 +404,56 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
+    (* the extras take no part in the join: they cannot take the place of a disjunct the limit
+       keeps; one of them is added back below only if the result has no live disjunct *)
+    let into_extra, disjs_into = Domain.split_extra disjs_into in
+    let extras, astates =
+      List.fold_map astates ~init:[] ~f:(fun extras (disjuncts, nd) ->
+          let extra, disjuncts = Domain.split_extra disjuncts in
+          (Option.to_list extra @ extras, (disjuncts, nd)) )
+    in
+    let finish res nd ~pending =
+      let candidate =
+        match (into_extra, extras) with
+        | Some _, _ ->
+            into_extra
+        | None, extra :: _ ->
+            Some extra
+        | None, [] ->
+            if
+              Fqueue.for_all pending ~f:List.is_empty
+              || List.exists res ~f:T.DisjDomain.is_executable
+            then None
+            else Fqueue.find_map pending ~f:(List.find ~f:T.DisjDomain.is_executable)
+      in
+      let res, left_out = Domain.with_extra ~kept:res candidate in
+      let is_admitted disj =
+        Option.is_none left_out && Option.exists candidate ~f:(fun live -> phys_equal disj live)
+      in
+      let nd =
+        List.fold
+          (Option.to_list into_extra @ extras)
+          ~init:nd
+          ~f:(fun nd extra ->
+            if is_admitted extra then nd
+            else (
+              DisjunctiveMetadata.add_dropped_disjuncts 1 ;
+              T.remember_dropped_disjuncts [extra] nd ) )
+      in
+      let nd =
+        Fqueue.fold pending ~init:nd ~f:(fun nd disjuncts ->
+            let disjuncts = List.filter disjuncts ~f:(fun disj -> not (is_admitted disj)) in
+            DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+            T.remember_dropped_disjuncts disjuncts nd )
+      in
+      (res, nd)
+    in
     let rec join_hd res nd res_n to_join =
-      if res_n >= disjunct_limit then
-        let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
-        in
-        (res, nd)
+      if res_n >= disjunct_limit then finish res nd ~pending:to_join
       else
         match Fqueue.dequeue to_join with
         | None ->
-            (res, nd)
+            finish res nd ~pending:Fqueue.empty
         | Some ([], to_join) ->
             join_hd res nd res_n to_join
         | Some (hd :: tl, to_join) ->
@@ -447,18 +519,19 @@ struct
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let extra_pre, pre_disjuncts = Domain.split_extra pre_disjuncts in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    let (disjuncts, non_disj_astates), dropped, _, _, live_dropped =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), [], 0, 0, None)
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra, live_dropped)
             pre_disjunct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0, live_dropped) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -480,7 +553,39 @@ struct
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                let live_dropped =
+                  if Option.is_some live_dropped then live_dropped
+                  else List.find new_dropped ~f:T.DisjDomain.is_executable
+                in
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , new_dropped @ dropped
+                , n
+                , limit - n
+                , live_dropped ) ) )
+    in
+    (* One live disjunct beyond the limit ([Domain.split_extra]), only when nothing the limit kept
+       is live: a live result this instruction dropped, or else the result of running the extra,
+       which runs after everything the limit kept. *)
+    let live, extra_dropped, non_disj_astates =
+      match extra_pre with
+      | Some pre
+        when Option.is_none live_dropped
+             && not (List.exists disjuncts ~f:T.DisjDomain.is_executable) ->
+          L.d_printfln "Executing the disjunct kept beyond the limit" ;
+          Timer.check_timeout () ;
+          let results, non_disj' =
+            T.exec_instr ~limit:disjunct_limit (pre, pre_non_disj) analysis_data node instr
+          in
+          (List.find results ~f:T.DisjDomain.is_executable, results, non_disj' :: non_disj_astates)
+      | _ ->
+          (live_dropped, Option.to_list extra_pre, non_disj_astates)
+    in
+    let disjuncts, left_out = Domain.with_extra ~kept:disjuncts live in
+    let dropped =
+      let is_admitted disj =
+        Option.is_none left_out && Option.exists live ~f:(fun live -> phys_equal disj live)
+      in
+      List.filter (extra_dropped @ dropped) ~f:(fun disj -> not (is_admitted disj))
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
@@ -509,13 +614,26 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
+    let current_extra, current_disjuncts = Domain.split_extra (fst current_post) in
+    let limit = disjunct_limit - List.length current_disjuncts in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
+    let extra, disjuncts = Domain.split_extra disjuncts in
     let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+      Domain.join_up_to ~limit:disjunct_limit ~into:current_disjuncts disjuncts
+    in
+    (* the extras stay out of the join; the stored one is preferred, so the post stays stable *)
+    let disjuncts, left_out =
+      Domain.with_extra ~kept:disjuncts (Option.first_some current_extra extra)
+    in
+    let dropped =
+      match (current_extra, extra) with
+      | Some _, Some extra ->
+          (extra :: Option.to_list left_out) @ dropped
+      | _ ->
+          Option.to_list left_out @ dropped
     in
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in

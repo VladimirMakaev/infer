@@ -3322,6 +3322,17 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
     | Some (posts, non_disj_astate) ->
         let node_loc = Procdesc.Node.get_loc node in
         let node_id = Procdesc.Node.get_id node in
+        let posts =
+          (* A post longer than the limit carries, at its head, the one disjunct the interpreter
+             kept beyond it, which comes after everything else there. Callers apply a summary in
+             order, so it goes last here to come after everything else in callers too. *)
+          match posts with
+          | extra :: kept
+            when Config.pulse_max_disjuncts > 0 && List.length posts > Config.pulse_max_disjuncts ->
+              kept @ [extra]
+          | _ ->
+              posts
+        in
         let posts, non_disj_astate =
           (* Do final cleanup at the end of procdesc
              Forget path contexts on the way, we don't propagate them across functions *)
