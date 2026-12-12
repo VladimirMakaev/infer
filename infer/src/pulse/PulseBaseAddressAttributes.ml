@@ -384,6 +384,10 @@ let is_std_moved address attrs =
   Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_std_moved
 
 
+let is_copy_source_released address attrs =
+  Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_copy_source_released
+
+
 let is_std_vector_reserved address attrs =
   Graph.find_opt address attrs |> Option.exists ~f:Attributes.is_std_vector_reserved
 
@@ -566,6 +570,8 @@ module type S = sig
   val is_in_reported_retain_cycle : key -> t -> bool
 
   val is_std_moved : key -> t -> bool
+
+  val is_copy_source_released : key -> t -> bool
 
   val is_std_vector_reserved : key -> t -> bool
 

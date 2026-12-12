@@ -119,6 +119,8 @@ module type S = sig
 
   val is_std_moved : key -> t -> bool
 
+  val is_copy_source_released : key -> t -> bool
+
   val is_std_vector_reserved : key -> t -> bool
 
   val get_derived_from : key -> t -> AbstractValue.t option

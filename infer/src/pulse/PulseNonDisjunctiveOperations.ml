@@ -859,6 +859,48 @@ let is_alive_variable var astate =
       |> Option.for_all ~f:(fun attrs -> Option.is_none (Attributes.get_invalid attrs)) )
 
 
+let live_copies_of_object_parts ~address astate astate_n =
+  match NonDisjDomain.get_unmodified_copy_vars astate_n with
+  | [] ->
+      []
+  | vars ->
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      (* the object and its subobjects end with it; what it only points to does not *)
+      let parts =
+        AbductiveDomain.reachable_addresses_from (Stdlib.Seq.return address)
+          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+          astate `Post
+        |> AbstractValue.Set.map get_repr
+      in
+      List.filter_map vars ~f:(fun var ->
+          let open IOption.Let_syntax in
+          let* () =
+            Option.some_if
+              ( (not (NonDisjDomain.is_checked_via_destructor var astate_n))
+              && is_alive_variable var astate )
+              ()
+          in
+          let* vo = Stack.find_opt var astate in
+          let copy_addr = ValueOrigin.value vo in
+          let* source = AddressAttributes.get_source_origin_of_copy copy_addr astate in
+          Option.some_if (AbstractValue.Set.mem (get_repr source) parts) copy_addr )
+
+
+let mark_copies_read_after_owner_release vars astate astate_n =
+  List.fold vars ~init:astate_n ~f:(fun astate_n var ->
+      match Stack.find_opt var astate with
+      | Some vo when AddressAttributes.is_copy_source_released (ValueOrigin.value vo) astate ->
+          let copy_addr = ValueOrigin.value vo in
+          NonDisjDomain.mark_copy_as_modified ~copy_addr
+            ~get_repr:(Formula.get_var_repr astate.AbductiveDomain.path_condition)
+            ~copied_into:(get_copied_into var)
+            ~source_addr_opt:(AddressAttributes.get_source_origin_of_copy copy_addr astate)
+            ~is_modified:(fun _ _ -> true)
+            astate_n
+      | _ ->
+          astate_n )
+
+
 (* A reference to the source of a copy would see the source moved from, also when the moved object
    contains the source. *)
 let mark_copies_of_moved_sources path location pname actuals (astate_n, astate) =

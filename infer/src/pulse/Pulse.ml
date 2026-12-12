@@ -2445,7 +2445,16 @@ module PulseTransferFunctions = struct
           let astate_n =
             match rhs_exp with
             | Lvar pvar ->
-                NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
+                let astate_n =
+                  NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
+                in
+                (* the frontend touches a variable with [_ = *&x] before destroying it, which reads
+                   nothing *)
+                if Ident.is_none lhs_id then astate_n
+                else
+                  PulseNonDisjunctiveOperations.mark_copies_read_after_owner_release
+                    [Var.of_pvar pvar]
+                    astate astate_n
             | _ ->
                 astate_n
           in
@@ -2742,6 +2751,28 @@ module PulseTransferFunctions = struct
                   ~has_new_unknown_effect astate astate_n )
           in
           let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
+          let astate_n =
+            match (call_exp : Exp.t) with
+            | (Const (Cfun callee) | Closure {name= callee})
+              when call_flags.CallFlags.cf_injected_destructor || Procname.is_destructor callee ->
+                (* destroying a copy does not read it *)
+                astate_n
+            | Const (Cfun callee)
+              when Procname.equal callee BuiltinDecl.__infer_skip
+                   || Procname.equal callee BuiltinDecl.__infer_skip_discard_value ->
+                (* a discarded expression such as [(void)x] takes the address only *)
+                astate_n
+            | _ when call_flags.CallFlags.cf_injected_destructor ->
+                astate_n
+            | _ ->
+                PulseNonDisjunctiveOperations.mark_copies_read_after_owner_release
+                  (List.filter_map actuals ~f:(function
+                    | Exp.Lvar pvar, _ ->
+                        Some (Var.of_pvar pvar)
+                    | _ ->
+                        None ))
+                  astate astate_n
+          in
           let astate_n =
             match (call_exp : Exp.t) with
             | Const (Cfun callee) when Procname.equal callee BuiltinDecl.__builtin_cxx_co_await ->

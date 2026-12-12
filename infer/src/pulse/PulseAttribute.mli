@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | CopySourceReleased
+      (** the variable AT this address holds a copy of part of an object whose named [shared_ptr]
+          owner, of a count Pulse cannot bound, was released on this path: a read of the copy from
+          now on needs the copy. Intra-procedural, payload-free; appended to preserve existing
+          ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -371,6 +376,8 @@ module Attributes : sig
   val is_modified : t -> bool
 
   val is_std_moved : t -> bool
+
+  val is_copy_source_released : t -> bool
 
   val is_std_vector_reserved : t -> bool
 

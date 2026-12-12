@@ -805,6 +805,10 @@ module Internal = struct
       BaseAddressAttributes.is_std_moved addr (astate.post :> base_domain).attrs
 
 
+    let is_copy_source_released addr astate =
+      BaseAddressAttributes.is_copy_source_released addr (astate.post :> base_domain).attrs
+
+
     let get_address_of_stack_variable addr astate =
       BaseAddressAttributes.get_address_of_stack_variable addr (astate.post :> base_domain).attrs
 
@@ -3648,6 +3652,10 @@ module AddressAttributes = struct
 
 
   let is_std_moved v astate = SafeAttributes.is_std_moved (CanonValue.canon' astate v) astate
+
+  let is_copy_source_released v astate =
+    SafeAttributes.is_copy_source_released (CanonValue.canon' astate v) astate
+
 
   let get_address_of_stack_variable v astate =
     SafeAttributes.get_address_of_stack_variable (CanonValue.canon' astate v) astate
