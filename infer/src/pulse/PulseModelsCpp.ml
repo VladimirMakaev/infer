@@ -4584,19 +4584,56 @@ end
     so reverse iteration needs no model of its own. Without this the base comes from the container's
     internal array, which is not modelled, and a value stored through a reverse iterator is
     reachable from nothing. *)
-let reverse_begin_or_end base_model ~desc collection (ret : _ FuncArg.t) : model_no_non_disj =
- fun ({path; location} as model_data) astate ->
+let reverse_iterator_current (ret : _ FuncArg.t) =
   match ret.FuncArg.typ with
   | {Typ.desc= Tptr ({desc= Tstruct (CppClass {name} as reverse_iterator)}, _)}
     when Option.exists (QualifiedCppName.extract_last name) ~f:(fun (last, _) ->
              String.is_prefix last ~prefix:"reverse_iterator" ) ->
+      Some (Fieldname.make reverse_iterator "current")
+  | _ ->
+      None
+
+
+let reverse_begin_or_end base_model ~desc collection (ret : _ FuncArg.t) : model_no_non_disj =
+ fun ({path; location} as model_data) astate ->
+  match reverse_iterator_current ret with
+  | Some current ->
       let<*> astate, base =
-        PulseOperations.eval_access path Read location ret.FuncArg.arg_payload
-          (FieldAccess (Fieldname.make reverse_iterator "current"))
+        PulseOperations.eval_access path Read location ret.FuncArg.arg_payload (FieldAccess current)
           astate
       in
       base_model ~desc collection base model_data astate
-  | _ ->
+  | None ->
+      Basic.ok_continue astate
+
+
+(** The same for a container whose iterator is a raw pointer, such as [folly::fbvector]: there
+    [current] is a pointer, not an iterator object for the [begin] or [end] model to fill in, and
+    filling it in reads it first. Returned through a function, a reverse iterator built that way
+    reads the caller's uninitialized object. Store the pointer that the container's own [end]
+    ([past_the_end]) or [begin] model returns instead, as the library's constructor does. *)
+let reverse_pointer_begin_or_end ~past_the_end ~desc collection (ret : _ FuncArg.t) :
+    model_no_non_disj =
+ fun {path; location} astate ->
+  match reverse_iterator_current ret with
+  | Some current ->
+      let event = Hist.call_event path location desc in
+      let<*> astate, base =
+        PulseOperations.eval_access path NoAccess location ret.FuncArg.arg_payload
+          (FieldAccess current) astate
+      in
+      let<*> astate, (pointer, pointer_hist) =
+        if past_the_end then
+          GenericArrayBackedCollection.eval_pointer_to_last_element path location collection astate
+        else GenericArrayBackedCollection.eval path Read location collection astate
+      in
+      let<*> astate =
+        PulseOperations.write_deref path location ~ref:base
+          ~obj:(pointer, Hist.add_event event pointer_hist)
+          astate
+      in
+      Basic.ok_continue astate
+  | None ->
       Basic.ok_continue astate
 
 
@@ -5853,16 +5890,16 @@ let simple_matchers =
       |> with_non_disj
       |> observe_matcher ~rule:"folly.fbvector.data.1"
     ; -"folly" &:: "fbvector" &:: "rbegin" <>$ capt_arg_payload $+ capt_arg
-      $--> reverse_begin_or_end Vector.vector_end ~desc:"folly::fbvector::rbegin()"
+      $--> reverse_pointer_begin_or_end ~past_the_end:true ~desc:"folly::fbvector::rbegin()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "crbegin" <>$ capt_arg_payload $+ capt_arg
-      $--> reverse_begin_or_end Vector.vector_end ~desc:"folly::fbvector::crbegin()"
+      $--> reverse_pointer_begin_or_end ~past_the_end:true ~desc:"folly::fbvector::crbegin()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "rend" <>$ capt_arg_payload $+ capt_arg
-      $--> reverse_begin_or_end Vector.vector_begin ~desc:"folly::fbvector::rend()"
+      $--> reverse_pointer_begin_or_end ~past_the_end:false ~desc:"folly::fbvector::rend()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "crend" <>$ capt_arg_payload $+ capt_arg
-      $--> reverse_begin_or_end Vector.vector_begin ~desc:"folly::fbvector::crend()"
+      $--> reverse_pointer_begin_or_end ~past_the_end:false ~desc:"folly::fbvector::crend()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "clear" <>$ capt_arg_payload $--> Vector.clear
       |> observe_matcher ~rule:"folly.fbvector.clear.1"
