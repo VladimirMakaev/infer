@@ -24,8 +24,8 @@ void init_with_field_name() { CurrentClass x{.cur_f1 = 42, .cur_f3 = 62}; }
 
 #include "list_initialization.h"
 
-// When the super class is declared in a deep header, it may not be able to
-// translate the list-initialization correctly.
+// The super class is declared in a deep header that is not translated: its
+// record comes with the derived class's, so its field is initialized too.
 void init_class_in_header() { ClassInHeader x{42, 52}; }
 
 struct CurrentClass2 : SuperClass {

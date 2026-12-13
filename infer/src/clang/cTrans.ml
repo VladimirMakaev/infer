@@ -3792,13 +3792,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let context = trans_state.context in
     let tenv = context.tenv in
     let tname = match init_expr_typ.Typ.desc with Tstruct tname -> tname | _ -> assert false in
-    let field_exps, supers =
+    let field_exps, supers, repeats_a_base =
       match Tenv.lookup tenv tname with
       | Some {fields; supers} ->
           ( List.map fields ~f:(fun {Struct.name= fieldname; typ= fieldtype} ->
                 ( Exp.Lfield ({exp= var_exp; is_implicit= false}, fieldname, init_expr_typ)
                 , fieldtype ) )
-          , supers )
+          , supers
+          , (* a class that inherits the same base twice, e.g. through two bases that both derive
+               from it, holds two copies of its fields under the same field names *)
+            List.map fields ~f:(fun (field : Struct.field) -> field.name)
+            |> List.contains_dup ~compare:Fieldname.compare )
       | None ->
           assert false
     in
@@ -3841,6 +3845,18 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         in
         let field_exps = List.drop field_exps (List.length field_exps - List.length stmts) in
         res_super @ List.map2_exn field_exps stmts ~f:init_field
+    | (_ :: _ :: _ as supers), stmts
+      when repeats_a_base
+           && Int.equal (List.length stmts) (List.length supers + List.length own_field_exps) ->
+        (* The two copies of a base inherited twice have the same field names, so initializing
+           either copy through [var_exp] would overwrite the other: translate each base initializer
+           into a temporary of its own, which leaves both copies uninitialized rather than one of
+           them wrong, and initialize the class's own fields. *)
+        let base_stmts, field_stmts = List.split_n stmts (List.length supers) in
+        let base_results =
+          List.map base_stmts ~f:(fun stmt -> instruction {trans_state with var_exp_typ= None} stmt)
+        in
+        base_results @ List.map2_exn own_field_exps field_stmts ~f:init_field
     | (_ :: _ :: _ as supers), stmts
       when Int.equal (List.length stmts) (List.length supers + List.length own_field_exps)
            && List.for_all supers ~f:(fun super -> Option.is_some (Tenv.lookup tenv super)) ->
