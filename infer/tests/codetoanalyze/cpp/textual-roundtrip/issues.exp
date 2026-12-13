@@ -1,0 +1,2 @@
+export-out/direct_base.sil, direct_base_field_null_bad, 10, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+export-out/value_init.sil, value_init_key_zero_bad, 35, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,invalid access occurs here]

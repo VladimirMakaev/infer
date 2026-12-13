@@ -330,6 +330,27 @@ module ExpBridge = struct
         L.die InternalError "typename_to_sil not supported for %s" (Lang.to_string lang)
 
 
+  (** The fields of a struct the type environment does not have. The clang frontend copies the
+      fields of a C++ class's bases into the class's record under the bases' names, but adds a
+      base's own record only when translated code names its type, so a base defined in a header the
+      capture does not translate may have none. Its fields are then the ones the records of the
+      classes deriving from it list under its name. *)
+  let fields_of_missing_struct lang tenv (tname : TypeName.t) =
+    if not (Lang.is_c lang) then []
+    else
+      Tenv.fold tenv ~init:[] ~f:(fun _ (sil_struct : SilStruct.t) fields ->
+          List.fold sil_struct.fields ~init:fields ~f:(fun fields (field : SilStruct.field) ->
+              if
+                TypeName.equal tname
+                  (TypeNameBridge.of_sil (SilFieldname.get_class_name field.name))
+                && not
+                     (List.exists fields ~f:(fun (known : SilStruct.field) ->
+                          SilFieldname.equal known.name field.name ) )
+              then field :: fields
+              else fields ) )
+      |> List.rev
+
+
   let declare_struct_from_tenv lang decls tenv tname =
     match TextualDecls.get_struct decls tname with
     | Some _ ->
@@ -338,12 +359,18 @@ module ExpBridge = struct
         let sil_tname = typename_to_sil lang tname in
         match Tenv.lookup tenv sil_tname with
         | None ->
+            let fields =
+              fields_of_missing_struct lang tenv tname
+              |> List.map ~f:(fun {SilStruct.name= fieldname; typ; annot} ->
+                  FieldDeclBridge.of_sil fieldname (TypBridge.of_sil typ)
+                    (Annot.Item.is_final annot) )
+            in
             L.debug Capture Verbose
-              "declare_struct_from_tenv: type %a not found in tenv, declaring empty struct for \
-               textual conversion@\n"
-              SilTyp.Name.pp sil_tname ;
-            let empty_struct : Struct.t = {name= tname; supers= []; fields= []; attributes= []} in
-            TextualDecls.declare_struct decls empty_struct
+              "declare_struct_from_tenv: type %a not found in tenv, declaring it with the %d \
+               field(s) other records list under its name for textual conversion@\n"
+              SilTyp.Name.pp sil_tname (List.length fields) ;
+            let struct_ : Struct.t = {name= tname; supers= []; fields; attributes= []} in
+            TextualDecls.declare_struct decls struct_
         | Some struct_ ->
             StructBridge.of_sil tname struct_ |> TextualDecls.declare_struct decls )
 
