@@ -2835,22 +2835,110 @@ module Vector = struct
                PulseOperations.write_deref path location ~ref:elem ~obj:v astate ) )
 
 
+  (* A library class other than [std::pair], e.g. a container or a string, gives a copy buffers of
+     its own, so a copy shares none of what it holds. *)
+  let copies_own_buffers (name : Typ.Name.t) =
+    match QualifiedCppName.to_list (Typ.Name.qual_name name) with
+    | "std" :: last :: _ ->
+        not (String.equal last "pair" || String.is_prefix last ~prefix:"pair<")
+    | _ ->
+        false
+
+
+  (* The integers and pointers that the object of class [name] at [addr] holds in its fields, in
+     those of its bases and in those of its members, i.e. what a member-wise copy of it shares, e.g.
+     a file descriptor next to a member vector, or the pointer in a [std::pair]. The fields are read,
+     so that when the object comes from a caller its values reach the vector through the
+     precondition. An array of integers or pointers contributes the elements memory has. [visited]
+     holds the classes on the path from the pushed object, which ends the walk on a cycle. *)
+  let rec held_scalar_values tenv path location ~visited name addr astate values =
+    if Typ.Name.Set.mem name visited || copies_own_buffers name then Ok (astate, values)
+    else
+      match Tenv.lookup tenv name with
+      | None ->
+          Ok (astate, values)
+      | Some {fields; supers; _} ->
+          let visited = Typ.Name.Set.add name visited in
+          let* astate, values =
+            PulseResult.list_fold supers ~init:(astate, values) ~f:(fun (astate, values) super ->
+                held_scalar_values tenv path location ~visited super addr astate values )
+          in
+          PulseResult.list_fold fields ~init:(astate, values)
+            ~f:(fun (astate, values) ({name= field; typ; _} : Struct.field) ->
+              let field_addr astate =
+                PulseOperations.eval_access path Read location addr (FieldAccess field) astate
+              in
+              match typ.Typ.desc with
+              | Tint _ | Tptr (_, Pk_pointer) ->
+                  let* astate, cell = field_addr astate in
+                  let+ astate, value =
+                    PulseOperations.eval_access path Read location cell Dereference astate
+                  in
+                  (astate, value :: values)
+              | Tstruct member ->
+                  let* astate, cell = field_addr astate in
+                  held_scalar_values tenv path location ~visited member cell astate values
+              | Tarray {elt= {desc= Tint _ | Tptr (_, Pk_pointer)}} -> (
+                match Memory.find_edge_opt (fst addr) (FieldAccess field) astate with
+                | None ->
+                    Ok (astate, values)
+                | Some (array, _) ->
+                    Ok
+                      ( astate
+                      , Memory.fold_edges array astate ~init:values
+                          ~f:(fun values (access, (element, _)) ->
+                            match
+                              ((access : Access.t), Memory.find_edge_opt element Dereference astate)
+                            with
+                            | ArrayAccess _, Some value ->
+                                value :: values
+                            | _ ->
+                                values ) ) )
+              | _ ->
+                  Ok (astate, values) )
+
+
+  (* Keep what the new element shares with the pushed [value] reachable from the vector, when the
+     element's constructor is not run. A trivially copyable element is a bitwise copy, so the
+     argument itself is tied, as [emplace_back] does. Any other class is tied through the integers
+     and pointers it holds, never through its address: that would make the argument look stored in
+     the vector, so that a later copy of it would look needed although the argument could be moved
+     from. *)
+  let tie_pushed_value tenv path location vector (value : _ FuncArg.t) astate =
+    match value.FuncArg.typ.Typ.desc with
+    | Tptr (({desc= Tstruct name} as value_typ), (Pk_lvalue_reference | Pk_rvalue_reference))
+      when not (Tenv.is_trivially_copyable tenv value_typ) ->
+        Sat
+          (let* astate, held =
+             held_scalar_values tenv path location ~visited:Typ.Name.Set.empty name
+               value.FuncArg.arg_payload astate []
+           in
+           PulseResult.list_fold held ~init:astate ~f:(fun astate held ->
+               let* astate, elem =
+                 GenericArrayBackedCollection.element path location vector
+                   (AbstractValue.mk_fresh ()) astate
+               in
+               PulseOperations.write_deref path location ~ref:elem ~obj:held astate ) )
+    | _ ->
+        tie_unconstructed_args path location vector [value] astate
+
+
   (* An insertion does not put its value at the end the way [push_back] does, and the position is
      usually not known, so the value is written into an element at an unconstrained index: what
      keeps an owner from looking leaked is that it is reachable from the vector at all, not where
      it sits. The write happens after the wrapped model, because an insertion may reallocate. *)
   let tie_inserted_value vector (value : _ FuncArg.t) (model : model_no_non_disj) :
       model_no_non_disj =
-   fun ({path; location; callee_procname} as model_data) astate ->
+   fun ({analysis_data= {tenv}; path; location; callee_procname} as model_data) astate ->
     let<*> astate, inserted = read_pushed_value path location callee_procname (Some value) astate in
     match inserted with
     | None ->
-        (* a class element: keep the argument reachable from the vector, as [emplace_back] does *)
+        (* a class element: keep what it shares with the argument reachable from the vector *)
         model model_data astate
         |> List.concat_map ~f:(fun exec_result ->
             match (exec_result : _ AccessResult.t) with
             | Ok (ExecutionDomain.ContinueProgram astate) ->
-                tie_unconstructed_args path location vector [value] astate
+                tie_pushed_value tenv path location vector value astate
                 >>|| ExecutionDomain.continue |> SatUnsat.to_list
             | _ ->
                 [exec_result] )
@@ -2873,18 +2961,18 @@ module Vector = struct
 
 
   let push_back_common ?value vector ~vector_f ~desc : model_no_non_disj =
-   fun {path; location; callee_procname; ret= ret_id, _} astate ->
+   fun {analysis_data= {tenv}; path; location; callee_procname; ret= ret_id, _} astate ->
     let<*> astate, pushed = read_pushed_value path location callee_procname value astate in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
     let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
     let<**> astate = write_last_element path location vector pushed astate in
-    (* [pushed] is [None] for a class element whose constructor was not run: keep the argument
-       reachable from the vector, as [emplace_back] does, so that what it owns is not left
-       without an owner *)
+    (* [pushed] is [None] for a class element whose constructor was not run: keep what the element
+       shares with the argument reachable from the vector, so that it is not left without an
+       owner *)
     let<++> astate =
       match (pushed, value) with
       | None, Some value ->
-          tie_unconstructed_args path location vector [value] astate
+          tie_pushed_value tenv path location vector value astate
       | _ ->
           Sat (Ok astate)
     in
