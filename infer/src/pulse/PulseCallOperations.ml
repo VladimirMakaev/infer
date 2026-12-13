@@ -96,6 +96,38 @@ let callable_destructor_classes =
 
 let is_ptr_to_const formal_typ_opt = Option.exists formal_typ_opt ~f:Typ.is_ptr_to_const
 
+(** The non-const [void*] fields of a C++ class or of one of its bases. A class holding one is a
+    handle that erases the type of the object it points to, as reflection-style access does. A
+    callee given the handle by value or through a pointer to const can still write that object: the
+    handle's constness does not reach through its pointer, and nothing else tells Pulse what the
+    callee does with it. *)
+let rec type_erased_pointer_fields tenv name =
+  match Tenv.lookup tenv name with
+  | None ->
+      []
+  | Some {Struct.fields; supers} ->
+      List.filter_map fields ~f:(fun {Struct.name= field; typ} ->
+          match typ.Typ.desc with
+          | Tptr ({desc= Tvoid; quals}, _) when not (Typ.is_const quals) ->
+              Some field
+          | _ ->
+              None )
+      @ List.concat_map supers ~f:(type_erased_pointer_fields tenv)
+
+
+(** A function with C linkage has no mangled name, even in a C++ translation unit. C code only reads
+    what it gets through a pointer to const, whatever pointers that holds: [writev] reads the
+    [struct iovec]s it is given, [void*] fields included. *)
+let has_cpp_linkage (callee : Procname.t) =
+  match callee with
+  | C {c_mangled} ->
+      Option.is_some c_mangled
+  | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} ->
+      true
+  | _ ->
+      false
+
+
 let add_returned_from_unknown callee_pname_opt ret_val actuals astate =
   if
     (Config.pulse_experimental_track_all_unknown_calls || not (List.is_empty actuals))
@@ -397,7 +429,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       | [] ->
           false )
   in
-  let should_havoc ~index actual_typ formal_typ_opt =
+  let should_havoc ~index ~formal_is_this actual_typ formal_typ_opt =
     match actual_typ.Typ.desc with
     | _ when not Config.pulse_havoc_arguments ->
         `DoNotHavoc
@@ -422,6 +454,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
            && is_container_storing_call callee_pname_opt
            && not (Lazy.force receiver_is_function_local) ->
         `ShouldShareOwnership
+    (* a handle given to a C++ function, other than as the object of one of its own member
+       functions, whose constness says what the call does to what the handle holds *)
+    | (Tstruct (CppClass _ as name) | Tptr ({desc= Tstruct (CppClass _ as name)}, _))
+      when Option.is_some formal_typ_opt && (not formal_is_this)
+           && Option.exists callee_pname_opt ~f:has_cpp_linkage -> (
+      match type_erased_pointer_fields tenv name with
+      | [] ->
+          `DoNotHavoc
+      | fields ->
+          `ShouldOverwriteTypeErasedPointees fields )
     | _ ->
         `DoNotHavoc
   in
@@ -442,7 +484,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       AbstractValue.Set.fold f reachable_from_arg astate
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
-    match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
+    let formal_is_this = Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal) in
+    match should_havoc ~index ~formal_is_this actual_typ (Option.map ~f:snd formal_opt) with
     | `ShouldTransferOwnership ->
         (* The callee is left owning everything the argument reaches, so this procedure no longer
            has to release it. Nothing else changes: the values are not havoc'd and no [WrittenTo]
@@ -532,6 +575,21 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                      is immutable, i.e. cannot be modified. *)
                   acc
                 else AddressAttributes.add_all reachable_actual written_attrs acc )
+    | `ShouldOverwriteTypeErasedPointees fields ->
+        (* the handle itself is not written, but the object it erases the type of may be filled, as
+           by [memcpy]: its cells get unknown values and what their old values owned is released,
+           while the object keeps its allocation; callers do the same through the summary *)
+        List.fold fields ~init:astate ~f:(fun astate field ->
+            match
+              let open IOption.Let_syntax in
+              let* field_address, _ = Memory.find_edge_opt actual (FieldAccess field) astate in
+              Memory.find_edge_opt field_address Dereference astate
+            with
+            | Some (pointee, _) when not (PulseArithmetic.is_known_zero astate pointee) ->
+                is_pure := false ;
+                AbductiveDomain.overwrite_contents hist pointee astate
+            | Some _ | None ->
+                astate )
     | `DoNotHavoc ->
         astate
     | `ShouldOnlyHavocResources ->
