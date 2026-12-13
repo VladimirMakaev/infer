@@ -116,7 +116,10 @@ val is_manifest : AbductiveDomain.Summary.t -> bool
     {!PulseAbductiveDomain.Summary.pre_heap_has_assumptions}) *)
 
 val and_is_int :
-  AbstractValue.t -> Typ.ikind -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+  AbstractValue.t -> Typ.ikind -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t
+(** assume that [v] is in the range of [ikind], unless [v] is already known to be outside of it, as
+    happens when [v] comes from a conversion that Pulse evaluates as the identity: then the state is
+    returned unchanged, and the path is never made infeasible *)
 
 val and_equal_instanceof :
      AbstractValue.t
