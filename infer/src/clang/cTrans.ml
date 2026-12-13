@@ -43,6 +43,26 @@ let rec is_literal_init_element (stmt : Clang_ast_t.stmt) =
       false
 
 
+(** Whether the translation of the integer constant [stmt] has its exact value: an integer literal
+    of a standard integer type, possibly negated and in parentheses. Anything else may carry another
+    value in SIL, e.g. through a conversion to a type that the translation does not narrow exactly
+    (an enumeration with a fixed underlying type, [_BitInt(N)]) or a conversion that it ignores. *)
+let rec is_exact_integer_constant (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `IntegerLiteral (_, _, {Clang_ast_t.ei_qual_type}, _) -> (
+    match CAst_utils.get_type ei_qual_type.Clang_ast_t.qt_type_ptr with
+    | Some (Clang_ast_t.BuiltinType (_, (`Int | `UInt | `Long | `ULong | `LongLong | `ULongLong)))
+      ->
+        true
+    | _ ->
+        false )
+  | `ParenExpr (_, [sub], _) | `UnaryOperator (_, [sub], _, {Clang_ast_t.uoi_kind= `Minus | `Plus})
+    ->
+      is_exact_integer_constant sub
+  | _ ->
+      false
+
+
 module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = struct
   (** Returns the procname and whether is instance, according to the selector information and
       according to the method signature with the following priority: 1. method is a predefined model
@@ -4605,7 +4625,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let exp_typ = res_trans_stmt.return in
     (* This gives the difference among cast operations kind *)
     let cast_inst, cast_exp =
-      cast_operation ?objc_bridge_cast_kind
+      let exact_operand =
+        match cast_kind with `IntegralToBoolean -> is_exact_integer_constant stmt | _ -> false
+      in
+      cast_operation ?objc_bridge_cast_kind ~exact_operand
         context.CContext.translation_unit_context.integer_type_widths cast_kind exp_typ typ sil_loc
     in
     { res_trans_stmt with

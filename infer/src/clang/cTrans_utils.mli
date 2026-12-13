@@ -121,12 +121,17 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> ?exact_operand:bool
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [exact_operand]: the operand's translation has the exact value of the source expression (an
+    integer literal of a standard integer type, possibly negated, see
+    [CTrans.is_exact_integer_constant]); only then is an integer constant converted to [bool] folded
+*)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 

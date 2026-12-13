@@ -91,6 +91,8 @@ codetoanalyze/cpp/pulse/binder_status.cpp, binder_status::unnecessary_copy_of_st
 codetoanalyze/cpp/pulse/binder_status.cpp, binder_status::unknown_status_may_be_not_ok_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/binder_status.cpp, binder_status::unknown_status_may_be_ok_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/binder_status.cpp, binder_status::symbolic_exception_code_may_differ_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse/bool_conversion.cpp, bool_conversion::literal_two_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse/bool_conversion.cpp, bool_conversion::enum_wraps_to_zero_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/builtin_bit_cast.cpp, builtin_bit_cast::address_of_local_bad, 2, STACK_VARIABLE_ADDRESS_ESCAPE, no_bucket, ERROR, [variable `x` declared here,returned here]
 codetoanalyze/cpp/pulse/builtin_bit_cast.cpp, builtin_bit_cast::address_of_local_double_bad, 2, STACK_VARIABLE_ADDRESS_ESCAPE, no_bucket, ERROR, [variable `d` declared here,returned here]
 codetoanalyze/cpp/pulse/builtin_bit_cast.cpp, builtin_bit_cast::address_of_local_as_integer_bad, 2, STACK_VARIABLE_ADDRESS_ESCAPE, no_bucket, ERROR, [variable `x` declared here,returned here]

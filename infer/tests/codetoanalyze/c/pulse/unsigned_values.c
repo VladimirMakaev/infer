@@ -161,6 +161,132 @@ int unsigned_to_signed(unsigned int u) {
 // [u > INT_MAX], so the path is pruned
 void FN_unsigned_to_signed_bad() { unsigned_to_signed(0xffffffffu); }
 
+// a constant converted to _Bool is 0 or 1, also under a later conversion: [v] is 1
+int bool_conversion_then_unsigned_bad() {
+  unsigned int v = (_Bool)-1;
+  if (v == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bool_conversion_of_two_bad() {
+  _Bool b = 2;
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bool_conversion_of_zero_ok() {
+  unsigned int v = (_Bool)0;
+  if (v != 0) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+// the frontend ignores floating-point conversions, so the operand has another
+// value than in C, where [b] is 0: it is not folded, and [b != 1] stays open
+int bool_conversion_through_float_bad() {
+  _Bool b = (unsigned char)(int)(float)67108863;
+  if (b != 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bool_conversion_through_float_ok() {
+  _Bool b = (unsigned char)(int)(float)67108863;
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+// the imaginary part of 2 is 0, which the frontend does not compute
+int bool_conversion_of_imaginary_part_bad() {
+  _Bool b = __imag__ 2;
+  if (b != 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+// only literals of standard integer types are folded: in each of the pairs
+// below the operand is 0 in C, but the frontend computes another value for it
+// (a character literal widened as unsigned, _BitInt(8) not narrowed), so [b]
+// keeps that value, [b != 1] stays open and [b == 1] stays false
+int char_widened_zero_bad() {
+  _Bool b = ~(long)'\xff';
+  if (b != 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int char_widened_zero_ok() {
+  _Bool b = ~(long)'\xff';
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bit_int_wraps_to_zero_bad() {
+  _Bool b = (unsigned _BitInt(8))256;
+  if (b != 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bit_int_wraps_to_zero_ok() {
+  _Bool b = (unsigned _BitInt(8))256;
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bit_int_complement_zero_bad() {
+  _Bool b = ~255uwb;
+  if (b != 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+int bit_int_complement_zero_ok() {
+  _Bool b = ~255uwb;
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
+// not a constant: [b] keeps the value of [x], which can be 1
+int bool_conversion_of_variable_bad(int x) {
+  _Bool b = x;
+  if (b == 1) {
+    int* p = NULL;
+    return *p;
+  }
+  return 0;
+}
+
 // the frontend converts -1 to unsigned int: [n] is 0xFFFFFFFF
 int minus_one_equals_max_ok() {
   unsigned int n = -1;

@@ -707,12 +707,23 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+let cast_operation ?objc_bridge_cast_kind ?(exact_operand = false) integer_type_widths cast_kind
+    ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
     match (cast_kind, cast_typ.Typ.desc) with
     | `IntegralCast, Tint ikind ->
         converted_int_constant integer_type_widths ikind exp
+    | `IntegralToBoolean, _ when exact_operand ->
+        (* the analyses evaluate this conversion as the identity: an integer constant other than 0
+           and 1 must become 1 here, also under a later conversion, as in [(unsigned)(_Bool)-1].
+           Only when [exp] has the exact value of the operand: folding a constant that the
+           translation already got wrong would only move the error *)
+        let open IOption.Let_syntax in
+        let* value = int_constant_value ~wrap:(Some integer_type_widths) exp in
+        let* naive_value = int_constant_value ~wrap:None exp in
+        let converted = if Z.equal value Z.zero then Z.zero else Z.one in
+        if Z.equal converted naive_value then None
+        else Some (Exp.Const (Cint (IntLit.of_big_int converted)))
     | _ ->
         None
   in
