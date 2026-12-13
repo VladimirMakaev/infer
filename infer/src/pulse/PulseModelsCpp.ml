@@ -365,23 +365,80 @@ module BasicString = struct
 
   let offset data index = buffer_offset ~desc:"string buffer offset" data index
 
-  let constructor_from_constant_dsl ?(immutable = false) (this, this_hist) init_hist :
+  (** [Some n] when the argument expression [arg] is a [char[n]] array converted to a pointer: the
+      address of a local [char[n]], or the value loaded straight from a formal of type [char (&)[n]]
+      or [char ( * )[n]], that is [s] or [*s] read as an array. A string read whole from the array
+      ends within it, so it has at most [n - 1] characters. A cast to [char*] is an [Exp.Cast], and
+      a pointer kept in another variable is loaded from that variable, so neither counts as the
+      array. *)
+  let decayed_char_array_size proc_desc (arg : Exp.t) astate =
+    let open IOption.Let_syntax in
+    let size_of_char_array (typ : Typ.t) =
+      match typ.desc with
+      | Tarray {elt= {desc= Tint (IChar | ISChar | IUChar)}; length= Some n} ->
+          IntLit.to_int n |> Option.filter ~f:(fun n -> n > 0)
+      | _ ->
+          None
+    in
+    let proc_name = Procdesc.get_proc_name proc_desc in
+    match arg with
+    | Lvar pvar when Option.exists (Pvar.get_declaring_function pvar) ~f:(Procname.equal proc_name)
+      ->
+        let name = Pvar.get_name pvar in
+        List.find_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local; typ} ->
+            if Mangled.equal local name then size_of_char_array typ else None )
+    | Var id -> (
+      match Stack.find_opt (Var.of_id id) astate with
+      | Some (ValueOrigin.InMemory {src= cell, _; access= Dereference; _}) ->
+          List.find_map (Procdesc.get_formals proc_desc) ~f:(fun (name, (typ : Typ.t), _) ->
+              match typ.desc with
+              | Tptr (pointee, _) ->
+                  let* n = size_of_char_array pointee in
+                  let* formal = Stack.find_opt (Var.of_pvar (Pvar.mk name proc_name)) astate in
+                  Option.some_if (AbstractValue.equal (ValueOrigin.value formal) cell) n
+              | _ ->
+                  None )
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (** [array_arg]: the argument expression, when the constructor reads the whole NUL-terminated
+      string from it *)
+  let constructor_from_constant_dsl ?(immutable = false) ?array_arg (this, this_hist) init_hist :
       unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* this_hist' = add_model_call this_hist in
     store_field ~ref:(this, this_hist') ModeledField.internal_string init_hist
     @@>
     let* s_opt = as_constant_string init_hist in
+    let* {analysis_data= {proc_desc}} = get_data in
     let* len =
-      exec_operation (fun astate ->
+      exec_partial_operation (fun astate ->
           match s_opt with
           | Some s ->
               let astate, len =
                 String.length s |> IntLit.of_int |> PulseArithmetic.absval_of_int astate
               in
-              (len, astate)
-          | None ->
-              (AbstractValue.mk_fresh_restricted (), astate) )
+              Sat (Ok (astate, len))
+          | None -> (
+              let len = AbstractValue.mk_fresh_restricted () in
+              let size =
+                Option.bind array_arg ~f:(fun arg -> decayed_char_array_size proc_desc arg astate)
+              in
+              match size with
+              | None ->
+                  Sat (Ok (astate, len))
+              | Some n ->
+                  (* [n - 1 - len >= 0], a fact on the fresh length, not a path condition *)
+                  let** astate, slack =
+                    PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (MinusA None)
+                      (ConstOperand (Cint (IntLit.of_int (n - 1))))
+                      (AbstractValueOperand len) astate
+                  in
+                  let++ astate = PulseArithmetic.and_nonnegative slack astate in
+                  (astate, len) ) )
     in
     write_field ~ref:(this, this_hist') ModeledField.string_length (len, snd init_hist)
     @@> let* unknown = int (if immutable then 0 else 1) in
@@ -421,6 +478,7 @@ module BasicString = struct
     (* Count and iterator-range overloads do not denote the whole literal. *)
     constructor_from_constant_dsl
       ~immutable:(full_string && immutable init.FuncArg.exp)
+      ?array_arg:(Option.some_if full_string init.FuncArg.exp)
       this_hist init.FuncArg.arg_payload
 
 
@@ -722,11 +780,13 @@ module BasicStringView = struct
     write_field ~ref:this_hist ModeledField.string_length zero @@> store_data this_hist zero
 
 
-  let constructor_from_char_ptr ~desc this_hist ptr_hist : model =
+  let constructor_from_char_ptr ~desc this_hist (ptr : PulseModelsDSL.aval FuncArg.t) : model =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
-    BasicString.constructor_from_constant_dsl this_hist ptr_hist @@> store_data this_hist ptr_hist
+    BasicString.constructor_from_constant_dsl ~array_arg:ptr.FuncArg.exp this_hist
+      ptr.FuncArg.arg_payload
+    @@> store_data this_hist ptr.FuncArg.arg_payload
 
 
   (** [basic_string_view(const char* s, size_t count)] and the C++20 iterator-pair constructor *)
@@ -5241,7 +5301,7 @@ let map_matchers =
     ; view_method "basic_string_view" $ capt_arg_payload
       $--> BasicStringView.default_constructor ~desc:"std::basic_string_view::basic_string_view()"
     ; -"std" &:: "basic_string_view" &:: "basic_string_view" $ capt_arg_payload
-      $+ capt_arg_payload_of_prim_typ char_ptr_typ
+      $+ capt_arg_of_prim_typ char_ptr_typ
       $--> BasicStringView.constructor_from_char_ptr
              ~desc:"std::basic_string_view::basic_string_view()"
     ; -"std" &:: "basic_string_view" &:: "basic_string_view" $ capt_arg_payload
