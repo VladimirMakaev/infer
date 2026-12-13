@@ -467,8 +467,30 @@ module SharedPtr = struct
        |> AbstractValue.Set.exists owns_control
 
 
+  (** Whether [obj] is what a pointer or reference parameter of the analysed procedure points to,
+      e.g. [this] when the temporary is the result of [shared_from_this()]. The caller keeps such an
+      object alive for the whole call, so a reference into it does not dangle when the temporary
+      dies. *)
+  let is_object_of_a_parameter proc_desc ~obj astate =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let obj = get_repr obj in
+    Procdesc.get_pvar_formals proc_desc
+    |> List.exists ~f:(fun (pvar, typ) ->
+        Typ.is_pointer typ
+        &&
+        match AbductiveDomain.Stack.find_opt (Var.of_pvar pvar) astate with
+        | None ->
+            false
+        | Some vo -> (
+          match Memory.find_edge_opt (ValueOrigin.value vo) Dereference astate with
+          | Some (value, _) ->
+              AbstractValue.equal (get_repr value) obj
+          | None ->
+              false ) )
+
+
   let destructor FuncArg.{arg_payload= this; typ; exp= this_exp} ~desc : model =
-   fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
+   fun ({analysis_data= {proc_desc; tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*!> astate, pointer = to_internal_count_deref path Read location this astate in
     let<*!> astate, count =
@@ -490,11 +512,14 @@ module SharedPtr = struct
        copy taken from the object (e.g. [const auto x = get()->field;]) is the only way to use the
        value safely after the temporary is gone, so it is not reported as unnecessary. A temporary
        copy of a named owner (a by-value argument, [shared_ptr<T>(owner)]) is different: the named
-       owner keeps the object alive after it, so its copies keep their reports. *)
+       owner keeps the object alive after it, so its copies keep their reports. So is an object a
+       parameter points to, e.g. [this] owned by the result of [shared_from_this()]: the caller
+       keeps it alive. *)
     let non_disj =
       if
         (not may_be_last_owner) && is_cpp_temporary this_exp
-        && not (has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate)
+        && (not (has_named_co_owner ~this:(fst this) ~control:(fst pointer) astate))
+        && not (is_object_of_a_parameter proc_desc ~obj:value_addr astate)
       then
         PulseNonDisjunctiveOperations.mark_copies_of_shared_object ~address:value_addr astate
           non_disj

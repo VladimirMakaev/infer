@@ -57,4 +57,21 @@ size_t named_owner_then_temporary_copy_bad(int i) {
   return data.size() + n;
 }
 
+// The result of shared_from_this() owns `this`, which the caller keeps alive for the whole call:
+// a copy of a member, read through that temporary or not, could be a reference.
+struct Tracker : std::enable_shared_from_this<Tracker> {
+  Frame current;
+
+  size_t copy_member_then_shared_from_this_bad() {
+    const auto data = current.data;
+    long n = shared_from_this().use_count();
+    return data.size() + n;
+  }
+
+  size_t copy_through_shared_from_this_bad() {
+    const auto data = shared_from_this()->current.data;
+    return data.size();
+  }
+};
+
 } // namespace unnecessary_copy_temporary_owner
