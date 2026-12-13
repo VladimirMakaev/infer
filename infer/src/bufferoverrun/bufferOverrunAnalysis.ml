@@ -477,6 +477,15 @@ module TransferFunctions = struct
    fun mem
        ({interproc= {proc_desc; tenv}; get_summary; oenv= {integer_type_widths}} as analysis_data)
        node _ instr ->
+    let instr : Sil.instr =
+      (* a conversion to [bool] is not modelled (see [Sem.eval]): storing it stores the operand,
+         with its aliases *)
+      match instr with
+      | Store ({e2= Cast ({desc= Tint IBool}, operand)} as store) ->
+          Store {store with e2= operand}
+      | _ ->
+          instr
+    in
     if not (Dom.Mem.is_reachable mem) then mem
     else
       match instr with

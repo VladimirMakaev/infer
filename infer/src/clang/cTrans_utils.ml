@@ -581,8 +581,9 @@ let wrap_to_ikind integer_type_widths ikind value =
   Z.(lower + erem (value - lower) (upper - lower + one))
 
 
-(** with [wrap = None], the value that the analyses compute for [exp], which evaluate integral
-    conversions as the identity; with [wrap = Some integer_type_widths], the value of [exp] in C *)
+(** with [wrap = None], the value of [exp] when its integral conversions are the identity and its
+    conversions to [bool] test against 0; with [wrap = Some integer_type_widths], the value of [exp]
+    in C *)
 let rec int_constant_value ~wrap (exp : Exp.t) =
   let unop f exp (typ : Typ.t option) =
     int_constant_value ~wrap exp
@@ -596,6 +597,10 @@ let rec int_constant_value ~wrap (exp : Exp.t) =
   match exp with
   | Const (Cint i) ->
       Some (IntLit.to_big_int i)
+  | Cast ({desc= Tint IBool}, exp) ->
+      (* a conversion to [bool], see [converted_to_bool] *)
+      int_constant_value ~wrap exp
+      |> Option.map ~f:(fun value -> if Z.equal value Z.zero then Z.zero else Z.one)
   | UnOp (Neg, exp, typ) ->
       unop Z.neg exp typ
   | UnOp (BNot, exp, typ) ->
@@ -713,12 +718,45 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+(** whether [exp] already has the value 0 or 1 *)
+let is_truth_value (exp : Exp.t) =
+  match exp with
+  | BinOp ((Binop.Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr), _, _) | UnOp (Unop.LNot, _, _) ->
+      true
+  | _ ->
+      false
+
+
+(** the translation [exp] of the operand of a conversion to [bool] converted to [bool_typ]: the
+    analyses would otherwise take it as [exp] itself. The result is the cast [(bool)exp], which
+    Pulse evaluates as [exp != 0] and the other analyses as [exp], unless [exp] is 0 or 1 already or
+    is a constant reached through a conversion that the translation does not evaluate exactly
+    ([`ModuloByte]), e.g. to an enumeration, whose underlying type the translation does not know:
+    when the translation is not a multiple of 256, the value of C is not 0 either, since every
+    integer type keeps the value modulo 2^8 or more. *)
+let converted_to_bool integer_type_widths bool_operand exp bool_typ =
+  let keeps_value =
+    match bool_operand with
+    | `Exact | `Computed ->
+        is_truth_value exp
+    | `ModuloByte -> (
+      match int_constant_value ~wrap:(Some integer_type_widths) exp with
+      | Some value ->
+          Z.(equal (erem value (of_int 256)) zero)
+      | None ->
+          true )
+  in
+  if keeps_value then None else Some (Exp.Cast (bool_typ, exp))
+
+
+let cast_operation ?objc_bridge_cast_kind ?bool_operand integer_type_widths cast_kind
+    ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
-    match (cast_kind, cast_typ.Typ.desc) with
-    | `IntegralCast, Tint ikind ->
+    match (cast_kind, cast_typ.Typ.desc, bool_operand) with
+    | `IntegralCast, Tint ikind, _ ->
         converted_int_constant integer_type_widths ikind exp
+    | (`IntegralToBoolean | `FloatingToBoolean | `PointerToBoolean), _, Some bool_operand ->
+        converted_to_bool integer_type_widths bool_operand exp cast_typ
     | _ ->
         None
   in

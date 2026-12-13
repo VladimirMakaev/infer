@@ -12,7 +12,8 @@ open! IStd
 val bin_op_to_string : Clang_ast_t.binary_operator_info -> string
 
 val binary_operation_instruction :
-     Clang_ast_t.source_range
+     ?to_bool:bool
+  -> Clang_ast_t.source_range
   -> Clang_ast_t.binary_operator_info
   -> Exp.t * Typ.t
   -> Typ.t
@@ -22,7 +23,7 @@ val binary_operation_instruction :
 (** Returns a pair [(binary_expression, instructions)] for binary operator representing a
     CompoundAssignment. [binary_expression] is returned when we are calculating an expression
     [instructions] is not empty when the binary operator is actually a statement like an assignment.
-*)
+    With [~to_bool:true], a compound assignment converts its result to [bool], the type assigned. *)
 
 val unary_operation_instruction :
      CFrontend_config.translation_unit_context

@@ -197,6 +197,11 @@ let rec eval : ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> Mem.t -> Val.t =
             Val.set_itv_updated_by_unknown v )
     | Exp.Const c ->
         eval_const integer_type_widths c
+    | Exp.Cast ({desc= Tint IBool}, operand) ->
+        (* a conversion to [bool] (see [CTrans_utils.converted_to_bool]) is not modelled: the
+           converted value is the operand, with its value, its aliases and the prunes it was tested
+           by *)
+        eval ?typ integer_type_widths operand mem
     | Exp.Cast (t, e) ->
         let v = eval ~typ:t integer_type_widths e mem in
         let v = set_array_stride integer_type_widths t v in

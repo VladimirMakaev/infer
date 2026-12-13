@@ -124,12 +124,19 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> ?bool_operand:[`Computed | `Exact | `ModuloByte]
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [bool_operand], for a conversion to [bool] of an operand whose translation is zero exactly when
+    its value in C is: it becomes the cast [(bool)e], evaluated by Pulse as [e != 0]. [`Exact] is
+    for a constant whose translation is its exact value (see [CTrans.is_exact_integer_constant]),
+    [`ModuloByte] for a constant that is nonzero whenever its translation is not a multiple of 256
+    (see [CTrans.is_integer_constant_modulo_byte]) and [`Computed] for any other operand. Without
+    it, the conversion to [bool] is the identity. *)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 

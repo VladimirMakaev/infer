@@ -13,7 +13,7 @@ let div_of_operand_types t1 t2 : Binop.t =
   if Typ.is_int t1 && Typ.is_int t2 then DivI else DivF
 
 
-let compound_assignment_binary_operation_instruction boi_kind (e1, t1) typ (e2, t2) loc =
+let compound_assignment_binary_operation_instruction ~to_bool boi_kind (e1, t1) typ (e2, t2) loc =
   let instrs =
     let bop =
       match boi_kind with
@@ -39,7 +39,9 @@ let compound_assignment_binary_operation_instruction boi_kind (e1, t1) typ (e2, 
           Binop.BXor
     in
     let id = Ident.create_fresh Ident.knormal in
-    [Sil.Load {id; e= e1; typ; loc}; Sil.Store {e1; typ; e2= Exp.BinOp (bop, Exp.Var id, e2); loc}]
+    let result = Exp.BinOp (bop, Exp.Var id, e2) in
+    let result = if to_bool then Exp.Cast (typ, result) else result in
+    [Sil.Load {id; e= e1; typ; loc}; Sil.Store {e1; typ; e2= result; loc}]
   in
   (e1, instrs)
 
@@ -47,7 +49,7 @@ let compound_assignment_binary_operation_instruction boi_kind (e1, t1) typ (e2, 
 (** Returns a pair ([binary_expression], instructions). "binary_expression" is returned when we are
     calculating an expression "instructions" is not empty when the binary operator is actually a
     statement like an assignment. *)
-let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
+let binary_operation_instruction ?(to_bool = false) source_range boi ((e1, t1) as e1_with_typ) typ
     ((e2, t2) as e2_with_typ) loc =
   let binop_exp ?(change_order = false) op =
     if change_order then Exp.BinOp (op, e2, e1) else Exp.BinOp (op, e1, e2)
@@ -118,7 +120,8 @@ let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
     | `AndAssign
     | `XorAssign
     | `OrAssign ) as boi_kind ->
-      compound_assignment_binary_operation_instruction boi_kind e1_with_typ typ e2_with_typ loc
+      compound_assignment_binary_operation_instruction ~to_bool boi_kind e1_with_typ typ e2_with_typ
+        loc
 
 
 let unary_operation_instruction translation_unit_context uoi e typ loc =
