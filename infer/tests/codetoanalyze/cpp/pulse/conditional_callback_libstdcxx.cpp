@@ -7,10 +7,10 @@
 
 // Minimal std::function interface, following std_containers_libstdcxx.cpp.
 // Do not include standard headers: this isolates callable specialization from
-// libc++'s unresolved callable-management paths, which still retain
-// conservative reports in conditional_callback.cpp. This does not cover the
-// full libc++ or folly::Function implementation's construction/destruction
-// machinery.
+// libc++'s callable-management paths. The destructor is defined here, so it is
+// analysed; conditional_callback_unknown_dtor.cpp covers one with no body.
+// This does not cover the full libc++ or folly::Function implementation's
+// construction/destruction machinery.
 namespace std {
 template <class Signature>
 class function;
