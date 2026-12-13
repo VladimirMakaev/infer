@@ -23,6 +23,32 @@ let add_enum_constant_to_map_if_needed decl_pointer pred_decl_opt =
     false
 
 
+(** the type that the values of an enumeration have in expressions: its fixed underlying type, or
+    without one the type they are promoted to, which is [int] unless an enumerator does not fit in
+    [int]; [int] when it has none yet, as an enumeration declared but not defined without a fixed
+    underlying type *)
+let value_type_desc (edi : Clang_ast_t.enum_decl_info) : Typ.desc =
+  let open Clang_ast_t in
+  let builtin_desc kind : Typ.desc =
+    match (CType_to_sil_type.type_of_builtin_type_kind kind).desc with
+    | Tint _ as desc ->
+        desc
+    | _ ->
+        Tint IInt
+  in
+  match edi.edi_value_type with
+  | Some {qt_type_ptr= Clang_ast_extend.Builtin kind} ->
+      builtin_desc kind
+  | Some {qt_type_ptr} -> (
+    match CAst_utils.get_desugared_type qt_type_ptr with
+    | Some (BuiltinType (_, kind)) ->
+        builtin_desc kind
+    | _ ->
+        Tint IInt )
+  | None ->
+      Tint IInt
+
+
 (* Add the constants of this enum to the map if they are not in the map yet *)
 let enum_decl decl =
   let open Clang_ast_t in
@@ -47,9 +73,9 @@ let enum_decl decl =
         ()
   in
   match decl with
-  | EnumDecl (_, _, type_ptr, decl_list, _, _, _) ->
+  | EnumDecl (_, _, type_ptr, decl_list, _, _, edi) ->
       add_enum_constants_to_map (List.rev decl_list) ;
-      let sil_desc = Typ.Tint Typ.IInt in
+      let sil_desc = value_type_desc edi in
       CAst_utils.update_sil_types_map type_ptr sil_desc ;
       sil_desc
   | _ ->

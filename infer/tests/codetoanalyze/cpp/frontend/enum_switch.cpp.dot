@@ -1,6 +1,6 @@
 /* @generated */
 digraph cfg {
-"bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_1" [label="1: Start bool_fixed_implicit\nFormals:  code:int\nLocals:  result:int \n  " color=yellow style=filled]
+"bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_1" [label="1: Start bool_fixed_implicit\nFormals:  code:_Bool\nLocals:  result:int \n  " color=yellow style=filled]
 	
 
 	 "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_1" -> "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_11" ;
@@ -15,7 +15,7 @@ digraph cfg {
 	
 
 	 "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_4" -> "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_2" ;
-"bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 178, column 11]\n " shape="box"]
+"bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_5" [label="5:  SwitchStmt \n   n$1=*&code:_Bool [line 178, column 11]\n " shape="box"]
 	
 
 	 "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_5" -> "bool_fixed_implicit#9326504588297.7c7c66a205cb6c05_9" ;
@@ -132,7 +132,7 @@ digraph cfg {
 	
 
 	 "dense_implicit#118405824679386712.1e7c101c3980061b_11" -> "dense_implicit#118405824679386712.1e7c101c3980061b_5" ;
-"fixed_explicit#330226388752762694.77924f9fa8d6e7b8_1" [label="1: Start fixed_explicit\nFormals:  code:int\nLocals:  result:int \n  " color=yellow style=filled]
+"fixed_explicit#330226388752762694.77924f9fa8d6e7b8_1" [label="1: Start fixed_explicit\nFormals:  code:unsigned char\nLocals:  result:int \n  " color=yellow style=filled]
 	
 
 	 "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_1" -> "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_12" ;
@@ -147,7 +147,7 @@ digraph cfg {
 	
 
 	 "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_4" -> "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_2" ;
-"fixed_explicit#330226388752762694.77924f9fa8d6e7b8_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 56, column 11]\n " shape="box"]
+"fixed_explicit#330226388752762694.77924f9fa8d6e7b8_5" [label="5:  SwitchStmt \n   n$1=*&code:unsigned char [line 56, column 11]\n " shape="box"]
 	
 
 	 "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_5" -> "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_10" ;
@@ -181,7 +181,7 @@ digraph cfg {
 	
 
 	 "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_12" -> "fixed_explicit#330226388752762694.77924f9fa8d6e7b8_5" ;
-"fixed_implicit#533290486240849704.291618c523014140_1" [label="1: Start fixed_implicit\nFormals:  code:int\nLocals:  result:int \n  " color=yellow style=filled]
+"fixed_implicit#533290486240849704.291618c523014140_1" [label="1: Start fixed_implicit\nFormals:  code:unsigned char\nLocals:  result:int \n  " color=yellow style=filled]
 	
 
 	 "fixed_implicit#533290486240849704.291618c523014140_1" -> "fixed_implicit#533290486240849704.291618c523014140_12" ;
@@ -196,7 +196,7 @@ digraph cfg {
 	
 
 	 "fixed_implicit#533290486240849704.291618c523014140_4" -> "fixed_implicit#533290486240849704.291618c523014140_2" ;
-"fixed_implicit#533290486240849704.291618c523014140_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 43, column 11]\n " shape="box"]
+"fixed_implicit#533290486240849704.291618c523014140_5" [label="5:  SwitchStmt \n   n$1=*&code:unsigned char [line 43, column 11]\n " shape="box"]
 	
 
 	 "fixed_implicit#533290486240849704.291618c523014140_5" -> "fixed_implicit#533290486240849704.291618c523014140_10" ;
