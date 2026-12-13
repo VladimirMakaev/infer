@@ -1251,6 +1251,427 @@ module ConditionVariable = struct
         (outcomes holds fails @ woken_up @ stopped, non_disj)
 end
 
+(** [std::visit(visitor, variants...)] calls the visitor with the alternative each variant holds
+    before it returns. Its dispatch is not translated, so it is an unknown call, which hands the
+    visitor -- and every variable a lambda visitor captures by reference -- to code that might keep
+    it; a copy of such a variable then looks needed. It stays an unknown call for the abstract
+    state; this module only tells whether the visitor's captures stay with the caller. They do if,
+    for every combination of the variants' alternatives, exactly one [operator()] of the visitor
+    takes that combination as it is (the one clang instantiated for it), and none of these
+    [operator()]s hands a capture, or the visitor, to unknown code or stores it where the caller can
+    reach it: being an unknown call, std::visit leaves no trace of that alias in the state, so
+    nothing could see the captures escape through it later. *)
+module StdVisit = struct
+  let desc = "std::visit"
+
+  (** at most this many combinations of alternatives are resolved; past it the captures escape *)
+  let max_combinations = 16
+
+  (** the alternatives of a [std::variant], from the type of a reference to it *)
+  let alternatives (typ : Typ.t) =
+    let typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+    match typ.desc with
+    | Tstruct (CppClass {name; template_spec_info= Template {args}}) -> (
+      match QualifiedCppName.to_rev_list name with
+      | last :: (_ :: _ as namespaces)
+        when String.equal
+               (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
+               "variant"
+             && String.equal (List.last_exn namespaces) "std" ->
+          List.map args ~f:(function Typ.TType alt -> Some alt | _ -> None)
+          |> Option.all
+          |> Option.filter ~f:(fun alts -> not (List.is_empty alts))
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  let is_reference (typ : Typ.t) =
+    match typ.desc with Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) -> true | _ -> false
+
+
+  (** whether a parameter of type [formal] takes an alternative of type [alt] as it is: by value or
+      by reference, with any qualifiers (the frontend types a class taken by value as a reference)
+  *)
+  let takes ~(formal : Typ.t) (alt : Typ.t) =
+    let formal =
+      match formal.desc with Tptr (pointee, _) when is_reference formal -> pointee | _ -> formal
+    in
+    Typ.equal_ignore_quals formal alt
+
+
+  (** the [operator()]s of a class, including those it inherits (an [overloaded] visitor brings its
+      lambdas' into scope with using-declarations) *)
+  let rec call_operators tenv ~visited name =
+    if List.mem visited name ~equal:Typ.Name.equal then []
+    else
+      match Tenv.lookup tenv name with
+      | None ->
+          []
+      | Some {Struct.methods; supers} ->
+          List.filter_map methods ~f:(fun {Struct.name= meth} ->
+              Option.some_if (Procname.is_cpp_call_operator meth) meth )
+          @ List.concat_map supers ~f:(call_operators tenv ~visited:(name :: visited))
+
+
+  (** the parameter types of an [operator()] after [this], and whether it returns through an added
+      parameter *)
+  let signature meth =
+    let open IOption.Let_syntax in
+    let* {ProcAttributes.formals; has_added_return_param} = IRAttributes.load meth in
+    match List.map formals ~f:snd3 with
+    | _this :: params when has_added_return_param ->
+        let+ params = List.drop_last params in
+        (params, true)
+    | _this :: params ->
+        Some (params, false)
+    | [] ->
+        None
+
+
+  let rec combinations = function
+    | [] ->
+        [[]]
+    | alts :: rest ->
+        let tails = combinations rest in
+        List.concat_map alts ~f:(fun alt -> List.map tails ~f:(fun tail -> alt :: tail))
+
+
+  (** the [operator()] calls that visit every combination of alternatives, each with its actuals, or
+      [None] if some combination has not exactly one [operator()] taking it as it is *)
+  let resolve tenv ~has_return_param path location args =
+    let open IOption.Let_syntax in
+    let* visitor, variants, return_param =
+      match args with
+      | visitor :: rest when has_return_param ->
+          let+ variants = List.drop_last rest in
+          (visitor, variants, List.last rest)
+      | visitor :: variants ->
+          Some (visitor, variants, None)
+      | [] ->
+          None
+    in
+    let* visitor_class =
+      match visitor.FuncArg.typ.desc with
+      | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+          Some name
+      | _ ->
+          None
+    in
+    let* alternatives = Option.all (List.map variants ~f:(fun {FuncArg.typ} -> alternatives typ)) in
+    let* () =
+      Option.some_if
+        ( (not (List.is_empty alternatives))
+        && Int.( <= )
+             (List.fold alternatives ~init:1 ~f:(fun n alts -> n * List.length alts))
+             max_combinations )
+        ()
+    in
+    let operators =
+      call_operators tenv ~visited:[] visitor_class
+      |> List.dedup_and_sort ~compare:Procname.compare
+      |> List.filter_map ~f:(fun meth ->
+          let* params, returns_through_param = signature meth in
+          Option.some_if
+            ( Int.equal (List.length params) (List.length variants)
+            && Bool.equal returns_through_param has_return_param )
+            (meth, params) )
+    in
+    let* selected =
+      List.fold (combinations alternatives) ~init:(Some []) ~f:(fun selected combination ->
+          let* selected = selected in
+          (* overload resolution picks exactly one; where several could be it (const and non-const
+             references, ref-qualified operators, a base operator the class hides, ...), we do not
+             try to rank them *)
+          match
+            List.filter operators ~f:(fun (_, params) ->
+                List.for_all2_exn params combination ~f:(fun formal alt -> takes ~formal alt) )
+          with
+          | [operator] ->
+              Some (operator :: selected)
+          | _ ->
+              None )
+    in
+    let actual {FuncArg.arg_payload; typ} = (arg_payload, typ) in
+    let call (meth, params) =
+      let alternatives =
+        List.map2_exn params variants ~f:(fun (formal : Typ.t) variant ->
+            (* a reference (or a class taken by value) binds the alternative, which the variant
+               holds; a pointer or other scalar taken by value is the alternative's value, which we
+               do not know *)
+            if is_reference formal then (variant.FuncArg.arg_payload, formal)
+            else ((AbstractValue.mk_fresh (), Hist.single_call path location desc), formal) )
+      in
+      (meth, (actual visitor :: alternatives) @ Option.to_list (Option.map return_param ~f:actual))
+    in
+    if List.is_empty selected then None
+    else
+      (* an operator() may take several combinations (alternatives of the same type) *)
+      Some
+        ( List.dedup_and_sort selected ~compare:(fun (meth1, _) (meth2, _) ->
+              Procname.compare meth1 meth2 )
+        |> List.map ~f:call )
+
+
+  (** whether [callee] calls unknown code, which may keep even what it is given by const reference
+  *)
+  let calls_unknown_code {InterproceduralAnalysis.analyze_dependency} callee =
+    match analyze_dependency callee with
+    | Error _ ->
+        true
+    | Ok {PulseSummary.main= {pre_post_list}} ->
+        List.exists pre_post_list ~f:(fun exec ->
+            let summary =
+              match (exec : ExecutionDomain.summary) with
+              | ContinueProgram summary | ExceptionRaised summary ->
+                  summary
+              | Stopped stopped ->
+                  ExecutionDomain.summary_of_stopped_execution stopped
+            in
+            not (SkippedCalls.is_empty (AbductiveDomain.Summary.get_skipped_calls summary)) )
+
+
+  (** whether a value of this type, or what it points to, can be called: a function, a lambda, a
+      [std::function] or any other class with an [operator()] *)
+  let rec is_callable_typ tenv (typ : Typ.t) =
+    match typ.desc with
+    | Tfun _ ->
+        true
+    | Tptr (pointee, _) ->
+        is_callable_typ tenv pointee
+    | Tstruct name ->
+        Option.exists (Tenv.lookup tenv name) ~f:(fun {Struct.methods} ->
+            List.exists methods ~f:(fun {Struct.name= meth} -> Procname.is_cpp_call_operator meth) )
+    | _ ->
+        false
+
+
+  (** whether the expression takes the address of a function, which a model or a pointer call may
+      then call *)
+  let rec takes_function_address (exp : Exp.t) =
+    match exp with
+    | Const (Cfun _) | Closure _ ->
+        true
+    | Cast (_, exp) | UnOp (_, exp, _) | Exn exp | Lfield ({exp}, _, _) ->
+        takes_function_address exp
+    | BinOp (_, exp1, exp2) | Lindex (exp1, exp2) ->
+        takes_function_address exp1 || takes_function_address exp2
+    | _ ->
+        false
+
+
+  (** a library method that stores what it is given, where the models of some of them keep no trace
+      of it (a container's insertions, a [std::function]'s assignment) *)
+  let stores_argument callee =
+    Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+        match QualifiedCppName.to_list (Typ.Name.qual_name class_name) with
+        | ("std" | "folly") :: _ ->
+            List.mem ~equal:String.equal
+              [ "push_back"
+              ; "push_front"
+              ; "push"
+              ; "emplace"
+              ; "emplace_back"
+              ; "emplace_front"
+              ; "emplace_hint"
+              ; "insert"
+              ; "insert_or_assign"
+              ; "try_emplace"
+              ; "assign"
+              ; "operator="
+              ; "operator[]"
+              ; "resize"
+              ; "swap"
+              ; "append" ]
+              (* a member template's name carries its arguments, as in [insert<const void**>] *)
+              (let name = Procname.get_method callee in
+               match String.lsplit2 name ~on:'<' with
+               | Some (prefix, _) when not (String.is_suffix prefix ~suffix:"operator") ->
+                   prefix
+               | _ ->
+                   name )
+        | _ ->
+            false )
+
+
+  (** the receiver of a call to a lambda's own [operator()], constructor or destructor: calling,
+      copying or destroying the lambda runs its body or nothing, which the walk follows *)
+  let is_lambda_receiver callee index =
+    Int.equal index 0
+    && ( Procname.is_cpp_lambda callee
+       || Procname.is_lambda callee
+          && (Procname.is_constructor callee || Procname.is_destructor callee) )
+
+
+  let static_callees_cache = DLS.new_key (fun () -> Procname.Hash.create 16)
+
+  (** The procedures that [meth] calls, directly or through callees with a body, if the walk can
+      follow every call on the way and there are at most [max_callees] of them; [None] otherwise,
+      when nothing is known. The walk cannot follow: a call whose callee is not named, a virtual
+      call, a call through a C function pointer, another [std::visit]; a call that is given
+      something callable (a function's address, a lambda, a [std::function]): a model may call it; a
+      function's address stored or passed anywhere; and a library method that stores what it is
+      given and whose model may keep no trace of it. Static facts of the code, so remembered. *)
+  let static_callees tenv meth =
+    let max_callees = 64 in
+    let cache = DLS.get static_callees_cache in
+    match Procname.Hash.find_opt cache meth with
+    | Some callees ->
+        callees
+    | None ->
+        let exception Unfollowed in
+        let check_call callee args =
+          if
+            Procname.equal callee BuiltinDecl.__call_c_function_ptr
+            || Procname.is_std_visit callee
+            || List.existsi args ~f:(fun index ((exp : Exp.t), typ) ->
+                takes_function_address exp
+                || ((not (is_lambda_receiver callee index)) && is_callable_typ tenv typ) )
+            || (stores_argument callee && List.length args > 1)
+          then raise_notrace Unfollowed
+        in
+        let callees_of pname =
+          Option.value_map (Procdesc.load pname) ~default:[] ~f:(fun proc_desc ->
+              Procdesc.fold_instrs proc_desc ~init:[] ~f:(fun callees _node (instr : Sil.instr) ->
+                  match instr with
+                  | Call (_, Const (Cfun callee), args, _, flags)
+                    when not flags.CallFlags.cf_virtual ->
+                      check_call callee args ;
+                      callee :: callees
+                  | Call _ ->
+                      raise_notrace Unfollowed
+                  | Store {e2} when takes_function_address e2 ->
+                      raise_notrace Unfollowed
+                  | _ ->
+                      callees ) )
+        in
+        let rec walk seen = function
+          | [] ->
+              seen
+          | pname :: todo when Procname.Set.mem pname seen ->
+              walk seen todo
+          | _ when Procname.Set.cardinal seen >= max_callees ->
+              raise_notrace Unfollowed
+          | pname :: todo ->
+              walk (Procname.Set.add pname seen) (callees_of pname @ todo)
+        in
+        let callees = try Some (walk Procname.Set.empty [meth]) with Unfollowed -> None in
+        Procname.Hash.add cache meth callees ;
+        callees
+
+
+  (** whether [meth] is not known to keep away from the caller: analysing it could need the summary
+      of a procedure that is being computed, and ondemand would cut that cycle inside [meth] and
+      store a summary of [meth] that depends on this call (a visitor that calls back into its
+      caller); or it may store what it is given where the caller can reach it without a trace in its
+      summary. A procedure on the analysis stack reaches the current one, through calls the walk
+      follows or through one it does not ([static_callees] is [None] then), so it is enough to look
+      for the current procedure. *)
+  let may_reach_caller {InterproceduralAnalysis.proc_desc; tenv} meth =
+    match static_callees tenv meth with
+    | None ->
+        true
+    | Some callees ->
+        Procname.Set.mem (Procdesc.get_proc_name proc_desc) callees
+
+
+  (** whether [after] has an edge into one of the [tracked] addresses that [before] does not have,
+      or the call's return value reaches one: the visitor stored or returned it where the caller can
+      reach it (its memory, a global, a variant, the result) *)
+  let aliases_one_of ~tracked ~ret ~before after =
+    let get_repr = Formula.get_var_repr after.AbductiveDomain.path_condition in
+    let tracked =
+      List.fold tracked ~init:AbstractValue.Set.empty ~f:(fun tracked addr ->
+          AbstractValue.Set.add (get_repr addr) tracked )
+    in
+    let is_tracked addr = AbstractValue.Set.mem (get_repr addr) tracked in
+    let is_new_edge src access dest =
+      not
+        (Option.exists (Memory.find_edge_opt src access before) ~f:(fun (old, _) ->
+             AbstractValue.equal (get_repr old) (get_repr dest) ) )
+    in
+    UnsafeMemory.fold
+      (fun src edges found ->
+        found
+        || UnsafeMemory.Edges.fold edges ~init:false ~f:(fun found (access, (dest, _)) ->
+            found || (is_tracked dest && is_new_edge src access dest) ) )
+      (after.AbductiveDomain.post :> BaseDomain.t).heap false
+    || Option.exists
+         (PulseOperations.read_id (fst ret) after)
+         ~f:(fun (value, _) ->
+           AbductiveDomain.reachable_addresses_from (Seq.return value) after `Post
+           |> AbstractValue.Set.exists is_tracked )
+
+
+  (** Whether the visitor of this [std::visit] call keeps the [tracked] addresses (the visitor, the
+      closures reachable from it and the sources of their reference captures) with the caller. Each
+      resolved [operator()] is called on [astate], only to see whether it hands one of them to
+      unknown code or makes one reachable from the caller; the results, issues included, are
+      discarded. An [operator()] that may call back into the current procedure is not looked at (and
+      the captures escape). Nothing here changes a stored summary: the main summary of an
+      [operator()] is the one ondemand computes for it in any case (no procedure on the analysis
+      stack is reachable from it, see [may_reach_caller]), and the scratch call never asks for a
+      specialized analysis, which would add to it. *)
+  let keeps_captures analysis_data path location ~ret callee args ~tracked astate non_disj =
+    let has_return_param =
+      Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+          attrs.ProcAttributes.has_added_return_param )
+    in
+    match
+      resolve analysis_data.InterproceduralAnalysis.tenv ~has_return_param path location args
+    with
+    | None ->
+        L.d_printfln
+          "[std::visit] not one operator() of the visitor per combination of alternatives" ;
+        false
+    | Some calls ->
+        let scratch_data =
+          { analysis_data with
+            InterproceduralAnalysis.err_log= Errlog.empty ()
+          ; add_errlog= (fun _ _ -> ())
+          ; analyze_dependency=
+              (fun ?specialization pname ->
+                match specialization with
+                | Some _ ->
+                    (* the specialization stays impossible, as for a summary that cannot be
+                       specialized; the main summary is used *)
+                    Error AnalysisResult.AnalysisFailed
+                | None ->
+                    analysis_data.InterproceduralAnalysis.analyze_dependency pname ) }
+        in
+        List.for_all calls ~f:(fun (meth, actuals) ->
+            let keeps =
+              (not (may_reach_caller analysis_data meth))
+              && (not (calls_unknown_code analysis_data meth))
+              &&
+              let results, _, _, _ =
+                PulseReport.without_trace ~f:(fun () ->
+                    PulseCallOperations.call scratch_data path location meth ~ret ~actuals
+                      ~formals_opt:None PulseOperations.ResolvedCall CallFlags.default astate
+                      non_disj )
+              in
+              let afters =
+                List.filter_map results ~f:(function
+                  | Ok (ContinueProgram after | ExceptionRaised after)
+                  | Recoverable ((ContinueProgram after | ExceptionRaised after), _) ->
+                      Some after
+                  | _ ->
+                      None )
+              in
+              (* an operator() that cannot return here tells nothing about what it keeps *)
+              (not (List.is_empty afters))
+              && List.for_all afters ~f:(fun after ->
+                  (not
+                     (List.exists tracked
+                        ~f:(PulseOperations.has_new_unknown_effect ~before:astate ~after) ) )
+                  && not (aliases_one_of ~tracked ~ret ~before:astate after) )
+            in
+            L.d_printfln "[std::visit] %a %s the captures" Procname.pp meth
+              (if keeps then "keeps" else "may not keep") ;
+            keeps )
+end
+
 module Std = struct
   let make_move_iterator vector : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->

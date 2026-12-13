@@ -25,6 +25,11 @@ val has_exposed_context : unit -> bool
 
 val mark_incomplete : unit -> unit
 
+val without_trace : f:(unit -> 'a) -> 'a
+(** [f ()], leaving the reports pending in the current procedure as they were: for an analysis whose
+    results are discarded. Issues [f] reports directly go to the error log of the analysis data it
+    is given. *)
+
 val report_conditional_origin :
   _ InterproceduralAnalysis.t -> ExecutionDomain.conditional_manifest_report -> unit
 

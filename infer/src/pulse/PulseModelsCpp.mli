@@ -42,6 +42,26 @@ module Vector : sig
   val push_back : AbstractValue.t * ValueHistory.t -> desc:string -> model_no_non_disj
 end
 
+module StdVisit : sig
+  val keeps_captures :
+       PulseSummary.t InterproceduralAnalysis.t
+    -> PathContext.t
+    -> Location.t
+    -> ret:Ident.t * Typ.t
+    -> Procname.t
+    -> (AbstractValue.t * ValueHistory.t) FuncArg.t list
+    -> tracked:AbstractValue.t list
+    -> AbductiveDomain.t
+    -> NonDisjDomain.t
+    -> bool
+  (** Whether a [std::visit] call, which stays an unknown call, keeps its visitor's [tracked]
+      addresses (the visitor, the closures reachable from it and the sources of their reference
+      captures) with the caller: whether, for every combination of the variants' alternatives,
+      exactly one [operator()] of the visitor takes it as it is, and none of these may call back
+      into the current procedure, hands one of the [tracked] addresses to unknown code, or makes one
+      reachable from the caller *)
+end
+
 module GenericMapCollection : sig
   val pair_second_access : Typ.t -> Typ.t -> Access.t
 end

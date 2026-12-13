@@ -167,15 +167,22 @@ val record_closure_store :
 
 val record_closure_load : src:AbstractValue.t -> dst:AbstractValue.t -> AbductiveDomain.t -> t -> t
 
+val closures_and_sources : AbstractValue.t list -> AbductiveDomain.t -> t -> AbstractValue.t list
+(** the closures with reference captures reachable from the given addresses and the sources of those
+    captures, then the closures and sources reachable from these sources, and so on *)
+
 val record_closure_call :
      Location.t
   -> Timestamp.t
   -> callee:Procname.t option
   -> actuals:AbstractValue.t list
+  -> ?local_visitor:AbstractValue.t
   -> has_new_unknown_effect:(AbstractValue.t -> bool)
   -> AbductiveDomain.t
   -> t
   -> t
+(** [local_visitor]: an actual that the call is known to invoke before it returns, with code that
+    keeps none of its reference captures, which therefore do not escape *)
 
 val set_locked : t -> t
 

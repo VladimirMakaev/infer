@@ -919,7 +919,45 @@ module IntraDomElt = struct
       {astate_n with closure_captures}
 
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate astate_n =
+  (* the closures reachable from [addresses] and the sources of their reference captures, then the
+     closures and sources reachable from those sources, and so on *)
+  let closures_and_sources addresses astate {closure_captures} =
+    if ClosureCaptures.is_bottom closure_captures then []
+    else
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      let rec close found frontier =
+        if List.is_empty frontier then found
+        else
+          let reachable =
+            AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq frontier)
+              ~edge_filter:(function
+                | Access.FieldAccess field ->
+                    not (Fieldname.is_capture_field_in_closure_by_ref field)
+                | Dereference | ArrayAccess _ ->
+                    true )
+              astate `Post
+          in
+          let fresh =
+            ClosureCaptures.fold
+              (fun closure {CapturedSource.source} fresh ->
+                if AbstractValue.Set.mem (get_repr closure) reachable then
+                  List.filter [closure; source] ~f:(fun addr ->
+                      not
+                        ( AbstractValue.Set.mem addr found
+                        || List.mem fresh addr ~equal:AbstractValue.equal ) )
+                  @ fresh
+                else fresh )
+              closure_captures []
+          in
+          close
+            (List.fold fresh ~init:found ~f:(fun found addr -> AbstractValue.Set.add addr found))
+            fresh
+      in
+      close AbstractValue.Set.empty addresses |> AbstractValue.Set.elements
+
+
+  let record_closure_call loc timestamp ~callee ~actuals ?local_visitor ~has_new_unknown_effect
+      astate astate_n =
     if
       ClosureCaptures.is_bottom astate_n.closure_captures
       && CapturedSources.is_bottom astate_n.escaped_sources
@@ -965,8 +1003,19 @@ module IntraDomElt = struct
       in
       let escaping_sources =
         if is_copy_or_alias then CapturedSources.empty
-        else if is_opaque then sources
-        else captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+        else
+          match local_visitor with
+          | Some visitor ->
+              (* an unknown call that is known to call this visitor before it returns, and only
+                 with code that keeps none of its captures; the other arguments are handed to the
+                 unknown call as they are *)
+              captured_sources_of_addresses
+                (List.filter actuals ~f:(fun actual -> not (AbstractValue.equal actual visitor)))
+                astate astate_n
+          | None when is_opaque ->
+              sources
+          | None ->
+              captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
       in
       let escaping_sources = freeze_escaped_sources loc timestamp escaping_sources astate in
       let escaped_sources = CapturedSources.join astate_n.escaped_sources escaping_sources in
@@ -1092,9 +1141,15 @@ module IntraDom = struct
 
   let record_closure_load ~src ~dst astate = map (IntraDomElt.record_closure_load ~src ~dst astate)
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+  let closures_and_sources addresses astate =
+    get ~default:[] (IntraDomElt.closures_and_sources addresses astate)
+
+
+  let record_closure_call loc timestamp ~callee ~actuals ?local_visitor ~has_new_unknown_effect
+      astate =
     map
-      (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+      (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ?local_visitor
+         ~has_new_unknown_effect astate )
 
 
   let set_locked = map IntraDomElt.set_locked
@@ -1331,9 +1386,15 @@ let record_closure_store loc timestamp ~rhs_addr ~is_escape astate =
 
 let record_closure_load ~src ~dst astate = map_intra (IntraDom.record_closure_load ~src ~dst astate)
 
-let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+let closures_and_sources addresses astate {intra} =
+  IntraDom.closures_and_sources addresses astate intra
+
+
+let record_closure_call loc timestamp ~callee ~actuals ?local_visitor ~has_new_unknown_effect astate
+    =
   map_intra
-    (IntraDom.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+    (IntraDom.record_closure_call loc timestamp ~callee ~actuals ?local_visitor
+       ~has_new_unknown_effect astate )
 
 
 let set_locked = map_intra IntraDom.set_locked

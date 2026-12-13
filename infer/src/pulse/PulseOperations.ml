@@ -1521,3 +1521,39 @@ let cleanup_attribute_store proc_desc path loc (astate : AbductiveDomain.t) ~lhs
       else Sat (Ok astate)
   | _ ->
       Sat (Ok astate)
+
+
+let has_new_unknown_effect ~before ~after root =
+  let unknown_effect addr astate =
+    AddressAttributes.find_opt `Post addr astate |> Option.bind ~f:Attributes.get_unknown_effect
+  in
+  let rec check visited addr =
+    if AbstractValue.Set.mem addr visited then false
+    else
+      let visited = AbstractValue.Set.add addr visited in
+      let changed =
+        match (unknown_effect addr after, unknown_effect addr before) with
+        | Some (call, hist), Some (old_call, old_hist) ->
+            let was_havoced =
+              match
+                ( AddressAttributes.get_written_to addr after
+                , AddressAttributes.get_written_to addr before )
+              with
+              | Some (written, _), Some (old_written, _) ->
+                  not (Int.equal (written :> int) (old_written :> int))
+              | Some _, None ->
+                  true
+              | None, _ ->
+                  false
+            in
+            was_havoced || not (CallEvent.equal call old_call && ValueHistory.equal hist old_hist)
+        | Some _, None ->
+            true
+        | None, _ ->
+            false
+      in
+      changed
+      || Memory.find_edge_opt addr Dereference after
+         |> Option.exists ~f:(fun (pointee, _) -> check visited pointee)
+  in
+  check AbstractValue.Set.empty root

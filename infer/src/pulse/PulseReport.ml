@@ -325,6 +325,23 @@ let flush_deferred_leaks () =
               |> Option.iter ~f:(fun {leak} -> remember_reported_leak leak) ) )
 
 
+let without_trace ~f =
+  let leaks = DLS.get deferred_leaks in
+  let saved_leaks = !leaks in
+  let restore_scope =
+    match DLS.get reporting_scope with
+    | None ->
+        fun () -> ()
+    | Some ({pending; exposed; specialization= _} as scope) ->
+        fun () ->
+          scope.pending <- pending ;
+          scope.exposed <- exposed
+  in
+  Fun.protect f ~finally:(fun () ->
+      leaks := saved_leaks ;
+      restore_scope () )
+
+
 let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed ~latent
     ?location_override ?extra_trace ?reachable_from (diagnostic : Diagnostic.t) =
   let open Diagnostic in

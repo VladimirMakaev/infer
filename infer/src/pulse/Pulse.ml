@@ -2376,6 +2376,27 @@ module PulseTransferFunctions = struct
     >>|| PulseOperations.add_static_type_objc_swift_class tenv typ rhs_addr loc
 
 
+  (** the visitor of a [std::visit] call, if the variables it captures by reference stay with the
+      caller (see [PulseModelsCpp.StdVisit]); [std::visit] itself remains an unknown call *)
+  let local_std_visit_visitor analysis_data path loc ~ret callee func_args astate astate_n =
+    match (callee, func_args) with
+    | Some callee, {FuncArg.arg_payload= visitor} :: _
+      when Procname.is_std_visit callee
+           && not
+                (Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                     attrs.ProcAttributes.is_defined ) ) ->
+        let visitor = ValueOrigin.value visitor in
+        let captured = NonDisjDomain.closures_and_sources [visitor] astate astate_n in
+        Option.some_if
+          ( (not (List.is_empty captured))
+          && PulseModelsCpp.StdVisit.keeps_captures analysis_data path loc ~ret callee
+               (List.map func_args ~f:(FuncArg.map_payload ~f:ValueOrigin.addr_hist))
+               ~tracked:(visitor :: captured) astate astate_n )
+          visitor
+    | _ ->
+        None
+
+
   let exec_instr_aux limit ({PathContext.timestamp} as path) (astate : ExecutionDomain.t)
       (astate_n : NonDisjDomain.t) ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       cfg_node (instr : Sil.instr) : ExecutionDomain.t list * PathContext.t * NonDisjDomain.t =
@@ -2646,12 +2667,7 @@ module PulseTransferFunctions = struct
                                   not accept more complicated types than lists of states (we need a pair of the
                                   before astate and the list of results) *)
                          astates_before := astate :: !astates_before ;
-                         disjunct_calls :=
-                           ( astate
-                           , callee_pname
-                           , List.map func_args ~f:(fun {FuncArg.arg_payload} ->
-                                 ValueOrigin.value arg_payload ) )
-                           :: !disjunct_calls ;
+                         disjunct_calls := (astate, callee_pname, func_args) :: !disjunct_calls ;
                          dispatch_call_eval_args (limit - n_disjuncts) analysis_data path ret
                            call_exp func_args loc call_flags astate astate_n callee_pname
                        in
@@ -2683,51 +2699,23 @@ module PulseTransferFunctions = struct
           in
           let astate_n =
             List.fold closure_calls ~init:astate_n
-              ~f:(fun astate_n (astate, callee, actuals, afters) ->
-                let unknown_effect addr astate =
-                  AddressAttributes.find_opt `Post addr astate
-                  |> Option.bind ~f:Attributes.get_unknown_effect
+              ~f:(fun astate_n (astate, callee, func_args, afters) ->
+                let actuals =
+                  List.map func_args ~f:(fun {FuncArg.arg_payload} ->
+                      ValueOrigin.value arg_payload )
                 in
                 let has_new_unknown_effect root =
                   List.exists afters ~f:(function
                     | ContinueProgram after ->
-                        let rec check visited addr =
-                          if AbstractValue.Set.mem addr visited then false
-                          else
-                            let visited = AbstractValue.Set.add addr visited in
-                            let changed =
-                              match (unknown_effect addr after, unknown_effect addr astate) with
-                              | Some (call, hist), Some (old_call, old_hist) ->
-                                  let was_havoced =
-                                    match
-                                      ( AddressAttributes.get_written_to addr after
-                                      , AddressAttributes.get_written_to addr astate )
-                                    with
-                                    | Some (written, _), Some (old_written, _) ->
-                                        not (Int.equal (written :> int) (old_written :> int))
-                                    | Some _, None ->
-                                        true
-                                    | None, _ ->
-                                        false
-                                  in
-                                  was_havoced
-                                  || not
-                                       ( CallEvent.equal call old_call
-                                       && ValueHistory.equal hist old_hist )
-                              | Some _, None ->
-                                  true
-                              | None, _ ->
-                                  false
-                            in
-                            changed
-                            || Memory.find_edge_opt addr Dereference after
-                               |> Option.exists ~f:(fun (pointee, _) -> check visited pointee)
-                        in
-                        check AbstractValue.Set.empty root
+                        PulseOperations.has_new_unknown_effect ~before:astate ~after root
                     | _ ->
                         false )
                 in
-                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
+                let local_visitor =
+                  local_std_visit_visitor analysis_data path loc ~ret callee func_args astate
+                    astate_n
+                in
+                NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals ?local_visitor
                   ~has_new_unknown_effect astate astate_n )
           in
           let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in

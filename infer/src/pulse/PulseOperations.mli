@@ -456,3 +456,7 @@ val cleanup_attribute_store :
 (** When we find the store defer_ref = ref, where defer_ref has the cleanup attribute, we remove the
     allocation attribute from ref. This is because the cleanup attribute is often used to defer
     freeing variables, so we avoid false positives. *)
+
+val has_new_unknown_effect : before:t -> after:t -> AbstractValue.t -> bool
+(** Whether a call from [before] to [after] handed [root], or a value reached from it through
+    dereferences, to unknown code that may change it or keep it *)
