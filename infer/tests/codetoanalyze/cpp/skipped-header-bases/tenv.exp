@@ -3,3 +3,6 @@ codetoanalyze/cpp/skipped-header-bases/direct_base.cpp: Impl { int* node; int co
 codetoanalyze/cpp/skipped-header-bases/value_init.cpp: Header { int* node; int count; }
 codetoanalyze/cpp/skipped-header-bases/value_init.cpp: Holder { Impl impl; }
 codetoanalyze/cpp/skipped-header-bases/value_init.cpp: Impl { int* node; int count; int key; }
+codetoanalyze/cpp/skipped-header-bases/visitor_base.cpp: Leaf { int* node; int count; int key; }
+codetoanalyze/cpp/skipped-header-bases/visitor_base.cpp: LeafHolder { Leaf leaf; }
+codetoanalyze/cpp/skipped-header-bases/visitor_base.cpp: Visitor { int* node; int count; }
