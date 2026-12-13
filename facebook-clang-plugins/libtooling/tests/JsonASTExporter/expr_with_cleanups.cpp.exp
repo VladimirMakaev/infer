@@ -311,7 +311,8 @@
             ]
           },
           {
-            "is_copy_constructor" : true
+            "is_copy_constructor" : true,
+            "constructor_is_nothrow" : false
           }
         ]],
         ["CXXMethodDecl" , [
@@ -680,7 +681,8 @@
             ]]
           },
           {
-            "is_copy_constructor" : true
+            "is_copy_constructor" : true,
+            "constructor_is_nothrow" : true
           }
         ]]
       ],
