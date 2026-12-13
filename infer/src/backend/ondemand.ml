@@ -452,6 +452,10 @@ let double_lock_for_restart analysis_req callee_pname specialization =
     analysis of mutual recursion cycles deterministic *)
 let number_of_recursion_restarts = DLS.new_key (fun () -> 0)
 
+(** the recursive components (see [RecursiveComponents]) whose members are being computed, each
+    named by its first member *)
+let components_under_analysis = DLS.new_key (fun () -> Procname.Set.empty)
+
 let rec analyze_callee_can_raise_recursion (analysis_req : AnalysisRequest.t) ~specialization
     ?caller_summary ?(from_file_analysis = false) callee_pname : _ AnalysisResult.t =
   match detect_mutual_recursion_cycle ~caller_summary ~callee:callee_pname specialization with
@@ -578,7 +582,14 @@ let rec analyze_callee_can_raise_recursion (analysis_req : AnalysisRequest.t) ~s
             RestartScheduler.release_reservations callee_pname ;
             Ok summary
         | `ComputeDefaultSummary ->
-            analyze_callee_aux None |> finish
+            if analyze_recursive_component analysis_req ~from_file_analysis callee_pname then
+              match is_summary_already_computed analysis_req callee_pname specialization with
+              | `SummaryReady summary ->
+                  RestartScheduler.release_reservations callee_pname ;
+                  Ok summary
+              | _ ->
+                  analyze_callee_aux None |> finish
+            else analyze_callee_aux None |> finish
         | `ComputeDefaultSummaryThenSpecialize specialization ->
             (* recursive call so that we detect mutual recursion on the unspecialized summary *)
             analyze_callee analysis_req ~specialization:None ?caller_summary ~from_file_analysis
@@ -589,6 +600,38 @@ let rec analyze_callee_can_raise_recursion (analysis_req : AnalysisRequest.t) ~s
             analyze_callee_aux (Some (summary, specialization)) |> finish
         | `UnknownProcedure ->
             Error UnknownProcedure )
+
+
+(** Where the call stack closes a recursion cycle, and so the summaries of its procedures, depends
+    on which procedure of the cycle is analysed first. To make that independent of the schedule, the
+    first request for the summary of a member of a recursive component computes all the members
+    still without one, each from the start of a dependency chain, in the order of
+    [RecursiveComponents]: the analysis of the component then always starts from the same procedure
+    and visits the others the same way. Cycles are still cut only where the call stack closes them.
+    Returns whether the component was computed here. *)
+and analyze_recursive_component analysis_req ~from_file_analysis proc_name =
+  match (DLS.get edges_to_ignore, RecursiveComponents.members proc_name) with
+  | None, Some (first :: _ as members)
+    when not (Procname.Set.mem first (DLS.get components_under_analysis)) ->
+      let restarts = DLS.get number_of_recursion_restarts in
+      Utils.with_dls components_under_analysis ~f:(Procname.Set.add first) ;
+      protect
+        ~f:(fun () ->
+          List.iter members ~f:(fun member ->
+              match is_summary_already_computed analysis_req member None with
+              | `ComputeDefaultSummary ->
+                  (* the restart budget of a member's analysis does not depend on what led to it *)
+                  DLS.set number_of_recursion_restarts 0 ;
+                  analyze_callee analysis_req ~specialization:None ~from_file_analysis member
+                  |> ignore
+              | _ ->
+                  () ) )
+        ~finally:(fun () ->
+          Utils.with_dls components_under_analysis ~f:(Procname.Set.remove first) ;
+          DLS.set number_of_recursion_restarts restarts ) ;
+      true
+  | _ ->
+      false
 
 
 and on_recursive_cycle analysis_req ?caller_summary:_ ?from_file_analysis ~ttl

@@ -144,6 +144,9 @@ let analyze replay_call_graph source_files_to_analyze =
     L.debug Analysis Quiet "Config impact strict mode: %a@." ConfigImpactAnalysis.pp_mode
       ConfigImpactAnalysis.mode ;
   RestartScheduler.setup () ;
+  (* find the recursive components once, before the workers fork, if there is anything to analyse *)
+  if Option.is_none replay_call_graph && not (List.is_empty (Lazy.force source_files_to_analyze))
+  then RecursiveComponents.force () ;
   if Int.equal Config.jobs 1 then (
     let target_files =
       List.rev_map (Lazy.force source_files_to_analyze) ~f:(fun sf -> TaskSchedulerTypes.File sf)

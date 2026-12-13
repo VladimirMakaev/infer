@@ -61,6 +61,7 @@ BUILD_SYSTEMS_TESTS += \
   incremental_analysis_change_tenv \
   incremental_analysis_file_level_change \
   incremental_analysis_invalidate_only \
+  incremental_analysis_recursion_cut \
   incremental_analysis_remove_file \
   incremental_analysis_value_init_tenv \
 

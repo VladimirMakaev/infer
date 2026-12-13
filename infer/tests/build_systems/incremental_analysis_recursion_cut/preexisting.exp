@@ -1,0 +1,2 @@
+NULLPTR_DEREFERENCE, no_bucket, src/b.cpp, deref_b_bad, 0
+NULLPTR_DEREFERENCE, no_bucket, src/b.cpp, control_bad, 2

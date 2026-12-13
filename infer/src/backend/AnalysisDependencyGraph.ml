@@ -26,7 +26,9 @@ let build ~changed_files =
   let deleted_procs = ref [] in
   (* First, build a reverse analysis callgraph [graph] and tenv dependency map [tenv_deps]. *)
   Summary.OnDisk.iter_metadata ~f:(fun {Summary.SummaryMetadata.proc_name; dependencies} ->
-      let {Dependencies.summary_loads; other_proc_names; used_tenv_sources} = dependencies in
+      let {Dependencies.summary_loads; recursion_edges; other_proc_names; used_tenv_sources} =
+        dependencies
+      in
       let is_deleted_proc =
         match Attributes.load proc_name with
         | None ->
@@ -40,6 +42,11 @@ let build ~changed_files =
       if is_deleted_proc then deleted_procs := proc_name :: !deleted_procs ;
       List.iter summary_loads ~f:(fun callee ->
           CallGraph.add_edge graph callee ~successor:proc_name ) ;
+      (* a summary computed where a recursion cycle was cut depends on that callee too: what the
+         callee's procedure now does can move where its recursive component is cut *)
+      Procname.Set.iter
+        (fun callee -> CallGraph.add_edge graph callee ~successor:proc_name)
+        recursion_edges ;
       List.iter other_proc_names ~f:(fun callee ->
           CallGraph.add_edge graph callee ~successor:proc_name ) ;
       List.iter used_tenv_sources ~f:(fun src_file ->
