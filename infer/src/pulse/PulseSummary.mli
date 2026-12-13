@@ -23,7 +23,12 @@ type summary =
         (** what a caller may conclude about this procedure: it exits fatally exactly when the value
             [deref_depth] dereferences into formal [formal_index] is null. The depth is what makes a
             reference parameter's pointee expressible; keyed on the formal alone, the shipped
-            precondition macros would never match. *) }
+            precondition macros would never match. *)
+  ; rescue: ExecutionDomain.summary option
+        (** a return kept beyond the disjunct limit because the procedure's posts had none (see the
+            rescue in [AbstractInterpreter]): not one of [pre_post_list], so it takes no part in
+            [exit_conditions] or in anything else read from the ordinary posts, and a caller applies
+            it only after all of them, outside its own budget, when none of them returns *) }
 [@@deriving yojson_of]
 
 val forces_null : AbductiveDomain.Summary.t -> AbstractValue.t -> bool

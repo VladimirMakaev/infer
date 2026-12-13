@@ -25,7 +25,8 @@ type exit_condition = {formal_index: int; deref_depth: int; condition: exit_cond
 type summary =
   { pre_post_list: pre_post_list
   ; non_disj: NonDisjDomain.Summary.t
-  ; exit_conditions: exit_condition list }
+  ; exit_conditions: exit_condition list
+  ; rescue: ExecutionDomain.summary option }
 [@@deriving yojson_of]
 
 type t =
@@ -53,12 +54,19 @@ let pp_exit_condition fmt {formal_index; deref_depth; condition= IsNull} =
   F.fprintf fmt "formal#%d%s is null" formal_index (String.make deref_depth '*')
 
 
-let pp_summary print_kind fmt ~pp_specialized_name {pre_post_list; non_disj; exit_conditions} =
+let pp_summary print_kind fmt ~pp_specialized_name {pre_post_list; non_disj; exit_conditions; rescue}
+    =
   if not (List.is_empty exit_conditions) then
     F.fprintf fmt "ExitConditions: [%a]@\n" (Pp.seq ~sep:", " pp_exit_condition) exit_conditions ;
-  F.fprintf fmt "%a%a"
+  F.fprintf fmt "%a%a%a"
     (pp_pre_post_list print_kind ~pp_specialized_name)
     pre_post_list
+    (fun fmt ->
+      Option.iter ~f:(fun rescue ->
+          F.fprintf fmt "Rescued beyond the disjunct limit: @[%a@]@;"
+            (ExecutionDomain.pp_summary print_kind)
+            rescue ) )
+    rescue
     (Pp.html_collapsible_block ~name:"Non-disjunctive state" print_kind NonDisjDomain.Summary.pp)
     non_disj
 
@@ -100,14 +108,16 @@ let pp pp_env proc_name fmt ({failed} as summary) =
     failed
 
 
-let add_disjunctive_pre_post pre_post {pre_post_list; non_disj; exit_conditions} =
+let add_disjunctive_pre_post pre_post {pre_post_list; non_disj; exit_conditions; rescue} =
   (* the added post is not one [exit_conditions] was computed from, so the contract no longer
      describes this summary; dropping it is the only answer that cannot be wrong *)
   ignore exit_conditions ;
-  {pre_post_list= pre_post :: pre_post_list; non_disj; exit_conditions= []}
+  {pre_post_list= pre_post :: pre_post_list; non_disj; exit_conditions= []; rescue}
 
 
-let empty = {pre_post_list= []; non_disj= NonDisjDomain.Summary.bottom; exit_conditions= []}
+let empty =
+  {pre_post_list= []; non_disj= NonDisjDomain.Summary.bottom; exit_conditions= []; rescue= None}
+
 
 let join summary1 summary2 =
   let pre_post_list = summary1.pre_post_list @ summary2.pre_post_list in
@@ -136,7 +146,9 @@ let join summary1 summary2 =
     | false, false ->
         []
   in
-  {pre_post_list; non_disj; exit_conditions}
+  (* at most one rescue: the exit node's, else the exception sink's *)
+  let rescue = Option.first_some summary1.rescue summary2.rescue in
+  {pre_post_list; non_disj; exit_conditions; rescue}
 
 
 let exec_summary_of_post_common ({InterproceduralAnalysis.proc_desc} as analysis_data) ~ignore_leaks
@@ -396,11 +408,24 @@ let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specializati
           ~ignore_leaks:false
           ~continue_program:(fun astate -> ContinueProgram astate)
           ~exception_raised:(fun astate -> ExceptionRaised astate)
-        |> SatUnsat.sat )
+        |> SatUnsat.sat
+        |> Option.map ~f:(fun pre_post -> (ExecutionDomain.is_rescued exec_state, pre_post)) )
+  in
+  (* the post kept beyond the limit, if it returns, is the summary's rescue; it is never one of
+     the ordinary pre/posts *)
+  let rescued, pre_post_list = List.partition_tf pre_post_list ~f:fst in
+  let pre_post_list = List.map pre_post_list ~f:snd in
+  let rescue =
+    List.find_map rescued ~f:(function
+      | _, (ContinueProgram _ as rescue) ->
+          Some rescue
+      | _ ->
+          None )
   in
   { pre_post_list
   ; non_disj= NonDisjDomain.make_summary (Procdesc.get_attributes proc_desc) location non_disj
-  ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list }
+  ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list
+  ; rescue }
 
 
 let mk_objc_self_pvar proc_name = Pvar.mk Mangled.self proc_name

@@ -1099,7 +1099,7 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
-let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
+let call_aux ?rescue disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
     ~(tb_arg_exps : Exp.t list) =
@@ -1108,7 +1108,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
         (Pvar.mk mangled callee_pname, typ) )
   in
   let captured_formals = callee_proc_attrs.captured in
-  let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
+  let ( let<**> ) = bind_sat_result (non_disj_caller, None, []) in
   let<**> astate, captured_actuals =
     PulseOperations.get_captured_actuals callee_pname path call_loc call_kind ~captured_formals
       ~actuals astate_caller
@@ -1142,16 +1142,18 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
-  let posts, contradiction =
-    List.fold ~init:([], None) exec_states_callee
-      ~f:(fun (posts, contradiction) callee_exec_state ->
+  let (posts, contradiction), left_out =
+    List.fold
+      ~init:(([], None), [])
+      exec_states_callee
+      ~f:(fun ((posts, contradiction), left_out) callee_exec_state ->
         if
           (not path.PathContext.is_non_disj)
           && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
-          (posts, contradiction) )
+          ((posts, contradiction), callee_exec_state :: left_out) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
@@ -1164,9 +1166,50 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
               (* couldn't apply pre/post pair *)
-              (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              ( (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              , left_out )
           | Sat post, new_contradiction ->
-              (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+              ( (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              , left_out ) ) )
+  in
+  (* The rescue (see [AbstractInterpreter]): when none of the pre/posts applied above returns, one
+     return is applied after all of them and outside the budget -- an ordinary one the budget left
+     out, else the callee's own rescue -- and its result is marked as rescued, which keeps it out of
+     every limit and lets it go as soon as an ordinary disjunct is live. It is returned apart from
+     the ordinary results: [call] takes every decision on those alone and adds the rescue last. *)
+  let rescued =
+    let is_returning = function
+      | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+          true
+      | _ ->
+          false
+    in
+    if
+      path.PathContext.is_non_disj || should_keep_at_most_one_disjunct
+      || Option.value_map disjunct_limit ~default:true ~f:(fun limit -> limit <= 0)
+      || List.exists posts ~f:is_returning
+    then []
+    else
+      let candidates =
+        (* the ordinary returns the budget did not reach, in order, then the callee's rescue *)
+        List.rev_filter left_out ~f:(function ContinueProgram _ -> true | _ -> false)
+        @ Option.to_list rescue
+      in
+      let rescued =
+        List.find_map candidates ~f:(fun callee_exec_state ->
+            match
+              apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
+                ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy
+                ~ret astate
+            with
+            | Sat post, _ when is_returning post ->
+                L.d_printfln "applying a return of %a beyond the disjunct limit" Procname.pp
+                  callee_pname ;
+                Some (PulseResult.map post ~f:ExecutionDomain.mark_rescued)
+            | _ ->
+                None )
+      in
+      Option.to_list rescued
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
@@ -1204,7 +1247,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
     | _ ->
         contradiction
   in
-  (posts, (non_disj, contradiction))
+  (posts, (non_disj, contradiction, rescued))
 
 
 (** the posts of an unknown call to a declared-only C function or C++ method according to the
@@ -1327,10 +1370,11 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
         , non_disj_caller )
       in
       L.d_printfln "@\nMaking and applying Objective-C nil messaging summary@\n" ;
-      let result_unknown_nil, (non_disj_nil, contradiction) =
+      (* a single pre/post and no summary rescue: nothing to rescue *)
+      let result_unknown_nil, (non_disj_nil, contradiction, _no_rescue) =
         PulseSummary.mk_objc_nil_messaging_summary tenv proc_attrs
         |> Option.value_map
-             ~default:([], (NonDisjDomain.bottom, None))
+             ~default:([], (NonDisjDomain.bottom, None, []))
              ~f:(fun nil_summary ->
                call_aux limit analysis_data path call_loc callee_pname ret actuals call_kind
                  call_flags proc_attrs [nil_summary] NonDisjDomain.Summary.bottom astate
@@ -1570,7 +1614,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
     && PulseReport.has_trivial_callable_actual analysis_data.tenv actuals astate
   in
   let call_specialized specialization
-      {PulseSummary.pre_post_list= exec_states; non_disj= non_disj_callee} astate =
+      {PulseSummary.pre_post_list= exec_states; non_disj= non_disj_callee; rescue} astate =
     Option.iter selected_summary_fields ~f:(fun fields ->
         fields :=
           lazy
@@ -1617,14 +1661,15 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           "[pulse] callee %a has a Pulse summary but no IR attributes; treating as unknown call"
           Procname.pp callee_pname ;
         let results, non_disj = call_as_unknown SummaryNotApplicable in
-        (results, non_disj, None)
+        (results, non_disj, None, [])
     | Some attrs ->
-        let results, (non_disj, contradiction) =
-          call_aux disjunct_limit analysis_data path call_loc callee_pname ret actuals call_kind
-            call_flags attrs exec_states non_disj_callee astate non_disj_caller ~tb_arg_exps
+        let results, (non_disj, contradiction, rescued) =
+          call_aux ?rescue disjunct_limit analysis_data path call_loc callee_pname ret actuals
+            call_kind call_flags attrs exec_states non_disj_callee astate non_disj_caller
+            ~tb_arg_exps
         in
         let non_disj = record_direct_call ~specialization non_disj in
-        (results, non_disj, contradiction)
+        (results, non_disj, contradiction, rescued)
   in
   (* A constant-evaluated call returned normally at compile time, or the program would not have
      compiled, so its exits, exceptions and errors cannot happen. When one of the callee's normal
@@ -1649,7 +1694,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
     then call_whole_summary ()
     else
       let normal_summary = {summary with pre_post_list= normal_posts} in
-      let ((res, _, _) as result) = call_specialized specialization normal_summary astate in
+      let ((res, _, _, _) as result) = call_specialized specialization normal_summary astate in
       if has_continue_program res then (normal_summary, result)
       else (
         L.d_printfln "no normal post of the constant-evaluated call applies, applying them all" ;
@@ -1658,7 +1703,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   let rec iter_call ~max_iteration ~nth_iteration ~is_pulse_specialization_limit_reached
       ?(specialization = Specialization.Pulse.bottom) already_given summary astate =
     L.d_printfln ~color:Orange "iter_call %d" nth_iteration ;
-    let summary, (res, non_disj, contradiction) =
+    (* [res] are the ordinary results, on which every decision below is taken; [rescued], a
+       return applied beyond the limit (see [call_aux]), only follows them *)
+    let summary, (res, non_disj, contradiction, rescued) =
       call_keeping_normal_returns specialization summary astate
     in
     let needs_aliasing_specialization =
@@ -1687,7 +1734,8 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       | Some pre_posts ->
           (pre_posts, is_limit_reached)
     in
-    let case_if_specialization_is_impossible res =
+    (* [results]: the ordinary results and the rescued one *)
+    let case_if_specialization_is_impossible results =
       if not trusted_callable_destructor then PulseReport.mark_incomplete () ;
       if not trusted_callable_destructor then
         List.iter summary.PulseSummary.pre_post_list ~f:(function
@@ -1695,7 +1743,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
               PulseReport.report_conditional_origin analysis_data report
           | _ ->
               () ) ;
-      ( res
+      ( results
       , summary
       , non_disj
       , contradiction
@@ -1705,7 +1753,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         | `NoAliasSpecializationRequired ->
             `KnownCall )
     in
-    if is_pulse_specialization_limit_reached then case_if_specialization_is_impossible res
+    if is_pulse_specialization_limit_reached then case_if_specialization_is_impossible (res, rescued)
     else
       let more_specialization, ask_caller_of_caller_first, needs_from_caller =
         match needs_aliasing_specialization with
@@ -1796,13 +1844,13 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           (* the caller aliases two of the callee's addresses and the alias cannot be expressed as
              a specialization, so the summary cannot be applied at all; say so rather than
              reporting a known call with no disjuncts, which would silently drop the state *)
-          case_if_specialization_is_impossible res
+          case_if_specialization_is_impossible (res, rescued)
       | `NoMoreSpecialization ->
-          (res, summary, non_disj, contradiction, `KnownCall)
+          ((res, rescued), summary, non_disj, contradiction, `KnownCall)
       | `MoreSpecialization specialization
         when Specialization.Pulse.is_bottom specialization
              && AbstractValue.Set.is_empty needs_from_caller ->
-          (res, summary, non_disj, contradiction, `KnownCall)
+          ((res, rescued), summary, non_disj, contradiction, `KnownCall)
       | `MoreSpecialization specialization ->
           let has_already_be_given = Specialization.Pulse.Set.mem specialization already_given in
           if has_already_be_given then
@@ -1811,21 +1859,22 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           if nth_iteration >= max_iteration then
             L.d_printfln "[specialization] we have reached the maximum number of iteration" ;
           if nth_iteration >= max_iteration && Config.pulse_specialization_abort_if_impossible then
-            case_if_specialization_is_impossible []
+            case_if_specialization_is_impossible ([], [])
           else if
             nth_iteration >= max_iteration || has_already_be_given || ask_caller_of_caller_first
             || Specialization.Pulse.is_bottom specialization
           then
             case_if_specialization_is_impossible
-              (add_need_dynamic_type_specialization needs_from_caller res)
+              ( add_need_dynamic_type_specialization needs_from_caller res
+              , add_need_dynamic_type_specialization needs_from_caller rescued )
           else (
             L.d_printfln "requesting specialized analysis using %sspecialization %a"
               (if not (AbstractValue.Set.is_empty needs_from_caller) then "partial " else "")
               Specialization.Pulse.pp specialization ;
             match request_specialization specialization with
             | Error MutualRecursionCycle ->
-                let res =
-                  List.map res ~f:(function result ->
+                let mark_recursive results =
+                  List.map results ~f:(function result ->
                       (let+ exec_state = result in
                        match exec_state with
                        | ContinueProgram astate ->
@@ -1835,9 +1884,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
                        | exec_state ->
                            exec_state ) )
                 in
-                case_if_specialization_is_impossible res
+                case_if_specialization_is_impossible (mark_recursive res, mark_recursive rescued)
             | Error (AnalysisFailed | InBlockList | UnknownProcedure) ->
-                case_if_specialization_is_impossible res
+                case_if_specialization_is_impossible (res, rescued)
             | Ok (summary, is_pulse_specialization_limit_reached) ->
                 let already_given = Specialization.Pulse.Set.add specialization already_given in
                 iter_call ~max_iteration ~nth_iteration:(nth_iteration + 1)
@@ -1862,7 +1911,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       in
       let max_iteration = Config.pulse_specialization_iteration_limit in
       let already_given = Specialization.Pulse.Set.empty in
-      let res, summary_used, non_disj, contradiction, resolution_status =
+      let (res, rescued), summary_used, non_disj, contradiction, resolution_status =
         iter_call ~max_iteration ~nth_iteration:0 ~is_pulse_specialization_limit_reached
           already_given summary.PulseSummary.main astate
       in
@@ -1908,6 +1957,17 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           in
           (unknown_results @ res, non_disj) )
         else (res, non_disj)
+      in
+      (* the rescue comes after all of the above, and only if no ordinary result returns *)
+      let res =
+        if
+          List.exists res ~f:(function
+            | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+                true
+            | _ ->
+                false )
+        then res
+        else res @ rescued
       in
       (res, non_disj, contradiction, resolution_status)
   | Error UnknownProcedure

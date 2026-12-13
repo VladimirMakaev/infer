@@ -148,7 +148,15 @@ let get_copied_and_source ({PathContext.timestamp} as path) rest_args node locat
   let heap = (astate.post :> BaseDomain.t).heap in
   let get_copy_spec source_typ source_opt =
     NonDisjDomain.Copied
-      {heap; source_typ; source_opt; node; location; copied_location= None; from; timestamp}
+      { heap
+      ; source_typ
+      ; source_opt
+      ; node
+      ; location
+      ; copied_location= None
+      ; from
+      ; timestamp
+      ; rescued= AbductiveDomain.is_rescued astate }
   in
   let astate, source_addr_typ_opt =
     match rest_args with
@@ -165,6 +173,18 @@ let get_copied_and_source ({PathContext.timestamp} as path) rest_args node locat
   ( (fun source_opt -> get_copy_spec (Option.map ~f:trd3 source_addr_typ_opt) source_opt)
   , astate
   , source_addr_typ_opt )
+
+
+(* A copy into an intermediate or a field made on a rescued disjunct is reported once its source is no
+   longer used on that disjunct, which only that disjunct knows: remember the copy there (see
+   [NonDisjDomain.mark_source_reached_end]). *)
+let remember_rescued_copy (copied_into : Attribute.CopiedInto.t) ~source_addr_opt ~copy_addr_opt
+    astate =
+  match copied_into with
+  | IntoIntermediate _ | IntoField _ ->
+      AbductiveDomain.add_rescued_copy {copied_into; source_addr_opt; copy_addr_opt} astate
+  | IntoVar _ ->
+      astate
 
 
 let is_modeled_as_cheap_to_copy tenv actual_typ =
@@ -551,10 +571,11 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 |> AddressAttributes.add_one copy_addr
                      (SourceOriginOfCopy {source= source_addr; is_unmovable_source}) )
           in
-          ( NonDisjDomain.add_var copy_into ~copy_addr
-              ~source_addr_opt:(Option.map source_addr_typ_opt ~f:fst3)
-              (get_copy_spec source_opt) astate_n
-          , astate' ) )
+          let source_addr_opt = Option.map source_addr_typ_opt ~f:fst3 in
+          ( NonDisjDomain.add_var copy_into ~copy_addr ~source_addr_opt (get_copy_spec source_opt)
+              astate_n
+          , remember_rescued_copy copy_into ~source_addr_opt ~copy_addr_opt:(Some copy_addr) astate'
+          ) )
   | ((Lfield (_, field, _) as exp), copy_type) :: ((_, source_typ) :: _ as rest_args)
     when not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type) ->
       (* NOTE: Before running get_copied_and_source, we need to evaluate exp first to update the decompiler map in the abstract state. *)
@@ -600,7 +621,9 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
             Some
               ( NonDisjDomain.add_field field ~source_addr_opt (get_copy_spec source_expr_opt)
                   astate_n
-              , astate' ) )
+              , remember_rescued_copy
+                  (IntoField {field})
+                  ~source_addr_opt ~copy_addr_opt:None astate' ) )
   | _ ->
       None
 
@@ -842,8 +865,13 @@ let add_copied_return node path location pname actuals (astate_n, astate) =
                  ; location
                  ; copied_location= Some (pname, copied_location)
                  ; from
-                 ; timestamp= path.PathContext.timestamp } )
+                 ; timestamp= path.PathContext.timestamp
+                 ; rescued= AbductiveDomain.is_rescued astate } )
               astate_n
+          in
+          let astate =
+            remember_rescued_copy into ~source_addr_opt:(Some source) ~copy_addr_opt:(Some ret_addr)
+              astate
           in
           (astate_n, astate)
         else None
@@ -1193,8 +1221,17 @@ let mark_modified_copies_and_parameters_on_abductive vars astate astate_n =
          let* source_vo = Stack.find_opt var astate in
          let source_addr = ValueOrigin.value source_vo in
          let+ copied_into = AddressAttributes.get_copied_into source_addr astate in
-         mark_modified_address_at ~address:source_addr ~source_addr_opt:(Some source_addr) Source
-           ~copied_into astate astate_n )
+         let astate_n =
+           mark_modified_address_at ~address:source_addr ~source_addr_opt:(Some source_addr) Source
+             ~copied_into astate astate_n
+         in
+         (* a variable of the program, not an identifier or a temporary holding the source for a
+            moment *)
+         if Var.appears_in_source_code var then
+           NonDisjDomain.mark_source_reached_end
+             ~get_repr:(Formula.get_var_repr astate.AbductiveDomain.path_condition)
+             source_addr astate astate_n
+         else astate_n )
         |> Option.value ~default:astate_n
       in
       (* mark modified copy when [var] is used as target *)

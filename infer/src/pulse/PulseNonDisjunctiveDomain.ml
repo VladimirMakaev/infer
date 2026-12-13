@@ -58,7 +58,8 @@ type copy_spec_t =
       ; copied_location: (Procname.t * Location.t) option
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
-      ; timestamp: Timestamp.t }
+      ; timestamp: Timestamp.t
+      ; rescued: bool }
   | Modified of
       { source_typ: Typ.t option
       ; source_opt: DecompilerExpr.source_expr option
@@ -66,48 +67,63 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
-      ; copied_timestamp: Timestamp.t }
+      ; copied_timestamp: Timestamp.t
+      ; rescued: bool }
 [@@deriving equal]
 
-module CopySpec = MakeDomainFromTotalOrder (struct
-  type t = copy_spec_t [@@deriving equal]
+module CopySpec = struct
+  include MakeDomainFromTotalOrder (struct
+    type t = copy_spec_t [@@deriving equal]
 
-  let leq ~lhs ~rhs =
+    let leq ~lhs ~rhs =
+      match (lhs, rhs) with
+      | Copied _, _ ->
+          true
+      | Modified _, Copied _ ->
+          false
+      | Modified _, Modified _ ->
+          true
+
+
+    let pp fmt = function
+      | Copied {source_typ; heap; location; from; timestamp; rescued} ->
+          Format.fprintf fmt "@[%a (value of type %a) at %a@ with heap= %a@ (timestamp: %d)%s@]"
+            Attribute.CopyOrigin.pp from
+            (Pp.option (Typ.pp Pp.text))
+            source_typ Location.pp location BaseMemory.pp heap
+            (timestamp :> int)
+            (if rescued then " (rescued only)" else "")
+      | Modified _ ->
+          Format.fprintf fmt "modified"
+  end)
+
+  let is_rescued = function Copied {rescued} | Modified {rescued} -> rescued
+
+  (** a copy is made only on rescued disjuncts if it is on all the joined states; when an ordinary
+      disjunct made it unmodified too, its own record (location, timestamp, heap) is kept, as
+      without the rescue: a copy into a field has no copy address, so the copies of one source into
+      one field share their entry wherever they are made *)
+  let join lhs rhs =
     match (lhs, rhs) with
-    | Copied _, _ ->
-        true
-    | Modified _, Copied _ ->
-        false
-    | Modified _, Modified _ ->
-        true
+    | Copied {rescued= true}, Copied {rescued= false} ->
+        rhs
+    | Copied {rescued= false}, Copied {rescued= true} ->
+        lhs
+    | _ -> (
+        let joined = join lhs rhs in
+        if Bool.equal (is_rescued joined) (is_rescued lhs && is_rescued rhs) then joined
+        else
+          match joined with
+          | Copied copied ->
+              Copied {copied with rescued= false}
+          | Modified modified ->
+              Modified {modified with rescued= false} )
 
 
-  let pp fmt = function
-    | Copied {source_typ; heap; location; from; timestamp} ->
-        Format.fprintf fmt "@[%a (value of type %a) at %a@ with heap= %a@ (timestamp: %d)@]"
-          Attribute.CopyOrigin.pp from
-          (Pp.option (Typ.pp Pp.text))
-          source_typ Location.pp location BaseMemory.pp heap
-          (timestamp :> int)
-    | Modified _ ->
-        Format.fprintf fmt "modified"
-end)
-
-module CopyVar = struct
-  type t =
-    { copied_into: Attribute.CopiedInto.t
-    ; source_addr_opt: AbstractValue.t option
-    ; copy_addr_opt: AbstractValue.t option }
-  [@@deriving compare]
-
-  let pp fmt {copied_into; source_addr_opt} =
-    match source_addr_opt with
-    | Some source_addr ->
-        Format.fprintf fmt "%a copied with source_addr %a" Attribute.CopiedInto.pp copied_into
-          AbstractValue.pp source_addr
-    | None ->
-        Format.fprintf fmt "%a copied" Attribute.CopiedInto.pp copied_into
+  let widen ~prev ~next ~num_iters:_ = join prev next
 end
+
+module CopyVar = AbductiveDomain.CopyKey
 
 type parameter_spec_t =
   | Unmodified of {typ: Typ.t; location: Location.t; heap: BaseMemory.t}
@@ -188,6 +204,10 @@ module ParameterMap = AbstractDomain.Map (ParameterVar) (ParameterSpec)
 
 (** the copies into variables that reached the end of their scope on a path where they were made *)
 module ReachedEnd = AbstractDomain.FiniteSet (CopyVar)
+
+(** the variables loaded or captured on a disjunct that is not rescued (see
+    [AbductiveDomain.is_rescued]) *)
+module OrdinaryUses = AbstractDomain.FiniteSet (Var)
 
 (** the intermediates whose source is used by another argument of the call they are passed to *)
 module SharedIntermediates = AbstractDomain.FiniteSet (Var)
@@ -329,7 +349,10 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
-    ; suspensions: TrackedLoc.t }
+    ; suspensions: TrackedLoc.t
+    ; source_reached_end: ReachedEnd.t
+    ; gone_before_source_end: ReachedEnd.t
+    ; ordinary_uses: OrdinaryUses.t }
   [@@deriving abstract_domain]
 
   let pp fmt
@@ -346,17 +369,22 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; source_reached_end
+      ; gone_before_source_end
+      ; ordinary_uses } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@],@ @[source reached \
+       end: %a@],@ @[gone before source end: %a@],@ @[ordinary uses: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions ReachedEnd.pp
+      source_reached_end ReachedEnd.pp gone_before_source_end OrdinaryUses.pp ordinary_uses
 
 
   let bottom =
@@ -374,7 +402,10 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
-    ; suspensions= TrackedLoc.bottom }
+    ; suspensions= TrackedLoc.bottom
+    ; source_reached_end= ReachedEnd.empty
+    ; gone_before_source_end= ReachedEnd.empty
+    ; ordinary_uses= OrdinaryUses.empty }
 
 
   let is_bottom
@@ -392,9 +423,15 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; source_reached_end
+      ; gone_before_source_end
+      ; ordinary_uses } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
     && ReachedEnd.is_bottom reached_end
+    && ReachedEnd.is_bottom source_reached_end
+    && ReachedEnd.is_bottom gone_before_source_end
+    && OrdinaryUses.is_bottom ordinary_uses
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
     && ParameterMap.is_bottom parameter_map
@@ -435,12 +472,20 @@ module IntraDomElt = struct
               ; copied_location
               ; location
               ; heap= copy_heap
-              ; timestamp= copied_timestamp }
+              ; timestamp= copied_timestamp
+              ; rescued }
             when matches key && is_modified copy_heap copied_timestamp ->
               Logging.d_printfln_escaped "Copy/source modified!" ;
               let modified : copy_spec_t =
                 Modified
-                  {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                  { source_typ
+                  ; source_opt
+                  ; node
+                  ; location
+                  ; copied_location
+                  ; from
+                  ; copied_timestamp
+                  ; rescued }
               in
               modified
           | _ ->
@@ -448,6 +493,59 @@ module IntraDomElt = struct
         copy_map
     in
     {astate_n with copy_map}
+
+
+  (** the variable at [source_addr] reaches the end of its scope on [astate]: so do the copies of it
+      into intermediates and fields made on this path, which are reported from what is done to their
+      source (only read for copies made on rescued disjuncts, see [get_copied]). Those are the
+      copies [astate] remembers ([AbductiveDomain.get_rescued_copies]): another path, which may use
+      the source later, cannot end them. *)
+  let mark_source_reached_end ~get_repr source_addr astate astate_n =
+    let own_copies = AbductiveDomain.get_rescued_copies astate in
+    if AbductiveDomain.CopyKeys.is_empty own_copies then astate_n
+    else
+      let source_reached_end =
+        AbductiveDomain.CopyKeys.fold
+          (fun ({CopyVar.source_addr_opt} as copy_var) reached ->
+            match source_addr_opt with
+            | Some source when AbstractValue.equal (get_repr source) (get_repr source_addr) ->
+                ReachedEnd.add copy_var reached
+            | _ ->
+                reached )
+          own_copies astate_n.source_reached_end
+      in
+      {astate_n with source_reached_end}
+
+
+  (** the rescued [astate] returns or reaches the exit: so do the sources of the copies made on it
+      into intermediates and fields *)
+  let mark_sources_reached_exit astate astate_n =
+    let own_copies = AbductiveDomain.get_rescued_copies astate in
+    if AbductiveDomain.CopyKeys.is_empty own_copies then astate_n
+    else
+      { astate_n with
+        source_reached_end=
+          AbductiveDomain.CopyKeys.fold ReachedEnd.add own_copies astate_n.source_reached_end }
+
+
+  (** the rescued [astate] goes (see [AbstractInterpreter]): what it would have done to the sources
+      of its copies that are still alive on it is never seen, so these copies are not reported
+      whatever another path that made them does (see [get_copied]) *)
+  let mark_gone_before_source_end astate astate_n =
+    let own_copies = AbductiveDomain.get_rescued_copies astate in
+    if AbductiveDomain.CopyKeys.is_empty own_copies then astate_n
+    else
+      let is_dead source =
+        AbductiveDomain.AddressAttributes.find_opt `Post source astate
+        |> Option.exists ~f:(fun attrs -> Option.is_some (Attributes.get_invalid attrs))
+      in
+      let gone_before_source_end =
+        AbductiveDomain.CopyKeys.fold
+          (fun ({CopyVar.source_addr_opt} as copy_var) gone ->
+            if Option.exists source_addr_opt ~f:is_dead then gone else ReachedEnd.add copy_var gone )
+          own_copies astate_n.gone_before_source_end
+      in
+      {astate_n with gone_before_source_end}
 
 
   let mark_copies_into_var_as_modified var ({copy_map} as astate_n) =
@@ -463,10 +561,18 @@ module IntraDomElt = struct
                 ; node
                 ; copied_location
                 ; location
-                ; timestamp= copied_timestamp } )
+                ; timestamp= copied_timestamp
+                ; rescued } )
             when Var.equal var copied_var ->
               Modified
-                {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                { source_typ
+                ; source_opt
+                ; node
+                ; location
+                ; copied_location
+                ; from
+                ; copied_timestamp
+                ; rescued }
           | _ ->
               copy_spec )
         copy_map
@@ -558,6 +664,8 @@ module IntraDomElt = struct
       ( { copy_map
         ; captured
         ; reached_end
+        ; source_reached_end
+        ; gone_before_source_end
         ; shared_intermediates
         ; intermediates_with_moved_source
         ; suspensions } as astate_n ) =
@@ -618,6 +726,19 @@ module IntraDomElt = struct
                reached as well would make the report depend on which disjuncts survive, so sound
                pruning of an infeasible path would silently delete a genuine report. *)
             acc
+        | IntoVar _, (Copied {rescued= true} | Modified {rescued= true})
+          when not (ReachedEnd.mem copy_var reached_end) ->
+            (* Made only on the disjunct kept beyond the limit (see [AbductiveDomain.is_rescued]),
+               which goes, unrecorded, as soon as an ordinary disjunct is live: unless it reached the
+               end of the copy's scope, what it did to the copy afterwards was never seen, as for an
+               abandoned state above. *)
+            acc
+        | (IntoIntermediate _ | IntoField _), (Copied {rescued= true} | Modified {rescued= true})
+          when (not (ReachedEnd.mem copy_var source_reached_end))
+               || ReachedEnd.mem copy_var gone_before_source_end ->
+            (* the same, up to the end of the source on the paths that made the copy: these copies
+               are reported from what is done to the source after the copy *)
+            acc
         | _, Copied _ when CopiedSet.mem copied_into modified ->
             acc
         | ( (IntoField _ | IntoIntermediate _)
@@ -674,12 +795,16 @@ module IntraDomElt = struct
       copy_map []
 
 
-  let get_const_refable_parameters {parameter_map; captured; loads; passed_to} =
+  let get_const_refable_parameters {parameter_map; captured; loads; passed_to; ordinary_uses} =
     ParameterMap.fold
       (fun var (parameter_spec_t : ParameterSpec.t) acc ->
         if Captured.is_captured_by_ref var captured then acc
         else if
           (Loads.is_loaded var loads || Captured.mem_var var captured)
+          (* a use only on the disjunct kept beyond the limit does not count: that disjunct goes,
+             unrecorded, as soon as an ordinary one is live, and a write to the parameter after
+             that on it would not be seen *)
+          && OrdinaryUses.mem var ordinary_uses
           && (not (PassedTo.is_copied_to_field_or_global var passed_to))
           && not (PassedTo.is_moved var passed_to)
         then
@@ -785,20 +910,27 @@ module IntraDomElt = struct
     DestructorChecked.mem var destructor_checked
 
 
-  let set_captured_variables exp astate_n =
+  let add_ordinary_use ~rescued var astate_n =
+    if rescued then astate_n
+    else {astate_n with ordinary_uses= OrdinaryUses.add var astate_n.ordinary_uses}
+
+
+  let set_captured_variables ~rescued exp astate_n =
     match exp with
     | Exp.Closure {captured_vars} ->
         List.fold captured_vars ~init:astate_n
           ~f:(fun astate_n (captured_exp, {CapturedVar.pvar; capture_mode}) ->
             let captured = Captured.add pvar capture_mode astate_n.captured in
-            let captured =
+            let astate_n = add_ordinary_use ~rescued (Var.of_pvar pvar) astate_n in
+            let captured, astate_n =
               match (captured_exp : Exp.t) with
               | Lvar tmp when Pvar.is_frontend_tmp tmp ->
                   (* the clang frontend copies arrays captured by value into a temporary and
                      captures its address *)
-                  Captured.add tmp capture_mode captured
+                  ( Captured.add tmp capture_mode captured
+                  , add_ordinary_use ~rescued (Var.of_pvar tmp) astate_n )
               | _ ->
-                  captured
+                  (captured, astate_n)
             in
             {astate_n with captured} )
     | _ ->
@@ -843,22 +975,25 @@ module IntraDomElt = struct
         AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots) astate `Post
       in
       let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
-      let loads, escaped_copies =
+      let used, loads, escaped_copies =
         CopyMap.fold
-          (fun ({CopyVar.source_addr_opt} as copy_var) (spec : CopySpec.t) (loads, escaped_copies)
-             ->
+          (fun ({CopyVar.source_addr_opt} as copy_var) (spec : CopySpec.t)
+               (used, loads, escaped_copies) ->
             match (source_addr_opt, spec) with
             | ( Some source
               , ( Copied {source_opt= Some (PVar pvar, _)}
                 | Modified {source_opt= Some (PVar pvar, _)} ) )
               when AbstractValue.Set.mem (get_repr source) reachable ->
-                ( Loads.add_use loc timestamp (Var.of_pvar pvar) loads
+                ( Var.of_pvar pvar :: used
+                , Loads.add_use loc timestamp (Var.of_pvar pvar) loads
                 , if escapes then EscapedCopies.add copy_var escaped_copies else escaped_copies )
             | _ ->
-                (loads, escaped_copies) )
-          copy_map (loads, escaped_copies)
+                (used, loads, escaped_copies) )
+          copy_map ([], loads, escaped_copies)
       in
-      {astate_n with loads; escaped_copies}
+      let rescued = AbductiveDomain.is_rescued astate in
+      List.fold used ~init:{astate_n with loads; escaped_copies} ~f:(fun astate_n var ->
+          add_ordinary_use ~rescued var astate_n )
 
 
   (* An opaque callback consumer may retain a pointee it sees now, even if a captured pointer is
@@ -979,8 +1114,9 @@ module IntraDomElt = struct
 
   let is_locked {locked} = locked
 
-  let set_load loc tstamp ident var astate_n =
-    {astate_n with loads= Loads.add loc tstamp ident var astate_n.loads}
+  let set_load ~rescued loc tstamp ident var astate_n =
+    add_ordinary_use ~rescued var
+      {astate_n with loads= Loads.add loc tstamp ident var astate_n.loads}
 
 
   let set_store loc timestamp var astate_n =
@@ -1043,6 +1179,14 @@ module IntraDom = struct
 
   let mark_copies_into_var_as_modified var = map (IntraDomElt.mark_copies_into_var_as_modified var)
 
+  let mark_source_reached_end ~get_repr source_addr astate =
+    map (IntraDomElt.mark_source_reached_end ~get_repr source_addr astate)
+
+
+  let mark_sources_reached_exit astate = map (IntraDomElt.mark_sources_reached_exit astate)
+
+  let mark_gone_before_source_end astate = map (IntraDomElt.mark_gone_before_source_end astate)
+
   let get_unmodified_copy_vars = get ~default:[] IntraDomElt.get_unmodified_copy_vars
 
   let mark_parameter_as_modified ~is_modified ~var =
@@ -1084,7 +1228,7 @@ module IntraDom = struct
 
   let is_checked_via_destructor var = get ~default:true (IntraDomElt.is_checked_via_destructor var)
 
-  let set_captured_variables exp = map (IntraDomElt.set_captured_variables exp)
+  let set_captured_variables ~rescued exp = map (IntraDomElt.set_captured_variables ~rescued exp)
 
   let record_closure_store loc timestamp ~rhs_addr ~is_escape astate =
     map (IntraDomElt.record_closure_store loc timestamp ~rhs_addr ~is_escape astate)
@@ -1101,7 +1245,9 @@ module IntraDom = struct
 
   let is_locked = function Top -> true | NonTop elt -> IntraDomElt.is_locked elt
 
-  let set_load loc tstamp ident var = map (IntraDomElt.set_load loc tstamp ident var)
+  let set_load ~rescued loc tstamp ident var =
+    map (IntraDomElt.set_load ~rescued loc tstamp ident var)
+
 
   let set_store loc tstamp var = map (IntraDomElt.set_store loc tstamp var)
 
@@ -1281,6 +1427,12 @@ let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied
 
 let mark_copies_into_var_as_modified var = map_intra (IntraDom.mark_copies_into_var_as_modified var)
 
+let mark_source_reached_end ~get_repr source_addr astate =
+  map_intra (IntraDom.mark_source_reached_end ~get_repr source_addr astate)
+
+
+let mark_sources_reached_exit astate = map_intra (IntraDom.mark_sources_reached_exit astate)
+
 let get_unmodified_copy_vars {intra} = IntraDom.get_unmodified_copy_vars intra
 
 let mark_parameter_as_modified ~is_modified ~var =
@@ -1323,7 +1475,7 @@ let add_parameter parameter_var res = map_intra (IntraDom.add_parameter paramete
 
 let is_checked_via_destructor var {intra} = IntraDom.is_checked_via_destructor var intra
 
-let set_captured_variables exp = map_intra (IntraDom.set_captured_variables exp)
+let set_captured_variables ~rescued exp = map_intra (IntraDom.set_captured_variables ~rescued exp)
 
 let record_closure_store loc timestamp ~rhs_addr ~is_escape astate =
   map_intra (IntraDom.record_closure_store loc timestamp ~rhs_addr ~is_escape astate)
@@ -1340,9 +1492,9 @@ let set_locked = map_intra IntraDom.set_locked
 
 let is_locked {intra} = IntraDom.is_locked intra
 
-let set_load loc tstamp ident var astate_n =
+let set_load ~rescued loc tstamp ident var astate_n =
   if Ident.is_none ident then astate_n
-  else map_intra (IntraDom.set_load loc tstamp ident var) astate_n
+  else map_intra (IntraDom.set_load ~rescued loc tstamp ident var) astate_n
 
 
 let set_store loc tstamp var = map_intra (IntraDom.set_store loc tstamp var)
@@ -1367,6 +1519,19 @@ let remember_dropped_disjuncts disjuncts non_disj =
           in
           let astate = OverApproxDomain.join (NonBottom (astate, path)) non_disj.astate in
           {non_disj with inter; astate}
+      | _ ->
+          non_disj )
+
+
+let forget_dropped_disjuncts non_disj =
+  if non_disj.has_dropped_disjuncts then {non_disj with has_dropped_disjuncts= false} else non_disj
+
+
+let remember_gone_rescued disjuncts non_disj =
+  List.fold disjuncts ~init:non_disj ~f:(fun non_disj (exec, _path) ->
+      match (exec : ExecutionDomain.t) with
+      | ContinueProgram astate | ExceptionRaised astate ->
+          map_intra (IntraDom.mark_gone_before_source_end astate) non_disj
       | _ ->
           non_disj )
 

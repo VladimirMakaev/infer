@@ -770,6 +770,26 @@ let pp_space_specialization fmt =
       F.fprintf fmt " (specialized: %a)" Specialization.Pulse.pp specialization )
 
 
+(** [List.take astates limit] that counts only the ordinary states: the rescued one
+    ([ExecutionDomain.is_rescued]) is outside the disjunct limit and is kept *)
+let take_ordinary astates limit =
+  let rescued, ordinary = List.partition_tf astates ~f:ExecutionDomain.is_rescued in
+  List.take ordinary limit @ rescued
+
+
+let is_rescued_result = function
+  | Ok exec_state | Recoverable (exec_state, _) ->
+      ExecutionDomain.is_rescued exec_state
+  | FatalError _ ->
+      false
+
+
+(** [take_ordinary] for results *)
+let take_ordinary_results results limit =
+  let rescued, ordinary = List.partition_tf results ~f:is_rescued_result in
+  List.take ordinary limit @ rescued
+
+
 module PulseTransferFunctions = struct
   module CFG = ProcCfg.ExceptionalNoSinkToExitEdge
   module DisjDomain = AbstractDomain.PairDisjunct (ExecutionDomain) (PathContext)
@@ -1729,7 +1749,7 @@ module PulseTransferFunctions = struct
               Location.pp_file_pos call_loc Procname.pp_verbose callee_procname
               (List.length astates - 1) ;
           if has_continue_program astates then CallGlobalForStats.node_is_not_stuck () ;
-          (List.take astates disjunct_limit, non_disj, `KnownCall)
+          (take_ordinary_results astates disjunct_limit, non_disj, `KnownCall)
       | InvalidSpecializedCall specialized_type ->
           let trace = Trace.Immediate {location= call_loc; history= ValueHistory.epoch} in
           let result =
@@ -2445,7 +2465,9 @@ module PulseTransferFunctions = struct
           let astate_n =
             match rhs_exp with
             | Lvar pvar ->
-                NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
+                NonDisjDomain.set_load
+                  ~rescued:(AbductiveDomain.is_rescued astate)
+                  loc timestamp lhs_id (Var.of_pvar pvar) astate_n
             | _ ->
                 astate_n
           in
@@ -2480,7 +2502,7 @@ module PulseTransferFunctions = struct
                     other )
             else astates
           in
-          (List.take astates limit, path, non_disj)
+          (take_ordinary astates limit, path, non_disj)
       | Store {e1= lhs_exp; e2= rhs_exp; loc; typ} ->
           (* [*lhs_exp := rhs_exp] *)
           let event =
@@ -2503,7 +2525,23 @@ module PulseTransferFunctions = struct
             |> NonDisjDomain.bind
                  ~f:(set_global_astates ~access:`Written limit path analysis_data lhs_exp typ loc)
           in
-          let astate_n = NonDisjDomain.set_captured_variables rhs_exp astate_n in
+          let astate_n =
+            NonDisjDomain.set_captured_variables
+              ~rescued:(AbductiveDomain.is_rescued astate)
+              rhs_exp astate_n
+          in
+          let astates, astate_n =
+            match lhs_exp with
+            | Lvar pvar when Pvar.is_return pvar && AbductiveDomain.is_rescued astate ->
+                (* a rescued disjunct that returns has done all it does to the sources of its
+                   copies, even if it then goes at the exit where an ordinary disjunct returns too
+                   (see [NonDisjDomain.get_copied]): it is done with them, so its going leaves
+                   none of them behind (see [NonDisjDomain.remember_gone_rescued]) *)
+                ( List.map astates ~f:AbductiveDomain.forget_rescued_copies
+                , NonDisjDomain.mark_sources_reached_exit astate astate_n )
+            | _ ->
+                (astates, astate_n)
+          in
           let store_non_disj = ref astate_n in
           let volatile_access = accessed_lvalue_is_volatile tenv typ lhs_exp in
           let exec_store astate =
@@ -2610,7 +2648,7 @@ module PulseTransferFunctions = struct
             List.concat_map astates ~f:(fun astate -> exec_store astate |> SatUnsat.to_list)
           in
           let astates = PulseReport.report_results analysis_data path loc results in
-          (List.take astates limit, path, !store_non_disj)
+          (take_ordinary astates limit, path, !store_non_disj)
       | Call (ret, call_exp, actuals, loc, call_flags) ->
           let astate_n = check_modified_before_destructor actuals call_exp astate astate_n in
           let astates, astate_n =
@@ -2674,7 +2712,8 @@ module PulseTransferFunctions = struct
                            closure_calls := (before, callee, actuals, afters) :: !closure_calls ) ;
                        ( new_astates @ astates
                        , NonDisjDomain.join post_astate_n astate_n
-                       , List.length new_astates + n_disjuncts ) )
+                       , List.count new_astates ~f:(fun result -> not (is_rescued_result result))
+                         + n_disjuncts ) )
             in
             let astates_before = !astates_before in
             ( PulseReport.report_exec_results analysis_data path loc res
@@ -2751,7 +2790,9 @@ module PulseTransferFunctions = struct
           in
           let astate_n =
             List.fold actuals ~init:astate_n ~f:(fun astate_n (exp, _) ->
-                NonDisjDomain.set_captured_variables exp astate_n )
+                NonDisjDomain.set_captured_variables
+                  ~rescued:(AbductiveDomain.is_rescued astate)
+                  exp astate_n )
           in
           (astates, path, astate_n)
       | Prune (condition, loc, _is_then_branch, Ik_switch_exhaustive_fallback)
@@ -2772,7 +2813,7 @@ module PulseTransferFunctions = struct
                 astate )
           in
           let astates = PulseReport.report_exec_results analysis_data path loc results in
-          (List.take astates limit, path, astate_n)
+          (take_ordinary astates limit, path, astate_n)
       | Metadata (ExitScope (vars, location)) ->
           let exec_states, non_disj =
             exit_scope limit vars location path astate astate_n analysis_data
@@ -2919,6 +2960,17 @@ module PulseTransferFunctions = struct
 
 
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
+
+  let forget_dropped_disjuncts = NonDisjDomain.forget_dropped_disjuncts
+
+  let is_rescued (exec_state, _path) = ExecutionDomain.is_rescued exec_state
+
+  let mark_rescued ((exec_state, path) as disj) =
+    if ExecutionDomain.is_rescued exec_state then disj
+    else (ExecutionDomain.mark_rescued exec_state, path)
+
+
+  let remember_gone_rescued = NonDisjDomain.remember_gone_rescued
 
   let non_disj_of_non_executable disjuncts non_disj =
     if
@@ -3324,9 +3376,11 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
-  let has_0_continue_program {PulseSummary.pre_post_list} =
+  let has_0_continue_program {PulseSummary.pre_post_list; rescue} =
+    (* the rescue is the return the limit would have dropped: copies made before it, or on the
+       way to it, are reported as when an ordinary post returns *)
     let f one_result = match one_result with ContinueProgram _astate -> false | _ -> true in
-    List.for_all pre_post_list ~f
+    List.for_all pre_post_list ~f && Option.is_none rescue
   in
   let process_postconditions node posts_opt ~convert_normal_to_exceptional =
     match posts_opt with
@@ -3360,7 +3414,9 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
         if Config.pulse_transitive_access_enabled then
           PulseTransitiveAccessChecker.report_errors analysis_data summary ;
         report_topl_errors analysis_data summary.pre_post_list ;
-        PulseFatalOnNullable.report_errors analysis_data posts ;
+        (* its evidence is the ordinary posts, as without the rescue *)
+        PulseFatalOnNullable.report_errors analysis_data
+          (List.filter posts ~f:(fun (exec_state, _) -> not (ExecutionDomain.is_rescued exec_state))) ;
         if Config.is_checker_enabled TreeBorrows then
           report_tree_borrows_errors analysis_data summary.pre_post_list ;
         let has_0_continue_program = has_0_continue_program summary in
@@ -3375,8 +3431,18 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            and a parameter that could have been a reference both live on. Without the exception,
            resolving a callee that never returns -- which only happens when its own unit is in
            the same results directory -- silently deletes the report. *)
+        let copies_non_disj =
+          (* A rescued disjunct that reaches the exit has done all it does to the sources of the
+             copies it made (see [NonDisjDomain.get_copied]). *)
+          List.fold posts ~init:non_disj_astate ~f:(fun non_disj_astate (exec_state, _) ->
+              match (exec_state : ExecutionDomain.t) with
+              | ContinueProgram astate | ExceptionRaised astate ->
+                  NonDisjDomain.mark_sources_reached_exit astate non_disj_astate
+              | _ ->
+                  non_disj_astate )
+        in
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          analysis_data non_disj_astate ;
+          analysis_data copies_non_disj ;
         if not has_0_continue_program then
           report_unnecessary_parameter_copies analysis_data non_disj_astate ;
         if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then

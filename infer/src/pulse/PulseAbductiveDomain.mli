@@ -55,6 +55,19 @@ module PostDomain : BaseDomainSig
     collapse into one. * *)
 module PreDomain : BaseDomainSig
 
+(** a copy as the unnecessary-copy checker records it (see [PulseNonDisjunctiveDomain]) *)
+module CopyKey : sig
+  type t =
+    { copied_into: Attribute.CopiedInto.t
+    ; source_addr_opt: AbstractValue.t option
+    ; copy_addr_opt: AbstractValue.t option }
+  [@@deriving compare, equal]
+
+  val pp : F.formatter -> t -> unit
+end
+
+module CopyKeys : PrettyPrintable.PPSet with type elt = CopyKey.t
+
 (** pre/post on a single program path *)
 type t = private
   { post: PostDomain.t  (** state at the current program point*)
@@ -76,7 +89,10 @@ type t = private
   ; loop_invariant_under_inference: loop_invariant_under_inference option
   ; unknown_values: bool  (** did we generate at least one unknown abstract value on this path? *)
   ; skipped_calls: SkippedCalls.t  (** metadata: procedure calls for which no summary was found *)
-  }
+  ; rescued: CopyKeys.t option
+        (** metadata: [Some copies] when this state descends from the live disjunct kept beyond the
+            disjunct limit (see [is_rescued]), with the copies made on it (see [add_rescued_copy])
+        *) }
 
 and loop_invariant_under_inference =
   {header: Procdesc.Node.id; previous_astate_at_header: t list; astate_entry: t option}
@@ -477,6 +493,23 @@ val add_skipped_call : Procname.t -> Trace.t -> t -> t
 
 val add_skipped_calls : SkippedCalls.t -> t -> t
 
+val is_rescued : t -> bool
+(** whether this state descends from the one live disjunct kept beyond the disjunct limit when the
+    limit would keep none (its provenance); the state's other components do not depend on it *)
+
+val set_rescued : t -> t
+
+val add_rescued_copy : CopyKey.t -> t -> t
+(** remember on a rescued state a copy made on it, the only path that knows when that copy's source
+    is no longer used (see [PulseNonDisjunctiveDomain.mark_source_reached_end]); nothing on an
+    ordinary state *)
+
+val get_rescued_copies : t -> CopyKeys.t
+(** the copies remembered by [add_rescued_copy] (none on an ordinary state) *)
+
+val forget_rescued_copies : t -> t
+(** the state is done with the copies made on it: it returned *)
+
 val add_missed_captures : Typ.Name.Set.t -> t -> t
 
 val declare_unknown_values : t -> t
@@ -619,6 +652,8 @@ module Summary : sig
   val contains_unknown_values : summary -> bool
 
   val get_skipped_calls : summary -> SkippedCalls.t
+
+  val is_rescued : summary -> bool
 
   val is_heap_allocated : summary -> AbstractValue.t -> bool
   (** whether the abstract value provided has edges in the pre or post heap *)

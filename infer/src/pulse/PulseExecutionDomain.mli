@@ -71,6 +71,13 @@ val continue : AbductiveDomain.t -> t
 
 val summary_of_stopped_execution : stopped_execution -> AbductiveDomain.Summary.t
 
+val is_rescued : t -> bool
+(** whether the state descends from the live disjunct kept beyond the disjunct limit (see
+    [AbductiveDomain.is_rescued]) *)
+
+val mark_rescued : t -> t
+(** mark a live state as rescued; a stopped one is returned as it is *)
+
 type summary = AbductiveDomain.Summary.t base_t [@@deriving compare, equal, yojson_of]
 
 val pp_summary : Pp.print_kind -> F.formatter -> summary -> unit

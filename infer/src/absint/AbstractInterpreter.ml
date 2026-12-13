@@ -232,6 +232,49 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  (** The rescue. The limit keeps disjuncts by position and counts the ones that have already
+      stopped (a fatal exit, an abort), so it can keep only stopped disjuncts and drop every live
+      one; nothing after that point would then be analysed. When the disjuncts the limit keeps have
+      no live one, one live disjunct the limit would drop is kept as well, BEYOND the limit, and
+      marked by [T.mark_rescued]: every later step reads that provenance, never the position of the
+      disjunct or the length of the list. It never takes an ordinary disjunct's place: ordinary
+      disjuncts are chosen and counted among themselves first, and the rescued one is dropped as
+      soon as an ordinary one is live. There is at most one. Without a positive limit (the
+      over-approximate analysis alone) there is no rescue.
+
+      The record of dropped disjuncts ([add_dropped_disjuncts], which callers read as "the summary
+      is partial") stays exactly what it is without the rescue: every ordinary disjunct the limit
+      drops is recorded, the one kept as the rescue included, and a rescued disjunct, or a result
+      computed only for the rescue, is never recorded when it goes. *)
+  module Rescue = struct
+    (** the rescued disjuncts of a list (at most one) and the ordinary ones *)
+    let split l = List.partition_tf l ~f:T.is_rescued
+
+    let has_live l = List.exists l ~f:T.DisjDomain.is_executable
+
+    (** [keep ~ordinary candidates] is [ordinary] and the first live candidate, marked, if
+        [ordinary] has no live disjunct; and the rescued candidates that go *)
+    let keep ~ordinary candidates =
+      let kept =
+        if disjunct_limit <= 0 || has_live ordinary then None
+        else List.find candidates ~f:T.DisjDomain.is_executable
+      in
+      let gone =
+        List.filter candidates ~f:(fun candidate ->
+            T.is_rescued candidate && not (Option.exists kept ~f:(phys_equal candidate)) )
+      in
+      match kept with
+      | None ->
+          (ordinary, gone)
+      | Some live ->
+          (ordinary @ [T.mark_rescued live], gone)
+
+
+    (** the rescued disjuncts that go leave their trace in the non-disjunctive state *)
+    let remember_gone gone non_disj =
+      if List.is_empty gone then non_disj else T.remember_gone_rescued gone non_disj
+  end
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -336,14 +379,22 @@ struct
         DisjunctiveMetadata.incr_interrupted_loops () ;
         prev )
       else
-        let into = fst prev in
+        let prev_rescued, into = Rescue.split (fst prev) in
+        let next_rescued, next_disj = Rescue.split (fst next) in
         let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into next_disj
         in
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
         let res =
-          if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
-          else (post_disj, add_dropped_disjuncts dropped next_non_disj)
+          (* converged as without the rescue: the ordinary disjuncts decide *)
+          if leq ~lhs:(post_disj, next_non_disj) ~rhs:(into, snd prev) then prev
+          else
+            (* the rescue already kept is preferred, so that the invariant stabilises; only the
+               ordinary drops are recorded *)
+            let disjuncts, gone =
+              Rescue.keep ~ordinary:post_disj (prev_rescued @ next_rescued @ dropped)
+            in
+            (disjuncts, Rescue.remember_gone gone (add_dropped_disjuncts dropped next_non_disj))
         in
         if Config.pulse_eternal then
           AnalysisState.get_node ()
@@ -370,30 +421,33 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
-    let rec join_hd res nd res_n to_join =
-      if res_n >= disjunct_limit then
-        let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
-        in
-        (res, nd)
+    (* the rescued disjuncts take no part in the ordinary join; one of them, or else a live
+       disjunct the limit drops, is kept beyond it only if the result has no live disjunct *)
+    let into_rescued, disjs_into = Rescue.split disjs_into in
+    let rescued, ordinary =
+      List.fold_map astates ~init:into_rescued ~f:(fun rescued (disjuncts, _) ->
+          let rescued', disjuncts = Rescue.split disjuncts in
+          (rescued @ rescued', disjuncts) )
+    in
+    let rec join_hd res res_n to_join =
+      if res_n >= disjunct_limit then (res, Fqueue.to_list to_join |> List.concat)
       else
         match Fqueue.dequeue to_join with
         | None ->
-            (res, nd)
+            (res, [])
         | Some ([], to_join) ->
-            join_hd res nd res_n to_join
+            join_hd res res_n to_join
         | Some (hd :: tl, to_join) ->
             let res, res_n =
               if has_geq_disj ~leq ~than:hd res then (res, res_n) else (hd :: res, res_n + 1)
             in
-            join_hd res nd res_n (Fqueue.enqueue to_join tl)
+            join_hd res res_n (Fqueue.enqueue to_join tl)
     in
-    let to_join =
-      List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
-    in
-    join_hd disjs_into nd_into (List.length disjs_into) to_join
+    let to_join = List.map ordinary ~f:List.rev |> Fqueue.of_list in
+    let res, dropped = join_hd disjs_into (List.length disjs_into) to_join in
+    (* only the ordinary drops are recorded *)
+    let disjuncts, gone = Rescue.keep ~ordinary:res (rescued @ dropped) in
+    (disjuncts, Rescue.remember_gone gone (add_dropped_disjuncts dropped nd_into))
 
 
   let join_all astates ~into =
@@ -447,18 +501,22 @@ struct
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let rescued_pre, pre_disjuncts = Rescue.split pre_disjuncts in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    let (disjuncts, non_disj_astates), (skipped, dropped, rescued), _, _ =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), ([], [], []), 0, 0)
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            ( ((post, non_disj_astates) as post_astate)
+            , (skipped, dropped, rescued)
+            , n_disjuncts
+            , extra )
             pre_disjunct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            (post_astate, (pre_disjunct :: skipped, dropped, rescued), n_disjuncts, 0) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -479,16 +537,66 @@ struct
                 let limit =
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
+                (* a rescued result (a callee's rescue) is outside the budget *)
+                let rescued', disjuncts' = Rescue.split disjuncts' in
                 let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , (skipped, new_dropped @ dropped, rescued @ rescued')
+                , n
+                , limit - n ) ) )
     in
+    (* The rescue, after every ordinary disjunct: a live result the limit dropped (an ordinary path
+       of this procedure), else a rescued result (a return a callee applied beyond its limit), else
+       the result of executing, only then, the rescued disjunct or else a live disjunct the limit
+       skipped before it ran (the limit can fill with stopped results before a live input runs).
+       Only what the limit drops among the ordinary disjuncts and their results is recorded: the
+       skipped disjuncts (the executed one included) and the dropped results. *)
+    let candidates = dropped @ rescued in
+    let to_execute =
+      if Rescue.has_live disjuncts || Rescue.has_live candidates then None
+      else
+        match rescued_pre with
+        | pre :: _ ->
+            Some pre
+        | [] ->
+            List.find skipped ~f:T.DisjDomain.is_executable
+    in
+    (* a rescued input not executed goes *)
+    let rescued_pre_gone = if Option.is_some to_execute then [] else rescued_pre in
+    let extra_results, extra_non_disj =
+      match to_execute with
+      | Some pre ->
+          L.d_printfln "Executing a disjunct beyond the limit" ;
+          Timer.check_timeout () ;
+          let results, non_disj' =
+            T.exec_instr ~limit:disjunct_limit (pre, pre_non_disj) analysis_data node instr
+          in
+          (* its non-disjunctive part counts only with the live result kept below *)
+          (results, if Rescue.has_live results then [non_disj'] else [])
+      | None ->
+          ([], [])
+    in
+    let ordinary = disjuncts in
+    let disjuncts, gone = Rescue.keep ~ordinary (candidates @ extra_results) in
+    let dropped = skipped @ dropped in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
+    (* What only the rescue brings never adds to the record of dropped disjuncts (a callee's, say):
+       the execution beyond the limit, and every result when only the rescue carries on, as
+       without the rescue these would not count here. *)
+    let join_forgetting_drops =
+      List.fold ~f:(fun non_disj non_disj' ->
+          T.NonDisjDomain.join non_disj (T.forget_dropped_disjuncts non_disj') )
+    in
     let non_disj =
       if no_disjunct_carries_on disjuncts then post_non_disj
-      else List.fold ~init:post_non_disj ~f:T.NonDisjDomain.join non_disj_astates
+      else if no_disjunct_carries_on ordinary then
+        join_forgetting_drops ~init:post_non_disj (extra_non_disj @ non_disj_astates)
+      else
+        join_forgetting_drops extra_non_disj
+          ~init:(List.fold ~init:post_non_disj ~f:T.NonDisjDomain.join non_disj_astates)
     in
     let non_disj = add_dropped_disjuncts dropped non_disj in
-    (disjuncts, non_disj)
+    (disjuncts, Rescue.remember_gone (rescued_pre_gone @ gone) non_disj)
 
 
   let exec_node_instrs old_state_opt ~exec_instr (pre, pre_non_disj) instrs =
@@ -509,15 +617,22 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
+    let current_rescued, current_disjuncts = Rescue.split (fst current_post) in
+    let limit = disjunct_limit - List.length current_disjuncts in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
+    let rescued, disjuncts = Rescue.split disjuncts in
     let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+      Domain.join_up_to ~limit:disjunct_limit ~into:current_disjuncts disjuncts
     in
-    let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
+    (* the rescue already in the post is preferred, so that the post stays stable; only the
+       ordinary drops are recorded *)
+    let disjuncts, gone = Rescue.keep ~ordinary:disjuncts (current_rescued @ rescued @ dropped) in
+    let non_disj_astates =
+      Rescue.remember_gone gone (add_dropped_disjuncts dropped non_disj_astates)
+    in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in
     let non_disjunct =
       if

@@ -75,6 +75,24 @@ end
 (** represents the inferred pre-condition at each program point, biabduction style *)
 module PreDomain : BaseDomainSig_ = PostDomain
 
+module CopyKey = struct
+  type t =
+    { copied_into: Attribute.CopiedInto.t
+    ; source_addr_opt: AbstractValue.t option
+    ; copy_addr_opt: AbstractValue.t option }
+  [@@deriving compare, equal]
+
+  let pp fmt {copied_into; source_addr_opt} =
+    match source_addr_opt with
+    | Some source_addr ->
+        F.fprintf fmt "%a copied with source_addr %a" Attribute.CopiedInto.pp copied_into
+          AbstractValue.pp source_addr
+    | None ->
+        F.fprintf fmt "%a copied" Attribute.CopiedInto.pp copied_into
+end
+
+module CopyKeys = PrettyPrintable.MakePPSet (CopyKey)
+
 (* see documentation in this file's .mli *)
 type t =
   { post: PostDomain.t
@@ -89,7 +107,8 @@ type t =
   ; loop_header_info: (PulseLoopHeaderInfo.t[@yojson.opaque])
   ; loop_invariant_under_inference: (loop_invariant_under_inference option[@yojson.opaque])
   ; unknown_values: bool
-  ; skipped_calls: SkippedCalls.t }
+  ; skipped_calls: SkippedCalls.t
+  ; rescued: (CopyKeys.t option[@yojson.opaque]) }
 
 and loop_invariant_under_inference =
   { header: (Procdesc.Node.id[@yojson.opaque])
@@ -110,7 +129,8 @@ let pp_ ~is_summary f
      ; loop_header_info
      ; loop_invariant_under_inference
      ; unknown_values
-     ; skipped_calls }
+     ; skipped_calls
+     ; rescued }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_decompiler f =
     if Config.debug_level_analysis >= 3 then F.fprintf f "decompiler=%a;@;" Decompiler.pp decompiler
@@ -135,13 +155,16 @@ let pp_ ~is_summary f
      loop_header_info=%a@;\
      %tunknown_values=%b@;\
      skipped_calls=%a@;\
-     Topl=%a@;\
+     %tTopl=%a@;\
      TreeBorrows=%a@]"
     Formula.pp path_condition pp_pre_post pp_decompiler AbstractValue.Set.pp
     need_dynamic_type_specialization TransitiveInfo.pp transitive_info PulseMutualRecursion.Set.pp
     recursive_calls PulseLoopHeaderInfo.pp loop_header_info pp_loop_invariant_under_inference
-    unknown_values SkippedCalls.pp skipped_calls PulseTopl.pp_state topl PulseTreeBorrows.pp
-    tree_borrows
+    unknown_values SkippedCalls.pp skipped_calls
+    (fun f ->
+      Option.iter rescued ~f:(fun copies ->
+          F.fprintf f "RESCUED beyond the disjunct limit, made copies=%a@;" CopyKeys.pp copies ) )
+    PulseTopl.pp_state topl PulseTreeBorrows.pp tree_borrows
 
 
 let pp = pp_ ~is_summary:false
@@ -1832,7 +1855,8 @@ let empty =
   ; loop_header_info= PulseLoopHeaderInfo.empty
   ; loop_invariant_under_inference= None
   ; unknown_values= false
-  ; skipped_calls= SkippedCalls.empty }
+  ; skipped_calls= SkippedCalls.empty
+  ; rescued= None }
 
 
 let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_post, attrs_post)
@@ -1850,7 +1874,8 @@ let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_
   ; loop_header_info
   ; loop_invariant_under_inference= None
   ; unknown_values
-  ; skipped_calls }
+  ; skipped_calls
+  ; rescued= None }
 
 
 let canon_pointer_source' astate = function
@@ -2928,6 +2953,8 @@ module Summary = struct
 
   let get_skipped_calls {skipped_calls} = skipped_calls
 
+  let is_rescued {rescued} = Option.is_some rescued
+
   let is_heap_allocated = is_heap_allocated
 
   let get_must_be_valid addr summary =
@@ -2957,8 +2984,13 @@ module Summary = struct
     let astate = astate0 in
     let astate_before_filter = astate in
     (* do not store the decompiler in the summary and make sure we only use the original one by
-       marking it invalid *)
-    let astate = {astate with decompiler= Decompiler.invalid} in
+       marking it invalid; nor the copies made on a rescued path, which only this procedure's checks
+       read *)
+    let astate =
+      { astate with
+        decompiler= Decompiler.invalid
+      ; rescued= Option.map astate.rescued ~f:(fun _ -> CopyKeys.empty) }
+    in
     let* astate, live_addresses, dead_addresses, new_eqs =
       filter_for_summary (ProcAttributes.get_proc_name proc_attrs) location astate
     in
@@ -3174,6 +3206,30 @@ let add_skipped_calls new_skipped_calls astate =
       astate.skipped_calls new_skipped_calls
   in
   if phys_equal skipped_calls astate.skipped_calls then astate else {astate with skipped_calls}
+
+
+let is_rescued {rescued} = Option.is_some rescued
+
+let set_rescued astate =
+  if Option.is_some astate.rescued then astate else {astate with rescued= Some CopyKeys.empty}
+
+
+let add_rescued_copy copy astate =
+  match astate.rescued with
+  | None ->
+      astate
+  | Some copies ->
+      {astate with rescued= Some (CopyKeys.add copy copies)}
+
+
+let get_rescued_copies {rescued} = Option.value rescued ~default:CopyKeys.empty
+
+let forget_rescued_copies astate =
+  match astate.rescued with
+  | Some copies when not (CopyKeys.is_empty copies) ->
+      {astate with rescued= Some CopyKeys.empty}
+  | _ ->
+      astate
 
 
 let declare_unknown_values astate = {astate with unknown_values= true}

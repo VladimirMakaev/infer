@@ -274,4 +274,25 @@ let is_active_loop = function
       None
 
 
+let is_rescued (exec_state : t) : bool =
+  match exec_state with
+  | ContinueProgram astate | ExceptionRaised astate ->
+      AbductiveDomain.is_rescued astate
+  | Stopped stopped ->
+      AbductiveDomain.Summary.is_rescued (summary_of_stopped_execution stopped)
+
+
+let mark_rescued (exec_state : t) : t =
+  match exec_state with
+  | _ when is_rescued exec_state ->
+      exec_state
+  | ContinueProgram astate ->
+      ContinueProgram (AbductiveDomain.set_rescued astate)
+  | ExceptionRaised astate ->
+      ExceptionRaised (AbductiveDomain.set_rescued astate)
+  | Stopped _ ->
+      (* only a live disjunct is ever rescued *)
+      exec_state
+
+
 let to_name = Variants_of_base_t.to_name

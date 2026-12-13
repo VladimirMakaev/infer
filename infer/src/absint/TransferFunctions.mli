@@ -84,6 +84,20 @@ module type DisjReady = sig
 
   val remember_dropped_disjuncts : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 
+  val forget_dropped_disjuncts : NonDisjDomain.t -> NonDisjDomain.t
+  (** the state without any record of dropped disjuncts (see [remember_dropped_disjuncts]) *)
+
+  val is_rescued : DisjDomain.t -> bool
+  (** whether the disjunct is (descends from) the one live disjunct kept beyond the disjunct limit,
+      see [AbstractInterpreter]; its provenance, read instead of its position *)
+
+  val mark_rescued : DisjDomain.t -> DisjDomain.t
+
+  val remember_gone_rescued : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+  (** the non-disjunctive state after the given rescued disjuncts went (an ordinary disjunct is
+      live, or another rescued one is kept); unlike dropped disjuncts, this is not a partial result
+  *)
+
   val non_disj_of_non_executable : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
   (** the non-disjunctive state after a node where none of the given disjuncts is executable, given
       the one computed for that node; usually [NonDisjDomain.top] *)

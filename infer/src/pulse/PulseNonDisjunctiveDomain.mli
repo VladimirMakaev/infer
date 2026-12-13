@@ -25,7 +25,11 @@ type copy_spec_t =
                report: e.g. this is the case for returning copied values. *)
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
-      ; timestamp: Timestamp.t }
+      ; timestamp: Timestamp.t
+      ; rescued: bool
+            (* the copy was made only on disjuncts kept beyond the disjunct limit (see
+               [AbductiveDomain.is_rescued]) *)
+      }
   | Modified of
       { source_typ: Typ.t option
       ; source_opt: DecompilerExpr.source_expr option
@@ -33,7 +37,8 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
-      ; copied_timestamp: Timestamp.t }
+      ; copied_timestamp: Timestamp.t
+      ; rescued: bool }
 
 type parameter_spec_t =
   | Unmodified of {typ: Typ.t; location: Location.t; heap: BaseMemory.t}
@@ -120,6 +125,15 @@ val checked_via_destructor : Var.t -> t -> t
 val mark_copies_into_var_as_modified : Var.t -> t -> t
 (** the copies into the variable are modified, e.g. it is assigned to *)
 
+val mark_source_reached_end :
+  get_repr:(AbstractValue.t -> AbstractValue.t) -> AbstractValue.t -> AbductiveDomain.t -> t -> t
+(** the variable at the address reaches the end of its scope on the given path, and with it the
+    copies of it made on that path when it is rescued; see [get_copied] *)
+
+val mark_sources_reached_exit : AbductiveDomain.t -> t -> t
+(** the given rescued disjunct returns or reaches the exit, and with it the sources of the copies
+    made on it; see [get_copied] *)
+
 val get_unmodified_copy_vars : t -> Var.t list
 (** Variables with a copy snapshot that can still require a modification witness. *)
 
@@ -154,7 +168,8 @@ val get_const_refable_parameters : t -> (Var.t * Typ.t * Location.t) list
 
 val is_checked_via_destructor : Var.t -> t -> bool
 
-val set_captured_variables : Exp.t -> t -> t
+val set_captured_variables : rescued:bool -> Exp.t -> t -> t
+(** [rescued]: on the disjunct kept beyond the disjunct limit (see [AbductiveDomain.is_rescued]) *)
 
 val record_closure_store :
      Location.t
@@ -181,7 +196,8 @@ val set_locked : t -> t
 
 val is_locked : t -> bool
 
-val set_load : Location.t -> Timestamp.t -> Ident.t -> Var.t -> t -> t
+val set_load : rescued:bool -> Location.t -> Timestamp.t -> Ident.t -> Var.t -> t -> t
+(** [rescued]: as for [set_captured_variables] *)
 
 val set_store : Location.t -> Timestamp.t -> Pvar.t -> t -> t
 
@@ -192,6 +208,13 @@ val set_passed_to : Location.t -> Timestamp.t -> Exp.t -> (Exp.t * Typ.t) list -
 val is_lifetime_extended : Var.t -> t -> bool
 
 val remember_dropped_disjuncts : (ExecutionDomain.t * PathContext.t) list -> t -> t
+
+val forget_dropped_disjuncts : t -> t
+(** the state with no record of dropped disjuncts *)
+
+val remember_gone_rescued : (ExecutionDomain.t * PathContext.t) list -> t -> t
+(** the given rescued disjuncts go: the copies made on them whose source is still alive there are
+    not reported; see [get_copied] *)
 
 val bottom_keeping_dropped_disjuncts : t -> t
 
