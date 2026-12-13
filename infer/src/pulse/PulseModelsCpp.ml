@@ -1177,7 +1177,10 @@ module ConditionVariable = struct
     let open IOption.Let_syntax in
     let* callee = resolve_call_operator tenv (fst pred) typ astate in
     match
-      PulseCallOperations.call analysis_data path location callee ~ret
+      (* these models are written for the old binding of predicates that capture [this], under
+         which their specs that read [this] do not apply: keep it until the models handle the
+         split on the entry state that those specs bring *)
+      PulseCallOperations.call ~bind_captured_this:false analysis_data path location callee ~ret
         ~actuals:[(pred, typ)]
         ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
     with

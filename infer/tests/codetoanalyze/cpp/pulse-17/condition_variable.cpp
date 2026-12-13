@@ -43,8 +43,8 @@ class Worker {
     return job_->id;
   }
 
-  // Pulse cannot apply the summary of a lambda that captures [this], so the
-  // wait havocs [*this] instead of returning the value of the predicate
+  // the condition_variable models keep the previous binding for predicates
+  // capturing [this], so the wait havocs [*this] instead of calling them
   int FN_wait_for_timeout_bad() {
     std::unique_lock<std::mutex> lock(mutex_);
     job_ = nullptr;
