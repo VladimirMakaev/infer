@@ -237,6 +237,17 @@ let of_operand = function
       FunctionApplication {f; actuals= List.map actuals ~f:(fun v -> Var v)}
 
 
+(** [string_length(p, n)] is the number of characters before the first NUL of the string literal
+    that [p] points to, and [n] when [p] is not a string literal. *)
+let string_length_procname = Procname.from_string_c_fun "__infer_string_length"
+
+let is_string_length_application = function
+  | FunctionApplication {f= Procname proc_name; _} ->
+      Procname.equal proc_name string_length_procname
+  | _ ->
+      false
+
+
 let of_subst_target = function
   | QSubst q ->
       of_q q
@@ -665,6 +676,9 @@ let eval_const_shallow_ t0 =
   let or_raise = function Some q -> q | None -> raise_notrace LinArith.NotRepresentable in
   let eval_const_shallow_or_raise t0 =
     match t0 with
+    | FunctionApplication {f= Procname proc_name; actuals= [String s; _]}
+      when Procname.equal proc_name string_length_procname ->
+        Const (String.index s '\000' |> Option.value ~default:(String.length s) |> Q.of_int)
     | Const _ | Var _ | IsInstanceOf _ | String _ | Procname _ | FunctionApplication _ | Opaque _ ->
         t0
     | Linear l ->

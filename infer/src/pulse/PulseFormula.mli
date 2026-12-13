@@ -89,6 +89,10 @@ val pp_with_pp_var : (F.formatter -> Var.t -> unit) -> F.formatter -> t -> unit
 
 type function_symbol = Unknown of Var.t | Procname of Procname.t [@@deriving compare, equal]
 
+val string_length_function : function_symbol
+(** [string_length_function(p, n)] is the number of characters before the first NUL of the string
+    literal that [p] points to, and [n] when [p] is not a string literal *)
+
 type operand =
   | AbstractValueOperand of Var.t
   | ConstOperand of Const.t

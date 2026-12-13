@@ -365,23 +365,35 @@ module BasicString = struct
 
   let offset data index = buffer_offset ~desc:"string buffer offset" data index
 
-  let constructor_from_constant_dsl ?(immutable = false) (this, this_hist) init_hist :
-      unit PulseModelsDSL.model_monad =
+  (** [whole_string]: the constructor reads the whole NUL-terminated string at [init_hist] *)
+  let constructor_from_constant_dsl ?(immutable = false) ?(whole_string = false) (this, this_hist)
+      init_hist : unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* this_hist' = add_model_call this_hist in
     store_field ~ref:(this, this_hist') ModeledField.internal_string init_hist
     @@>
     let* s_opt = as_constant_string init_hist in
     let* len =
-      exec_operation (fun astate ->
+      exec_partial_operation (fun astate ->
           match s_opt with
           | Some s ->
               let astate, len =
                 String.length s |> IntLit.of_int |> PulseArithmetic.absval_of_int astate
               in
-              (len, astate)
+              Sat (Ok (astate, len))
+          | None when whole_string ->
+              (* [len = string_length(init, len)]: exact once [init] is known to be a literal, for
+                 instance when the summary is applied to a caller that passes one *)
+              let len = AbstractValue.mk_fresh_restricted () in
+              let++ astate =
+                PulseArithmetic.and_equal (AbstractValueOperand len)
+                  (FunctionApplicationOperand
+                     {f= Formula.string_length_function; actuals= [fst init_hist; len]} )
+                  astate
+              in
+              (astate, len)
           | None ->
-              (AbstractValue.mk_fresh_restricted (), astate) )
+              Sat (Ok (astate, AbstractValue.mk_fresh_restricted ())) )
     in
     write_field ~ref:(this, this_hist') ModeledField.string_length (len, snd init_hist)
     @@> let* unknown = int (if immutable then 0 else 1) in
@@ -421,7 +433,7 @@ module BasicString = struct
     (* Count and iterator-range overloads do not denote the whole literal. *)
     constructor_from_constant_dsl
       ~immutable:(full_string && immutable init.FuncArg.exp)
-      this_hist init.FuncArg.arg_payload
+      ~whole_string:full_string this_hist init.FuncArg.arg_payload
 
 
   let default_constructor ~desc this_hist : model =
@@ -726,7 +738,8 @@ module BasicStringView = struct
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
-    BasicString.constructor_from_constant_dsl this_hist ptr_hist @@> store_data this_hist ptr_hist
+    BasicString.constructor_from_constant_dsl ~whole_string:true this_hist ptr_hist
+    @@> store_data this_hist ptr_hist
 
 
   (** [basic_string_view(const char* s, size_t count)] and the C++20 iterator-pair constructor *)
