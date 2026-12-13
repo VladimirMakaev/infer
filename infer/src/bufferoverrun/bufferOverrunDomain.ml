@@ -991,6 +991,7 @@ module AliasTarget = struct
   type t =
     | Simple of {i: IntLit.t; java_tmp: Loc.t option}
     | Empty
+    | NonZero  (** the alias key is 1 when the alias target is not 0, and 0 otherwise *)
     | Size of {alias_typ: alias_typ; i: IntLit.t; java_tmp: Loc.t option}
     | Fgets
     | IteratorSimple of {i: IntLit.t; java_tmp: Loc.t option}
@@ -1016,6 +1017,8 @@ module AliasTarget = struct
           F.fprintf fmt "%t%a=%t%a" pp_lhs pp_java_tmp java_tmp pp_rhs pp_intlit i
       | Empty ->
           F.fprintf fmt "%t=empty(%t)" pp_lhs pp_rhs
+      | NonZero ->
+          F.fprintf fmt "%t=(%t!=0)" pp_lhs pp_rhs
       | Size {alias_typ; i; java_tmp} ->
           F.fprintf fmt "%t%a%asize(%t)%a" pp_lhs pp_java_tmp java_tmp alias_typ_pp alias_typ pp_rhs
             pp_intlit i
@@ -1050,6 +1053,7 @@ module AliasTarget = struct
     | Simple {java_tmp= None}
     | Size {java_tmp= None}
     | Empty
+    | NonZero
     | Fgets
     | IteratorSimple {java_tmp= None}
     | IteratorOffset {java_tmp= None}
@@ -1067,6 +1071,8 @@ module AliasTarget = struct
         Simple {i; java_tmp= Option.bind java_tmp ~f}
     | Empty ->
         Empty
+    | NonZero ->
+        NonZero
     | Size {alias_typ; i; java_tmp} ->
         Size {alias_typ; i; java_tmp= Option.bind java_tmp ~f}
     | Fgets ->
@@ -1242,6 +1248,20 @@ module AliasTargets = struct
     let exception Found of KeyRhs.t in
     let is_size rhs = function AliasTarget.Size _ -> raise (Found rhs) | _ -> () in
     match iter is_size x with () -> None | exception Found rhs -> Some rhs
+
+
+  (** the aliases of [v != 0], given the aliases [x] of [v] *)
+  let non_zero x =
+    let accum_non_zero rhs tgt acc =
+      match (tgt : AliasTarget.t) with
+      | Simple {i} when IntLit.iszero i ->
+          add rhs AliasTarget.NonZero acc
+      | NonZero ->
+          add rhs AliasTarget.NonZero acc
+      | _ ->
+          acc
+    in
+    fold accum_non_zero x empty
 end
 
 module AliasMap = struct
@@ -1589,6 +1609,10 @@ module Alias = struct
     | Exp.Var l ->
         let a = lift_map (AliasMap.store loc l) a in
         if Loc.is_return loc then {a with ret= find_id l a} else a
+    | Exp.BinOp (Binop.Ne, Exp.Var id, Exp.Const (Const.Cint i))
+      when IntLit.iszero i && Loc.is_return loc ->
+        (* e.g. a [bool] returned from an integer: a test of the result tests the integer *)
+        {a with ret= AliasTargets.non_zero (find_id id a)}
     | Exp.BinOp (Binop.PlusA _, Exp.Var id, Exp.Const (Const.Cint i))
     | Exp.BinOp (Binop.PlusA _, Exp.Const (Const.Cint i), Exp.Var id) ->
         lift_map (AliasMap.load id loc (AliasTarget.Simple {i= IntLit.neg i; java_tmp= None})) a

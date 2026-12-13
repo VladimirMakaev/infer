@@ -124,12 +124,17 @@ val dereference_value_from_result :
 
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
+  -> ?bool_operand:[`Computed | `Exact | `Inexact]
   -> IntegerWidths.t
   -> Clang_ast_t.cast_kind
   -> Exp.t * Typ.t
   -> Typ.t
   -> Location.t
   -> Sil.instr list * (Exp.t * Typ.t)
+(** [bool_operand], for a conversion to [bool]: [`Computed] for an operand that reads an object or
+    calls a function, which becomes [e != 0]; for a constant, [`Exact] when the translation of the
+    operand is its exact value (see [CTrans.is_exact_integer_constant]), which is then folded to 0
+    or 1, and [`Inexact] otherwise. Without it, the conversion to [bool] is the identity. *)
 
 val trans_assertion : trans_state -> Location.t -> trans_result
 

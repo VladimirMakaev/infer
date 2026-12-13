@@ -385,3 +385,46 @@ void prune_int_by_pointer_Bad(int* p) {
   int a[5];
   a[5] = 0;
 }
+
+struct bool_of_count {
+  unsigned n;
+};
+
+static _Bool bool_of_count_has(const struct bool_of_count* c) { return c->n; }
+
+// the caller's test of the returned [_Bool] tells that [n] is not 0
+void bool_of_count_guard_Good(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c)) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_count_guard_Bad(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c)) {
+    a[c.n] = 0;
+  }
+}
+
+void bool_of_count_eq_one_guard_Good(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c) == 1) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_count_eq_one_guard_Bad(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c) == 1) {
+    a[c.n] = 0;
+  }
+}

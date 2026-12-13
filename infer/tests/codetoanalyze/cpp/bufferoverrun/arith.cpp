@@ -19,8 +19,7 @@ void sizeof_bool_Bad() {
   a[z] = 0;
 }
 
-// FP due to incomplete frontend translation of casting
-void range_bool_Good_FP() {
+void range_bool_Good() {
   int a[2];
   bool x = true + true; // x is 1 (true)
   a[x] = 0;
@@ -32,7 +31,7 @@ void range_bool_Bad() {
   a[x] = 0;
 }
 
-void bool_overflow_Good_FP() {
+void bool_overflow_Good() {
   int a[10];
   if (((bool)-1) - 1) {
     a[10] = 0;
@@ -50,12 +49,141 @@ void bool_overflow_Bad() {
   }
 }
 
-void bool_overflow2_Good_FP() {
+void bool_overflow2_Good() {
   int a[10];
   if (((bool)-2) - 1) {
     a[10] = 0;
   } else {
     a[5] = 0;
+  }
+}
+
+struct BoolOfCount {
+  unsigned n;
+  bool has() const { return n; }
+  int cnt() const { return has(); }
+};
+
+// the caller's test of [has()] tells that [n] is not 0
+void bool_of_member_guard_Good(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has()) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_member_guard_Bad(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has()) {
+    a[c.n] = 0;
+  }
+}
+
+void bool_of_member_eq_true_guard_Good(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() == true) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_member_eq_true_guard_Bad(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() == true) {
+    a[c.n] = 0;
+  }
+}
+
+void bool_of_member_ne_true_guard_Good(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() != true) {
+    return;
+  }
+  a[c.n - 1] = 0;
+}
+
+void bool_of_member_ne_true_guard_Bad(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() != true) {
+    return;
+  }
+  a[c.n] = 0;
+}
+
+void bool_of_member_cnt_eq_one_guard_Good(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.cnt() == 1) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_member_cnt_eq_one_guard_Bad(int x) {
+  int a[5];
+  BoolOfCount c;
+  c.n = x ? 0 : 5;
+  if (c.cnt() == 1) {
+    a[c.n] = 0;
+  }
+}
+
+void bool_of_member_ptr_eq_true_guard_Good(BoolOfCount* c, int x) {
+  int a[5];
+  c->n = x ? 0 : 5;
+  if (c->has() == true) {
+    a[c->n - 1] = 0;
+  }
+}
+
+void bool_of_member_ptr_eq_true_guard_Bad(BoolOfCount* c, int x) {
+  int a[5];
+  c->n = x ? 0 : 5;
+  if (c->has() == true) {
+    a[c->n] = 0;
+  }
+}
+
+struct BoolOfSignedCount {
+  int n;
+  bool has() const { return n; }
+};
+
+void bool_of_signed_member_guard_Good(int x) {
+  int a[5];
+  BoolOfSignedCount c;
+  c.n = x ? 0 : 5;
+  if (c.has()) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_signed_member_eq_true_guard_Good(int x) {
+  int a[5];
+  BoolOfSignedCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() == true) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_signed_member_eq_true_guard_Bad(int x) {
+  int a[5];
+  BoolOfSignedCount c;
+  c.n = x ? 0 : 5;
+  if (c.has() == true) {
+    a[c.n] = 0;
   }
 }
 
