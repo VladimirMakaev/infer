@@ -179,40 +179,7 @@ let procedure_id_of_procname proc_name =
       Procname.to_string proc_name
 
 
-let is_in_clang_header source_file =
-  String.is_substring
-    (SourceFile.to_string source_file)
-    ~substring:"/facebook-clang-plugins/clang/install/include/"
-
-
-let issue_in_report_block_list_specs ~file ~issue ~proc =
-  let is_in_report_block_list_spec ~file ~issue ~proc report_block_list_spec =
-    let filter_class =
-      match
-        (Procname.get_class_name proc, report_block_list_spec.Report_block_list_spec_t.class_name)
-      with
-      | Some class_name, Some fp_class_name ->
-          String.is_substring ~substring:fp_class_name class_name
-      | _ ->
-          true
-    in
-    let filter_proc =
-      let proc_name = Procname.get_method proc in
-      String.is_substring ~substring:report_block_list_spec.Report_block_list_spec_t.procedure_name
-        proc_name
-    in
-    let filter_file =
-      String.is_substring ~substring:report_block_list_spec.Report_block_list_spec_t.file
-        (SourceFile.to_rel_path file)
-    in
-    let filter_error =
-      String.equal issue.IssueType.unique_id
-        report_block_list_spec.Report_block_list_spec_t.bug_type
-    in
-    filter_class && filter_proc && filter_file && filter_error
-  in
-  List.exists ~f:(is_in_report_block_list_spec ~file ~issue ~proc) Config.report_block_list_spec
-
+let is_in_clang_header = Inferconfig.is_in_clang_header
 
 (** The file an issue is attributed to: the procedure's file when we know where the procedure is,
     otherwise the file the issue itself points at.
@@ -245,7 +212,8 @@ let is_reportable ~error_filter ~proc_name ~proc_location_opt ~(err_key : Errlog
   error_filter source_file err_key.issue_type
   && (not (is_in_clang_header source_file))
   && not
-       (issue_in_report_block_list_specs ~file:source_file ~issue:err_key.issue_type ~proc:proc_name)
+       (Inferconfig.issue_in_report_block_list_specs ~file:source_file ~issue:err_key.issue_type
+          ~proc:proc_name )
 
 
 module SourceSuppressions = struct

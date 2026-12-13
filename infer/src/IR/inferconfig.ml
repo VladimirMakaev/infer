@@ -331,3 +331,45 @@ let filters_from_inferconfig inferconfig : filters =
 (* Create filters based on configuration options *)
 let create_filters () =
   if not Config.filter_paths then do_not_filter else filters_from_inferconfig (load_filters ())
+
+
+let is_in_clang_header source_file =
+  String.is_substring
+    (SourceFile.to_string source_file)
+    ~substring:"/facebook-clang-plugins/clang/install/include/"
+
+
+let issue_in_report_block_list_specs ~file ~issue ~proc =
+  let is_in_report_block_list_spec ~file ~issue ~proc report_block_list_spec =
+    let filter_class =
+      match
+        (Procname.get_class_name proc, report_block_list_spec.Report_block_list_spec_t.class_name)
+      with
+      | Some class_name, Some fp_class_name ->
+          String.is_substring ~substring:fp_class_name class_name
+      | _ ->
+          true
+    in
+    let filter_proc =
+      let proc_name = Procname.get_method proc in
+      String.is_substring ~substring:report_block_list_spec.Report_block_list_spec_t.procedure_name
+        proc_name
+    in
+    let filter_file =
+      String.is_substring ~substring:report_block_list_spec.Report_block_list_spec_t.file
+        (SourceFile.to_rel_path file)
+    in
+    let filter_error =
+      String.equal issue.IssueType.unique_id
+        report_block_list_spec.Report_block_list_spec_t.bug_type
+    in
+    filter_class && filter_proc && filter_file && filter_error
+  in
+  List.exists ~f:(is_in_report_block_list_spec ~file ~issue ~proc) Config.report_block_list_spec
+
+
+let is_reportable filters ~proc_name ~source_file ~issue_type =
+  filters.path_filter source_file && filters.error_filter issue_type
+  && filters.proc_filter proc_name
+  && (not (is_in_clang_header source_file))
+  && not (issue_in_report_block_list_specs ~file:source_file ~issue:issue_type ~proc:proc_name)
