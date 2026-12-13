@@ -764,8 +764,10 @@ module DeadVariables = struct
       - for a term equality [t = v] where [t] is the application of an uninterpreted function and
         some variables of [t] are not in [ground_vars phi], there are edges from each of these to
         [v] and to the ground variables of [t], and no other edges: if they are not live otherwise
-        then callers cannot refer to them, nor use the equality. *)
-  let build_var_graph phi =
+        then callers cannot refer to them, nor use the equality,
+      - except that a string length (see {!Term.string_length_procname}) adds no edge when
+        [string_lengths] is false. *)
+  let build_var_graph ?(string_lengths = true) phi =
     (* a map where a vertex maps to the set of destination vertices *)
     (* unused but can be useful for debugging *)
     let _pp_graph fmt graph =
@@ -817,6 +819,8 @@ module DeadVariables = struct
     Formula.term_eqs_iter
       (fun t v ->
         match (t : Term.t) with
+        | FunctionApplication _ when (not string_lengths) && Term.is_string_length_application t ->
+            ()
         | FunctionApplication _ when Term.has_var_notin ground_vars t ->
             let v_and_ground_vars =
               Term.fold_variables t ~init:(Var.Set.singleton v) ~f:(fun vs x ->
@@ -939,7 +943,18 @@ module DeadVariables = struct
     let conditions =
       (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
          contain variables related to variables in the pre *)
-      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
+      let prunable_graph =
+        (* a string length is tied to its pointer to be evaluated once the pointer is known to be a
+           literal; this does not make the conditions on the length the caller's: when it passes a
+           pointer that is not a literal, its issues stay as manifest as with an unknown length *)
+        if
+          Formula.term_eqs_fold
+            (fun t _ has_length -> has_length || Term.is_string_length_application t)
+            formula.phi false
+        then build_var_graph ~string_lengths:false formula.phi
+        else var_graph
+      in
+      let closed_prunable_vars = get_reachable_from prunable_graph precondition_vocabulary in
       L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
       Atom.Map.filter
         (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
@@ -1501,6 +1516,8 @@ let pp_path_stamp fmt {path_cond; atom_set; term_set} =
 
 type function_symbol = Term.function_symbol = Unknown of Var.t | Procname of Procname.t
 [@@deriving compare, equal]
+
+let string_length_function = Procname Term.string_length_procname
 
 type operand = Term.operand =
   | AbstractValueOperand of Var.t
