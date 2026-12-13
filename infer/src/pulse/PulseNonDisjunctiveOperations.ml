@@ -240,19 +240,49 @@ let is_smaller_than_64_bits integer_type_widths tenv typ =
       false
 
 
-let is_cheap_to_copy_one integer_type_widths tenv typ =
+let get_pointed_struct_name typ =
+  match typ.Typ.desc with Tptr ({desc= Tstruct name}, _) -> Some name | _ -> None
+
+
+let is_cheap_tuple tenv typ =
+  Option.exists (get_pointed_struct_name typ) ~f:(CheapCopyTypes.is_cheap_tuple tenv)
+
+
+(* A tuple of trivially copyable members is only known to be cheap to copy-construct into its own
+   type, also as the value of an optional. Constructing another type from it converts each member,
+   and a conversion can copy what a member points to. Assigning it runs the members' assignments
+   instead: a reference member assigns its referent, and a trivially copyable class can still prefer
+   a template assignment to its copy assignment. *)
+let is_cheap_tuple_construction tenv (from : Attribute.CopyOrigin.t) ~source ~target =
+  match (from, get_pointed_struct_name source, get_pointed_struct_name target) with
+  | CopyCtor, Some source_name, Some target_name ->
+      Typ.Name.equal source_name target_name && CheapCopyTypes.is_cheap_tuple tenv source_name
+  | CopyToOptional, Some source_name, Some target_name ->
+      Option.exists (CheapCopyTypes.get_optional_payload target_name) ~f:(fun (payload : Typ.t) ->
+          match payload.desc with Tstruct name -> Typ.Name.equal name source_name | _ -> false )
+      && CheapCopyTypes.is_cheap_tuple tenv source_name
+  | (CopyCtor | CopyToOptional | CopyAssignment _ | CopyInGetDefault), _, _ ->
+      false
+
+
+let is_cheap_to_copy_one_except_tuples integer_type_widths tenv typ =
   (Typ.is_pointer typ && Tenv.is_trivially_copyable tenv (Typ.strip_ptr typ))
   || is_modeled_as_cheap_to_copy tenv typ
   || is_known_cheap_copy tenv typ
   || is_smaller_than_64_bits integer_type_widths tenv typ
 
 
-let is_cheap_to_copy integer_type_widths tenv ~source ~target =
+let is_cheap_to_copy_one integer_type_widths tenv typ =
+  is_cheap_to_copy_one_except_tuples integer_type_widths tenv typ || is_cheap_tuple tenv typ
+
+
+let is_cheap_to_copy integer_type_widths tenv ~from ~source ~target =
   ( if Typ.is_thrift_field_ref target then
       (* On thrift field copy, it is good enough to check on source only. *)
       false
-    else is_cheap_to_copy_one integer_type_widths tenv target )
-  || is_cheap_to_copy_one integer_type_widths tenv source
+    else is_cheap_to_copy_one_except_tuples integer_type_widths tenv target )
+  || is_cheap_to_copy_one_except_tuples integer_type_widths tenv source
+  || is_cheap_tuple_construction tenv from ~source ~target
 
 
 let has_copy_in str = String.is_substring (String.lowercase str) ~substring:"copy"
@@ -466,7 +496,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
+    when (not
+            (is_cheap_to_copy integer_type_widths tenv ~from ~source:source_typ ~target:copy_type) )
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
       let get_copy_spec, astate, source_addr_typ_opt =
@@ -556,7 +587,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
               (get_copy_spec source_opt) astate_n
           , astate' ) )
   | ((Lfield (_, field, _) as exp), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type) ->
+    when not (is_cheap_to_copy integer_type_widths tenv ~from ~source:source_typ ~target:copy_type)
+    ->
       (* NOTE: Before running get_copied_and_source, we need to evaluate exp first to update the decompiler map in the abstract state. *)
       try_eval path location exp astate
       |> Option.bind ~f:(fun (astate, copy_addr) ->
@@ -619,7 +651,8 @@ let add_copies_to_return integer_type_widths tenv proc_desc path location from a
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | (Var copy_var, copy_type) :: (source_exp, source_typ) :: _
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
+    when (not
+            (is_cheap_to_copy integer_type_widths tenv ~from ~source:source_typ ~target:copy_type) )
          && (not (Typ.is_pointer_to_smart_pointer copy_type))
          && (not (has_copy_in_name (Procdesc.get_proc_name proc_desc)))
          && (not (NonDisjDomain.is_locked astate_n))
