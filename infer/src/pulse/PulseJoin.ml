@@ -234,6 +234,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   (* could be more forgiving about one-sided [StaticType] too *)
   | StaticType _
   | StdVectorReserve
+  (* the facts would hold on one path only *)
+  | StringLiteralFacts _
   (* harsh, but biased towards reporting more taint errors *)
   | TaintSanitized _
   | UnreachableAt _ ->
@@ -348,6 +350,16 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
+  | ( StringLiteralFacts {token= token1; length= length1}
+    , StringLiteralFacts {token= token2; length= length2} ) ->
+      let open IOption.Let_syntax in
+      let joined v1 v2 =
+        if AbstractValue.equal v1 v2 then Some v1
+        else Subst.find_opt (Some v1, Some v2) join_state.subst
+      in
+      let* token = joined token1 token2 in
+      let+ length = joined length1 length2 in
+      Attribute.StringLiteralFacts {token; length}
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}
     , LastLookupValue {key= key2; first_key= first2; known_present= present2} ) -> (
       let known_present = present1 && present2 in

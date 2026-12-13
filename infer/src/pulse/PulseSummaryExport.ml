@@ -1776,7 +1776,10 @@ let caller_effect_omitted (a : Attribute.t) =
   | FileDescriptorOwnershipTransferred _
   | FailureOutcome _
   | AddressOfAllocatedBlock
-  | CopiedSomewhereUnseen ->
+  | CopiedSomewhereUnseen
+  (* lets a caller narrow two exported cells (the string's length and contents marker) only where
+     they can take the literal's values, which makes nothing exported untrue *)
+  | StringLiteralFacts _ ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization), unknown effects (signalled
          by the skipped calls, section 8.5), or [CppLifetimeBegun], which only lifts an

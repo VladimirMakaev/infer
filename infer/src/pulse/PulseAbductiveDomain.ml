@@ -671,6 +671,10 @@ module Internal = struct
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_copied_return addr)
 
 
+    let remove_string_literal_facts addr astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_string_literal_facts addr)
+
+
     let get_must_be_valid addr astate =
       BaseAddressAttributes.get_must_be_valid addr (astate.pre :> base_domain).attrs
 
@@ -3589,6 +3593,10 @@ module AddressAttributes = struct
 
   let remove_copied_return v astate =
     SafeAttributes.remove_copied_return (CanonValue.canon' astate v) astate
+
+
+  let remove_string_literal_facts v astate =
+    SafeAttributes.remove_string_literal_facts (CanonValue.canon' astate v) astate
 
 
   let get_source_origin_of_copy v astate =

@@ -897,7 +897,9 @@ let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attr
   ({call_state with subst= !subst_ref}, attrs)
 
 
-let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_state =
+(** [literal_facts], when given, collects the caller values that received [StringLiteralFacts], with
+    their token and length, for [resolve_string_literal_facts] *)
+let add_attributes ?literal_facts pre_or_post {PathContext.timestamp} callee_attributes call_state =
   let add_for_address callee_attrs (addr_caller, caller_history) call_state =
     let call_state, attrs_caller =
       caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs
@@ -952,6 +954,9 @@ let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_st
       | _ ->
           astate
     in
+    Option.iter literal_facts ~f:(fun literal_facts ->
+        Attributes.get_string_literal_facts attrs_caller
+        |> Option.iter ~f:(fun facts -> literal_facts := (addr_caller, facts) :: !literal_facts) ) ;
     if phys_equal astate call_state.astate then call_state else {call_state with astate}
   in
   UnsafeAttributes.fold
@@ -1469,13 +1474,57 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+(** A string that a constructor built from a C string it could not identify carries
+    [StringLiteralFacts] on its contents marker, which [add_attributes] collected. When that C
+    string is a string constant without a NUL here, as for a literal passed to a constructor that
+    forwards it, and this post lets the string's length be the literal's, the string holds exactly
+    the literal: its length and contents marker say so. A post where the constructor took a branch
+    on the length that rules the literal out keeps its length and gets unknown contents, as without
+    the facts, so that no post is dropped and every comparison on it behaves as before. Any other
+    value leaves the contents unknown, except in another constructor forwarding its own argument,
+    which may still learn it from its callers. *)
+let resolve_string_literal_facts {InterproceduralAnalysis.proc_desc} literal_facts call_state =
+  if List.is_empty literal_facts then Ok call_state
+  else
+    let in_constructor = Procname.is_constructor (Procdesc.get_proc_name proc_desc) in
+    PulseResult.list_fold literal_facts ~init:call_state
+      ~f:(fun call_state (marker, (token, length)) ->
+        let literal =
+          PulseArithmetic.as_constant_string call_state.astate token
+          |> Option.filter ~f:(fun s -> not (String.mem s '\000'))
+        in
+        let set_marker exact astate =
+          let+ astate =
+            PulseArithmetic.and_eq_int marker (if exact then IntLit.zero else IntLit.one) astate
+            |> raise_if_unsat
+          in
+          {call_state with astate= AddressAttributes.remove_string_literal_facts marker astate}
+        in
+        match literal with
+        | None when in_constructor ->
+            Ok call_state
+        | None ->
+            set_marker false call_state.astate
+        | Some s -> (
+          match
+            PulseArithmetic.and_eq_int length (IntLit.of_int (String.length s)) call_state.astate
+          with
+          | Sat (Ok astate) ->
+              set_marker true astate
+          | Sat (Recoverable _ | FatalError _) | Unsat _ ->
+              set_marker false call_state.astate ) )
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
+  let literal_facts = ref [] in
   let r =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
-    >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
+    >>| add_attributes ~literal_facts `Post path
+          (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
+    >>= (fun call_state -> resolve_string_literal_facts analysis_data !literal_facts call_state)
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls

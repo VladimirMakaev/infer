@@ -334,6 +334,8 @@ module AddressAttributes : sig
 
   val remove_copied_return : AbstractValue.t -> t -> t
 
+  val remove_string_literal_facts : AbstractValue.t -> t -> t
+
   val get_source_origin_of_copy : AbstractValue.t -> t -> AbstractValue.t option
 
   val get_taint_sources_and_sanitizers :

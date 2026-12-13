@@ -260,6 +260,18 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | StringLiteralFacts of {token: AbstractValue.t; length: AbstractValue.t}
+      (** on the value in the contents marker of a [std::basic_string] built from the whole C string
+          [token], with length [length], when the model could not tell whether [token] is a string
+          literal, as when the string is built in a constructor that forwards its argument. A caller
+          that knows [token] when it applies the summary resolves it on each post: if [token] is a
+          string constant [s] without a NUL and [length] can be the length of [s] there, then
+          [length] is that length and the marker is 0, ie the contents are exactly [s]; otherwise,
+          including a post where the constructor took a branch on [length] that rules [s] out, the
+          contents are unknown, as without the fact. No post is dropped. Until then the contents
+          count as unknown. On the marker's value rather than on the string, so that any later
+          change of the contents, which writes a new marker, leaves it behind. Post-only; appended
+          to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -285,6 +297,10 @@ module Attributes : sig
   val get_copied_return : t -> (AbstractValue.t * bool * CopyOrigin.t * Location.t) option
 
   val remove_copied_return : t -> t
+
+  val get_string_literal_facts : t -> (AbstractValue.t * AbstractValue.t) option
+
+  val remove_string_literal_facts : t -> t
 
   val get_source_origin_of_copy : t -> (PulseAbstractValue.t * bool) option
 

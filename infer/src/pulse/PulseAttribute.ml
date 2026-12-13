@@ -354,6 +354,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | StringLiteralFacts of {token: AbstractValue.t; length: AbstractValue.t}
+      (* On the contents marker of a std::string built from the whole C string [token]: if
+         [token] is a string constant that [length] can equal, the marker is 0. Post-only;
+         appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -439,6 +443,8 @@ module Attribute = struct
   let std_vector_capacity_rank = Variants.stdvectorcapacity.rank
 
   let std_vector_reserve_rank = Variants.stdvectorreserve.rank
+
+  let string_literal_facts_rank = Variants.stringliteralfacts.rank
 
   let taint_sanitized_rank = Variants.taintsanitized.rank
 
@@ -567,6 +573,9 @@ module Attribute = struct
         F.fprintf f "StdVectorCapacity(%a)" (Pp.option IntLit.pp) capacity
     | StdVectorReserve ->
         F.pp_print_string f "std::vector::reserve()"
+    | StringLiteralFacts {token; length} ->
+        F.fprintf f "StringLiteralFacts(%a, length %a)" AbstractValue.pp token AbstractValue.pp
+          length
     | Tainted tainted ->
         F.fprintf f "Tainted%a" TaintedSet.pp tainted
     | TaintSanitized taint_sanitized ->
@@ -640,6 +649,7 @@ module Attribute = struct
     | StdVectorErased _
     | StdVectorCapacity _
     | StdVectorReserve
+    | StringLiteralFacts _
     | Tainted _
     | TaintSanitized _
     | Uninitialized _
@@ -700,6 +710,7 @@ module Attribute = struct
     | StdVectorErased _
     | StdVectorCapacity _
     | StdVectorReserve
+    | StringLiteralFacts _
     | Tainted _
     | TaintSanitized _
     | Uninitialized _
@@ -761,6 +772,7 @@ module Attribute = struct
     | StdVectorErased _
     | StdVectorCapacity _
     | StdVectorReserve
+    | StringLiteralFacts _
     | TaintSanitized _
     | Uninitialized _
     | FileDescriptorOwnershipTransferred _
@@ -833,6 +845,8 @@ module Attribute = struct
                 {v= subst v; history= add_propagation_event_to_history history} ) )
     | ReturnedFromUnknown values ->
         ReturnedFromUnknown (List.map values ~f:subst)
+    | StringLiteralFacts {token; length} ->
+        StringLiteralFacts {token= subst token; length= subst length}
     | Tainted tainted ->
         let add_call_to_tainted Tainted.{source; time_trace; hist; intra_procedural_only} =
           if intra_procedural_only then
@@ -978,6 +992,8 @@ module Attribute = struct
     match attr with
     | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
         Option.some_if (f_keep source) attr
+    | StringLiteralFacts {token; length} ->
+        Option.some_if (f_keep token && f_keep length) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
         |> Option.map ~f:(fun taints_in -> PropagateTaintFrom (reason, taints_in))
@@ -1287,6 +1303,13 @@ module Attributes = struct
 
 
   let remove_copied_return = remove_by_rank Attribute.copied_return_rank
+
+  let get_string_literal_facts =
+    get_by_rank Attribute.string_literal_facts_rank ~dest:(function[@warning "-partial-match"]
+        | StringLiteralFacts {token; length} -> (token, length) )
+
+
+  let remove_string_literal_facts = remove_by_rank Attribute.string_literal_facts_rank
 
   let get_source_origin_of_copy =
     get_by_rank Attribute.copy_origin_rank ~dest:(function[@warning "-partial-match"]

@@ -299,6 +299,8 @@ let get_copied_return = get_attribute Attributes.get_copied_return
 
 let remove_copied_return = remove_attribute Attributes.remove_copied_return
 
+let remove_string_literal_facts = remove_attribute Attributes.remove_string_literal_facts
+
 let get_source_origin_of_copy address attrs =
   get_attribute Attributes.get_source_origin_of_copy address attrs |> Option.map ~f:fst
 
@@ -521,6 +523,8 @@ module type S = sig
     key -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option
 
   val remove_copied_return : key -> t -> t
+
+  val remove_string_literal_facts : key -> t -> t
 
   val get_source_origin_of_copy : key -> t -> AbstractValue.t option
 

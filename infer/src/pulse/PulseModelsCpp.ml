@@ -365,13 +365,32 @@ module BasicString = struct
 
   let offset data index = buffer_offset ~desc:"string buffer offset" data index
 
-  let constructor_from_constant_dsl ?(immutable = false) (this, this_hist) init_hist :
+  (** [whole] when [init_hist] denotes the whole C string rather than a prefix or a range of it. A
+      string built from the whole of a string constant holds exactly the C string it denotes: its
+      characters before the first NUL. The contents marker is 0 when the string holds exactly the C
+      string of its token. Whether [init_hist] is a constant is a fact about its value, which a
+      constructor that forwards its argument only learns from its callers: there the contents marker
+      is a fresh value whose [StringLiteralFacts] a caller resolves when it applies the summary.
+      Elsewhere an unknown value leaves the contents unknown, so that no outcome comes to depend on
+      a caller. *)
+  let constructor_from_constant_dsl ?(whole = false) (this, this_hist) init_hist :
       unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* this_hist' = add_model_call this_hist in
+    let* s_opt = as_constant_string init_hist in
+    (* A constant with a NUL denotes the C string before it. Keep its token and length both for
+       that prefix, as [empty] tests the two together. *)
+    let* init_hist, s_opt =
+      match (whole, s_opt) with
+      | true, Some s when String.mem s '\000' ->
+          let prefix = String.prefix s (String.index_exn s '\000') in
+          let* token, _ = string prefix in
+          ret ((token, snd init_hist), Some prefix)
+      | _ ->
+          ret (init_hist, s_opt)
+    in
     store_field ~ref:(this, this_hist') ModeledField.internal_string init_hist
     @@>
-    let* s_opt = as_constant_string init_hist in
     let* len =
       exec_operation (fun astate ->
           match s_opt with
@@ -384,21 +403,27 @@ module BasicString = struct
               (AbstractValue.mk_fresh_restricted (), astate) )
     in
     write_field ~ref:(this, this_hist') ModeledField.string_length (len, snd init_hist)
-    @@> let* unknown = int (if immutable then 0 else 1) in
-        store_contents_uncertainty (this, this_hist') unknown
+    @@>
+    let* unknown =
+      match (whole, s_opt) with
+      | true, Some _ ->
+          int 0
+      | true, None ->
+          let* {analysis_data= {proc_desc}} = get_data in
+          if Procname.is_constructor (Procdesc.get_proc_name proc_desc) then
+            let* ((marker, _) as unknown) = fresh () in
+            let facts = Attribute.StringLiteralFacts {token= fst init_hist; length= len} in
+            exec_command (AddressAttributes.add_one marker facts) @@> ret unknown
+          else int 1
+      | false, _ ->
+          int 1
+    in
+    store_contents_uncertainty (this, this_hist') unknown
 
 
   (** constructor from constant string *)
   let constructor_from_constant ~desc this_hist (init : _ FuncArg.t) : model =
     let open PulseModelsDSL.Syntax in
-    let rec immutable = function
-      | Exp.Cast (_, exp) ->
-          immutable exp
-      | Exp.Const (Cstr _) ->
-          true
-      | _ ->
-          false
-    in
     start_named_model desc
     @@ fun () ->
     let* {callee_procname} = get_data in
@@ -419,9 +444,7 @@ module BasicString = struct
           false
     in
     (* Count and iterator-range overloads do not denote the whole literal. *)
-    constructor_from_constant_dsl
-      ~immutable:(full_string && immutable init.FuncArg.exp)
-      this_hist init.FuncArg.arg_payload
+    constructor_from_constant_dsl ~whole:full_string this_hist init.FuncArg.arg_payload
 
 
   let default_constructor ~desc this_hist : model =
@@ -429,7 +452,7 @@ module BasicString = struct
     start_named_model desc
     @@ fun () ->
     let* init_hist = string "" in
-    constructor_from_constant_dsl ~immutable:true this_hist init_hist
+    constructor_from_constant_dsl ~whole:true this_hist init_hist
 
 
   let fill_constructor ~desc this_hist length : model =
@@ -670,7 +693,23 @@ let string_equal lhs rhs : model =
   let* proof = binop LAnd proof left_stable in
   let* proof = binop LAnd proof right_stable in
   let* opaque_effects = exec_operation (fun astate -> (astate.unknown_values, astate)) in
-  let* proof = if opaque_effects then int 0 else ret proof in
+  let* left_marker = as_constant_q left_unknown in
+  let* right_marker = as_constant_q right_unknown in
+  (* Contents whose literal facts only a caller can establish are unknown here, as before the
+     facts were kept: the outcome must not come to depend on the caller's argument. Such a marker
+     is never a constant. *)
+  let* pending =
+    if opaque_effects || (Option.is_some left_marker && Option.is_some right_marker) then ret false
+    else
+      exec_operation (fun astate ->
+          let pending (marker, _) =
+            AddressAttributes.find_opt `Post marker astate
+            |> Option.bind ~f:Attributes.get_string_literal_facts
+            |> Option.is_some
+          in
+          (pending left_unknown || pending right_unknown, astate) )
+  in
+  let* proof = if opaque_effects || pending then int 0 else ret proof in
   (* Identical content tokens and lengths prove equality. Distinct tokens can still denote
      equal strings, so equality remains possible in that case. *)
   disj
