@@ -76,8 +76,8 @@ module TransferFunctions = struct
           LocSet.add (Loc.of_pvar formal) acc )
     in
     let copy_reachable_locs_from locs mem =
-      let copy loc acc =
-        Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc ~f:(fun v ->
+      let copy loc ((acc, copied) as acc_copied) =
+        Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc_copied ~f:(fun v ->
             let locs = PowLoc.subst_loc loc eval_locpath in
             let locs =
               (* the string length of the unknown location is that location, whose value must stay
@@ -111,16 +111,22 @@ module TransferFunctions = struct
                  values they represent were updated or the location has unknown value. This holds
                  when default value for a location is unknown and such location is always weekly
                  updated. *)
-            Dom.Mem.update_mem
-              ~force_strong_update:
-                ( if Config.bo_context_sensitive_allocsites then
-                    if not Config.bo_bottom_as_default then PowLoc.is_single_known_loc locs
-                    else can_strong_update locs
-                  else false )
-              locs v acc )
+            ( Dom.Mem.update_mem
+                ~force_strong_update:
+                  ( if Config.bo_context_sensitive_allocsites then
+                      if not Config.bo_bottom_as_default then PowLoc.is_single_known_loc locs
+                      else can_strong_update locs
+                    else false )
+                locs v acc
+            , PowLoc.join locs copied ) )
       in
       let reachable_locs = Dom.Mem.get_reachable_locs_from callee_formals locs callee_exit_mem in
-      LocSet.fold copy (LocSet.diff reachable_locs formal_locs) mem
+      let mem, copied =
+        LocSet.fold copy (LocSet.diff reachable_locs formal_locs) (mem, PowLoc.bot)
+      in
+      (* The callee may have changed the copied locations, as a store does, so a [NonZero] alias of
+         a value computed from one of them before the call no longer holds. *)
+      Dom.Mem.forget_non_zero_alias copied mem
     in
     let instantiate_ret_alias mem =
       let subst_loc l =
@@ -158,9 +164,11 @@ module TransferFunctions = struct
           Dom.Mem.find (Loc.of_pvar (Pvar.get_ret_pvar callee_pname)) callee_exit_mem
     in
     Dom.Mem.add_stack ret_var (Dom.Val.subst ret_val eval_sym_trace location) mem
-    |> instantiate_ret_alias
     |> copy_reachable_locs_from
          (LocSet.union formal_locs (Dom.Val.get_all_locs ret_val |> PowLoc.to_set))
+    (* after the copy, which forgets stale [NonZero] aliases: the callee's alias of its return
+       value holds for the locations as the callee leaves them *)
+    |> instantiate_ret_alias
     |> instantiate_latest_prune ~ret_id ~callee_exit_mem eval_sym_trace location
 
 

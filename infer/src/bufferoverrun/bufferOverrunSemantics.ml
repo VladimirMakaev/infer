@@ -741,6 +741,13 @@ module Prune = struct
               else
                 let v' = Val.prune_length_eq_zero v in
                 update_mem_in_prune rhs v' acc
+          | AliasTarget.NonZero ->
+              let v = Mem.find rhs mem in
+              if Val.is_bot v then acc
+              else
+                let v' = Val.prune_ne_zero v in
+                let pruning_exp = PruningExp.make Binop.Ne ~lhs:v ~rhs:(Val.of_int 0) in
+                update_mem_in_prune rhs v' ~pruning_exp acc
           | AliasTarget.Fgets ->
               let strlen_loc = Loc.of_c_strlen rhs in
               let v = Mem.find strlen_loc mem in
@@ -771,6 +778,12 @@ module Prune = struct
               if Val.is_bot v then acc
               else
                 let v' = Val.prune_length_ge_one v in
+                update_mem_in_prune rhs v' acc
+          | AliasTarget.NonZero ->
+              let v = Mem.find rhs mem in
+              if Val.is_bot v then acc
+              else
+                let v' = Val.prune_eq_zero v in
                 update_mem_in_prune rhs v' acc
           | AliasTarget.IteratorHasNext _ ->
               prune_has_next ~true_branch:false rhs acc
@@ -881,6 +894,61 @@ module Prune = struct
     gen_prune_alias_functions ~prune_alias_core
 
 
+  (** prune the targets of the [NonZero] aliases of [x] by [x comp e] when [e] is an integer
+      constant: [x] is 1 when its target is not 0 and 0 otherwise, so the comparison may tell which
+      of the two values [x] has *)
+  let prune_non_zero_alias comp x e ({mem} as astate) =
+    match Exp.ignore_integer_cast e with
+    | Exp.Const (Const.Cint c) -> (
+        let holds (v : IntLit.t) =
+          match (comp : Binop.t) with
+          | Lt ->
+              IntLit.lt v c
+          | Gt ->
+              IntLit.gt v c
+          | Le ->
+              IntLit.leq v c
+          | Ge ->
+              IntLit.geq v c
+          | Eq ->
+              IntLit.eq v c
+          | Ne ->
+              not (IntLit.eq v c)
+          | _ ->
+              true
+        in
+        let prune_target =
+          match (holds IntLit.zero, holds IntLit.one) with
+          | false, true ->
+              (* [x] is 1: as [prune_unop] does for [x] *)
+              Some
+                (fun v -> (Val.prune_ne_zero v, PruningExp.make Binop.Ne ~lhs:v ~rhs:(Val.of_int 0)))
+          | true, false ->
+              (* [x] is 0: as [prune_unop] does for [!x] *)
+              Some (fun v -> (Val.prune_eq_zero v, PruningExp.Unknown))
+          | _ ->
+              None
+        in
+        match prune_target with
+        | None ->
+            astate
+        | Some prune_target ->
+            let accum_prune rhs tgt acc =
+              match tgt with
+              | AliasTarget.NonZero ->
+                  let v = Mem.find rhs mem in
+                  if Val.is_bot v then acc
+                  else
+                    let v', pruning_exp = prune_target v in
+                    update_mem_in_prune rhs v' ~pruning_exp acc
+              | _ ->
+                  acc
+            in
+            AliasTargets.fold accum_prune (Mem.find_alias_id x mem) astate )
+    | _ ->
+        astate
+
+
   let rec prune_binop_left : Location.t -> IntegerWidths.t -> Exp.t -> t -> t =
    fun location integer_type_widths e astate ->
     match e with
@@ -892,6 +960,7 @@ module Prune = struct
         astate
         |> prune_simple_alias location integer_type_widths comp x e'
         |> prune_size_alias location integer_type_widths comp x e'
+        |> prune_non_zero_alias comp x e'
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
         , Exp.BinOp (Binop.PlusA t, e1, e2)

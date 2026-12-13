@@ -713,12 +713,55 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
         ([], (exp, cast_typ)) )
 
 
-let cast_operation ?objc_bridge_cast_kind integer_type_widths cast_kind ((exp, _) as exp_typ)
-    cast_typ sil_loc =
+(** whether [exp] already has the value 0 or 1 *)
+let is_truth_value (exp : Exp.t) =
+  match exp with
+  | BinOp ((Binop.Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr), _, _) | UnOp (Unop.LNot, _, _) ->
+      true
+  | _ ->
+      false
+
+
+(** whether [exp] holds a floating-point constant, which the translation keeps when it leaves out a
+    conversion to an integer: its value in the analyses is not the integer of C *)
+let rec has_float_constant (exp : Exp.t) =
+  match exp with
+  | Const (Cfloat _) ->
+      true
+  | UnOp (_, exp, _) | Cast (_, exp) ->
+      has_float_constant exp
+  | BinOp (_, exp1, exp2) ->
+      has_float_constant exp1 || has_float_constant exp2
+  | _ ->
+      false
+
+
+(** the translation [exp] of the operand of a conversion to [bool], converted: the analyses would
+    otherwise take it as [exp] itself. A computed value [e] becomes [e != 0]. A constant becomes 0
+    or 1 when its translation is exact, and [exp != 0] when it combines integer constants with
+    operators that the translation does not fold (e.g. [true + true]). A constant whose translation
+    may not be exact (an integer constant reached through a conversion that the translation does not
+    evaluate exactly, a floating-point constant left by an ignored conversion) is left as it is. *)
+let converted_to_bool integer_type_widths bool_operand exp =
+  match (bool_operand, int_constant_value ~wrap:(Some integer_type_widths) exp) with
+  | `Exact, Some value ->
+      Some (if Z.equal value Z.zero then Exp.zero else Exp.one)
+  | `Inexact, Some _ ->
+      None
+  | _ when is_truth_value exp || has_float_constant exp ->
+      None
+  | _ ->
+      Some (Exp.BinOp (Binop.Ne, exp, Exp.zero))
+
+
+let cast_operation ?objc_bridge_cast_kind ?bool_operand integer_type_widths cast_kind
+    ((exp, _) as exp_typ) cast_typ sil_loc =
   let converted_constant =
-    match (cast_kind, cast_typ.Typ.desc) with
-    | `IntegralCast, Tint ikind ->
+    match (cast_kind, cast_typ.Typ.desc, bool_operand) with
+    | `IntegralCast, Tint ikind, _ ->
         converted_int_constant integer_type_widths ikind exp
+    | `IntegralToBoolean, _, Some bool_operand ->
+        converted_to_bool integer_type_widths bool_operand exp
     | _ ->
         None
   in

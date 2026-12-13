@@ -331,6 +331,12 @@ module AliasTarget : sig
             between [%r] and [v->elements], where [%r=v.empty()]. So, if [%r!=0], [v]'s array length
             ([v->elements->length]) is pruned by [=0]. On the other hand, if [%r==0], [v]'s array
             length is pruned by [>=1]. *)
+    | NonZero
+        (** For pruning [x] with the results of a function returning [x != 0], e.g. a [bool] getter
+            returning an integer field, where [%r=(x!=0)]. So, if [%r!=0], [x] is pruned by [!=0].
+            On the other hand, if [%r==0], [x] is pruned by [=0]. A comparison of [%r] with a
+            constant, such as [%r==1] or [%r!=1], is used in the same way when it tells which of the
+            two values [%r] has. A call that writes [x] forgets the alias. *)
     | Size of {alias_typ: alias_typ; i: IntLit.t; java_tmp: AbsLoc.Loc.t option}
         (** This is for pruning vector's length. When there is a function call, [%r=x.size()], the
             alias target for [%r] becomes [AliasTarget.size {l=x.elements}]. The [java_tmp] field is
@@ -613,6 +619,9 @@ module Mem : sig
 
   val forget_size_alias : AbsLoc.PowLoc.t -> t -> t
   (** Forget size aliases of given [locs] *)
+
+  val forget_non_zero_alias : AbsLoc.PowLoc.t -> t -> t
+  (** Forget the [NonZero] aliases that use any of given [locs], e.g. when a callee writes them *)
 
   val incr_size_alias : AbsLoc.PowLoc.t -> t -> t
   (** Update size aliases when the size of [loc] is increased by one. For example if there was an

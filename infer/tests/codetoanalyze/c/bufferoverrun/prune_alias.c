@@ -385,3 +385,72 @@ void prune_int_by_pointer_Bad(int* p) {
   int a[5];
   a[5] = 0;
 }
+
+struct bool_of_count {
+  unsigned n;
+};
+
+static _Bool bool_of_count_has(const struct bool_of_count* c) { return c->n; }
+
+// the caller's test of the returned [_Bool] tells that [n] is not 0
+void bool_of_count_guard_Good(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c)) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_count_guard_Bad(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c)) {
+    a[c.n] = 0;
+  }
+}
+
+void bool_of_count_eq_one_guard_Good(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c) == 1) {
+    a[c.n - 1] = 0;
+  }
+}
+
+void bool_of_count_eq_one_guard_Bad(int x) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = x ? 0 : 5;
+  if (bool_of_count_has(&c) == 1) {
+    a[c.n] = 0;
+  }
+}
+
+static void bool_of_count_set(struct bool_of_count* c) { c->n = 5; }
+
+// the call to [bool_of_count_set] changes [n] after the test read it
+void bool_of_count_set_after_has_Bad(void) {
+  int a[5];
+  struct bool_of_count c;
+  if ((c.n = 0, bool_of_count_has(&c)) != (bool_of_count_set(&c), 1)) {
+    a[c.n] = 0;
+  }
+}
+
+static _Bool bool_of_count_incr_has(struct bool_of_count* c) {
+  c->n++;
+  return c->n;
+}
+
+// the returned [_Bool] tests [n] as the call leaves it, so it is 1 here
+void bool_of_count_incr_has_Good(void) {
+  int a[5];
+  struct bool_of_count c;
+  c.n = 4;
+  if (bool_of_count_incr_has(&c) != 1) {
+    a[c.n] = 0;
+  }
+}

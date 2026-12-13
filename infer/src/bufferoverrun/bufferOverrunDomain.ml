@@ -991,6 +991,7 @@ module AliasTarget = struct
   type t =
     | Simple of {i: IntLit.t; java_tmp: Loc.t option}
     | Empty
+    | NonZero  (** the alias key is 1 when the alias target is not 0, and 0 otherwise *)
     | Size of {alias_typ: alias_typ; i: IntLit.t; java_tmp: Loc.t option}
     | Fgets
     | IteratorSimple of {i: IntLit.t; java_tmp: Loc.t option}
@@ -1016,6 +1017,8 @@ module AliasTarget = struct
           F.fprintf fmt "%t%a=%t%a" pp_lhs pp_java_tmp java_tmp pp_rhs pp_intlit i
       | Empty ->
           F.fprintf fmt "%t=empty(%t)" pp_lhs pp_rhs
+      | NonZero ->
+          F.fprintf fmt "%t=(%t!=0)" pp_lhs pp_rhs
       | Size {alias_typ; i; java_tmp} ->
           F.fprintf fmt "%t%a%asize(%t)%a" pp_lhs pp_java_tmp java_tmp alias_typ_pp alias_typ pp_rhs
             pp_intlit i
@@ -1050,6 +1053,7 @@ module AliasTarget = struct
     | Simple {java_tmp= None}
     | Size {java_tmp= None}
     | Empty
+    | NonZero
     | Fgets
     | IteratorSimple {java_tmp= None}
     | IteratorOffset {java_tmp= None}
@@ -1067,6 +1071,8 @@ module AliasTarget = struct
         Simple {i; java_tmp= Option.bind java_tmp ~f}
     | Empty ->
         Empty
+    | NonZero ->
+        NonZero
     | Size {alias_typ; i; java_tmp} ->
         Size {alias_typ; i; java_tmp= Option.bind java_tmp ~f}
     | Fgets ->
@@ -1242,6 +1248,26 @@ module AliasTargets = struct
     let exception Found of KeyRhs.t in
     let is_size rhs = function AliasTarget.Size _ -> raise (Found rhs) | _ -> () in
     match iter is_size x with () -> None | exception Found rhs -> Some rhs
+
+
+  (** the aliases of [v != 0], given the aliases [x] of [v] *)
+  let non_zero x =
+    let accum_non_zero rhs tgt acc =
+      match (tgt : AliasTarget.t) with
+      | Simple {i} when IntLit.iszero i ->
+          add rhs AliasTarget.NonZero acc
+      | NonZero ->
+          add rhs AliasTarget.NonZero acc
+      | _ ->
+          acc
+    in
+    fold accum_non_zero x empty
+
+
+  (** forget the [NonZero] aliases whose target satisfies [f] *)
+  let forget_non_zero ~f x =
+    let keep rhs (tgt : AliasTarget.t) = match tgt with NonZero -> not (f rhs) | _ -> true in
+    filter keep x
 end
 
 module AliasMap = struct
@@ -1315,6 +1341,19 @@ module AliasMap = struct
   let forget : Loc.t -> t -> t =
    fun l x ->
     let forget1 k v = if KeyLhs.use_loc l k then AliasTargets.top else AliasTargets.forget l v in
+    M.mapi forget1 x
+
+
+  (** forget the [NonZero] aliases whose key or target is in [locs] *)
+  let forget_non_zero : PowLoc.t -> t -> t =
+   fun locs x ->
+    let forget1 (k : KeyLhs.t) tgts =
+      match k with
+      | LocKey l when PowLoc.mem l locs ->
+          AliasTargets.forget_non_zero tgts ~f:(fun _ -> true)
+      | _ ->
+          AliasTargets.forget_non_zero tgts ~f:(fun rhs -> PowLoc.mem rhs locs)
+    in
     M.mapi forget1 x
 
 
@@ -1589,6 +1628,10 @@ module Alias = struct
     | Exp.Var l ->
         let a = lift_map (AliasMap.store loc l) a in
         if Loc.is_return loc then {a with ret= find_id l a} else a
+    | Exp.BinOp (Binop.Ne, Exp.Var id, Exp.Const (Const.Cint i))
+      when IntLit.iszero i && Loc.is_return loc ->
+        (* e.g. a [bool] returned from an integer: a test of the result tests the integer *)
+        {a with ret= AliasTargets.non_zero (find_id id a)}
     | Exp.BinOp (Binop.PlusA _, Exp.Var id, Exp.Const (Const.Cint i))
     | Exp.BinOp (Binop.PlusA _, Exp.Const (Const.Cint i), Exp.Var id) ->
         lift_map (AliasMap.load id loc (AliasTarget.Simple {i= IntLit.neg i; java_tmp= None})) a
@@ -1661,6 +1704,15 @@ module Alias = struct
   let remove_key : KeyLhs.t -> t -> t = fun key -> lift_map (AliasMap.remove key)
 
   let forget_size_alias arr_locs = lift_map (AliasMap.forget_size_alias arr_locs)
+
+  let forget_non_zero : PowLoc.t -> t -> t =
+   fun locs a ->
+    if PowLoc.is_bot locs then a
+    else
+      { a with
+        map= AliasMap.forget_non_zero locs a.map
+      ; ret= AliasTargets.forget_non_zero a.ret ~f:(fun rhs -> PowLoc.mem rhs locs) }
+
 
   let incr_iterator_simple_alias_on_call eval_sym_trace ~callee_locs =
     lift_map (AliasMap.incr_iterator_simple_alias_on_call eval_sym_trace ~callee_locs)
@@ -2557,6 +2609,8 @@ module MemReach = struct
 
   let forget_size_alias arr_locs m = {m with alias= Alias.forget_size_alias arr_locs m.alias}
 
+  let forget_non_zero_alias locs m = {m with alias= Alias.forget_non_zero locs m.alias}
+
   let remove_vars : Var.t list -> t -> t =
    fun vars m ->
     let remove l key m =
@@ -2890,6 +2944,8 @@ module Mem = struct
 
 
   let forget_size_alias arr_locs = map ~f:(MemReach.forget_size_alias arr_locs)
+
+  let forget_non_zero_alias locs = map ~f:(MemReach.forget_non_zero_alias locs)
 
   let unset_oenv = function
     | (Unreachable | ExcRaised) as x ->
