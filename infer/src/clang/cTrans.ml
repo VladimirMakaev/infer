@@ -418,6 +418,52 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     mk_trans_result (exp, typ) empty_control
 
 
+  (** [__func__] and friends: clang computes the name of the enclosing function and keeps it as a
+      string literal child of the expression, which is translated as that literal. Where there is
+      none, for instance in a template that is not instantiated, the expression is what the standard
+      says [__func__] is: a [static const char[]] local to the function, here with no initializer,
+      so that no analysis reads a text or a length from it. *)
+  let predefinedExpr_trans trans_state stmts expr_info kind =
+    let literal =
+      List.find_map stmts ~f:(function
+        | `StringLiteral (_, _, _, str_list) ->
+            Some (String.concat ~sep:"" str_list)
+        | _ ->
+            None )
+    in
+    match literal with
+    | Some str ->
+        stringLiteral_trans trans_state expr_info str
+    | None ->
+        let typ = CType_decl.get_type_from_expr_info expr_info trans_state.context.CContext.tenv in
+        let name =
+          match kind with
+          | `Func ->
+              "__func__"
+          | `Function ->
+              "__FUNCTION__"
+          | `LFunction ->
+              "L__FUNCTION__"
+          | `FuncDName ->
+              "__FUNCDNAME__"
+          | `FuncSig ->
+              "__FUNCSIG__"
+          | `LFuncSig ->
+              "L__FUNCSIG__"
+          | `PrettyFunction ->
+              "__PRETTY_FUNCTION__"
+          | `PrettyFunctionNoVirtual ->
+              "__PRETTY_FUNCTION_NO_VIRTUAL__"
+        in
+        let procname = Procdesc.get_proc_name trans_state.context.CContext.procdesc in
+        let pvar =
+          Pvar.mk_global ~is_static_local:true ~is_constant_array:true
+            ~translation_unit:trans_state.context.CContext.translation_unit_context.source_file
+            (Mangled.from_string (Format.asprintf "%a.%s" Procname.pp procname name))
+        in
+        mk_trans_result (Exp.Lvar pvar, typ) empty_control
+
+
   (** FROM CLANG DOCS: "Implements the GNU __null extension, which is a name for a null pointer
       constant that has integral type (e.g., int or long) and is the same size and alignment as a
       pointer. The __null extension is typically only used by system headers, which define NULL as
@@ -6546,8 +6592,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         compoundStmt_trans trans_state stmts
     | `ObjCAtCatchStmt _ ->
         compoundStmt_trans trans_state []
-    | `PredefinedExpr (_, _, expr_info, _) ->
-        stringLiteral_trans trans_state expr_info ""
+    | `PredefinedExpr (_, stmts, expr_info, kind) ->
+        predefinedExpr_trans trans_state stmts expr_info kind
     | `BinaryConditionalOperator (stmt_info, stmts, expr_info) ->
         binaryConditionalOperator_trans trans_state stmt_info stmts expr_info
     | `CXXNewExpr (stmt_info, _, expr_info, cxx_new_expr_info) ->

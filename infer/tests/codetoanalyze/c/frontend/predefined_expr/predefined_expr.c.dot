@@ -1,0 +1,36 @@
+/* @generated */
+digraph cfg {
+"func_name.c21b027b81a386a3_1" [label="1: Start func_name\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "func_name.c21b027b81a386a3_1" -> "func_name.c21b027b81a386a3_3" ;
+"func_name.c21b027b81a386a3_2" [label="2: Exit func_name \n  " color=yellow style=filled]
+	
+
+"func_name.c21b027b81a386a3_3" [label="3:  Call _fun_log_name \n   n$0=_fun_log_name(\"func_name\":char const *) [line 10, column 20]\n " shape="box"]
+	
+
+	 "func_name.c21b027b81a386a3_3" -> "func_name.c21b027b81a386a3_2" ;
+"function_macro_name.9cf97eef963d4b84_1" [label="1: Start function_macro_name\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "function_macro_name.9cf97eef963d4b84_1" -> "function_macro_name.9cf97eef963d4b84_3" ;
+"function_macro_name.9cf97eef963d4b84_2" [label="2: Exit function_macro_name \n  " color=yellow style=filled]
+	
+
+"function_macro_name.9cf97eef963d4b84_3" [label="3:  Call _fun_log_name \n   n$0=_fun_log_name(\"function_macro_name\":char const *) [line 12, column 30]\n " shape="box"]
+	
+
+	 "function_macro_name.9cf97eef963d4b84_3" -> "function_macro_name.9cf97eef963d4b84_2" ;
+"pretty_function_name.595044696db33e1b_1" [label="1: Start pretty_function_name\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "pretty_function_name.595044696db33e1b_1" -> "pretty_function_name.595044696db33e1b_3" ;
+"pretty_function_name.595044696db33e1b_2" [label="2: Exit pretty_function_name \n  " color=yellow style=filled]
+	
+
+"pretty_function_name.595044696db33e1b_3" [label="3:  Call _fun_log_name \n   n$0=_fun_log_name(\"void pretty_function_name()\":char const *) [line 14, column 31]\n " shape="box"]
+	
+
+	 "pretty_function_name.595044696db33e1b_3" -> "pretty_function_name.595044696db33e1b_2" ;
+}

@@ -1,0 +1,81 @@
+/* @generated */
+digraph cfg {
+"logged#__infer_globals_initialize.8f8b6c110b763ca9_1" [label="1: Start __infer_globals_initializer_Named::logged\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "logged#__infer_globals_initialize.8f8b6c110b763ca9_1" -> "logged#__infer_globals_initialize.8f8b6c110b763ca9_3" ;
+"logged#__infer_globals_initialize.8f8b6c110b763ca9_2" [label="2: Exit __infer_globals_initializer_Named::logged \n  " color=yellow style=filled]
+	
+
+"logged#__infer_globals_initialize.8f8b6c110b763ca9_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Named::logged:int); [line 23, column 1]\n  n$0=(_fun_lambda_dependent_name.cpp:24_57c2417c::operator())() [line 24, column 24]\n  *&#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Named::logged:void=n$0 [line 23, column 1]\n " shape="box"]
+	
+
+	 "logged#__infer_globals_initialize.8f8b6c110b763ca9_3" -> "logged#__infer_globals_initialize.8f8b6c110b763ca9_2" ;
+"name#__infer_globals_initializer_.fb67c85773179032_1" [label="1: Start __infer_globals_initializer_Named::name\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "name#__infer_globals_initializer_.fb67c85773179032_1" -> "name#__infer_globals_initializer_.fb67c85773179032_3" ;
+"name#__infer_globals_initializer_.fb67c85773179032_2" [label="2: Exit __infer_globals_initializer_Named::name \n  " color=yellow style=filled]
+	
+
+"name#__infer_globals_initializer_.fb67c85773179032_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Named::name:char const *); [line 20, column 1]\n  n$0=(_fun_lambda_dependent_name.cpp:21_ce7581a4::operator())() [line 21, column 30]\n  *&#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Named::name:void=n$0 [line 20, column 1]\n " shape="box"]
+	
+
+	 "name#__infer_globals_initializer_.fb67c85773179032_3" -> "name#__infer_globals_initializer_.fb67c85773179032_2" ;
+"name#__infer_globals_initializer_.a645c949b9c596c8_1" [label="1: Start __infer_globals_initializer_Plain::name\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_dependent_name.cpp:34_868fdba8 \n  " color=yellow style=filled]
+	
+
+	 "name#__infer_globals_initializer_.a645c949b9c596c8_1" -> "name#__infer_globals_initializer_.a645c949b9c596c8_4" ;
+"name#__infer_globals_initializer_.a645c949b9c596c8_2" [label="2: Exit __infer_globals_initializer_Plain::name \n  " color=yellow style=filled]
+	
+
+"name#__infer_globals_initializer_.a645c949b9c596c8_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_dependent_name.cpp:34_868fdba8); [line 34, column 27]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_dependent_name.cpp:34_868fdba8=(_fun_lambda_dependent_name.cpp:34_868fdba8::operator()) [line 34, column 27]\n " shape="box"]
+	
+
+	 "name#__infer_globals_initializer_.a645c949b9c596c8_3" -> "name#__infer_globals_initializer_.a645c949b9c596c8_5" ;
+"name#__infer_globals_initializer_.a645c949b9c596c8_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Plain::name:char const *); [line 34, column 1]\n " shape="box"]
+	
+
+	 "name#__infer_globals_initializer_.a645c949b9c596c8_4" -> "name#__infer_globals_initializer_.a645c949b9c596c8_3" ;
+"name#__infer_globals_initializer_.a645c949b9c596c8_5" [label="5:  DeclStmt \n   n$2=_fun_lambda_dependent_name.cpp:34_868fdba8::operator()(&0$?%__sil_tmpSIL_materialize_temp__n$0:lambda_dependent_name.cpp:34_868fdba8&) [line 34, column 27]\n  *&#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$Plain::name:char const *=n$2 [line 34, column 1]\n " shape="box"]
+	
+
+	 "name#__infer_globals_initializer_.a645c949b9c596c8_5" -> "name#__infer_globals_initializer_.a645c949b9c596c8_2" ;
+"operator()#lambda_dependent_name..d0e5691e84f5d734_1" [label="1: Start lambda_dependent_name.cpp:21_ce7581a4::operator()\nFormals:  this:lambda_dependent_name.cpp:21_ce7581a4 const *\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator()#lambda_dependent_name..d0e5691e84f5d734_1" -> "operator()#lambda_dependent_name..d0e5691e84f5d734_3" ;
+"operator()#lambda_dependent_name..d0e5691e84f5d734_2" [label="2: Exit lambda_dependent_name.cpp:21_ce7581a4::operator() \n  " color=yellow style=filled]
+	
+
+"operator()#lambda_dependent_name..d0e5691e84f5d734_3" [label="3:  Return Stmt \n   *&return:void=&#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$lambda_dependent_name.cpp:21_ce7581a4::operator().__func__ [line 21, column 35]\n " shape="box"]
+	
+
+	 "operator()#lambda_dependent_name..d0e5691e84f5d734_3" -> "operator()#lambda_dependent_name..d0e5691e84f5d734_2" ;
+"operator()#lambda_dependent_name..2daa0337507ea76e_1" [label="1: Start lambda_dependent_name.cpp:24_57c2417c::operator()\nFormals:  this:lambda_dependent_name.cpp:24_57c2417c const *\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator()#lambda_dependent_name..2daa0337507ea76e_1" -> "operator()#lambda_dependent_name..2daa0337507ea76e_4" ;
+"operator()#lambda_dependent_name..2daa0337507ea76e_2" [label="2: Exit lambda_dependent_name.cpp:24_57c2417c::operator() \n  " color=yellow style=filled]
+	
+
+"operator()#lambda_dependent_name..2daa0337507ea76e_3" [label="3:  Return Stmt \n   *&return:void=1 [line 26, column 3]\n " shape="box"]
+	
+
+	 "operator()#lambda_dependent_name..2daa0337507ea76e_3" -> "operator()#lambda_dependent_name..2daa0337507ea76e_2" ;
+"operator()#lambda_dependent_name..2daa0337507ea76e_4" [label="4:  Call n$0 \n   n$0=_fun___infer_skip() [line 25, column 3]\n  n$1=_fun___call_c_function_ptr(n$0:_fn_,&#GB<codetoanalyze/cpp/frontend/predefined_expr/dependent_name.cpp>$lambda_dependent_name.cpp:24_57c2417c::operator().__PRETTY_FUNCTION__:void&) [line 25, column 3]\n " shape="box"]
+	
+
+	 "operator()#lambda_dependent_name..2daa0337507ea76e_4" -> "operator()#lambda_dependent_name..2daa0337507ea76e_3" ;
+"operator()#lambda_dependent_name..7ebab10587272a86_1" [label="1: Start lambda_dependent_name.cpp:34_868fdba8::operator()\nFormals:  this:lambda_dependent_name.cpp:34_868fdba8 const *\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator()#lambda_dependent_name..7ebab10587272a86_1" -> "operator()#lambda_dependent_name..7ebab10587272a86_3" ;
+"operator()#lambda_dependent_name..7ebab10587272a86_2" [label="2: Exit lambda_dependent_name.cpp:34_868fdba8::operator() \n  " color=yellow style=filled]
+	
+
+"operator()#lambda_dependent_name..7ebab10587272a86_3" [label="3:  Return Stmt \n   *&return:char const *=\"operator()\" [line 34, column 32]\n " shape="box"]
+	
+
+	 "operator()#lambda_dependent_name..7ebab10587272a86_3" -> "operator()#lambda_dependent_name..7ebab10587272a86_2" ;
+}
