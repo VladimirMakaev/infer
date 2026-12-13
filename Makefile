@@ -120,7 +120,9 @@ DIRECT_TESTS += \
   cpp_siof \
   cpp_starvation \
   cpp_starvation-20 \
+  cpp_starvation-changed-files \
   cpp_starvation-dedup \
+  cpp_starvation-report-filters \
   cpp_summary-export \
 
 ifeq ($(BUILD_CPU),x86_64)

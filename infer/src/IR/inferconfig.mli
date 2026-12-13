@@ -21,6 +21,19 @@ type filters = {path_filter: path_filter; error_filter: error_filter; proc_filte
 val create_filters : unit -> filters
 (** Create filters based on the config file *)
 
+val is_in_clang_header : SourceFile.t -> bool
+(** whether the file is one of the headers that come with the clang Infer bundles *)
+
+val issue_in_report_block_list_specs :
+  file:SourceFile.t -> issue:IssueType.t -> proc:Procname.t -> bool
+(** whether one of the [--report-block-list-spec] entries matches the issue *)
+
+val is_reportable :
+  filters -> proc_name:Procname.t -> source_file:SourceFile.t -> issue_type:IssueType.t -> bool
+(** whether an issue of [issue_type] that [proc_name] reports in [source_file] passes the report
+    filters that [JsonReports] applies to it: [filters], the clang headers, and
+    [--report-block-list-spec] *)
+
 val never_return_null_matcher : SourceFile.t -> Procname.t -> bool
 
 val capture_block_list_file_matcher : SourceFile.t -> bool

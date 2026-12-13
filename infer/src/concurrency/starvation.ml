@@ -1095,6 +1095,21 @@ module CanonicalLock = struct
         Other lock
 
 
+  (** the same field of the class template itself, whichever instantiation declares it *)
+  let erase_template_args = function
+    | Field field -> (
+      match Fieldname.get_class_name field with
+      | Typ.CppClass ({template_spec_info= Template _} as cpp_class) ->
+          Field
+            (Fieldname.make
+               (Typ.CppClass {cpp_class with template_spec_info= NoTemplate})
+               (Fieldname.get_field_name field) )
+      | _ ->
+          Field field )
+    | (Global _ | Other _) as lock ->
+        lock
+
+
   let describe fmt = function
     | Field field ->
         MF.wrap_monospaced
@@ -1122,9 +1137,23 @@ module CanonicalKey = struct
 
   let self_deadlock lock = SelfDeadlock (CanonicalLock.make lock)
 
-  let inversion lock other_lock =
-    let l = CanonicalLock.make lock and m = CanonicalLock.make other_lock in
+  let ordered_inversion l m =
     if CanonicalLock.compare l m <= 0 then Inversion (l, m) else Inversion (m, l)
+
+
+  let inversion lock other_lock =
+    ordered_inversion (CanonicalLock.make lock) (CanonicalLock.make other_lock)
+
+
+  (** what the key is once template arguments are erased: the instantiations of one class template
+      share it, the kind of deadlock is kept *)
+  let erase_template_args = function
+    | SelfDeadlock l ->
+        SelfDeadlock (CanonicalLock.erase_template_args l)
+    | Inversion (l, m) ->
+        ordered_inversion
+          (CanonicalLock.erase_template_args l)
+          (CanonicalLock.erase_template_args m)
 
 
   (** names the locks this report stands for, so the reader can see what else it covers. The report
@@ -1138,7 +1167,50 @@ module CanonicalKey = struct
         F.fprintf fmt "two objects of %a" CanonicalLock.describe l
     | Inversion (l, m) ->
         F.fprintf fmt "%a and %a" CanonicalLock.describe l CanonicalLock.describe m
+
+
+  (** the message of the one report kept for [key]: the concrete [message] of its site, then what it
+      stands for *)
+  let canonical_message key message =
+    F.asprintf "%s Reported once for %a in this file." message describe_scope key
 end
+
+(** [text] without the template argument lists of the names in it: [Box<int>::put] becomes
+    [Box::put]. A [<] that does not follow a name, or that is part of an [operator<], is kept, and
+    so is one that is never closed. *)
+let erase_template_args_in_text text =
+  let n = String.length text in
+  let buf = Buffer.create n in
+  let is_name_char c = Char.is_alphanum c || Char.equal c '_' in
+  let rec closing i depth =
+    if i >= n then None
+    else
+      match text.[i] with
+      | '<' ->
+          closing (i + 1) (depth + 1)
+      | '>' ->
+          if Int.equal depth 0 then Some i else closing (i + 1) (depth - 1)
+      | _ ->
+          closing (i + 1) depth
+  in
+  let opens_template_args i =
+    Char.equal text.[i] '<'
+    && i > 0
+    && is_name_char text.[i - 1]
+    && not (String.is_suffix (String.prefix text i) ~suffix:"operator")
+  in
+  let rec copy i =
+    if i < n then
+      match if opens_template_args i then closing (i + 1) 0 else None with
+      | Some j ->
+          copy (j + 1)
+      | None ->
+          Buffer.add_char buf text.[i] ;
+          copy (i + 1)
+  in
+  copy 0 ;
+  Buffer.contents buf
+
 
 (** per-file report map, which takes care of deduplication *)
 module ReportMap : sig
@@ -1159,6 +1231,7 @@ module ReportMap : sig
     -> ProcAttributes.t
     -> CanonicalKey.t
     -> canonical_message:string
+    -> names_inner_destructor:bool
     -> Location.t list
     -> Errlog.loc_trace
     -> string
@@ -1166,7 +1239,8 @@ module ReportMap : sig
     -> t
   (** [canonical_message] is used instead of [message] when deduplicating: it names the concrete
       locks of this site, as [message] does, and adds the canonical locks the one kept report stands
-      for *)
+      for. [names_inner_destructor] says that the report names a procedure the program does not call
+      by that name (see [is_inner_destructor]). *)
 
   val add_ipc : report_add_t
 
@@ -1193,7 +1267,8 @@ end = struct
     ; ltr: Errlog.loc_trace
     ; message: string
     ; canonical: (CanonicalKey.t * string) option
-          (** for a deadlock, what it is about and the message to use when deduplicating *) }
+          (** for a deadlock, what it is about and the message to use when deduplicating *)
+    ; names_inner_destructor: bool }
 
   module LocsMap = Stdlib.Map.Make (struct
     type t = Location.t list [@@deriving compare]
@@ -1204,6 +1279,12 @@ end = struct
     type t = SourceFile.t * CanonicalKey.t [@@deriving compare]
   end)
 
+  (** the reports of one site whose keys differ only in template arguments and whose steps come from
+      the same code (see [provenance]) *)
+  module TemplateSiteMap = Stdlib.Map.Make (struct
+    type t = Location.t * CanonicalKey.t * (int * Location.t * string) list [@@deriving compare]
+  end)
+
   type t = report_t list IssueType.Map.t LocsMap.t
 
   type report_add_t =
@@ -1211,11 +1292,14 @@ end = struct
 
   let empty : t = LocsMap.empty
 
-  let add_with_canonical tenv pattrs ?canonical locs ltr message issue_type loc_map =
+  let add_with_canonical tenv pattrs ?canonical ?(names_inner_destructor = false) locs ltr message
+      issue_type loc_map =
     if Reporting.is_suppressed tenv pattrs issue_type then loc_map
     else
       let pname = ProcAttributes.get_proc_name pattrs in
-      let report = {issue_type; pname; ltr; message; depth= -List.length ltr; canonical} in
+      let report =
+        {issue_type; pname; ltr; message; depth= -List.length ltr; canonical; names_inner_destructor}
+      in
       LocsMap.update locs
         (fun issue_map_opt ->
           let issue_map = Option.value issue_map_opt ~default:IssueType.Map.empty in
@@ -1232,9 +1316,9 @@ end = struct
     add_with_canonical tenv pattrs locs ltr message issue_type loc_map
 
 
-  let add_deadlock tenv pattrs key ~canonical_message locs ltr message map =
-    add_with_canonical tenv pattrs ~canonical:(key, canonical_message) locs ltr message
-      IssueType.deadlock map
+  let add_deadlock tenv pattrs key ~canonical_message ~names_inner_destructor locs ltr message map =
+    add_with_canonical tenv pattrs ~canonical:(key, canonical_message) ~names_inner_destructor locs
+      ltr message IssueType.deadlock map
 
 
   let add_ipc tenv pattrs locs ltr message map =
@@ -1319,6 +1403,21 @@ end = struct
        still wants one message per deadlock. Everything the option does elsewhere, including the
        per-location choice below for the other issue types and RacerD's own use of it, is
        unchanged. *)
+    let better (loc', r', _) (loc, r, _) =
+      (* a report naming only procedures the program calls by that name: a destructor and its
+         inner destructor report the same deadlocks of its body, and the destructor's report, when
+         there is one, is the one to keep; then the earliest site of the pair, then a deterministic
+         message *)
+      match Bool.compare r'.names_inner_destructor r.names_inner_destructor with
+      | 0 -> (
+        match Location.compare loc' loc with
+        | 0 ->
+            String.compare r'.message r.message < 0
+        | c ->
+            c < 0 )
+      | c ->
+          c < 0
+    in
     let keyed, unkeyed =
       LocsMap.fold
         (fun locs issue_map acc ->
@@ -1333,15 +1432,7 @@ end = struct
                   (keyed, (loc, report) :: unkeyed)
               | Some (canonical_key, canonical_message) ->
                   let key = (loc.Location.file, canonical_key) in
-                  let candidate = (loc, {report with message= canonical_message}) in
-                  let better (loc', r') (loc, r) =
-                    (* earliest site of the pair, then a deterministic message *)
-                    match Location.compare loc' loc with
-                    | 0 ->
-                        String.compare r'.message r.message < 0
-                    | c ->
-                        c < 0
-                  in
+                  let candidate = (loc, {report with message= canonical_message}, report.message) in
                   let keyed =
                     DeadlockMap.update key
                       (function
@@ -1354,13 +1445,47 @@ end = struct
                   (keyed, unkeyed) ) )
         loc_map (DeadlockMap.empty, [])
     in
+    (* One deadlock in the code of a class template is one root cause however many instantiations
+       reach it, but each instantiation declares its own fields ([Box<int>::m_], [Box<long>::m_]),
+       so each had its own key and its own report. Merge the reports whose keys differ only in
+       template arguments and whose steps come from the same code: every step of both traces,
+       including both acquisitions on both sides, at the same site (line and column) and saying the
+       same thing once template arguments are left out. Instantiations run the code of the template
+       at its own sites. An explicit specialization is code of its own, at sites of its own, so it
+       keeps its report, and so does each of two specializations that macros expand on one line,
+       at different columns; the kind of deadlock always stays apart. *)
+    let provenance ltr =
+      List.map ltr ~f:(fun {Errlog.lt_level; lt_loc; lt_description; _} ->
+          (lt_level, lt_loc, erase_template_args_in_text lt_description) )
+    in
+    let by_template_site =
+      DeadlockMap.fold
+        (fun (_, canonical_key) (loc, report, message) acc ->
+          TemplateSiteMap.update
+            (loc, CanonicalKey.erase_template_args canonical_key, provenance report.ltr)
+            (fun group -> Some ((loc, report, message) :: Option.value group ~default:[]))
+            acc )
+        keyed TemplateSiteMap.empty
+    in
+    let log_template_site (_, erased_key, _) group issue_log =
+      match group with
+      | [(loc, report, _)] ->
+          log_report loc issue_log report
+      | group ->
+          let loc, report, message =
+            List.reduce_exn group ~f:(fun incumbent candidate ->
+                if better incumbent candidate then incumbent else candidate )
+          in
+          log_report loc issue_log
+            {report with message= CanonicalKey.canonical_message erased_key message}
+    in
     let log_location locs issue_map issue_log =
       List.fold deduplicated_issue_order ~init:issue_log ~f:(fun issue_log issue ->
           if IssueType.equal issue IssueType.deadlock then issue_log
           else log_reports (List.hd_exn locs) issue_map issue_log issue )
     in
     LocsMap.fold log_location loc_map IssueLog.empty
-    |> DeadlockMap.fold (fun _key (loc, report) issue_log -> log_report loc issue_log report) keyed
+    |> TemplateSiteMap.fold log_template_site by_template_site
     |> fun issue_log ->
     List.fold unkeyed ~init:issue_log ~f:(fun issue_log (loc, report) ->
         log_report loc issue_log report )
@@ -1442,6 +1567,75 @@ let get_held_classes tenv (pair : Domain.CriticalPair.t) =
 
 let is_private attrs = ProcAttributes.equal_access (ProcAttributes.get_access attrs) Private
 
+(** The frontend splits a C++ destructor in two: the destructor the program calls, and an inner
+    destructor holding the body. Both have the same access and both report the deadlocks of the
+    body; [ReportMap] keeps the destructor's report over the inner one's when both are there, and
+    the inner one's is all there is when the destructor loses the pairs of its body, for instance to
+    a virtual base destructor that returns holding a lock. *)
+let is_inner_destructor = function
+  | Procname.ObjC_Cpp cpp_pname ->
+      Procname.ObjC_Cpp.is_inner_destructor cpp_pname
+  | _ ->
+      false
+
+
+(** whether [callee] is the inner destructor of the destructor [pname], which reports the deadlocks
+    of its body itself rather than leave them to it. Other procedures that reach an inner
+    destructor, such as a derived destructor calling the one of its base, may leave a deadlock to
+    it. *)
+let is_own_inner_destructor ~pname callee =
+  is_inner_destructor callee && Procname.is_destructor pname
+  && (not (is_inner_destructor pname))
+  && Option.equal Typ.Name.equal
+       (Procname.get_class_type_name callee)
+       (Procname.get_class_type_name pname)
+
+
+(* initializers of globals normally run before any thread is started *)
+let is_global_initializer pname = Option.is_some (Procname.get_global_name_of_initializer pname)
+
+(** What the analysis of a file needs to leave a deadlock found at a caller to one of its callees:
+    the file under analysis, and the summaries of other procedures. There is none in the
+    whole-program mode, where a deadlock is reported where two tasks are scheduled onto threads that
+    conflict, never in a task body. *)
+type deferral = {current_file: SourceFile.t; analyze_ondemand: Procname.t -> Domain.summary option}
+
+(** whether this run reports the issues of the procedures captured with [tu]. A run limited to some
+    files (changed files, reactive mode, a list of procedures to analyze) computes the summaries of
+    procedures of other files on demand without reporting on those files, so then only the file
+    under analysis is certain. *)
+let is_reported_in_this_run ~current_file tu =
+  SourceFile.equal tu current_file
+  || Option.is_none (SourceFile.read_config_files_to_analyze ())
+     && (not Config.reactive_mode)
+     && Option.is_none Config.procs_to_analyze_index
+     && (Lazy.force Filtering.source_files_filter) tu
+
+
+let report_filters = lazy (Inferconfig.create_filters ())
+
+(** whether [pname] reports in this run the deadlocks that it performs, and the report is published:
+    it is reportable and not private (see [is_not_private] in [report_on_pair_with_file_peers]), not
+    annotated lockless, which makes it report something else, its deadlocks are not suppressed (see
+    [ReportMap.add_with_canonical]), the file it was captured with is analyzed, and its report
+    passes the report filters of this run's configuration (path filters, clang headers,
+    [--report-block-list-spec]; see [JsonReports.is_reportable]). Those are the filters applied when
+    this run writes its results; filters given only to a later [infer report] are not seen here, so
+    they must be in the configuration of the analysis. Its reports are in its own body, so they are
+    attributed to the file of its location. *)
+let reports_deadlocks_in_this_run ~current_file pname =
+  Attributes.load pname
+  |> Option.exists ~f:(fun attrs ->
+      let tenv = Exe_env.get_proc_tenv pname in
+      should_report attrs
+      && (not (is_private attrs))
+      && (not (StarvationModels.is_annotated_lockless tenv pname))
+      && (not (Reporting.is_suppressed tenv attrs IssueType.deadlock))
+      && is_reported_in_this_run ~current_file attrs.ProcAttributes.translation_unit
+      && Inferconfig.is_reportable (Lazy.force report_filters) ~proc_name:pname
+           ~source_file:attrs.ProcAttributes.loc.Location.file ~issue_type:IssueType.deadlock )
+
+
 (** the one procedure that performs every lock held at [pair], if there is exactly one *)
 let single_acquiring_procname (pair : Domain.CriticalPair.t) =
   let procs =
@@ -1457,41 +1651,90 @@ let single_acquiring_procname (pair : Domain.CriticalPair.t) =
       None
 
 
-(** The callee that performs the whole deadlock [pname] is about, if [pname] merely inherits it. A
-    caller that contributes neither of the two acquisitions only repeats its callee's report, at its
-    own location and under its own spelling of the locks, which is how one root cause reaches every
-    entry point of a service.
+(** the callees on the chain of [pair] from the procedure down to [acquiring], deepest first, each
+    with the call sites below it; empty when [acquiring] is not on the chain *)
+let callees_down_to acquiring (pair : Domain.CriticalPair.t) =
+  let rec walk acc = function
+    | [] ->
+        []
+    | call_site :: below ->
+        let callee = CallSite.pname call_site in
+        let acc = (callee, below) :: acc in
+        if Procname.equal callee acquiring then acc else walk acc below
+  in
+  walk [] pair.trace
 
-    The callee has to be reportable for this to be safe. A private one never reports (see
-    [is_not_private] in [report_on_pair_with_file_peers]), so suppressing its callers as well would
-    lose the root cause rather than deduplicate it.
 
-    None of this applies to the whole-program mode. There a deadlock is reported where the two tasks
-    are scheduled onto threads that conflict, not inside the task bodies: the procedure that
-    performs the acquisitions is the body of something posted to an executor and never reports, so
-    the scheduling caller is the only place the deadlock can appear. *)
-let reportable_callee_holding_whole_deadlock ~pname pair =
-  if Config.starvation_whole_program then None
-  else
+(** the pairs of the summary of [callee] that [pair] can come from: the same event site, and the
+    call sites below [callee] as their trace. Integrating a summary into a caller only prepends the
+    call site (see [CriticalPair.integrate_summary_opt]), so they are [pair] as [callee] sees it,
+    with its own locks, before the caller's arguments replace its formals. *)
+let own_pairs_of analyze_ondemand callee ~below (pair : Domain.CriticalPair.t) =
+  analyze_ondemand callee
+  |> Option.value_map ~default:[] ~f:(fun summary ->
+      Domain.fold_critical_pairs_of_summary
+        (fun (own : Domain.CriticalPair.t) acc ->
+          if Location.equal own.loc pair.loc && List.equal CallSite.equal own.trace below then
+            own :: acc
+          else acc )
+        summary [] )
+
+
+(** The callee that would report the deadlock at [pair] in place of [pname], with its own pairs for
+    it (see [own_pairs_of]), if [pname] merely inherits the deadlock: one other procedure performs
+    every lock held at [pair]. A caller that contributes neither of the two acquisitions only
+    repeats its callee's report, at its own location and under its own spelling of the locks, which
+    is how one root cause reaches every entry point of a service.
+
+    Every callee from [pname] down to that procedure performs the whole deadlock. The one that would
+    report it is the deepest of them that reports deadlocks in this run (see
+    [reports_deadlocks_in_this_run]): none below it would take it from it. The acquiring procedure
+    alone is not enough, because it is often a private helper, which never reports, while the public
+    method above it does.
+
+    Leaving the deadlock to that callee is safe only if it reports the same deadlock, which the
+    callers of this function check on its own pairs: the caller's arguments can make two locks of
+    the callee one lock, or one lock another. When the check fails, the caller reports. *)
+let deepest_reporting_callee deferral ~pname (pair : Domain.CriticalPair.t) =
+  match deferral with
+  | Some {current_file; analyze_ondemand} when not Config.starvation_whole_program -> (
     match single_acquiring_procname pair with
-    | Some acquiring
-      when (not (Procname.equal acquiring pname))
-           && Attributes.load acquiring
-              |> Option.exists ~f:(fun attrs -> should_report attrs && not (is_private attrs)) ->
-        Some acquiring
+    | Some acquiring when not (Procname.equal acquiring pname) ->
+        callees_down_to acquiring pair
+        |> List.find ~f:(fun (callee, _) ->
+            (not (is_own_inner_destructor ~pname callee))
+            && reports_deadlocks_in_this_run ~current_file callee )
+        |> Option.map ~f:(fun (callee, below) ->
+            (callee, own_pairs_of analyze_ondemand callee ~below pair) )
     | _ ->
-        None
+        None )
+  | _ ->
+      None
 
 
-let inherits_whole_deadlock_from_callee ~pname pair =
-  Option.is_some (reportable_callee_holding_whole_deadlock ~pname pair)
+(** Whether the self deadlock on [lock] at [pair] is reported in place of [pname] by the callee that
+    would report it (see [deepest_reporting_callee]): one of its own pairs takes a lock it already
+    holds, and the one it reports, the first such lock as in [report_on_pair_with_file_peers], is
+    the same canonical lock. A callee that takes two different locks which the caller's arguments
+    make one, such as [forward(other)] taking its own lock and then [other]'s, called as
+    [a.forward(a)], has no self deadlock to report. *)
+let self_deadlock_is_reported_by_a_callee deferral ~pname pair lock =
+  let key = CanonicalKey.self_deadlock lock in
+  deepest_reporting_callee deferral ~pname pair
+  |> Option.exists ~f:(fun (_, own_pairs) ->
+      List.exists own_pairs ~f:(fun (own : Domain.CriticalPair.t) ->
+          Domain.Event.get_acquired_locks own.elem.event
+          |> List.find ~f:(fun own_lock ->
+              Domain.Acquisitions.lock_is_held own_lock own.elem.acquisitions )
+          |> Option.exists ~f:(fun own_lock ->
+              Int.equal 0 (CanonicalKey.compare (CanonicalKey.self_deadlock own_lock) key) ) ) )
 
 
 (** Will the two sides of the inversion be put together anywhere other than here? Two procedures are
     compared when one is among the other's peers, and peers are the procedures of one captured file
     (see [FilePeers], built in [reporting] from the procedures of the file under analysis), so in
-    C/C++/ObjC that is the file boundary. Only callers reached through
-    [reportable_callee_holding_whole_deadlock] get here, so the whole-program mode never does.
+    C/C++/ObjC that is the file boundary. Only callers reached through [deepest_reporting_callee]
+    get here, so the whole-program mode never does.
 
     Nothing else is claimed. The remaining route in [is_found_by_other_side], the methods of the
     classes on the paths of the locks, is not assumed here: for globals and for plain structs it
@@ -1507,25 +1750,48 @@ let sides_meet_elsewhere one other =
       false
 
 
-(** The callee reports the inversion in place of its callers only if the other side of it is some
-    other procedure, and only if the two will actually be compared.
+(** Whether the inversion [key] between [pair] of [pname] and [other_pair] of [other_pname] is
+    reported in place of [pname] by the callee that would report this side of it (see
+    [deepest_reporting_callee]). The other side is taken by its own such callee, or else by
+    [other_pname] itself; a private procedure is never a side, since it is never compared.
 
-    Both halves lose the deadlock when they are wrong. If the two sides are the same callee reached
-    from two call sites -- a [transfer(other)] taking its own lock and then another object's, called
-    with the two objects swapped -- that callee has nothing to deadlock against on its own. If they
-    are different callees in different files, neither is a peer of the other and neither of them
-    ever puts the two together; only the caller does. *)
-let inversion_is_reported_by_a_callee ~pname ~other_pname pair other_pair =
-  match reportable_callee_holding_whole_deadlock ~pname pair with
-  | None ->
+    It is, only if all of these hold, and each one that fails loses the deadlock:
+    - the two sides are different procedures. The same callee reached from two call sites -- a
+      [transfer(other)] taking its own lock and then another object's, called with the two objects
+      swapped -- has nothing to deadlock against on its own;
+    - both report deadlocks in this run, neither is a global initializer, which reports no
+      inversions, and the two are compared with each other (see [sides_meet_elsewhere]). Two callees
+      in different files are never put together; only the caller does;
+    - their own pairs deadlock with each other on the same canonical locks, as decided for the
+      report itself ([CriticalPair.may_deadlock]): the callers' arguments can change which locks the
+      two sides take. *)
+let inversion_is_reported_by_a_callee deferral ~pname ~other_pname ~key pair other_pair =
+  match (deferral, deepest_reporting_callee deferral ~pname pair) with
+  | Some {current_file; _}, Some (callee, own_pairs) ->
+      let other_side, other_own_pairs =
+        match deepest_reporting_callee deferral ~pname:other_pname other_pair with
+        | Some other_callee ->
+            other_callee
+        | None ->
+            (other_pname, [other_pair])
+      in
+      (not (Procname.equal callee other_side))
+      && reports_deadlocks_in_this_run ~current_file other_side
+      && (not (is_global_initializer callee || is_global_initializer other_side))
+      && sides_meet_elsewhere callee other_side
+      &&
+      let tenv = Exe_env.get_proc_tenv callee in
+      List.exists own_pairs ~f:(fun (own : Domain.CriticalPair.t) ->
+          Domain.Event.get_acquired_locks own.elem.event
+          |> List.exists ~f:(fun own_lock ->
+              List.exists other_own_pairs ~f:(fun other_own ->
+                  Domain.CriticalPair.may_deadlock tenv ~lhs:own ~lhs_lock:own_lock ~rhs:other_own
+                  |> Option.exists ~f:(fun other_own_lock ->
+                      Int.equal 0
+                        (CanonicalKey.compare (CanonicalKey.inversion own_lock other_own_lock) key) ) ) ) )
+  | _ ->
       false
-  | Some callee ->
-      let other_side = single_acquiring_procname other_pair |> Option.value ~default:other_pname in
-      (not (Procname.equal callee other_side)) && sides_meet_elsewhere callee other_side
 
-
-(* initializers of globals normally run before any thread is started *)
-let is_global_initializer pname = Option.is_some (Procname.get_global_name_of_initializer pname)
 
 (** the summary of [pname] if it can be the other side of a report *)
 let get_reportable_summary analyze_ondemand pname =
@@ -1625,8 +1891,8 @@ let is_found_by_other_side tenv ~file_peers pname pair other_pname
 
 (** report warnings possible on the parallel composition of two threads/critical pairs
     [should_report_starvation] means [pair] is on the UI thread and not on a constructor *)
-let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_starvation tenv pattrs
-    pair lock other_pname other_pair report_map =
+let report_on_parallel_composition_with_file_peers ~deferral ~file_peers ~should_report_starvation
+    tenv pattrs pair lock other_pname other_pair report_map =
   if is_private pattrs || Attributes.load other_pname |> Option.exists ~f:is_private then report_map
   else
     let open Domain in
@@ -1675,20 +1941,21 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
                  ~found_by_other_side:(fun () ->
                    is_found_by_other_side tenv ~file_peers pname pair other_pname other_pair )
                  pair other_pair
-               && not (inversion_is_reported_by_a_callee ~pname ~other_pname pair other_pair) ->
+               && not
+                    (inversion_is_reported_by_a_callee deferral ~pname ~other_pname
+                       ~key:(CanonicalKey.inversion lock other_lock)
+                       pair other_pair ) ->
             let error_message =
               Format.asprintf
                 "%a (Trace 1) and %a (Trace 2) acquire locks %a and %a in reverse orders." pname_pp
                 pname pname_pp other_pname Lock.describe lock Lock.describe other_lock
             in
             let canonical_key = CanonicalKey.inversion lock other_lock in
-            let canonical_message =
-              Format.asprintf "%s Reported once for %a in this file." error_message
-                CanonicalKey.describe_scope canonical_key
-            in
+            let canonical_message = CanonicalKey.canonical_message canonical_key error_message in
             let ltr, locs = make_trace_and_locs () in
-            ReportMap.add_deadlock tenv pattrs canonical_key ~canonical_message locs ltr
-              error_message report_map
+            ReportMap.add_deadlock tenv pattrs canonical_key ~canonical_message
+              ~names_inner_destructor:(is_inner_destructor pname || is_inner_destructor other_pname)
+              locs ltr error_message report_map
         | _ ->
             report_map )
       | _ ->
@@ -1697,10 +1964,10 @@ let report_on_parallel_composition_with_file_peers ~file_peers ~should_report_st
 
 
 let report_on_parallel_composition =
-  report_on_parallel_composition_with_file_peers ~file_peers:FilePeers.empty
+  report_on_parallel_composition_with_file_peers ~deferral:None ~file_peers:FilePeers.empty
 
 
-let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
+let report_on_pair_with_file_peers ~deferral ~analyze_ondemand ~file_peers tenv pattrs
     (pair : Domain.CriticalPair.t) report_map =
   let open Domain in
   let pname = ProcAttributes.get_proc_name pattrs in
@@ -1807,23 +2074,20 @@ let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
       match
         List.find locks ~f:(fun lock -> Acquisitions.lock_is_held lock pair.elem.acquisitions)
       with
-      | Some _ when inherits_whole_deadlock_from_callee ~pname pair ->
-          (* warn only in the procedure that takes the lock it then re-takes, as the
-             [MustNotOccurUnderLock] case above does, not at every caller of it *)
+      | Some lock when self_deadlock_is_reported_by_a_callee deferral ~pname pair lock ->
+          (* warn where the deadlock is performed, as the [MustNotOccurUnderLock] case above does,
+             not at every caller of it *)
           report_map
       | Some lock ->
           let error_message =
             Format.asprintf "Potential self deadlock. %a%a twice." pname_pp pname Lock.pp_locks lock
           in
           let canonical_key = CanonicalKey.self_deadlock lock in
-          let canonical_message =
-            Format.asprintf "%s Reported once for %a in this file." error_message
-              CanonicalKey.describe_scope canonical_key
-          in
+          let canonical_message = CanonicalKey.canonical_message canonical_key error_message in
           let locs = CriticalPair.get_earliest_lock_or_call_locs ~procname:pname pair in
           let ltr = CriticalPair.make_trace ~header:"In method " pname pair in
-          ReportMap.add_deadlock tenv pattrs canonical_key ~canonical_message locs ltr error_message
-            report_map
+          ReportMap.add_deadlock tenv pattrs canonical_key ~canonical_message
+            ~names_inner_destructor:(is_inner_destructor pname) locs ltr error_message report_map
       | None when Config.starvation_whole_program ->
           report_map
       | None when Acquisitions.is_empty pair.elem.acquisitions && not should_report_starvation ->
@@ -1839,8 +2103,8 @@ let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
                  the summaries of the methods of the classes of the objects on the paths of the lock
                  in the lock acquisition and of the locks held *)
               let report_on_other_pair =
-                report_on_parallel_composition_with_file_peers ~file_peers ~should_report_starvation
-                  tenv pattrs pair lock
+                report_on_parallel_composition_with_file_peers ~deferral ~file_peers
+                  ~should_report_starvation tenv pattrs pair lock
               in
               let acc =
                 FilePeers.fold_pairs_holding tenv lock file_peers ~init:acc ~f:report_on_other_pair
@@ -1860,14 +2124,15 @@ let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
       report_map
 
 
-let report_on_pair = report_on_pair_with_file_peers ~file_peers:FilePeers.empty
+let report_on_pair = report_on_pair_with_file_peers ~deferral:None ~file_peers:FilePeers.empty
 
-let reporting {InterproceduralAnalysis.procedures; analyze_file_dependency} =
+let reporting {InterproceduralAnalysis.source_file; procedures; analyze_file_dependency} =
   if Config.starvation_whole_program then IssueLog.empty
   else
     let analyze_ondemand proc_name =
       analyze_file_dependency proc_name |> AnalysisResult.to_option
     in
+    let deferral = Some {current_file= source_file; analyze_ondemand} in
     let file_peers =
       (* in C/C++/ObjC, locks are often globals or fields of structs without methods, and are taken
          in functions that are not methods of the class at the root of the lock *)
@@ -1880,7 +2145,7 @@ let reporting {InterproceduralAnalysis.procedures; analyze_file_dependency} =
     in
     let report_on_proc tenv pattrs report_map payload =
       Domain.fold_critical_pairs_of_summary
-        (report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs)
+        (report_on_pair_with_file_peers ~deferral ~analyze_ondemand ~file_peers tenv pattrs)
         payload report_map
     in
     let report_procedure report_map procname =
