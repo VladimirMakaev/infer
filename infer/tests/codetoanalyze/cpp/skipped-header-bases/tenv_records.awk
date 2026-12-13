@@ -26,4 +26,4 @@ candidate != "" && /^ *fields: \{/ { record = candidate; fields = ""; in_fields 
 
 { candidate = "" }
 
-/ class (Header|Impl|Holder) *$/ { candidate = $NF }
+/ class (Header|Impl|Holder|Visitor|Leaf|LeafHolder) *$/ { candidate = $NF }
