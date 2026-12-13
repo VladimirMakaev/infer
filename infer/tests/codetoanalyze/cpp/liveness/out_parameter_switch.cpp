@@ -180,4 +180,34 @@ int changed_after_decode_ok(int input) {
   }
   return result;
 }
+enum Flags : unsigned { FlagNone = 0, FlagA = 1, FlagB = 2 };
+
+bool decode_int_from_flags(int input, int* output) {
+  if (input < 0) {
+    return false;
+  }
+  if (input == 0) {
+    *output = FlagA;
+  } else {
+    *output = FlagB;
+  }
+  return true;
+}
+
+int int_output_from_flags_bad(int input) {
+  int value;
+  if (!decode_int_from_flags(input, &value)) {
+    return -1;
+  }
+  int result = 3; // dead: the decoder writes only the constants 1 and 2
+  switch (value) {
+    case 1:
+      result = 0;
+      break;
+    case 2:
+      result = 1;
+      break;
+  }
+  return result;
+}
 } // namespace output_switch

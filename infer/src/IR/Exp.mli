@@ -38,7 +38,12 @@ and t =
   | Exn of t  (** Exception *)
   | Closure of closure  (** Anonymous function *)
   | Const of Const.t  (** Constants *)
-  | Cast of Typ.t * t  (** Type cast *)
+  | Cast of Typ.t * t
+      (** Type cast. From the clang frontend, a cast to an integer type converts a non-constant
+          operand to an unsigned type, or to a type whose range does not contain that of the
+          operand's type, or converts a pointer wider than the type. A conversion of an integer
+          constant is folded into the converted constant, except one to an unsigned type that keeps
+          its value. *)
   | Lvar of Pvar.t  (** The address of a program variable *)
   | Lfield of lfield_obj_data * Fieldname.t * Typ.t
       (** A field offset, the type is the surrounding struct type *)
