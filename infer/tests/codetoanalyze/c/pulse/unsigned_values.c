@@ -148,7 +148,9 @@ void unset_sentinel_field_bad() {
   }
 }
 
-int unsigned_to_signed(unsigned int u) {
+// the cast is the identity: [s] is [u], which does not fit in an int when
+// [u > INT_MAX], and the path stays feasible
+int unsigned_to_signed_bad(unsigned int u) {
   int s = (int)u;
   if (u > 0x7fffffffu) {
     int* p = NULL;
@@ -156,10 +158,6 @@ int unsigned_to_signed(unsigned int u) {
   }
   return 0;
 }
-
-// the cast is the identity: [s] is [u], which does not fit in an int when
-// [u > INT_MAX], so the path is pruned
-void FN_unsigned_to_signed_bad() { unsigned_to_signed(0xffffffffu); }
 
 // the frontend converts -1 to unsigned int: [n] is 0xFFFFFFFF
 int minus_one_equals_max_ok() {
