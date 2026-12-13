@@ -10,6 +10,11 @@ open! IStd
 val is_stack_exp : Exp.t -> BufferOverrunDomain.Mem.t -> bool
 (** Check if an expression is a stack variable such as [n$0] or local variable for C array *)
 
+val strip_bool_conversion : Exp.t -> Exp.t
+(** The operand of a conversion to [bool], possibly converted to its own unsigned type first (see
+    [CTrans_utils.converted_to_bool]). This analysis does not model the conversion: the converted
+    value is the operand, with its value, its aliases and the prunes it was tested by. *)
+
 val eval :
   ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOverrunDomain.Val.t
 (** Evalute an expression, of type [typ] if known *)

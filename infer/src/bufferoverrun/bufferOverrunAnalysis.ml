@@ -477,6 +477,13 @@ module TransferFunctions = struct
    fun mem
        ({interproc= {proc_desc; tenv}; get_summary; oenv= {integer_type_widths}} as analysis_data)
        node _ instr ->
+    let instr : Sil.instr =
+      match instr with
+      | Store ({e2} as store) ->
+          Store {store with e2= Sem.strip_bool_conversion e2}
+      | _ ->
+          instr
+    in
     if not (Dom.Mem.is_reachable mem) then mem
     else
       match instr with

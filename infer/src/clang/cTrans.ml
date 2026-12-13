@@ -43,6 +43,263 @@ let rec is_literal_init_element (stmt : Clang_ast_t.stmt) =
       false
 
 
+(** the operand, the type and the kind of the cast [stmt], implicit or written in any form *)
+let cast_parts (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `ImplicitCastExpr (_, [sub], expr_info, {Clang_ast_t.cei_cast_kind}, _)
+  | `CStyleCastExpr (_, [sub], expr_info, {Clang_ast_t.cei_cast_kind}, _)
+  | `CXXFunctionalCastExpr (_, [sub], expr_info, {Clang_ast_t.cei_cast_kind}, _)
+  | `CXXStaticCastExpr (_, [sub], expr_info, {Clang_ast_t.cei_cast_kind}, _, _) ->
+      Some (sub, expr_info.Clang_ast_t.ei_qual_type, cei_cast_kind)
+  | _ ->
+      None
+
+
+(** the kind of [qual_type] when it is a standard integer type of at least the width of [int], whose
+    values and conversions the translation computes exactly *)
+let exact_ikind_of_type (qual_type : Clang_ast_t.qual_type) : Typ.ikind option =
+  match CAst_utils.get_desugared_type qual_type.Clang_ast_t.qt_type_ptr with
+  | Some (Clang_ast_t.BuiltinType (_, kind)) -> (
+    match kind with
+    | `Int ->
+        Some Typ.IInt
+    | `UInt ->
+        Some Typ.IUInt
+    | `Long ->
+        Some Typ.ILong
+    | `ULong ->
+        Some Typ.IULong
+    | `LongLong ->
+        Some Typ.ILongLong
+    | `ULongLong ->
+        Some Typ.IULongLong
+    | `Int128 ->
+        Some Typ.I128
+    | `UInt128 ->
+        Some Typ.IU128
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+(** whether every value of the integer type [from] is also a value of [into] *)
+let is_widening integer_type_widths ~from ~into =
+  match (exact_ikind_of_type from, exact_ikind_of_type into) with
+  | Some ikind, Some into_ikind ->
+      let lower, upper = IntegerWidths.range_of_ikind integer_type_widths ikind in
+      let into_lower, into_upper = IntegerWidths.range_of_ikind integer_type_widths into_ikind in
+      Z.(geq lower into_lower && leq upper into_upper)
+  | _ ->
+      false
+
+
+(** Whether the translation of the integer constant [stmt] has its exact value: an integer literal
+    of a standard integer type or an enumerator, possibly negated, in parentheses, substituted for a
+    template parameter or converted to a wider integer type. Anything else may carry another value
+    in SIL, e.g. through a conversion to a type that the translation does not narrow exactly (an
+    enumeration with a fixed underlying type, [_BitInt(N)]) or a conversion that it ignores. *)
+let rec is_exact_integer_constant integer_type_widths (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `IntegerLiteral (_, _, {Clang_ast_t.ei_qual_type}, _) ->
+      Option.is_some (exact_ikind_of_type ei_qual_type)
+  | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_kind= `EnumConstant}})
+    ->
+      true
+  | `ParenExpr (_, [sub], _)
+  | `UnaryOperator (_, [sub], _, {Clang_ast_t.uoi_kind= `Minus | `Plus})
+  | `SubstNonTypeTemplateParmExpr (_, [sub], _) ->
+      is_exact_integer_constant integer_type_widths sub
+  | _ -> (
+    match cast_parts stmt with
+    | Some (sub, _, `NoOp) ->
+        is_exact_integer_constant integer_type_widths sub
+    | Some (sub, into, `IntegralCast) -> (
+        is_exact_integer_constant integer_type_widths sub
+        &&
+        match Clang_ast_proj.get_expr_tuple sub with
+        | Some (_, _, {Clang_ast_t.ei_qual_type= from}) ->
+            is_widening integer_type_widths ~from ~into
+        | None ->
+            false )
+    | _ ->
+        false )
+
+
+(** whether [qual_type] is a standard integer type or an enumeration: a conversion to it keeps the
+    value modulo 2^8 or more, or gives 0 or 1 for the underlying type [bool] *)
+let is_integer_or_enum_type (qual_type : Clang_ast_t.qual_type) =
+  match CAst_utils.get_desugared_type qual_type.Clang_ast_t.qt_type_ptr with
+  | Some (Clang_ast_t.BuiltinType (_, kind)) -> (
+    match kind with
+    | `Char_U
+    | `UChar
+    | `Char8
+    | `Char_S
+    | `SChar
+    | `UShort
+    | `Char16
+    | `Short
+    | `UInt
+    | `WChar_U
+    | `Char32
+    | `UInt128
+    | `ULong
+    | `ULongLong
+    | `Int
+    | `WChar_S
+    | `Int128
+    | `Long
+    | `LongLong ->
+        true
+    | _ ->
+        false )
+  | Some (Clang_ast_t.EnumType _) ->
+      true
+  | _ ->
+      false
+
+
+(** Whether the integer constant [stmt] is nonzero whenever its translation is not a multiple of
+    256: an exact constant converted to standard integer types or enumerations, which the
+    translation may not narrow exactly (an enumeration takes the type [int]), but each of which
+    keeps the value modulo 2^8 or more, or makes a nonzero value 1. *)
+let rec is_integer_constant_modulo_byte (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `IntegerLiteral (_, _, {Clang_ast_t.ei_qual_type}, _) ->
+      is_integer_or_enum_type ei_qual_type
+  | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_kind= `EnumConstant}})
+    ->
+      true
+  | `ParenExpr (_, [sub], _)
+  | `UnaryOperator (_, [sub], _, {Clang_ast_t.uoi_kind= `Minus | `Plus})
+  | `SubstNonTypeTemplateParmExpr (_, [sub], _) ->
+      is_integer_constant_modulo_byte sub
+  | _ -> (
+    match cast_parts stmt with
+    | Some (sub, _, `NoOp) ->
+        is_integer_constant_modulo_byte sub
+    | Some (sub, into, `IntegralCast) ->
+        is_integer_or_enum_type into && is_integer_constant_modulo_byte sub
+    | _ ->
+        false )
+
+
+(** whether a conversion of a floating-point value to an integer contributes to the value of [stmt],
+    a conversion that the translation leaves out: the analyses then see the floating-point value
+    instead of its integer part. The search stops at the operands that read an object or call a
+    function. *)
+let rec has_converted_floating_point (stmt : Clang_ast_t.stmt) =
+  match cast_parts stmt with
+  | Some (_, _, `FloatingToIntegral) ->
+      true
+  | _ -> (
+    match stmt with
+    | `CallExpr _
+    | `CXXMemberCallExpr _
+    | `CXXOperatorCallExpr _
+    | `ObjCMessageExpr _
+    | `ArraySubscriptExpr _
+    | `MemberExpr _
+    | `LambdaExpr _
+    | `BlockExpr _
+    | `StmtExpr _
+    | `UnaryExprOrTypeTraitExpr _ ->
+        false
+    | _ ->
+        let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+        List.exists children ~f:has_converted_floating_point )
+
+
+let has_bool_type (stmt : Clang_ast_t.stmt) =
+  match Clang_ast_proj.get_expr_tuple stmt with
+  | Some (_, _, {Clang_ast_t.ei_qual_type}) -> (
+    match CAst_utils.get_desugared_type ei_qual_type.Clang_ast_t.qt_type_ptr with
+    | Some (Clang_ast_t.BuiltinType (_, `Bool)) ->
+        true
+    | _ ->
+        false )
+  | None ->
+      false
+
+
+(** whether the value of [stmt] is already 0 or 1: a comparison, a logical operation or a [bool]
+    promoted to an integer *)
+let rec is_truth_valued (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `ParenExpr (_, [sub], _) ->
+      is_truth_valued sub
+  | `BinaryOperator
+      (_, _, _, {Clang_ast_t.boi_kind= `LT | `GT | `LE | `GE | `EQ | `NE | `LAnd | `LOr})
+  | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `LNot}) ->
+      true
+  | _ -> (
+    match cast_parts stmt with
+    | Some (sub, _, (`IntegralCast | `NoOp)) ->
+        has_bool_type sub || is_truth_valued sub
+    | _ ->
+        false )
+
+
+(** whether [stmt] combines constants only, without reading or writing any object or calling any
+    function *)
+let rec is_constant_expression (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `IntegerLiteral _
+  | `CharacterLiteral _
+  | `FloatingLiteral _
+  | `CXXBoolLiteralExpr _
+  | `UnaryExprOrTypeTraitExpr _
+  | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_kind= `EnumConstant}})
+    ->
+      true
+  | `ParenExpr (_, [sub], _)
+  | `SubstNonTypeTemplateParmExpr (_, [sub], _)
+  | `UnaryOperator
+      (_, [sub], _, {Clang_ast_t.uoi_kind= `Minus | `Plus | `Not | `LNot | `Real | `Imag}) ->
+      is_constant_expression sub
+  | `BinaryOperator
+      ( _
+      , [lhs; rhs]
+      , _
+      , { Clang_ast_t.boi_kind=
+            ( `Mul
+            | `Div
+            | `Rem
+            | `Add
+            | `Sub
+            | `Shl
+            | `Shr
+            | `And
+            | `Xor
+            | `Or
+            | `LT
+            | `GT
+            | `LE
+            | `GE
+            | `EQ
+            | `NE
+            | `LAnd
+            | `LOr ) } ) ->
+      is_constant_expression lhs && is_constant_expression rhs
+  | `ConditionalOperator (_, [cond; then_; else_], _) ->
+      is_constant_expression cond && is_constant_expression then_ && is_constant_expression else_
+  | _ -> (
+    match cast_parts stmt with Some (sub, _, _) -> is_constant_expression sub | None -> false )
+
+
+(** whether [stmt] is a conversion of an integer to [bool], possibly inside a cast that does not
+    change the value, as in [static_cast<bool>(i)]: a [NoOp] cast around the implicit conversion *)
+let rec is_integral_to_boolean (stmt : Clang_ast_t.stmt) =
+  match cast_parts stmt with
+  | Some (_, _, `IntegralToBoolean) ->
+      true
+  | Some (sub, _, `NoOp) ->
+      is_integral_to_boolean sub
+  | _ ->
+      false
+
+
 module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = struct
   (** Returns the procname and whether is instance, according to the selector information and
       according to the method signature with the following priority: 1. method is a predefined model
@@ -3030,7 +3287,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
               binaryOperator_trans trans_state boi si ei ss
           | _ ->
               instruction trans_state cond
-        else instruction trans_state cond
+        else truth_value_trans trans_state cond
       in
       let ((e', _) as return), instrs' =
         define_condition_side_effects res_trans_cond.return res_trans_cond.control.instrs sil_loc
@@ -4609,8 +4866,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   (** Cast expression are treated the same apart from the cast operation kind *)
-  and cast_exprs_trans trans_state ?cxx_static_cast stmt_info stmt_list expr_info
-      ?objc_bridge_cast_kind cast_expr_info =
+  and cast_exprs_trans trans_state ?cxx_static_cast ?(truth_only = false) stmt_info stmt_list
+      expr_info ?objc_bridge_cast_kind cast_expr_info =
     let context = trans_state.context in
     let sil_loc =
       CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
@@ -4640,6 +4897,21 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           stmt
     in
     let cast_kind = cast_expr_info.Clang_ast_t.cei_cast_kind in
+    let integer_type_widths = context.CContext.translation_unit_context.integer_type_widths in
+    (* A conversion to [bool] is the identity where only the truth of the result is used, and for an
+       operand that is already 0 or 1 or whose translation holds a floating-point value (the
+       conversion of a floating-point value to an integer is left out). *)
+    let bool_operand =
+      match cast_kind with
+      | `IntegralToBoolean
+        when not (truth_only || is_truth_valued stmt || has_converted_floating_point stmt) ->
+          if not (is_constant_expression stmt) then Some `Computed
+          else if is_exact_integer_constant integer_type_widths stmt then Some `Exact
+          else if is_integer_constant_modulo_byte stmt then Some `ModuloByte
+          else Some `Inexact
+      | _ ->
+          None
+    in
     let trans_state =
       match cast_kind with
       | `LValueToRValue | `LValueToRValueBitCast -> (
@@ -4653,6 +4925,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             (* reset var_exp_typ because we need to dereference the result, so we cannot have the
                sub-expression initializing [var_exp_typ] for us *)
             {trans_state with var_exp_typ= None} )
+      | `IntegralToBoolean when Option.is_some bool_operand ->
+          (* the converted value initializes [var_exp_typ], not the operand *)
+          {trans_state with var_exp_typ= None}
       | _ ->
           trans_state
     in
@@ -4666,6 +4941,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             , ({Clang_ast_t.boi_kind= `PtrMemD | `PtrMemI} as boi) ) ) ->
           binaryOperator_trans ~is_ptr_to_member_read:true trans_state boi bo_stmt_info bo_expr_info
             bo_stmt_list
+      | `NoOp, _ when truth_only ->
+          truth_value_trans trans_state stmt
       | _ ->
           instruction trans_state stmt
     in
@@ -4676,12 +4953,32 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let exp_typ = res_trans_stmt.return in
     (* This gives the difference among cast operations kind *)
     let cast_inst, cast_exp =
-      cast_operation ?objc_bridge_cast_kind
-        context.CContext.translation_unit_context.integer_type_widths cast_kind exp_typ typ sil_loc
+      cast_operation ?objc_bridge_cast_kind ?bool_operand integer_type_widths cast_kind exp_typ typ
+        sil_loc
     in
     { res_trans_stmt with
       control= {res_trans_stmt.control with instrs= res_trans_stmt.control.instrs @ cast_inst}
     ; return= cast_exp }
+
+
+  (** Translate [stmt] where only its truth is used (a condition, the operand of [!]). A conversion
+      of an integer to [bool] is then translated as the identity, as the conversion only maps every
+      true value to 1. *)
+  and truth_value_trans trans_state stmt =
+    match stmt with
+    | `ParenExpr (_, [sub], _) when is_integral_to_boolean (strip_parens sub) ->
+        truth_value_trans trans_state sub
+    | `ImplicitCastExpr (stmt_info, stmt_list, expr_info, cast_expr_info, _)
+    | `CStyleCastExpr (stmt_info, stmt_list, expr_info, cast_expr_info, _)
+    | `CXXFunctionalCastExpr (stmt_info, stmt_list, expr_info, cast_expr_info, _)
+      when is_integral_to_boolean stmt ->
+        cast_exprs_trans trans_state ~truth_only:true stmt_info stmt_list expr_info cast_expr_info
+    | `CXXStaticCastExpr (stmt_info, stmt_list, expr_info, cast_expr_info, qual_type, _)
+      when is_integral_to_boolean stmt ->
+        cast_exprs_trans trans_state ~cxx_static_cast:qual_type ~truth_only:true stmt_info stmt_list
+          expr_info cast_expr_info
+    | _ ->
+        instruction trans_state stmt
 
 
   (** function used in the computation for both Member_Expr and ObjCIVarRefExpr *)
@@ -4736,7 +5033,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         "We expect only one element in stmt list defining the operand in UnaryOperator."
     in
     let trans_state' = {trans_state_pri with var_exp_typ= None} in
-    let res_trans_stmt = instruction trans_state' stmt in
+    let res_trans_stmt =
+      match unary_operator_info.Clang_ast_t.uoi_kind with
+      | `LNot ->
+          truth_value_trans trans_state' stmt
+      | _ ->
+          instruction trans_state' stmt
+    in
     (* Assumption: the operand does not create a cfg node*)
     let sil_e', _ = res_trans_stmt.return in
     let ret_typ =

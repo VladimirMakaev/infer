@@ -141,6 +141,17 @@ let rec must_alias_cmp : Exp.t -> Mem.t -> bool =
       false
 
 
+let strip_bool_conversion (exp : Exp.t) =
+  match exp with
+  | Cast ({desc= Tint IBool}, Cast ({desc= Tint ikind}, operand)) when Typ.ikind_is_unsigned ikind
+    ->
+      operand
+  | Cast ({desc= Tint IBool}, operand) ->
+      operand
+  | _ ->
+      exp
+
+
 let set_array_stride integer_type_widths typ v =
   match typ with
   | Typ.{desc= Tptr ({desc= Tint ikind}, Pk_pointer)} ->
@@ -197,6 +208,8 @@ let rec eval : ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> Mem.t -> Val.t =
             Val.set_itv_updated_by_unknown v )
     | Exp.Const c ->
         eval_const integer_type_widths c
+    | Exp.Cast ({desc= Tint IBool}, _) ->
+        eval ?typ integer_type_widths (strip_bool_conversion exp) mem
     | Exp.Cast (t, e) ->
         let v = eval ~typ:t integer_type_widths e mem in
         let v = set_array_stride integer_type_widths t v in

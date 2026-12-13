@@ -525,23 +525,31 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
-let eval_integral_cast typ value_origin astate =
-  match integral_cast_range typ with
-  | None ->
-      (astate, value_origin)
-  | Some (lower, upper) -> (
+(** a conversion to [bool] tests its operand against 0; casts to other integer types of values not
+    known to be constants are the identity *)
+let eval_integral_cast (typ : Typ.t) value_origin astate : _ PulseOperationResult.t =
+  match (typ.desc, integral_cast_range typ) with
+  | Tint IBool, _ when Language.curr_language_is Clang ->
+      let v, hist = ValueOrigin.addr_hist value_origin in
+      let++ astate, v' =
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) Ne (AbstractValueOperand v)
+          (ConstOperand (Cint IntLit.zero)) astate
+      in
+      (astate, ValueOrigin.Unknown (v', hist))
+  | _, None ->
+      Sat (Ok (astate, value_origin))
+  | _, Some (lower, upper) -> (
       let v, hist = ValueOrigin.addr_hist value_origin in
       match PulseArithmetic.as_constant_q astate v with
       | Some q when Z.equal (Q.den q) Z.one ->
           let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
+          if Z.(leq lower z && leq z upper) then Sat (Ok (astate, value_origin))
           else
             let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
-            (astate, ValueOrigin.Unknown (v', hist))
+            Sat (Ok (astate, ValueOrigin.Unknown (v', hist)))
       | _ ->
-          (astate, value_origin) )
+          Sat (Ok (astate, value_origin)) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -674,7 +682,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
   | Cast (typ, exp') ->
-      let++ astate, value_origin =
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
       eval_integral_cast typ value_origin astate
@@ -729,6 +737,8 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
 
 let eval_to_operand path location exp astate =
   match (exp : Exp.t) with
+  | Cast ({desc= Tint IBool}, Const (Cint i)) when Language.curr_language_is Clang ->
+      Sat (Ok (astate, `Constant (Const.Cint (if IntLit.iszero i then IntLit.zero else IntLit.one))))
   | Const c | Cast (_, Const c) ->
       Sat (Ok (astate, `Constant c))
   | exp ->
