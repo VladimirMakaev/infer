@@ -200,7 +200,7 @@ let move_operation_copies proc_desc pname non_disj_astate =
        ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
        ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
        non_disj_astate
-     |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _) ->
+     |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _, _) ->
          match (copied_into : Attribute.CopiedInto.t) with
          | IntoField _ | IntoIntermediate _ ->
              true
@@ -228,6 +228,22 @@ let move_operation_of_copied_type_copies {InterproceduralAnalysis.tenv; analyze_
                       PulseNonDisjunctiveDomain.Summary.move_operation_copies non_disj
                   | Error _ ->
                       false ) ) ) )
+
+
+(** Whether the copy constructor of the source's own class creates the copy. Copying an object of a
+    derived class into its base copies the base part only, with the base's copy constructor, and so
+    does initialising an aggregate's base from an object of the aggregate's own type. An assignment
+    can run a base's [operator=] on an object of the derived class, through a cast or a qualified
+    call, and the copy does not record whose [operator=] ran, so it never counts. *)
+let copies_source_class copy_ctor_class source_typ =
+  let class_name ({desc} as typ : Typ.t) =
+    Typ.name (match desc with Tptr (typ, _) -> typ | _ -> typ)
+  in
+  match (Option.bind source_typ ~f:class_name, copy_ctor_class) with
+  | Some source_class, Some copy_ctor_class ->
+      Typ.Name.equal source_class copy_ctor_class
+  | _ ->
+      false
 
 
 let is_non_deleted_copy (tenv_method : Struct.tenv_method) =
@@ -623,7 +639,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
       non_disj_astate
-    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
+    |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _, _) ->
         (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved
            that code cannot run, which is a sound gain in precision and must not cost a report --
            see [copy_scope_end_infeasible_bad]. Both look alike from one node (no surviving
@@ -646,7 +662,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                whole files of good reports. Not being able to show the region is dangerous is not
                evidence that it is. *)
             true )
-    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
+    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _, _) ->
         (not intermediates_only)
         ||
         match ((copied_into : Attribute.CopiedInto.t), source_opt) with
@@ -662,7 +678,16 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
         | (IntoVar _ | IntoField _), _ ->
             false )
     |> List.iter
-         ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
+         ~f:(fun
+             ( copied_into
+             , source_typ
+             , source_opt
+             , node
+             , location
+             , copied_location
+             , from
+             , copy_ctor_class )
+           ->
            let copy_name = Format.asprintf "%a" Attribute.CopiedInto.pp copied_into in
            let is_suppressed = PulseNonDisjunctiveOperations.has_copy_in copy_name in
            let location_instantiated = get_loc_instantiated pname in
@@ -686,6 +711,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                ; location_instantiated
                ; from
                ; has_no_move_operations
+               ; copies_source_class= copies_source_class copy_ctor_class source_typ
                ; in_conditional_arm=
                    Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                      (Stmt_node ConditionalStmtBranch) }

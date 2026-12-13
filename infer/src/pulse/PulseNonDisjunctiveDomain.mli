@@ -25,6 +25,9 @@ type copy_spec_t =
                report: e.g. this is the case for returning copied values. *)
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
+      ; copy_ctor_class: Typ.Name.t option
+            (* the class of the copy constructor that made the copy, if one did: a base's when a
+               base part is copied, none for an assignment *)
       ; timestamp: Timestamp.t }
   | Modified of
       { source_typ: Typ.t option
@@ -33,6 +36,7 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
+      ; copy_ctor_class: Typ.Name.t option
       ; copied_timestamp: Timestamp.t }
 
 type parameter_spec_t =
@@ -147,7 +151,8 @@ val get_copied :
      * Procdesc.Node.t
      * Location.t
      * (Procname.t * Location.t) option
-     * Attribute.CopyOrigin.t )
+     * Attribute.CopyOrigin.t
+     * Typ.Name.t option )
      list
 
 val get_const_refable_parameters : t -> (Var.t * Typ.t * Location.t) list

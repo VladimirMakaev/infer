@@ -58,6 +58,7 @@ type copy_spec_t =
       ; copied_location: (Procname.t * Location.t) option
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
+      ; copy_ctor_class: Typ.Name.t option
       ; timestamp: Timestamp.t }
   | Modified of
       { source_typ: Typ.t option
@@ -66,6 +67,7 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
+      ; copy_ctor_class: Typ.Name.t option
       ; copied_timestamp: Timestamp.t }
 [@@deriving equal]
 
@@ -431,6 +433,7 @@ module IntraDomElt = struct
               { source_typ
               ; source_opt
               ; from
+              ; copy_ctor_class
               ; node
               ; copied_location
               ; location
@@ -440,7 +443,14 @@ module IntraDomElt = struct
               Logging.d_printfln_escaped "Copy/source modified!" ;
               let modified : copy_spec_t =
                 Modified
-                  {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                  { source_typ
+                  ; source_opt
+                  ; node
+                  ; location
+                  ; copied_location
+                  ; from
+                  ; copy_ctor_class
+                  ; copied_timestamp }
               in
               modified
           | _ ->
@@ -460,13 +470,21 @@ module IntraDomElt = struct
                 { source_typ
                 ; source_opt
                 ; from
+                ; copy_ctor_class
                 ; node
                 ; copied_location
                 ; location
                 ; timestamp= copied_timestamp } )
             when Var.equal var copied_var ->
               Modified
-                {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                { source_typ
+                ; source_opt
+                ; node
+                ; location
+                ; copied_location
+                ; from
+                ; copy_ctor_class
+                ; copied_timestamp }
           | _ ->
               copy_spec )
         copy_map
@@ -628,6 +646,7 @@ module IntraDomElt = struct
                 ; source_typ
                 ; source_opt= Some (PVar pvar, _) as source_opt
                 ; from
+                ; copy_ctor_class
                 ; timestamp= copied_timestamp }
             | Modified
                 { node
@@ -636,6 +655,7 @@ module IntraDomElt = struct
                 ; source_typ
                 ; source_opt= Some (PVar pvar, _) as source_opt
                 ; from
+                ; copy_ctor_class
                 ; copied_timestamp } ) ) ->
             if
               (not (Pvar.is_global pvar))
@@ -650,7 +670,15 @@ module IntraDomElt = struct
                 copied_timestamp astate_n
             then
               (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
-              (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+              ( copied_into
+              , source_typ
+              , source_opt
+              , node
+              , location
+              , copied_location
+              , from
+              , copy_ctor_class )
+              :: acc
             else acc
         | IntoVar {copied_var}, Copied {source_opt= Some (PVar pvar, _); timestamp= copied_timestamp}
           when is_lvalue_ref_param ~ref_formals pvar
@@ -667,8 +695,17 @@ module IntraDomElt = struct
                source the frame owns cannot change under it, and a copy that is not read after the
                suspension could have been a reference after all. *)
             acc
-        | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
-            (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
+        | _, Copied {node; location; copied_location; source_typ; source_opt; from; copy_ctor_class}
+          ->
+            ( copied_into
+            , source_typ
+            , source_opt
+            , node
+            , location
+            , copied_location
+            , from
+            , copy_ctor_class )
+            :: acc
         | _, Modified _ ->
             acc )
       copy_map []

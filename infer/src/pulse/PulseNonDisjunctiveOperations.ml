@@ -144,11 +144,19 @@ let try_eval path location e astate =
 
 
 let get_copied_and_source ({PathContext.timestamp} as path) rest_args node location from
-    (astate : AbductiveDomain.t) =
+    ~copy_ctor_class (astate : AbductiveDomain.t) =
   let heap = (astate.post :> BaseDomain.t).heap in
   let get_copy_spec source_typ source_opt =
     NonDisjDomain.Copied
-      {heap; source_typ; source_opt; node; location; copied_location= None; from; timestamp}
+      { heap
+      ; source_typ
+      ; source_opt
+      ; node
+      ; location
+      ; copied_location= None
+      ; from
+      ; copy_ctor_class
+      ; timestamp }
   in
   let astate, source_addr_typ_opt =
     match rest_args with
@@ -461,8 +469,8 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
 
 
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-    ~astates_before (astate_n, astate) =
+    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from
+    ~copy_ctor_class args ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
@@ -470,7 +478,7 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
       let get_copy_spec, astate, source_addr_typ_opt =
-        get_copied_and_source path rest_args node location from astate
+        get_copied_and_source path rest_args node location from ~copy_ctor_class astate
       in
       let* _, source_expr, _ = source_addr_typ_opt in
       let* () =
@@ -561,7 +569,7 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
       try_eval path location exp astate
       |> Option.bind ~f:(fun (astate, copy_addr) ->
           let get_copy_spec, astate, source_addr_typ_opt =
-            get_copied_and_source path rest_args node location from astate
+            get_copied_and_source path rest_args node location from ~copy_ctor_class astate
           in
           if
             is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
@@ -717,6 +725,17 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       derefs > owned_derefs
       && not (List.exists astates_before ~f:(is_inside_owned_object source_addr))
   in
+  (* The class whose copy constructor runs is the callee's, which is not always the class of the
+     object it initialises: an aggregate's base is copy-constructed with the aggregate as [this]. *)
+  let copy_ctor_class (from : Attribute.CopyOrigin.t) =
+    match from with
+    | CopyCtor
+      when Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
+               attrs.ProcAttributes.is_cpp_copy_ctor ) ->
+        Procname.get_class_type_name pname
+    | CopyCtor | CopyAssignment _ | CopyToOptional | CopyInGetDefault ->
+        None
+  in
   let aux copy_check_fn args_map_fn default =
     Option.bind (copy_check_fn pname) ~f:(fun from ->
         let ( |-> ) = IOption.continue ~default in
@@ -726,8 +745,8 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
           |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
         in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from
+          ~copy_ctor_class:(copy_ctor_class from) args ~astates_before default
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )
@@ -842,6 +861,7 @@ let add_copied_return node path location pname actuals (astate_n, astate) =
                  ; location
                  ; copied_location= Some (pname, copied_location)
                  ; from
+                 ; copy_ctor_class= None
                  ; timestamp= path.PathContext.timestamp } )
               astate_n
           in
