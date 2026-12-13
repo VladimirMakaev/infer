@@ -736,10 +736,15 @@ module SharedPtr = struct
      temporary: there the equality does not relate two unknown objects, it pins the temporary onto
      that computation, and the caller adopts a fact that cannot hold. Pulse does not refute it
      either, since it only rules out such aliasing when the memory-graph walk finds it, not when
-     the callee's arithmetic forces it. *)
+     the callee's arithmetic forces it. Nor is it worth making when the source is an object that
+     existed when the current function was called and the destination lies in storage created
+     since, e.g. a member of a local assigned from an argument: the disjunct would keep the
+     member's old value, say the null of a default-constructed member, as if it were the
+     argument's. *)
   let may_be_self_assignment astate this other =
     AbductiveDomain.is_known_equal astate this other
     || (not (AbductiveDomain.cannot_be_equal_to_local_address astate this other))
+       && (not (AbductiveDomain.object_predates_storage astate ~older:other ~created:this))
        && not
             (Bool.( <> )
                (PulseArithmetic.occurs_in_linear_equation_rhs astate this)

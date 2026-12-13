@@ -441,6 +441,14 @@ val is_address_of_local : t -> AbstractValue.t -> bool
     function, so they cannot be equal: the values of the precondition are older than the local, and
     the values created since then, e.g. by unknown calls, are assumed not to be its address *)
 
+val object_predates_storage : t -> older:AbstractValue.t -> created:AbstractValue.t -> bool
+(** [older] is an object that existed when the current function was called, reached from a formal or
+    a global through dereferences and declared fields, and [created] lies in storage that the
+    function created since: a local, or a live block from [malloc] or [new], or one of their
+    subobjects. So an access that reads or writes both reaches two different objects: a live object
+    is not in storage handed out after it. This is about objects, not about addresses as numbers:
+    callers must know that both objects are accessed. *)
+
 val find_post_cell_opt : AbstractValue.t -> t -> BaseDomain.cell option
 
 val fold_all :

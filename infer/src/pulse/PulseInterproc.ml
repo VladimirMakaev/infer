@@ -451,6 +451,32 @@ let fold_globals_of_callee_stack {PathContext.timestamp} call_loc stack call_sta
           Ok call_state )
 
 
+(** whether the callee reads or writes the contents of the object at [addr_callee]: in its pre or
+    its post, a dereference hangs off the object or off one of its fields. Comparing addresses or
+    computing the address of a field does not count. *)
+let callee_accesses_object call_state addr_callee =
+  let rec accessed heap depth addr =
+    depth > 0
+    &&
+    match UnsafeMemory.find_opt addr heap with
+    | None ->
+        false
+    | Some edges ->
+        UnsafeMemory.Edges.fold edges ~init:false ~f:(fun found (access, (dest, _)) ->
+            found
+            ||
+            match (access : Access.t) with
+            | Dereference ->
+                true
+            | FieldAccess _ ->
+                accessed heap (depth - 1) dest
+            | ArrayAccess _ ->
+                false )
+  in
+  accessed call_state.callee_pre.BaseDomain.heap 4 addr_callee
+  || accessed call_state.callee_post.BaseDomain.heap 4 addr_callee
+
+
 let and_aliasing_arith ~addr_callee ~addr_caller0 call_state =
   let from_allocation =
     UnsafeAttributes.find_opt addr_callee call_state.callee_post.BaseDomain.attrs
@@ -469,6 +495,21 @@ let and_aliasing_arith ~addr_callee ~addr_caller0 call_state =
              addr_caller0 ->
         let reason () =
           F.asprintf "%a and %a cannot alias: one is the address of a local variable"
+            AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
+        in
+        raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
+    | Some (addr_caller', _)
+      when callee_accesses_object call_state addr_callee
+           && ( AbductiveDomain.object_predates_storage call_state.astate ~older:addr_caller'
+                  ~created:addr_caller0
+              || AbductiveDomain.object_predates_storage call_state.astate ~older:addr_caller0
+                   ~created:addr_caller' ) ->
+        (* e.g. the self-assignment case of a method asks a member of a local receiver and an
+           object of the caller's precondition to be the one object it assigns *)
+        let reason () =
+          F.asprintf
+            "%a and %a are not the one object that the callee accesses: one is older than the \
+             call, the other lies in storage that the caller created since"
             AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
         in
         raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))

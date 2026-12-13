@@ -3204,6 +3204,149 @@ let cannot_be_equal_to_local_address astate v1 v2 =
   && (is_address_of_local astate v1 || is_address_of_local astate v2)
 
 
+(** whether an object of type [typ] surely occupies some storage: a scalar, a pointer, an array of
+    known positive length of such objects, or a class with such a field or base. A flexible or
+    zero-length array or an empty class may occupy none, and then its address can be the one just
+    past the object that holds it. *)
+let rec occupies_storage tenv ~visited (typ : Typ.t) =
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ ->
+      true
+  | Tarray {elt; length= Some length} ->
+      (not (IntLit.iszero length || IntLit.isnegative length)) && occupies_storage tenv ~visited elt
+  | Tstruct name when not (Typ.Name.Set.mem name visited) ->
+      let visited = Typ.Name.Set.add name visited in
+      Tenv.lookup tenv name
+      |> Option.exists ~f:(fun {Struct.fields; supers} ->
+          List.exists fields ~f:(fun ({typ} : Struct.field) -> occupies_storage tenv ~visited typ)
+          || List.exists supers ~f:(fun super ->
+              occupies_storage tenv ~visited (Typ.mk_struct super) ) )
+  | _ ->
+      false
+
+
+(** whether [x --field-> a] makes [a] the address of a subobject [x.field] inside the storage of
+    [x]. Only the fields that the class declares are such subobjects. The fields that models add are
+    declared nowhere, and some of them hold a value rather than lead to a cell. *)
+let is_storage_field tenv field =
+  Tenv.lookup tenv (Fieldname.get_class_name field)
+  |> Option.exists ~f:(fun {Struct.fields} ->
+      List.exists fields ~f:(fun ({name; typ} : Struct.field) ->
+          Fieldname.equal name field && occupies_storage tenv ~visited:Typ.Name.Set.empty typ ) )
+
+
+(** whether [v] is a value of the precondition: the address of a formal or of a global, or a value
+    that the function read from, or computed as the address of a field of, memory of the
+    precondition. All of these name memory that existed when the function was called. The pre heap
+    registers each of them: it is a direct lookup. *)
+let is_value_of_pre astate (v : CanonValue.t) = BaseMemory.mem v (astate.pre :> base_domain).heap
+
+exception Subobject_walk_cut
+
+(** a walk of subobjects visits at most this many addresses; past that it proves nothing *)
+let subobject_walk_budget = 1024
+
+(** whether [v] is [root] or one of its subobjects: a field of [root] that occupies storage, an
+    element of an array in [root], their own subobjects, and so on; never through a dereference,
+    which leads out of [root]. The walk skips the addresses already in [visited], adds the ones it
+    visits, and raises [Subobject_walk_cut] when [left] runs out. *)
+let subobjects_contain tenv astate ~left ~visited root (v : CanonValue.t) =
+  let has_subobject_edges addr =
+    SafeMemory.exists_edge `Post addr astate ~f:(fun (access, _) ->
+        match (access : BaseMemory.Access.t) with
+        | FieldAccess _ | ArrayAccess _ ->
+            true
+        | Dereference ->
+            false )
+  in
+  let rec visit addr =
+    if CanonValue.Set.mem addr !visited then false
+    else (
+      decr left ;
+      if !left < 0 then raise_notrace Subobject_walk_cut ;
+      visited := CanonValue.Set.add addr !visited ;
+      CanonValue.equal addr v
+      || SafeMemory.exists_edge `Post addr astate ~f:(fun (access, (dest, _)) ->
+          match (access : BaseMemory.Access.t) with
+          | FieldAccess field ->
+              (* a leaf that is not [v] cannot lead to it: do not look its field up *)
+              (CanonValue.equal dest v || has_subobject_edges dest)
+              && is_storage_field tenv field && visit dest
+          | ArrayAccess _ ->
+              visit dest
+          | Dereference ->
+              false ) )
+  in
+  visit root
+
+
+(** whether [v] lies in storage that the current function created: a local variable or a live block
+    that [malloc] or [new] handed out during the call, or one of their subobjects. [realloc] may
+    return its argument, and user-declared allocators may carve their blocks out of other objects:
+    neither counts. *)
+let lies_in_created_storage tenv astate ~left (v : CanonValue.t) =
+  let visited = ref CanonValue.Set.empty in
+  let in_storage_of root = subobjects_contain tenv astate ~left ~visited root v in
+  SafeStack.exists
+    (fun var vo -> Var.is_pvar var && is_local var astate && in_storage_of (ValueOrigin.value vo))
+    astate
+  ||
+  let blocks =
+    BaseAddressAttributes.fold
+      (fun addr attrs blocks ->
+        match Attributes.get_allocation attrs with
+        | Some ((Attribute.CMalloc | Attribute.CppNew | Attribute.CppNewArray), _)
+          when Option.is_none (Attributes.get_invalid attrs) ->
+            addr :: blocks
+        | _ ->
+            blocks )
+      (astate.post :> base_domain).attrs []
+  in
+  List.exists blocks ~f:(fun block -> (not (is_value_of_pre astate block)) && in_storage_of block)
+
+
+(** whether [v] is an object that the current function reaches at the call from a formal or a
+    global: the variable itself, or an object found through dereferences and declared fields that
+    occupy storage, in the precondition. Array elements and the fields that models add are not
+    followed, as the contents of such objects may not be tracked. *)
+let is_object_reached_at_call tenv astate ~left (v : CanonValue.t) =
+  let visited = ref CanonValue.Set.empty in
+  let rec visit addr =
+    if CanonValue.Set.mem addr !visited then false
+    else (
+      decr left ;
+      if !left < 0 then raise_notrace Subobject_walk_cut ;
+      visited := CanonValue.Set.add addr !visited ;
+      CanonValue.equal addr v
+      || SafeMemory.exists_edge `Pre addr astate ~f:(fun (access, (dest, _)) ->
+          match (access : BaseMemory.Access.t) with
+          | Dereference ->
+              visit dest
+          | FieldAccess field ->
+              is_storage_field tenv field && visit dest
+          | ArrayAccess _ ->
+              false ) )
+  in
+  SafeStack.fold `Pre (fun _ vo found -> found || visit (ValueOrigin.value vo)) astate false
+
+
+let object_predates_storage astate ~older ~created =
+  match PulseContext.tenv () with
+  | None ->
+      false
+  | Some tenv -> (
+      let older = CanonValue.canon' astate older in
+      let created = CanonValue.canon' astate created in
+      let left = ref subobject_walk_budget in
+      try
+        (not (CanonValue.equal older created))
+        && is_value_of_pre astate older
+        && (not (is_value_of_pre astate created))
+        && is_object_reached_at_call tenv astate ~left older
+        && lies_in_created_storage tenv astate ~left created
+      with Subobject_walk_cut -> false )
+
+
 let is_allocated_this_pointer proc_attrs astate address =
   let open IOption.Let_syntax in
   let address = CanonValue.canon' astate address in
