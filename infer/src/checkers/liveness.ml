@@ -883,13 +883,31 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
     | _ ->
         false
   in
+  let is_unsigned_integer typ =
+    match typ.Typ.desc with
+    | Tint kind ->
+        Typ.ikind_is_unsigned kind && not (Typ.equal_ikind kind IBool)
+    | _ ->
+        false
+  in
   let is_sentinel_exp ~typ exp =
     (* The stored type also matters when a conversion is implicit in the SIL store. *)
+    let stored_constant =
+      lazy (Option.bind (integer_constant exp) ~f:(integer_constant_of_type typ))
+    in
     is_sentinel_exp exp
     || contains_negation exp
-       && Option.exists
-            (Option.bind (integer_constant exp) ~f:(integer_constant_of_type typ))
-            ~f:(fun constant -> IntLitSet.mem constant ignored_constants)
+       && Option.exists (Lazy.force stored_constant) ~f:(fun constant ->
+           IntLitSet.mem constant ignored_constants )
+    (* An ignored constant stored into an unsigned target arrives converted, e.g. -1 as 0xFFFFFFFF
+       in [unsigned v = -1;] or in a C enumeration whose enumerators are all non-negative: compare
+       with the ignored constants converted to the same type. *)
+    || is_unsigned_integer typ
+       && Option.exists (Lazy.force stored_constant) ~f:(fun constant ->
+           IntLitSet.exists
+             (fun ignored ->
+               Option.exists (integer_constant_of_type typ ignored) ~f:(IntLit.eq constant) )
+             ignored_constants )
   in
   let rec is_scope_guard = function
     | {Typ.desc= Tstruct name} ->

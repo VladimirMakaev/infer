@@ -60,14 +60,22 @@ int double_negative_bad() {
   return value;
 }
 
-unsigned unsigned_negative_bad() {
+// -1 stored into an unsigned target is 0xFFFFFFFF: the ignored constant
+// converted to the target type, still a sentinel
+unsigned unsigned_negative_ok() {
   unsigned value = -1U;
   value = next_unsigned();
   return value;
 }
 
-unsigned unsigned_conversion_bad() {
+unsigned unsigned_conversion_ok() {
   unsigned value = -1;
+  value = next_unsigned();
+  return value;
+}
+
+unsigned unsigned_non_sentinel_bad() {
+  unsigned value = -2;
   value = next_unsigned();
   return value;
 }

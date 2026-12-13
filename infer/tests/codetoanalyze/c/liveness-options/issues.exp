@@ -1,0 +1,4 @@
+codetoanalyze/c/liveness-options/unsigned_sentinel.c, FP_uint_max_ok, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/c/liveness-options/unsigned_sentinel.c, FP_full_width_complement_ok, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/c/liveness-options/unsigned_sentinel.c, enum_non_sentinel_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/c/liveness-options/unsigned_sentinel.c, unsigned_non_sentinel_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
