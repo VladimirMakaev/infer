@@ -189,6 +189,63 @@ let actuals_without_closure call_flags ~actuals =
   else actuals
 
 
+(** The call operator of a C++ lambda that captures [this] by reference ([this], [&] or [=]) has two
+    variables named [this]: its own parameter, the closure, and the captured pointer to the
+    enclosing object, which is what [this] denotes in the body. They are the same program variable,
+    so its summaries have a single [this] root, and binding that root to the closure as well as to
+    the enclosing object makes every one of them unsatisfiable in the caller. The formal is then
+    left out of the binding. [[*this]] is not: the frontend captures the pointer, not a copy of the
+    object, so the body would write to the enclosing object instead of the copy. *)
+let formals_shadowed_by_captured_this callee_pname ~formals ~captured_formals =
+  if Procname.is_cpp_lambda callee_pname then
+    List.filter_map captured_formals ~f:(fun {CapturedVar.pvar; capture_mode} ->
+        match (capture_mode : CapturedVar.capture_mode) with
+        | ByReference
+          when Pvar.is_this pvar
+               && List.exists formals ~f:(fun (formal, _) -> Pvar.equal formal pvar) ->
+            Some pvar
+        | ByReference | ByValue ->
+            None )
+  else []
+
+
+(** The closure holds the address of the creator's variable [this] for such a capture (the condition
+    variable models rely on it), but the call operator reads the captured [this] as the pointer:
+    bind it to the pointer stored at that address. *)
+let load_captured_this path call_loc ~shadowed ~captured_formals captured_actuals astate =
+  if List.is_empty shadowed then Ok (astate, captured_actuals)
+  else
+    match List.zip captured_formals captured_actuals with
+    | Unequal_lengths ->
+        Ok (astate, captured_actuals)
+    | Ok formals_actuals ->
+        let open PulseResult.Let_syntax in
+        let+ astate, rev_actuals =
+          PulseResult.list_fold formals_actuals ~init:(astate, [])
+            ~f:(fun
+                (astate, rev_actuals) ({CapturedVar.pvar}, ((actual, typ) as captured_actual)) ->
+              if List.mem shadowed pvar ~equal:Pvar.equal then
+                let+ astate, this_value =
+                  PulseOperations.eval_access path Read call_loc actual Dereference astate
+                in
+                (astate, (this_value, typ) :: rev_actuals)
+              else Ok (astate, captured_actual :: rev_actuals) )
+        in
+        (astate, List.rev rev_actuals)
+
+
+let remove_shadowed_formals shadowed ~formals ~actuals =
+  if List.is_empty shadowed then (formals, actuals)
+  else
+    match List.zip formals actuals with
+    | Ok formals_actuals ->
+        List.filter formals_actuals ~f:(fun ((formal, _), _) ->
+            not (List.mem shadowed formal ~equal:Pvar.equal) )
+        |> List.unzip
+    | Unequal_lengths ->
+        (formals, actuals)
+
+
 (** The actuals matched against a callee's formals: closure argument removed, then the extra actuals
     of a variadic function dropped. [apply_callee] cannot use this directly -- upstream #2078 binds
     those extra actuals to globals, so it needs the closure-stripped list BEFORE trimming -- but
@@ -765,7 +822,7 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
 
 let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
-    ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
+    ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~shadowed_formals ~formals ~actuals
     ~(tb_arg_exps : Exp.t list) ~implicit_copy astate =
   let open ExecutionDomain in
   let caller_astate = astate in
@@ -783,8 +840,10 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
          | Unequal_lengths ->
              []
          | Ok pairs ->
-             List.map pairs ~f:(fun ((formal, _), ((addr_hist, _), exp)) ->
-                 (formal, Decompiler.find_call_argument exp addr_hist caller_astate) ) ) )
+             List.filter_map pairs ~f:(fun ((formal, _), ((addr_hist, _), exp)) ->
+                 if List.mem shadowed_formals formal ~equal:Pvar.equal then None
+                 else Some (formal, Decompiler.find_call_argument exp addr_hist caller_astate) ) )
+      )
   in
   let copy_to_caller_return_variable astate return_val_opt =
     (* Copies the return value of the callee into the return register of the caller.
@@ -846,10 +905,12 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       bind_variadic_actuals path call_loc (Some callee_proc_name) ~formals ~actuals astate
     in
     let sat_unsat, contradiction =
+      let formals, actuals =
+        remove_shadowed_formals shadowed_formals ~formals
+          ~actuals:(trim_actuals_if_var_arg (Some callee_proc_name) ~actuals ~formals)
+      in
       PulseInterproc.apply_summary analysis_data path ~callee_proc_name call_loc ~callee_summary
-        ~source_actuals ~captured_formals ~captured_actuals ~formals
-        ~actuals:(trim_actuals_if_var_arg (Some callee_proc_name) ~actuals ~formals)
-        astate
+        ~source_actuals ~captured_formals ~captured_actuals ~formals ~actuals astate
     in
     let sat_unsat =
       let** post, return_val_opt, subst, hist_map = sat_unsat in
@@ -1099,10 +1160,10 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
-let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
-    callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
-    exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
-    ~(tb_arg_exps : Exp.t list) =
+let call_aux ?(bind_captured_this = true) disjunct_limit
+    ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ret actuals
+    call_kind call_flags (callee_proc_attrs : ProcAttributes.t) exec_states_callee non_disj_callee
+    (astate_caller : AbductiveDomain.t) non_disj_caller ~(tb_arg_exps : Exp.t list) =
   let formals =
     List.map callee_proc_attrs.formals ~f:(fun (mangled, typ, _) ->
         (Pvar.mk mangled callee_pname, typ) )
@@ -1112,6 +1173,16 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   let<**> astate, captured_actuals =
     PulseOperations.get_captured_actuals callee_pname path call_loc call_kind ~captured_formals
       ~actuals astate_caller
+  in
+  let shadowed_formals =
+    if bind_captured_this then
+      formals_shadowed_by_captured_this callee_pname ~formals ~captured_formals
+    else []
+  in
+  let<**> astate, captured_actuals =
+    Sat
+      (load_captured_this path call_loc ~shadowed:shadowed_formals ~captured_formals
+         captured_actuals astate )
   in
   let captured_formals =
     List.map captured_formals ~f:(fun {CapturedVar.pvar; typ} -> (pvar, typ))
@@ -1158,8 +1229,8 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           Timer.check_timeout () ;
           match
             apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
-              ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret
-              astate
+              ~captured_formals ~captured_actuals ~shadowed_formals ~formals ~actuals ~tb_arg_exps
+              ~implicit_copy ~ret astate
           with
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
@@ -1180,7 +1251,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           match
             apply_callee analysis_data path callee_pname call_loc call_flags
               (ContinueProgram callee_astate_over_approx) ~captured_formals ~captured_actuals
-              ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret astate
+              ~shadowed_formals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret astate
           with
           | Sat (Ok (ContinueProgram post)), _new_contradiction ->
               NonBottom (post, path)
@@ -1521,9 +1592,10 @@ let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~re
   (res, non_disj, contradiction, `UnknownCall)
 
 
-let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path
-    call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
-    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
+let call ?disjunct_limit ?bind_captured_this
+    ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path call_loc ?unresolved_reason
+    ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals ~formals_opt call_kind call_flags
+    (astate : AbductiveDomain.t) non_disj_caller =
   (* An opaque effect may have changed a string even when the callee did not materialize its
      fields. Withhold old content facts before importing a summary's equality preconditions. *)
   let astate =
@@ -1620,8 +1692,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         (results, non_disj, None)
     | Some attrs ->
         let results, (non_disj, contradiction) =
-          call_aux disjunct_limit analysis_data path call_loc callee_pname ret actuals call_kind
-            call_flags attrs exec_states non_disj_callee astate non_disj_caller ~tb_arg_exps
+          call_aux ?bind_captured_this disjunct_limit analysis_data path call_loc callee_pname ret
+            actuals call_kind call_flags attrs exec_states non_disj_callee astate non_disj_caller
+            ~tb_arg_exps
         in
         let non_disj = record_direct_call ~specialization non_disj in
         (results, non_disj, contradiction)

@@ -21,6 +21,7 @@ val log_fnptr_model : Location.t -> Procname.t -> unit
 
 val call :
      ?disjunct_limit:int
+  -> ?bind_captured_this:bool
   -> PulseSummary.t InterproceduralAnalysis.t
   -> PathContext.t
   -> Location.t
