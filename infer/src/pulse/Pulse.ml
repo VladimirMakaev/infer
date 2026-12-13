@@ -230,6 +230,42 @@ let move_operation_of_copied_type_copies {InterproceduralAnalysis.tenv; analyze_
                       false ) ) ) )
 
 
+(** the type of the object a copy creates: that of the variable or the field it is copied into *)
+let copied_object_typ tenv proc_desc (copied_into : Attribute.CopiedInto.t) =
+  match copied_into with
+  | IntoVar {copied_var} | IntoIntermediate {copied_var} ->
+      Option.bind (Var.get_pvar copied_var) ~f:(fun pvar ->
+          let name = Pvar.get_name pvar in
+          List.find_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local; typ} ->
+              Option.some_if (Mangled.equal name local) typ ) )
+  | IntoField {field} ->
+      Struct.get_field_type_and_annotation ~lookup:(Tenv.lookup tenv) field
+        (Typ.mk_struct (Fieldname.get_class_name field))
+      |> Option.map ~f:fst
+
+
+(** Whether the copy constructor of the source's own class creates the copy. Copying an object of a
+    derived class into its base copies the base part only, with the base's copy operation. An
+    assignment can run a base's [operator=] on an object of the derived class, through a cast or a
+    qualified call, and the copy does not record whose [operator=] ran, so it never counts. *)
+let copies_source_class tenv proc_desc (from : Attribute.CopyOrigin.t) copied_into source_typ =
+  match from with
+  | CopyAssignment _ | CopyToOptional | CopyInGetDefault ->
+      false
+  | CopyCtor -> (
+      let class_name ({desc} as typ : Typ.t) =
+        Typ.name (match desc with Tptr (typ, _) -> typ | _ -> typ)
+      in
+      match
+        ( Option.bind source_typ ~f:class_name
+        , Option.bind (copied_object_typ tenv proc_desc copied_into) ~f:class_name )
+      with
+      | Some source_class, Some copied_class ->
+          Typ.Name.equal source_class copied_class
+      | _ ->
+          false )
+
+
 let is_non_deleted_copy (tenv_method : Struct.tenv_method) =
   let pname = tenv_method.name in
   (* TODO: Default is set to true for now because we can't get the attributes of library calls right now. *)
@@ -686,6 +722,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                ; location_instantiated
                ; from
                ; has_no_move_operations
+               ; copies_source_class= copies_source_class tenv proc_desc from copied_into source_typ
                ; in_conditional_arm=
                    Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                      (Stmt_node ConditionalStmtBranch) }

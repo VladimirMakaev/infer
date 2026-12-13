@@ -146,6 +146,9 @@ type t =
       ; move_copies: bool
             (** the copied type's own move operation was found, by analysing its body, to copy
                 rather than move, so [std::move] saves nothing *)
+      ; copies_source_class: bool
+            (** the copy constructor of the source's own class creates the copy: not a base class's
+                copy operation, and not an assignment *)
       ; in_conditional_arm: bool
             (** the copy is made by an arm of a conditional expression whose result is a prvalue, so
                 binding a reference to the result would copy too *) }
