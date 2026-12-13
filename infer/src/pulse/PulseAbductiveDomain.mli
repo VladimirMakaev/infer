@@ -82,6 +82,10 @@ and loop_invariant_under_inference =
   {header: Procdesc.Node.id; previous_astate_at_header: t list; astate_entry: t option}
 [@@deriving equal]
 
+val variant_alternative_field : Fieldname.t
+(** model field: the alternative a [std::variant] holds (PulseModelsCpp.StdVisit); not abduced from
+    an object the procedure has written or passed to unknown code *)
+
 val leq : lhs:t -> rhs:t -> bool
 
 val pp : Format.formatter -> t -> unit

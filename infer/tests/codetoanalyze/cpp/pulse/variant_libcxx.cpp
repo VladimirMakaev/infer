@@ -32,7 +32,7 @@ int* pointer_or_null(const V& v) {
   return nullptr;
 }
 
-int FP_known_alternative_through_callee_ok() {
+int known_alternative_through_callee_ok() {
   int x = 1;
   V v = &x;
   return *pointer_or_null(v);

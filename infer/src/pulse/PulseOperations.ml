@@ -240,6 +240,10 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  let variant_alternative = AbductiveDomain.variant_alternative_field
+
+  let variant_untied_test = Fieldname.make pulse_model_type "__infer_variant_untied_test"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let shared_ptr_count = Fieldname.make pulse_model_type "__infer_backing_count"
@@ -304,6 +308,25 @@ let invalidate_string_contents_proofs astate =
         |> UnsafeMemory.Edges.add Dereference (unknown, hist)
       in
       AbductiveDomain.set_post_edges cell edges astate )
+
+
+let forget_variant_alternative dest astate =
+  let field = Access.FieldAccess ModeledField.variant_alternative in
+  let reachable = AbductiveDomain.reachable_addresses_from (Seq.return dest) astate `Post in
+  AbstractValue.Set.fold
+    (fun addr astate ->
+      match Memory.find_edge_opt addr field astate with
+      | None ->
+          astate
+      | Some (_, hist) ->
+          (* a fresh value: no longer a known alternative *)
+          let edges =
+            Memory.fold_edges addr astate ~init:UnsafeMemory.Edges.empty
+              ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+            |> UnsafeMemory.Edges.add field (AbstractValue.mk_fresh (), hist)
+          in
+          AbductiveDomain.set_post_edges addr edges astate )
+    reachable astate
 
 
 let fold_reachable_from ~f args astate =

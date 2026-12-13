@@ -780,7 +780,17 @@ let pulse_models_to_treat_as_unknown_for_taint =
        { name_regex=
            Str.regexp (Printf.sprintf "^std::basic_string<.*>::\\(%s\\)\\(<.*>\\)?$" mutators)
        ; exclude_in= None
-       ; exclude_names= None } ) ]
+       ; exclude_names= None } )
+  ; (* [std::visit] and the observers of the alternative it records are bodiless library
+       functions that Pulse models (PulseModelsCpp.StdVisit); taint flows through them as through
+       the unknown calls they were *)
+    ProcedureNameRegex
+      { name_regex=
+          Str.regexp
+            ( "^std::\\(visit\\|get_if\\|holds_alternative\\)\\(<.*>\\)?$"
+            ^ "\\|^std::variant<.*>::\\(index\\|variant\\|operator=\\|emplace\\)\\(<.*>\\)?$" )
+      ; exclude_in= None
+      ; exclude_names= None } ]
   |> List.map ~f:dummy_matcher_of_procedure_matcher
 
 

@@ -632,6 +632,9 @@ include struct
       unit DSL.model_monad =
     let* {analysis_data= {tenv}} = get_data in
     let dest = to_aval dest in
+    (* model fields are not in the type, and the cells below are written by type: the alternative
+       a std::visit recorded on a variant in the object is replaced too *)
+    let* () = exec_command (PulseOperations.forget_variant_alternative (fst dest)) in
     match typ_opt with
     | Some typ when has_few_cells tenv typ ->
         overwrite_cells ?must_be_valid_reason ~src:(Option.map src ~f:to_aval) dest typ
@@ -1147,11 +1150,13 @@ include struct
         overwrite_object ~must_be_valid_reason:CppStorageOnly s None
     | Some typ ->
         let* {path; analysis_data= {tenv}; location} = get_data in
-        exec_command
-          (AbductiveDomain.fold_pointer_targets tenv path
-             (`Malloc (to_aval s))
-             typ location
-             ~f:(fun cell -> AbductiveDomain.Memory.add_edge path cell Dereference value location) )
+        exec_command (PulseOperations.forget_variant_alternative (fst (to_aval s)))
+        @@> exec_command
+              (AbductiveDomain.fold_pointer_targets tenv path
+                 (`Malloc (to_aval s))
+                 typ location
+                 ~f:(fun cell ->
+                   AbductiveDomain.Memory.add_edge path cell Dereference value location ) )
 
 
   let memset s value size : model =

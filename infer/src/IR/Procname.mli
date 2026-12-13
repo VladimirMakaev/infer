@@ -250,6 +250,10 @@ val is_std_move : t -> bool
 val is_std_forward : t -> bool
 (** Whether the procedure is [std::forward] *)
 
+val is_std_visit : t -> bool
+(** Whether the procedure is [std::visit], which Pulse models as calling its visitor before it
+    returns *)
+
 val is_shared_ptr_observer : t -> bool
 (** Check if it is C++ shared pointer observer, e.g. [std::shared_ptr::operator*] *)
 

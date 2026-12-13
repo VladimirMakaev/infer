@@ -1251,6 +1251,568 @@ module ConditionVariable = struct
         (outcomes holds fails @ woken_up @ stopped, non_disj)
 end
 
+(** [std::visit(visitor, variants...)] calls the visitor with the alternative each variant holds,
+    before it returns. The library's dispatch is not translated, so as an unknown call it would hand
+    the visitor -- and every variable a lambda visitor captures by reference -- to code that might
+    keep it, and none of the visitor's effects would be seen. Instead, for every combination of the
+    variants' alternatives, we call the visitor's [operator()] that takes exactly those alternatives
+    (the one clang instantiated for them); each call is one outcome. A reference parameter is bound
+    to the variant itself, which holds the alternative, so writes through it stay writes to the
+    variant. Where some combination has no such [operator()], or more than one, the call stays
+    unknown. *)
+module StdVisit = struct
+  let desc = "std::visit"
+
+  (** at most this many combinations of alternatives are visited; past it the call stays unknown *)
+  let max_combinations = 16
+
+  (** the alternatives of a [std::variant], from the type of a reference to it *)
+  let alternatives (typ : Typ.t) =
+    let typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+    match typ.desc with
+    | Tstruct (CppClass {name; template_spec_info= Template {args}}) -> (
+      match QualifiedCppName.to_rev_list name with
+      | last :: (_ :: _ as namespaces)
+        when String.equal
+               (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
+               "variant"
+             && String.equal (List.last_exn namespaces) "std" ->
+          List.map args ~f:(function Typ.TType alt -> Some alt | _ -> None)
+          |> Option.all
+          |> Option.filter ~f:(fun alts -> not (List.is_empty alts))
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  let is_reference (typ : Typ.t) =
+    match typ.desc with Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) -> true | _ -> false
+
+
+  (** whether a parameter of type [formal] takes an alternative of type [alt] as it is: by value or
+      by reference, with any qualifiers (the frontend types a class taken by value as a reference)
+  *)
+  let takes ~(formal : Typ.t) (alt : Typ.t) =
+    let formal =
+      match formal.desc with Tptr (pointee, _) when is_reference formal -> pointee | _ -> formal
+    in
+    Typ.equal_ignore_quals formal alt
+
+
+  (** the [operator()]s of a class, including those it inherits (an [overloaded] visitor brings its
+      lambdas' into scope with using-declarations) *)
+  let rec call_operators tenv ~visited name =
+    if List.mem visited name ~equal:Typ.Name.equal then []
+    else
+      match Tenv.lookup tenv name with
+      | None ->
+          []
+      | Some {Struct.methods; supers} ->
+          List.filter_map methods ~f:(fun {Struct.name= meth} ->
+              Option.some_if (Procname.is_cpp_call_operator meth) meth )
+          @ List.concat_map supers ~f:(call_operators tenv ~visited:(name :: visited))
+
+
+  (** the parameter types of an [operator()] after [this], and whether it returns through an added
+      parameter *)
+  let signature meth =
+    let open IOption.Let_syntax in
+    let* {ProcAttributes.formals; has_added_return_param} = IRAttributes.load meth in
+    match List.map formals ~f:snd3 with
+    | _this :: params when has_added_return_param ->
+        let+ params = List.drop_last params in
+        (params, true)
+    | _this :: params ->
+        Some (params, false)
+    | [] ->
+        None
+
+
+  let rec combinations = function
+    | [] ->
+        [[]]
+    | alts :: rest ->
+        let tails = combinations rest in
+        List.concat_map alts ~f:(fun alt -> List.map tails ~f:(fun tail -> alt :: tail))
+
+
+  (** The index of the alternative a variant holds, as a model field of the variant
+      ([ModeledField.variant_alternative]). A [std::visit] outcome constrains it to the alternative
+      whose [operator()] it calls; constructing, assigning or [emplace]-ing one alternative sets it;
+      [index()] and [holds_alternative] tie their result to it. [get_if] reads it only where it is a
+      known constant and is the unknown call otherwise: such a test, not tied to the field, is
+      recorded ([ModeledField.variant_untied_test]) and a later visit of that variant stays the
+      unknown call, as it would explore alternatives the test excluded. The field is in a
+      procedure's pre (so that callers' knowledge prunes the outcomes) only if the procedure has not
+      written the variant before reading it; otherwise it is post-only. Writes havoc the field
+      (unknown calls) or forget it (memcpy, memset). The variant is never marked as written by the
+      field. *)
+  let index_field = PulseOperations.ModeledField.variant_alternative
+
+  let untied_field = PulseOperations.ModeledField.variant_untied_test
+
+  (* The field holds [k + offset] for alternative [k], not [k]: a value equal to a small constant
+     such as 0 shares that constant's attributes, so a container model invalidating what an
+     element reaches would invalidate the null pointer too. *)
+  let offset = 1000003
+
+  let field_value_of k = IntLit.of_int (k + offset)
+
+  (** the alternative the variant at [addr] holds, if it is a known constant *)
+  let visited_index astate addr =
+    let open IOption.Let_syntax in
+    let* value, _ = Memory.find_edge_opt addr (FieldAccess index_field) astate in
+    let* q = PulseArithmetic.as_constant_q astate value in
+    let+ () = Option.some_if (Z.equal (Q.den q) Z.one) () in
+    Z.(Q.num q - of_int offset)
+
+
+  let is_written astate addr =
+    Option.is_some (AddressAttributes.get_written_to addr astate)
+    || Option.exists (AddressAttributes.find_opt `Post addr astate) ~f:(fun attrs ->
+        Option.is_some (Attributes.get_unknown_effect attrs) )
+
+
+  (** [addr --field--> value] in the post only: not abduced, not marked as a write *)
+  let record_edge addr field value astate =
+    let edges =
+      Memory.fold_edges addr astate ~init:UnsafeMemory.Edges.empty ~f:(fun edges (access, value) ->
+          UnsafeMemory.Edges.add access value edges )
+      |> UnsafeMemory.Edges.add (FieldAccess field) value
+    in
+    AbductiveDomain.set_post_edges addr edges astate
+
+
+  (** the value of the field, made if absent: read from the pre if the procedure has not written the
+      variant, so that callers constrain it, and post-only otherwise *)
+  let alternative_value ((addr, hist) as variant) astate =
+    match Memory.find_edge_opt addr (FieldAccess index_field) astate with
+    | Some (value, _) ->
+        (astate, value)
+    | None when not (is_written astate addr) ->
+        let astate, (value, _) = Memory.eval_edge variant (FieldAccess index_field) astate in
+        (astate, value)
+    | None ->
+        let value = AbstractValue.mk_fresh () in
+        (record_edge addr index_field (value, hist) astate, value)
+
+
+  (** the variant holds alternative [k] *)
+  let constrain_alternative variant k astate =
+    let astate, value = alternative_value variant astate in
+    PulseArithmetic.and_eq_int value (field_value_of k) astate
+
+
+  (** the variant was just written with alternative [k] *)
+  let set_alternative (addr, hist) k astate =
+    let astate, value = PulseArithmetic.absval_of_int astate (field_value_of k) in
+    record_edge addr index_field (value, hist) astate
+
+
+  let mark_untied_test (addr, hist) astate =
+    record_edge addr untied_field (AbstractValue.mk_fresh (), hist) astate
+
+
+  let has_untied_test astate addr =
+    Option.is_some (Memory.find_edge_opt addr (FieldAccess untied_field) astate)
+
+
+  (** the [operator()] calls that visit every combination of alternatives, each with its actuals and
+      the index of the alternative of each variant, or [None] if some combination has not exactly
+      one [operator()] taking it as it is *)
+  let resolve tenv ~has_return_param path location args =
+    let open IOption.Let_syntax in
+    let* visitor, variants, return_param =
+      match args with
+      | visitor :: rest when has_return_param ->
+          let+ variants = List.drop_last rest in
+          (visitor, variants, List.last rest)
+      | visitor :: variants ->
+          Some (visitor, variants, None)
+      | [] ->
+          None
+    in
+    let* visitor_class =
+      match visitor.FuncArg.typ.desc with
+      | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+          Some name
+      | _ ->
+          None
+    in
+    let* alternatives = Option.all (List.map variants ~f:(fun {FuncArg.typ} -> alternatives typ)) in
+    let* () =
+      Option.some_if
+        ( (not (List.is_empty alternatives))
+        && Int.( <= )
+             (List.fold alternatives ~init:1 ~f:(fun n alts -> n * List.length alts))
+             max_combinations )
+        ()
+    in
+    let operators =
+      call_operators tenv ~visited:[] visitor_class
+      |> List.dedup_and_sort ~compare:Procname.compare
+      |> List.filter_map ~f:(fun meth ->
+          let* params, returns_through_param = signature meth in
+          Option.some_if
+            ( Int.equal (List.length params) (List.length variants)
+            && Bool.equal returns_through_param has_return_param )
+            (meth, params) )
+    in
+    let indexed = List.map alternatives ~f:(List.mapi ~f:(fun k alt -> (k, alt))) in
+    let* selected =
+      List.fold (combinations indexed) ~init:(Some []) ~f:(fun selected combination ->
+          let* selected = selected in
+          (* overload resolution picks exactly one; where several could be it (const and non-const
+             references, ref-qualified operators, a base operator the class hides, ...), we do not
+             try to rank them and keep the unknown call *)
+          match
+            List.filter operators ~f:(fun (_, params) ->
+                List.for_all2_exn params combination ~f:(fun formal (_, alt) -> takes ~formal alt) )
+          with
+          | [operator] ->
+              Some ((operator, List.map combination ~f:fst) :: selected)
+          | _ ->
+              None )
+    in
+    let actual {FuncArg.arg_payload; typ} = (arg_payload, typ) in
+    let call ((meth, params), indices) =
+      let alternatives =
+        List.map2_exn params variants ~f:(fun (formal : Typ.t) variant ->
+            (* a reference (or a class taken by value) binds the alternative, which the variant
+               holds; a pointer or other scalar taken by value is the alternative's value, which we
+               do not know *)
+            if is_reference formal then (variant.FuncArg.arg_payload, formal)
+            else ((AbstractValue.mk_fresh (), Hist.single_call path location desc), formal) )
+      in
+      ( meth
+      , (actual visitor :: alternatives) @ Option.to_list (Option.map return_param ~f:actual)
+      , List.zip_exn (List.map variants ~f:(fun {FuncArg.arg_payload} -> arg_payload)) indices )
+    in
+    (* [selected] lists the combinations in reverse order *)
+    if List.is_empty selected then None else Some (List.rev_map selected ~f:call)
+
+
+  (** the call as it is without a model: the callee has no body, so this is an unknown call *)
+  let unmodelled args : model =
+   fun {analysis_data; path; location; ret; callee_procname; call_flags} astate non_disj ->
+    let actuals = List.map args ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ)) in
+    let formals_opt =
+      Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+    in
+    (results, non_disj)
+
+
+  (** a function with a body (a translated library, a specialization) is analysed, not modelled *)
+  let unless_defined (model : _ FuncArg.t list -> model) args : model =
+   fun ({callee_procname} as model_data) astate non_disj ->
+    if
+      Option.exists (IRAttributes.load callee_procname) ~f:(fun attrs ->
+          attrs.ProcAttributes.is_defined )
+    then unmodelled args model_data astate non_disj
+    else model args model_data astate non_disj
+
+
+  let visit args : model =
+   fun ({analysis_data= {tenv} as analysis_data; path; location; ret; callee_procname} as model_data)
+       astate non_disj ->
+    let has_return_param =
+      Option.exists (IRAttributes.load callee_procname) ~f:(fun attrs ->
+          attrs.ProcAttributes.has_added_return_param )
+    in
+    let calls =
+      resolve tenv ~has_return_param path location args
+      |> Option.filter ~f:(fun calls ->
+          (* a test that excluded alternatives without telling the field (get_if): the outcomes
+             it excluded cannot be pruned, so do not explore them *)
+          List.for_all calls ~f:(fun (_, _, indices) ->
+              List.for_all indices ~f:(fun ((addr, _), _) ->
+                  (not (has_untied_test astate addr)) || Option.is_some (visited_index astate addr) ) ) )
+    in
+    match calls with
+    | None ->
+        L.d_printfln
+          "[std::visit] not one operator() of the visitor per combination of alternatives, or an \
+           untied test of a variant" ;
+        (* the unknown call may run the visitor and keep it. It does not havoc a visitor taken by
+           const reference, so record the unknown effect on it (the reference and the closure
+           object it holds) explicitly: that is what lets [record_closure_call] see that the
+           captures escape *)
+        let astate =
+          match args with
+          | {FuncArg.arg_payload= visitor, _} :: _ ->
+              let unknown_effect =
+                Attribute.UnknownEffect (Model desc, Hist.single_call path location desc)
+              in
+              let rec mark depth addr astate =
+                let astate = AddressAttributes.add_one addr unknown_effect astate in
+                match Memory.find_edge_opt addr Dereference astate with
+                | Some (pointee, _) when Int.(depth > 0) ->
+                    mark (depth - 1) pointee astate
+                | _ ->
+                    astate
+              in
+              mark 2 visitor astate
+          | [] ->
+              astate
+        in
+        unmodelled args model_data astate non_disj
+    | Some calls ->
+        let results, non_disjs =
+          List.fold calls ~init:([], []) ~f:(fun (results, non_disjs) (meth, actuals, indices) ->
+              (* the variants hold these alternatives during the call too, and a visitor that
+                 writes a variant havocs what is recorded here *)
+              match
+                PulseOperationResult.list_fold indices ~init:astate ~f:(fun astate (variant, k) ->
+                    constrain_alternative variant k astate )
+              with
+              | Unsat _ ->
+                  (* an earlier visit of the same variant held another alternative *)
+                  L.d_printfln "[std::visit] skipping %a: not the alternative held" Procname.pp meth ;
+                  (results, non_disjs)
+              | Sat indexed_astate ->
+                  let astate = match indexed_astate with Ok astate -> astate | _ -> astate in
+                  L.d_printfln "[std::visit] calling %a" Procname.pp meth ;
+                  let results', non_disj', _, _ =
+                    PulseCallOperations.call analysis_data path location meth ~ret ~actuals
+                      ~formals_opt:None PulseOperations.ResolvedCall CallFlags.default astate
+                      non_disj
+                  in
+                  (results @ results', non_disj' :: non_disjs) )
+        in
+        (results, List.reduce non_disjs ~f:NonDisjDomain.join |> Option.value ~default:non_disj)
+
+
+  (** the alternative a template argument names: [I] itself, or the position of type [T] among the
+      alternatives, which must hold it exactly once *)
+  let alternative_of_template_arg (arg : Typ.template_arg) variant_typ =
+    match arg with
+    | TInt i ->
+        Int64.to_int i
+    | TType t -> (
+        let open IOption.Let_syntax in
+        let* alternatives = alternatives variant_typ in
+        match
+          List.filter_mapi alternatives ~f:(fun k alt ->
+              Option.some_if (Typ.equal_ignore_quals alt t) k )
+        with
+        | [k] ->
+            Some k
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
+  let first_template_arg callee_procname =
+    match (callee_procname : Procname.t) with
+    | C {c_template_args= Template {args= arg :: _}} ->
+        Some arg
+    | _ ->
+        None
+
+
+  (** [f] on every state that continues; [f] gives the states it splits into *)
+  let split_continue results ~f =
+    List.concat_map results ~f:(fun (result : ExecutionDomain.t AccessResult.t) ->
+        let continue astate =
+          List.concat_map (f astate) ~f:(fun sat_result ->
+              let<++> astate = sat_result in
+              astate )
+        in
+        match result with
+        | Ok (ContinueProgram astate) ->
+            continue astate
+        | Recoverable (ContinueProgram astate, errors) ->
+            continue astate |> List.map ~f:(PulseResult.append_errors errors)
+        | _ ->
+            [result] )
+
+
+  let write_result path location desc ret_id value astate =
+    PulseOperations.write_id ret_id (value, Hist.single_call path location desc) astate
+
+
+  (** [v.index()]: the field where it is known, else the unknown call with its result tied to it *)
+  let index args : model =
+   fun ({path; location; ret= ret_id, _} as model_data) astate non_disj ->
+    match args with
+    | [{FuncArg.arg_payload= (addr, _) as variant}] -> (
+      match visited_index astate addr with
+      | Some held ->
+          let astate, value = PulseArithmetic.absval_of_int astate (IntLit.of_big_int held) in
+          let astate = write_result path location "std::variant::index" ret_id value astate in
+          ([Ok (ContinueProgram astate)], non_disj)
+      | None ->
+          let results, non_disj = unmodelled args model_data astate non_disj in
+          ( split_continue results ~f:(fun astate ->
+                match PulseOperations.read_id ret_id astate with
+                | Some (result, _) ->
+                    (* field = result + offset *)
+                    let astate, value = alternative_value variant astate in
+                    [ (let++ astate, _ =
+                         PulseArithmetic.eval_binop value (Binop.PlusA None)
+                           (AbstractValueOperand result)
+                           (ConstOperand (Const.Cint (IntLit.of_int offset)))
+                           astate
+                       in
+                       astate ) ]
+                | None ->
+                    [Sat (Ok astate)] )
+          , non_disj ) )
+    | _ ->
+        unmodelled args model_data astate non_disj
+
+
+  (** the variant argument and the alternative the callee's template arguments name *)
+  let alternative_argument callee_procname args =
+    let open IOption.Let_syntax in
+    let* ({FuncArg.typ} as variant) = match args with [arg] -> Some arg | _ -> None in
+    let* arg = first_template_arg callee_procname in
+    let+ k = alternative_of_template_arg arg typ in
+    (variant, k)
+
+
+  (** [holds_alternative<T>(v)]: from the field where it is known, else the unknown call with its
+      result tied to it: true where the field is [k], false where it is not *)
+  let holds_alternative args : model =
+   fun ({path; location; ret= ret_id, _; callee_procname} as model_data) astate non_disj ->
+    let desc = "std::holds_alternative" in
+    match alternative_argument callee_procname args with
+    | None ->
+        unmodelled args model_data astate non_disj
+    | Some ({FuncArg.arg_payload= (addr, _) as variant}, k) -> (
+      match visited_index astate addr with
+      | Some held ->
+          let astate, value =
+            PulseArithmetic.absval_of_int astate
+              (if Z.equal held (Z.of_int k) then IntLit.one else IntLit.zero)
+          in
+          ([Ok (ContinueProgram (write_result path location desc ret_id value astate))], non_disj)
+      | None ->
+          let results, non_disj = unmodelled args model_data astate non_disj in
+          ( split_continue results ~f:(fun astate ->
+                match PulseOperations.read_id ret_id astate with
+                | Some (result, _) ->
+                    let astate, value = alternative_value variant astate in
+                    let k_operand = PulseArithmetic.ConstOperand (Const.Cint (field_value_of k)) in
+                    [ (let** astate = PulseArithmetic.prune_ne_zero result astate in
+                       PulseArithmetic.and_equal (AbstractValueOperand value) k_operand astate )
+                    ; (let** astate = PulseArithmetic.prune_eq_zero result astate in
+                       PulseArithmetic.and_not_equal (AbstractValueOperand value) k_operand astate
+                      ) ]
+                | None ->
+                    [Sat (Ok astate)] )
+          , non_disj ) )
+
+
+  (** [get_if<T or I>(&v)]: where the field is known, the variant's address (the alternative is held
+      in it, as in the visitor's calls) or null, with no null invalidation, so that only the paths
+      testing it are pruned; else the unknown call, which records an untied test *)
+  let get_if args : model =
+   fun ({path; location; ret= ret_id, _; callee_procname} as model_data) astate non_disj ->
+    match alternative_argument callee_procname args with
+    | None ->
+        unmodelled args model_data astate non_disj
+    | Some ({FuncArg.arg_payload= (addr, _) as variant}, k) -> (
+      match visited_index astate addr with
+      | Some held ->
+          let astate, value =
+            if Z.equal held (Z.of_int k) then (astate, addr)
+            else PulseArithmetic.absval_of_int astate IntLit.zero
+          in
+          let astate = write_result path location "std::get_if" ret_id value astate in
+          ([Ok (ContinueProgram astate)], non_disj)
+      | None ->
+          let results, non_disj = unmodelled args model_data astate non_disj in
+          ( split_continue results ~f:(fun astate -> [Sat (Ok (mark_untied_test variant astate))])
+          , non_disj ) )
+
+
+  (** a write of the variant: the unknown call, then the alternative it writes when it is one
+      ([alternative] of the callee and its actuals) *)
+  let write ~alternative args : model =
+   fun ({callee_procname} as model_data) astate non_disj ->
+    let written = alternative callee_procname args astate in
+    let results, non_disj = unmodelled args model_data astate non_disj in
+    match (args, written) with
+    | {FuncArg.arg_payload= this} :: _, Some k ->
+        ( split_continue results ~f:(fun astate -> [Sat (Ok (set_alternative this k astate))])
+        , non_disj )
+    | _ ->
+        (results, non_disj)
+
+
+  (** the alternative an argument of the type of exactly one alternative constructs or assigns, or
+      the one a copied or moved variant held where it is known; the default constructor constructs
+      the first one *)
+  let converted_alternative callee_procname args astate =
+    match (args, IRAttributes.load_formal_types callee_procname) with
+    | [{FuncArg.typ= variant_typ}], _ when Procname.is_constructor callee_procname ->
+        let open IOption.Let_syntax in
+        let+ _ = alternatives variant_typ in
+        0
+    | [{FuncArg.typ= variant_typ}; {FuncArg.arg_payload= source, _}], [_; arg_typ] -> (
+        let open IOption.Let_syntax in
+        let* alternatives = alternatives variant_typ in
+        let arg_typ =
+          match arg_typ.desc with Tptr (t, _) when is_reference arg_typ -> t | _ -> arg_typ
+        in
+        let variant_class (typ : Typ.t) =
+          match typ.desc with
+          | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+              Some name
+          | _ ->
+              None
+        in
+        if Option.equal Typ.Name.equal (variant_class arg_typ) (variant_class variant_typ) then
+          (* a copy or move of a variant of the same type *)
+          let* held = visited_index astate source in
+          Option.some_if (Z.fits_int held) (Z.to_int held)
+        else
+          (* Only where the argument's type identifies the alternative: integer kinds are left out,
+           as character types, enums and [bool]-like types share them and select another
+           alternative by promotion; a pointer must match exactly, qualifiers of the pointee
+           included. *)
+          let same (alt : Typ.t) =
+            match (arg_typ.desc, alt.desc) with
+            | Tint _, _ | _, Tint _ ->
+                false
+            | Tptr _, _ ->
+                Typ.equal {arg_typ with quals= alt.quals} alt
+            | _ ->
+                Typ.equal_ignore_quals alt arg_typ
+          in
+          match List.filter_mapi alternatives ~f:(fun k alt -> Option.some_if (same alt) k) with
+          | [k] ->
+              Some k
+          | _ ->
+              None )
+    | _ ->
+        None
+
+
+  (** [variant()], [variant(T&&)] and [operator=(T&&)] of one alternative *)
+  let converting_write args = write ~alternative:converted_alternative args
+
+  (** [emplace<T or I>(args...)] *)
+  let emplace args =
+    write
+      ~alternative:(fun callee_procname args _astate ->
+        match args with
+        | {FuncArg.typ} :: _ ->
+            let open IOption.Let_syntax in
+            let* arg = first_template_arg callee_procname in
+            alternative_of_template_arg arg typ
+        | [] ->
+            None )
+      args
+end
+
 module Std = struct
   let make_move_iterator vector : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
@@ -5582,6 +6144,13 @@ let simple_matchers =
     ; -"apache" &:: "thrift"
       &::+ (fun _ s -> Typ.is_thrift_field_ref_str s)
       &:: "operator=" &--> Basic.skip |> with_non_disj
+    ; (-"std" &:: "visit" &++> StdVisit.(unless_defined visit))
+    ; (-"std" &:: "variant" &:: "index" &++> StdVisit.(unless_defined index))
+    ; (-"std" &:: "variant" &:: "variant" &++> StdVisit.(unless_defined converting_write))
+    ; (-"std" &:: "variant" &:: "operator=" &++> StdVisit.(unless_defined converting_write))
+    ; (-"std" &:: "variant" &:: "emplace" &++> StdVisit.(unless_defined emplace))
+    ; (-"std" &:: "holds_alternative" &++> StdVisit.(unless_defined holds_alternative))
+    ; (-"std" &:: "get_if" &++> StdVisit.(unless_defined get_if))
     ; -"std" &:: "basic_string" &:: "substr"
       &--> Basic.nondet ~desc:"std::basic_string::substr"
       |> with_non_disj

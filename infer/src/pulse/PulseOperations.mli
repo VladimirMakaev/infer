@@ -51,6 +51,10 @@ val pulse_model_type : Typ.name
 
 val invalidate_string_contents_proofs : AbductiveDomain.t -> AbductiveDomain.t
 
+val forget_variant_alternative : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
+(** the [std::variant]s reachable from the address were overwritten wholesale (memcpy, memset, ...):
+    the alternative recorded on them is no longer known *)
+
 module ModeledField : sig
   val string_length : Fieldname.t
   (** Modeled field for string length *)
@@ -62,6 +66,14 @@ module ModeledField : sig
   (** Model-only uncertainty after character references escape. *)
 
   val vector_search_index : Fieldname.t
+
+  val variant_alternative : Fieldname.t
+  (** Model-only index of the alternative a [std::variant] holds, as the [std::visit] model and its
+      companions record it (PulseModelsCpp.StdVisit) *)
+
+  val variant_untied_test : Fieldname.t
+  (** Model-only marker: the alternative of a [std::variant] was tested in a way not tied to
+      [variant_alternative] *)
 
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)

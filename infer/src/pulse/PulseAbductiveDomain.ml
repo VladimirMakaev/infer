@@ -20,6 +20,8 @@ let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_mod
 
 let array_default_contents = Fieldname.make pulse_model_type "__infer_array_default_contents"
 
+let variant_alternative_field = Fieldname.make pulse_model_type "__infer_variant_alternative"
+
 (** {2 Unsafe part of the module implementation wrt normalization} *)
 
 (** signature common to [PostDomain], representing the post at the current program point, and the
@@ -916,9 +918,23 @@ module Internal = struct
                    procedure does not require the OLD one to have been there, let alone valid.
                    Abducing them would make every caller that destroyed the previous occupant --
                    which is the whole point of placement new -- fail the precondition. *)
+                && (not
+                      (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
+                         (astate.post :> base_domain).attrs ) )
+                (* the alternative modelled for a [std::variant] (PulseModelsCpp.StdVisit) of an
+                   object this procedure has written, or passed to unknown code: the write may have
+                   changed it, so it is not the caller's *)
                 && not
-                     (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
-                        (astate.post :> base_domain).attrs )
+                     ( Access.equal access (FieldAccess variant_alternative_field)
+                     &&
+                     match
+                       BaseAddressAttributes.find_opt addr_src (astate.post :> base_domain).attrs
+                     with
+                     | None ->
+                         false
+                     | Some attrs ->
+                         Option.is_some (Attributes.get_unknown_effect attrs)
+                         || Option.is_some (Attributes.get_written_to attrs) )
               then
                 let cell_id = ValueHistory.CellId.next () in
                 (* HACK: do not record the history of values in the pre as they are unused, except

@@ -956,9 +956,11 @@ module IntraDomElt = struct
       in
       (* A known invocation uses its captures now. An opaque callee can also keep the callback and
        invoke it after subsequent copies, so its reference sources carry an escape obligation. *)
+      let is_std_visit = Option.exists callee ~f:Procname.is_std_visit in
       let is_opaque =
         Option.value_map callee ~default:true ~f:(fun pname ->
             (not (Procname.is_cpp_lambda pname))
+            && (not is_std_visit)
             && not
                  (Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
                       attrs.ProcAttributes.is_defined ) ) )
@@ -966,7 +968,21 @@ module IntraDomElt = struct
       let escaping_sources =
         if is_copy_or_alias then CapturedSources.empty
         else if is_opaque then sources
-        else captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+        else
+          let via_closure =
+            captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
+          in
+          if is_std_visit then
+            (* [std::visit] has no body; its model calls the visitor before returning. Where the
+               model cannot, it falls back to an unknown call and records an unknown effect on the
+               visitor (const or not), so the closure escapes as above. Where it can, a source the
+               visitor hands to unknown code (for instance its address) may be kept there just as
+               the closure could be, so it escapes too. *)
+            CapturedSources.union via_closure
+              (CapturedSources.filter
+                 (fun {CapturedSource.source} -> has_new_unknown_effect source)
+                 sources )
+          else via_closure
       in
       let escaping_sources = freeze_escaped_sources loc timestamp escaping_sources astate in
       let escaped_sources = CapturedSources.join astate_n.escaped_sources escaping_sources in

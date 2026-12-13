@@ -5,12 +5,13 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-// Known false positives and false negatives. std::variant has no model, so when its bodies are
-// not available a variant's active alternative and payload are unknown after every operation: a
-// check that the analysis cannot decide leaves the wrong-alternative branch open (the FP_ rows),
-// and the payload stored, copied, moved or assigned is lost before it is dereferenced (the FN_
-// rows). The rows flip when the variant is modelled for scalar alternatives; the other _bad rows
-// are reported today and must stay so.
+// Known false positives and false negatives. Beyond the alternative a construction from one
+// alternative, a copy, a check or a std::visit records (visit_alternatives.cpp), std::variant has
+// no model, so when its bodies are not available a variant's active alternative and payload are
+// unknown after every operation: a check that the analysis cannot decide leaves the
+// wrong-alternative branch open (the FP_ rows), and the payload stored, copied, moved or assigned
+// is lost before it is dereferenced (the FN_ rows). The rows flip when the variant is modelled
+// for scalar alternatives; the other _bad rows are reported today and must stay so.
 
 // std::variant as Infer sees it when the standard library headers are not
 // translated: the class and the helpers are declared but have no body. std::get
@@ -120,7 +121,7 @@ int* pointer_or_null(const V& v) {
 }
 
 // the alternative a variant was constructed with decides what the observers see
-int FP_known_alternative_through_callee_ok() {
+int known_alternative_through_callee_ok() {
   int x = 1;
   V v = &x;
   return *pointer_or_null(v);
@@ -153,7 +154,7 @@ int* last_or_null(const W& w) {
   return nullptr;
 }
 
-int FP_alternative_in_last_position_ok() {
+int alternative_in_last_position_ok() {
   int x = 1;
   W w = &x;
   return *last_or_null(w);
@@ -406,14 +407,14 @@ int* field_or_null(const C& c) {
   return nullptr;
 }
 
-int FP_class_alternative_not_modelled_ok() {
+int class_alternative_construction_ok() {
   int x = 1;
   C c = Ptr{&x};
   return *field_or_null(c);
 }
 
 // ... but the observers of such a variant still read the same index
-int FP_class_alternative_observers_agree_ok(const C& c) {
+int class_alternative_observers_agree_ok(const C& c) {
   if (std::holds_alternative<long>(c) && c.index() != 1) {
     int* q = nullptr;
     return *q;
