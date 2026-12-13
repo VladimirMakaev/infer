@@ -861,6 +861,178 @@ module DeadVariables = struct
     Stdlib.Hashtbl.to_seq_keys reachable |> Var.Set.of_seq
 
 
+  (** Part of [eliminate], on the term equalities and atoms that it keeps. A variable outside [live]
+      that only linear term equalities tie to kept variables, e.g. a value that a loop or a
+      recursion overwrites at every step but computes from a kept one, is reachable from [keep], so
+      it stays, and so does every atom that mentions it. Remove it exactly instead:
+
+      - a variable that is the value of a linear term and occurs nowhere else goes with its equality
+        ([∃x. x=t ∧ φ ≡ φ]);
+      - a variable that occurs only in linear terms and in atoms is solved from one of its term
+        equalities [l(x)=v] and substituted in the others and in the atoms
+        ([∃x. l(x)=v ∧ φ ≡ φ[e/x]]), unless a rewritten term would collide with another one or stop
+        being linear.
+
+      Restricted variables, implicitly [≥0], and variables in [forbidden] are left alone. [None] if
+      nothing changed. *)
+  let solve_out_linear_vars ~live ~forbidden term_eqs atoms =
+    let vars_of_term t = Term.fold_variables t ~init:Var.Set.empty ~f:(Fn.flip Var.Set.add) in
+    let vars_of_atom atom = Atom.fold_variables atom ~init:Var.Set.empty ~f:(Fn.flip Var.Set.add) in
+    let is_linear t = Option.is_some (Term.get_as_linear t) in
+    let can_go x =
+      (* a restricted variable is implicitly [≥0]: eliminating it would lose that bound, e.g.
+         [x≥3] is stored as [x=a+3] with [a] restricted *)
+      Var.is_unrestricted x && not (Var.Set.mem x live || Var.Set.mem x forbidden)
+    in
+    let drop_definition term_eqs atoms =
+      let key_vars, values =
+        Term.VarMap.fold
+          (fun t v (key_vars, values) ->
+            ( Var.Set.union (vars_of_term t) key_vars
+            , Var.Map.update v (fun n -> Some (1 + Option.value n ~default:0)) values ) )
+          term_eqs (Var.Set.empty, Var.Map.empty)
+      in
+      let atom_vars =
+        Atom.Set.fold (fun atom vs -> Var.Set.union (vars_of_atom atom) vs) atoms Var.Set.empty
+      in
+      let exception Found of Term.t in
+      match
+        Term.VarMap.iter
+          (fun t v ->
+            if
+              can_go v && is_linear t
+              && (not (Var.Set.mem v key_vars))
+              && (not (Var.Set.mem v atom_vars))
+              && Int.equal 1 (Var.Map.find_opt v values |> Option.value ~default:0)
+            then raise_notrace (Found t) )
+          term_eqs
+      with
+      | () ->
+          None
+      | exception Found t ->
+          Some (Term.VarMap.remove t term_eqs)
+    in
+    let solve term_eqs atoms x =
+      let with_x = Term.VarMap.filter (fun t _ -> Var.Set.mem x (vars_of_term t)) term_eqs in
+      if
+        Term.VarMap.exists (fun _ v -> Var.equal v x) term_eqs
+        || Term.VarMap.exists (fun t _ -> not (is_linear t)) with_x
+      then None
+      else
+        let open IOption.Let_syntax in
+        let* t, v = Term.VarMap.min_binding_opt with_x in
+        let* l = Term.get_as_linear t in
+        let* q = LinArith.get_coefficient x l in
+        let e = LinArith.pivot (x, q) (LinArith.subtract l (LinArith.of_var v)) in
+        let f y = if Var.equal y x then LinArith.LinSubst e else LinArith.VarSubst y in
+        let exception Abort in
+        try
+          let term_eqs =
+            Term.VarMap.fold
+              (fun t' v' acc ->
+                if Term.equal t' t then acc
+                else
+                  let t'' = Term.simplify_linear (Term.subst_variables t' ~f) in
+                  if
+                    (not (is_linear t''))
+                    || Option.is_some (Term.get_as_var t'')
+                    || Term.VarMap.mem t'' acc
+                  then raise_notrace Abort
+                  else Term.VarMap.add t'' v' acc )
+              with_x
+              (Term.VarMap.filter (fun t _ -> not (Var.Set.mem x (vars_of_term t))) term_eqs)
+          in
+          let atoms =
+            Atom.Set.fold
+              (fun atom acc ->
+                if not (Var.Set.mem x (vars_of_atom atom)) then Atom.Set.add atom acc
+                else
+                  match Atom.eval ~is_neq_zero:(fun _ -> false) (Atom.subst_variables atom ~f) with
+                  | Sat atoms' ->
+                      List.fold atoms' ~init:acc ~f:(Fn.flip Atom.Set.add)
+                  | Unsat _ ->
+                      raise_notrace Abort )
+              atoms Atom.Set.empty
+          in
+          Some (term_eqs, atoms)
+        with Abort -> None
+    in
+    let rec loop ~changed term_eqs atoms =
+      match drop_definition term_eqs atoms with
+      | Some term_eqs ->
+          loop ~changed:true term_eqs atoms
+      | None -> (
+          let candidates =
+            Term.VarMap.fold
+              (fun t _ vs -> Var.Set.union (vars_of_term t) vs)
+              term_eqs Var.Set.empty
+            |> Var.Set.filter can_go
+          in
+          let solved =
+            Var.Set.fold
+              (fun x solved -> if Option.is_some solved then solved else solve term_eqs atoms x)
+              candidates None
+          in
+          match solved with
+          | Some (term_eqs, atoms) ->
+              loop ~changed:true term_eqs atoms
+          | None ->
+              if changed then Some (term_eqs, atoms) else None )
+    in
+    loop ~changed:false term_eqs atoms
+
+
+  (** [is_int(x+c1)] and [is_int(x+c2)] for integers [c1 ≤ c ≤ c2] imply [is_int(x+c)] for the same
+      kind of integer, since the integers of one kind form an interval: keep the extremes, and
+      [is_int(x)] itself, which [Formula.is_non_pointer] looks up syntactically. The atoms that
+      [solve_out_linear_vars] rewrites come in such families. *)
+  let keep_extreme_is_int atoms =
+    let as_is_int_offset (atom : Atom.t) =
+      match atom with
+      | Atom.Equal (Term.IsInt (t, ikind), one) when Term.equal one Term.one -> (
+        match Option.bind (Term.get_as_linear t) ~f:LinArith.get_as_var_plus_const with
+        | Some (x, q) when Z.equal (Q.den q) Z.one ->
+            Some (x, ikind, q)
+        | _ ->
+            None )
+      | _ ->
+          None
+    in
+    let extremes =
+      Atom.Set.fold
+        (fun atom extremes ->
+          match as_is_int_offset atom with
+          | None ->
+              extremes
+          | Some (x, ikind, q) ->
+              let mine, others =
+                List.partition_tf
+                  (Var.Map.find_opt x extremes |> Option.value ~default:[])
+                  ~f:(fun (ikind', _, _) -> Typ.equal_ikind ikind ikind')
+              in
+              let lo, hi =
+                match mine with
+                | [(_, lo, hi)] ->
+                    ((if Q.lt q lo then q else lo), if Q.gt q hi then q else hi)
+                | _ ->
+                    (q, q)
+              in
+              Var.Map.add x ((ikind, lo, hi) :: others) extremes )
+        atoms Var.Map.empty
+    in
+    Atom.Set.filter
+      (fun atom ->
+        match as_is_int_offset atom with
+        | None ->
+            true
+        | Some (x, ikind, q) ->
+            List.exists
+              (Var.Map.find_opt x extremes |> Option.value ~default:[])
+              ~f:(fun (ikind', lo, hi) ->
+                Typ.equal_ikind ikind ikind' && (Q.equal q Q.zero || Q.equal q lo || Q.equal q hi) ) )
+      atoms
+
+
   (** Get rid of atoms when they contain only variables that do not appear in atoms mentioning
       variables in [keep], or variables appearing in atoms together with variables in these sets,
       and so on. In other words, the variables to keep are all the ones transitively reachable from
@@ -877,6 +1049,15 @@ module DeadVariables = struct
        others *)
     let vars_to_keep = get_reachable_from var_graph keep in
     L.d_printfln "Reachable vars: %a" Var.Set.pp_hov vars_to_keep ;
+    let conditions =
+      (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
+         contain variables related to variables in the pre *)
+      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
+      L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
+      Atom.Map.filter
+        (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
+        formula.conditions
+    in
     let simplify_phi phi =
       let var_eqs = VarUF.filter ~f:(fun x -> Var.Set.mem x vars_to_keep) phi.Formula.var_eqs in
       let type_constraints =
@@ -924,6 +1105,45 @@ module DeadVariables = struct
             CItv.requires_integer_reasoning interval && Var.Set.mem v vars_to_keep )
           phi.Formula.intervals
       in
+      let term_eqs, atoms =
+        let forbidden =
+          let add_keys map vs = Var.Map.fold (fun v _ vs -> Var.Set.add v vs) map vs in
+          let vars_of_conditions conditions =
+            Atom.Map.fold
+              (fun atom _ vs -> Atom.fold_variables atom ~init:vs ~f:(Fn.flip Var.Set.add))
+              conditions Var.Set.empty
+          in
+          let near_kept_conditions =
+            (* a condition stays because the graph links its variables to the precondition, and the
+               summary must keep that link or callers will discard the condition: solving out a
+               variable connected to it can break the link, e.g. when the variable is
+               [data+offset] and [offset] cancels out once it is substituted *)
+            get_reachable_from var_graph (vars_of_conditions conditions)
+          in
+          let in_var_eqs =
+            VarUF.fold_congruences var_eqs
+              ~init:(Var.Set.union (vars_of_conditions formula.conditions) near_kept_conditions)
+              ~f:(fun vs ((repr : VarUF.repr), class_vs) ->
+                Var.Set.add (repr :> Var.t) (Var.Set.union class_vs vs) )
+          in
+          let in_tableau =
+            Var.Map.fold
+              (fun v l vs ->
+                Seq.fold_left (Fn.flip Var.Set.add) (Var.Set.add v vs) (LinArith.get_variables l) )
+              tableau in_var_eqs
+          in
+          add_keys intervals in_tableau |> add_keys type_constraints
+        in
+        match
+          solve_out_linear_vars
+            ~live:(Var.Set.union keep precondition_vocabulary)
+            ~forbidden term_eqs atoms
+        with
+        | None ->
+            (term_eqs, atoms)
+        | Some (term_eqs, atoms) ->
+            (term_eqs, keep_extreme_is_int atoms)
+      in
       Formula.unsafe_mk ~var_eqs
         ~const_eqs:
           (* we simplify for summaries creation, this information is already present in
@@ -936,15 +1156,6 @@ module DeadVariables = struct
         ~term_eqs_occurrences:Var.Map.empty ~atoms_occurrences:Var.Map.empty
     in
     let phi = simplify_phi formula.phi in
-    let conditions =
-      (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
-         contain variables related to variables in the pre *)
-      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
-      L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
-      Atom.Map.filter
-        (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
-        formula.conditions
-    in
     Sat ({conditions; phi}, vars_to_keep)
 end
 

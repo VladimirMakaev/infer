@@ -499,7 +499,7 @@ let%test_module "variable elimination" =
                && term_eqs: (-1)=z∧0=v∧[y-1]=x
                && intervals: v=0
         Result: changed
-          conditions: (empty) phi: term_eqs: (-1)=z∧[y-1]=x
+          conditions: (empty) phi: term_eqs: (-1)=z
         |}]
 
 
@@ -514,7 +514,7 @@ let%test_module "variable elimination" =
                && term_eqs: 0=v8∧[v-1]=w∧[-v7]=y∧[-v+v7+1]=x∧[-v+2·v7+1]=z
                && intervals: v8=0
         Result: changed
-          conditions: (empty) phi: term_eqs: [v-1]=w∧[-v7]=y∧[-v+v7+1]=x∧[-v+2·v7+1]=z
+          conditions: (empty) phi: (empty)
         |}]
 
 
@@ -526,6 +526,87 @@ let%test_module "variable elimination" =
           conditions: (empty) phi: var_eqs: x=w=v6 ∧ y=z && linear_eqs: x = y+4 && term_eqs: [y+4]=x
         Result: changed
           conditions: (empty) phi: term_eqs: [y+4]=x
+        |}]
+
+
+    (* [z] is only a step between [x] and [y]: solved out, the relation between them stays *)
+    let%expect_test _ =
+      simplify ~keep:[x_var; y_var] (z = x + i 1 && y = z + i 1) ;
+      [%expect
+        {|
+        Formula:
+          conditions: (empty)
+          phi: var_eqs: y=v7 ∧ z=v6 && linear_eqs: x = z-1 ∧ y = z+1 && term_eqs: [z-1]=x∧[z+1]=y
+        Result: changed
+          conditions: (empty) phi: term_eqs: [x+2]=y
+        |}]
+
+
+    (* [x>0] is stored as [x=a+1] with [a] restricted, i.e. implicitly [≥0]: [a] must stay *)
+    let%expect_test _ =
+      simplify ~keep:[x_var] (x > i 0) ;
+      [%expect
+        {|
+        Formula:
+          conditions: (empty) phi: linear_eqs: x = a1+1 && term_eqs: [a1+1]=x && intervals: x≥1
+        Result: changed
+          conditions: (empty) phi: term_eqs: [a1+1]=x
+        |}]
+
+
+    (* [y] and [z] are only defined from [x]: both go, and nothing is left on [x] *)
+    let%expect_test _ =
+      simplify ~keep:[x_var] (y = x + i 3 && x = z + i 1) ;
+      [%expect
+        {|
+        Formula:
+          conditions: (empty)
+          phi: var_eqs: x=v7 ∧ y=v6 && linear_eqs: x = z+1 ∧ y = z+4 && term_eqs: [z+1]=x∧[z+4]=y
+        Result: changed
+          conditions: (empty) phi: (empty)
+        |}]
+
+
+    (* each solved-out step leaves [is_int] of an offset of [x]: only [x] itself and the extreme
+       offsets stay *)
+    let%expect_test _ =
+      simplify ~keep:[x_var]
+        ( is_int x_var IInt
+        && y = x + i 1
+        && is_int y_var IInt
+        && z = x + i 2
+        && is_int z_var IInt
+        && w = x + i 3
+        && is_int w_var IInt ) ;
+      [%expect
+        {|
+        Formula:
+          conditions: (empty)
+          phi: var_eqs: y=v6 ∧ z=v7 ∧ w=v8
+               && linear_eqs: x = w-3 ∧ y = w-2 ∧ z = w-1
+               && term_eqs: [w-3]=x∧[w-2]=y∧[w-1]=z
+               && atoms: {is_int(w, int) = 1}∧{is_int([w-3], int) = 1}∧{is_int([w-2], int) = 1}
+                         ∧{is_int([w-1], int) = 1}
+        Result: changed
+          conditions: (empty) phi: atoms: {is_int(x, int) = 1}∧{is_int([x+3], int) = 1}
+        |}]
+
+
+    (* the condition [z≠0] stays because [w=x+z] ties [z] to [x]: [w] stays too, or callers would
+       discard the condition *)
+    let%expect_test _ =
+      simplify ~keep:[x_var] (w = x + z && z <>. i 0) ;
+      [%expect
+        {|
+        Formula:
+          conditions: {z ≠ 0}
+          phi: var_eqs: w=v6
+               && linear_eqs: x = -z+w
+               && term_eqs: [-z+w]=x
+               && intervals: z≠0
+               && atoms: {z ≠ 0}
+        Result: changed
+          conditions: {z ≠ 0} phi: term_eqs: [-z+w]=x && atoms: {z ≠ 0}
         |}]
   end )
 
