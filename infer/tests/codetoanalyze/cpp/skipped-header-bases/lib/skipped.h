@@ -21,3 +21,20 @@ struct Impl : Header {
 struct Holder {
   Impl impl;
 };
+
+struct Leaf;
+
+// A base whose own method names a record derived from it, as a visitor's methods do.
+struct Visitor {
+  int* node;
+  int count;
+  int visit(Leaf& leaf);
+};
+
+struct Leaf : Visitor {
+  int key;
+};
+
+struct LeafHolder {
+  Leaf leaf;
+};

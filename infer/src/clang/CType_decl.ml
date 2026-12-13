@@ -447,6 +447,19 @@ let get_record_definition decl =
       decl
 
 
+(** whether the type of the record that [decl] declares is already cached: [add_record] caches it
+    before building the record's fields and methods, and adds the record to the tenv only after *)
+let is_record_type_cached decl =
+  let open Clang_ast_t in
+  match get_record_definition decl with
+  | RecordDecl (_, _, type_ptr, _, _, _, _)
+  | CXXRecordDecl (_, _, type_ptr, _, _, _, _, _)
+  | ClassTemplateSpecializationDecl (_, _, type_ptr, _, _, _, _, _, _, _, _) ->
+      Clang_ast_extend.TypePointerMap.mem type_ptr !CFrontend_config.sil_types_map
+  | _ ->
+      false
+
+
 let mk_objc_method class_typename method_name method_kind parameters =
   Procname.ObjC_Cpp
     (Procname.ObjC_Cpp.make class_typename method_name method_kind Typ.NoTemplate parameters)
@@ -985,10 +998,15 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           sil_typename
         |> ignore ;
         CAst_utils.update_sil_types_map type_ptr sil_desc ;
-        (* the fields of the bases are listed above under the bases' names: add the bases too,
-           which a header not translated adds otherwise only when a translated type names them *)
+        (* [fields] lists the fields of the bases under the bases' names and [supers] names the bases,
+           but neither adds their records: a base defined in a header whose declarations are not
+           translated would otherwise reach the tenv only if some translated code names its type. A
+           base whose type is cached is in the tenv already, or is being built further up and is
+           added there; building it again would redo the work of its methods for every class that
+           derives from it. *)
         List.iter (get_superclass_decls definition_decl) ~f:(fun base_decl ->
-            ignore (get_record_declaration_type tenv base_decl) ) ;
+            if not (is_record_type_cached base_decl) then
+              ignore (get_record_declaration_type tenv base_decl) ) ;
         sil_desc )
       else (
         (* There is no definition for that struct in whole translation unit.
