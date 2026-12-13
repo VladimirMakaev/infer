@@ -255,6 +255,8 @@ type t =
       ; has_no_move_operations: bool
       ; move_copies: bool
             (** the type's own move operation was found to copy, so [std::move] saves nothing *)
+      ; copies_source_class: bool
+            (** the copy creates an object of the source's own class, not of a base class of it *)
       ; in_conditional_arm: bool }
 [@@deriving compare, equal, yojson_of]
 
@@ -349,6 +351,7 @@ let pp fmt diagnostic =
       ; from
       ; location_instantiated
       ; has_no_move_operations
+      ; copies_source_class
       ; in_conditional_arm } ->
       F.fprintf fmt
         "UnnecessaryCopy {@[copied_into=%a;@;\
@@ -356,7 +359,7 @@ let pp fmt diagnostic =
          source_opt=%a;@;\
          location:%a;@;\
          copied_location:%a@;\
-         from=%a;loc_instantiated=%a;has_no_move_operations=%b;in_conditional_arm=%b@]}"
+         from=%a;loc_instantiated=%a;has_no_move_operations=%b;copies_source_class=%b;in_conditional_arm=%b@]}"
         PulseAttribute.CopiedInto.pp copied_into
         (Pp.option (Typ.pp_full Pp.text))
         source_typ
@@ -368,7 +371,7 @@ let pp fmt diagnostic =
           | Some (callee, location) ->
               F.fprintf fmt "%a,%a" Procname.pp callee Location.pp location )
         copied_location PulseAttribute.CopyOrigin.pp from (Pp.option Location.pp)
-        location_instantiated has_no_move_operations in_conditional_arm
+        location_instantiated has_no_move_operations copies_source_class in_conditional_arm
 
 
 let get_location = function
@@ -521,6 +524,33 @@ let is_from_std_move (base, _) =
   | ReturnValue (Model pname) ->
       String.is_prefix pname ~prefix:"std::move"
   | ReturnValue (SkippedUnknownCall _) | PVar _ | Block _ ->
+      false
+
+
+(** the one-argument [std::move], not another function whose name starts with it *)
+let is_unary_std_move (pname : Procname.t) =
+  match pname with
+  | C {c_name} -> (
+    match QualifiedCppName.to_rev_list c_name with
+    | [fname; "std"] ->
+        String.equal "move" (String.lsplit2 fname ~on:'<' |> Option.value_map ~default:fname ~f:fst)
+        && Int.equal 1 (List.length (Attributes.load_formal_types pname))
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(** Whether the copied object is the result of [std::move] itself. Through a member or a pointer of
+    that result the object reached can be an lvalue (a reference member, a pointee), which is copied
+    whatever move operations its type has. *)
+let is_std_move_result (base, rev_accesses) =
+  List.is_empty rev_accesses
+  &&
+  match (base : DecompilerExpr.base) with
+  | ReturnValue (Call pname | ModelName pname | SkippedKnownCall (pname, _)) ->
+      is_unary_std_move pname
+  | ReturnValue (Model _ | SkippedUnknownCall _) | PVar _ | Block _ ->
       false
 
 
@@ -1047,6 +1077,7 @@ let get_message_and_suggestion ?tenv diagnostic =
       ; copied_location= None
       ; from
       ; has_no_move_operations
+      ; copies_source_class
       ; in_conditional_arm } -> (
       let open PulseAttribute in
       let is_from_const = is_from_const source_typ in
@@ -1104,6 +1135,26 @@ let get_message_and_suggestion ?tenv diagnostic =
         | IntoField _ | IntoVar _ ->
             no_move
       in
+      (* [std::move] is written and the copied class has no move operations. The remedy is stated
+         conditionally: the frontend drops a cast to an lvalue reference, so [std::move] seen here
+         may still reach the copy as an lvalue, and then adding move operations would not help. *)
+      let get_suggestion_msg_moved_no_move ({desc} as typ : Typ.t) =
+        let typ = match desc with Tptr (typ, _) -> typ | _ -> typ in
+        let moved_no_move =
+          F.asprintf
+            "Even though `std::move` is called, `%a` is still copied: it has no move operations, \
+             so if the moved value reaches this copy as a non-const rvalue, adding move operations \
+             to `%a` would avoid the copy"
+            (Typ.pp_full Pp.text) typ (Typ.pp_full Pp.text) typ
+        in
+        match (copied_into : PulseAttribute.CopiedInto.t) with
+        | IntoIntermediate _ ->
+            moved_no_move
+            ^ "; if it is copied only to be passed by value, changing the callee's parameter type \
+               to `const &` would avoid the copy too"
+        | IntoField _ | IntoVar _ ->
+            moved_no_move
+      in
       let suppression_msg =
         "If this copy was intentional, call `folly::copy` to make it explicit and hence suppress \
          the warning"
@@ -1129,6 +1180,13 @@ let get_message_and_suggestion ?tenv diagnostic =
             | Some typ
               when has_no_move_operations && not (Option.exists ~f:is_from_std_move source_opt) ->
                 get_suggestion_msg_no_move typ
+            | Some typ
+              when has_no_move_operations && copies_source_class && (not is_from_const)
+                   && Option.exists ~f:is_std_move_result source_opt ->
+                (* moving from a [const] copies whatever the type declares, so that case keeps its
+                   own reason; a slice copies with the base's copy operation, so the source's type
+                   is not the one to name *)
+                get_suggestion_msg_moved_no_move typ
             | _ ->
                 get_suggestion_msg_move copied_into source_opt ) )
       in
