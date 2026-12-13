@@ -24,3 +24,25 @@ let dispatch : (unit, Tenv.t -> bool, unit) ProcnameDispatcher.TypName.dispatche
 
 let is_known_cheap_copy tenv typ_name =
   Option.value_map (dispatch () typ_name) ~default:false ~f:(fun f -> f tenv)
+
+
+let are_small_types typs tenv = List.for_all typs ~f:(fun typ -> is_small_type typ tenv)
+
+let tuple_dispatch : (unit, Tenv.t -> bool, unit) ProcnameDispatcher.TypName.dispatcher =
+  let open ProcnameDispatcher.TypName in
+  make_dispatcher [-"std" &:: "tuple" < capt_all_typs >--> are_small_types]
+
+
+let is_cheap_tuple tenv typ_name =
+  Option.value_map (tuple_dispatch () typ_name) ~default:false ~f:(fun f -> f tenv)
+
+
+let optional_payload : (unit, Typ.t, unit) ProcnameDispatcher.TypName.dispatcher =
+  let open ProcnameDispatcher.TypName in
+  make_dispatcher
+    [ -"boost" &:: "optional" < capt_typ >--> Fn.id
+    ; -"folly" &:: "Optional" < capt_typ >--> Fn.id
+    ; -"std" &:: "optional" < capt_typ >--> Fn.id ]
+
+
+let get_optional_payload typ_name = optional_payload () typ_name
