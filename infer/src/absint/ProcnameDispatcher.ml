@@ -311,6 +311,9 @@ module type Common = sig
   val capt_int : (Int64.t -> 'f, 'f, accept_more) template_arg
   (** Captures an int *)
 
+  val capt_all_typs : (Typ.t list -> 'f, 'f, end_of_list) template_arg
+  (** Captures all the remaining template arguments, which must all be types *)
+
   val ( ~- ) : string -> ('context, 'f, 'f, 'arg_payload) name_matcher
   (** Starts a path with a name *)
 
@@ -397,6 +400,22 @@ module Common = struct
   let capt_int : (Int64.t -> 'f, 'f, accept_more) template_arg =
     let eat_template_arg (f, template_args) =
       match template_args with Typ.TInt i :: rest -> Some (f i, rest) | _ -> None
+    in
+    {eat_template_arg}
+
+
+  (** Captures all the remaining template arguments, which must all be types *)
+  let capt_all_typs : (Typ.t list -> 'f, 'f, end_of_list) template_arg =
+    let eat_template_arg (f, template_args) =
+      let rec capture rev_typs = function
+        | [] ->
+            Some (f (List.rev rev_typs), [])
+        | Typ.TType ty :: rest ->
+            capture (ty :: rev_typs) rest
+        | _ :: _ ->
+            None
+      in
+      capture [] template_args
     in
     {eat_template_arg}
 

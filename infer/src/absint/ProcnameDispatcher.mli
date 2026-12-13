@@ -58,6 +58,9 @@ module type Common = sig
   val capt_int : (Int64.t -> 'f, 'f, accept_more) template_arg
   (** Captures an int *)
 
+  val capt_all_typs : (Typ.t list -> 'f, 'f, end_of_list) template_arg
+  (** Captures all the remaining template arguments, which must all be types *)
+
   val ( ~- ) : string -> ('context, 'f, 'f, 'arg_payload) name_matcher
   (** Starts a path with a name *)
 
