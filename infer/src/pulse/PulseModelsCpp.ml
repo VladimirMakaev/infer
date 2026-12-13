@@ -2893,6 +2893,76 @@ module Vector = struct
       astate
 
 
+  (* The fields of a class whose copies the models can follow exactly: no base classes, and only
+     integers, floats and [std::string]s, whose copies and moves the string models track. *)
+  let string_record_fields tenv class_name =
+    let standard_name expected name =
+      String.is_prefix (QualifiedCppName.to_qual_string name) ~prefix:"std::"
+      && Option.exists (QualifiedCppName.extract_last name) ~f:(fun (last, _) ->
+          String.equal
+            (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
+            expected )
+    in
+    let char_template expected = function
+      | {Typ.desc= Tstruct (CppClass {name; template_spec_info= Template {args= [TType char]}})} ->
+          Typ.equal char StdTyp.char && standard_name expected name
+      | _ ->
+          false
+    in
+    let supported_field ({Struct.typ} : Struct.field) =
+      match typ.Typ.desc with
+      | Tint _ | Tfloat _ ->
+          true
+      | Tstruct
+          (CppClass
+             {name; template_spec_info= Template {args= [TType char; TType traits; TType alloc]}} )
+        ->
+          standard_name "basic_string" name && Typ.equal char StdTyp.char
+          && char_template "char_traits" traits
+          && char_template "allocator" alloc
+      | _ ->
+          false
+    in
+    match Tenv.lookup tenv class_name with
+    | Some {Struct.supers= []; fields} when List.for_all fields ~f:supported_field ->
+        Some fields
+    | _ ->
+        None
+
+
+  (* The standard defines the copy and move constructors of [std::pair] as defaulted: they copy or
+     move [first] and [second] and do nothing else. libc++ declares them [= default], which is not
+     implicit, and they are not even translated when only library code calls them, so such a pair
+     is built member by member rather than by running them. A libc++ pair whose members are all
+     assignable is not trivially copyable (its assignment operators are user-provided), so
+     [std::pair<int, int>] is built this way too; a pair of scalars with a const member, such as
+     [std::pair<const int, int>], is trivially copyable and never gets here. *)
+  let memberwise_pair_fields =
+    let open ProcnameDispatcher.TypName in
+    let pair = make_dispatcher [-"std" &:: "pair" &::.*--> ()] in
+    fun tenv class_name ->
+      if Option.is_some (pair () class_name) then string_record_fields tenv class_name else None
+
+
+  (* What a defaulted copy or move constructor does to each member: a string goes through the
+     string model's copy, and a move leaves the source string's contents unknown as the string
+     model's move constructor does; a scalar is copied. *)
+  let construct_memberwise ~desc ~move (fields : Struct.field list) ~dst ~src : model =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc
+    @@ fun () ->
+    list_iter fields ~f:(fun ({Struct.name; typ} : Struct.field) ->
+        let* dst_member = access NoAccess dst (FieldAccess name) in
+        let* src_member = access NoAccess src (FieldAccess name) in
+        match typ.Typ.desc with
+        | Tstruct _ ->
+            BasicString.copy_constructor_dsl dst_member src_member
+            @@> if move then BasicString.unknown_contents src_member else ret ()
+        | _ ->
+            let* value = load src_member in
+            store ~ref:dst_member value )
+
+
   (* Build the new element by running its real C++ constructor on a fresh cell and hanging that
      cell off the array, instead of storing an argument as if it were already the element.
      [read_pushed_value] ties an argument to the new element only when both are scalars -- its own
@@ -2973,44 +3043,36 @@ module Vector = struct
              user constructors, bases or members may run exception-handling code that the
              existing scalar fallback deliberately does not execute. *)
           has_standard_allocator callee_procname
-          &&
-          let standard_name expected name =
-            String.is_prefix (QualifiedCppName.to_qual_string name) ~prefix:"std::"
-            && Option.exists (QualifiedCppName.extract_last name) ~f:(fun (last, _) ->
-                String.equal
-                  (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
-                  expected )
-          in
-          let char_template expected = function
-            | { Typ.desc=
-                  Tstruct (CppClass {name; template_spec_info= Template {args= [TType char]}}) } ->
-                Typ.equal char StdTyp.char && standard_name expected name
-            | _ ->
-                false
-          in
-          let supported_field ({Struct.typ} : Struct.field) =
-            match typ.Typ.desc with
-            | Tint _ | Tfloat _ ->
-                true
-            | Tstruct
-                (CppClass
-                   { name
-                   ; template_spec_info= Template {args= [TType char; TType traits; TType alloc]} }
-                  ) ->
-                standard_name "basic_string" name && Typ.equal char StdTyp.char
-                && char_template "char_traits" traits
-                && char_template "allocator" alloc
-            | _ ->
-                false
-          in
-          Option.exists constructor ~f:(fun constructor ->
+          && Option.exists constructor ~f:(fun constructor ->
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
                   attrs.is_defined && attrs.is_cpp_implicit
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
-          && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
-              List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
+          && Option.is_some (string_record_fields tenv class_name)
         in
-        if not supported then fallback model_data astate non_disj
+        (* a [std::pair] copied or moved in from its own type, when its constructor cannot be run *)
+        let memberwise =
+          if supported || not (has_standard_allocator callee_procname) then None
+          else
+            match (args, constructor) with
+            | [arg], Some constructor -> (
+              match IRAttributes.load constructor with
+              | Some {ProcAttributes.is_cpp_copy_ctor; is_cpp_move_ctor}
+                when is_cpp_copy_ctor || is_cpp_move_ctor ->
+                  memberwise_pair_fields tenv class_name
+                  |> Option.map ~f:(fun fields -> (arg, fields, is_cpp_move_ctor))
+              | _ ->
+                  None )
+            | _ ->
+                None
+        in
+        if Option.is_some memberwise then
+          let arg, fields, move = Option.value_exn memberwise in
+          let ( let<**> ) x f = bind_sat_result non_disj x f in
+          let<**> astate, dst = Basic.alloc_value_address typ ~desc model_data astate in
+          construct_memberwise ~desc ~move fields ~dst ~src:arg.FuncArg.arg_payload model_data
+            astate non_disj
+          |> continue_with (place_in_vector dst)
+        else if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then
           (* The element's class is not in the tenv. For libstdc++ that is the normal state of
              affairs rather than an anomaly: captures routinely skip its headers. Pulse does model
@@ -3700,11 +3762,15 @@ let preserves_string_proofs tenv callee =
                   && Option.exists (Tenv.find_cpp_destructor tenv name) ~f:(fun destructor ->
                       Option.exists (IRAttributes.load destructor)
                         ~f:(fun (attrs : ProcAttributes.t) -> attrs.is_cpp_implicit ) )
-                  && List.for_all (Tenv.find_cpp_constructor tenv name) ~f:(fun constructor ->
-                      Option.for_all (IRAttributes.load constructor)
-                        ~f:(fun (attrs : ProcAttributes.t) ->
-                          (not (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor))
-                          || attrs.is_cpp_implicit ) ) )
+                  (* a pair is built member by member by [Vector.construct_element_in_place]; this
+                     does not check that the push finds the pair's copy and move constructors in
+                     the tenv, which libc++ always declares when the push is captured *)
+                  && ( Option.is_some (Vector.memberwise_pair_fields tenv name)
+                     || List.for_all (Tenv.find_cpp_constructor tenv name) ~f:(fun constructor ->
+                         Option.for_all (IRAttributes.load constructor)
+                           ~f:(fun (attrs : ProcAttributes.t) ->
+                             (not (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor))
+                             || attrs.is_cpp_implicit ) ) ) )
               && List.mem ["push_back"; "reserve"] method_name ~equal:String.equal
           | _ ->
               false )
