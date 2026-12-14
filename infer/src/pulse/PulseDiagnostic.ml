@@ -1032,10 +1032,15 @@ let get_message_and_suggestion ?tenv diagnostic =
   | UninitMethod {callee} ->
       F.asprintf "The method %a is uninitialized." Procname.pp callee |> no_suggestion
   | UnnecessaryCopy {copied_into; copied_location= Some (callee, {file; line})} ->
+      (* Reported at the call: name the call and keep where it makes the copy. What gets copied is
+         not always a member (a reference parameter's referent is too), so the text does not say
+         what it is. The trailing space separates the suggestion when [Localise.pp_error_desc]
+         joins the two, as in the debug HTML. *)
       let open PulseAttribute in
       ( F.asprintf
-          "the return value `%a` is not modified after it is copied in the callee `%a` at `%a:%d`. "
-          CopiedInto.pp copied_into Procname.describe callee SourceFile.pp file line
+          "`%a` returns a copy made at `%a:%d`, and `%a` is not modified after it is initialized \
+           with that copy. "
+          Procname.describe callee SourceFile.pp file line CopiedInto.pp copied_into
       , Some
           (F.asprintf "Either change the return type of `%a` or revise the function body."
              Procname.describe callee ) )

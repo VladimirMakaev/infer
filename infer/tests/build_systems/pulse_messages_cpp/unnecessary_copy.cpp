@@ -160,3 +160,25 @@ void copy_from_local_bad() {
   A y = x;
   read_a(y);
 }
+
+class Record {
+  std::string name_;
+
+ public:
+  std::string name_by_value() const { return name_; }
+  const std::string& name() const { return name_; }
+  std::string make_label() const { return std::string("label"); }
+};
+
+// the callee hands back a copy of a member: the message names the call
+void getter_returns_copy_of_member_bad(const Record& r) {
+  std::string s = r.name_by_value();
+}
+
+// the copy is made at the call, not in the callee: an ordinary unnecessary copy
+void copy_made_at_the_call_bad(const Record& r) { std::string s = r.name(); }
+
+// the callee builds its result instead of copying one: no copy is returned
+void callee_builds_result_ok(const Record& r) {
+  std::string s = r.make_label();
+}
