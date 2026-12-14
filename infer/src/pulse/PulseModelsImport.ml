@@ -405,44 +405,51 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
-  let free_or_delete operation invalidation
+  let free_or_delete_non_null operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
     let ((deleted_addr, deleted_hist) as deleted_access) =
       ValueOrigin.addr_hist deleted_access_path
     in
+    let addrs_to_invalidate =
+      AbductiveDomain.reachable_addresses_from
+        ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+        (Seq.return deleted_addr) astate `Post
+    in
+    let ( let<**> ) x f = bind_sat_result non_disj x f in
+    let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
+    let<**> astate =
+      Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+    in
+    let astates, non_disj =
+      match operation with
+      | `Free ->
+          (ok_continue astate, non_disj)
+      | `Delete ->
+          call_destructor deleted_arg model_data astate non_disj
+    in
+    ( List.concat_map astates ~f:(fun exec_state_result ->
+          let<*> exec_state = exec_state_result in
+          match exec_state with
+          | ContinueProgram astate ->
+              AbstractValue.Set.fold
+                (fun addr astate ->
+                  PulseOperations.invalidate path UntraceableAccess location invalidation
+                    (addr, deleted_hist) astate )
+                addrs_to_invalidate astate
+              |> ok_continue
+          | ExceptionRaised _ | Stopped _ ->
+              [Ok exec_state] )
+    , non_disj )
+
+
+  let free_or_delete operation invalidation
+      ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
+   fun model_data astate non_disj ->
+    let deleted_addr, _ = ValueOrigin.addr_hist deleted_access_path in
     (* NOTE: freeing 0 is a no-op so we introduce a case split *)
     let astates_alloc, non_disj =
-      let addrs_to_invalidate =
-        AbductiveDomain.reachable_addresses_from
-          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-          (Seq.return deleted_addr) astate `Post
-      in
-      let ( let<**> ) x f = bind_sat_result non_disj x f in
-      let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
-      let<**> astate =
-        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
-      in
-      let astates, non_disj =
-        match operation with
-        | `Free ->
-            (ok_continue astate, non_disj)
-        | `Delete ->
-            call_destructor deleted_arg model_data astate non_disj
-      in
-      ( List.concat_map astates ~f:(fun exec_state_result ->
-            let<*> exec_state = exec_state_result in
-            match exec_state with
-            | ContinueProgram astate ->
-                AbstractValue.Set.fold
-                  (fun addr astate ->
-                    PulseOperations.invalidate path UntraceableAccess location invalidation
-                      (addr, deleted_hist) astate )
-                  addrs_to_invalidate astate
-                |> ok_continue
-            | ExceptionRaised _ | Stopped _ ->
-                [Ok exec_state] )
-      , non_disj )
+      free_or_delete_non_null operation invalidation deleted_arg model_data astate non_disj
     in
     let astate_zero =
       PulseArithmetic.prune_eq_zero deleted_addr astate

@@ -157,6 +157,11 @@ module Basic : sig
 
   val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
 
+  val free_or_delete_non_null :
+    [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  (** the case of [free_or_delete] where the address is not null, for an object that cannot be at
+      address 0, e.g. an element in the storage of a container *)
+
   val begin_cpp_lifetime_in_storage : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
 
   val alloc_not_null :
