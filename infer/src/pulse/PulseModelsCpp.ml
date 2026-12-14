@@ -1567,6 +1567,39 @@ module InitializerList = struct
     binop PlusPI first size >>= assign_ret
 end
 
+(** narrow probe: [std::data] of a non-empty [std::array] with an identified layout is its element
+    array; everything else keeps the unknown call *)
+module StdArrayData = struct
+  let elements tenv (typ : Typ.t) =
+    let object_typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+    match object_typ.desc with
+    | Tstruct (CppClass {template_spec_info= Template {args= [_; TInt n]}} as name)
+      when Int64.(n > 0L) -> (
+      match Tenv.lookup tenv name with
+      | Some {Struct.fields= [{Struct.name= field; typ= {desc= Tarray {length= Some length}}}]}
+        when IntLit.eq length (IntLit.of_int64 n)
+             && List.mem
+                  ["__elems_"; "_M_elems"; "_Elems"]
+                  (Fieldname.get_field_name field) ~equal:String.equal ->
+          Some field
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  let data ({FuncArg.arg_payload= x; typ} as arg : PulseModelsDSL.aval FuncArg.t) : model =
+   fun ({analysis_data= {tenv}} as model_data) astate non_disj ->
+    match elements tenv typ with
+    | Some field ->
+        PulseModelsDSL.Syntax.(
+          start_named_model "std::data()"
+          @@ fun () -> access NoAccess x (FieldAccess field) >>= assign_ret )
+          model_data astate non_disj
+    | None ->
+        lift_model (Basic.skipped_known_call [arg]) model_data astate non_disj
+end
+
 (** [std::error_code] carries a category and a message that the analysis has no use for, and an
     integer value that it does: the boolean conversion is exactly "the value is not zero", which is
     how a caller's status check relates to the branch its callee took. Only the value is modelled;
@@ -6060,6 +6093,7 @@ let simple_matchers =
     ; -"std" &:: "end"
       $ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
       $--> InitializerList.end_ ~desc:"std::end(std::initializer_list)"
+    ; -"std" &:: "data" $ capt_arg_of_typ (-"std" &:: "array") $--> StdArrayData.data
     ; -"std" &:: "distance" $ capt_arg $+ capt_arg
       $--> ForwardIterator.distance ~desc:"std::distance"
       |> with_non_disj
