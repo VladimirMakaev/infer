@@ -1,0 +1,1 @@
+codetoanalyze/c/capture-merge-previous-format/merged.c, merged_deref_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
