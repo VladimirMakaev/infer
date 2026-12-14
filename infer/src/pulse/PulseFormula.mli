@@ -182,7 +182,7 @@ val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a
     call depth of at least [depth] (see [is_manifest]) *)
 
-val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
+val is_manifest : is_allocated:(Var.t -> bool) -> is_global_state:(Var.t -> bool) -> t -> bool
 (** Some types or errors detected by Pulse require that the state be *manifest*, which corresponds
     to the fact that the error can happen in *any reasonable* calling context (see below). If not,
     the error is flagged as *latent* and not reported until it becomes manifest.
@@ -207,6 +207,10 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
     bug under these conditions. This is different from conditions arising from tests in callees,
     which may be written more defensively than the current function. (NOTE: this doesn't apply to
     Erlang)
+
+    Facts [x≠0] where [x] is global state (satisfies [is_global_state]) are ignored too: callers do
+    not pass that state in, so no calling context would ever decide them, and global state being set
+    is the expected case. Other conditions on global state still make a path latent.
 
     Some equalities might be represented implicitly in the precondition, see the documentation of
     {!PulseArithmetic.is_manifest}. *)

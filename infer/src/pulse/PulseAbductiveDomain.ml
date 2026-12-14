@@ -3119,6 +3119,25 @@ module Summary = struct
         Option.exists (Var.get_pvar var) ~f
         && reads_cell AbstractValue.Set.empty (ValueOrigin.value vo) )
       stack
+
+
+  let get_global_only_pre_values astate =
+    let {BaseDomain.stack; heap} = (astate.pre :> BaseDomain.t) in
+    let rec reach seen addr =
+      if AbstractValue.Set.mem addr seen then seen
+      else
+        let seen = AbstractValue.Set.add addr seen in
+        Option.fold (RawMemory.find_opt addr heap) ~init:seen ~f:(fun seen edges ->
+            RawMemory.Edges.fold edges ~init:seen ~f:(fun seen (_access, (addr, _)) ->
+                reach seen addr ) )
+    in
+    let reachable_from_roots ~global =
+      RawStack.fold
+        (fun var vo seen ->
+          if Bool.equal (Var.is_global var) global then reach seen (ValueOrigin.value vo) else seen )
+        stack AbstractValue.Set.empty
+    in
+    AbstractValue.Set.diff (reachable_from_roots ~global:true) (reachable_from_roots ~global:false)
 end
 
 module Topl = struct
