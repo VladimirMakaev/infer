@@ -1567,6 +1567,88 @@ module InitializerList = struct
     binop PlusPI first size >>= assign_ret
 end
 
+(** [std::data(x)] is the array itself for a C array, [il.begin()] for a [std::initializer_list] and
+    the element array of a [std::array]. Left unknown, the call hides the element values read
+    through the pointer it returns. Other containers keep the unknown call: which [data()] the
+    compiler picks (name hiding, cv-qualifiers, virtual dispatch) is not known here. *)
+module StdData = struct
+  let desc = "std::data()"
+
+  let is_std_array =
+    let dispatch : (unit, bool, unit) ProcnameDispatcher.TypName.dispatcher =
+      let open ProcnameDispatcher.TypName in
+      make_dispatcher [-"std" &:: "array" &--> true]
+    in
+    fun (name : Typ.Name.t) ->
+      match name with CppClass _ -> Option.value (dispatch () name) ~default:false | _ -> false
+
+
+  (** The element array of a [std::array<T, N>] with [N > 0] in the layouts of libc++ ([__elems_]),
+      libstdc++ ([_M_elems]) and the Microsoft library ([_Elems]): the one member, of type [T[N]].
+      Its [data()] is a header body that is not translated, so it is not called. [N = 0] (where
+      [data()] is unspecified) and any other layout are [None]. *)
+  let std_array_elements tenv (name : Typ.Name.t) =
+    let open IOption.Let_syntax in
+    let* n =
+      match name with
+      | CppClass {template_spec_info= Template {args= [_; TInt n]}}
+        when Int64.(n > 0L) && is_std_array name ->
+          Some n
+      | _ ->
+          None
+    in
+    let* {Struct.fields} = Tenv.lookup tenv name in
+    match fields with
+    | [{Struct.name= field; typ= {desc= Tarray {length= Some length}}}]
+      when IntLit.eq length (IntLit.of_int64 n)
+           && List.mem
+                ["__elems_"; "_M_elems"; "_Elems"]
+                (Fieldname.get_field_name field) ~equal:String.equal ->
+        Some field
+    | _ ->
+        None
+
+
+  (** the element array of the [std::array] that [typ] is or points to, if its layout is known *)
+  let elements_field tenv (typ : Typ.t) =
+    let object_typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+    match object_typ.desc with Tstruct name -> std_array_elements tenv name | _ -> None
+
+
+  let data ({FuncArg.arg_payload; typ} as arg : ValueOrigin.t FuncArg.t) : model =
+   fun ({analysis_data= {tenv}} as model_data) astate non_disj ->
+    let open PulseModelsDSL.Syntax in
+    let x = ValueOrigin.addr_hist arg_payload in
+    let object_typ =
+      (* the parameter is a reference to the object, except for [std::initializer_list] *)
+      match typ.Typ.desc with
+      | Tptr (pointee, _) ->
+          pointee
+      | _ ->
+          typ
+    in
+    match object_typ.Typ.desc with
+    | Tarray _ ->
+        ( start_named_model desc
+        @@ fun () ->
+        let* hist = add_model_call (snd x) in
+        assign_ret (fst x, hist) )
+          model_data astate non_disj
+    | Tstruct _ when InitializerList.is_type object_typ ->
+        InitializerList.begin_ ~desc:"std::data(std::initializer_list)" x model_data astate non_disj
+    | _ -> (
+      match elements_field tenv typ with
+      | Some elements ->
+          ( start_named_model desc
+          @@ fun () -> access NoAccess x (FieldAccess elements) >>= assign_ret )
+            model_data astate non_disj
+      | None ->
+          lift_model
+            (PulseModelsImport.Basic.skipped_known_call
+               [FuncArg.map_payload arg ~f:ValueOrigin.addr_hist] )
+            model_data astate non_disj )
+end
+
 (** [std::error_code] carries a category and a message that the analysis has no use for, and an
     integer value that it does: the boolean conversion is exactly "the value is not zero", which is
     how a caller's status check relates to the branch its callee took. Only the value is modelled;
@@ -3855,7 +3937,16 @@ module Span = struct
           static_extent callee_procname
     in
     let* size = extent_size extent in
-    set_view this ~array:arr.arg_payload ~size
+    (* a [std::array] views its element array, the storage [std::data] and its initializer use *)
+    let* {analysis_data= {tenv}} = get_data in
+    let* array =
+      match StdData.elements_field tenv arr.typ with
+      | Some elements ->
+          access NoAccess arr.arg_payload (FieldAccess elements)
+      | None ->
+          ret arr.arg_payload
+    in
+    set_view this ~array ~size
 
 
   let data ~desc this : model =
@@ -5203,7 +5294,8 @@ let nullable_model args : model =
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array
+  ; -"std" &:: "data" $ capt_arg $--> StdData.data ]
 
 
 let map_matchers =

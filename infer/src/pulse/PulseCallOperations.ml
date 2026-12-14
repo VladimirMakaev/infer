@@ -316,6 +316,8 @@ let matches_iter =
     ; "__gnu_cxx::__normal_iterator" ]
 
 
+let std_array = QualifiedCppName.Match.of_fuzzy_qual_names ["std::array"]
+
 module GlobalForStats = struct
   type t = {node_is_not_stuck: bool; one_call_is_stuck: bool}
 
@@ -397,6 +399,19 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       | [] ->
           false )
   in
+  (* whether the result may point into an argument: a pointer or reference, or an object returned
+     through the return parameter (an iterator), or unknown when the formals are *)
+  let may_return_alias =
+    lazy
+      ( Typ.is_pointer (snd ret)
+      ||
+      match formals_opt with
+      | Some formals ->
+          List.last formals
+          |> Option.exists ~f:(fun (pvar, _) -> Mangled.is_return_param (Pvar.get_name pvar))
+      | None ->
+          Typ.is_void (snd ret) )
+  in
   let should_havoc ~index actual_typ formal_typ_opt =
     match actual_typ.Typ.desc with
     | _ when not Config.pulse_havoc_arguments ->
@@ -412,6 +427,12 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         `DoNotHavoc
     | Tptr _ when not (is_ptr_to_const formal_typ_opt) ->
         AbductiveDomain.should_havoc_if_unknown ()
+    | Tptr ({desc= Tstruct (CppClass {name})}, _)
+      when QualifiedCppName.Match.match_qualifiers std_array name && Lazy.force may_return_alias ->
+        (* [data()], [front()], [operator[]] or [std::get] on a const [std::array] return an alias
+           into its elements, and these can still be written through it: a [mutable] member, or a
+           cast. Forget what is known of the elements; models read them, e.g. [std::data]. *)
+        `ShouldForgetContents
     (* Everything below was [`DoNotHavoc] and stays un-havoc'd; the only thing that changes is who
        is left owning what the argument reaches. *)
     | (Tstruct (CppClass _) | Tptr ({desc= Tstruct (CppClass _)}, _))
@@ -532,6 +553,11 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                      is immutable, i.e. cannot be modified. *)
                   acc
                 else AddressAttributes.add_all reachable_actual written_attrs acc )
+    | `ShouldForgetContents ->
+        (* the havoc of [`ShouldHavoc] without its [WrittenTo]: the argument itself is const and
+           not written by the call *)
+        AbductiveDomain.apply_unknown_effect hist actual astate
+        |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
     | `DoNotHavoc ->
         astate
     | `ShouldOnlyHavocResources ->
