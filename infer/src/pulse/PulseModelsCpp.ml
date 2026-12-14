@@ -1906,6 +1906,34 @@ module Vector = struct
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
+  (* An element lives in the storage of its vector, so its address is not null: destroying it is
+     the non-null case of [delete] only. Forking the null case as well, as [free_or_delete] does
+     for [delete p], equated the address with every other zero of the callee, e.g. with an
+     argument the callee tested against null, so a caller passing null there had its null taken
+     for an element that the callee dereferenced. *)
+  let destroy_element typ element : model =
+   fun model_data astate non_disj ->
+    if PulseArithmetic.is_known_zero astate (fst element) then (Basic.ok_continue astate, non_disj)
+    else
+      let arg =
+        { FuncArg.arg_payload= ValueOrigin.unknown element
+        ; typ= Typ.mk (Tptr (typ, Pk_pointer))
+        ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+      in
+      Basic.free_or_delete_non_null `Delete CppDelete arg model_data astate non_disj
+
+
+  (* A slot of the backing array at a constant index can be in the state although no element is
+     there: [begin()] materializes slot 0 of a vector of unknown size, which may be empty, and a
+     slot past the size of a non-empty vector holds nothing either. The elements are destroyed from
+     the back, as libc++ does, so the outcomes are, for each slot, the states where it is the last
+     element, every slot above it being past the end ([size <= index] of the slot above), which
+     then destroy it and every slot below it; plus the state where every slot is past the end,
+     which continues as is. An element that the program reached into is there, so no slot at or
+     below it is past the end. The continuations are capped at every slot, as one destructor can
+     fork. A slot that the state proves past the end is not destroyed; otherwise the destruction
+     does not record [index < size]: a test that the program did not make would turn every later
+     finding latent in the callers that do not know the size. *)
   let dispose_elements vector : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
@@ -1919,38 +1947,84 @@ module Vector = struct
           let<*> astate, array =
             GenericArrayBackedCollection.eval path Read location vector astate
           in
-          let elements =
-            Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements (access, element) ->
+          let known_size = PulseArithmetic.as_constant_q astate size in
+          let slots =
+            Memory.fold_edges (fst array) astate ~init:[] ~f:(fun slots (access, element) ->
                 match (access : Access.t) with
                 | ArrayAccess (_, index) -> (
                   match PulseArithmetic.as_constant_q astate index with
-                  | Some index
-                    when Q.compare index Q.zero >= 0
-                         && Option.value_map (PulseArithmetic.as_constant_q astate size)
-                              ~default:true ~f:(fun size -> Q.compare index size < 0 ) ->
-                      element :: elements
+                  | Some position
+                    when Q.compare position Q.zero >= 0
+                         && Option.value_map known_size ~default:true ~f:(fun size ->
+                             Q.compare position size < 0 ) ->
+                      (position, index, element) :: slots
                   | _ ->
-                      elements )
+                      slots )
                 | _ ->
-                    elements )
-            |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> AbstractValue.compare a b)
+                    slots )
+            |> List.sort ~compare:(fun (position1, _, _) (position2, _, _) ->
+                Q.compare position2 position1 )
+            |> List.fold ~init:(AbstractValue.Set.empty, [])
+                 ~f:(fun (seen, slots) ((_, _, (element, _)) as slot) ->
+                   if AbstractValue.Set.mem element seen then (seen, slots)
+                   else (AbstractValue.Set.add element seen, slot :: slots) )
+            |> snd |> List.rev
           in
-          let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
-          List.fold elements
-            ~init:(Basic.ok_continue astate, non_disj)
-            ~f:(fun (outcomes, non_disj) element ->
-              let outcomes, non_disj =
-                continue_with
-                  (fun astate non_disj ->
-                    let arg =
-                      { FuncArg.arg_payload= ValueOrigin.unknown element
-                      ; typ= pointer_typ
-                      ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-                    in
-                    Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj )
-                  (outcomes, non_disj)
-              in
-              (limit_disjuncts outcomes, non_disj) )
+          (* a known size kept the slots below it only, so none is past the end *)
+          let past_the_end index astate =
+            if Option.is_some known_size then []
+            else
+              (* a size is never negative, which the state may not say *)
+              PulseArithmetic.prune_nonnegative size astate
+              >>== PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand size)
+                     (AbstractValueOperand index)
+              >>|| ExecutionDomain.continue |> SatUnsat.to_list
+          in
+          let destroy index element astate non_disj =
+            if Option.is_some known_size then destroy_element typ element model_data astate non_disj
+            else
+              match
+                PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+                  (AbstractValueOperand size) astate
+              with
+              | Unsat _ ->
+                  ([], non_disj)
+              | Sat _ ->
+                  destroy_element typ element model_data astate non_disj
+          in
+          let reached_into (element, _) = Memory.exists_edge element astate ~f:(fun _ -> true) in
+          let outcomes, non_disj, above =
+            List.fold slots ~init:([], non_disj, `Top)
+              ~f:(fun (outcomes, non_disj, above) (_, index, element) ->
+                let last =
+                  match above with
+                  | `Top ->
+                      Basic.ok_continue astate
+                  | `Absent_from above ->
+                      past_the_end above astate
+                  | `Present ->
+                      []
+                in
+                let outcomes, non_disj =
+                  continue_with (destroy index element) (last @ outcomes, non_disj)
+                in
+                let above =
+                  match above with
+                  | `Present ->
+                      `Present
+                  | `Top | `Absent_from _ ->
+                      if reached_into element then `Present else `Absent_from index
+                in
+                (limit_disjuncts outcomes, non_disj, above) )
+          in
+          let empty =
+            match above with
+            | `Absent_from lowest ->
+                past_the_end lowest astate
+            | `Top | `Present ->
+                []
+          in
+          (limit_disjuncts (empty @ outcomes), non_disj)
     | _ ->
         (Basic.ok_continue astate, non_disj)
 
@@ -2803,13 +2877,7 @@ module Vector = struct
         let<*> astate, element =
           GenericArrayBackedCollection.element path location vector last astate
         in
-        let arg =
-          { FuncArg.arg_payload= ValueOrigin.unknown element
-          ; typ= Typ.mk (Tptr (typ, Pk_pointer))
-          ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-        in
-        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
-        |> continue_with finish
+        destroy_element typ element model_data astate non_disj |> continue_with finish
     | _ ->
         finish astate non_disj
 
