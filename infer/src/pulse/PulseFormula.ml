@@ -1208,7 +1208,7 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
-let is_manifest ~is_allocated formula =
+let is_manifest ~is_allocated ~is_global_object_state formula =
   Atom.Map.for_all
     (fun atom depth ->
       let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
@@ -1219,8 +1219,9 @@ let is_manifest ~is_allocated formula =
       | Some x ->
           (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make
              an issue latent and we still need to remember that [x≠0] was tested by the program
-             explicitly *)
-          is_allocated x
+             explicitly. Likewise when [x] is the state of a global object: callers do not pass it
+             in, and it being set is the expected case too. *)
+          is_allocated x || is_global_object_state x
       | None -> (
         match Atom.get_as_disequal_vars atom with
         | Some (x, y) ->

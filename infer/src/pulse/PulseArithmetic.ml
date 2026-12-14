@@ -126,7 +126,17 @@ let occurs_in_linear_equation_rhs astate v =
 
 
 let is_manifest summary =
-  Formula.is_manifest (AbductiveDomain.Summary.get_path_condition summary) ~is_allocated:(fun v ->
+  let path_condition = AbductiveDomain.Summary.get_path_condition summary in
+  let is_global_object_state =
+    if Language.curr_language_is Clang then
+      let global_object_state = lazy (AbductiveDomain.Summary.get_global_object_state summary) in
+      fun v ->
+        AbstractValue.Set.mem
+          (Formula.get_var_repr path_condition v)
+          (Lazy.force global_object_state)
+    else fun _ -> false
+  in
+  Formula.is_manifest path_condition ~is_global_object_state ~is_allocated:(fun v ->
       AbductiveDomain.Summary.is_heap_allocated summary v
       || AbductiveDomain.Summary.get_must_be_valid v summary |> Option.is_some )
   && not (AbductiveDomain.Summary.pre_heap_has_assumptions summary)

@@ -3119,6 +3119,54 @@ module Summary = struct
         Option.exists (Var.get_pvar var) ~f
         && reads_cell AbstractValue.Set.empty (ValueOrigin.value vo) )
       stack
+
+
+  let get_global_object_state astate =
+    let {BaseDomain.stack; heap} = (astate.pre :> BaseDomain.t) in
+    let fold_edges addr ~init ~f =
+      Option.fold (RawMemory.find_opt addr heap) ~init ~f:(fun acc edges ->
+          RawMemory.Edges.fold edges ~init:acc ~f )
+    in
+    let rec reach seen addr =
+      if AbstractValue.Set.mem addr seen then seen
+      else
+        fold_edges addr ~init:(AbstractValue.Set.add addr seen) ~f:(fun seen (_, (addr, _)) ->
+            reach seen addr )
+    in
+    (* the values below a field of a global object, i.e. the state of objects with static storage,
+       as opposed to the value of a global variable itself *)
+    let rec reach_fields ((seen_top, seen_field) as acc) ~below_field addr =
+      if below_field then
+        if AbstractValue.Set.mem addr seen_field then acc
+        else
+          fold_edges addr
+            ~init:(seen_top, AbstractValue.Set.add addr seen_field)
+            ~f:(fun acc (_, (addr, _)) -> reach_fields acc ~below_field:true addr)
+      else if AbstractValue.Set.mem addr seen_top then acc
+      else
+        fold_edges addr
+          ~init:(AbstractValue.Set.add addr seen_top, seen_field)
+          ~f:(fun acc (access, (addr, _)) ->
+            let below_field =
+              match (access : RawMemory.Access.t) with FieldAccess _ -> true | _ -> false
+            in
+            reach_fields acc ~below_field addr )
+    in
+    let below_global_fields =
+      RawStack.fold
+        (fun var vo acc ->
+          if Var.is_global var then reach_fields acc ~below_field:false (ValueOrigin.value vo)
+          else acc )
+        stack
+        (AbstractValue.Set.empty, AbstractValue.Set.empty)
+      |> snd
+    in
+    let reachable_from_formals =
+      RawStack.fold
+        (fun var vo seen -> if Var.is_global var then seen else reach seen (ValueOrigin.value vo))
+        stack AbstractValue.Set.empty
+    in
+    AbstractValue.Set.diff below_global_fields reachable_from_formals
 end
 
 module Topl = struct

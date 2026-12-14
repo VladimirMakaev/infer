@@ -646,6 +646,11 @@ module Summary : sig
   val reads_global : f:(Pvar.t -> bool) -> summary -> bool
   (** whether the pre reads the contents of a global variable that satisfies [f] *)
 
+  val get_global_object_state : summary -> AbstractValue.Set.t
+  (** the values of the pre heap below a field of a global object (an object with static storage)
+      that no other variable of the pre (formals, captured variables) reaches: the state of global
+      objects, which no calling context passes in *)
+
   val unsafe_from_join : t -> summary
 
   type t = summary [@@deriving compare, equal, yojson_of]
