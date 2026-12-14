@@ -260,6 +260,10 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | InitializerListArray of Typ.t
+      (** the backing array of a braced list, whose elements of the given type the frontend
+          initialised through subscripts: a read of that type through a pointer into the array reads
+          the subscript cell. Never in a summary. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +297,10 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val get_initializer_list_array : t -> Typ.t option
+
+  val remove_initializer_list_array : t -> t
 
   val remove_allocation : t -> t
 

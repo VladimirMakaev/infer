@@ -162,10 +162,25 @@ val eval_deref_to_value_origin :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
   -> ?volatile_access:bool
+  -> ?typ:Typ.t
   -> Location.t
   -> Exp.t
   -> t
   -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
+
+val initializer_list_element :
+     ?typ:Typ.t
+  -> AbstractValue.t * ValueHistory.t
+  -> Access.t
+  -> t
+  -> AbstractValue.t * ValueHistory.t
+(** the cell that an access to [addr] reads when [addr] points into a braced list's backing array:
+    the element's subscript cell for a read of the element type ([typ], for a dereference) of a cell
+    [addr] does not have; [addr] itself otherwise *)
+
+val forget_initializer_lists_reachable_from : AbstractValue.t list -> t -> t
+(** the elements of the braced lists that [values] reach (through pointers into their backing
+    arrays) are no longer read through such pointers: an unknown callee may have written them *)
 
 val eval_access :
      PathContext.t

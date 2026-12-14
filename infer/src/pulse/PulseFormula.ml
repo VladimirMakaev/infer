@@ -1244,6 +1244,16 @@ let as_constant_q formula v =
   |> Option.bind ~f:LinArith.get_as_const
 
 
+let get_offset_from formula v ~base =
+  (* the linear equalities are normalized: a variable is either defined in terms of variables that
+     have no definition, or is one of those *)
+  let linear x =
+    let x = get_var_repr formula x in
+    Var.Map.find_opt x formula.phi.linear_eqs |> Option.value ~default:(LinArith.of_var x)
+  in
+  LinArith.get_as_const (LinArith.subtract (linear v) (linear base))
+
+
 let as_constant_string formula v =
   match Var.Map.find_opt (get_var_repr formula v) formula.phi.const_eqs with
   | Some (String s) ->

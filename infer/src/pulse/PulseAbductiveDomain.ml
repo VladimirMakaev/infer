@@ -704,6 +704,10 @@ module Internal = struct
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_allocation_attr address)
 
 
+    let remove_initializer_list_array address astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_initializer_list_array address)
+
+
     let remove_taint_attrs address astate =
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_taint_attrs address)
 
@@ -754,6 +758,10 @@ module Internal = struct
 
     let get_derived_from addr astate =
       BaseAddressAttributes.get_derived_from addr (astate.post :> base_domain).attrs
+
+
+    let get_initializer_list_array addr astate =
+      BaseAddressAttributes.get_initializer_list_array addr (astate.post :> base_domain).attrs
 
 
     let get_last_lookup addr astate =
@@ -3568,6 +3576,10 @@ module AddressAttributes = struct
     SafeAttributes.remove_allocation_attr (CanonValue.canon' astate v) astate
 
 
+  let remove_initializer_list_array v astate =
+    SafeAttributes.remove_initializer_list_array (CanonValue.canon' astate v) astate
+
+
   let remove_taint_attrs v astate =
     SafeAttributes.remove_taint_attrs (CanonValue.canon' astate v) astate
 
@@ -3620,6 +3632,10 @@ module AddressAttributes = struct
 
   let get_derived_from v astate =
     SafeAttributes.get_derived_from (CanonValue.canon' astate v) astate
+
+
+  let get_initializer_list_array v astate =
+    SafeAttributes.get_initializer_list_array (CanonValue.canon' astate v) astate
 
 
   let get_last_lookup v astate = SafeAttributes.get_last_lookup (CanonValue.canon' astate v) astate

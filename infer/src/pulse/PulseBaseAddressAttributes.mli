@@ -123,6 +123,8 @@ module type S = sig
 
   val get_derived_from : key -> t -> AbstractValue.t option
 
+  val get_initializer_list_array : key -> t -> Typ.t option
+
   val get_last_lookup : key -> t -> AbstractValue.t option
 
   val mark_as_end_of_collection : key -> t -> t
@@ -139,6 +141,8 @@ module type S = sig
   val get_used_as_branch_cond : key -> t -> (Procname.t * Location.t * Trace.t) option
 
   val remove_allocation_attr : key -> t -> t
+
+  val remove_initializer_list_array : key -> t -> t
 
   val remove_taint_attrs : key -> t -> t
 

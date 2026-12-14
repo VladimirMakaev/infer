@@ -33,7 +33,62 @@ let () =
         Some integer_widths )
 
 
+let creates_initializer_lists_key = DLS.new_key (fun () -> lazy false)
+
+let () =
+  if Config.is_checker_enabled Pulse then
+    AnalysisGlobalState.register_dls_with_proc_desc_and_tenv creates_initializer_lists_key
+      ~init:(fun proc_desc _tenv ->
+        lazy
+          ( Procdesc.find_map_instrs proc_desc ~f:(function
+              | Sil.Call (_, Const (Cfun callee), _, _, _)
+                when Procname.equal callee BuiltinDecl.__infer_initializer_list ->
+                  Some ()
+              | _ ->
+                  None )
+          |> Option.is_some ) )
+
+
+(* the type of each identifier, from the load or call that binds it; [None] if two disagree *)
+let ident_types_key = DLS.new_key (fun () -> lazy Ident.Map.empty)
+
+let () =
+  if Config.is_checker_enabled Pulse then
+    AnalysisGlobalState.register_dls_with_proc_desc_and_tenv ident_types_key
+      ~init:(fun proc_desc _tenv ->
+        lazy
+          (Procdesc.fold_instrs proc_desc ~init:Ident.Map.empty ~f:(fun types _node instr ->
+               let bind id typ =
+                 Ident.Map.update id
+                   (function
+                     | None ->
+                         Some (Some typ)
+                     | Some known ->
+                         Some (Option.filter known ~f:(Typ.equal typ)) )
+                   types
+               in
+               match (instr : Sil.instr) with
+               | Load {id; typ} | Call ((id, typ), _, _, _, _) ->
+                   bind id typ
+               | _ ->
+                   types ) ) )
+
+
 let proc_desc () = DLS.get proc_desc_key
+
+let creates_initializer_lists () = Lazy.force (DLS.get creates_initializer_lists_key)
+
+let rec type_of_pointer_exp (exp : Exp.t) =
+  match exp with
+  | Cast (typ, _) ->
+      Some typ
+  | Var id ->
+      Ident.Map.find_opt id (Lazy.force (DLS.get ident_types_key)) |> Option.join
+  | BinOp ((PlusPI | MinusPI), ptr, _) ->
+      type_of_pointer_exp ptr
+  | _ ->
+      None
+
 
 let tenv () = DLS.get tenv_key
 

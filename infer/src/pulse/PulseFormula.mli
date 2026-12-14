@@ -169,6 +169,10 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
 
 val as_constant_q : t -> Var.t -> Q.t option
 
+val get_offset_from : t -> Var.t -> base:Var.t -> Q.t option
+(** [get_offset_from phi v ~base] is [Some k] when [phi] proves [v = base + k] for a constant [k];
+    it adds nothing to [phi] *)
+
 val as_constant_string : t -> Var.t -> string option
 
 val is_known_non_pointer : t -> Var.t -> bool

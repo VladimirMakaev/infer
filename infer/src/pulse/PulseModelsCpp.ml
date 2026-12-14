@@ -1523,20 +1523,31 @@ module InitializerList = struct
     store_field ~ref:this begin_field first @@> store_field ~ref:this size_field zero
 
 
+  (** The list is an object of its own, holding the begin and size fields; its begin pointer is the
+      backing array [arr], so that a pointer obtained from it has the lifetime of the array. The
+      array keeps only the elements the frontend initialised through subscripts, and is marked with
+      their type so that reads through pointers into it reach them
+      ([PulseOperations.initializer_list_element]). *)
   let make ({FuncArg.arg_payload= arr; typ} : PulseModelsDSL.aval FuncArg.t) : model =
     let open PulseModelsDSL.Syntax in
     start_named_model "infer_init_list"
     @@ fun () ->
     let* hist = add_model_call (snd arr) in
-    let list = (fst arr, hist) in
-    let length =
-      match typ.Typ.desc with
-      | Tarray {length= Some n} | Tptr ({desc= Tarray {length= Some n}}, _) ->
-          IntLit.to_int n
+    let array = (fst arr, hist) in
+    let array_typ = match typ.Typ.desc with Tptr (array_typ, _) -> array_typ | _ -> typ in
+    let* () =
+      match array_typ.desc with
+      | Tarray {elt} ->
+          exec_command (AddressAttributes.add_one (fst array) (InitializerListArray elt))
       | _ ->
-          None
+          ret ()
     in
-    let* () = store_field ~ref:list begin_field list in
+    let* list = fresh () in
+    let* () = and_positive list in
+    let* () = store_field ~ref:list begin_field array in
+    let length =
+      match array_typ.desc with Tarray {length= Some n} -> IntLit.to_int n | _ -> None
+    in
     option_iter length ~f:(fun n ->
         let* size = int n in
         store_field ~ref:list size_field size )
@@ -1564,7 +1575,10 @@ module InitializerList = struct
     @@ fun () ->
     let* first = load_field this begin_field in
     let* size = load_field this size_field in
-    binop PlusPI first size >>= assign_ret
+    let* last = binop PlusPI first size in
+    (* computed from [begin()] like the pointer arithmetic of the program, e.g. [*(end() - 1)] *)
+    let* () = exec_command (AddressAttributes.add_one (fst last) (DerivedFrom (fst first))) in
+    assign_ret last
 end
 
 (** [std::error_code] carries a category and a message that the analysis has no use for, and an
@@ -1943,9 +1957,33 @@ module Vector = struct
     >>= havoc_past_the_end path location vector trace
 
 
+  let is_variable_address value astate =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let value = get_repr value in
+    AbductiveDomain.Stack.exists
+      (fun var vo ->
+        match (var : Var.t) with
+        | ProgramVar _ ->
+            AbstractValue.equal (get_repr (ValueOrigin.value vo)) value
+        | LogicalVar _ ->
+            false )
+      astate
+
+
+  (** A vector made from the list of a braced initializer shares the elements of its backing array,
+      which nothing else reaches. A list variable (e.g. the copy of a named list passed by value) is
+      copied as an object: the vector's elements are then unknown, since copying them may run their
+      copy constructors and give the vector elements of its own. *)
   let shallow_copy_init_list path location this init_list ~desc astate =
     let event = Hist.call_event path location desc in
-    let* astate, init_copy = PulseOperations.shallow_copy path location init_list astate in
+    let* astate, source =
+      if is_variable_address (fst init_list) astate then Ok (astate, init_list)
+      else
+        PulseOperations.eval_deref_access path NoAccess location init_list
+          (FieldAccess InitializerList.begin_field) astate
+    in
+    let* astate, init_copy = PulseOperations.shallow_copy path location source astate in
+    let astate = AddressAttributes.remove_initializer_list_array (fst init_copy) astate in
     PulseOperations.write_deref_field path location ~ref:this GenericArrayBackedCollection.field
       ~obj:(fst init_copy, Hist.add_event event (snd init_copy))
       astate

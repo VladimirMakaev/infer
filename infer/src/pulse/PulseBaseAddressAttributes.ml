@@ -235,6 +235,8 @@ let remove_attribute remover address attrs =
 
 let remove_allocation_attr = remove_attribute Attributes.remove_allocation
 
+let remove_initializer_list_array = remove_attribute Attributes.remove_initializer_list_array
+
 let remove_tainted = remove_attribute Attributes.remove_tainted
 
 let remove_taint_sanitizer = remove_attribute Attributes.remove_taint_sanitized
@@ -395,6 +397,10 @@ let get_unawaited_awaitable address attrs =
 
 
 let get_derived_from address attrs = get_attribute Attributes.get_derived_from address attrs
+
+let get_initializer_list_array address attrs =
+  get_attribute Attributes.get_initializer_list_array address attrs
+
 
 let get_last_lookup address attrs = get_attribute Attributes.get_last_lookup address attrs
 
@@ -571,6 +577,8 @@ module type S = sig
 
   val get_derived_from : key -> t -> AbstractValue.t option
 
+  val get_initializer_list_array : key -> t -> Typ.t option
+
   val get_last_lookup : key -> t -> AbstractValue.t option
 
   val mark_as_end_of_collection : key -> t -> t
@@ -587,6 +595,8 @@ module type S = sig
   val get_used_as_branch_cond : key -> t -> (Procname.t * Location.t * Trace.t) option
 
   val remove_allocation_attr : key -> t -> t
+
+  val remove_initializer_list_array : key -> t -> t
 
   val remove_taint_attrs : key -> t -> t
 

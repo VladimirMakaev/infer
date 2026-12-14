@@ -762,6 +762,10 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                 | FieldAccess _ | Dereference ->
                     (* only array accessess depend on abstract values and need translation *)
                     let access_caller = access_callee in
+                    let addr_hist_caller =
+                      PulseOperations.initializer_list_element addr_hist_caller access_caller
+                        call_state.astate
+                    in
                     let astate, addr_hist_dest_caller =
                       Memory.eval_edge addr_hist_caller access_caller call_state.astate
                     in

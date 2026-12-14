@@ -350,6 +350,10 @@ module AddressAttributes : sig
 
   val is_std_vector_reserved : AbstractValue.t -> t -> bool
 
+  val get_initializer_list_array : AbstractValue.t -> t -> Typ.t option
+
+  val remove_initializer_list_array : AbstractValue.t -> t -> t
+
   val get_last_lookup : AbstractValue.t -> t -> AbstractValue.t option
 
   val std_vector_reserve : AbstractValue.t -> t -> t
@@ -428,6 +432,10 @@ val is_local : Var.t -> t -> bool
 
 val is_known_equal : t -> AbstractValue.t -> AbstractValue.t -> bool
 (** the state already proves that the two values are equal *)
+
+val derivation_root : t -> AbstractValue.t -> AbstractValue.t
+(** the address [v] was computed from by pointer arithmetic, following [DerivedFrom] to the first
+    address that was not itself computed *)
 
 val is_derived_from_another_address : t -> AbstractValue.t -> bool
 (** whether [v] was computed by pointer arithmetic from a base address that is not [v] itself, and

@@ -333,11 +333,109 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+(** The list's elements are no longer read through pointers into its backing array [array]. *)
+let forget_initializer_list_elements array astate =
+  if Option.is_some (AddressAttributes.get_initializer_list_array array astate) then
+    AddressAttributes.remove_initializer_list_array array astate
+  else astate
+
+
+(** Pointer arithmetic moves by the size of the pointed-to type, which abstract offsets do not
+    record: once a pointer [ptr] (the value of [e_ptr]) into a braced list's backing array moves at
+    another type than the elements', e.g. through a byte view, an offset from the array no longer
+    counts elements. *)
+let check_initializer_list_stride e_ptr ptr astate =
+  if not (PulseContext.creates_initializer_lists ()) then astate
+  else
+    let array = AbductiveDomain.derivation_root astate ptr in
+    match AddressAttributes.get_initializer_list_array array astate with
+    | None ->
+        astate
+    | Some element ->
+        let moves_by_elements =
+          match PulseContext.type_of_pointer_exp e_ptr with
+          | Some {desc= Tptr (pointee, _)} ->
+              Typ.equal_ignore_quals pointee element
+          | _ ->
+              false
+        in
+        if moves_by_elements then astate else forget_initializer_list_elements array astate
+
+
+(** An unknown callee may write to the elements of a list it can reach through [values] (e.g. a
+    [mutable] field of a [const&] argument), so the elements written by the frontend may be stale.
+*)
+let forget_initializer_lists_reachable_from values astate =
+  if not (PulseContext.creates_initializer_lists ()) then astate
+  else
+    let forget value astate =
+      forget_initializer_list_elements (AbductiveDomain.derivation_root astate value) astate
+    in
+    List.fold values ~init:astate ~f:(fun astate value -> forget value astate)
+    |> fold_reachable_from values ~f:forget
+
+
+(** The frontend initialises the elements of a braced list's backing array [arr] through subscripts,
+    [arr[i]], but the program reads them through pointers into the array, [*arr], [arr->f] and
+    [*(arr + i)], which for Pulse are other cells. A read of the element type, of a cell that such a
+    pointer does not have yet, reads the subscript cell instead: the cell is found on demand and
+    only if the array still tracks it, never created. The offset counts elements because every step
+    of pointer arithmetic from the array moved by elements ([check_initializer_list_stride]); the
+    type of the read keeps a byte view of an element from reading the whole element, and a read
+    without a type (by a model) only resolves fields. *)
+let initializer_list_element ?typ (addr, hist) (access : Access.t) astate =
+  let reads_element (element : Typ.t) =
+    match access with
+    | Dereference ->
+        Option.exists typ ~f:(Typ.equal_ignore_quals element)
+    | FieldAccess field -> (
+      match element.desc with
+      | Tstruct name ->
+          let field_class = Fieldname.get_class_name field in
+          Typ.Name.equal field_class name
+          || Typ.Name.equal field_class pulse_model_type
+          || Option.exists (PulseContext.tenv ()) ~f:(fun tenv ->
+              PatternMatch.is_subtype tenv name field_class )
+      | _ ->
+          false )
+    | ArrayAccess _ ->
+        false
+  in
+  let element_cell () =
+    let open Option.Monad_infix in
+    let array = AbductiveDomain.derivation_root astate addr in
+    AddressAttributes.get_initializer_list_array array astate
+    >>= fun element ->
+    Option.some_if (reads_element element) ()
+    >>= fun () ->
+    Option.some_if (Option.is_none (Memory.find_edge_opt addr access astate)) ()
+    >>= fun () ->
+    let phi = astate.AbductiveDomain.path_condition in
+    Formula.get_offset_from phi addr ~base:array
+    >>= QSafeCapped.to_int
+    >>= fun index ->
+    Option.some_if (index >= 0) index
+    >>= fun index ->
+    (* the frontend's subscripts made the constant: when it is new here, no cell is indexed by it *)
+    let _, index = Formula.absval_of_int phi (IntLit.of_int index) in
+    Memory.find_edge_opt array (ArrayAccess (StdTyp.void, index)) astate
+  in
+  match access with
+  | ArrayAccess _ ->
+      (addr, hist)
+  | (Dereference | FieldAccess _) when not (PulseContext.creates_initializer_lists ()) ->
+      (* the backing arrays are made by the procedure itself, and are never in a summary *)
+      (addr, hist)
+  | Dereference | FieldAccess _ -> (
+    match element_cell () with Some (cell, _) -> (cell, hist) | None -> (addr, hist) )
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
+  let addr_hist = initializer_list_element addr_hist access astate in
   let astate, dest = Memory.eval_edge addr_hist access astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access; dest})
 
@@ -711,6 +809,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         match (bop : Binop.t) with
         | PlusPI | MinusPI ->
             AddressAttributes.add_one binop_addr (DerivedFrom addr_lhs) astate
+            |> check_initializer_list_stride e_lhs addr_lhs
         | _ ->
             astate
       in
@@ -926,7 +1025,8 @@ let degrade_mode_exp path ?volatile_access location exp astate mode =
       Sat (Ok mode)
 
 
-let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access location exp astate =
+let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access ?typ location exp astate
+    =
   let** astate, addr_hist = eval path ?volatile_access Read location exp astate in
   let+* mode = degrade_mode_exp path ?volatile_access location exp astate Read in
   (* An opaque call may affect this element without affecting its parent allocation. *)
@@ -934,6 +1034,7 @@ let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access locat
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
+  let addr_hist = initializer_list_element ?typ addr_hist Dereference astate in
   let astate, dest_addr_hist = Memory.eval_edge addr_hist Dereference astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access= Dereference; dest= dest_addr_hist})
 

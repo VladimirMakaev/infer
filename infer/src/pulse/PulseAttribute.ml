@@ -354,6 +354,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | InitializerListArray of (Typ.t[@yojson.opaque])
+      (* The backing array of a braced list, whose elements of the given type the frontend
+         initialised through subscripts: a read of that type through a pointer into the array
+         reads the subscript cell. Never in a summary; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +475,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | InitializerListArray element ->
+        F.fprintf f "InitializerListArray(%a)" (Typ.pp_full Pp.text) element
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +617,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | InitializerListArray _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -656,6 +663,7 @@ module Attribute = struct
 
   let is_suitable_for_post = function
     | DictReadConstKeys _
+    | InitializerListArray _
     | Invalid (ComparedToNullInThisProcedure _, _)
     | MustBeAwaited
     | MustBeInitialized _
@@ -715,7 +723,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | InitializerListArray _ | SourceOriginOfCopy _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -871,6 +879,7 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | InitializerListArray _
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -996,6 +1005,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | InitializerListArray _
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1365,6 +1375,13 @@ module Attributes = struct
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
 
+
+  let get_initializer_list_array =
+    get_by_rank Attribute.Variants.initializerlistarray.rank
+      ~dest:(function[@warning "-partial-match"] InitializerListArray element -> element )
+
+
+  let remove_initializer_list_array = remove_by_rank Attribute.Variants.initializerlistarray.rank
 
   let get_allocation =
     get_by_rank Attribute.allocated_rank ~dest:(function[@warning "-partial-match"]

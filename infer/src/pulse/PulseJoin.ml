@@ -244,6 +244,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CopiedInto _
   | CopiedReturn _
   | DerivedFrom _
+  | InitializerListArray _
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
@@ -402,6 +403,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | StaticType t1, StaticType t2 ->
       if Typ.Name.equal t1 t2 then Some attr1 else None
+  | InitializerListArray element1, InitializerListArray element2 ->
+      if Typ.equal element1 element2 then Some attr1 else None
   | Tainted sources1, Tainted sources2 ->
       let sources = Attribute.TaintedSet.union sources1 sources2 in
       Some (Tainted sources)

@@ -2419,7 +2419,7 @@ module PulseTransferFunctions = struct
                    (* no model found: evaluate the expression as normal *)
                    PulseOperations.eval_deref_to_value_origin path
                      ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
-                     loc rhs_exp astate
+                     ~typ loc rhs_exp astate
                | Some model ->
                    (* we are loading from something modelled; apply the model *)
                    let++ astate, addr_hist = model {path; location= loc} astate in
