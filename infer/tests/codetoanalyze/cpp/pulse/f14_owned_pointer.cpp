@@ -156,12 +156,13 @@ void owning_value_cleanup_ok() {
   map[1].reset(new int(7));
 }
 
-// Known lookup/erase and class-value gaps are separate from raw-pointee destruction.
-int FN_unchecked_find_bad() {
+// A map known to be empty returns end() from find().
+int unchecked_find_bad() {
   folly::F14FastMap<int, int*> map;
   return *map.find(1)->second;
 }
 
+// Known erase and class-value gaps are separate from raw-pointee destruction.
 void FN_iterator_after_erase_bad() {
   folly::F14FastMap<int, int*> map;
   map[1] = nullptr;

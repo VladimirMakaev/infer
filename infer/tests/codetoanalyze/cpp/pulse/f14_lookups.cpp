@@ -1,0 +1,701 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#include <initializer_list>
+#include <memory>
+#include <utility>
+
+// Declaration-only API surface: the models, not a surrogate body, handle the
+// calls. As in folly, vector storage declares its own begin() and end() and
+// compares and dereferences its iterators through a facade.
+namespace folly {
+template <class Key, class = void>
+struct HeterogeneousAccessHash {};
+template <class Key, class = void>
+struct HeterogeneousAccessEqualTo {};
+namespace detail {
+template <class Derived, class Value>
+struct IteratorFacade {
+  Value& operator*() const;
+  Value* operator->() const;
+  Derived& operator++();
+  friend bool operator==(Derived const&, Derived const&);
+  friend bool operator!=(Derived const&, Derived const&);
+};
+} // namespace detail
+namespace f14 {
+namespace detail {
+template <class ValuePtr>
+struct ValueContainerIterator {
+  using pointee = typename std::pointer_traits<ValuePtr>::element_type;
+  pointee& operator*() const;
+  ValuePtr operator->() const;
+  ValueContainerIterator& operator++();
+  friend bool operator==(ValueContainerIterator const&,
+                         ValueContainerIterator const&);
+  friend bool operator!=(ValueContainerIterator const&,
+                         ValueContainerIterator const&);
+};
+template <class ValuePtr>
+struct VectorContainerIterator
+    : folly::detail::IteratorFacade<
+          VectorContainerIterator<ValuePtr>,
+          typename std::pointer_traits<ValuePtr>::element_type> {};
+template <class ValuePtr>
+struct NodeContainerIterator {
+  using pointee = typename std::pointer_traits<ValuePtr>::element_type;
+  pointee& operator*() const;
+  ValuePtr operator->() const;
+  friend bool operator==(NodeContainerIterator const&,
+                         NodeContainerIterator const&);
+};
+
+template <class Key, class Value, class Hash, class Iterator>
+struct F14BasicMap {
+  using iterator = Iterator;
+  F14BasicMap& operator=(F14BasicMap&& other);
+  Value& operator[](const Key&);
+  iterator begin();
+  iterator end();
+  iterator find(const Key&);
+  // a lookup by another type, under transparent policies
+  template <class K, class H = Hash, class = typename H::is_transparent>
+  iterator find(const K&);
+  template <class... Args>
+  std::pair<iterator, bool> try_emplace(const Key& key, Args&&... args);
+  void insert(std::initializer_list<std::pair<const Key, Value>>);
+  void clear();
+  void reserve(std::size_t);
+  std::size_t size() const;
+  bool empty() const;
+  std::size_t count(const Key&) const;
+  bool contains(const Key&) const;
+};
+
+template <class Key, class Value, class Hash>
+struct F14VectorMapImpl
+    : F14BasicMap<Key,
+                  Value,
+                  Hash,
+                  VectorContainerIterator<std::pair<const Key, Value>*>> {
+  using iterator = VectorContainerIterator<std::pair<const Key, Value>*>;
+  iterator begin();
+  iterator end();
+};
+
+template <class Key, class Iterator>
+struct F14BasicSet {
+  using iterator = Iterator;
+  iterator find(const Key&);
+};
+} // namespace detail
+} // namespace f14
+
+template <class Key,
+          class Value,
+          class Hash = HeterogeneousAccessHash<Key>,
+          class Equal = HeterogeneousAccessEqualTo<Key>,
+          class Allocator = std::allocator<std::pair<const Key, Value>>>
+struct F14FastMap
+    : f14::detail::F14BasicMap<
+          Key,
+          Value,
+          Hash,
+          f14::detail::ValueContainerIterator<std::pair<const Key, Value>*>> {
+  F14FastMap();
+  F14FastMap(const F14FastMap& other);
+  F14FastMap(F14FastMap&& other);
+  F14FastMap& operator=(F14FastMap&& other) = default;
+  ~F14FastMap();
+};
+template <class Key,
+          class Value,
+          class Hash = HeterogeneousAccessHash<Key>,
+          class Equal = HeterogeneousAccessEqualTo<Key>,
+          class Allocator = std::allocator<std::pair<const Key, Value>>>
+struct F14ValueMap
+    : f14::detail::F14BasicMap<
+          Key,
+          Value,
+          Hash,
+          f14::detail::ValueContainerIterator<std::pair<const Key, Value>*>> {
+  F14ValueMap();
+  ~F14ValueMap();
+};
+template <class Key,
+          class Value,
+          class Hash = HeterogeneousAccessHash<Key>,
+          class Equal = HeterogeneousAccessEqualTo<Key>,
+          class Allocator = std::allocator<std::pair<const Key, Value>>>
+struct F14VectorMap : f14::detail::F14VectorMapImpl<Key, Value, Hash> {
+  F14VectorMap();
+  ~F14VectorMap();
+};
+template <class Key,
+          class Value,
+          class Hash = HeterogeneousAccessHash<Key>,
+          class Equal = HeterogeneousAccessEqualTo<Key>,
+          class Allocator = std::allocator<std::pair<const Key, Value>>>
+struct F14NodeMap
+    : f14::detail::F14BasicMap<
+          Key,
+          Value,
+          Hash,
+          f14::detail::NodeContainerIterator<std::pair<const Key, Value>*>> {
+  F14NodeMap();
+  ~F14NodeMap();
+};
+template <class Key,
+          class Hash = HeterogeneousAccessHash<Key>,
+          class Equal = HeterogeneousAccessEqualTo<Key>,
+          class Allocator = std::allocator<Key>>
+struct F14FastSet
+    : f14::detail::
+          F14BasicSet<Key, f14::detail::ValueContainerIterator<Key const*>> {
+  F14FastSet();
+  ~F14FastSet();
+};
+} // namespace folly
+
+namespace f14_lookups {
+
+// ---- lookups in a map known to be empty return end() ----
+
+long unchecked_find_in_empty_map_bad() {
+  folly::F14FastMap<int, long> map;
+  return map.find(1)->second;
+}
+
+long value_map_unchecked_find_in_empty_map_bad() {
+  folly::F14ValueMap<int, long> map;
+  return map.find(1)->second;
+}
+
+long begin_of_empty_map_bad() {
+  folly::F14FastMap<int, long> map;
+  return (*map.begin()).second;
+}
+
+long copy_of_find_in_empty_map_bad() {
+  folly::F14FastMap<int, long> map;
+  auto it = map.find(1);
+  auto copy = it;
+  return copy->second;
+}
+
+long find_in_empty_map_checked_ok() {
+  folly::F14FastMap<int, long> map;
+  auto it = map.find(1);
+  if (it == map.end()) {
+    return 0;
+  }
+  return it->second;
+}
+
+long loop_over_empty_map_ok() {
+  folly::F14FastMap<int, long> map;
+  long sum = 0;
+  for (auto& entry : map) {
+    sum += entry.second;
+  }
+  return sum;
+}
+
+long find_after_insertion_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  return map.find(1)->second;
+}
+
+void insert_one(folly::F14FastMap<int, long>& map) { map[1] = 2; }
+
+long find_after_callee_insertion_ok() {
+  folly::F14FastMap<int, long> map;
+  insert_one(map);
+  return map.find(1)->second;
+}
+
+long find_after_try_emplace_ok() {
+  folly::F14FastMap<int, long> map;
+  map.try_emplace(1, 2);
+  return map.find(1)->second;
+}
+
+long find_after_list_insertion_ok() {
+  folly::F14FastMap<int, long> map;
+  map.insert({{1, 2}});
+  return map.find(1)->second;
+}
+
+// A list or range insertion makes the emptiness of the map unknown, even for
+// an empty list.
+long FN_find_after_empty_list_insertion_bad() {
+  folly::F14FastMap<int, long> map;
+  map.insert({});
+  return map.find(1)->second;
+}
+
+void opaque_mutation(folly::F14FastMap<int, long>& map);
+
+long find_after_unknown_mutation_ok() {
+  folly::F14FastMap<int, long> map;
+  opaque_mutation(map);
+  return map.find(1)->second;
+}
+
+long find_after_clear_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  map.clear();
+  return map.find(1)->second;
+}
+
+long find_checked_against_end_ok(folly::F14FastMap<int, long>& map, int key) {
+  auto it = map.find(key);
+  if (it != map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+// The analysis does not know that the key is absent from a map it is given,
+// so the missing comparison with end() is not reported, as for the standard
+// containers.
+long find_in_given_map_unchecked_ok(folly::F14FastMap<int, long>& map,
+                                    int key) {
+  return map.find(key)->second;
+}
+
+// ---- queries on a map known to be empty ----
+
+int contains_in_empty_map_ok() {
+  folly::F14FastMap<int, long> map;
+  if (map.contains(1)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int count_in_empty_map_ok() {
+  folly::F14ValueMap<int, long> map;
+  if (map.count(1) != 0) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int size_of_empty_map_ok() {
+  folly::F14VectorMap<int, long> map;
+  if (!map.empty() || map.size() != 0) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int size_after_insertion_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  if (!map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int contains_after_clear_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  map.clear();
+  if (map.contains(1)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int empty_after_reserve_ok() {
+  folly::F14FastMap<int, long> map;
+  map.reserve(10);
+  if (!map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// ---- a miss compares an iterator of its own with end() ----
+
+long lookup_after_miss_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  if (map.find(2) == map.end()) {
+    return map.find(1)->second;
+  }
+  return 0;
+}
+
+long begin_after_miss_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  if (map.find(2) == map.end()) {
+    return map.begin()->second;
+  }
+  return 0;
+}
+
+long null_after_lookup_after_miss_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  if (map.find(2) == map.end()) {
+    long value = map.find(1)->second;
+    int* p = nullptr;
+    return value + *p;
+  }
+  return 0;
+}
+
+// ---- an iterator known to name an entry is not end() ----
+
+long nonempty_begin_guard_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  auto it = map.begin();
+  if (it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+long inserted_iterator_guard_ok() {
+  folly::F14FastMap<int, long> map;
+  auto it = map.try_emplace(1, 2).first;
+  if (it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+long found_key_guard_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  auto it = map.find(1);
+  if (it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+int insertion_results_are_valid_bad() {
+  folly::F14FastMap<int, long> map;
+  bool first = map.try_emplace(1, 1).first != map.end();
+  bool second = map.try_emplace(2, 2).first != map.end();
+  if (first && second) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+long begin_of_given_map_guard_bad(folly::F14FastMap<int, long>& map) {
+  auto it = map.begin();
+  if (it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+long missing_key_guard_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  auto it = map.find(2);
+  if (it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+// ---- a copy of an iterator is at the same position as its source ----
+
+long copied_iterator_guard_ok(folly::F14FastMap<int, long>& map) {
+  auto it = map.find(1);
+  auto copy = it;
+  if (it != map.end() && copy == map.end()) {
+    return copy->second;
+  }
+  return 0;
+}
+
+long assigned_iterator_guard_ok(folly::F14ValueMap<int, long>& map) {
+  auto it = map.find(1);
+  auto copy = map.find(2);
+  copy = it;
+  if (it != map.end() && copy == map.end()) {
+    return copy->second;
+  }
+  return 0;
+}
+
+long copied_iterator_at_end_bad(folly::F14FastMap<int, long>& map) {
+  auto it = map.find(1);
+  auto copy = it;
+  if (it == map.end()) {
+    return copy->second;
+  }
+  return 0;
+}
+
+// ---- a copy or a comparison in a callee keeps the caller's positions ----
+
+using ValueMap = folly::F14ValueMap<int, long>;
+using ValueIterator = ValueMap::iterator;
+
+ValueIterator copy_of(const ValueIterator& it) { return it; }
+
+void assign_to(ValueIterator& target, const ValueIterator& source) {
+  target = source;
+}
+
+bool is_end_of(ValueMap& map, const ValueIterator& it) {
+  return it == map.end();
+}
+
+long callee_copy_keeps_source_position_ok(ValueMap& map) {
+  auto it = map.find(1);
+  auto saved = it;
+  (void)copy_of(it);
+  if (saved != map.end() && it == map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+long callee_copy_keeps_earlier_copy_position_ok(ValueMap& map) {
+  auto it = map.find(1);
+  auto saved = it;
+  (void)copy_of(it);
+  if (it != map.end() && saved == map.end()) {
+    return saved->second;
+  }
+  return 0;
+}
+
+long checked_iterator_copied_in_callee_ok(ValueMap& map) {
+  auto it = map.find(1);
+  if (it != map.end()) {
+    auto copy = copy_of(it);
+    if (copy == map.end()) {
+      return copy->second;
+    }
+  }
+  return 0;
+}
+
+long end_replaced_by_entry_in_callee_ok(ValueMap& other) {
+  ValueMap map;
+  auto it = map.end();
+  auto found = other.find(1);
+  if (found != other.end()) {
+    assign_to(it, found);
+    return it->second;
+  }
+  return 0;
+}
+
+long entry_replaced_by_end_in_callee_bad() {
+  ValueMap map;
+  map[1] = 2;
+  auto it = map.begin();
+  assign_to(it, map.end());
+  return it->second;
+}
+
+int inserted_iterator_checked_in_callee_ok() {
+  ValueMap map;
+  auto it = map.try_emplace(1, 2).first;
+  if (is_end_of(map, it)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int end_checked_in_callee_bad() {
+  ValueMap map;
+  auto it = map.find(1);
+  if (is_end_of(map, it)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// ---- the past-the-end iterators of value storage are all equal ----
+
+long ends_of_two_maps_are_equal_ok() {
+  ValueMap first;
+  ValueMap second;
+  if (first.end() != second.end()) {
+    return first.end()->second;
+  }
+  return 0;
+}
+
+int miss_compared_with_end_of_another_map_bad() {
+  ValueMap first;
+  ValueMap second;
+  if (first.find(1) == second.end()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+long miss_compared_with_end_of_another_map_ok() {
+  ValueMap first;
+  ValueMap second;
+  auto it = first.find(1);
+  if (it != second.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+// ---- under transparent policies a lookup may name any key ----
+
+struct ShiftedHash {
+  using is_transparent = void;
+  std::size_t operator()(int key) const;
+  std::size_t operator()(unsigned long key) const;
+};
+
+struct ShiftedEqual {
+  using is_transparent = void;
+  bool operator()(int key, unsigned long other) const;
+};
+
+using ShiftedMap = folly::F14ValueMap<int, long, ShiftedHash, ShiftedEqual>;
+
+int heterogeneous_lookup_miss_bad() {
+  ShiftedMap map;
+  map[1] = 2;
+  if (map.find(1UL) == map.end()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int heterogeneous_lookup_hit_bad() {
+  ShiftedMap map;
+  map[1] = 2;
+  if (map.find(1UL) != map.end()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// ---- a moved-from map has unknown contents, a copied one keeps them ----
+
+int null_after_move_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  folly::F14FastMap<int, long> moved(std::move(map));
+  if (map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+void move_away(folly::F14FastMap<int, long>& map) {
+  folly::F14FastMap<int, long> moved(std::move(map));
+}
+
+int null_after_move_in_callee_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  move_away(map);
+  if (map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int null_after_move_assignment_bad() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  folly::F14FastMap<int, long> other;
+  other = std::move(map);
+  if (map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+long find_in_move_constructed_map_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  folly::F14FastMap<int, long> moved(std::move(map));
+  return moved.find(1)->second;
+}
+
+long find_after_move_assignment_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  folly::F14FastMap<int, long> other;
+  other = std::move(map);
+  return other.find(1)->second;
+}
+
+int empty_after_copy_ok() {
+  folly::F14FastMap<int, long> map;
+  map[1] = 2;
+  folly::F14FastMap<int, long> copy(map);
+  if (map.empty()) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// ---- vector storage keeps its earlier model ----
+
+// Its iterators compare and dereference through a facade, which is not
+// modelled, so its lookups are not decided.
+long FN_vector_map_unchecked_find_in_empty_map_bad() {
+  folly::F14VectorMap<int, long> map;
+  return map.find(1)->second;
+}
+
+long vector_map_find_in_empty_map_checked_ok() {
+  folly::F14VectorMap<int, long> map;
+  auto it = map.find(1);
+  if (it != map.end()) {
+    return it->second;
+  }
+  return 0;
+}
+
+// ---- node maps and sets are not modelled ----
+
+int FN_node_map_unchecked_find_in_empty_map_bad() {
+  folly::F14NodeMap<int, int> map;
+  return map.find(1)->second;
+}
+
+int FN_set_unchecked_find_in_empty_set_bad() {
+  folly::F14FastSet<int> set;
+  return *set.find(1);
+}
+
+} // namespace f14_lookups
