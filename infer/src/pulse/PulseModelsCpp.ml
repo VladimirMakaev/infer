@@ -1841,6 +1841,27 @@ module Vector = struct
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
+  (* An element lives in the storage of its vector, so its address is not null: destroying it is
+     the non-null case of [delete] only. Forking the null case as well, as [free_or_delete] does
+     for [delete p], equated the address with every other zero of the callee, e.g. with an
+     argument the callee tested against null, so a caller passing null there had its null taken
+     for an element that the callee dereferenced. *)
+  let destroy_element typ element : model =
+   fun model_data astate non_disj ->
+    match PulseArithmetic.prune_positive (fst element) astate with
+    | Unsat _ ->
+        (Basic.ok_continue astate, non_disj)
+    | Sat result ->
+        let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+        let<*> astate = result in
+        let arg =
+          { FuncArg.arg_payload= ValueOrigin.unknown element
+          ; typ= Typ.mk (Tptr (typ, Pk_pointer))
+          ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+        in
+        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
+
+
   let dispose_elements vector : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
@@ -1870,20 +1891,11 @@ module Vector = struct
                     elements )
             |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> AbstractValue.compare a b)
           in
-          let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
           List.fold elements
             ~init:(Basic.ok_continue astate, non_disj)
             ~f:(fun (outcomes, non_disj) element ->
               let outcomes, non_disj =
-                continue_with
-                  (fun astate non_disj ->
-                    let arg =
-                      { FuncArg.arg_payload= ValueOrigin.unknown element
-                      ; typ= pointer_typ
-                      ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-                    in
-                    Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj )
-                  (outcomes, non_disj)
+                continue_with (destroy_element typ element model_data) (outcomes, non_disj)
               in
               (limit_disjuncts outcomes, non_disj) )
     | _ ->
@@ -2695,13 +2707,7 @@ module Vector = struct
         let<*> astate, element =
           GenericArrayBackedCollection.element path location vector last astate
         in
-        let arg =
-          { FuncArg.arg_payload= ValueOrigin.unknown element
-          ; typ= Typ.mk (Tptr (typ, Pk_pointer))
-          ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-        in
-        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
-        |> continue_with finish
+        destroy_element typ element model_data astate non_disj |> continue_with finish
     | _ ->
         finish astate non_disj
 
