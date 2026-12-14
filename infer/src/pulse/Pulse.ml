@@ -199,6 +199,7 @@ let move_operation_copies proc_desc pname non_disj_astate =
        ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
        ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
        ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
+       ~source_may_be_read_after_copy:(fun _ ~source_temps:_ _ -> true)
        non_disj_astate
      |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _) ->
          match (copied_into : Attribute.CopiedInto.t) with
@@ -484,24 +485,26 @@ let is_read_by_sibling_actual calls (copied_into : Attribute.CopiedInto.t)
 
     Over-approximating is the safe direction here. A use on a path that is infeasible, or one before
     the copy in the copying node itself, only costs a report. *)
-let source_used_after_node node pvar =
-  let uses_pvar (instr : Sil.instr) =
-    match instr with
-    | Metadata _ ->
-        (* ExitScope and friends name variables for bookkeeping; they read nothing *)
-        false
-    | Call (_, _, _, _, {cf_injected_destructor= true}) ->
-        (* destroying the source is not a reason to refuse the move: a moved-from object is
-           still destroyed, and every by-value local has such a call *)
-        false
-    | Load {id} when Ident.is_none id ->
-        (* a load whose result is thrown away: how the frontend materialises an object at the
-           end of its scope, not a read that a move would break *)
-        false
-    | _ ->
-        Sil.exps_of_instr instr
-        |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
-  in
+let instr_uses_pvar pvar (instr : Sil.instr) =
+  match instr with
+  | Metadata _ ->
+      (* ExitScope and friends name variables for bookkeeping; they read nothing *)
+      false
+  | Call (_, _, _, _, {cf_injected_destructor= true}) ->
+      (* destroying the source is not a reason to refuse the move: a moved-from object is
+         still destroyed, and every by-value local has such a call *)
+      false
+  | Load {id} when Ident.is_none id ->
+      (* a load whose result is thrown away: how the frontend materialises an object at the
+         end of its scope, not a read that a move would break *)
+      false
+  | _ ->
+      Sil.exps_of_instr instr
+      |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
+
+
+let pvar_used_from ~succs nodes pvar =
+  let uses_pvar = instr_uses_pvar pvar in
   let rec walk to_visit visited =
     match to_visit with
     | [] ->
@@ -509,11 +512,199 @@ let source_used_after_node node pvar =
     | n :: rest ->
         if Procdesc.NodeSet.mem n visited then walk rest visited
         else if Instrs.exists (Procdesc.Node.get_instrs n) ~f:uses_pvar then true
-        else walk (Procdesc.Node.get_succs n @ rest) (Procdesc.NodeSet.add n visited)
+        else walk (succs n @ rest) (Procdesc.NodeSet.add n visited)
   in
+  walk nodes Procdesc.NodeSet.empty
+
+
+let source_used_after_node node pvar =
   (* strict successors: the copying node reads the source to make the copy, and that read is
      the copy itself, not a later use *)
-  walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
+  pvar_used_from ~succs:Procdesc.Node.get_succs (Procdesc.Node.get_succs node) pvar
+
+
+(** [source_used_after_node], also following exceptional edges and from every catch block: the
+    frontend links a catch block to the end of its try block only, but any call in the block can
+    enter it, so it may run after the copy. *)
+let source_used_after_copy proc_desc node pvar =
+  let succs n = Procdesc.Node.get_succs n @ Procdesc.Node.get_exn n in
+  let is_catch_entry n =
+    Instrs.exists (Procdesc.Node.get_instrs n) ~f:(function
+      | Sil.Metadata (CatchEntry _) ->
+          true
+      | _ ->
+          false )
+  in
+  pvar_used_from ~succs
+    (succs node @ List.filter (Procdesc.get_nodes proc_desc) ~f:is_catch_entry)
+    pvar
+
+
+let is_std_class name =
+  match QualifiedCppName.to_list (Typ.Name.qual_name name) with "std" :: _ -> true | _ -> false
+
+
+(** Can a constructor, destructor or assignment operator of an object of type [typ] keep its address
+    or read its members unseen? A caller runs them without the procedure naming them: before it
+    starts on a parameter, and after it ends. Those of the standard library cannot, nor can
+    compiler-generated ones, which only apply those of the members and bases, so this asks the same
+    of each class of a member or a base. A user-provided one can register the object, or read a
+    member in a destructor. *)
+let special_members_may_observe tenv typ =
+  let is_user_provided_special_member pname =
+    ( Procname.is_constructor pname || Procname.is_destructor pname
+    || Procname.is_cpp_assignment_operator pname )
+    && not
+         (Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
+              attrs.ProcAttributes.is_cpp_implicit ) )
+  in
+  let rec check visited = function
+    | [] ->
+        false
+    | (typ : Typ.t) :: rest -> (
+      match typ.desc with
+      | Tarray {elt} ->
+          check visited (elt :: rest)
+      | Tstruct name when not (Typ.Name.Set.mem name visited) -> (
+        match Tenv.lookup tenv name with
+        | None ->
+            true
+        | Some {fields; supers; methods} ->
+            (not (is_std_class name))
+            && List.exists methods ~f:(fun meth ->
+                is_user_provided_special_member (Struct.name_of_tenv_method meth) )
+            || check (Typ.Name.Set.add name visited)
+                 ( List.map fields ~f:(fun (field : Struct.field) -> field.typ)
+                 @ List.map supers ~f:Typ.mk_struct @ rest ) )
+      | _ ->
+          (* scalars, and pointers: what a pointer points to is not part of the object *)
+          check visited rest )
+  in
+  check Typ.Name.Set.empty [typ]
+
+
+(** Can an address into [pvar] outlive the instruction that uses it, so that the source could be
+    read after the copy through an alias? Such reads are not recorded under [pvar]. An address into
+    [pvar] is [pvar] itself, a temporary loaded from it (the address a reference or a by-value
+    object parameter holds), or a pointer returned by a call given one. It escapes when it is
+    stored, or given to a call that may keep it: any call but the copy itself, a copy or move
+    operation, a constructor or destructor of it (see [special_members_may_observe]), and an
+    observer of a shared pointer, which reads it and returns the object it manages, not an address
+    into [pvar]. A callee can keep an address in a global, in an out argument, or in the object it
+    returns through a hidden return parameter. *)
+let address_of_pvar_may_escape proc_desc copy_node ~source_temps pvar =
+  let mentions addresses exp =
+    Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar)
+    || Exp.free_vars exp |> Sequence.exists ~f:(fun id -> Ident.Set.mem id addresses)
+  in
+  let given addresses actuals =
+    List.filter_mapi actuals ~f:(fun index (actual, _) ->
+        Option.some_if (mentions addresses actual) index )
+  in
+  let is_copy_or_move callee =
+    IRAttributes.load callee
+    |> Option.exists ~f:(fun (attrs : ProcAttributes.t) ->
+        attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor || attrs.is_cpp_copy_assignment
+        || is_move_assignment_with_formals attrs.formals callee )
+  in
+  let makes_the_copy node actuals =
+    Procdesc.Node.equal node copy_node
+    && List.exists actuals ~f:(fun (actual, _) ->
+        Exp.free_vars actual
+        |> Sequence.exists ~f:(fun id -> List.mem source_temps id ~equal:Ident.equal) )
+  in
+  (* what a call given addresses into [pvar] as its arguments number [given] does with them *)
+  let call_use node (callee : Exp.t) actuals given =
+    let only_as_this = List.equal Int.equal given [0] in
+    match callee with
+    | Const (Cfun callee) when only_as_this && Procname.is_shared_ptr_observer callee ->
+        `Observes
+    | Const (Cfun callee)
+      when only_as_this && (Procname.is_constructor callee || Procname.is_destructor callee) ->
+        `Copies
+    | Const (Cfun callee) when is_copy_or_move callee ->
+        `Copies
+    | _ when makes_the_copy node actuals ->
+        `Copies
+    | _ ->
+        `Keeps
+  in
+  let add_addresses addresses =
+    Procdesc.fold_instrs proc_desc ~init:addresses ~f:(fun addresses node (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e= Lvar loaded} when Pvar.equal loaded pvar ->
+            Ident.Set.add id addresses
+        | Call ((ret, ret_typ), callee, actuals, _, _) when Typ.is_pointer ret_typ -> (
+          match given addresses actuals with
+          | [] ->
+              addresses
+          | given -> (
+            match call_use node callee actuals given with
+            | `Copies ->
+                (* e.g. an assignment returns its [this] *)
+                Ident.Set.add ret addresses
+            | `Observes | `Keeps ->
+                addresses ) )
+        | _ ->
+            addresses )
+  in
+  let rec fixpoint addresses =
+    let addresses' = add_addresses addresses in
+    if Int.equal (Ident.Set.cardinal addresses') (Ident.Set.cardinal addresses) then addresses
+    else fixpoint addresses'
+  in
+  let addresses = fixpoint Ident.Set.empty in
+  Procdesc.fold_instrs proc_desc ~init:false ~f:(fun escapes node (instr : Sil.instr) ->
+      escapes
+      ||
+      match instr with
+      | Store {e2} ->
+          mentions addresses e2
+      | Call (_, callee, actuals, _, _) -> (
+        match given addresses actuals with
+        | [] ->
+            false
+        | given -> (
+          match call_use node callee actuals given with
+          | `Keeps ->
+              true
+          | `Copies | `Observes ->
+              false ) )
+      | Load _ | Prune _ | Metadata _ ->
+          false )
+
+
+let pvar_typ proc_desc pvar =
+  let name = Pvar.get_name pvar in
+  match
+    List.find (Procdesc.get_formals proc_desc) ~f:(fun (formal, _, _) -> Mangled.equal formal name)
+  with
+  | Some (_, typ, _) ->
+      Some typ
+  | None ->
+      List.find_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local; typ} ->
+          Option.some_if (Mangled.equal local name) typ )
+
+
+(** Could the source of a copy be read after it otherwise than through the loads recorded for the
+    source variable at later timestamps? Those timestamps belong to different paths, so a later read
+    on a short path can look earlier than the copy recorded for a longer one, and a read through an
+    alias, or by code the procedure does not show, is not recorded under the source at all. By the
+    shape of the procedure and the type of the source: it is a global, or the source variable is
+    used after the copying node or in it other than by the loads into [source_temps] that make the
+    copy, or a special member of its type may observe it, or an address into it escapes. *)
+let source_may_be_read_after_copy proc_desc tenv node ~source_temps pvar =
+  let is_copy_load (instr : Sil.instr) =
+    match instr with Load {id} -> List.mem source_temps id ~equal:Ident.equal | _ -> false
+  in
+  Pvar.is_global pvar
+  || Instrs.exists (Procdesc.Node.get_instrs node) ~f:(fun instr ->
+      (not (is_copy_load instr)) && instr_uses_pvar pvar instr )
+  || source_used_after_copy proc_desc node pvar
+  || Option.value_map (pvar_typ proc_desc pvar) ~default:true ~f:(fun (typ : Typ.t) ->
+      let typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+      special_members_may_observe tenv typ )
+  || address_of_pvar_may_escape proc_desc node ~source_temps pvar
 
 
 (** Could this instruction write [var], as opposed to only reading it?
@@ -622,6 +813,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
+      ~source_may_be_read_after_copy:(source_may_be_read_after_copy proc_desc tenv)
       non_disj_astate
     |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
         (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved

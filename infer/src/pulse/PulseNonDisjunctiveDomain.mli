@@ -25,7 +25,11 @@ type copy_spec_t =
                report: e.g. this is the case for returning copied values. *)
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
-      ; timestamp: Timestamp.t }
+      ; timestamp: Timestamp.t
+      ; source_temps: Ident.t list
+            (* the temporaries the copy instruction takes its source from, the same on every path
+               that executes it: loading the source into them is part of the copy *)
+      }
   | Modified of
       { source_typ: Typ.t option
       ; source_opt: DecompilerExpr.source_expr option
@@ -33,7 +37,8 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
-      ; copied_timestamp: Timestamp.t }
+      ; copied_timestamp: Timestamp.t
+      ; source_temps: Ident.t list }
 
 type parameter_spec_t =
   | Unmodified of {typ: Typ.t; location: Location.t; heap: BaseMemory.t}
@@ -140,6 +145,7 @@ val get_copied :
      ref_formals:(Pvar.t * Typ.t) list
   -> ptr_formals:(Pvar.t * Typ.t) list
   -> ref_captures:Pvar.t list
+  -> source_may_be_read_after_copy:(Procdesc.Node.t -> source_temps:Ident.t list -> Pvar.t -> bool)
   -> t
   -> ( Attribute.CopiedInto.t
      * Typ.t option

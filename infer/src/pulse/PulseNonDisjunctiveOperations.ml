@@ -146,9 +146,25 @@ let try_eval path location e astate =
 let get_copied_and_source ({PathContext.timestamp} as path) rest_args node location from
     (astate : AbductiveDomain.t) =
   let heap = (astate.post :> BaseDomain.t).heap in
+  (* a source variable is read through a temporary the frontend loads it into for this call *)
+  let source_temps =
+    match rest_args with
+    | (source_arg, _) :: _ ->
+        Exp.free_vars source_arg |> Sequence.to_list
+    | [] ->
+        []
+  in
   let get_copy_spec source_typ source_opt =
     NonDisjDomain.Copied
-      {heap; source_typ; source_opt; node; location; copied_location= None; from; timestamp}
+      { heap
+      ; source_typ
+      ; source_opt
+      ; node
+      ; location
+      ; copied_location= None
+      ; from
+      ; timestamp
+      ; source_temps }
   in
   let astate, source_addr_typ_opt =
     match rest_args with
@@ -842,7 +858,8 @@ let add_copied_return node path location pname actuals (astate_n, astate) =
                  ; location
                  ; copied_location= Some (pname, copied_location)
                  ; from
-                 ; timestamp= path.PathContext.timestamp } )
+                 ; timestamp= path.PathContext.timestamp
+                 ; source_temps= [] } )
               astate_n
           in
           (astate_n, astate)

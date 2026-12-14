@@ -58,7 +58,8 @@ type copy_spec_t =
       ; copied_location: (Procname.t * Location.t) option
       ; heap: BaseMemory.t
       ; from: Attribute.CopyOrigin.t
-      ; timestamp: Timestamp.t }
+      ; timestamp: Timestamp.t
+      ; source_temps: Ident.t list }
   | Modified of
       { source_typ: Typ.t option
       ; source_opt: DecompilerExpr.source_expr option
@@ -66,7 +67,8 @@ type copy_spec_t =
       ; location: Location.t
       ; copied_location: (Procname.t * Location.t) option
       ; from: Attribute.CopyOrigin.t
-      ; copied_timestamp: Timestamp.t }
+      ; copied_timestamp: Timestamp.t
+      ; source_temps: Ident.t list }
 [@@deriving equal]
 
 module CopySpec = MakeDomainFromTotalOrder (struct
@@ -231,22 +233,45 @@ end
 
 module Loads = struct
   module IdentToVars = AbstractDomain.FiniteMultiMap (Ident) (Var)
-  module LoadedVars = MakeSetWithTrackedLoc (Var)
+
+  (** what a read of a variable comes from: the instruction loading it into a temporary, or a use
+      that the analysis records without one, e.g. through a closure that captured the variable *)
+  module Origin = struct
+    type t = Load of Ident.t | Use [@@deriving compare]
+
+    let pp fmt = function Load ident -> Ident.pp fmt ident | Use -> F.pp_print_string fmt "use"
+  end
+
+  module OriginReads = MakeSetWithTrackedLoc (Origin)
+  module LoadedVars = MakeMapToCollection (Var) (OriginReads)
   include AbstractDomain.PairWithBottom (IdentToVars) (LoadedVars)
 
   let add loc timestamp ident var (ident_to_vars, loaded_vars) =
-    (IdentToVars.add ident var ident_to_vars, LoadedVars.add var loc timestamp loaded_vars)
+    ( IdentToVars.add ident var ident_to_vars
+    , LoadedVars.add var (OriginReads.add (Load ident) loc timestamp) loaded_vars )
 
 
   let get_all ident (ident_to_vars, _) = IdentToVars.find_all ident ident_to_vars
 
   let add_use loc timestamp var (ident_to_vars, loaded_vars) =
-    (ident_to_vars, LoadedVars.add var loc timestamp loaded_vars)
+    (ident_to_vars, LoadedVars.add var (OriginReads.add Use loc timestamp) loaded_vars)
 
 
   let is_loaded var (_, loaded_vars) = LoadedVars.mem var loaded_vars
 
-  let get_loaded_locations var (_, loaded_vars) = LoadedVars.find var loaded_vars
+  (** whether [var] is read with [f origin location timestamp] *)
+  let exists_read var ~f (_, loaded_vars) =
+    OriginReads.exists
+      (fun origin reads ->
+        TrackedLoc.exists (fun location timestamp -> f origin location timestamp) reads )
+      (LoadedVars.find var loaded_vars)
+
+
+  let get_loaded_locations var (_, loaded_vars) =
+    OriginReads.fold
+      (fun _ reads locations -> TrackedLoc.get_all_keys reads @ locations)
+      (LoadedVars.find var loaded_vars) []
+    |> List.dedup_and_sort ~compare:Location.compare
 end
 
 module PVar = struct
@@ -435,12 +460,20 @@ module IntraDomElt = struct
               ; copied_location
               ; location
               ; heap= copy_heap
-              ; timestamp= copied_timestamp }
+              ; timestamp= copied_timestamp
+              ; source_temps }
             when matches key && is_modified copy_heap copied_timestamp ->
               Logging.d_printfln_escaped "Copy/source modified!" ;
               let modified : copy_spec_t =
                 Modified
-                  {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                  { source_typ
+                  ; source_opt
+                  ; node
+                  ; location
+                  ; copied_location
+                  ; from
+                  ; copied_timestamp
+                  ; source_temps }
               in
               modified
           | _ ->
@@ -463,10 +496,18 @@ module IntraDomElt = struct
                 ; node
                 ; copied_location
                 ; location
-                ; timestamp= copied_timestamp } )
+                ; timestamp= copied_timestamp
+                ; source_temps } )
             when Var.equal var copied_var ->
               Modified
-                {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+                { source_typ
+                ; source_opt
+                ; node
+                ; location
+                ; copied_location
+                ; from
+                ; copied_timestamp
+                ; source_temps }
           | _ ->
               copy_spec )
         copy_map
@@ -503,15 +544,16 @@ module IntraDomElt = struct
 
 
   let is_never_used_after_copy_into_intermediate_or_field copy_var pvar
-      (copied_location : Location.t) (copied_timestamp : Timestamp.t)
-      {passed_to; loads; stores; escaped_copies} =
-    let is_after_copy ?(ignore_copy_site = false) =
-      TrackedLoc.exists (fun location timestamp ->
-          SourceFile.equal copied_location.file location.file
-          && copied_location.line <= location.line
-          && (not (ignore_copy_site && Location.equal copied_location location))
-          && (copied_timestamp :> int) < (timestamp :> int) )
+      (copied_location : Location.t) (copied_timestamp : Timestamp.t) ~source_temps
+      ~may_be_read_later {passed_to; loads; stores; escaped_copies} =
+    let is_at_after_copy ?(ignore_copy_site = false) (location : Location.t)
+        (timestamp : Timestamp.t) =
+      SourceFile.equal copied_location.file location.file
+      && copied_location.line <= location.line
+      && (not (ignore_copy_site && Location.equal copied_location location))
+      && (copied_timestamp :> int) < (timestamp :> int)
     in
+    let is_after_copy ?ignore_copy_site = TrackedLoc.exists (is_at_after_copy ?ignore_copy_site) in
     let source_var = Var.of_pvar pvar in
     let is_passed_to_non_destructor_after_copy =
       PassedTo.find source_var passed_to
@@ -535,7 +577,23 @@ module IntraDomElt = struct
           | Unknown ->
               false )
     in
-    let is_loaded_after_copy = Loads.get_loaded_locations source_var loads |> is_after_copy in
+    let is_loaded_after_copy =
+      (* Every path that makes this copy first loads the source into the temporaries the copy
+         instruction takes, and on a longer path that load comes later than the copy made on a
+         shorter one, so it looks like a use after it. Such a load is only part of the copy, but
+         it is all that keeps the check from missing the reads it cannot order: timestamps of
+         different paths, and reads through an alias, recorded under the alias. So discount these
+         loads, and only these, when nothing else can read the source after the copy. *)
+      let may_be_read_later = lazy (may_be_read_later ()) in
+      Loads.exists_read source_var loads ~f:(fun (origin : Loads.Origin.t) location timestamp ->
+          is_at_after_copy location timestamp
+          &&
+          match origin with
+          | Load temp when List.mem source_temps temp ~equal:Ident.equal ->
+              Lazy.force may_be_read_later
+          | Load _ | Use ->
+              true )
+    in
     let is_stored_after_copy = Stores.find pvar stores |> is_after_copy in
     not
       ( EscapedCopies.mem copy_var escaped_copies
@@ -554,7 +612,8 @@ module IntraDomElt = struct
      still uses it, nor how many times it is itself called, so moving out of it is not safe. *)
   let is_captured_by_ref_var ~ref_captures pvar = List.mem ref_captures pvar ~equal:Pvar.equal
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts
+  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~source_may_be_read_after_copy
+      ~has_dropped_disjuncts
       ( { copy_map
         ; captured
         ; reached_end
@@ -571,8 +630,9 @@ module IntraDomElt = struct
        but not to its own destructor, which a coroutine frame runs after the suspension for every
        variable it holds and which would otherwise make every such variable look read. *)
     let is_read_after (ts : Timestamp.t) var =
-      let after = TrackedLoc.exists (fun _ t -> (ts :> int) < (t :> int)) in
-      after (Loads.get_loaded_locations var astate_n.loads)
+      let is_after (t : Timestamp.t) = (ts :> int) < (t :> int) in
+      let after = TrackedLoc.exists (fun _ t -> is_after t) in
+      Loads.exists_read var astate_n.loads ~f:(fun _ _ t -> is_after t)
       || CalleesWithLoc.exists
            (fun callee tracked_loc ->
              ( match (callee : CalleeWithUnknown.t) with
@@ -628,7 +688,8 @@ module IntraDomElt = struct
                 ; source_typ
                 ; source_opt= Some (PVar pvar, _) as source_opt
                 ; from
-                ; timestamp= copied_timestamp }
+                ; timestamp= copied_timestamp
+                ; source_temps }
             | Modified
                 { node
                 ; location
@@ -636,7 +697,8 @@ module IntraDomElt = struct
                 ; source_typ
                 ; source_opt= Some (PVar pvar, _) as source_opt
                 ; from
-                ; copied_timestamp } ) ) ->
+                ; copied_timestamp
+                ; source_temps } ) ) ->
             if
               (not (Pvar.is_global pvar))
               && (not (is_lvalue_ref_param ~ref_formals pvar))
@@ -647,7 +709,9 @@ module IntraDomElt = struct
                     location of another procedure, so is unhelpful to reason about intra-procedrual
                     order. *)
               is_never_used_after_copy_into_intermediate_or_field copy_var pvar location
-                copied_timestamp astate_n
+                copied_timestamp ~source_temps
+                ~may_be_read_later:(fun () -> source_may_be_read_after_copy node ~source_temps pvar)
+                astate_n
             then
               (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
               (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
@@ -987,9 +1051,7 @@ module IntraDomElt = struct
     {astate_n with stores= Stores.add var loc timestamp astate_n.stores}
 
 
-  let get_loaded_locations var {loads} =
-    Loads.get_loaded_locations var loads |> TrackedLoc.get_all_keys
-
+  let get_loaded_locations var {loads} = Loads.get_loaded_locations var loads
 
   let set_passed_to loc timestamp call_exp actuals ({loads; passed_to} as astate_n) =
     let new_callee =
@@ -1051,9 +1113,11 @@ module IntraDom = struct
 
   let checked_via_destructor var = map (IntraDomElt.checked_via_destructor var)
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts =
+  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~source_may_be_read_after_copy
+      ~has_dropped_disjuncts =
     get ~default:[]
-      (IntraDomElt.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts)
+      (IntraDomElt.get_copied ~ref_formals ~ptr_formals ~ref_captures ~source_may_be_read_after_copy
+         ~has_dropped_disjuncts )
 
 
   let get_const_refable_parameters = get ~default:[] IntraDomElt.get_const_refable_parameters
@@ -1291,8 +1355,10 @@ let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
 
-let get_copied ~ref_formals ~ptr_formals ~ref_captures {intra; has_dropped_disjuncts} =
-  IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts intra
+let get_copied ~ref_formals ~ptr_formals ~ref_captures ~source_may_be_read_after_copy
+    {intra; has_dropped_disjuncts} =
+  IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~source_may_be_read_after_copy
+    ~has_dropped_disjuncts intra
 
 
 let get_const_refable_parameters {intra} = IntraDom.get_const_refable_parameters intra
