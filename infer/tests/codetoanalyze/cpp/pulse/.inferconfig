@@ -87,7 +87,19 @@
       "kinds": ["SimpleSource"],
       "taint_target": "InstanceReference"
     },
-    {"procedure": "makeRequest", "kinds": ["SimpleSource"]}
+    {"procedure": "makeRequest", "kinds": ["SimpleSource"]},
+    {
+      "procedure": "nested_template_digest::specimen_source<std::string>",
+      "kinds": ["SimpleSource"]
+    },
+    {
+      "procedure": "nested_template_digest::control_source",
+      "kinds": ["SimpleSource"]
+    },
+    {
+      "procedure": "ntd_instantiated_source<NtdInstantiated<P2>_>",
+      "kinds": ["SimpleSource"]
+    }
   ],
   "pulse-taint-sinks": [
     { "procedure": "__infer_taint_sink",
@@ -123,7 +135,12 @@
       "kinds": ["Simple"],
       "taint_target": ["FieldsOfValue", [["manipulated", ["ArgumentPositions", [0]]]]]
     },
-    {"procedure": "requestSink", "kinds": ["SimpleSink"]}
+    {"procedure": "requestSink", "kinds": ["SimpleSink"]},
+    {
+      "procedure": "nested_template_digest::specimen_sink",
+      "kinds": ["SimpleSink"],
+      "taint_target": ["ArgumentPositions", [0]]
+    }
   ],
   "pulse-taint-sanitizers": [
      {
