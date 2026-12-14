@@ -1405,8 +1405,8 @@ let remove_vars vars location astate =
   Stack.remove_vars vars astate
 
 
-let get_var_captured_actuals path location ~is_lambda_or_block ~captured_formals ~actual_closure
-    astate =
+let get_var_captured_actuals path location ~is_lambda_or_block ?(is_cpp_lambda = false)
+    ~captured_formals ~actual_closure astate =
   let+ _, astate, captured_actuals =
     PulseResult.list_fold captured_formals ~init:(0, astate, [])
       ~f:(fun (id, astate, captured) {CapturedVar.pvar; typ; capture_mode} ->
@@ -1420,6 +1420,17 @@ let get_var_captured_actuals path location ~is_lambda_or_block ~captured_formals
           if is_lambda_or_block then
             eval_deref_access path Read location actual_closure (FieldAccess field_name) astate
           else eval_access path Read location actual_closure (FieldAccess field_name) astate
+        in
+        let astate, captured_actual =
+          match (capture_mode : CapturedVar.capture_mode) with
+          | ByReference when is_cpp_lambda && Pvar.is_this pvar ->
+              (* The closure of a C++ lambda holds the address of the enclosing [this] variable
+                 (the frontend stores [&this]), while the body reads [this] as the object pointer:
+                 the value to bind is the one stored there. The read checks nothing: the enclosing
+                 frame may be gone when a stored closure runs, and the read is not the program's. *)
+              Memory.eval_edge captured_actual Dereference astate
+          | ByReference | ByValue ->
+              (astate, captured_actual)
         in
         (id + 1, astate, (captured_actual, typ) :: captured) )
   in
@@ -1472,8 +1483,9 @@ let get_captured_actuals procname path location call_kind ~captured_formals ~act
            let* astate, actual_closure =
              eval_access path Read location actual_closure Dereference astate
            in
-           get_var_captured_actuals path location ~is_lambda_or_block ~captured_formals
-             ~actual_closure astate )
+           get_var_captured_actuals path location ~is_lambda_or_block
+             ~is_cpp_lambda:(Procname.is_cpp_lambda procname) ~captured_formals ~actual_closure
+             astate )
     | _ ->
         Sat (Ok (astate, []))
 

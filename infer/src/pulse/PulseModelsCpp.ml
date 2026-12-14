@@ -1214,7 +1214,13 @@ module ConditionVariable = struct
   (** [wait(lock, pred)] is [while (!pred()) wait(lock);]. We unroll the loop once: where [pred()]
       is false, other threads may change what it reads while the lock is released, so we havoc that
       state and assume that [pred()] holds afterwards. The other overloads return the last value of
-      [pred()] instead, as they can stop waiting (on timeout or stop request) at any point. *)
+      [pred()] instead, as they can stop waiting (on timeout or stop request) at any point.
+
+      When the first [pred()] holds on some paths and fails on others, it reads a state that we do
+      not know, e.g. a member of the caller's object. The havoc only reaches the state already read
+      here, so a check after waking up would read that unknown state again, and splitting on it
+      would make the caller's state a condition of every issue found after the wait. On those paths
+      we havoc and forget the result of [pred()] instead, as for a predicate we cannot resolve. *)
   let wait_with_predicate ~desc ~returns_pred_value lock pred : model =
    fun ({path; location; ret= ret_id, _} as model_data) astate non_disj ->
     let hist = Hist.single_call path location desc in
@@ -1226,9 +1232,12 @@ module ConditionVariable = struct
     in
     let continue = List.map ~f:Basic.map_continue in
     let outcomes holds fails = continue holds @ if returns_pred_value then continue fails else [] in
-    let wake_up astate non_disj =
+    let havoc_and_forget astate =
       let astate = havoc_predicate_state ~desc hist (fst pred.FuncArg.arg_payload) astate in
-      let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
+      (astate, Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)))
+    in
+    let wake_up astate non_disj =
+      let astate, unknown_result = havoc_and_forget astate in
       match call_predicate pred model_data astate non_disj with
       | None ->
           ([unknown_result], non_disj)
@@ -1242,13 +1251,16 @@ module ConditionVariable = struct
     match call_predicate pred model_data astate non_disj with
     | None ->
         wake_up astate non_disj
-    | Some (results, non_disj) ->
-        let holds, fails, stopped = split_on_predicate ret_id results in
-        let woken_up, non_disj =
-          NonDisjDomain.bind (fails, non_disj) ~f:(fun fail non_disj ->
-              bind_sat_result non_disj (Sat fail) (fun astate -> wake_up astate non_disj) )
-        in
-        (outcomes holds fails @ woken_up @ stopped, non_disj)
+    | Some (results, non_disj) -> (
+      match split_on_predicate ret_id results with
+      | _ :: _, _ :: _, stopped ->
+          (snd (havoc_and_forget astate) :: stopped, non_disj)
+      | holds, fails, stopped ->
+          let woken_up, non_disj =
+            NonDisjDomain.bind (fails, non_disj) ~f:(fun fail non_disj ->
+                bind_sat_result non_disj (Sat fail) (fun astate -> wake_up astate non_disj) )
+          in
+          (outcomes holds fails @ woken_up @ stopped, non_disj) )
 end
 
 module Std = struct

@@ -43,9 +43,9 @@ class Worker {
     return job_->id;
   }
 
-  // Pulse cannot apply the summary of a lambda that captures [this], so the
-  // wait havocs [*this] instead of returning the value of the predicate
-  int FN_wait_for_timeout_bad() {
+  // the summary of a predicate that uses [this] applies: on timeout the wait
+  // returns false, so [job_] is still null
+  int timeout_reads_member_bad() {
     std::unique_lock<std::mutex> lock(mutex_);
     job_ = nullptr;
     if (!cv_.wait_for(lock, std::chrono::seconds(1), [this] {

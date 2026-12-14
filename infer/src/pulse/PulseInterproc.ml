@@ -1008,8 +1008,26 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
+(** The formals that are not also captured variables. The captures of a C++ lambda's call operator
+    are variables of the operator itself, so a [this] capture is the same variable as the formal
+    [this], which is the closure. The body reads that variable as the enclosing object, which is
+    what the capture binds; binding the formal as well would bind one callee value to two distinct
+    caller addresses, the closure's and the enclosing object's, and no pre-condition would apply. *)
+let formals_not_captured ~captured_formals ~formals ~actuals =
+  if List.is_empty captured_formals then (formals, actuals)
+  else
+    match List.zip formals actuals with
+    | Unequal_lengths ->
+        (formals, actuals)
+    | Ok pairs ->
+        List.filter pairs ~f:(fun ((formal, _), _) ->
+            not (List.exists captured_formals ~f:(fun (captured, _) -> Pvar.equal formal captured)) )
+        |> List.unzip
+
+
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
+  let formals, actuals = formals_not_captured ~captured_formals ~formals ~actuals in
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
