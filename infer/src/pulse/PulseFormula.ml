@@ -654,20 +654,68 @@ end = struct
     Atom.Set.map (fun atom -> Atom.subst_variables ~f:(Term.targetted_subst_var subst) atom) atoms
 
 
-  let subst_var_atoms_for_conditions ~precondition_vocabulary subst atoms =
-    Atom.Map.fold
-      (fun atom depth atoms' ->
-        let changed, atom' =
-          Atom.fold_subst_variables atom ~init:false ~f_subst:(fun changed v ->
-              if Var.Set.mem v precondition_vocabulary then (changed, VarSubst v)
-              else
-                (* [v] is not mentioned in the precondition but maybe call sites can still affect its
-                   truth value if it is related to other values from the precondition via other
+  (** All the values equal to a constant share one equivalence class, so the representative of such
+      a class does not name any one of them: two conditions on unrelated values, say [x=0] tested
+      here and [f(y)=0] tested in a callee, would become the same atom and keep only the smaller
+      call depth, making the latter as manifest as the former. Instead, name a value equal to a
+      constant by the application of an unknown function to variables of the precondition that it is
+      the result of, when its class is the value of exactly one such term and of no other
+      non-constant term. *)
+  let name_of_constant_value ~precondition_vocabulary phi =
+    let names =
+      lazy
+        (Formula.term_eqs_fold
+           (fun t v names ->
+             match (t : Term.t) with
+             | Const _ | String _ ->
+                 names
+             | FunctionApplication _
+               when Term.has_var_notin Var.Set.empty t
+                    && not (Term.has_var_notin precondition_vocabulary t) ->
+                 Var.Map.update v (function None -> Some (Some t) | Some _ -> Some None) names
+             | _ ->
+                 Var.Map.add v None names )
+           phi Var.Map.empty )
+    in
+    fun v ->
+      let repr = (Formula.get_repr phi v :> Var.t) in
+      let is_constant =
+        Var.Map.find_opt repr phi.Formula.linear_eqs
+        |> Option.exists ~f:(fun l -> Option.is_some (LinArith.get_as_const l))
+      in
+      if is_constant then Var.Map.find_opt repr (Lazy.force names) |> Option.join else None
+
+
+  let subst_var_atoms_for_conditions ~precondition_vocabulary ~name_of_constant_value subst atoms =
+    let subst_atom ~use_names atom =
+      Atom.fold_subst_variables atom ~init:false ~f_subst:(fun changed v ->
+          if Var.Set.mem v precondition_vocabulary then (changed, VarSubst v)
+          else
+            match if use_names then name_of_constant_value v else None with
+            | Some t ->
+                (true, NonLinearTermSubst t)
+            | None ->
+                (* [v] is not mentioned in the precondition but maybe call sites can still affect
+                   its truth value if it is related to other values from the precondition via other
                    atoms. Substitute [v] by its canonical representative otherwise the atom will
                    become truly dead as it will mention a variable that is not to be kept. *)
                 let v' = Term.subst_f subst v in
                 ((not (Var.equal v v')) || changed, VarSubst v') )
-        in
+    in
+    let subst_atom atom =
+      let ((_, atom') as named) = subst_atom ~use_names:true atom in
+      (* some atoms, eg [IsInstanceOf], can only mention variables *)
+      if
+        Atom.fold_variables atom' ~init:false ~f:(fun unnamed v ->
+            unnamed
+            || (not (Var.Set.mem v precondition_vocabulary))
+               && Option.is_some (name_of_constant_value v) )
+      then subst_atom ~use_names:false atom
+      else named
+    in
+    Atom.Map.fold
+      (fun atom depth atoms' ->
+        let changed, atom' = subst_atom atom in
         if changed then
           match Atom.eval ~is_neq_zero:(fun _ -> false) atom' with
           | Unsat unsat_info ->
@@ -720,10 +768,12 @@ end = struct
        [keep] accordingly. *)
     let keep = extend_with_restricted_reps_of keep formula in
     let subst = VarUF.reorient formula.phi.var_eqs ~should_keep:(fun x -> Var.Set.mem x keep) in
+    let name_of_constant_value = name_of_constant_value ~precondition_vocabulary formula.phi in
     try
       Sat
         { conditions=
-            subst_var_atoms_for_conditions ~precondition_vocabulary subst formula.conditions
+            subst_var_atoms_for_conditions ~precondition_vocabulary ~name_of_constant_value subst
+              formula.conditions
         ; phi= subst_var_phi subst formula.phi }
     with Contradiction unsat_info -> Unsat unsat_info
 end
