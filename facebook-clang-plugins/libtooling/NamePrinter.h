@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <string>
+#include <vector>
 
 #include "atdlib/ATDWriter.h"
 namespace ASTLib {
@@ -31,6 +33,8 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
     const TemplateArgument *Data;
     size_t Size;
     std::string Printed;
+    // Printed is a <hex> digest, not the spelling of the list
+    bool IsDigest;
   };
   llvm::DenseMap<const NamedDecl *, CachedTemplateArgs> TemplateArgsCache;
 
@@ -38,6 +42,21 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
   void printTemplateArgList(llvm::raw_ostream &OS,
                             const NamedDecl &D,
                             const ArrayRef<TemplateArgument> Args);
+  // The cached printed form of D's template argument list Args. The reference
+  // is valid until the next call (the cache may grow).
+  const CachedTemplateArgs &templateArgList(
+      const NamedDecl &D, const ArrayRef<TemplateArgument> Args);
+  // A list that names a class template specialization whose own list is
+  // printed as a digest is composed from that digest: the nested arguments
+  // are not spelled again. Returns false when no argument composes.
+  bool composeArgList(const ArrayRef<TemplateArgument> Args,
+                      const PrintingPolicy &Policy,
+                      std::string &Out);
+  void composeArg(const TemplateArgument &A,
+                  const PrintingPolicy &Policy,
+                  std::vector<std::string> &Pieces,
+                  bool &Composed);
+  bool composeTypeArg(QualType T, std::string &Out);
 
  public:
   NamePrinter(const SourceManager &SM, ATDWriter &OF) : SM(SM), OF(OF) {}
@@ -118,33 +137,146 @@ void NamePrinter<ATDWriter>::printTemplateArgList(
     llvm::raw_ostream &OS,
     const NamedDecl &D,
     const ArrayRef<TemplateArgument> Args) {
+  OS << templateArgList(D, Args).Printed;
+}
+
+template <class ATDWriter>
+const typename NamePrinter<ATDWriter>::CachedTemplateArgs &
+NamePrinter<ATDWriter>::templateArgList(const NamedDecl &D,
+                                        const ArrayRef<TemplateArgument> Args) {
   auto Cached = TemplateArgsCache.find(&D);
   if (Cached != TemplateArgsCache.end() && Cached->second.Data == Args.data() &&
       Cached->second.Size == Args.size()) {
-    OS << Cached->second.Printed;
-    return;
+    return Cached->second;
   }
 
-  TemplateArgumentSpellingStream Spelling;
-  clang::printTemplateArgumentList(Spelling, Args, getPrintingPolicy());
+  const PrintingPolicy Policy = getPrintingPolicy();
   SmallString<64> Buf;
   llvm::raw_svector_ostream Result(Buf);
-  if (Spelling.size() >
-      static_cast<uint64_t>(std::numeric_limits<int>::max())) {
-    // The original hash helper narrows its length to int. Preserve that
-    // behavior for unusually large spellings, too.
-    SmallString<64> LegacyBuf;
-    llvm::raw_svector_ostream Legacy(LegacyBuf);
-    clang::printTemplateArgumentList(Legacy, Args, getPrintingPolicy());
+  bool IsDigest = true;
+  std::string Composed;
+  if (composeArgList(Args, Policy, Composed)) {
     Result << "<";
-    Result.write_hex(fnv64Hash(Legacy));
+    Result.write_hex(
+        fnv64Hash(Composed.data(), static_cast<int>(Composed.size())));
     Result << ">";
   } else {
-    Spelling.print(Result);
+    TemplateArgumentSpellingStream Spelling;
+    clang::printTemplateArgumentList(Spelling, Args, Policy);
+    if (Spelling.size() >
+        static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+      // The original hash helper narrows its length to int. Preserve that
+      // behavior for unusually large spellings, too.
+      SmallString<64> LegacyBuf;
+      llvm::raw_svector_ostream Legacy(LegacyBuf);
+      clang::printTemplateArgumentList(Legacy, Args, Policy);
+      Result << "<";
+      Result.write_hex(fnv64Hash(Legacy));
+      Result << ">";
+    } else {
+      Spelling.print(Result);
+      IsDigest =
+          Spelling.size() > static_cast<uint64_t>(templateLengthThreshold);
+    }
   }
-  std::string Printed = Result.str().str();
-  OS << Printed;
-  TemplateArgsCache[&D] = {Args.data(), Args.size(), std::move(Printed)};
+  // composeArgList may have added entries, so look the slot up only now
+  CachedTemplateArgs &Entry = TemplateArgsCache[&D];
+  Entry = {Args.data(), Args.size(), Result.str().str(), IsDigest};
+  return Entry;
+}
+
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::composeArgList(
+    const ArrayRef<TemplateArgument> Args,
+    const PrintingPolicy &Policy,
+    std::string &Out) {
+  std::vector<std::string> Pieces;
+  bool Composed = false;
+  for (const TemplateArgument &A : Args) {
+    composeArg(A, Policy, Pieces, Composed);
+  }
+  if (!Composed) {
+    return false;
+  }
+  Out = "<";
+  for (size_t I = 0; I < Pieces.size(); ++I) {
+    if (I > 0) {
+      Out += ", ";
+    }
+    Out += Pieces[I];
+  }
+  Out += ">";
+  return true;
+}
+
+template <class ATDWriter>
+void NamePrinter<ATDWriter>::composeArg(const TemplateArgument &A,
+                                        const PrintingPolicy &Policy,
+                                        std::vector<std::string> &Pieces,
+                                        bool &Composed) {
+  if (A.getKind() == TemplateArgument::Pack) {
+    for (const TemplateArgument &Element : A.pack_elements()) {
+      composeArg(Element, Policy, Pieces, Composed);
+    }
+    return;
+  }
+  std::string Piece;
+  if (A.getKind() == TemplateArgument::Type &&
+      composeTypeArg(A.getAsType(), Piece)) {
+    Composed = true;
+  } else {
+    llvm::raw_string_ostream PieceOS(Piece);
+    A.print(Policy, PieceOS, /*IncludeType=*/true);
+    PieceOS.flush();
+  }
+  Pieces.push_back(std::move(Piece));
+}
+
+// A type argument composes when it is, up to pointers, references and local
+// qualifiers, a class template specialization whose own argument list is
+// printed as a digest: it is then written as the template's qualified name
+// followed by that digest.
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::composeTypeArg(QualType T, std::string &Out) {
+  if (T.isNull()) {
+    return false;
+  }
+  const std::string Quals = T.getLocalQualifiers().getAsString();
+  const Type *Ty = T.getTypePtr();
+  std::string Inner;
+  const char *Suffix = "";
+  if (const auto *P = dyn_cast<PointerType>(Ty)) {
+    if (!composeTypeArg(P->getPointeeType(), Inner)) {
+      return false;
+    }
+    Suffix = " *";
+  } else if (const auto *L = dyn_cast<LValueReferenceType>(Ty)) {
+    if (!composeTypeArg(L->getPointeeType(), Inner)) {
+      return false;
+    }
+    Suffix = " &";
+  } else if (const auto *R = dyn_cast<RValueReferenceType>(Ty)) {
+    if (!composeTypeArg(R->getPointeeType(), Inner)) {
+      return false;
+    }
+    Suffix = " &&";
+  } else if (const auto *Rec = Ty->getAs<RecordType>()) {
+    const auto *S = dyn_cast<ClassTemplateSpecializationDecl>(Rec->getDecl());
+    if (S == nullptr) {
+      return false;
+    }
+    const CachedTemplateArgs &Own =
+        templateArgList(*S, S->getTemplateArgs().asArray());
+    if (!Own.IsDigest) {
+      return false;
+    }
+    Inner =
+        S->getSpecializedTemplate()->getQualifiedNameAsString() + Own.Printed;
+  } else {
+    return false;
+  }
+  Out = (Quals.empty() ? "" : Quals + " ") + Inner + Suffix;
+  return true;
 }
 
 template <class ATDWriter>
