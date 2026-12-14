@@ -309,6 +309,7 @@ let create_attributes_helper ?loc_instantiated ?(set_objc_accessor_attr = false)
   ; is_static_ctor= ms.CMethodSignature.is_static_ctor
   ; is_cpp_copy_assignment= ms.CMethodSignature.is_cpp_copy_assignment
   ; is_cpp_deleted= ms.CMethodSignature.is_cpp_deleted
+  ; is_cpp_defaulted= ms.CMethodSignature.is_cpp_defaulted
   ; is_cpp_implicit= ms.CMethodSignature.is_cpp_implicit
   ; is_defined= defined
   ; block_as_arg_attributes= ms.CMethodSignature.block_as_arg_attributes

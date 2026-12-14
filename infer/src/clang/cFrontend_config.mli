@@ -120,4 +120,8 @@ val procedures_attempted : int ref
 
 val procedures_failed : int ref
 
+val no_on_demand_translation : bool ref
+(** set while translating a member that nothing translated calls: its callees are not translated on
+    demand from it *)
+
 val reset_global_state : unit -> unit

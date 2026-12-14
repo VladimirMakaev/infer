@@ -1790,6 +1790,7 @@ int ASTExporter<ATDWriter>::FunctionDeclTupleSize() {
 //@atd   ~is_module_private : bool;
 //@atd   ~is_pure : bool;
 //@atd   ~is_deleted : bool;
+//@atd   ~is_defaulted : bool;
 //@atd   ~is_no_return : bool;
 //@atd   ~is_constexpr : bool;
 //@atd   ~is_variadic : bool;
@@ -1813,6 +1814,9 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   bool IsModulePrivate = D->isModulePrivate();
   bool IsPure = D->isPureVirtual();
   bool IsDeleted = D->isDeleted();
+  // Implicit, or defaulted on this declaration: the body, when Sema defines
+  // one (where the function is odr-used), is the compiler's, not the user's.
+  bool IsDefaulted = D->isDefaulted();
   bool IsCpp = Mangler->getASTContext().getLangOpts().CPlusPlus;
   bool IsVariadic = D->isVariadic();
   bool IsStatic = false; // static functions
@@ -1854,7 +1858,8 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   SourceLocation PointOfInstantiation = D->getPointOfInstantiation();
   bool IsValidPointOfInstantiation = PointOfInstantiation.isValid();
   int size = ShouldMangleName + IsCpp + IsInlineSpecified + IsModulePrivate +
-             IsPure + IsDeleted + IsNoReturn + IsConstexpr + IsVariadic +
+             IsPure + IsDeleted + IsDefaulted + IsNoReturn + IsConstexpr +
+             IsVariadic +
              IsStatic + HasParameters + (bool)DeclWithBody +
              HasDeclarationBody + (bool)TemplateDecl +
              IsValidPointOfInstantiation;
@@ -1882,6 +1887,7 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   OF.emitFlag("is_module_private", IsModulePrivate);
   OF.emitFlag("is_pure", IsPure);
   OF.emitFlag("is_deleted", IsDeleted);
+  OF.emitFlag("is_defaulted", IsDefaulted);
   OF.emitFlag("is_no_return", IsNoReturn);
   OF.emitFlag("is_constexpr", IsConstexpr);
   OF.emitFlag("is_variadic", IsVariadic);

@@ -50,6 +50,9 @@ val is_static_ctor : Clang_ast_t.decl -> bool
 
 val is_cpp_deleted : Clang_ast_t.decl -> bool
 
+val is_cpp_defaulted : Clang_ast_t.decl -> bool
+(** implicit, or defaulted on this declaration *)
+
 val is_constexpr : Clang_ast_t.decl -> bool
 
 val get_init_list_instrs : Clang_ast_t.decl -> CFrontend_config.instr_type list

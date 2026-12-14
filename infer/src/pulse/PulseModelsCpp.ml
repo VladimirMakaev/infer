@@ -3005,7 +3005,8 @@ module Vector = struct
           in
           Option.exists constructor ~f:(fun constructor ->
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
-                  attrs.is_defined && attrs.is_cpp_implicit
+                  attrs.is_defined
+                  && (attrs.is_cpp_implicit || (DmProtoArm.gates () && attrs.is_cpp_defaulted))
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
@@ -3699,12 +3700,14 @@ let preserves_string_proofs tenv callee =
                   && List.for_all info.fields ~f:(fun ({typ} : Struct.field) -> safe_type typ)
                   && Option.exists (Tenv.find_cpp_destructor tenv name) ~f:(fun destructor ->
                       Option.exists (IRAttributes.load destructor)
-                        ~f:(fun (attrs : ProcAttributes.t) -> attrs.is_cpp_implicit ) )
+                        ~f:(fun (attrs : ProcAttributes.t) ->
+                          attrs.is_cpp_implicit || (DmProtoArm.gates () && attrs.is_cpp_defaulted) ) )
                   && List.for_all (Tenv.find_cpp_constructor tenv name) ~f:(fun constructor ->
                       Option.for_all (IRAttributes.load constructor)
                         ~f:(fun (attrs : ProcAttributes.t) ->
                           (not (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor))
-                          || attrs.is_cpp_implicit ) ) )
+                          || attrs.is_cpp_implicit
+                          || (DmProtoArm.gates () && attrs.is_cpp_defaulted) ) ) )
               && List.mem ["push_back"; "reserve"] method_name ~equal:String.equal
           | _ ->
               false )

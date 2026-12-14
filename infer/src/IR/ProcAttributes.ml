@@ -116,6 +116,8 @@ type t =
   ; is_cpp_move_ctor: bool  (** true if the procedure is a move constructor *)
   ; is_static_ctor: bool  (** true if the procedure has the constructor attribute *)
   ; is_cpp_deleted: bool  (** true if the procedure is deleted *)
+  ; is_cpp_defaulted: bool
+        (** implicit, or defaulted on its declaration: its body, if any, is the compiler's *)
   ; is_cpp_implicit: bool
         (** returns false if the declaration exists in code and true if it was created implicitly by
             the compiler *)
@@ -219,6 +221,7 @@ let default translation_unit proc_name =
   ; is_cpp_move_ctor= false
   ; is_static_ctor= false
   ; is_cpp_deleted= false
+  ; is_cpp_defaulted= false
   ; is_cpp_implicit= false
   ; is_defined= false
   ; is_native= false
@@ -281,6 +284,7 @@ let pp f
      ; is_cpp_move_ctor
      ; is_static_ctor
      ; is_cpp_deleted
+     ; is_cpp_defaulted
      ; is_cpp_implicit
      ; is_defined
      ; is_native
@@ -360,6 +364,7 @@ let pp f
   pp_bool_default ~default:default.is_cpp_move_ctor "is_cpp_move_ctor" is_cpp_move_ctor f () ;
   pp_bool_default ~default:default.is_static_ctor "is_static_ctor" is_static_ctor f () ;
   pp_bool_default ~default:default.is_cpp_deleted "is_deleted" is_cpp_deleted f () ;
+  pp_bool_default ~default:default.is_cpp_defaulted "is_cpp_defaulted" is_cpp_defaulted f () ;
   pp_bool_default ~default:default.is_cpp_implicit "is_cpp_implicit" is_cpp_implicit f () ;
   pp_bool_default ~default:default.is_defined "is_defined" is_defined f () ;
   pp_bool_default ~default:default.is_native "is_native" is_native f () ;

@@ -28,6 +28,8 @@ let compute_icfg trans_unit_ctx tenv ast =
       List.iter
         ~f:(CFrontend_declImpl.translate_one_declaration trans_unit_ctx tenv cfg `DeclTraversal)
         decl_list ;
+      (* only C++ record declarations match *)
+      CFrontend_declImpl.translate_used_defaulted_members_pass trans_unit_ctx tenv cfg decl_list ;
       L.(debug Capture Verbose) "@\n Finished creating icfg@\n" ;
       cfg
   | _ ->

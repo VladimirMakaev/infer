@@ -111,7 +111,8 @@ let is_not_implicit_or_copy_ctor_assignment pname =
   not
     (Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
          attrs.ProcAttributes.is_cpp_implicit || attrs.ProcAttributes.is_cpp_copy_ctor
-         || attrs.ProcAttributes.is_cpp_copy_assignment ) )
+         || attrs.ProcAttributes.is_cpp_copy_assignment
+         || (DmProtoArm.narrow () && attrs.ProcAttributes.is_cpp_defaulted) ) )
 
 
 (** Only a constructor can be a move constructor: the name says so before the attributes have to be

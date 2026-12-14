@@ -272,10 +272,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
   let call_translation ?(is_cpp_lambda_expr = false) context decl =
     let open CContext in
-    keep_ident_counter ~f:(fun () ->
-        let decl_context = if is_cpp_lambda_expr then `CppLambdaExprTranslation else `Translation in
-        F.translate_one_declaration context.translation_unit_context context.tenv context.cfg
-          decl_context decl )
+    if is_cpp_lambda_expr || not !CFrontend_config.no_on_demand_translation then
+      keep_ident_counter ~f:(fun () ->
+          let decl_context =
+            if is_cpp_lambda_expr then `CppLambdaExprTranslation else `Translation
+          in
+          F.translate_one_declaration context.translation_unit_context context.tenv context.cfg
+            decl_context decl )
 
 
   let global_var_decl_translation context decl_ref =

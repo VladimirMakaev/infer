@@ -274,6 +274,7 @@ module BuildMethodSignature = struct
     let is_cpp_move_ctor = CMethodProperties.is_cpp_move_ctor method_decl in
     let is_static_ctor = CMethodProperties.is_static_ctor method_decl in
     let is_cpp_deleted = CMethodProperties.is_cpp_deleted method_decl in
+    let is_cpp_defaulted = CMethodProperties.is_cpp_defaulted method_decl in
     let is_cpp_implicit = CAst_utils.is_cpp_implicit_decl method_decl in
     let is_no_return = CMethodProperties.is_no_return method_decl in
     let is_variadic = CMethodProperties.is_variadic method_decl in
@@ -291,6 +292,7 @@ module BuildMethodSignature = struct
     ; is_cpp_move_ctor
     ; is_static_ctor
     ; is_cpp_deleted
+    ; is_cpp_defaulted
     ; is_cpp_implicit
     ; ret_type= (ret_type, ret_typ_annot)
     ; is_ret_type_pod

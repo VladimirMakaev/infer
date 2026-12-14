@@ -41,6 +41,7 @@ type t =
   ; is_cpp_move_ctor: bool
   ; is_static_ctor: bool
   ; is_cpp_deleted: bool
+  ; is_cpp_defaulted: bool
   ; is_cpp_implicit: bool
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
   ; is_no_return: bool
@@ -75,6 +76,7 @@ val mk :
   -> ?is_cpp_move_ctor:bool
   -> ?is_static_ctor:bool
   -> ?is_cpp_deleted:bool
+  -> ?is_cpp_defaulted:bool
   -> ?is_cpp_implicit:bool
   -> ?block_as_arg_attributes:ProcAttributes.block_as_arg_attributes option
   -> ?is_no_return:bool

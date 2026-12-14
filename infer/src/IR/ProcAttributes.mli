@@ -70,6 +70,8 @@ type t =
   ; is_cpp_move_ctor: bool  (** true if the procedure is a move constructor *)
   ; is_static_ctor: bool  (** true if the procedure has the constructor attribute *)
   ; is_cpp_deleted: bool  (** true if the procedure is deleted *)
+  ; is_cpp_defaulted: bool
+        (** implicit, or defaulted on its declaration: its body, if any, is the compiler's *)
   ; is_cpp_implicit: bool
         (** returns false if the declaration exists in code and true if it was created implicitly by
             the compiler *)

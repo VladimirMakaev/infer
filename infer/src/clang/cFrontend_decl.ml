@@ -513,6 +513,27 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         ()
 
 
+  (* A copy or move constructor or assignment that the compiler defines -- implicit, or defaulted on
+     its first declaration -- has a body only where the translation unit odr-uses it. When only
+     library code that is not translated uses it (vector growth, allocator construction), no
+     translated call reaches it, and the models that run an element's copy or move find a
+     declaration without a body. *)
+  let is_used_defaulted_copy_or_move (dec : Clang_ast_t.decl) =
+    let open Clang_ast_t in
+    let defaulted di fdi =
+      di.di_is_used
+      && (di.di_is_implicit || fdi.fdi_is_defaulted)
+      && (not fdi.fdi_is_deleted) && Option.is_some fdi.fdi_body
+    in
+    match dec with
+    | CXXConstructorDecl (di, _, _, fdi, mdi) ->
+        (mdi.xmdi_is_copy_constructor || mdi.xmdi_is_move_constructor) && defaulted di fdi
+    | CXXMethodDecl (di, {ni_name= "operator="}, _, fdi, _) when not (DmProtoArm.narrow ()) ->
+        defaulted di fdi && not (CMethodProperties.is_cpp_implicit_union_assignment dec)
+    | _ ->
+        false
+
+
   (* Translate one global declaration *)
   let rec translate_one_declaration trans_unit_ctx tenv cfg decl_trans_context dec =
     let open Clang_ast_t in
@@ -615,7 +636,14 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
           ()
     else (
       translate_used_integral_constant trans_unit_ctx tenv cfg decl_trans_context dec ;
-      if should_store_attributes dec then store_attributes tenv trans_unit_ctx dec ) ;
+      if should_store_attributes dec then store_attributes tenv trans_unit_ctx dec ;
+      (* only C++ records match, and headers are translated on demand only for C++; the narrow arm
+         runs as a pass after the traversal instead ([translate_used_defaulted_members_pass]) *)
+      if
+        DmProtoArm.translate ()
+        && (not (DmProtoArm.narrow ()))
+        && match decl_trans_context with `DeclTraversal -> true | _ -> false
+      then translate_used_defaulted_members trans_unit_ctx tenv cfg dec ) ;
     match dec with
     | EnumDecl _ ->
         ignore (CEnum_decl.enum_decl dec)
@@ -630,4 +658,60 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         List.iter ~f:translate decl_list
     | _ ->
         ()
+
+
+  (* The members [is_used_defaulted_copy_or_move] selects, in a record the traversal does not
+     translate (a header outside the source file's own), and in its nested records. They are
+     translated wherever a translated call would have translated them on demand. *)
+  and translate_used_defaulted_members trans_unit_ctx tenv cfg (dec : Clang_ast_t.decl) =
+    let open Clang_ast_t in
+    let translate_member member =
+      (* narrow: a member's own callees are not translated on demand from inside it, so that
+         translating it does not pull in (and analyse) code nothing else in the unit reaches *)
+      if DmProtoArm.narrow () then (
+        CFrontend_config.no_on_demand_translation := true ;
+        Exception.try_finally
+          ~f:(fun () -> translate_one_declaration trans_unit_ctx tenv cfg `Translation member)
+          ~finally:(fun () -> CFrontend_config.no_on_demand_translation := false) )
+      else translate_one_declaration trans_unit_ctx tenv cfg `Translation member
+    in
+    match dec with
+    | ClassTemplateSpecializationDecl (di, _, _, decl_list, _, _, rdi, xrdi, _, _, _)
+    | CXXRecordDecl (di, _, _, decl_list, _, _, rdi, xrdi)
+      when (not di.di_is_implicit) || rdi.rdi_is_complete_definition ->
+        (* narrow: no element model runs the constructors of a trivially copyable class *)
+        let skip_members = DmProtoArm.narrow () && xrdi.xrdi_is_trivially_copyable in
+        List.iter decl_list ~f:(fun member ->
+            match member with
+            | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
+                translate_used_defaulted_members trans_unit_ctx tenv cfg member
+            | _ ->
+                if
+                  (not skip_members)
+                  && is_used_defaulted_copy_or_move member
+                  && should_translate_decl trans_unit_ctx member `Translation
+                then translate_member member )
+    | _ ->
+        ()
+
+
+  (* After the traversal, when everything the unit translates -- and everything that translation
+     pulled in on demand -- is in the cfg: define the selected members that are still declared
+     only. Running it last leaves every earlier translation, and its on-demand callees, as they
+     were. *)
+  let translate_used_defaulted_members_pass trans_unit_ctx tenv cfg decls =
+    let open Clang_ast_t in
+    let rec visit (dec : decl) =
+      match dec with
+      | NamespaceDecl (_, _, decl_list, _, _) | LinkageSpecDecl (_, decl_list, _) ->
+          List.iter decl_list ~f:visit
+      | ClassTemplateDecl (_, _, {tdi_specializations}) ->
+          List.iter tdi_specializations ~f:visit
+      | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
+          Ident.NameGenerator.reset () ;
+          translate_used_defaulted_members trans_unit_ctx tenv cfg dec
+      | _ ->
+          ()
+    in
+    if DmProtoArm.narrow () then List.iter decls ~f:visit
 end
