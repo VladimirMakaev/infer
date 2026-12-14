@@ -30,6 +30,9 @@ type t =
   ; cf_optional_value_caught: bool
         (** a single matching C++ handler catches bad_optional_access from this optional::value call
         *)
+  ; cf_bad_typeid_caught: bool
+        (** a single matching C++ handler catches the bad_typeid that this typeid call throws when
+            the pointer its operand is reached through is null *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

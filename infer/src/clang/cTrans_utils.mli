@@ -43,7 +43,13 @@ type trans_state =
             needed for translating [ArrayInitIndexExpr] nodes *)
   ; is_objc_getter_setter_call: bool
   ; is_fst_arg_objc_instance_method_call: bool
-  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option }
+  ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
+  ; bad_typeid_handler: Ident.t list ref option
+        (** the results of the typeid calls whose std::bad_typeid, thrown for a null polymorphic
+            glvalue, goes to the handler of the innermost enclosing try that catches it:
+            [tryStmt_trans] sends them there once the handler is translated. [None] when no
+            enclosing try of the procedure catches it, or when the frontend cannot model how it gets
+            there. *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 

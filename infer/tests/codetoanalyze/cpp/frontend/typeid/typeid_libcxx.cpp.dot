@@ -1,5 +1,79 @@
 /* @generated */
 digraph cfg {
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_1" [label="1: Start typeid_after_break_out_of_try\nFormals:  p:Polymorphic* n:int\nLocals:  i:int \n  " color=yellow style=filled]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_1" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_6" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_2" [label="2: Exit typeid_after_break_out_of_try \n  " color=yellow style=filled]
+	
+
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_3" [label="3:  Return Stmt \n   n$0=*&p:Polymorphic* [line 56, column 18]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:Polymorphic*) [line 56, column 10]\n  _=*n$1:std::type_info const  [line 56, column 10]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 56, column 10]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_3" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_4" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 56, column 3]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_4" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_2" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_5" [label="5: + \n  " ]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_5" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_8" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(i:int); [line 47, column 8]\n  *&i:int=0 [line 47, column 8]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_6" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_5" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_7" [label="7:  UnaryOperator \n   n$4=*&i:int [line 47, column 26]\n  *&i:int=(n$4 + 1) [line 47, column 26]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_7" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_5" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_8" [label="8:  BinaryOperatorStmt: LT \n   n$5=*&i:int [line 47, column 19]\n  n$6=*&n:int [line 47, column 23]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_8" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_9" ;
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_8" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_10" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_9" [label="9: Prune (true branch, for loop) \n   PRUNE((n$5 < n$6), true); [line 47, column 19]\n " shape="invhouse"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_9" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_16" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_10" [label="10: Prune (false branch, for loop) \n   PRUNE(!(n$5 < n$6), false); [line 47, column 19]\n " shape="invhouse"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_10" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_3" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_11" [label="11:  CXXTry \n   TRY_EXIT; [line 48, column 5]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_11" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_7" ;
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_11" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_18" [color="red" ];
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_12" [label="12: + \n  " ]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_12" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_11" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_13" [label="13:  BinaryOperatorStmt: EQ \n   n$7=*&i:int [line 49, column 11]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_13" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_14" ;
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_13" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_15" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_14" [label="14: Prune (true branch, if) \n   PRUNE((n$7 == 3), true); [line 49, column 11]\n " shape="invhouse"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_14" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_3" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_15" [label="15: Prune (false branch, if) \n   PRUNE(!(n$7 == 3), false); [line 49, column 11]\n " shape="invhouse"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_15" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_12" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_16" [label="16:  CXXTry \n   TRY_ENTRY; [line 48, column 5]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_16" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_13" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_17" [label="17:  Return Stmt \n   *&return:char const *=null [line 53, column 7]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_17" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_2" ;
+"typeid_after_break_out_of_try#148.30ed9e7ab899d99d_18" [label="18:  CXXTry \n   CATCH_ENTRY; [line 48, column 5]\n " shape="box"]
+	
+
+	 "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_18" -> "typeid_after_break_out_of_try#148.30ed9e7ab899d99d_17" ;
 "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_1" [label="1: Start typeid_bound_to_reference\nFormals: \nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -15,6 +89,65 @@ digraph cfg {
 	
 
 	 "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_4" -> "typeid_bound_to_reference#1803018.8f4351fc4a43ddd5_2" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_1" [label="1: Start typeid_inner_handler_among_several\nFormals:  p:Polymorphic*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_1" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_12" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_2" [label="2: Exit typeid_inner_handler_among_several \n  " color=yellow style=filled]
+	
+
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_3" [label="3:  Return Stmt \n   *&return:int=0 [line 72, column 3]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_3" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_2" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_4" [label="4:  CXXTry \n   TRY_EXIT; [line 61, column 3]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_4" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_3" ;
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_4" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_14" [color="red" ];
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_5" [label="5:  CXXTry \n   TRY_EXIT; [line 62, column 5]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_5" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_4" ;
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_5" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_11" [color="red" ];
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_6" [label="6:  CXXTypeidExpr \n   n$0=*&p:Polymorphic* [line 63, column 21]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:Polymorphic*) bad_typeid_caught [line 63, column 13]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_6" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_7" ;
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_6" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_10" [color="red" ];
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_7" [label="7:  Compound statement \n   _=_fun___infer_skip_discard_value(n$1:std::type_info const ) [line 63, column 7]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_7" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_5" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_8" [label="8:  CXXTry \n   TRY_ENTRY; [line 62, column 5]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_8" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_6" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_9" [label="9:  Return Stmt \n   *&return:int=1 [line 65, column 7]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_9" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_2" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_10" [label="10:  Return Stmt \n   *&return:int=2 [line 67, column 7]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_10" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_2" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_11" [label="11:  CXXTry \n   CATCH_ENTRY; [line 62, column 5]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_11" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_10" ;
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_11" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_9" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_12" [label="12:  CXXTry \n   TRY_ENTRY; [line 61, column 3]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_12" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_8" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_13" [label="13:  Return Stmt \n   *&return:int=3 [line 70, column 5]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_13" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_2" ;
+"typeid_inner_handler_among_severa.abe6f0d40cf4ddba_14" [label="14:  CXXTry \n   CATCH_ENTRY; [line 61, column 3]\n " shape="box"]
+	
+
+	 "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_14" -> "typeid_inner_handler_among_severa.abe6f0d40cf4ddba_13" ;
 "typeid_non_polymorphic_operand#37.36959d2de34fb945_1" [label="1: Start typeid_non_polymorphic_operand\nFormals:  p:NonPolymorphic&\nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -22,14 +155,58 @@ digraph cfg {
 "typeid_non_polymorphic_operand#37.36959d2de34fb945_2" [label="2: Exit typeid_non_polymorphic_operand \n  " color=yellow style=filled]
 	
 
-"typeid_non_polymorphic_operand#37.36959d2de34fb945_3" [label="3:  Return Stmt \n   n$0=*&p:NonPolymorphic& [line 26, column 17]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:NonPolymorphic&) [line 26, column 10]\n  _=*n$1:std::type_info const  [line 26, column 10]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 26, column 10]\n " shape="box"]
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_3" [label="3:  Return Stmt \n   n$0=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void) [line 26, column 10]\n  _=*n$0:std::type_info const  [line 26, column 10]\n  n$2=_fun_std::type_info::name(n$0:std::type_info const &) [line 26, column 10]\n " shape="box"]
 	
 
 	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_3" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" ;
-"typeid_non_polymorphic_operand#37.36959d2de34fb945_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 26, column 3]\n " shape="box"]
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_4" [label="4:  Return Stmt \n   *&return:char const *=n$2 [line 26, column 3]\n " shape="box"]
 	
 
 	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_2" ;
+"typeid_pointer_operand#1821571717.3ae36b94b0ebf074_1" [label="1: Start typeid_pointer_operand\nFormals:  p:Polymorphic*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_1" -> "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_3" ;
+"typeid_pointer_operand#1821571717.3ae36b94b0ebf074_2" [label="2: Exit typeid_pointer_operand \n  " color=yellow style=filled]
+	
+
+"typeid_pointer_operand#1821571717.3ae36b94b0ebf074_3" [label="3:  Return Stmt \n   n$0=*&p:Polymorphic* [line 34, column 69]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:Polymorphic*) [line 34, column 61]\n  _=*n$1:std::type_info const  [line 34, column 61]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 34, column 61]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_3" -> "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_4" ;
+"typeid_pointer_operand#1821571717.3ae36b94b0ebf074_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 34, column 54]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_4" -> "typeid_pointer_operand#1821571717.3ae36b94b0ebf074_2" ;
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_1" [label="1: Start typeid_pointer_operand_caught\nFormals:  p:Polymorphic*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_1" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_6" ;
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_2" [label="2: Exit typeid_pointer_operand_caught \n  " color=yellow style=filled]
+	
+
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_4" [label="4:  Return Stmt \n   n$0=*&p:Polymorphic* [line 39, column 20]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:Polymorphic*) bad_typeid_caught [line 39, column 12]\n  _=*n$1:std::type_info const  [line 39, column 12]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 39, column 12]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_4" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_5" ;
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_4" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_7" [color="red" ];
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_5" [label="5:  Return Stmt \n   *&return:char const *=n$3 [line 39, column 5]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_5" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_2" ;
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_5" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_8" [color="red" ];
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_6" [label="6:  CXXTry \n   TRY_ENTRY; [line 38, column 3]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_6" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_4" ;
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_7" [label="7:  Return Stmt \n   *&return:char const *=null [line 41, column 5]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_7" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_2" ;
+"typeid_pointer_operand_caught#141.10eafebf1c10a9d0_8" [label="8:  CXXTry \n   CATCH_ENTRY; [line 38, column 3]\n " shape="box"]
+	
+
+	 "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_8" -> "typeid_pointer_operand_caught#141.10eafebf1c10a9d0_7" ;
 "typeid_polymorphic_operand#730914.d5269816867e15db_1" [label="1: Start typeid_polymorphic_operand\nFormals:  p:Polymorphic&\nLocals:  \n  " color=yellow style=filled]
 	
 

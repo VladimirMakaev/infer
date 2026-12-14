@@ -22,11 +22,11 @@ digraph cfg {
 "typeid_non_polymorphic_operand#37.36959d2de34fb945_2" [label="2: Exit typeid_non_polymorphic_operand \n  " color=yellow style=filled]
 	
 
-"typeid_non_polymorphic_operand#37.36959d2de34fb945_3" [label="3:  Return Stmt \n   n$0=*&p:NonPolymorphic& [line 37, column 17]\n  n$1=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void,n$0:NonPolymorphic&) [line 37, column 10]\n  _=*n$1:std::type_info const  [line 37, column 10]\n  n$3=_fun_std::type_info::name(n$1:std::type_info const &) [line 37, column 10]\n " shape="box"]
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_3" [label="3:  Return Stmt \n   n$0=_fun___cxx_typeid(sizeof(t=std::type_info const ;nullable=false):void) [line 37, column 10]\n  _=*n$0:std::type_info const  [line 37, column 10]\n  n$2=_fun_std::type_info::name(n$0:std::type_info const &) [line 37, column 10]\n " shape="box"]
 	
 
 	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_3" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" ;
-"typeid_non_polymorphic_operand#37.36959d2de34fb945_4" [label="4:  Return Stmt \n   *&return:char const *=n$3 [line 37, column 3]\n " shape="box"]
+"typeid_non_polymorphic_operand#37.36959d2de34fb945_4" [label="4:  Return Stmt \n   *&return:char const *=n$2 [line 37, column 3]\n " shape="box"]
 	
 
 	 "typeid_non_polymorphic_operand#37.36959d2de34fb945_4" -> "typeid_non_polymorphic_operand#37.36959d2de34fb945_2" ;
