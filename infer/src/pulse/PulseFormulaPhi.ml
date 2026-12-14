@@ -1053,6 +1053,17 @@ let is_neq_zero phi t =
   || Atom.Set.mem (LessThan (Term.zero, t)) phi.atoms
 
 
+(** [v ≥ 0] is known from a non-negative concrete interval. An unsigned type is not enough: such a
+    value can be a negative constant on a feasible path, e.g. [a - 1] for an unsigned [a == 0], and
+    then [v & 1] and [v mod 2] differ. *)
+let is_non_negative_var phi v =
+  match Var.Map.find_opt v phi.intervals |> Option.map ~f:CItv.view with
+  | Some (CItv.Between (Some lower, _)) ->
+      IntLit.geq lower IntLit.zero
+  | Some (CItv.Between (None, _) | CItv.Outside _) | None ->
+      false
+
+
 let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   let repr = (VarUF.find var_eqs var :> Var.t) in
   Option.exists (Var.Map.find_opt repr linear_eqs) ~f:(fun v ->
@@ -1216,7 +1227,7 @@ end = struct
   and normalize_atom phi (atom : Atom.t) =
     let atom' = Atom.map_terms atom ~f:(fun t -> normalize_var_const phi t) in
     Debug.p "Normalizer.normalize_atom atom'=%a@\n" (Atom.pp_with_pp_var Var.pp) atom' ;
-    Atom.eval ~is_neq_zero:(is_neq_zero phi) atom'
+    Atom.eval ~is_neq_zero:(is_neq_zero phi) ~is_non_negative_var:(is_non_negative_var phi) atom'
 
 
   (** add [l1 = l2] to [phi.linear_eqs] and resolves consequences of that new fact
@@ -1672,7 +1683,10 @@ end = struct
                                if not nullable then (
                                  Debug.p "adding %a not equal to zero" Var.pp var ;
                                  let atom = Atom.NotEqual (Var var, Term.zero) in
-                                 let* atoms = Atom.eval ~is_neq_zero:(is_neq_zero phi) atom in
+                                 let* atoms =
+                                   Atom.eval ~is_neq_zero:(is_neq_zero phi)
+                                     ~is_non_negative_var:(is_non_negative_var phi) atom
+                                 in
                                  and_normalized_atoms ~fuel (phi, new_eqs) atoms ~orig_atom:atom
                                    ~add_term:true
                                  >>| snd )
@@ -1690,7 +1704,10 @@ end = struct
                                let* phi, new_eqs = and_notbelow ~fuel var typ (phi, new_eqs) in
                                if nullable then
                                  let atom = Atom.NotEqual (Var var, Term.zero) in
-                                 let* atoms = Atom.eval ~is_neq_zero:(is_neq_zero phi) atom in
+                                 let* atoms =
+                                   Atom.eval ~is_neq_zero:(is_neq_zero phi)
+                                     ~is_non_negative_var:(is_non_negative_var phi) atom
+                                 in
                                  and_normalized_atoms ~fuel (phi, new_eqs) atoms ~orig_atom:atom
                                    ~add_term:true
                                  >>| snd
@@ -1751,7 +1768,9 @@ end = struct
                                     if phys_equal prev sub_t then sub_t
                                     else
                                       match
-                                        sub_t |> Term.eval_const_shallow >>= Term.simplify_shallow
+                                        sub_t |> Term.eval_const_shallow
+                                        >>= Term.simplify_shallow
+                                              ~is_non_negative_var:(is_non_negative_var phi)
                                         >>| Term.linearize >>| Term.simplify_linear
                                       with
                                       | Sat sub_t' ->
@@ -1888,7 +1907,10 @@ end = struct
                             if not nullable then (
                               Debug.p "also adding greater than zero" ;
                               let atom = Atom.LessThan (Term.zero, Var var) in
-                              let* atoms = Atom.eval ~is_neq_zero:(is_neq_zero phi) atom in
+                              let* atoms =
+                                Atom.eval ~is_neq_zero:(is_neq_zero phi)
+                                  ~is_non_negative_var:(is_non_negative_var phi) atom
+                              in
                               and_normalized_atoms ~fuel (phi, new_eqs) atoms ~orig_atom:atom
                                 ~add_term:true
                               >>| snd )
@@ -2072,13 +2094,12 @@ end = struct
 
 
   let and_var_term ~fuel v t (phi, new_eqs) =
-    let* (t' : Term.t) =
-      normalize_var_const phi t |> Atom.eval_term ~is_neq_zero:(is_neq_zero phi)
+    let eval_term =
+      Atom.eval_term ~is_neq_zero:(is_neq_zero phi) ~is_non_negative_var:(is_non_negative_var phi)
     in
+    let* (t' : Term.t) = normalize_var_const phi t |> eval_term in
     let v' = (get_repr phi v :> Var.t) in
-    let* t_v =
-      normalize_var_const phi (Term.Var v') |> Atom.eval_term ~is_neq_zero:(is_neq_zero phi)
-    in
+    let* t_v = normalize_var_const phi (Term.Var v') |> eval_term in
     let* phi, new_eqs =
       let atom = Atom.Equal (t', t_v) in
       let* atoms_opt = Atom.eval_with_normalized_terms ~is_neq_zero:(is_neq_zero phi) atom in

@@ -669,7 +669,9 @@ end = struct
                 ((not (Var.equal v v')) || changed, VarSubst v') )
         in
         if changed then
-          match Atom.eval ~is_neq_zero:(fun _ -> false) atom' with
+          match
+            Atom.eval ~is_neq_zero:(fun _ -> false) ~is_non_negative_var:(fun _ -> false) atom'
+          with
           | Unsat unsat_info ->
               raise_notrace (Contradiction unsat_info)
           | Sat atoms'' ->

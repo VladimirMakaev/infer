@@ -349,12 +349,13 @@ and eval_atoms_with_normalized_terms ~is_neq_zero atoms =
           List.rev_append atoms' atoms )
 
 
-let rec eval_term ~is_neq_zero t =
+let rec eval_term ~is_neq_zero ~is_non_negative_var t =
   Debug.p "Atom.eval_term %a@\n" (Term.pp_no_paren Var.pp) t ;
   let+ t =
-    Term.satunsat_map_direct_subterms ~f:(eval_term ~is_neq_zero) t
-    >>= Term.eval_const_shallow >>= Term.simplify_shallow >>| Term.linearize
-    >>| Term.simplify_linear
+    Term.satunsat_map_direct_subterms ~f:(eval_term ~is_neq_zero ~is_non_negative_var) t
+    >>= Term.eval_const_shallow
+    >>= Term.simplify_shallow ~is_non_negative_var
+    >>| Term.linearize >>| Term.simplify_linear
   in
   match atoms_of_term ~is_neq_zero ~negated:false t with
   | None ->
@@ -375,14 +376,14 @@ let rec eval_term ~is_neq_zero t =
             Term.And (to_term atom', term) ) )
 
 
-let eval ~is_neq_zero atom =
+let eval ~is_neq_zero ~is_non_negative_var atom =
   Debug.p "Atom.val %a@\n" (pp_with_pp_var Var.pp) atom ;
   let* atom =
     let exception FoundUnsat of SatUnsat.unsat_info in
     try
       Sat
         (map_terms atom ~f:(fun t ->
-             match eval_term ~is_neq_zero t with
+             match eval_term ~is_neq_zero ~is_non_negative_var t with
              | Sat t' ->
                  t'
              | Unsat unsat_info ->

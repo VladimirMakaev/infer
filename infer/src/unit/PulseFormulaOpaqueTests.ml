@@ -23,7 +23,9 @@ let get_sat = function
       assert_failure "representable execution was discarded"
 
 
-let normalize term = Atom.eval_term ~is_neq_zero:(fun _ -> false) term |> get_sat
+let normalize term =
+  Atom.eval_term ~is_neq_zero:(fun _ -> false) ~is_non_negative_var:(fun _ -> false) term |> get_sat
+
 
 let propagation_state () =
   let w = Var.mk_fresh () in
@@ -182,7 +184,9 @@ let tests =
          >:: fun _ ->
          let x = Var.mk_fresh () in
          let count = Z.shift_left Z.one 64 |> Q.of_bigint in
-         Term.simplify_shallow (Term.BitShiftLeft (Term.Var x, Term.Const count))
+         Term.simplify_shallow
+           ~is_non_negative_var:(fun _ -> false)
+           (Term.BitShiftLeft (Term.Var x, Term.Const count))
          |> get_sat |> assert_fixpoint |> ignore )
        ; ( "type forces zero through capped propagation"
          >:: fun _ ->
@@ -212,7 +216,11 @@ let tests =
          >:: fun _ ->
          let x = Var.mk_fresh () in
          assert_bool "undefined modulo was accepted"
-           ( match Term.simplify_shallow (Term.Mod (Term.Add (Term.Var x, Term.one), Term.zero)) with
+           ( match
+               Term.simplify_shallow
+                 ~is_non_negative_var:(fun _ -> false)
+                 (Term.Mod (Term.Add (Term.Var x, Term.one), Term.zero))
+             with
            | SatUnsat.Unsat _ ->
                true
            | SatUnsat.Sat _ ->

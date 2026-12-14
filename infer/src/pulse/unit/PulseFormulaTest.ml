@@ -221,6 +221,11 @@ let test_with_initial phi init_phi =
 
 let test phi = test_with_initial phi ttrue
 
+let test_feasible phi =
+  AnalysisGlobalState.restore global_state ;
+  F.printf "%s" (match phi ttrue with Sat _ -> "feasible" | Unsat _ -> "infeasible")
+
+
 let nil_typ = Typ.mk (Tstruct (ErlangType Nil))
 
 let cons_typ = Typ.mk (Tstruct (ErlangType Cons))
@@ -991,6 +996,42 @@ let%test_module "modulo" =
     let%expect_test _ =
       test (y = (x - i 3) mod i 3 && x mod i 3 <> y) ;
       [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* [x & (2^k-1)] is [x mod 2^k] when [x ≥ 0] is known *)
+    let%expect_test _ =
+      test_feasible (x >= i 0 && (x & i 1) = i 0 && x mod i 2 = i 1) ;
+      [%expect {| infeasible |}]
+
+
+    let%expect_test _ =
+      test_feasible (x >= i 0 && (x & i 1) = i 0 && x mod i 2 = i 0) ;
+      [%expect {| feasible |}]
+
+
+    (* an unsigned type is not enough: an unsigned value can be a negative constant later on the
+       path, where the two differ *)
+    let%expect_test _ =
+      test_feasible (is_int x_var IUInt && (x & i 1) = i 0 && x mod i 2 = i 1) ;
+      [%expect {| feasible |}]
+
+
+    (* the mask on the left, and [x ≥ 0] known from a comparison *)
+    let%expect_test _ =
+      test_feasible (x >= i 0 && x mod i 8 = i 5 && (i 7 & x) <> i 5) ;
+      [%expect {| infeasible |}]
+
+
+    (* not when [x] may be negative: [-1 & 1 = 1] but [-1 mod 2 = -1] *)
+    let%expect_test _ =
+      test_feasible (is_int x_var IInt && (x & i 1) = i 1 && x mod i 2 = i (-1)) ;
+      [%expect {| feasible |}]
+
+
+    (* [6] is not of the form [2^k-1]: [43 & 6 = 2] and [43 mod 7 = 1] *)
+    let%expect_test _ =
+      test_feasible (x >= i 0 && (x & i 6) = i 2 && x mod i 7 = i 1) ;
+      [%expect {| feasible |}]
   end )
 
 

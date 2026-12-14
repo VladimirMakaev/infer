@@ -772,8 +772,50 @@ let eval_const_shallow t =
       Sat t'
 
 
+(** whether [t ≥ 0] is known, from the shape of [t] or from [is_non_negative_var] for a variable *)
+let rec is_non_negative ~is_non_negative_var t =
+  match t with
+  | Const c ->
+      Q.geq c Q.zero
+  | Var v ->
+      Var.is_restricted v || is_non_negative_var v
+  | Linear l ->
+      (* a non-negative constant plus restricted variables with non-negative coefficients *)
+      LinArith.is_minimized l && Q.geq (LinArith.get_constant_part l) Q.zero
+  | BitAnd (t1, t2) ->
+      (* in two's complement, [t1 & t2] is negative only when both [t1] and [t2] are *)
+      is_non_negative ~is_non_negative_var t1 || is_non_negative ~is_non_negative_var t2
+  | Mod (t1, _) ->
+      (* the remainder has the sign of the dividend *)
+      is_non_negative ~is_non_negative_var t1
+  | _ ->
+      false
+
+
+(** [m = 2^k - 1] for some [k ≥ 1] *)
+let is_low_bits_mask m =
+  match Q.to_bigint m with
+  | Some z ->
+      Z.(gt z zero && equal (logand z (succ z)) zero)
+  | None ->
+      false
+
+
+(** [t1 & t2] as [t mod 2^k] when it is [t & (2^k-1)], the mask on either side, and [t ≥ 0] is
+    known; not when [t < 0]: [-1 & 1 = 1] but [-1 mod 2 = -1] *)
+let bitand_as_mod ~is_non_negative_var t1 t2 =
+  let as_mod t mask =
+    match mask with
+    | Const m when is_low_bits_mask m && is_non_negative ~is_non_negative_var t ->
+        Some (Mod (t, Const (Q.add m Q.one)))
+    | _ ->
+        None
+  in
+  match as_mod t1 t2 with None -> as_mod t2 t1 | Some _ as t_mod -> t_mod
+
+
 (* defend in depth against exceptions and debug *)
-let simplify_shallow t =
+let simplify_shallow ~is_non_negative_var t =
   let exception Undefined in
   let exception UnsatExn of unsat_info in
   let rec simplify_shallow_or_raise t =
@@ -877,6 +919,13 @@ let simplify_shallow t =
             t )
     | BitAnd (t1, t2) when is_zero t1 || is_zero t2 ->
         zero
+    | BitAnd (t1, t2) -> (
+      match bitand_as_mod ~is_non_negative_var t1 t2 with
+      | Some t_mod ->
+          (* one term for both, so that facts about one apply to the other *)
+          simplify_shallow_or_raise t_mod
+      | None ->
+          t )
     | BitXor (t1, t2) when equal_syntax t1 t2 ->
         zero
     | (BitShiftLeft (t1, _) | BitShiftRight (t1, _)) when is_zero t1 ->
