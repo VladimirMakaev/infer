@@ -447,6 +447,48 @@ let get_record_definition decl =
       decl
 
 
+(* The record's methods list no constructor template, yet one can be a better match than a copy or
+   move constructor, e.g. [template <class U> R(U&&)] for a non-const lvalue. Clang declares a
+   specialization of a template whenever it deduces the template's arguments for a call, so the
+   specializations whose first parameter is a reference to the record are the evidence that the
+   template can take the record itself. Their first parameters' types are recorded. *)
+let constructor_template_params sil_typename struct_decl =
+  let open Clang_ast_t in
+  let pointer decl = (Clang_ast_proj.get_decl_tuple (get_record_definition decl)).di_pointer in
+  let record = pointer struct_decl in
+  let reference_to_record {qt_type_ptr} =
+    let referred kind (qual_type : qual_type) =
+      match CAst_utils.get_decl_from_typ_ptr qual_type.qt_type_ptr with
+      | Some decl when Int.equal (pointer decl) record ->
+          let quals =
+            Typ.mk_type_quals ~is_const:qual_type.qt_is_const ~is_volatile:qual_type.qt_is_volatile
+              ()
+          in
+          Some (Typ.mk (Tptr (Typ.mk ~quals (Tstruct sil_typename), kind)))
+      | _ ->
+          None
+    in
+    match CAst_utils.get_desugared_type qt_type_ptr with
+    | Some (LValueReferenceType (_, qual_type)) ->
+        referred Typ.Pk_lvalue_reference qual_type
+    | Some (RValueReferenceType (_, qual_type)) ->
+        referred Typ.Pk_rvalue_reference qual_type
+    | _ ->
+        None
+  in
+  List.concat_map (get_struct_decls struct_decl) ~f:(function
+    | FunctionTemplateDecl (_, _, {tdi_specializations}) ->
+        List.filter_map tdi_specializations ~f:(function
+          | CXXConstructorDecl (_, _, _, {fdi_parameters= ParmVarDecl (_, _, qual_type, _) :: _}, _)
+            ->
+              reference_to_record qual_type
+          | _ ->
+              None )
+    | _ ->
+        [] )
+  |> List.dedup_and_sort ~compare:Typ.compare
+
+
 let mk_objc_method class_typename method_name method_kind parameters =
   Procname.ObjC_Cpp
     (Procname.ObjC_Cpp.make class_typename method_name method_kind Typ.NoTemplate parameters)
@@ -967,10 +1009,15 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
           @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
-          else []
+          match constructor_template_params sil_typename definition_decl with
+          | [] ->
+              []
+          | params ->
+              [Struct.constructor_template_params params]
         in
         let class_info =
           let is_trivially_copyable =

@@ -1654,6 +1654,72 @@ let has_destructor_effects tenv class_name =
           attrs.is_defined || not attrs.is_cpp_implicit ) )
 
 
+(* How a reference parameter [formal] binds a reference argument [actual] to the same class: [None]
+   if it cannot, else whether an lvalue reference binds an rvalue and the cv-qualifiers of the
+   referred-to type, which rank the bindings of one argument. *)
+let reference_binding (formal : Typ.t) (actual : Typ.t) =
+  match (formal.desc, actual.desc) with
+  | ( Tptr (({desc= Tstruct name} as formal), formal_kind)
+    , Tptr (({desc= Tstruct name'} as actual), kind) )
+    when Typ.Name.equal name name' -> (
+      let const = Typ.is_const formal.quals and volatile = Typ.is_volatile formal.quals in
+      let keeps_qualifiers =
+        (const || not (Typ.is_const actual.quals))
+        && (volatile || not (Typ.is_volatile actual.quals))
+      in
+      match (formal_kind, kind) with
+      | (Pk_lvalue_reference, Pk_lvalue_reference | Pk_rvalue_reference, Pk_rvalue_reference)
+        when keeps_qualifiers ->
+          Some (false, const, volatile)
+      | Pk_lvalue_reference, Pk_rvalue_reference when keeps_qualifiers && const && not volatile ->
+          Some (true, const, volatile)
+      | _ ->
+          None )
+  | _ ->
+      None
+
+
+(* binding an rvalue to an rvalue reference is better than to an lvalue reference; then a binding to
+   a less cv-qualified type is better *)
+let better_binding (lvalue, const, volatile) (lvalue', const', volatile') =
+  ((not lvalue) && lvalue')
+  || Bool.equal lvalue lvalue'
+     && Bool.(const <= const')
+     && Bool.(volatile <= volatile')
+     && not (Bool.equal const const' && Bool.equal volatile volatile')
+
+
+(** Whether a constructor template of the class may be chosen to construct it from one argument of
+    reference type [actual]. Only a specialization the capture recorded can, and only by binding the
+    argument better than every constructor taking one parameter: a non-template wins a tie. *)
+let constructor_template_may_win tenv class_name actual =
+  match Option.map (Tenv.lookup tenv class_name) ~f:Struct.get_constructor_template_params with
+  | None | Some [] ->
+      false
+  | Some params ->
+      let bindings =
+        List.filter_map (Tenv.find_cpp_constructor tenv class_name) ~f:(fun constructor ->
+            match IRAttributes.load_formal_types constructor with
+            | [_this; formal] ->
+                reference_binding formal actual
+            | _ ->
+                None )
+      in
+      List.exists params ~f:(fun param ->
+          Option.exists (reference_binding param actual) ~f:(fun binding ->
+              List.for_all bindings ~f:(better_binding binding) ) )
+
+
+(** whether a constructor template of the class may construct it from an rvalue or a const lvalue of
+    the class, as relocating an element does *)
+let constructor_template_may_relocate tenv class_name =
+  let reference ?(is_const = false) kind =
+    Typ.mk (Tptr (Typ.mk ~quals:(Typ.mk_type_quals ~is_const ()) (Tstruct class_name), kind))
+  in
+  constructor_template_may_win tenv class_name (reference Pk_rvalue_reference)
+  || constructor_template_may_win tenv class_name (reference ~is_const:true Pk_lvalue_reference)
+
+
 module Vector = struct
   let has_standard_allocator callee =
     let open ProcnameDispatcher.TypName in
@@ -1688,6 +1754,24 @@ module Vector = struct
   let post_size field value astate =
     Memory.find_edge_opt (fst value) (FieldAccess field) astate
     |> Option.bind ~f:(fun (pointer, _) -> Memory.find_edge_opt pointer Dereference astate)
+
+
+  (** whether the call may move the elements of the vector [args] starts with to new storage: not
+      when the vector is known to hold none *)
+  let may_relocate method_name (args : ValueOrigin.t FuncArg.t list) astate =
+    List.mem ["push_back"; "reserve"; "shrink_to_fit"] method_name ~equal:String.equal
+    &&
+    match args with
+    | {arg_payload} :: _ ->
+        not
+          (Option.exists
+             (post_size GenericArrayBackedCollection.size_field
+                (ValueOrigin.addr_hist arg_payload)
+                astate )
+             ~f:(fun (size, _) ->
+               Option.exists (PulseArithmetic.as_constant_q astate size) ~f:(Q.equal Q.zero) ) )
+    | [] ->
+        true
 
 
   let tracked_positions vector astate =
@@ -2523,12 +2607,13 @@ module Vector = struct
               false
         in
         if
-          not
-            (Option.exists (Tenv.lookup model_data.analysis_data.tenv name)
-               ~f:(fun (info : Struct.t) ->
-                 List.is_empty info.supers
-                 && List.for_all info.fields ~f:(fun (field : Struct.field) -> scalar field.typ) )
-            )
+          (not
+             (Option.exists (Tenv.lookup model_data.analysis_data.tenv name)
+                ~f:(fun (info : Struct.t) ->
+                  List.is_empty info.supers
+                  && List.for_all info.fields ~f:(fun (field : Struct.field) -> scalar field.typ) )
+             ) )
+          || constructor_template_may_relocate model_data.analysis_data.tenv name
         then None
         else
           let constructors =
@@ -2945,8 +3030,16 @@ module Vector = struct
           , non_disj )
         in
         let constructor =
-          let exact_reference formal actual =
+          (* the same reference kind and the same qualifiers on the referred-to type: a [const T&]
+             parameter binds a [T&] argument, but a [T&] overload is a better match *)
+          let exact_reference (formal : Typ.t) (actual : Typ.t) =
             Typ.equal_ignore_quals formal actual
+            && ( match (formal.desc, actual.desc) with
+              | Tptr (formal, _), Tptr (actual, _) ->
+                  Bool.equal (Typ.is_const formal.quals) (Typ.is_const actual.quals)
+                  && Bool.equal (Typ.is_volatile formal.quals) (Typ.is_volatile actual.quals)
+              | _ ->
+                  true )
             && List.exists Typ.overloading_resolution ~f:(fun matches -> matches formal actual)
           in
           (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
@@ -3007,6 +3100,13 @@ module Vector = struct
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
                   attrs.is_defined && attrs.is_cpp_implicit
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
+          (* a constructor template may be a better match than the constructor found above, e.g.
+             [template <class U> T(U&&)] for a non-const lvalue *)
+          && ( match source_typs with
+            | [source] ->
+                not (constructor_template_may_win tenv class_name source)
+            | _ ->
+                true )
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
@@ -3618,7 +3718,7 @@ end
     the array-backed collections, with [GenericArrayBackedCollection.field] holding the array it
     views and [size_field] its extent. That array is the array of the sequence's owner, so
     destroying the owner, or reallocating its storage, invalidates accesses through the span too. *)
-let preserves_string_proofs tenv callee =
+let preserves_string_proofs tenv callee args astate =
   let named expected name =
     let open ProcnameDispatcher.TypName in
     let dispatch = make_dispatcher [-"std" &:: expected &::.*--> ()] in
@@ -3688,12 +3788,28 @@ let preserves_string_proofs tenv callee =
           && Int.equal (List.length (IRAttributes.load_formal_types callee)) 1
         then true
         else
+          (* no constructor template may construct the pushed element, or relocate the elements
+             when the vector may hold some *)
+          let no_constructor_template = function
+            | {Typ.desc= Tstruct name} ->
+                ( match (method_name, IRAttributes.load_formal_types callee) with
+                  | "push_back", [_this; source] ->
+                      not (constructor_template_may_win tenv name source)
+                  | _ ->
+                      true )
+                && not
+                     ( constructor_template_may_relocate tenv name
+                     && Vector.may_relocate method_name args astate )
+            | _ ->
+                true
+          in
           match Vector.element_type callee with
           | Some typ when Tenv.is_trivially_copyable tenv typ ->
               List.mem
                 ["push_back"; "reserve"; "~vector"; "clear"; "pop_back"; "shrink_to_fit"]
                 method_name ~equal:String.equal
-          | Some {desc= Tstruct name} ->
+              && no_constructor_template typ
+          | Some ({desc= Tstruct name} as typ) ->
               Option.exists (Tenv.lookup tenv name) ~f:(fun (info : Struct.t) ->
                   List.is_empty info.supers
                   && List.for_all info.fields ~f:(fun ({typ} : Struct.field) -> safe_type typ)
@@ -3706,6 +3822,7 @@ let preserves_string_proofs tenv callee =
                           (not (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor))
                           || attrs.is_cpp_implicit ) ) )
               && List.mem ["push_back"; "reserve"] method_name ~equal:String.equal
+              && no_constructor_template typ
           | _ ->
               false )
     | _ -> (

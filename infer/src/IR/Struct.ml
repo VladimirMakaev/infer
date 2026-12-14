@@ -64,6 +64,26 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+(* Kept in existing type metadata too, so a capture without it reads as having no such
+   constructors, as before. *)
+let constructor_template_params_name = "__infer_constructor_template_params"
+
+let constructor_template_params typs =
+  { Annot.class_name= constructor_template_params_name
+  ; parameters= List.map typs ~f:(fun typ -> {Annot.name= None; value= Class typ}) }
+
+
+let get_constructor_template_params (struct_ : t) =
+  List.concat_map struct_.annots ~f:(fun (annot : Annot.t) ->
+      if String.equal annot.class_name constructor_template_params_name then
+        List.filter_map annot.parameters ~f:(function
+          | {Annot.value= Class typ} ->
+              Some typ
+          | _ ->
+              None )
+      else [] )
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

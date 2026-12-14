@@ -18,7 +18,10 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 (** whether destroying a value of this class runs anything, so that something it owns is reclaimed
     with it *)
 
-val preserves_string_proofs : Tenv.t -> Procname.t -> bool
+val preserves_string_proofs :
+  Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> AbductiveDomain.t -> bool
+(** whether the model of the call keeps what is known about strings; the arguments and the state
+    tell whether a vector call can relocate the elements *)
 
 module InitializerList : sig
   val is_type : Typ.t -> bool

@@ -69,6 +69,14 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val constructor_template_params : Typ.t list -> Annot.t
+(** Clang capture record of the specializations of the class's constructor templates whose first
+    parameter is a reference to the class: their first parameters' types. [methods] lists none of
+    these constructors. *)
+
+val get_constructor_template_params : t -> Typ.t list
+(** the types recorded by [constructor_template_params]; none in a capture without the record *)
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
