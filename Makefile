@@ -48,6 +48,7 @@ BUILD_SYSTEMS_TESTS += \
   pulse_messages_c \
   pulse_messages_cpp \
   pulse_move_operation_loads \
+  pulse_null_report_identity \
   pulse_shared_ptr_untranslated_std \
   pulse_taint_policy_as_issue_type \
   reactive \

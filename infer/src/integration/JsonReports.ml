@@ -410,7 +410,12 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         ; bug_trace_max_depth= Errlog.loc_trace_max_depth err_data.loc_trace
         ; node_key= Option.map ~f:Procdesc.NodeKey.to_string err_data.node_key
         ; key= compute_key bug_type proc_name file
-        ; hash= compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier
+        ; hash=
+            compute_hash ~severity ~bug_type ~proc_name ~file
+              ~qualifier:
+                (Option.value_map (Localise.error_desc_get_identity err_key.err_desc)
+                   ~default:qualifier ~f:(fun identity ->
+                     error_desc_to_qualifier_string (Localise.verbatim_desc identity) ) )
         ; dotty= error_desc_to_dotty_string err_key.err_desc
         ; infer_source_loc= json_ml_loc
         ; bug_type_hum

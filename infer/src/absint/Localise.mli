@@ -14,13 +14,20 @@ module Tags : sig
   type t
 end
 
-(** description field of error messages *)
+(** description field of error messages; one with an identity (see [verbatim_desc]) compares as the
+    old text it rewords *)
 type error_desc =
   {descriptions: string list; suggestion: string option; tags: Tags.t; dotty: string option}
 [@@deriving compare]
 
-val verbatim_desc : ?suggestion:string -> string -> error_desc
-(** verbatim desc from a string and suggestion, not to be used for user-visible descs *)
+val verbatim_desc : ?suggestion:string -> ?identity:string -> string -> error_desc
+(** verbatim desc from a string and suggestion, not to be used for user-visible descs. With
+    [identity], the report is told apart from others (when deduplicating and in its hash) by that
+    text instead of its message, so that a message can be reworded without merging two reports, or
+    splitting one, that the previous wording kept apart or together. *)
+
+val error_desc_get_identity : error_desc -> string option
+(** the text given as [identity] to [verbatim_desc], if any *)
 
 val error_desc_get_bucket : error_desc -> string option
 (** get the bucket value of an error_desc, if any *)

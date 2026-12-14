@@ -468,11 +468,13 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
       else original_issue_type
     in
     let issue_type = get_issue_type tenv ~latent diagnostic proc_desc in
-    let message, suggestion = get_message_and_suggestion ~tenv diagnostic in
-    let message =
+    let message, suggestion, identity = get_message_suggestion_and_identity ~tenv diagnostic in
+    let with_reachable_from message =
       Option.fold reachable_from ~init:message ~f:(fun message reachable_from ->
           F.sprintf "(reachable from %s) %s" reachable_from message )
     in
+    let message = with_reachable_from message in
+    let identity = Option.map identity ~f:with_reachable_from in
     let autofix = PulseAutofix.get_autofix proc_desc diagnostic in
     let loc =
       match location_override with
@@ -493,7 +495,7 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
     let emit () =
       L.d_printfln ~color:Red "Reporting issue: %a: %s" IssueType.pp issue_type message ;
       Reporting.log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ~ltr ~extras ~autofix
-        ?suggestion ?dedup_key Pulse issue_type message
+        ?suggestion ?dedup_key ?identity Pulse issue_type message
     in
     match leak with
     | Some leak ->

@@ -7,8 +7,8 @@
 
 open! IStd
 
-(** Type of functions to report issues to the error_log in a spec. *)
-
+(** Type of functions to report issues to the error_log in a spec. [identity] tells the issue apart
+    from others in place of its message, see [Localise.verbatim_desc]. *)
 type 'a log_result =
      ?loc_instantiated:Location.t
   -> ?ltr:Errlog.loc_trace
@@ -16,6 +16,7 @@ type 'a log_result =
   -> ?autofix:Jsonbug_t.autofix list
   -> ?suggestion:string
   -> ?dedup_key:string list
+  -> ?identity:string
   -> Checker.t
   -> IssueType.t
   -> string

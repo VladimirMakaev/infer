@@ -166,7 +166,13 @@ val unnecessary_copy_remedy_is_a_move :
 
 val get_message_and_suggestion : ?tenv:Tenv.t -> t -> string * string option
 (** With a type environment, null messages omit known non-pointer trailing field names and their
-    misattributed origin phrase. Other paths, and debug rendering without [tenv], are unchanged. *)
+    misattributed origin phrase, and word a local or formal of integer type as a value with no name.
+    Other paths, and debug rendering without [tenv], are unchanged. *)
+
+val get_message_suggestion_and_identity :
+  ?tenv:Tenv.t -> t -> string * string option * string option
+(** [get_message_and_suggestion] and, when it words an integer variable as a value with no name, the
+    message with the name, which still identifies the report (see [Reporting.log_t]). *)
 
 val get_location : t -> Location.t
 

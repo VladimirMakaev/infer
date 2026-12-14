@@ -23,6 +23,9 @@ module Tags = struct
   (** string describing a C value, e.g. "x.date" *)
   let value = "value"
 
+  (** the text that identifies the report in place of its message, see [verbatim_desc] *)
+  let identity = "identity"
+
   let create () = ref []
 
   let add tags tag value = List.Assoc.add ~equal:String.equal tags tag value
@@ -40,7 +43,31 @@ type error_desc =
 let no_desc : error_desc = {descriptions= []; suggestion= None; tags= []; dotty= None}
 
 (** verbatim desc from a string, not to be used for user-visible descs *)
-let verbatim_desc ?suggestion s = {no_desc with descriptions= [s]; suggestion}
+let verbatim_desc ?suggestion ?identity s =
+  let tags =
+    Option.value_map identity ~default:[] ~f:(fun identity -> [(Tags.identity, identity)])
+  in
+  {no_desc with descriptions= [s]; suggestion; tags}
+
+
+let error_desc_get_identity err_desc = Tags.get err_desc.tags Tags.identity
+
+(* A description with an identity compares as the one it rewords: its old text, without the
+   identity tag. Otherwise the reworded report of one template instance and the untouched report of
+   another, which read the same before, would no longer be one report once duplicates are
+   filtered. *)
+let compare_error_desc =
+  let before_rewording desc =
+    match error_desc_get_identity desc with
+    | Some identity ->
+        { desc with
+          descriptions= [identity]
+        ; tags= List.Assoc.remove ~equal:String.equal desc.tags Tags.identity }
+    | None ->
+        desc
+  in
+  fun desc1 desc2 -> compare_error_desc (before_rewording desc1) (before_rewording desc2)
+
 
 (** pretty print an error qualifier *)
 let pp_error_qualifier fmt err_desc = Pp.seq F.pp_print_string fmt err_desc.descriptions
@@ -69,7 +96,11 @@ let get_value_line_tag tags =
 
 (** extract from desc a value on which to apply polymorphic hash and equality *)
 let desc_get_comparable err_desc =
-  match get_value_line_tag err_desc.tags with Some sl' -> sl' | None -> err_desc.descriptions
+  match error_desc_get_identity err_desc with
+  | Some identity ->
+      [identity]
+  | None -> (
+    match get_value_line_tag err_desc.tags with Some sl' -> sl' | None -> err_desc.descriptions )
 
 
 (** hash function for error_desc *)

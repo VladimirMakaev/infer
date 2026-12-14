@@ -94,7 +94,8 @@ let pp_custom_of_report fmt report fields =
       | Key ->
           F.fprintf fmt "%s%s" (comma_separator index) (Stdlib.Digest.to_hex issue.key)
       | Hash ->
-          F.fprintf fmt "%s%s" (comma_separator index) (Stdlib.Digest.to_hex issue.hash)
+          (* already in hex *)
+          F.fprintf fmt "%s%s" (comma_separator index) issue.hash
       | LineOffset ->
           F.fprintf fmt "%s%d" (comma_separator index) (issue.line - issue.procedure_start_line)
       | QualifierContainsPotentialExceptionNote ->

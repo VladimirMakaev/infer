@@ -677,7 +677,35 @@ let is_nonpointer_field_name tenv = function
       false
 
 
-let get_message_and_suggestion ?tenv diagnostic =
+(* Every zero of a path is one abstract value and the decompiler keeps one expression per value,
+   so a local or formal that holds 0 can lend its name to a null pointer it has nothing to do
+   with. A variable declared with an integer type (bool, char, enum, integer) is never the pointer
+   that is dereferenced. Every declaration of the name in its procedure must agree, in case one
+   shadows another. *)
+let is_integer_variable_name = function
+  | DecompilerExpr.SourceExpr ((PVar pvar, [Dereference]), _) ->
+      let open IOption.Let_syntax in
+      let is_integer =
+        let* proc_name = Pvar.get_declaring_function pvar in
+        let+ attributes = Attributes.load proc_name in
+        let name = Pvar.get_name pvar in
+        let formal_typs =
+          List.filter_map attributes.ProcAttributes.formals ~f:(fun (formal, typ, _) ->
+              Option.some_if (Mangled.equal formal name) typ )
+        in
+        let local_typs =
+          List.filter_map attributes.ProcAttributes.locals
+            ~f:(fun {ProcAttributes.name= local; typ; _} ->
+              Option.some_if (Mangled.equal local name) typ )
+        in
+        match formal_typs @ local_typs with [] -> false | typs -> List.for_all typs ~f:Typ.is_int
+      in
+      Option.value is_integer ~default:false
+  | DecompilerExpr.SourceExpr _ | DecompilerExpr.Unknown _ ->
+      false
+
+
+let message_and_suggestion ~drop_integer_name ?tenv diagnostic =
   match diagnostic with
   | AssertionError {location} ->
       F.asprintf "assertion error at %a" Location.pp location |> no_suggestion
@@ -700,6 +728,13 @@ let get_message_and_suggestion ?tenv diagnostic =
       match invalidation with
       | ConstantDereference i when IntLit.equal i IntLit.zero ->
           (let suppress_name_and_origin = is_nonpointer_field_name tenv invalid_address in
+           let invalid_address =
+             (* the value's origin is still the null's own, so say where it came from, as for a
+                value with no name *)
+             if drop_integer_name then
+               DecompilerExpr.Unknown (DecompilerExpr.abstract_value_of_expr invalid_address)
+             else invalid_address
+           in
            let pp_access_trace fmt (trace : Trace.t) =
              match immediate_or_first_call calling_context trace with
              | `Immediate ->
@@ -1162,6 +1197,35 @@ let get_message_and_suggestion ?tenv diagnostic =
               DecompilerExpr.pp_source_expr_as_object source_expr CopyOrigin.pp from Fieldname.pp
               field
           , Some (get_suggestion_msg source_opt) ) )
+
+
+(* only when reporting, as for the field names in [is_nonpointer_field_name] *)
+let drops_integer_name ?tenv = function
+  | AccessToInvalidAddress {invalid_address; invalidation= ConstantDereference i; _}
+    when IntLit.equal i IntLit.zero ->
+      Option.is_some tenv && is_integer_variable_name invalid_address
+  | _ ->
+      false
+
+
+let get_message_and_suggestion ?tenv diagnostic =
+  message_and_suggestion ~drop_integer_name:(drops_integer_name ?tenv diagnostic) ?tenv diagnostic
+
+
+(* The integer name left out of a null message was wrong, but it was also part of what told the
+   report apart from others at the same place: reports are deduplicated, filtered and hashed by
+   their message, so two nulls of different origins could become one report. The message as it
+   read with the name keeps identifying the report. *)
+let get_message_suggestion_and_identity ?tenv diagnostic =
+  let drop_integer_name = drops_integer_name ?tenv diagnostic in
+  let message, suggestion = message_and_suggestion ~drop_integer_name ?tenv diagnostic in
+  let identity =
+    if drop_integer_name then
+      let old_message, _ = message_and_suggestion ~drop_integer_name:false ?tenv diagnostic in
+      Option.some_if (not (String.equal message old_message)) old_message
+    else None
+  in
+  (message, suggestion, identity)
 
 
 let add_errlog_header ~nesting ~title location errlog =
