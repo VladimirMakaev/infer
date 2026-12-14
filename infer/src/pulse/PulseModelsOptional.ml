@@ -248,7 +248,7 @@ let reuse_storage path location optional address astate =
 
 
 let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
-    (FuncArg.{arg_payload= other_payload} as other) ~desc : model =
+    (FuncArg.{arg_payload= other_payload} as other) ~desc cap : model =
  (* This model marks the optional object to be non-empty by storing value. *)
  fun ({callee_procname; path; location} as model_data) astate non_disj ->
   let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -283,7 +283,7 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
       in
       (* create the list of types of the actual arguments of the constructor *)
       let actuals = [typ; actual] in
-      Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+      Basic.call_constructor cap class_name actuals args fake_exp model_data astate non_disj
   | Some _, Some _ ->
       L.d_printfln "Class not found" ;
       let<**> astate, address =
@@ -320,10 +320,10 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
       , non_disj )
 
 
-let assign_value args ~desc : model =
+let assign_value args ~desc cap : model =
   match args with
   | [this; value] ->
-      assign_precise_value this value ~desc:(desc ^ " (precise value)")
+      assign_precise_value this value ~desc:(desc ^ " (precise value)") cap
   | {FuncArg.arg_payload= this} :: _ ->
       assign_non_empty_value ValueHistory.epoch this ~desc:(desc ^ " (non-empty value)")
       |> lift_model
@@ -333,7 +333,7 @@ let assign_value args ~desc : model =
 
 
 let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
-    FuncArg.{typ; arg_payload= other_payload} ~desc : model =
+    FuncArg.{typ; arg_payload= other_payload} ~desc cap : model =
  fun ({path; location} as model_data) astate non_disj ->
   let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
   let ( let<**> ) x f = bind_sat_result non_disj x f in
@@ -362,7 +362,7 @@ let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
         let<**> astate = prune_engaged ~flag:other_flag ~pointer:other_addr astate in
         assign_precise_value this
           {exp= Var (Ident.create_none ()); typ; arg_payload= ValueOrigin.unknown other}
-          ~desc model_data astate non_disj
+          ~desc cap model_data astate non_disj
       in
       (assign_none @ assign_value, non_disj)
   | None ->
@@ -500,7 +500,7 @@ let value_or_obj optional default return_param ~desc : model_no_non_disj =
     optional default ~desc model_data astate
 
 
-let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
+let destruct FuncArg.{arg_payload= this; typ} ~desc cap : model =
  fun ({path; location} as model_data) astate non_disj ->
   let this = ValueOrigin.addr_hist this in
   match get_template_arg typ with
@@ -522,7 +522,7 @@ let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
           ; exp= Var (Ident.create_fresh Ident.kprimed)
           ; typ= {desc= Tptr (typ, Pk_pointer); quals= Typ.mk_type_quals ()} }
         in
-        Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate non_disj
+        Basic.free_or_delete (`Delete cap) CppDelete deleted_arg model_data astate non_disj
       in
       (empty @ engaged, non_disj)
   | None ->
@@ -569,13 +569,13 @@ let can_construct_contained (model_data : model_data) (FuncArg.{typ} as arg) arg
 
 
 let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload= this} as arg) args
-    ~desc : model =
+    ~desc cap : model =
  fun ({path; location; callee_procname} as model_data) astate non_disj ->
   let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   match get_template_arg typ with
   | None ->
-      assign_value (arg :: args) ~desc model_data astate non_disj
+      assign_value (arg :: args) ~desc cap model_data astate non_disj
   | Some contained_typ ->
       let<**> astate, address =
         match existing with
@@ -599,9 +599,9 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
           | [value] when std_tag "nullopt_t" value.FuncArg.typ ->
               (assign_none ValueHistory.epoch this_arg.arg_payload ~desc model_data astate, non_disj)
           | [value] ->
-              assign_precise_value this_arg value ~desc model_data astate non_disj
+              assign_precise_value this_arg value ~desc cap model_data astate non_disj
           | _ ->
-              assign_value (this_arg :: args) ~desc model_data astate non_disj
+              assign_value (this_arg :: args) ~desc cap model_data astate non_disj
         else
           match contained_typ.desc with
           | Tstruct class_name -> (
@@ -634,7 +634,7 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
               | Some constructor ->
                   (constructor model_data astate, non_disj)
               | None ->
-                  Basic.call_constructor class_name actuals (this_arg :: args)
+                  Basic.call_constructor cap class_name actuals (this_arg :: args)
                     (Var (Ident.create_fresh Ident.kprimed))
                     model_data astate non_disj )
           | _ ->
@@ -673,9 +673,9 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
       , non_disj )
 
 
-let std_in_place arg args ~desc = construct_contained ~in_place:true arg args ~desc
+let std_in_place arg args ~desc cap = construct_contained ~in_place:true arg args ~desc cap
 
-let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
+let std_reset (FuncArg.{arg_payload= this} as arg) ~desc cap : model =
  fun model_data astate non_disj ->
   let known_engaged =
     post_fields (ValueOrigin.addr_hist this) astate
@@ -691,7 +691,7 @@ let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
       PulseOperations.write_field model_data.path model_data.location
         ~ref:(ValueOrigin.addr_hist this) storage_field ~obj:storage astate
     in
-    let outcomes, non_disj = destruct arg ~desc model_data astate non_disj in
+    let outcomes, non_disj = destruct arg ~desc cap model_data astate non_disj in
     ( List.concat_map outcomes ~f:(function
         | Ok (ContinueProgram astate) ->
             assign_none ValueHistory.epoch this ~desc model_data astate
@@ -704,9 +704,8 @@ let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
     , non_disj )
 
 
-let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
- fun ({path; location; analysis_data= {tenv}; dispatch_call_eval_args} as model_data) astate
-     non_disj ->
+let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc cap : model =
+ fun ({path; location; analysis_data= {tenv}} as model_data) astate non_disj ->
   (* Resolve the constructor before replacing a class payload. The path below destroys the active
      object and renews its storage before construction; unresolved classes keep the approximation. *)
   if not (can_construct_contained model_data arg args ~desc) then
@@ -737,7 +736,7 @@ let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
               ; exp= Var receiver_id }
             in
             let outcomes, non_disj =
-              dispatch_call_eval_args model_data.analysis_data path model_data.ret
+              Cap.dispatch_call_eval_args cap model_data.analysis_data path model_data.ret
                 (Const (Cfun destructor)) [deleted] location CallFlags.default astate non_disj
                 (Some destructor)
             in
@@ -759,10 +758,10 @@ let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
         let more, non_disj =
           match result with
           | Ok (ContinueProgram astate) ->
-              construct_contained ?existing arg args ~desc model_data astate non_disj
+              construct_contained ?existing arg args ~desc cap model_data astate non_disj
           | Recoverable (ContinueProgram astate, errors) ->
               let outcomes, non_disj =
-                construct_contained ?existing arg args ~desc model_data astate non_disj
+                construct_contained ?existing arg args ~desc cap model_data astate non_disj
               in
               (List.map outcomes ~f:(PulseResult.append_errors errors), non_disj)
           | _ ->
@@ -814,8 +813,10 @@ let matchers : matcher list =
   ; -"boost" &:: "optional" &:: "optional" <>$ capt_arg
     $+ capt_arg_of_typ (-"boost" &:: "optional")
     $--> copy_assignment ~desc:"boost::optional::optional(boost::optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"boost" &:: "optional" &:: "optional"
     &++> assign_value ~desc:"boost::optional::optional(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"boost" &:: "optional" &:: "operator=" $ capt_arg_payload
     $+ any_arg_of_typ (-"boost" &:: "none_t")
     $--> assign_none ValueHistory.epoch ~desc:"boost::optional::operator=(none_t)"
@@ -823,8 +824,10 @@ let matchers : matcher list =
   ; -"boost" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"boost" &:: "optional")
     $--> copy_assignment ~desc:"boost::optional::operator=(boost::optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"boost" &:: "optional" &:: "operator="
     &++> assign_value ~desc:"boost::optional::operator=(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"boost" &:: "optional" &:: "is_initialized" <>$ capt_arg_payload
     $+...$--> has_value ~desc:"boost::optional::is_initialized()"
     |> with_non_disj
@@ -852,7 +855,9 @@ let matchers : matcher list =
   ; -"boost" &:: "optional" &:: "reset" <>$ capt_arg_payload
     $--> assign_none ValueHistory.epoch ~desc:"boost::optional::reset()"
     |> with_non_disj
-  ; -"boost" &:: "optional" &:: "reset" &++> assign_value ~desc:"boost::optional::reset(Value arg)"
+  ; -"boost" &:: "optional" &:: "reset"
+    &++> assign_value ~desc:"boost::optional::reset(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"boost" &:: "optional" &:: "get" <>$ capt_arg_payload
     $+...$--> value ~desc:"boost::optional::get()"
     |> with_non_disj
@@ -873,6 +878,7 @@ let matchers : matcher list =
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "~optional" $ capt_arg
     $--> destruct ~desc:"boost::optional::~optional()"
+    |> with_cap Declare.lifetime
   ; -"folly" &:: "Optional" &:: "Optional" <>$ capt_arg_payload
     $+ any_arg_of_typ (-"folly" &:: "None")
     $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::Optional(=None)"
@@ -883,8 +889,10 @@ let matchers : matcher list =
   ; -"folly" &:: "Optional" &:: "Optional" <>$ capt_arg
     $+ capt_arg_of_typ (-"folly" &:: "Optional")
     $--> copy_assignment ~desc:"folly::Optional::Optional(folly::Optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"folly" &:: "Optional" &:: "Optional"
     &++> assign_value ~desc:"folly::Optional::Optional(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg_payload
     $+ any_arg_of_typ (-"folly" &:: "None")
     $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::assign(=None)"
@@ -892,8 +900,10 @@ let matchers : matcher list =
   ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg
     $+ capt_arg_of_typ (-"folly" &:: "Optional")
     $--> copy_assignment ~desc:"folly::Optional::assign(folly::Optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"folly" &:: "Optional" &:: "assign"
     &++> assign_value ~desc:"folly::Optional::assign(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"folly" &:: "Optional" &:: "emplace" $ capt_arg_payload
     $+...$--> emplace ~desc:"folly::Optional::emplace()"
     |> with_non_disj
@@ -920,6 +930,7 @@ let matchers : matcher list =
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "~Optional" $ capt_arg
     $--> destruct ~desc:"folly::Optional::~Optional()"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "optional" $ capt_arg_payload
     $+ any_arg_of_typ (-"std" &:: "nullopt_t")
     $--> assign_none ValueHistory.epoch ~desc:"std::optional::optional(=nullopt)"
@@ -930,11 +941,14 @@ let matchers : matcher list =
   ; -"std" &:: "optional" &:: "optional" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "optional")
     $--> copy_assignment ~desc:"std::optional::optional(std::optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "optional" $ capt_arg
     $+ any_arg_of_typ (-"std" &:: "in_place_t")
     $++$--> std_in_place ~desc:"std::optional::optional(in_place)"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "optional"
     &++> assign_value ~desc:"std::optional::optional(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "operator=" $ capt_arg_payload
     $+ any_arg_of_typ (-"std" &:: "nullopt_t")
     $--> assign_none ValueHistory.epoch ~desc:"std::optional::operator=(nullopt_t)"
@@ -942,10 +956,13 @@ let matchers : matcher list =
   ; -"std" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "optional")
     $--> copy_assignment ~desc:"std::optional::operator=(std::optional<Value> arg)"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "operator="
     &++> assign_value ~desc:"std::optional::operator=(Value arg)"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "emplace" $ capt_arg
     $++$--> std_emplace ~desc:"std::optional::emplace()"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "has_value" <>$ capt_arg_payload
     $+...$--> has_value ~desc:"std::optional::has_value()"
     |> with_non_disj
@@ -957,9 +974,11 @@ let matchers : matcher list =
     |> with_non_disj
   ; -"std" &:: "optional" &:: "reset" <>$ capt_arg
     $+...$--> std_reset ~desc:"std::optional::reset()"
+    |> with_cap Declare.lifetime
   ; (* libc++ brings [reset] into [std::optional] from this base class with a using-declaration *)
     -"std" &:: "__optional_destruct_base" &:: "reset" <>$ capt_arg
     $+...$--> std_reset ~desc:"std::optional::reset()"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "optional" &:: "value" <>$ capt_arg_payload
     $+...$--> std_value ~desc:"std::optional::value()"
     |> with_non_disj
@@ -976,4 +995,5 @@ let matchers : matcher list =
     $--> value_or_obj ~desc:"std::optional::value_or()"
     |> with_non_disj
   ; -"std" &:: "optional" &:: "~optional" $ capt_arg
-    $--> destruct ~desc:"std::optional::~optional()" ]
+    $--> destruct ~desc:"std::optional::~optional()"
+    |> with_cap Declare.lifetime ]

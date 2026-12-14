@@ -173,7 +173,7 @@ module Vec = struct
     assign_ret fresh_vec
 
 
-  let map _this arg closure =
+  let map _this arg closure cap =
     let open DSL.Syntax in
     start_model
     @@ fun () ->
@@ -183,7 +183,7 @@ module Vec = struct
       prune_eq_int size_val IntLit.one
       @@>
       let* fst_val = load_access arg (FieldAccess fst_field) in
-      let* mapped_fst_val = apply_hack_closure closure [fst_val] in
+      let* mapped_fst_val = apply_hack_closure cap closure [fst_val] in
       new_vec_dsl [mapped_fst_val]
     in
     let size_gt_1_case : DSL.aval DSL.model_monad =
@@ -191,8 +191,8 @@ module Vec = struct
       @@>
       let* fst_val = load_access arg (FieldAccess fst_field) in
       let* snd_val = load_access arg (FieldAccess snd_field) in
-      let* mapped_fst_val = apply_hack_closure closure [fst_val] in
-      let* mapped_snd_val = apply_hack_closure closure [snd_val] in
+      let* mapped_fst_val = apply_hack_closure cap closure [fst_val] in
+      let* mapped_snd_val = apply_hack_closure cap closure [snd_val] in
       new_vec_dsl ~know_size:(Some size_val) [mapped_fst_val; mapped_snd_val]
     in
     let* ret = disj [size_eq_0_case; size_eq_1_case; size_gt_1_case] in
@@ -421,7 +421,7 @@ let get_static_companion_dsl ~model_desc type_name : DSL.aval DSL.model_monad =
 
 
 (* TODO: refactor to remove copy-pasta *)
-let constinit_existing_class_object static_companion : unit DSL.model_monad =
+let constinit_existing_class_object cap static_companion : unit DSL.model_monad =
   let open DSL.Syntax in
   let* typ_opt = get_dynamic_type ~ask_specialization:true static_companion in
   match typ_opt with
@@ -440,7 +440,7 @@ let constinit_existing_class_object static_companion : unit DSL.model_monad =
           let arg_payload =
             ValueOrigin.OnStack {var= Var.of_pvar pvar; addr_hist= static_companion}
           in
-          dispatch_call (ret_id, ret_typ) constinit_pname [{exp; typ; arg_payload}]
+          dispatch_call cap (ret_id, ret_typ) constinit_pname [{exp; typ; arg_payload}]
       | _ ->
           ret () )
   | _ ->
@@ -451,7 +451,7 @@ let constinit_existing_class_object static_companion : unit DSL.model_monad =
    We keep the is_hack_constinit_called mechanism around in an attempt to
    avoid *too* many redundant calls to constinit
 *)
-let get_initialized_class_object (type_name : Typ.name) : DSL.aval DSL.model_monad =
+let get_initialized_class_object cap (type_name : Typ.name) : DSL.aval DSL.model_monad =
   let open DSL.Syntax in
   let* class_object = get_static_companion_dsl ~model_desc:"lazy_class_initialize" type_name in
   ( match type_name with
@@ -498,13 +498,13 @@ let get_initialized_class_object (type_name : Typ.name) : DSL.aval DSL.model_mon
               let arg_payload =
                 ValueOrigin.OnStack {var= Var.of_pvar pvar; addr_hist= static_companion}
               in
-              dispatch_call (ret_id, ret_typ) constinit_pname [{exp; typ; arg_payload}] ) )
+              dispatch_call cap (ret_id, ret_typ) constinit_pname [{exp; typ; arg_payload}] ) )
     | _ ->
         ret () )
   @@> ret class_object
 
 
-let lazy_class_initialize size_exp : model =
+let lazy_class_initialize size_exp cap : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
@@ -516,7 +516,7 @@ let lazy_class_initialize size_exp : model =
         L.die InternalError
           "lazy_class_initialize: the Hack frontend should never generate such argument type"
   in
-  let* class_object = get_initialized_class_object type_name in
+  let* class_object = get_initialized_class_object cap type_name in
   assign_ret class_object
 
 
@@ -1121,12 +1121,12 @@ let hhbc_lazy_class_from_class this : model =
    and the second is a type constant name
    If the static companion has been _86constinit'd then this should just be a field dereference
 *)
-let hh_type_structure clsobj constnameobj : model =
+let hh_type_structure clsobj constnameobj cap : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
   let* constname = load_access constnameobj (FieldAccess string_val_field) in
-  constinit_existing_class_object clsobj
+  constinit_existing_class_object cap clsobj
   @@>
   let* retval = internal_hack_field_get clsobj constname in
   assign_ret retval
@@ -1140,12 +1140,12 @@ let read_string_field_from_ts fieldname tdict =
   as_constant_string field_string_val
 
 
-let hh_type_structure_class clsobj constnameobj : model =
+let hh_type_structure_class clsobj constnameobj cap : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
   let* constname = load_access constnameobj (FieldAccess string_val_field) in
-  constinit_existing_class_object clsobj
+  constinit_existing_class_object cap clsobj
   @@>
   let* tdict = internal_hack_field_get clsobj constname in
   let* classname = read_string_field_from_ts "classname" tdict in
@@ -1441,7 +1441,7 @@ let read_access_from_ts tdict =
 
 
 (* returns a fresh value equated to the SIL result of the comparison *)
-let check_against_type_struct v tdict : DSL.aval DSL.model_monad =
+let check_against_type_struct cap v tdict : DSL.aval DSL.model_monad =
   let open DSL.Syntax in
   let* inner_val = fresh () in
   let rec find_name tdict nullable_already visited_set =
@@ -1487,7 +1487,7 @@ let check_against_type_struct v tdict : DSL.aval DSL.model_monad =
                   else
                     let type_prop_field = TextualSil.wildcard_sil_fieldname Hack type_prop_name in
                     let* companion =
-                      get_initialized_class_object (HackClass (HackClassName.make rootname))
+                      get_initialized_class_object cap (HackClass (HackClassName.make rootname))
                     in
                     L.d_printfln "companion object is %a" AbstractValue.pp (fst companion) ;
                     let* type_constant_ts = load_access companion (FieldAccess type_prop_field) in
@@ -1511,20 +1511,20 @@ let check_against_type_struct v tdict : DSL.aval DSL.model_monad =
 
 
 (* for now ignores resolve and enforce options *)
-let hhbc_is_type_struct_c v tdict _resolveop _enforcekind : model =
+let hhbc_is_type_struct_c v tdict _resolveop _enforcekind cap : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
-  let* inner_val = check_against_type_struct v tdict in
+  let* inner_val = check_against_type_struct cap v tdict in
   let* wrapped_result = aval_to_hack_bool inner_val in
   assign_ret wrapped_result
 
 
-let hhbc_verify_param_type_ts v tdict : model =
+let hhbc_verify_param_type_ts v tdict cap : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
-  let* inner_val = check_against_type_struct v tdict in
+  let* inner_val = check_against_type_struct cap v tdict in
   prune_ne_zero inner_val
   @@>
   let* zero = int 0 in
@@ -1625,11 +1625,16 @@ let hack_enum_label : model =
   assign_ret any
 
 
+(* closures and class initializers are resolved from dynamic types *)
+let dynamic = Declare.opaque "Hack models dispatch on dynamic types"
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ -"$builtins" &:: "nondet" <>$$--> lift_model @@ Basic.nondet ~desc:"nondet"
-  ; +BuiltinDecl.(match_builtin __lazy_class_initialize) <>$ capt_exp $--> lazy_class_initialize
-  ; +BuiltinDecl.(match_builtin __get_lazy_class) <>$ capt_exp $--> lazy_class_initialize
+  ; +BuiltinDecl.(match_builtin __lazy_class_initialize)
+    <>$ capt_exp $--> lazy_class_initialize |> with_cap dynamic
+  ; +BuiltinDecl.(match_builtin __get_lazy_class)
+    <>$ capt_exp $--> lazy_class_initialize |> with_cap dynamic
   ; +BuiltinDecl.(match_builtin __hack_throw) <>--> hack_throw
   ; -"$builtins" &:: "hack_string" <>$ capt_arg_payload $--> hack_string
   ; -"$builtins" &:: "__sil_splat" <>$ capt_arg_payload $--> SplatedVec.make
@@ -1672,18 +1677,18 @@ let matchers : matcher list =
   ; -"$builtins" &:: "hhbc_verify_type_pred" <>$ capt_arg_payload $+ capt_arg_payload
     $--> hhbc_verify_type_pred
   ; -"$builtins" &:: "hhbc_verify_param_type_ts" <>$ capt_arg_payload $+ capt_arg_payload
-    $--> hhbc_verify_param_type_ts
+    $--> hhbc_verify_param_type_ts |> with_cap dynamic
   ; -"$builtins" &:: "hhbc_add" <>$ capt_arg_payload $+ capt_arg_payload $--> hhbc_add
   ; -"$builtins" &:: "hack_get_static_class" <>$ capt_arg_payload $--> get_static_class
   ; -"$builtins" &:: "hhbc_cls_cns" <>$ capt_arg_payload $+ capt_arg_payload $--> hhbc_cls_cns
   ; -"$builtins" &:: "hack_set_static_prop" <>$ capt_arg_payload $+ capt_arg_payload
     $+ capt_arg_payload $--> hack_set_static_prop
   ; -"$builtins" &:: "hhbc_is_type_struct_c" <>$ capt_arg_payload $+ capt_arg_payload
-    $+ capt_arg_payload $+ capt_arg_payload $--> hhbc_is_type_struct_c
+    $+ capt_arg_payload $+ capt_arg_payload $--> hhbc_is_type_struct_c |> with_cap dynamic
   ; -"$root" &:: "FlibSL::C::contains_key" <>$ any_arg $+ capt_arg_payload $+ capt_arg_payload
     $--> Dict.contains_key
   ; -"$root" &:: "FlibSL::Vec::map" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
-    $--> Vec.map
+    $--> Vec.map |> with_cap dynamic
   ; -"$root" &:: "FlibSL::Vec::from_async" <>$ capt_arg_payload $+ capt_arg_payload
     $--> Vec.vec_from_async
   ; -"$root" &:: "FlibSL::Dict::from_async" <>$ capt_arg_payload $+ capt_arg_payload
@@ -1691,9 +1696,9 @@ let matchers : matcher list =
   ; -"Asio$static" &:: "awaitSynchronously" <>$ capt_arg_payload $+ capt_arg_payload
     $--> hack_await_static
   ; -"$root" &:: "HH::type_structure" <>$ any_arg $+ capt_arg_payload $+ capt_arg_payload
-    $--> hh_type_structure
+    $--> hh_type_structure |> with_cap dynamic
   ; -"$root" &:: "HH::type_structure_class" <>$ any_arg $+ capt_arg_payload $+ capt_arg_payload
-    $--> hh_type_structure_class
+    $--> hh_type_structure_class |> with_cap dynamic
   ; -"$builtins" &:: "hhbc_iter_base" <>$ capt_arg_payload $--> hhbc_iter_base
   ; -"$builtins" &:: "hhbc_iter_init" <>$ capt_arg_payload $+ capt_arg_payload $--> hhbc_iter_init
   ; -"$builtins" &:: "hhbc_iter_get_key" <>$ capt_arg_payload $+ capt_arg_payload

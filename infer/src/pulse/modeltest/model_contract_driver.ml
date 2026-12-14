@@ -135,6 +135,25 @@ let analysis_data : PulseSummary.t InterproceduralAnalysis.t =
   ; add_errlog= (fun _ _ -> ()) }
 
 
+let model_data ~callee_procname ~ret ~call_flags =
+  (PulseModelsImport.model_data [@alert "-model_dispatch"]) analysis_data unsupported_call
+    ~path:Path.initial ~callee_procname ~location ~ret ~call_flags
+
+
+(* the model the engine would select for this call, run under the frame the engine enters *)
+let select_and_run callee (args : ValueOrigin.t FuncArg.t list) data heap =
+  PulseModels.select analysis_data.tenv callee args
+  |> Option.map ~f:(fun (model, declarations) ->
+      let declared =
+        lazy
+          (PulseModels.declared_effects analysis_data.tenv callee
+             (List.map args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)))
+             declarations )
+      in
+      (PulseModelEffects.Running.with_model [@alert "-model_dispatch"]) analysis_data.tenv ~callee
+        declared ~f:(fun () -> model (data ()) (heap ()) PulseNonDisjunctiveDomain.bottom ) )
+
+
 let name_of_method class_typ method_name parameters =
   let kind =
     if
@@ -176,30 +195,24 @@ let call ?(optional_value_caught = false) ~object_name ~method_name ~parameters 
   in
   IRAttributes.store ~proc_desc:None {attrs with formals; ret_type= return_typ} ~analysis:false ;
   let ret = Ident.create_fresh Ident.knormal in
-  match PulseModels.dispatch analysis_data.tenv callee args with
+  let data () =
+    model_data ~callee_procname:callee ~ret:(ret, return_typ)
+      ~call_flags:{CallFlags.default with cf_optional_value_caught= optional_value_caught}
+  in
+  (* [havoc_id] materializes a return only when the SSA binding exists. *)
+  let heap () =
+    if Option.is_some result_name then
+      PulseOperations.write_id ret (AbstractValue.mk_fresh (), history) state.heap
+    else state.heap
+  in
+  match select_and_run callee args data heap with
   | None ->
       PulseTestObservability.call ~caller ~callee:(Some callee) ~loc:location ~route:"unknown"
         ~reason:"direct_model_unavailable" ;
       adapter_refusal ("unsupported_model:" ^ method_name)
-  | Some model ->
+  | Some (outcomes, _) ->
       PulseTestObservability.call ~caller ~callee:(Some callee) ~loc:location ~route:"model"
         ~reason:"direct_model_dispatch" ;
-      let data : PulseModelsImport.model_data =
-        { analysis_data
-        ; dispatch_call_eval_args= unsupported_call
-        ; path= Path.initial
-        ; callee_procname= callee
-        ; location
-        ; ret= (ret, return_typ)
-        ; call_flags= {CallFlags.default with cf_optional_value_caught= optional_value_caught} }
-      in
-      (* [havoc_id] materializes a return only when the SSA binding exists. *)
-      let heap =
-        if Option.is_some result_name then
-          PulseOperations.write_id ret (AbstractValue.mk_fresh (), history) state.heap
-        else state.heap
-      in
-      let outcomes, _ = model data heap PulseNonDisjunctiveDomain.bottom in
       List.map outcomes ~f:(fun outcome ->
           let result, errors =
             match outcome with
@@ -332,18 +345,18 @@ let operation json state =
             {state with errors= "invalid_access" :: state.errors} ) ]
   else if String.equal op "delete_raw" then
     let slot = get (string "name" json) state in
-    let data : PulseModelsImport.model_data =
-      { analysis_data
-      ; dispatch_call_eval_args= unsupported_call
-      ; path= Path.initial
-      ; callee_procname= Procname.from_string_c_fun "__delete"
-      ; location
-      ; ret= (Ident.create_fresh Ident.knormal, Typ.mk Tvoid)
-      ; call_flags= CallFlags.default }
+    let delete = BuiltinDecl.__delete in
+    let data () =
+      model_data ~callee_procname:delete
+        ~ret:(Ident.create_fresh Ident.knormal, Typ.mk Tvoid)
+        ~call_flags:CallFlags.default
     in
     let outcomes, _ =
-      PulseModelsImport.Basic.free_or_delete `Delete Invalidation.CppDelete (arg slot) data
-        state.heap PulseNonDisjunctiveDomain.bottom
+      match select_and_run delete [arg slot] data (fun () -> state.heap) with
+      | Some result ->
+          result
+      | None ->
+          adapter_refusal "unsupported_model:__delete"
     in
     List.map outcomes ~f:(function
       | Ok (PulseExecutionDomain.ContinueProgram heap) ->

@@ -11,26 +11,93 @@ module L = Logging
 open PulseBasicInterface
 open PulseDomainInterface
 open PulseOperationResult.Import
+module Effects = PulseModelEffects
+
+type dispatch =
+     PulseSummary.t InterproceduralAnalysis.t
+  -> PathContext.t
+  -> Ident.t * Typ.t
+  -> Exp.t
+  -> ValueOrigin.t FuncArg.t list
+  -> Location.t
+  -> CallFlags.t
+  -> AbductiveDomain.t
+  -> NonDisjDomain.t
+  -> Procname.t option
+  -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+
+type analyze_dependency =
+  ?specialization:Specialization.t -> Procname.t -> PulseSummary.t AnalysisResult.t
+
+(* the engine's dispatch and its summary requests; the latter is not in the [analysis_data] of the
+   model data (see [model_data]) *)
+module Dispatcher = struct
+  type t = {dispatch: dispatch; analyze_dependency: analyze_dependency}
+
+  let make dispatch ~analyze_dependency = {dispatch; analyze_dependency}
+end
+
+type declaration = Tenv.t -> Procname.t -> (Exp.t * Typ.t) list -> Effects.t
+
+(* A capability carries no authority of its own: every check reads the declaration the engine
+   entered for the model it selected ({!Effects.Running}), so a capability obtained any other way
+   cannot widen what a model may run. It is also the only way back to the engine's summary
+   requests. *)
+module Cap = struct
+  type t = Dispatcher.t
+
+  let with_summaries ({analyze_dependency} : t) analysis_data =
+    {analysis_data with InterproceduralAnalysis.analyze_dependency}
+
+
+  let dispatch_call_eval_args ({dispatch} as cap : t) analysis_data path ret call_exp actuals
+      location flags astate non_disj callee_pname =
+    Option.iter callee_pname ~f:Effects.Running.check_dispatch ;
+    dispatch
+      (with_summaries cap analysis_data)
+      path ret call_exp actuals location flags astate non_disj callee_pname
+
+
+  let call cap ?disjunct_limit analysis_data path location callee_pname ~ret ~actuals ~formals_opt
+      call_kind flags astate non_disj =
+    Effects.Running.check_dispatch callee_pname ;
+    (PulseCallOperations.call [@alert "-model_dispatch"]) ?disjunct_limit
+      (with_summaries cap analysis_data)
+      path location callee_pname ~ret ~actuals ~formals_opt call_kind flags astate non_disj
+
+
+  let analyze_dependency ({analyze_dependency} : t) pname =
+    Effects.Running.check_capability_summary_request pname ;
+    analyze_dependency pname
+end
 
 type model_data =
   { analysis_data: PulseSummary.t InterproceduralAnalysis.t
-  ; dispatch_call_eval_args:
-         PulseSummary.t InterproceduralAnalysis.t
-      -> PathContext.t
-      -> Ident.t * Typ.t
-      -> Exp.t
-      -> ValueOrigin.t FuncArg.t list
-      -> Location.t
-      -> CallFlags.t
-      -> AbductiveDomain.t
-      -> NonDisjDomain.t
-      -> Procname.t option
-      -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  ; dispatcher: Dispatcher.t
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
   ; ret: Ident.t * Typ.t
   ; call_flags: CallFlags.t }
+
+(* a model asks for summaries only through its capability: the [analysis_data] it is given reports
+   any other request, then makes it, so the analysis itself is unchanged *)
+let model_data analysis_data dispatch ~path ~callee_procname ~location ~ret ~call_flags =
+  let ({InterproceduralAnalysis.analyze_dependency} : _ InterproceduralAnalysis.t) =
+    analysis_data
+  in
+  let guarded ?specialization pname =
+    Effects.Running.summary_request_without_capability pname ;
+    analyze_dependency ?specialization pname
+  in
+  { analysis_data= {analysis_data with analyze_dependency= guarded}
+  ; dispatcher= Dispatcher.make dispatch ~analyze_dependency
+  ; path
+  ; callee_procname
+  ; location
+  ; ret
+  ; call_flags }
+
 
 type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 
@@ -41,6 +108,102 @@ type model =
   -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
 
 type matcher = (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.matcher
+
+module Declared = struct
+  (* each selection collects into its own list: a selection made while another one runs (e.g. a
+     static query from a mapping function) leaves the outer list as it was, as does an exception; a
+     note made while no selection runs is dropped *)
+  let noted : declaration list option DLS.key = DLS.new_key (fun () -> None)
+
+  let note declaration =
+    Option.iter (DLS.get noted) ~f:(fun l -> DLS.set noted (Some (declaration :: l)))
+
+
+  let collect ~f =
+    let outer = DLS.get noted in
+    DLS.set noted (Some []) ;
+    Exn.protect
+      ~f:(fun () ->
+        let result = f () in
+        (result, List.rev (Option.value (DLS.get noted) ~default:[])) )
+      ~finally:(fun () -> DLS.set noted outer)
+end
+
+let with_capability (model : Cap.t -> model) : model =
+ fun data astate non_disj -> model data.dispatcher data astate non_disj
+
+
+(* the mapping functions of a matcher run only when it is the one selected: noting the declaration
+   there ties it to the selected model, whatever wraps that model afterwards *)
+let with_cap declaration matcher =
+  ProcnameDispatcher.Call.map_matcher matcher ~f:(fun model ->
+      Declared.note declaration ;
+      with_capability model )
+
+
+let with_effects declaration matcher =
+  ProcnameDispatcher.Call.map_matcher matcher ~f:(fun model ->
+      Declared.note declaration ;
+      model )
+
+
+let declared_model declaration model =
+  Declared.note declaration ;
+  with_capability model
+
+
+(** declarations shared by the model files *)
+module Declare = struct
+  let self : declaration = fun _ _ _ -> Effects.calls [Self]
+
+  let opaque why : declaration = fun _ _ _ -> Effects.opaque why
+
+  let callable_arg index : declaration =
+   fun tenv _ args ->
+    match List.nth args index with
+    | Some arg ->
+        Effects.calls [Effects.callable tenv arg]
+    | None ->
+        Effects.opaque "callable argument missing"
+
+
+  let callable_last : declaration =
+   fun tenv _ args ->
+    match List.last args with
+    | Some arg ->
+        Effects.calls [Effects.callable tenv arg]
+    | None ->
+        Effects.opaque "callable argument missing"
+
+
+  let call_operator_of_arg index : declaration =
+   fun _ _ args ->
+    match List.nth args index with
+    | Some (_, typ) -> (
+      match (match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ).desc with
+      | Tstruct name ->
+          Effects.calls [CallOperator name]
+      | _ ->
+          Effects.calls [] )
+    | None ->
+        Effects.calls []
+
+
+  (* the class of a method counts as an argument type: e.g. [std::vector<T>::reserve] picks the
+     constructor of [T] from its own class *)
+  let with_callee_class callee args =
+    Option.value_map (Procname.get_class_type_name callee) ~default:args ~f:(fun name ->
+        (Exp.zero, Typ.mk_struct name) :: args )
+
+
+  let lifetime : declaration =
+   fun tenv callee args ->
+    Effects.calls (Effects.lifetime_of_arg_classes tenv (with_callee_class callee args))
+end
+
+let opaque_matchers why matchers =
+  List.map matchers ~f:(with_effects (fun _ _ _ -> Effects.opaque why))
+
 
 let lift_model model data astate non_disj = (model data astate, non_disj)
 
@@ -235,6 +398,7 @@ module Basic = struct
   let unknown_call_without_formals ?(force_pure = false) ?(unresolved_callee = false) skip_reason
       actuals : model_no_non_disj =
    fun {path; callee_procname; analysis_data= {tenv}; location; ret} astate ->
+    Effects.Running.check_unknown_call () ;
     if unresolved_callee then PulseCallOperations.log_fnptr_model location callee_procname ;
     let formals_opt =
       IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
@@ -258,6 +422,7 @@ module Basic = struct
 
   let skipped_known_call args : model_no_non_disj =
    fun {path; callee_procname; analysis_data= {tenv}; location; ret} astate ->
+    Effects.Running.check_unknown_call () ;
     let actuals = List.map args ~f:(fun {FuncArg.arg_payload= actual; typ} -> (actual, typ)) in
     let formals_opt =
       IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
@@ -312,9 +477,8 @@ module Basic = struct
     PulseOperations.write_id ret_id ret_value astate |> ok_continue
 
 
-  let call_destructor ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
-   fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
-       non_disj ->
+  let call_destructor cap ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
+   fun ({analysis_data; path; location; ret} : model_data) astate non_disj ->
     (* TODO: lookup dynamic type; currently not set in C++, should update model of [new] *)
     match typ.Typ.desc with
     | Typ.Tptr (({desc= Tstruct class_name} as class_typ), _)
@@ -339,8 +503,8 @@ module Basic = struct
              survive this one anyway: [free_or_delete] invalidates it with [CppDelete] next, and
              that is the more informative cause to report. *)
           let callflags : CallFlags.t = {CallFlags.default with cf_injected_destructor= true} in
-          dispatch_call_eval_args analysis_data path ret exp [deleted_arg] location callflags astate
-            non_disj (Some destructor) )
+          Cap.dispatch_call_eval_args cap analysis_data path ret exp [deleted_arg] location
+            callflags astate non_disj (Some destructor) )
     | _ ->
         Logging.d_printfln "Object being deleted is not a pointer to a class, got '%a' instead@\n"
           (Typ.pp_desc (Pp.html Black))
@@ -362,14 +526,14 @@ module Basic = struct
         List.find procedures ~f:(match_args_of_single_proc c actuals) )
 
 
-  let call_constructor class_name actuals args exp
-      {analysis_data; dispatch_call_eval_args; path; location; ret} astate non_disj =
+  let call_constructor cap class_name actuals args exp {analysis_data; path; location; ret} astate
+      non_disj =
     let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
     match match_args_of_procedures Typ.overloading_resolution actuals candidates with
     | Some constructor ->
         L.d_printfln_escaped "Constructor found: %a" Procname.pp_unique_id constructor ;
-        dispatch_call_eval_args analysis_data path ret exp args location CallFlags.default astate
-          non_disj (Some constructor)
+        Cap.dispatch_call_eval_args cap analysis_data path ret exp args location CallFlags.default
+          astate non_disj (Some constructor)
     | None ->
         (* A constructor can be not found if it is not in captured data, e.g. standard library. *)
         L.d_printfln "Constructor not found" ;
@@ -426,8 +590,8 @@ module Basic = struct
         match operation with
         | `Free ->
             (ok_continue astate, non_disj)
-        | `Delete ->
-            call_destructor deleted_arg model_data astate non_disj
+        | `Delete cap ->
+            call_destructor cap deleted_arg model_data astate non_disj
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in

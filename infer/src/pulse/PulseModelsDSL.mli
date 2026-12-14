@@ -83,17 +83,20 @@ module Syntax : sig
     -> aval
     -> 'a model_monad
 
+  (** The primitives that run a procedure take the capability the model was given by its matcher
+      ([with_cap]) or by the engine's selection: a model given none cannot call them. *)
+
   val dispatch_call :
-    Ident.t * Typ.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> unit model_monad
+    Cap.t -> Ident.t * Typ.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> unit model_monad
 
-  val python_call : Procname.t -> (string * aval) list -> aval model_monad
+  val python_call : Cap.t -> Procname.t -> (string * aval) list -> aval model_monad
 
-  val swift_call : Procname.t -> (string * aval) list -> aval model_monad
+  val swift_call : Cap.t -> Procname.t -> (string * aval) list -> aval model_monad
 
-  val apply_hack_closure : aval -> aval list -> aval model_monad
+  val apply_hack_closure : Cap.t -> aval -> aval list -> aval model_monad
 
   val apply_python_closure :
-    aval -> (ProcAttributes.t option -> aval list model_monad) -> aval model_monad
+    Cap.t -> aval -> (ProcAttributes.t option -> aval list model_monad) -> aval model_monad
 
   val get_data : model_data model_monad
 
@@ -107,6 +110,14 @@ module Syntax : sig
   (** get a model from a disjunctive model_monad *)
 
   val start_named_model : string -> (unit -> unit model_monad) -> model
+
+  val start_model_with_cap : (unit -> unit model_monad) -> Cap.t -> model
+  (** [start_model] for a model given a capability (by [with_cap], or by the engine's selection):
+      the code it runs reads it with [capability] *)
+
+  val capability : Cap.t model_monad
+  (** the capability given to [start_model_with_cap]; stops the analysis in a model started without
+      one *)
 
   val lift_to_monad : model -> unit model_monad
   (** beware that the model may modify the [model_data.ret] field *)

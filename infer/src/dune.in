@@ -29,7 +29,9 @@ let ocamlc_flags =
   ; "-strict-sequence"
   ; "-bin-annot"
   ; "-alert"
-  ; "@tenv" ]
+  ; "@tenv"
+  ; "-alert"
+  ; "@model_dispatch" ]
 
 
 let lenient_flags = ocamlc_flags @ ["-w"; warnings] |> String.concat " "

@@ -241,8 +241,8 @@ let mk_fake_arg value typ =
 
 (** call [deleter] on [pointer]: either the function it points to or the call operator of its class.
     A deleter we cannot resolve is an unknown call, which may release the pointer. *)
-let apply_custom_deleter ~desc deleter (pointer, pointer_typ) : model =
- fun {analysis_data; dispatch_call_eval_args; path; location; ret} astate non_disj ->
+let apply_custom_deleter ~desc deleter (pointer, pointer_typ) cap : model =
+ fun {analysis_data; path; location; ret} astate non_disj ->
   let call_operator class_name obj =
     find_deleter_call_operator analysis_data.tenv class_name ~pointer_typ
     |> Option.map ~f:(fun callee ->
@@ -280,7 +280,7 @@ let apply_custom_deleter ~desc deleter (pointer, pointer_typ) : model =
             Sat (Ok (astate, mk_fake_arg pointer pointer_typ))
       in
       bind_sat_result non_disj pointer_arg (fun (astate, pointer_arg) ->
-          dispatch_call_eval_args analysis_data path ret (Const (Cfun callee))
+          Cap.dispatch_call_eval_args cap analysis_data path ret (Const (Cfun callee))
             (args @ [pointer_arg]) location CallFlags.default astate non_disj (Some callee) )
   | None ->
       let astates =
@@ -489,7 +489,7 @@ module SharedPtr = struct
               false ) )
 
 
-  let destructor FuncArg.{arg_payload= this; typ; exp= this_exp} ~desc : model =
+  let destructor FuncArg.{arg_payload= this; typ; exp= this_exp} ~desc cap : model =
    fun ({analysis_data= {proc_desc; tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*!> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*!> astate, pointer = to_internal_count_deref path Read location this astate in
@@ -559,15 +559,15 @@ module SharedPtr = struct
           if has_deleter || Option.is_some (PulseArithmetic.get_dynamic_type (fst deleter) astate)
           then
             (* unlike [unique_ptr], also on a null pointer *)
-            apply_custom_deleter ~desc (`Value deleter) (value, pointer_typ) model_data astate
+            apply_custom_deleter ~desc (`Value deleter) (value, pointer_typ) cap model_data astate
               non_disj
           else
             (* callers may know the deleter of a control block coming from them *)
             let astate =
               AbductiveDomain.add_need_dynamic_type_specialization (fst deleter) astate
             in
-            Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data
-              astate non_disj
+            Basic.free_or_delete (`Delete cap) invalidation (mk_fake_arg value pointer_typ)
+              model_data astate non_disj
       | None ->
           (* the element type comes from the capture, which may not have it; leaving the object
              alive loses a use-after-free but costs no more than the call to an uncaptured
@@ -771,7 +771,7 @@ module SharedPtr = struct
                (PulseArithmetic.occurs_in_linear_equation_rhs astate other) )
 
 
-  let copy_assignment (FuncArg.{arg_payload= this} as arg) other ~desc : model =
+  let copy_assignment (FuncArg.{arg_payload= this} as arg) other ~desc cap : model =
    fun model_data astate non_disj ->
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let op1 = Formula.AbstractValueOperand (fst this) in
@@ -783,7 +783,9 @@ module SharedPtr = struct
         PulseArithmetic.and_equal op1 op2 astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
     let<**> astate_not_equals = PulseArithmetic.and_not_equal op1 op2 astate in
-    let astate_not_equals, non_disj = destructor arg ~desc model_data astate_not_equals non_disj in
+    let astate_not_equals, non_disj =
+      destructor arg ~desc cap model_data astate_not_equals non_disj
+    in
     let astate_not_equals =
       List.concat_map astate_not_equals ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
@@ -807,7 +809,7 @@ module SharedPtr = struct
     astate
 
 
-  let move_assignment (FuncArg.{arg_payload= this} as arg) other ~desc : model =
+  let move_assignment (FuncArg.{arg_payload= this} as arg) other ~desc cap : model =
    fun model_data astate non_disj ->
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let lhs = Formula.AbstractValueOperand (fst this) in
@@ -818,7 +820,7 @@ module SharedPtr = struct
         PulseArithmetic.and_equal lhs rhs astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
     let<**> astate = PulseArithmetic.and_not_equal lhs rhs astate in
-    let outcomes, non_disj = destructor arg ~desc model_data astate non_disj in
+    let outcomes, non_disj = destructor arg ~desc cap model_data astate non_disj in
     ( self
       @ List.concat_map outcomes ~f:(fun result ->
           let<*> state = result in
@@ -830,9 +832,9 @@ module SharedPtr = struct
     , non_disj )
 
 
-  let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
+  let reset (FuncArg.{arg_payload= this} as arg) value ~desc cap : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = destructor arg ~desc cap model_data astate non_disj in
     let astates =
       List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
@@ -853,11 +855,11 @@ module SharedPtr = struct
     match other_typ with Some {Typ.desc= Tptr (_, Pk_rvalue_reference)} -> true | _ -> false
 
 
-  let copy_move_assignment arg other ~desc : model =
+  let copy_move_assignment arg other ~desc cap : model =
    fun ({callee_procname} as model_data) astate non_disj ->
     if is_rvalue callee_procname 1 then
-      move_assignment arg other ~desc:(desc ^ " (move)") model_data astate non_disj
-    else copy_assignment arg other ~desc:(desc ^ " (copy)") model_data astate non_disj
+      move_assignment arg other ~desc:(desc ^ " (move)") cap model_data astate non_disj
+    else copy_assignment arg other ~desc:(desc ^ " (copy)") cap model_data astate non_disj
 
 
   let copy_or_move_constructor ~move (FuncArg.{arg_payload= this} as arg) other ~desc :
@@ -922,9 +924,9 @@ module SharedPtr = struct
     PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
 
 
-  let default_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
+  let default_reset (FuncArg.{arg_payload= this} as arg) ~desc cap : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = destructor arg ~desc cap model_data astate non_disj in
     let astates =
       List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
@@ -1034,7 +1036,7 @@ module SharedPtr = struct
       was never written, and a declaration Infer never saw has no formals either. Such a call is no
       different from a call to a procedure that was not captured, so make it one. Failing instead
       costs every file of the capture its results, not just the one holding the call. *)
-  let make_shared (args : (AbstractValue.t * ValueHistory.t) FuncArg.t list) ~desc : model =
+  let make_shared (args : (AbstractValue.t * ValueHistory.t) FuncArg.t list) ~desc cap : model =
    fun ({callee_procname; path; location} as model_data) astate non_disj ->
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
     let ( let<**> ) x f = bind_sat_result non_disj x f in
@@ -1083,7 +1085,7 @@ module SharedPtr = struct
               let<*> astate, args =
                 copy_by_value_parameters model_data class_name actuals args astate
               in
-              Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+              Basic.call_constructor cap class_name actuals args fake_exp model_data astate non_disj
           | _ -> (
               L.d_printfln "std::make_shared called on non-class type, assuming primitive type" ;
               match args_without_this with
@@ -1402,7 +1404,7 @@ module UniquePtr = struct
 
 
   (** dispose of the pointer managed by [this] like its deleter does *)
-  let destructor FuncArg.{arg_payload= this; typ} ~desc : model =
+  let destructor FuncArg.{arg_payload= this; typ} ~desc cap : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*> astate, (value_addr, value_hist) =
@@ -1411,32 +1413,32 @@ module UniquePtr = struct
     let value = (value_addr, Hist.add_call path location desc value_hist) in
     match get_pointer_type_and_deleter_kind tenv typ with
     | Some (pointer_typ, DefaultDelete invalidation) ->
-        Basic.free_or_delete `Delete invalidation (mk_fake_arg value pointer_typ) model_data astate
-          non_disj
+        Basic.free_or_delete (`Delete cap) invalidation (mk_fake_arg value pointer_typ) model_data
+          astate non_disj
     | Some (pointer_typ, FunctionPointer) ->
         let<*> astate, function_pointer = read_deleter path location this astate in
         if_non_null value_addr
-          (apply_custom_deleter ~desc (`Value function_pointer) (value, pointer_typ))
+          (apply_custom_deleter ~desc (`Value function_pointer) (value, pointer_typ) cap)
           model_data astate non_disj
     | Some (pointer_typ, Functor class_name) ->
         let<*> astate, deleter =
           PulseOperations.eval_access path Read location this deleter_access astate
         in
         if_non_null value_addr
-          (apply_custom_deleter ~desc (`Object (class_name, deleter)) (value, pointer_typ))
+          (apply_custom_deleter ~desc (`Object (class_name, deleter)) (value, pointer_typ) cap)
           model_data astate non_disj
     | Some (pointer_typ, UnknownDeleter) ->
         if_non_null value_addr
-          (apply_custom_deleter ~desc `Unknown (value, pointer_typ))
+          (apply_custom_deleter ~desc `Unknown (value, pointer_typ) cap)
           model_data astate non_disj
     | None ->
         L.internal_error "Cannot find template arguments@." ;
         (Basic.ok_continue astate, non_disj)
 
 
-  let default_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
+  let default_reset (FuncArg.{arg_payload= this} as arg) ~desc cap : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = destructor arg ~desc cap model_data astate non_disj in
     ( List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
           match exec_state with
@@ -1448,9 +1450,9 @@ module UniquePtr = struct
     , non_disj )
 
 
-  let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
+  let reset (FuncArg.{arg_payload= this} as arg) value ~desc cap : model =
    fun ({path; location} as model_data) astate non_disj ->
-    let astates, non_disj = destructor arg ~desc model_data astate non_disj in
+    let astates, non_disj = destructor arg ~desc cap model_data astate non_disj in
     ( List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
           match exec_state with
@@ -1500,12 +1502,12 @@ module UniquePtr = struct
 
 
   (** [operator=(unique_ptr&& other)] is [reset(other.release())] followed by moving the deleter *)
-  let move_assignment (FuncArg.{arg_payload= this; typ} as arg) other ~desc : model =
+  let move_assignment (FuncArg.{arg_payload= this; typ} as arg) other ~desc cap : model =
    fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
     let ( let<**> ) x f = bind_sat_result non_disj x f in
     let<**> astate, value = Sat (to_internal_value_deref path Read location other astate) in
     let<**> astate = assign_value_nullptr path location other ~desc astate in
-    let astates, non_disj = reset arg value ~desc model_data astate non_disj in
+    let astates, non_disj = reset arg value ~desc cap model_data astate non_disj in
     ( List.concat_map astates ~f:(fun exec_state_result ->
           let<*> exec_state = exec_state_result in
           match exec_state with
@@ -1588,11 +1590,11 @@ let shared_ptr_from_unique_ptr this other ~desc : model_no_non_disj =
 
 (** [operator=(unique_ptr&& other)]: empties [other] before releasing the old pointee, which may own
     [other] *)
-let shared_ptr_assign_unique_ptr (FuncArg.{arg_payload= this} as arg) other ~desc : model =
+let shared_ptr_assign_unique_ptr (FuncArg.{arg_payload= this} as arg) other ~desc cap : model =
  fun ({analysis_data= {tenv}; path; location} as model_data) astate non_disj ->
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   let<**> astate, value, deleter_opt = take_unique_ptr tenv path location other ~desc astate in
-  let astates, non_disj = SharedPtr.destructor arg ~desc model_data astate non_disj in
+  let astates, non_disj = SharedPtr.destructor arg ~desc cap model_data astate non_disj in
   ( List.concat_map astates ~f:(fun exec_state_result ->
         let<*> exec_state = exec_state_result in
         match exec_state with
@@ -1667,6 +1669,34 @@ let nullable_return ?nullable_origin tenv FuncArg.{arg_payload= this; typ} ~desc
   else None
 
 
+(** a [unique_ptr] deletes through its static types: the destructor of the element class, or the
+    [operator()] of its deleter class; a deleter stored as a function pointer is resolved from the
+    abstract state *)
+let unique_ptr_effects : declaration =
+ fun tenv callee args ->
+  let lifetime = Declare.lifetime tenv callee args in
+  match args with
+  | (_, typ) :: _ -> (
+    match UniquePtr.get_pointer_type_and_deleter_kind tenv typ with
+    | Some (_, FunctionPointer) ->
+        PulseModelEffects.opaque "a unique_ptr deleter stored as a function pointer"
+    | Some (pointer_typ, Functor name) ->
+        (* the resolver [apply_custom_deleter] runs: the call operator may be inherited *)
+        let deleter =
+          Option.map (find_deleter_call_operator tenv name ~pointer_typ) ~f:(fun call_operator ->
+              PulseModelEffects.Function call_operator )
+        in
+        {lifetime with calls= lifetime.calls @ Option.to_list deleter}
+    | Some (_, (DefaultDelete _ | UnknownDeleter)) | None ->
+        lifetime )
+  | [] ->
+      lifetime
+
+
+(** a [shared_ptr] destroys its object through its dynamic type, or through the deleter its control
+    block stores *)
+let shared_ptr_effects = Declare.opaque "the dynamic type or stored deleter a shared_ptr owns"
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ (* matchers for unique_ptr *)
@@ -1682,6 +1712,7 @@ let matchers : matcher list =
   ; -"std" &:: "unique_ptr" &:: "operator=" $ capt_arg
     $+ capt_arg_payload_of_typ (-"std" &:: "unique_ptr")
     $--> UniquePtr.move_assignment ~desc:"std::unique_ptr::operator=(std::unique_ptr<T>)"
+    |> with_cap unique_ptr_effects
     |> observe_matcher ~rule:"std.unique_ptr.assign.1"
   ; -"std" &:: "unique_ptr" &:: "unique_ptr" $ capt_arg_payload $+ capt_arg_payload
     $--> UniquePtr.assign_pointer ~desc:"std::unique_ptr::unique_ptr(T*)"
@@ -1693,12 +1724,15 @@ let matchers : matcher list =
     |> observe_matcher ~rule:"std.unique_ptr.unique_ptr.4"
   ; -"std" &:: "unique_ptr" &:: "~unique_ptr" $ capt_arg
     $--> UniquePtr.destructor ~desc:"std::unique_ptr::~unique_ptr()"
+    |> with_cap unique_ptr_effects
     |> observe_matcher ~rule:"std.unique_ptr.destructor.1"
   ; -"std" &:: "unique_ptr" &:: "reset" $ capt_arg
     $--> UniquePtr.default_reset ~desc:"std::unique_ptr::reset()"
+    |> with_cap unique_ptr_effects
     |> observe_matcher ~rule:"std.unique_ptr.reset.1"
   ; -"std" &:: "unique_ptr" &:: "reset" $ capt_arg $+ capt_arg_payload
     $--> UniquePtr.reset ~desc:"std::unique_ptr::reset(T*)"
+    |> with_cap unique_ptr_effects
     |> observe_matcher ~rule:"std.unique_ptr.reset.2"
   ; -"std" &:: "unique_ptr" &:: "release" $ capt_arg_payload
     $--> UniquePtr.release ~desc:"std::unique_ptr::release()"
@@ -1767,12 +1801,15 @@ let matchers : matcher list =
   ; -"std" &:: "__shared_ptr" &:: "operator=" $ capt_arg
     $+ capt_arg_payload_of_typ (-"std" &:: "__shared_ptr")
     $--> SharedPtr.copy_move_assignment ~desc:"std::shared_ptr::operator=(std::shared_ptr<T>)"
+    |> with_cap shared_ptr_effects
   ; -"std" &:: "shared_ptr" &:: "operator=" $ capt_arg
     $+ capt_arg_payload_of_typ (-"std" &:: "shared_ptr")
     $--> SharedPtr.copy_move_assignment ~desc:"std::shared_ptr::operator=(std::shared_ptr<T>)"
+    |> with_cap shared_ptr_effects
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "unique_ptr")
     $--> shared_ptr_assign_unique_ptr ~desc:"std::shared_ptr::operator=(std::unique_ptr<T>)"
+    |> with_cap shared_ptr_effects
   ; -"std" &:: "__shared_ptr" &:: "__shared_ptr" $ capt_arg_payload
     $+ capt_arg_payload_of_typ (-"std" &::+ WeakPtr.is_weak_ptr)
     $--> WeakPtr.to_shared ~desc:"std::shared_ptr::shared_ptr(std::weak_ptr<T>)"
@@ -1803,15 +1840,19 @@ let matchers : matcher list =
     |> with_non_disj
   ; -"std" &:: "__shared_ptr" &:: "~__shared_ptr" $ capt_arg
     $--> SharedPtr.destructor ~desc:"std::shared_ptr::~shared_ptr()"
+    |> with_cap shared_ptr_effects
   ; -"std" &:: "shared_ptr" &:: "~shared_ptr" $ capt_arg
     $--> SharedPtr.destructor ~desc:"std::shared_ptr::~shared_ptr()"
+    |> with_cap shared_ptr_effects
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "use_count" $ capt_arg_payload
     $--> SharedPtr.use_count ~access:SharedPtr.count_access ~desc:"std::shared_ptr::use_count()"
     |> with_non_disj
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg $+ capt_arg_payload
     $--> SharedPtr.reset ~desc:"std::shared_ptr::reset(T*)"
+    |> with_cap shared_ptr_effects
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "reset" $ capt_arg
     $--> SharedPtr.default_reset ~desc:"std::shared_ptr::reset()"
+    |> with_cap shared_ptr_effects
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "operator[]" $ capt_arg_payload $+ capt_arg_payload
     $--> at ~desc:"std::shared_ptr::operator[]()"
     |> with_non_disj
@@ -1830,7 +1871,9 @@ let matchers : matcher list =
   ; -"std" &::+ SharedPtr.is_shared_ptr &:: "operator_bool" <>$ capt_arg_payload
     $--> operator_bool ~desc:"std::shared_ptr::operator_bool()"
     |> with_non_disj
-  ; -"std" &:: "make_shared" &++> SharedPtr.make_shared ~desc:"std::make_shared()"
+  ; -"std" &:: "make_shared"
+    &++> SharedPtr.make_shared ~desc:"std::make_shared()"
+    |> with_cap Declare.lifetime
   ; -"std" &:: "static_pointer_cast" $ capt_arg_payload $+ capt_arg
     $--> SharedPtr.pointer_cast ~desc:"std::static_pointer_cast"
     |> with_non_disj

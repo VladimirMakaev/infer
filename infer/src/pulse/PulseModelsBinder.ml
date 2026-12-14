@@ -365,7 +365,7 @@ module HidlReturn = struct
       and analyses the real body, exactly as Pulse would have without it. Writing an unknown effect
       instead would not be enough: the call would still have been displaced, and the body's facts
       lost with it. *)
-  let fresh_return actuals (result : _ FuncArg.t) : model =
+  let fresh_return actuals (result : _ FuncArg.t) cap : model =
    fun ({callee_procname; analysis_data; path; location; ret; call_flags} as model_data) astate
        non_disj ->
     let has_a_body =
@@ -378,8 +378,8 @@ module HidlReturn = struct
             (PulseValueOrigin.addr_hist arg_payload, typ) )
       in
       let astates, non_disj, _, _ =
-        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
-          ~formals_opt:None PulseOperations.ResolvedCall call_flags astate non_disj
+        Cap.call cap analysis_data path location callee_procname ~ret ~actuals ~formals_opt:None
+          PulseOperations.ResolvedCall call_flags astate non_disj
       in
       (astates, non_disj)
     else returns_a_fresh_unchecked_status result.FuncArg.arg_payload model_data astate non_disj
@@ -498,62 +498,72 @@ let matchers : matcher list =
   ; -"android" &:: "hardware" &:: "details" &:: "return_status" &:: "operator=" <>$ capt_arg_payload
     $+ capt_arg_payload $--> HidlReturn.move_assign
     (* one-component package, e.g. android::hardware::sensors::V1_0::ISensors *)
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
+  ; -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
     &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface1 ())
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this r -> HidlReturn.fresh_return [this; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
+    $--> (fun this r -> HidlReturn.fresh_return [this; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
     &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface1 ())
     $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 r -> HidlReturn.fresh_return [this; a1; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
+    $--> (fun this a1 r -> HidlReturn.fresh_return [this; a1; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
     &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface1 ())
     $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 r -> HidlReturn.fresh_return [this; a1; a2; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
+    $--> (fun this a1 a2 r -> HidlReturn.fresh_return [this; a1; a2; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
     &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface1 ())
     $+ capt_arg $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 a3 r -> HidlReturn.fresh_return [this; a1; a2; a3; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
+    $--> (fun this a1 a2 a3 r -> HidlReturn.fresh_return [this; a1; a2; a3; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ is_hidl_version &::+ is_hidl_interface
     &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface1 ())
     $+ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 a3 a4 r -> HidlReturn.fresh_return [this; a1; a2; a3; a4; r] r )
+    $--> (fun this a1 a2 a3 a4 r -> HidlReturn.fresh_return [this; a1; a2; a3; a4; r] r)
+    |> with_cap Declare.self
     (* two-component package, e.g. android::hardware::graphics::composer::V2_1::IComposer *)
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
+  ; -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface2 ())
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this r -> HidlReturn.fresh_return [this; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
+    $--> (fun this r -> HidlReturn.fresh_return [this; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface2 ())
     $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 r -> HidlReturn.fresh_return [this; a1; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
+    $--> (fun this a1 r -> HidlReturn.fresh_return [this; a1; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface2 ())
     $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 r -> HidlReturn.fresh_return [this; a1; a2; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
+    $--> (fun this a1 a2 r -> HidlReturn.fresh_return [this; a1; a2; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface2 ())
     $+ capt_arg $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 a3 r -> HidlReturn.fresh_return [this; a1; a2; a3; r] r )
-  ; ( -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
+    $--> (fun this a1 a2 a3 r -> HidlReturn.fresh_return [this; a1; a2; a3; r] r)
+    |> with_cap Declare.self
+  ; -"android" &:: "hardware" &::+ any_component &::+ any_component &::+ is_hidl_version
     &::+ is_hidl_interface &::+ any_component
     <>$ capt_arg_of_typ (hidl_iface2 ())
     $+ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg
     $+ capt_arg_of_typ (hidl_return ())
-    $--> fun this a1 a2 a3 a4 r -> HidlReturn.fresh_return [this; a1; a2; a3; a4; r] r ) ]
+    $--> (fun this a1 a2 a3 a4 r -> HidlReturn.fresh_return [this; a1; a2; a3; a4; r] r)
+    |> with_cap Declare.self ]

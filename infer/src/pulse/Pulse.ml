@@ -804,8 +804,9 @@ module PulseTransferFunctions = struct
         PulseCallOperations.call_as_unknown ~disjunct_limit analysis_data path call_loc callee_pname
           ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
       else
-        PulseCallOperations.call ~disjunct_limit analysis_data path call_loc ?unresolved_reason
-          ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj
+        (PulseCallOperations.call [@alert "-model_dispatch"]) ~disjunct_limit analysis_data path
+          call_loc ?unresolved_reason ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind
+          call_flags astate non_disj
     in
     match callee_pname with
     | Some callee_pname when not Config.pulse_intraprocedural_only ->
@@ -1260,7 +1261,7 @@ module PulseTransferFunctions = struct
 
 
   type model_search_result =
-    | OCamlModel of PulseModelsImport.model * Procname.t
+    | OCamlModel of PulseModelsImport.model * Procname.t * PulseModelsImport.declaration list
     | InvalidSpecializedCall of Typ.Name.t
     | NoModel
 
@@ -1515,13 +1516,9 @@ module PulseTransferFunctions = struct
      let* n, callee_procname = load_is_hack_variadic_attribute callee_procname in
      let func_args, variadic_args = List.split_n func_args n in
      let model_data =
-       { PulseModelsImport.analysis_data
-       ; dispatch_call_eval_args
-       ; path
-       ; callee_procname
-       ; location= call_loc
-       ; ret
-       ; call_flags= CallFlags.default }
+       (PulseModelsImport.model_data [@alert "-model_dispatch"]) analysis_data
+         dispatch_call_eval_args ~path ~callee_procname ~location:call_loc ~ret
+         ~call_flags:CallFlags.default
      in
      let args =
        List.map variadic_args ~f:(fun {FuncArg.arg_payload} -> ValueOrigin.addr_hist arg_payload)
@@ -1570,6 +1567,8 @@ module PulseTransferFunctions = struct
       ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path ret call_exp func_args
       call_loc call_flags astate non_disj callee_pname =
     let actuals = List.map func_args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)) in
+    (* the call as received, before the rewrites below *)
+    let sil_callee, sil_actuals = (callee_pname, actuals) in
     let astate =
       record_dynamic_type_of_constructed_local tenv proc_desc callee_pname func_args call_loc astate
     in
@@ -1675,15 +1674,17 @@ module PulseTransferFunctions = struct
         match is_hack_abstract_class_being_initialized tenv astate callee_pname func_args with
         | Some specialized_type ->
             InvalidSpecializedCall specialized_type
-        | None -> (
-          match PulseModels.dispatch_builtins callee_pname func_args with
-          | Some monadic_dsl ->
-              let model = PulseModelsDSL.Syntax.start_model monadic_dsl in
-              OCamlModel (model, callee_pname)
-          | None ->
-              PulseModels.dispatch tenv callee_pname func_args
-              |> Option.value_map ~default:NoModel ~f:(fun model ->
-                  OCamlModel (model, callee_pname) ) ) )
+        | None ->
+            PulseModels.select tenv callee_pname func_args
+            |> Option.value_map ~default:NoModel ~f:(fun (model, declarations) ->
+                (* every test run checks that the static query covers what runs *)
+                if Config.debug_exceptions then
+                  Option.iter sil_callee ~f:(fun sil_callee ->
+                      PulseModels.check_static_effect tenv ~sil_callee ~sil_args:sil_actuals
+                        call_flags ~callee:callee_pname
+                        ~args:(List.map func_args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)))
+                        declarations ) ;
+                OCamlModel (model, callee_pname, declarations) ) )
       | None ->
           (* unresolved function pointer, etc.: skip *)
           NoModel
@@ -1698,7 +1699,7 @@ module PulseTransferFunctions = struct
     (* do interprocedural call then destroy objects going out of scope *)
     let exec_states_res, non_disj, call_was_unknown =
       match model_search_result with
-      | OCamlModel (model, callee_procname) ->
+      | OCamlModel (model, callee_procname, declarations) ->
           L.d_printfln "Found ocaml model for call@\n" ;
           let astate =
             if
@@ -1714,15 +1715,22 @@ module PulseTransferFunctions = struct
             PulseOperations.conservatively_initialize_args arg_values astate
           in
           let astates, non_disj =
-            model
-              { analysis_data
-              ; dispatch_call_eval_args= dispatch_call_eval_args disjunct_limit
-              ; path
-              ; callee_procname
-              ; location= call_loc
-              ; ret
-              ; call_flags }
-              astate non_disj
+            (* each procedure the model runs, and each summary it asks for, is checked against the
+               declarations of the matcher that selected it, read only when there is something to
+               check *)
+            let declared =
+              lazy
+                (PulseModels.declared_effects tenv callee_procname
+                   (List.map func_args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)))
+                   declarations )
+            in
+            (PulseModelEffects.Running.with_model [@alert "-model_dispatch"]) tenv
+              ~callee:callee_procname declared ~f:(fun () ->
+                model
+                  ((PulseModelsImport.model_data [@alert "-model_dispatch"]) analysis_data
+                     (dispatch_call_eval_args disjunct_limit)
+                     ~path ~callee_procname ~location:call_loc ~ret ~call_flags )
+                  astate non_disj )
           in
           if Config.log_pulse_disjunct_increase_after_model_call && List.length astates > 1 then
             L.debug Analysis Quiet "[disjunct-increase] from %a, model %a has added %d disjuncts\n"
@@ -1790,14 +1798,10 @@ module PulseTransferFunctions = struct
                         astate
                     | Some (rv, vh) ->
                         L.d_printfln "async return value %a" AbstractValue.pp rv ;
-                        let (md : PulseModelsImport.model_data) =
-                          { PulseModelsImport.analysis_data
-                          ; dispatch_call_eval_args= dispatch_call_eval_args disjunct_limit
-                          ; path
-                          ; callee_procname= saved_name
-                          ; location= call_loc
-                          ; ret
-                          ; call_flags }
+                        let md =
+                          (PulseModelsImport.model_data [@alert "-model_dispatch"]) analysis_data
+                            (dispatch_call_eval_args disjunct_limit)
+                            ~path ~callee_procname:saved_name ~location:call_loc ~ret ~call_flags
                         in
                         let awaitable_val, astate =
                           let reason () =
@@ -3471,37 +3475,47 @@ let analyze specialization ({InterproceduralAnalysis.proc_desc} as analysis_data
 
 let checker ?specialization ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) =
   let open IOption.Let_syntax in
-  if should_analyze tenv proc_desc then (
-    DLS.set current_specialization specialization ;
-    try
-      match specialization with
-      | None ->
-          let+ pre_post_list = analyze None analysis_data in
-          { PulseSummary.main= pre_post_list
-          ; specialized= Specialization.Pulse.Map.empty
-          ; failed= Specialization.Pulse.Map.empty }
-      | Some (current_summary, Specialization.Pulse specialization) ->
-          let+ pre_post_list = analyze (Some specialization) analysis_data in
-          let specialized =
-            Specialization.Pulse.Map.add specialization pre_post_list
-              current_summary.PulseSummary.specialized
-          in
-          {current_summary with PulseSummary.specialized}
-    with AboutToOOM ->
-      (* We trigger GC to avoid skipping the next procedure that will be analyzed. *)
-      Gc.major () ;
-      (* Keep the summaries computed so far, but do not record the specialization as failed: the
+  (* a summary asked for while a model runs is checked against the model's declarations; no model of
+     a caller runs in this procedure's own analysis *)
+  (PulseModelEffects.Running.with_procedure [@alert "-model_dispatch"]) ~f:(fun () ->
+      let analysis_data =
+        { analysis_data with
+          analyze_dependency=
+            (fun ?specialization pname ->
+              PulseModelEffects.Running.check_summary_request pname ;
+              analysis_data.analyze_dependency ?specialization pname ) }
+      in
+      if should_analyze tenv proc_desc then (
+        DLS.set current_specialization specialization ;
+        try
+          match specialization with
+          | None ->
+              let+ pre_post_list = analyze None analysis_data in
+              { PulseSummary.main= pre_post_list
+              ; specialized= Specialization.Pulse.Map.empty
+              ; failed= Specialization.Pulse.Map.empty }
+          | Some (current_summary, Specialization.Pulse specialization) ->
+              let+ pre_post_list = analyze (Some specialization) analysis_data in
+              let specialized =
+                Specialization.Pulse.Map.add specialization pre_post_list
+                  current_summary.PulseSummary.specialized
+              in
+              {current_summary with PulseSummary.specialized}
+        with AboutToOOM ->
+          (* We trigger GC to avoid skipping the next procedure that will be analyzed. *)
+          Gc.major () ;
+          (* Keep the summaries computed so far, but do not record the specialization as failed: the
          heap size depends on what was analyzed before, so a later attempt may succeed. *)
-      Option.map specialization ~f:fst )
-  else (
-    if Config.pulse_test_observability then
-      PulseTestObservability.incomplete
-        (Procdesc.get_proc_name proc_desc)
-        ~reason:
-          ( if Procdesc.is_too_big Pulse ~max_cfg_size:Config.pulse_max_cfg_size proc_desc then
-              "cfg_budget"
-            else "configured_skip_or_initializer" ) ;
-    None )
+          Option.map specialization ~f:fst )
+      else (
+        if Config.pulse_test_observability then
+          PulseTestObservability.incomplete
+            (Procdesc.get_proc_name proc_desc)
+            ~reason:
+              ( if Procdesc.is_too_big Pulse ~max_cfg_size:Config.pulse_max_cfg_size proc_desc then
+                  "cfg_budget"
+                else "configured_skip_or_initializer" ) ;
+        None ) )
 
 
 let is_already_specialized (Pulse specialization : Specialization.t) (summary : PulseSummary.t) =

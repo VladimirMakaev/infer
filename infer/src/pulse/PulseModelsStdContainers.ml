@@ -1371,7 +1371,7 @@ let move_constructor ~desc this other : model_no_non_disj =
   astate
 
 
-let default_constructor ({FuncArg.arg_payload= this; typ} : _ FuncArg.t) : model =
+let default_constructor ({FuncArg.arg_payload= this; typ} : _ FuncArg.t) cap : model =
  fun ({analysis_data; path; location; callee_procname; ret} as model_data) astate non_disj ->
   let is_translated =
     Option.exists (IRAttributes.load callee_procname) ~f:(fun {ProcAttributes.is_defined} ->
@@ -1379,7 +1379,7 @@ let default_constructor ({FuncArg.arg_payload= this; typ} : _ FuncArg.t) : model
   in
   if is_translated then
     let astates, non_disj, _, _ =
-      PulseCallOperations.call analysis_data path location callee_procname ~ret
+      Cap.call cap analysis_data path location callee_procname ~ret
         ~actuals:[(this, typ)]
         ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
     in
@@ -1609,7 +1609,9 @@ let matchers : matcher list =
   @ iterator_matchers ~in_detail:true @ comparison_matchers @ container_matchers @ lookup_matchers
   @ front_back_matchers @ map_matchers @ deque_matchers @ adapter_matchers @ destructor_matchers
   |> List.map ~f:(ProcnameDispatcher.Call.map_matcher ~f:lift_model)
-  |> List.cons (-"std" &::+ is_container &::+ is_container <>$ capt_arg $--> default_constructor)
+  |> List.cons
+       ( -"std" &::+ is_container &::+ is_container <>$ capt_arg $--> default_constructor
+       |> with_cap Declare.self )
   |> List.cons
        ( -"std" &::+ is_container &::+ is_container_move_constructor <>$ capt_arg_payload
        $+ capt_arg_payload_of_typ (-"std" &::+ is_container)

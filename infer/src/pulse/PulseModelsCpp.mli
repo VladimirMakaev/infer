@@ -51,5 +51,6 @@ module Function : sig
        deref_lambda_ptr:bool
     -> (AbstractValue.t * ValueHistory.t) FuncArg.t
     -> (AbstractValue.t * ValueHistory.t) FuncArg.t list
+    -> Cap.t
     -> model
 end

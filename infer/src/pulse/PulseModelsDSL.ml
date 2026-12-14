@@ -194,9 +194,19 @@ module Syntax = struct
     , non_disj )
 
 
-  let start_model_ desc (monad : unit -> unit model_monad) : model =
+  (* the capability the running model was started with ([start_model_with_cap]); [None] while a
+     model started by [start_model] runs, nested models included *)
+  let started_with : Cap.t option DLS.key = DLS.new_key (fun () -> None)
+
+  let start_model_ ?cap desc (monad : unit -> unit model_monad) : model =
    fun data astate non_disj ->
-    let execs, non_disj = monad () (desc, data) astate non_disj in
+    let outer = DLS.get started_with in
+    DLS.set started_with cap ;
+    let execs, non_disj =
+      Exn.protect
+        ~f:(fun () -> monad () (desc, data) astate non_disj)
+        ~finally:(fun () -> DLS.set started_with outer)
+    in
     ( List.map execs
         ~f:
           (PulseResult.map ~f:(function
@@ -213,6 +223,22 @@ module Syntax = struct
 
   let start_model monad data astate non_disj =
     start_model_ (ModelName data.callee_procname) monad data astate non_disj
+
+
+  let start_model_with_cap monad cap data astate non_disj =
+    start_model_ ~cap (ModelName data.callee_procname) monad data astate non_disj
+
+
+  let capability : Cap.t model_monad =
+   fun (_, data) astate non_disj ->
+    match DLS.get started_with with
+    | Some cap ->
+        ([Ok (ContinueProgram (cap, astate))], non_disj)
+    | None ->
+        L.die InternalError
+          "the model of %a asks for its capability, but it was started without one \
+           (start_model_with_cap)"
+          Procname.pp data.callee_procname
 
 
   let compose1 model1 model2 arg =
@@ -956,10 +982,10 @@ module Syntax = struct
         Option.value_map default ~default:unreachable ~f:(fun f -> f ())
 
 
-  let dispatch_call ret pname func_args : unit model_monad =
+  let dispatch_call cap ret pname func_args : unit model_monad =
     lift_to_monad
-    @@ fun {analysis_data; dispatch_call_eval_args; path; location} astate non_disj ->
-    dispatch_call_eval_args analysis_data path ret (Const (Cfun pname)) func_args location
+    @@ fun {analysis_data; path; location} astate non_disj ->
+    Cap.dispatch_call_eval_args cap analysis_data path ret (Const (Cfun pname)) func_args location
       CallFlags.default astate non_disj (Some pname)
 
 
@@ -991,7 +1017,7 @@ module Syntax = struct
         L.die InternalError "<NOT YET SUPPORTED>"
 
 
-  let call lang proc_name named_args =
+  let call cap lang proc_name named_args =
     let mixed_type_name = mixed_type_name lang in
     let typ = Typ.mk_ptr (Typ.mk_struct mixed_type_name) in
     let ret_id = Ident.create_none () in
@@ -1002,13 +1028,13 @@ module Syntax = struct
           let arg_payload = ValueOrigin.OnStack {var= Var.of_pvar pvar; addr_hist= arg} in
           {exp; typ; arg_payload} )
     in
-    let* () = dispatch_call (ret_id, typ) proc_name call_args in
+    let* () = dispatch_call cap (ret_id, typ) proc_name call_args in
     read (Exp.Var ret_id)
 
 
-  let python_call = call Python
+  let python_call cap = call cap Python
 
-  let swift_call = call Swift
+  let swift_call cap = call cap Swift
 
   let unknown_call ?(force_pure = false) lang skip_reason args : aval model_monad =
     let mixed_type_name = mixed_type_name lang in
@@ -1018,7 +1044,7 @@ module Syntax = struct
     |> lift_to_monad_and_get_result
 
 
-  let apply_closure lang (closure : aval) unresolved_pname closure_args : aval model_monad =
+  let apply_closure cap lang (closure : aval) unresolved_pname closure_args : aval model_monad =
     let* opt_dynamic_type_data = get_dynamic_type ~ask_specialization:true closure in
     let unknown_call () =
       let unresolved_str = Format.asprintf "%a" Procname.pp unresolved_pname in
@@ -1052,7 +1078,7 @@ module Syntax = struct
             let named_args =
               List.mapi args ~f:(fun i arg -> (Printf.sprintf "CLOSURE_ARG%d" i, arg))
             in
-            let* res = call lang resolved_pname named_args in
+            let* res = call cap lang resolved_pname named_args in
             L.d_printfln "[ocaml model] Closure return value is %a." AbstractValue.pp (fst res) ;
             ret res )
     | _ ->
@@ -1060,19 +1086,19 @@ module Syntax = struct
         unknown_call ()
 
 
-  let apply_hack_closure closure closure_args =
+  let apply_hack_closure cap closure closure_args =
     let unresolved_pname =
       Procname.make_hack ~class_name:(Some HackClassName.wildcard) ~function_name:"__invoke"
         ~arity:(Some (1 + List.length closure_args))
     in
-    apply_closure Hack closure unresolved_pname (Regular closure_args)
+    apply_closure cap Hack closure unresolved_pname (Regular closure_args)
 
 
-  let apply_python_closure closure gen_closure_args =
+  let apply_python_closure cap closure gen_closure_args =
     let unresolved_pname =
       Procname.make_python ~module_name:PythonClassName.Wildcard ~function_name:"call"
     in
-    apply_closure Python closure unresolved_pname (FromAttributes gen_closure_args)
+    apply_closure cap Python closure unresolved_pname (FromAttributes gen_closure_args)
 
 
   module Basic = struct

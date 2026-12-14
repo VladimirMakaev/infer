@@ -224,7 +224,7 @@ let check_arg_not_nil (value, value_hist) ~desc : model_no_non_disj =
   PulseOperations.write_id ret_id (ret_val, Hist.single_call path location desc) astate
 
 
-let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
+let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals cap : model =
  fun {path; analysis_data; location; ret= (ret_id, _) as ret; callee_procname} astate non_disj ->
   let block = fst block_ptr_hist in
   let callee_proc_name_opt =
@@ -241,8 +241,8 @@ let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
         :: List.map actuals ~f:(fun FuncArg.{arg_payload; typ} -> (arg_payload, typ))
       in
       let astate, non_disj, _, _ =
-        PulseCallOperations.call analysis_data path location callee_proc_name ~ret ~actuals
-          ~formals_opt:None ResolvedCall
+        Cap.call cap analysis_data path location callee_proc_name ~ret ~actuals ~formals_opt:None
+          ResolvedCall
           {CallFlags.default with cf_is_objc_block= true}
           astate non_disj
       in
@@ -416,8 +416,11 @@ let matchers : matcher list =
   in
   let map_context_tenv f (x, _) = f x in
   ( [ -"dispatch_sync" <>$ any_arg $+ capt_arg $++$--> call_objc_block
+      |> with_cap (Declare.opaque "an Objective-C block resolved from its dynamic type")
     ; -"dispatch_async" <>$ any_arg $+ capt_arg $++$--> call_objc_block
+      |> with_cap (Declare.opaque "an Objective-C block resolved from its dynamic type")
     ; -"dispatch_once" <>$ any_arg $+ capt_arg $++$--> call_objc_block
+      |> with_cap (Declare.opaque "an Objective-C block resolved from its dynamic type")
     ; +with_nullability_annotations "class_copyIvarList"
       <>$ any_arg $+ capt_arg_payload $--> copy_list_with_count
     ; +with_nullability_annotations "class_copyMethodList"
@@ -446,7 +449,10 @@ let matchers : matcher list =
       <>$ any_arg $+ capt_arg_payload $--> copy_list_with_count
     ; +map_context_tenv (PatternMatch.ObjectiveC.implements "UITraitCollection")
       &:: "performAsCurrentTraitCollection:" $ capt_arg $++$--> call_objc_block
-    ; +BuiltinDecl.(match_builtin __call_objc_block) $ capt_arg $++$--> call_objc_block
+      |> with_cap (Declare.opaque "an Objective-C block resolved from its dynamic type")
+    ; +BuiltinDecl.(match_builtin __call_objc_block)
+      $ capt_arg $++$--> call_objc_block
+      |> with_cap (Declare.opaque "an Objective-C block resolved from its dynamic type")
       (* NSTimer.scheduledTimerWithTimeInterval:repeats:block: retains the
          block on the returned Timer; the user typically stores the Timer
          on `self`, closing a `self -> timer -> block -> captured self`

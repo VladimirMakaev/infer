@@ -38,6 +38,10 @@ val call :
      * NonDisjDomain.t
      * PulseInterproc.contradiction option
      * [`KnownCall | `UnknownCall]
+[@@alert
+  model_dispatch
+    "A Pulse model runs a procedure through PulseModelsImport.Cap, which checks it against the \
+     model's declared callee effects."]
 (** perform an interprocedural call: apply the summary for the call proc name passed as argument if
     it exists *)
 

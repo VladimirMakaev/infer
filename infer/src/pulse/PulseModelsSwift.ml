@@ -40,7 +40,11 @@ let closure_call orig_args () : unit DSL.model_monad =
           Logging.d_printfln "calling %a with args = %a" Procname.pp proc_name
             (Pp.comma_seq (Pp.pair ~fst:String.pp ~snd:DSL.pp_aval))
             args ;
-          let* res_opt = swift_call proc_name args |> is_unsat in
+          let* res_opt =
+            (let* cap = capability in
+             swift_call cap proc_name args )
+            |> is_unsat
+          in
           match res_opt with
           | Some res ->
               assign_ret res
@@ -52,7 +56,11 @@ let closure_call orig_args () : unit DSL.model_monad =
               Logging.d_printfln "calling %a again with args = %a" Procname.pp proc_name
                 (Pp.comma_seq (Pp.pair ~fst:String.pp ~snd:DSL.pp_aval))
                 args ;
-              let* res_opt = swift_call proc_name args |> is_unsat in
+              let* res_opt =
+                (let* cap = capability in
+                 swift_call cap proc_name args )
+                |> is_unsat
+              in
               match res_opt with Some res -> assign_ret res | None -> unreachable ) )
       | _ ->
           Logging.d_printfln "no method name found for closure %a" DSL.pp_aval proc_name_arg ;
@@ -71,7 +79,8 @@ let dynamic_call arg orig_args () : unit DSL.model_monad =
         Logging.d_printfln "calling %a with args = %a" Procname.pp proc_name
           (Pp.comma_seq (Pp.pair ~fst:String.pp ~snd:DSL.pp_aval))
           args ;
-        let* res = swift_call proc_name args in
+        let* cap = capability in
+        let* res = swift_call cap proc_name args in
         assign_ret res
     | None ->
         Logging.d_printfln "proc_name not found for name = %a and offset = %a" Typ.Name.pp name
@@ -145,7 +154,8 @@ let objc_msgSend receiver selector_arg actual_args () : unit DSL.model_monad =
     in
     Logging.d_printfln "Dynamic ObjC dispatch: calling %a" Procname.pp proc_name ;
     let* () = check_missing_nullability proc_name in
-    let* res = swift_call proc_name method_args in
+    let* cap = capability in
+    let* res = swift_call cap proc_name method_args in
     assign_ret res
   in
   (* 1. Extract the selector string (e.g., "getBatteryStatus") *)

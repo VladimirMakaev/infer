@@ -500,7 +500,8 @@ let build_class closure _name base_classes () : unit DSL.model_monad =
   in
   let* class_ = Dict.make super_keys super_values ~const_strings_only:true in
   let gen_closure_args _ = ret [class_] in
-  let* _ = apply_python_closure closure gen_closure_args in
+  let* cap = capability in
+  let* _ = apply_python_closure cap closure gen_closure_args in
   assign_ret class_
 
 
@@ -525,7 +526,8 @@ let call_closure_dsl ~closure ~arg_names:_ ~args : DSL.aval DSL.model_monad =
     let* () = remove_allocation_attr_transitively named_args in
     ret [locals]
   in
-  apply_python_closure closure gen_closure_args
+  let* cap = capability in
+  apply_python_closure cap closure gen_closure_args
 
 
 let try_run_constructor ~class_companion ~self args =
@@ -632,7 +634,8 @@ let initialize_class_companion_and_supers ~module_name ~class_name class_compani
   let call_class_initializer class_name class_companion_object =
     let module_name = PythonClassName.Filename module_name in
     let class_initializer = Procname.make_python ~module_name ~function_name:class_name in
-    python_call class_initializer [("globals", module_); ("locals", class_companion_object)]
+    let* cap = capability in
+    python_call cap class_initializer [("globals", module_); ("locals", class_companion_object)]
     |> ignore
   in
   let seen, marked_as_seen =
@@ -1073,7 +1076,9 @@ let import_module module_name : DSL.aval DSL.model_monad =
   let* module_, opt_body_procname = lookup_module module_name in
   let* () =
     option_iter opt_body_procname ~f:(fun proc_name ->
-        python_call proc_name [("globals", module_)] |> ignore )
+        (let* cap = capability in
+         python_call cap proc_name [("globals", module_)] )
+        |> ignore )
   in
   ret module_
 

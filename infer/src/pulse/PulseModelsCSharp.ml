@@ -409,12 +409,12 @@ module Resource = struct
 
   (* I think this function needs to match all the cases *)
 
-  let model_with_analysis args {analysis_data; path; callee_procname; location; ret} astate non_disj
-      =
+  let model_with_analysis cap args {analysis_data; path; callee_procname; location; ret} astate
+      non_disj =
     let actuals = List.map args ~f:(fun FuncArg.{arg_payload; typ} -> (arg_payload, typ)) in
     let res, non_disj, _, is_known_call =
-      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
-        ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+      Cap.call cap analysis_data path location callee_procname ~ret ~actuals ~formals_opt:None
+        ResolvedCall CallFlags.default astate non_disj
     in
     match is_known_call with
     | `KnownCall ->
@@ -424,12 +424,12 @@ module Resource = struct
         (Basic.ok_continue astate, non_disj (* is this too generic? *))
 
 
-  let allocate_with_analysis (FuncArg.{arg_payload= this_arg_payload} as this_arg) arguments : model
-      =
+  let allocate_with_analysis (FuncArg.{arg_payload= this_arg_payload} as this_arg) arguments cap :
+      model =
    fun model_data astate non_disj ->
     (* this (probably) marks the this_arg as allocated, and is passed to the calls *)
     let allocated_astate = allocate_state this_arg_payload model_data astate in
-    model_with_analysis (this_arg :: arguments) model_data allocated_astate non_disj
+    model_with_analysis cap (this_arg :: arguments) model_data allocated_astate non_disj
 
 
   (* Doesn't use allocate_aux, but given the parameters allocate_aux would have been given,
@@ -454,12 +454,12 @@ module Resource = struct
     ok_state @ exn_state
 
 
-  let release_with_analysis (FuncArg.{arg_payload= this_arg_payload} as this_arg) : model =
+  let release_with_analysis (FuncArg.{arg_payload= this_arg_payload} as this_arg) cap : model =
    fun model_data astate non_disj ->
     let released_astate =
       PulseOperations.csharp_resource_release ~recursive:true (fst this_arg_payload) astate
     in
-    model_with_analysis [this_arg] model_data released_astate non_disj
+    model_with_analysis cap [this_arg] model_data released_astate non_disj
 
 
   let _release_this_only this : model_no_non_disj =
@@ -564,13 +564,13 @@ let matchers : matcher list =
         we don't model enumerators, as they are an exception to the general IDisposable rule,
           instead we want to analyze the code for the enumerator *)
   ; +map_context_tenv implements_disposable_not_enumerator
-    &:: ".ctor" <>$ capt_arg $++$--> Resource.allocate_with_analysis
+    &:: ".ctor" <>$ capt_arg $++$--> Resource.allocate_with_analysis |> with_cap Declare.self
   ; +map_context_tenv (PatternMatch.CSharp.implements "System.IDisposable")
-    &:: "Close" <>$ capt_arg $--> Resource.release_with_analysis
+    &:: "Close" <>$ capt_arg $--> Resource.release_with_analysis |> with_cap Declare.self
   ; +map_context_tenv (PatternMatch.CSharp.implements "System.IDisposable")
-    &:: "Dispose" <>$ capt_arg $--> Resource.release_with_analysis
+    &:: "Dispose" <>$ capt_arg $--> Resource.release_with_analysis |> with_cap Declare.self
   ; +map_context_tenv (PatternMatch.CSharp.implements "System.IAsyncDisposable")
-    &:: "DisposeAsync" <>$ capt_arg $--> Resource.release_with_analysis
+    &:: "DisposeAsync" <>$ capt_arg $--> Resource.release_with_analysis |> with_cap Declare.self
     (* Models for collections and dictionaries *)
   ; +map_context_tenv implements_collection
     &:: ".ctor" $ capt_arg_payload

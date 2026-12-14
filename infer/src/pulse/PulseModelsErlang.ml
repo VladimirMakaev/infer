@@ -1657,7 +1657,7 @@ end
 module GenServer = struct
   type request = Call | Cast
 
-  let start_link module_atom args _ : model =
+  let start_link module_atom args _ cap : model =
    (* gen_server:start_link(Module, _, _) -> {ok, Pid}
       where Pid is `GenServerPid of Module` *)
    fun ({path; analysis_data; location; ret} as data) astate non_disj ->
@@ -1679,8 +1679,8 @@ module GenServer = struct
           let procname = Procname.make_erlang ~module_name ~function_name:"init" ~arity:1 in
           let actuals = [(args, erlang_typ (get_erlang_type_or_any (fst args) astate))] in
           let res_list, non_disj, _, _ =
-            PulseCallOperations.call analysis_data path location procname ~ret ~actuals
-              ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+            Cap.call cap analysis_data path location procname ~ret ~actuals ~formals_opt:None
+              ResolvedCall CallFlags.default astate non_disj
           in
           (res_list, non_disj)
     in
@@ -1753,7 +1753,7 @@ module GenServer = struct
     (List.concat_map res_list ~f:post_process_handle_init, non_disj)
 
 
-  let handle_request req_type server_ref request {path; analysis_data; location; ret} astate
+  let handle_request req_type server_ref request cap {path; analysis_data; location; ret} astate
       non_disj =
     let astate = AbductiveDomain.add_need_dynamic_type_specialization (fst server_ref) astate in
     let module_name_opt =
@@ -1820,8 +1820,8 @@ module GenServer = struct
               , [arg_req; arg_nondet ()] )
         in
         let execs, non_disj, _, _ =
-          PulseCallOperations.call analysis_data path location procname ~ret ~actuals
-            ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+          Cap.call cap analysis_data path location procname ~ret ~actuals ~formals_opt:None
+            ResolvedCall CallFlags.default astate non_disj
         in
         (execs, non_disj)
     | None ->
@@ -1829,9 +1829,9 @@ module GenServer = struct
         ([Ok (ContinueProgram astate)], non_disj)
 
 
-  let call2 server_ref request : model =
+  let call2 server_ref request cap : model =
    fun ({ret; path; location} as data) astate non_disj ->
-    let res_list, non_disj = handle_request Call server_ref request data astate non_disj in
+    let res_list, non_disj = handle_request Call server_ref request cap data astate non_disj in
     let post_process_handle_call res =
       match PulseResult.ok res with
       | None ->
@@ -1897,11 +1897,11 @@ module GenServer = struct
     (List.map res_list ~f:post_process_handle_call, non_disj)
 
 
-  let call3 server_ref request _timeout : model = call2 server_ref request
+  let call3 server_ref request _timeout cap : model = call2 server_ref request cap
 
-  let cast server_ref request : model =
+  let cast server_ref request cap : model =
    fun data astate non_disj ->
-    let res_list, non_disj = handle_request Cast server_ref request data astate non_disj in
+    let res_list, non_disj = handle_request Cast server_ref request cap data astate non_disj in
     let post_process_handle_call res =
       match PulseResult.ok res with
       | None ->
@@ -1981,9 +1981,13 @@ let matchers : matcher list =
       ; -"maps" &:: "to_list" <>$ arg $--> Maps.to_list ~check_badmap:true |> with_non_disj
       ; -"maps" &:: "new" <>$$--> Maps.new_ |> with_non_disj
       ; -"gen_server" &:: "start_link" <>$ arg $+ arg $+ arg $--> GenServer.start_link
+        |> with_cap (Declare.opaque "gen_server runs the callback module an atom names")
       ; -"gen_server" &:: "call" <>$ arg $+ arg $--> GenServer.call2
+        |> with_cap (Declare.opaque "gen_server runs the callback module an atom names")
       ; -"gen_server" &:: "call" <>$ arg $+ arg $+ arg $--> GenServer.call3
+        |> with_cap (Declare.opaque "gen_server runs the callback module an atom names")
       ; -"gen_server" &:: "cast" <>$ arg $+ arg $--> GenServer.cast
+        |> with_cap (Declare.opaque "gen_server runs the callback module an atom names")
       ; +BuiltinDecl.(match_builtin __erlang_make_tuple) &++> Tuples.make |> with_non_disj
       ; -erlang_ns &:: "is_atom" <>$ arg $--> BIF.is_atom |> with_non_disj
       ; -erlang_ns &:: "is_boolean" <>$ arg $--> BIF.is_boolean |> with_non_disj

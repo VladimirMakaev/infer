@@ -21,7 +21,7 @@ let free deleted_access : model = Basic.free_or_delete `Free CFree deleted_acces
    remaining qualifiers, but it hands the model all the arguments as a list rather than capturing
    them positionally, so the pattern-driven entries take this shape. The other config-pattern
    models already do the same (pulse-model-return-first-arg and friends). *)
-let free_from_list args : model =
+let free_from_list args cap : model =
  fun ({analysis_data; path; location; ret; callee_procname; call_flags} as model_data) astate
      non_disj ->
   match args with
@@ -41,8 +41,8 @@ let free_from_list args : model =
         Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
       in
       let results, non_disj, _contradiction, _call_status =
-        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals:[]
-          ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+        Cap.call cap analysis_data path location callee_procname ~ret ~actuals:[] ~formals_opt
+          PulseOperations.ResolvedCall call_flags astate non_disj
       in
       (results, non_disj)
 
@@ -183,16 +183,12 @@ let apply_unknown_callee_effect_on_actuals ~desc hist actuals astate =
   PulseOperations.forget_file_descriptors_passed_by_value actuals astate
 
 
-let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_typ} actuals : model =
- fun { path
-     ; analysis_data
-     ; location
-     ; ret= (ret_id, _) as ret
-     ; dispatch_call_eval_args
-     ; callee_procname } astate non_disj ->
+let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_typ} actuals cap :
+    model =
+ fun {path; analysis_data; location; ret= (ret_id, _) as ret; callee_procname} astate non_disj ->
   match c_function_of_ptr function_ptr astate with
   | Some callee_proc_name ->
-      dispatch_call_eval_args analysis_data path ret (Const (Cfun callee_proc_name)) actuals
+      Cap.dispatch_call_eval_args cap analysis_data path ret (Const (Cfun callee_proc_name)) actuals
         location CallFlags.default astate non_disj (Some callee_proc_name)
   | None ->
       (* we don't know what procname this function pointer resolves to *)
@@ -230,7 +226,7 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
    [call_c_function_ptr] writes for the inner call's return (typically
    void / non-deterministic). Most production callers ignore the
    return; a more precise treatment can be added later if needed. *)
-let pthread_once init_func : model = call_c_function_ptr init_func []
+let pthread_once init_func cap : model = call_c_function_ptr init_func [] cap
 
 (* The latent issues of a thread start routine can become manifest in the callers of the function
    that creates the thread. Its manifest issues were reported when analyzing it and must not stop
@@ -254,11 +250,11 @@ let is_issue : ExecutionDomain.t AccessResult.t -> bool = function
    the current state. The thread runs concurrently with the caller so the effects of the routine
    are not applied: the caller would otherwise see, for instance, the final cleanup of the thread
    as soon as it is created. *)
-let check_thread_start_routine ~ret_typ {FuncArg.arg_payload= start_routine} arg : model =
- fun {analysis_data; path; location; dispatch_call_eval_args} astate non_disj ->
+let check_thread_start_routine ~ret_typ {FuncArg.arg_payload= start_routine} arg cap : model =
+ fun {analysis_data; path; location} astate non_disj ->
   let check routine actuals =
     let results, _ =
-      dispatch_call_eval_args analysis_data path
+      Cap.dispatch_call_eval_args cap analysis_data path
         (Ident.create_none (), ret_typ)
         (Const (Cfun routine)) actuals location CallFlags.default astate non_disj (Some routine)
     in
@@ -295,7 +291,7 @@ let check_thread_start_routine ~ret_typ {FuncArg.arg_payload= start_routine} arg
 
 (* the result is 0 or an error number for [pthread_create], one of the [thrd_*] codes for
    [thrd_create] *)
-let create_thread ~desc ~ret_typ ~start_routine ~arg args : model =
+let create_thread ~desc ~ret_typ ~start_routine ~arg args cap : model =
   let unknown_call =
     Basic.unknown_call desc (List.map args ~f:(FuncArg.map_payload ~f:ValueOrigin.addr_hist))
     |> lift_model
@@ -303,18 +299,19 @@ let create_thread ~desc ~ret_typ ~start_routine ~arg args : model =
   let open DSL.Syntax in
   start_model
   @@ fun () ->
-  lift_to_monad (check_thread_start_routine ~ret_typ start_routine arg)
+  lift_to_monad (check_thread_start_routine ~ret_typ start_routine arg cap)
   @@> lift_to_monad unknown_call @@> assign_ret @= fresh_nonneg ()
 
 
-let pthread_create thread attr start_routine arg : model =
+let pthread_create thread attr start_routine arg cap : model =
   create_thread ~desc:"pthread_create" ~ret_typ:StdTyp.void_star ~start_routine ~arg
     [thread; attr; start_routine; arg]
+    cap
 
 
-let thrd_create thread start_routine arg : model =
+let thrd_create thread start_routine arg cap : model =
   create_thread ~desc:"thrd_create" ~ret_typ:StdTyp.int ~start_routine ~arg
-    [thread; start_routine; arg]
+    [thread; start_routine; arg] cap
 
 
 (* [pthread_exit(retval)] and [thrd_exit(res)] end the thread only: as with a [return] from the
@@ -1686,11 +1683,14 @@ let matchers : matcher list =
   ; +BuiltinDecl.(match_builtin __builtin_va_copy)
     <>$ capt_arg_payload $+ capt_arg_payload $--> va_copy
   ; +BuiltinDecl.(match_builtin __builtin_va_arg) <>$ capt_arg_payload $--> va_arg
-  ; +match_regexp_opt Config.pulse_model_free_pattern &::.*++> free_from_list
+  ; +match_regexp_opt Config.pulse_model_free_pattern
+    &::.*++> free_from_list |> with_cap Declare.self
   ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:true
   ; +match_regexp_opt Config.pulse_model_realloc_pattern
     <>$ capt_arg $+ capt_exp $+...$--> custom_realloc ~null_case:true
-  ; +BuiltinDecl.(match_builtin __call_c_function_ptr) $ capt_arg $++$--> call_c_function_ptr
+  ; +BuiltinDecl.(match_builtin __call_c_function_ptr)
+    $ capt_arg $++$--> call_c_function_ptr
+    |> with_cap (Declare.callable_arg 0)
   ; ( -"accept" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg
     $--> fun sockfd addr addrlen -> accept sockfd [addr; addrlen] )
   ; ( -"accept4" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg $+ capt_arg
@@ -1872,11 +1872,13 @@ let matchers : matcher list =
     $--> fun fd buf count offset -> use_fd fd [buf; count; offset] )
   ; (-"printf" &--> start_model @@ fun () -> assign_ret @= fresh ())
   ; -"pthread_create" <>$ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg $--> pthread_create
+    |> with_cap (Declare.callable_arg 2)
   ; -"pthread_exit" <>$ capt_arg $--> thread_exit ~desc:"pthread_exit"
-  ; -"pthread_once" <>$ any_arg $+ capt_arg $--> pthread_once
+  ; -"pthread_once" <>$ any_arg $+ capt_arg $--> pthread_once |> with_cap (Declare.callable_arg 1)
   ; (* the libc++ runtime function behind [std::call_once], which calls [fn(arg)] *)
-    ( -"std" &:: "__call_once" <>$ any_arg $+ capt_arg $+ capt_arg
-    $--> fun arg fn -> call_c_function_ptr fn [arg] )
+    -"std" &:: "__call_once" <>$ any_arg $+ capt_arg $+ capt_arg
+    $--> (fun arg fn -> call_c_function_ptr fn [arg])
+    |> with_cap (Declare.callable_arg 2)
   ; -"putc" <>$ capt_arg_payload $+ capt_arg_payload $--> putc
   ; -"puts" <>$ capt_arg_payload $--> compose1 valid_arg (ignore_arg non_det_ret)
   ; ( -"pwrite" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg $+ capt_arg
@@ -1958,6 +1960,7 @@ let matchers : matcher list =
   ; -"strupr" <>$ capt_arg_payload $--> compose1 valid_arg ret_arg
   ; -"syscall" <>$ capt_arg $+ capt_arg $--> syscall
   ; -"thrd_create" <>$ capt_arg $+ capt_arg $+ capt_arg $--> thrd_create
+    |> with_cap (Declare.callable_arg 1)
   ; -"thrd_exit" <>$ capt_arg $--> thread_exit ~desc:"thrd_exit"
   ; -"time" <>$ capt_arg_payload $--> time
   ; -"timerfd_create" <>$ any_arg $+ any_arg $--> open_

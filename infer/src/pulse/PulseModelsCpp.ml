@@ -30,14 +30,15 @@ let mul_overflow = binop_overflow_common (Mult None)
 
 let sub_overflow = binop_overflow_common (MinusA None)
 
-let delete deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate
+let delete deleted_arg cap : model =
+ fun model_data astate -> Basic.free_or_delete (`Delete cap) CppDelete deleted_arg model_data astate
 
 
 (* NOTE: [new\[\]] is not yet modelled as allocating an array of objects hence why this model
    deletes only the root address *)
-let delete_array deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
+let delete_array deleted_arg cap : model =
+ fun model_data astate ->
+  Basic.free_or_delete (`Delete cap) CppDeleteArray deleted_arg model_data astate
 
 
 let new_ type_exp =
@@ -942,13 +943,9 @@ module Function = struct
         None
 
 
-  let operator_call ~deref_lambda_ptr FuncArg.{arg_payload= lambda_ptr_hist; typ} actuals : model =
-   fun { path
-       ; analysis_data
-       ; location
-       ; callee_procname
-       ; ret= (ret_id, _) as ret
-       ; dispatch_call_eval_args } astate non_disj ->
+  let operator_call ~deref_lambda_ptr FuncArg.{arg_payload= lambda_ptr_hist; typ} actuals cap :
+      model =
+   fun {path; analysis_data; location; callee_procname; ret= (ret_id, _) as ret} astate non_disj ->
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
     let<*> astate, (lambda, _) =
       (if deref_lambda_ptr then PulseOperations.eval_deref_access else PulseOperations.eval_access)
@@ -966,16 +963,16 @@ module Function = struct
     match callee_proc_name_opt with
     | Some (`CFunction callee_proc_name) ->
         let actuals = List.map actuals ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
-        dispatch_call_eval_args analysis_data path ret (Const (Cfun callee_proc_name)) actuals
-          location CallFlags.default astate non_disj (Some callee_proc_name)
+        Cap.dispatch_call_eval_args cap analysis_data path ret (Const (Cfun callee_proc_name))
+          actuals location CallFlags.default astate non_disj (Some callee_proc_name)
     | Some (`CallOperator callee_proc_name) ->
         let actuals =
           (lambda_ptr_hist, typ)
           :: List.map actuals ~f:(fun FuncArg.{arg_payload; typ} -> (arg_payload, typ))
         in
         let astate, non_disj, _, _ =
-          PulseCallOperations.call analysis_data path location callee_proc_name ~ret ~actuals
-            ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+          Cap.call cap analysis_data path location callee_proc_name ~ret ~actuals ~formals_opt:None
+            ResolvedCall CallFlags.default astate non_disj
         in
         (astate, non_disj)
     | _ ->
@@ -1004,12 +1001,12 @@ module Function = struct
 
   (* As for [pthread_once], the callable is assumed to run: if it does not run now then it ran
      during an earlier call with the same flag. *)
-  let call_once flag (FuncArg.{arg_payload= callable; typ} as callable_arg) : model =
+  let call_once flag (FuncArg.{arg_payload= callable; typ} as callable_arg) cap : model =
    fun ({path; analysis_data; location; ret} as model_data) astate non_disj ->
     let call callee_proc_name actuals astate =
       let astate, non_disj, _, _ =
-        PulseCallOperations.call analysis_data path location callee_proc_name ~ret ~actuals
-          ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+        Cap.call cap analysis_data path location callee_proc_name ~ret ~actuals ~formals_opt:None
+          ResolvedCall CallFlags.default astate non_disj
       in
       (astate, non_disj)
     in
@@ -1172,12 +1169,12 @@ module ConditionVariable = struct
 
 
   (** the results of [pred()], or [None] if we do not know what [pred] does *)
-  let call_predicate {FuncArg.arg_payload= pred; typ}
+  let call_predicate cap {FuncArg.arg_payload= pred; typ}
       ({analysis_data= {tenv} as analysis_data; path; location; ret} : model_data) astate non_disj =
     let open IOption.Let_syntax in
     let* callee = resolve_call_operator tenv (fst pred) typ astate in
     match
-      PulseCallOperations.call analysis_data path location callee ~ret
+      Cap.call cap analysis_data path location callee ~ret
         ~actuals:[(pred, typ)]
         ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
     with
@@ -1215,7 +1212,7 @@ module ConditionVariable = struct
       is false, other threads may change what it reads while the lock is released, so we havoc that
       state and assume that [pred()] holds afterwards. The other overloads return the last value of
       [pred()] instead, as they can stop waiting (on timeout or stop request) at any point. *)
-  let wait_with_predicate ~desc ~returns_pred_value lock pred : model =
+  let wait_with_predicate ~desc ~returns_pred_value lock pred cap : model =
    fun ({path; location; ret= ret_id, _} as model_data) astate non_disj ->
     let hist = Hist.single_call path location desc in
     (* releasing and re-acquiring the lock writes to it, even though its state does not change *)
@@ -1229,7 +1226,7 @@ module ConditionVariable = struct
     let wake_up astate non_disj =
       let astate = havoc_predicate_state ~desc hist (fst pred.FuncArg.arg_payload) astate in
       let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
-      match call_predicate pred model_data astate non_disj with
+      match call_predicate cap pred model_data astate non_disj with
       | None ->
           ([unknown_result], non_disj)
       | Some (results, non_disj) ->
@@ -1239,7 +1236,7 @@ module ConditionVariable = struct
             (unknown_result :: stopped, non_disj)
           else (outcomes holds fails @ stopped, non_disj)
     in
-    match call_predicate pred model_data astate non_disj with
+    match call_predicate cap pred model_data astate non_disj with
     | None ->
         wake_up astate non_disj
     | Some (results, non_disj) ->
@@ -1841,7 +1838,7 @@ module Vector = struct
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
-  let dispose_elements vector : model =
+  let dispose_elements vector cap : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
     | Some ({desc= Tstruct _} as typ) ->
@@ -1882,7 +1879,7 @@ module Vector = struct
                       ; typ= pointer_typ
                       ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
                     in
-                    Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj )
+                    Basic.free_or_delete (`Delete cap) CppDelete arg model_data astate non_disj )
                   (outcomes, non_disj)
               in
               (limit_disjuncts outcomes, non_disj) )
@@ -1890,9 +1887,9 @@ module Vector = struct
         (Basic.ok_continue astate, non_disj)
 
 
-  let destructor vector : model =
+  let destructor vector cap : model =
    fun model_data astate non_disj ->
-    dispose_elements vector model_data astate non_disj
+    dispose_elements vector cap model_data astate non_disj
     |> continue_with (fun astate non_disj ->
         lift_model (destroy_storage vector) model_data astate non_disj )
 
@@ -2349,9 +2346,9 @@ module Vector = struct
     invalidate_references Clear vector model_data astate
 
 
-  let clear vector : model =
+  let clear vector cap : model =
    fun model_data astate non_disj ->
-    dispose_elements vector model_data astate non_disj
+    dispose_elements vector cap model_data astate non_disj
     |> continue_with (fun astate non_disj ->
         lift_model (clear_storage vector) model_data astate non_disj )
 
@@ -2572,7 +2569,7 @@ module Vector = struct
         None
 
 
-  let reserve vector requested : model =
+  let reserve vector requested cap : model =
    fun ({path; location} as model_data) astate non_disj ->
     let fallback = lift_model (reserve_storage vector requested) in
     let tracked_singleton =
@@ -2620,7 +2617,7 @@ module Vector = struct
             | _ ->
                 assert false
           in
-          model_data.dispatch_call_eval_args model_data.analysis_data path model_data.ret
+          Cap.dispatch_call_eval_args cap model_data.analysis_data path model_data.ret
             (Const (Cfun constructor))
             [arg dst this_type; arg source source_type]
             location CallFlags.default astate non_disj (Some constructor)
@@ -2684,7 +2681,7 @@ module Vector = struct
     astate
 
 
-  let pop_back vector ~desc : model =
+  let pop_back vector ~desc cap : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     let finish astate non_disj = lift_model (pop_storage vector ~desc) model_data astate non_disj in
     match element_type callee_procname with
@@ -2700,7 +2697,7 @@ module Vector = struct
           ; typ= Typ.mk (Tptr (typ, Pk_pointer))
           ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
         in
-        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
+        Basic.free_or_delete (`Delete cap) CppDelete arg model_data astate non_disj
         |> continue_with finish
     | _ ->
         finish astate non_disj
@@ -2901,8 +2898,8 @@ module Vector = struct
      why [emplace_back] into a [vector<unique_ptr<T>>] used to report the new'd object leaked.
      [args] are the constructor's arguments: one for [push_back], however many for [emplace_back]
      (none is a default construction). *)
-  let construct_element_in_place vector (args : _ FuncArg.t list) ~vector_f ~desc ~ret ~fallback :
-      model =
+  let construct_element_in_place vector (args : _ FuncArg.t list) ~vector_f ~desc ~ret ~fallback cap
+      : model =
    fun ({path; location; callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
     match element_type callee_procname with
     | Some ({desc= Tstruct class_name} as typ) when not (Tenv.is_trivially_copyable tenv typ) ->
@@ -3104,7 +3101,7 @@ module Vector = struct
             {FuncArg.arg_payload= ValueOrigin.unknown dst; typ= pointer_typ; exp= fake_exp}
             :: List.rev typed_rev
           in
-          model_data.dispatch_call_eval_args model_data.analysis_data path model_data.ret
+          Cap.dispatch_call_eval_args cap model_data.analysis_data path model_data.ret
             (Const (Cfun constructor)) ctor_args location CallFlags.default astate non_disj
             (Some constructor)
           |> continue_with (place_in_vector dst)
@@ -3112,9 +3109,10 @@ module Vector = struct
         fallback model_data astate non_disj
 
 
-  let push_back_cpp vector (value : _ FuncArg.t) ~vector_f ~desc : model =
+  let push_back_cpp vector (value : _ FuncArg.t) ~vector_f ~desc cap : model =
     let fallback = lift_model (push_back_common ~value vector ~vector_f:(Some vector_f) ~desc) in
     construct_element_in_place vector [value] ~vector_f:(Some vector_f) ~desc ~ret:`Vector ~fallback
+      cap
 
 
   let push_back vector ~desc = push_back_common vector ~vector_f:None ~desc
@@ -3147,10 +3145,10 @@ module Vector = struct
     PulseOperations.write_id ret_id (elem, Hist.single_call path location desc) astate
 
 
-  let emplace_back vector args ~desc : model =
+  let emplace_back vector args ~desc cap : model =
     let fallback = lift_model (emplace_back_no_ctor vector args ~desc) in
     construct_element_in_place vector args ~vector_f:(Some EmplaceBack) ~desc ~ret:`Element
-      ~fallback
+      ~fallback cap
 
 
   let resize vector (requested : _ FuncArg.t) : model_no_non_disj =
@@ -3498,7 +3496,7 @@ module Algorithm = struct
     match call_operators with [callee] -> Some callee | _ -> None
 
 
-  let find_if (first : _ FuncArg.t) (last : _ FuncArg.t) (pred : _ FuncArg.t) result : model =
+  let find_if (first : _ FuncArg.t) (last : _ FuncArg.t) (pred : _ FuncArg.t) result cap : model =
    fun ({path; location; analysis_data= {tenv} as analysis_data} as model_data) astate non_disj ->
     let desc = "std::find_if()" in
     let fallback =
@@ -3552,7 +3550,7 @@ module Algorithm = struct
             in
             let predicate_ret = (Ident.create_fresh Ident.kprimed, Typ.mk (Tint IBool)) in
             match
-              PulseCallOperations.call analysis_data path location callee ~ret:predicate_ret
+              Cap.call cap analysis_data path location callee ~ret:predicate_ret
                 ~actuals:[(pred.arg_payload, this_typ); (actual, element_typ)]
                 ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
             with
@@ -5034,14 +5032,14 @@ type nullable_action =
       (** the summary is under-approximate, so run the call AND add the list's null case *)
   | Unknown_model  (** no usable summary: the original model *)
 
-let nullable_action (analysis_data : PulseSummary.t InterproceduralAnalysis.t) callee_procname =
+let nullable_action cap callee_procname =
   let has_return_param =
     Option.exists (IRAttributes.load callee_procname) ~f:(fun attrs ->
         attrs.ProcAttributes.has_added_return_param )
   in
   if has_return_param then Unknown_model
   else
-    match analysis_data.InterproceduralAnalysis.analyze_dependency callee_procname with
+    match Cap.analyze_dependency cap callee_procname with
     | Ok summary ->
         let disjuncts = summary.PulseSummary.main.PulseSummary.pre_post_list in
         if List.length disjuncts >= Config.pulse_max_disjuncts then
@@ -5170,10 +5168,10 @@ let with_null_return_disjuncts path location callee_procname ret_id results =
    does: an internal null dereference stops being reported at the call site, and an out-parameter
    the callee initialises is left at its stale value, which invents a null dereference in the
    caller. Apply the callee's real summary instead, which is what "keep the summary" means. *)
-let nullable_model args : model =
+let nullable_model args cap : model =
  fun ({analysis_data; path; location; ret; callee_procname; call_flags} as model_data) astate
      non_disj ->
-  match nullable_action analysis_data callee_procname with
+  match nullable_action cap callee_procname with
   | Unknown_model ->
       nullable_model_unknown args model_data astate non_disj
   | (Apply_summary | Apply_summary_and_null) as action ->
@@ -5190,8 +5188,8 @@ let nullable_model args : model =
         Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
       in
       let results, non_disj, _contradiction, _call_status =
-        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
-          ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+        Cap.call cap analysis_data path location callee_procname ~ret ~actuals ~formals_opt
+          PulseOperations.ResolvedCall call_flags astate non_disj
       in
       let results =
         if add_null then with_null_return_disjuncts path location callee_procname (fst ret) results
@@ -5202,8 +5200,9 @@ let nullable_model args : model =
 
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
-  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
-  ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
+  [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete |> with_cap Declare.lifetime
+  ; +BuiltinDecl.(match_builtin __delete_array)
+    <>$ capt_arg $--> delete_array |> with_cap Declare.lifetime ]
 
 
 let map_matchers =
@@ -5487,6 +5486,7 @@ let condition_variable_matchers =
       ; -"std" &:: cv &:: "wait_until" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
         $--> wait cv "wait_until" ] )
   @ stop_token_matchers
+  |> List.map ~f:(with_cap Declare.callable_last)
 
 
 (* A FATAL [android::base::LogMessage]'s destructor aborts via a function-pointer
@@ -5593,6 +5593,7 @@ let simple_matchers =
     ; -"std" &:: "find_if"
       $ capt_arg_of_typ_exists [-"std" &:: "__wrap_iter"; -"__gnu_cxx" &:: "__normal_iterator"]
       $+ capt_arg $+ capt_arg $+ capt_arg_payload $--> Algorithm.find_if
+      |> with_cap (Declare.call_operator_of_arg 2)
     ; -"std" &:: "less" &:: "operator()"
       &--> Basic.nondet ~desc:"std::less::operator()"
       |> with_non_disj
@@ -5623,9 +5624,12 @@ let simple_matchers =
     ; -"folly" &:: "Function" &:: "~Function" &--> Basic.skip |> with_non_disj
     ; -"std" &:: "function" &:: "operator()" $ capt_arg
       $++$--> Function.operator_call ~deref_lambda_ptr:false
+      |> with_cap (Declare.opaque "the callable a std::function holds")
     ; -"std" &:: "call_once" $ capt_arg $+ capt_arg $--> Function.call_once
+      |> with_cap (Declare.callable_arg 1)
     ; -"folly" &:: "detail" &:: "function" &:: "FunctionTraits" &:: "operator()" $ capt_arg
       $++$--> Function.operator_call ~deref_lambda_ptr:true
+      |> with_cap (Declare.opaque "the callable a folly::Function holds")
     ; -"std" &:: "function" &:: "operator=" $ capt_arg_payload $+ capt_arg
       $--> Function.assign ~desc:"std::function::operator="
       |> with_non_disj
@@ -5726,8 +5730,10 @@ let simple_matchers =
       $--> reverse_begin_or_end Vector.vector_begin ~desc:"std::vector::crend()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "clear" <>$ capt_arg_payload $--> Vector.clear
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"std.vector.clear.1"
     ; -"std" &:: "vector" &:: "~vector" <>$ capt_arg_payload $+...$--> Vector.destructor
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"std.vector.destructor.1"
     ; -"std" &:: "vector" &:: "data" <>$ capt_arg_payload
       $--> Vector.data ~desc:"std::vector::data()"
@@ -5746,6 +5752,7 @@ let simple_matchers =
       |> with_non_disj
     ; -"std" &:: "vector" &:: "emplace_back" $ capt_arg_payload
       $++$--> Vector.emplace_back ~desc:"std::vector::emplace_back()"
+      |> with_cap Declare.lifetime
     ; (* the returned iterator is passed as the last argument *)
       -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
       $--> Vector.erase ~range:false |> with_non_disj
@@ -5790,14 +5797,17 @@ let simple_matchers =
       |> observe_matcher ~rule:"std.vector.shrink_to_fit.1"
     ; -"std" &:: "vector" &:: "push_back" <>$ capt_arg_payload $+ capt_arg
       $--> Vector.push_back_cpp ~vector_f:PushBack ~desc:"std::vector::push_back()"
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"std.vector.push_back.1"
     ; -"std" &:: "vector" &:: "pop_back" <>$ capt_arg_payload
       $+...$--> Vector.pop_back ~desc:"std::vector::pop_back()"
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"std.vector.pop_back.1"
     ; -"std" &:: "vector" &:: "empty" <>$ capt_arg_payload
       $--> GenericArrayBackedCollection.empty ~desc:"std::vector::is_empty()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "reserve" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.reserve
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"std.vector.reserve.1"
     ; -"std" &:: "vector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
       |> with_non_disj
@@ -5865,11 +5875,14 @@ let simple_matchers =
       $--> reverse_begin_or_end Vector.vector_begin ~desc:"folly::fbvector::crend()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "clear" <>$ capt_arg_payload $--> Vector.clear
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"folly.fbvector.clear.1"
     ; -"folly" &:: "fbvector" &:: "~fbvector" <>$ capt_arg_payload $+...$--> Vector.destructor
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"folly.fbvector.destructor.1"
     ; -"folly" &:: "fbvector" &:: "emplace_back" $ capt_arg_payload
       $++$--> Vector.emplace_back ~desc:"folly::fbvector::emplace_back()"
+      |> with_cap Declare.lifetime
     ; -"folly" &:: "fbvector" &:: "operator=" <>$ capt_arg_payload $+ capt_arg
       $+...$--> Vector.assign
       |> observe_matcher ~rule:"folly.fbvector.assign.1"
@@ -5883,9 +5896,11 @@ let simple_matchers =
       |> observe_matcher ~rule:"folly.fbvector.shrink_to_fit.1"
     ; -"folly" &:: "fbvector" &:: "push_back" <>$ capt_arg_payload $+ capt_arg
       $--> Vector.push_back_cpp ~vector_f:PushBack ~desc:"folly::fbvector::push_back()"
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"folly.fbvector.push_back.1"
     ; -"folly" &:: "fbvector" &:: "pop_back" <>$ capt_arg_payload
       $+...$--> Vector.pop_back ~desc:"folly::fbvector::pop_back()"
+      |> with_cap Declare.lifetime
       |> observe_matcher ~rule:"folly.fbvector.pop_back.1"
     ; -"folly" &:: "fbvector" &:: "empty" <>$ capt_arg_payload
       $--> GenericArrayBackedCollection.empty ~desc:"folly::fbvector::is_empty()"
@@ -6144,7 +6159,7 @@ let simple_matchers =
     ; -"folly" &:: "expected_detail" &:: "ExpectedStorage" &:: "ExpectedStorage"
       &++> Basic.unknown_call "folly::expected_detail::ExpectedStorage"
       |> with_non_disj
-    ; +match_nullable_fn &::.*++> nullable_model ]
+    ; +match_nullable_fn &::.*++> nullable_model |> with_cap Declare.self ]
 
 
 let matchers =
