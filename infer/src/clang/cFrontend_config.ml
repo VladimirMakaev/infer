@@ -23,6 +23,8 @@ type decl_trans_context = [`DeclTraversal | `Translation | `CppLambdaExprTransla
 type instr_type =
   | ClangStmt of Procdesc.Node.stmt_nodekind * Clang_ast_t.stmt
   | CXXConstructorInit of Clang_ast_t.cxx_ctor_initializer
+  | CXXImplicitUnionCopy
+      (** the copy of every member of a union that its implicit copy or move operations do *)
 
 (** Constants *)
 

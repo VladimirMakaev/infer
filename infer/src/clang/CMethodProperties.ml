@@ -205,24 +205,28 @@ let is_cpp_copy_assignment method_decl =
       false
 
 
-(* The implicitly defined assignment operator of a union has a body of [return *this;] and nothing
-   else: copying the object representation is left to code generation by way of the "trivial" flag,
-   so no assignment appears in the AST. Translating that body yields a procedure that is *defined*
-   and yet writes nothing, which is worse than leaving it untranslated, as the caller then keeps
-   whatever the destination held before the assignment. *)
-let is_cpp_implicit_union_assignment method_decl =
+(* The implicitly defined copy and move operations of a union copy its object representation, which
+   clang leaves to code generation by way of the "trivial" flag: no copy appears in the AST. The
+   body of a constructor is empty and that of an assignment operator is [return *this;]. Translated
+   as they are, they claim that the destination keeps whatever it held before. Only copy and move
+   assignment operators can be implicit. *)
+let is_cpp_implicit_union_copy method_decl =
   let open Clang_ast_t in
+  let is_implicit_union_member {di_is_implicit; di_parent_pointer} =
+    di_is_implicit
+    &&
+    match CAst_utils.get_decl_opt di_parent_pointer with
+    | Some (CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _))
+    | Some (ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _)) ->
+        true
+    | _ ->
+        false
+  in
   match method_decl with
-  | CXXMethodDecl (di, ni, _, _, _) -> (
-      di.di_is_implicit
-      && String.equal ni.ni_name "operator="
-      &&
-      match CAst_utils.get_decl_opt di.di_parent_pointer with
-      | Some (CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _))
-      | Some (ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _)) ->
-          true
-      | _ ->
-          false )
+  | CXXConstructorDecl (di, _, _, _, {xmdi_is_copy_constructor; xmdi_is_move_constructor}) ->
+      (xmdi_is_copy_constructor || xmdi_is_move_constructor) && is_implicit_union_member di
+  | CXXMethodDecl (di, {ni_name}, _, _, _) ->
+      String.equal ni_name "operator=" && is_implicit_union_member di
   | _ ->
       false
 
