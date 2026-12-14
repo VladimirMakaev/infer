@@ -54,48 +54,93 @@ let ordered_map_cache_field =
   Fieldname.make PulseOperations.pulse_model_type "__infer_ordered_map_cache"
 
 
+(* The facts a map's cache keeps, in two parts that can each be forgotten in one write, including by
+   a callee: what proves a key present (and the node it names), and what proves a key absent (a
+   miss, an erasure, or knowing every key of the map). *)
+let ordered_map_presence_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_ordered_map_presence"
+
+
+let ordered_map_absence_field =
+  Fieldname.make PulseOperations.pulse_model_type "__infer_ordered_map_absence"
+
+
 let ordered_map_complete_field =
   Fieldname.make PulseOperations.pulse_model_type "__infer_ordered_map_complete"
 
 
-(* Keep node identity for later key erasure, but forget membership/cardinality proofs affected by
-   an unsupported mutation. Insertion cannot make an already-present key disappear. *)
-let forget_ordered_map_cache ?(insertion = false) path location this astate =
-  match
-    Memory.find_edge_opt (fst this) (FieldAccess ordered_map_cache_field) astate
-    |> Option.bind ~f:(fun cell -> Memory.find_edge_opt (fst cell) Dereference astate)
-  with
+let ordered_map_node_prefix = "__infer_ordered_map_node_"
+
+let ordered_map_retired_prefix = "__infer_ordered_map_retired_"
+
+let ordered_map_cache this astate =
+  Memory.find_edge_opt (fst this) (FieldAccess ordered_map_cache_field) astate
+  |> Option.bind ~f:(fun cell -> Memory.find_edge_opt (fst cell) Dereference astate)
+
+
+(* The cache of [this], or one with nothing known about any key. This is analysis-only lookup state,
+   not an observable write to a user's map. The cache of a map in the pre comes from the pre as
+   well, so what a callee does to it reaches its callers edge by edge: an insertion or an erasure
+   of one key there leaves what the callers know about the other keys alone. *)
+let materialize_ordered_map_cache this astate =
+  let astate, cell = Memory.eval_edge this (FieldAccess ordered_map_cache_field) astate in
+  Memory.eval_edge cell Dereference (AddressAttributes.initialize (fst cell) astate)
+
+
+(* An edge of the cache, or of one of its parts. It is model bookkeeping, not a write to the map:
+   it records no [WrittenTo], so a lookup in an input map does not make its caller impure. *)
+let set_ordered_map_edge (obj, _) field value astate =
+  let edges =
+    Memory.fold_edges obj astate ~init:UnsafeMemory.Edges.empty ~f:(fun edges (access, value) ->
+        UnsafeMemory.Edges.add access value edges )
+    |> UnsafeMemory.Edges.add (FieldAccess field) value
+  in
+  AbductiveDomain.set_post_edges obj edges astate
+
+
+let write_ordered_map_flag obj field flag astate =
+  let astate, value =
+    PulseArithmetic.absval_of_int astate (if flag then IntLit.one else IntLit.zero)
+  in
+  set_ordered_map_edge obj field (value, snd obj) astate
+
+
+(* Give [this] a new cache, which knows only whether the map is known to be empty. *)
+let install_ordered_map_cache event this ~complete astate =
+  let cache = (AbstractValue.mk_fresh (), Hist.single_event event) in
+  let astate, cell = Memory.eval_edge this (FieldAccess ordered_map_cache_field) astate in
+  let astate =
+    AbductiveDomain.set_post_edges (fst cell)
+      (UnsafeMemory.Edges.add Dereference cache UnsafeMemory.Edges.empty)
+      astate
+    |> AddressAttributes.initialize (fst cell)
+  in
+  let absence = (AbstractValue.mk_fresh (), snd cache) in
+  let astate =
+    set_ordered_map_edge cache ordered_map_absence_field absence astate
+    |> write_ordered_map_flag absence ordered_map_complete_field complete
+  in
+  (astate, cache)
+
+
+(* An insertion of a key not known here may have added any key: forget what proved keys absent. A
+   removal of an element not known here may have removed any key: forget what proved keys present,
+   and that the cache knew every key, which would make a key that is still there absent. Explicit
+   absences still hold. Nodes keep their identity, so a later erasure or clear() still invalidates
+   them. *)
+let forget_ordered_map_cache ?(insertion = false) _path _location this astate =
+  match ordered_map_cache this astate with
   | None ->
       Ok astate
   | Some cache ->
-      let astate, zero = PulseArithmetic.absval_of_int astate IntLit.zero in
-      let astate =
-        Memory.add_edge path cache (FieldAccess ordered_map_complete_field)
-          (zero, snd cache)
-          location astate
-      in
-      Ok
-        (Memory.fold_edges (fst cache) astate ~init:astate ~f:(fun astate (access, value) ->
-             match access with
-             | FieldAccess field
-               when String.is_prefix (Fieldname.get_field_name field)
-                      ~prefix:"__infer_ordered_map_lookup_valid_" ->
-                 Memory.add_edge path cache access (zero, snd value) location astate
-             | FieldAccess field
-               when String.is_prefix (Fieldname.get_field_name field)
-                      ~prefix:"__infer_ordered_map_present_" ->
-                 if
-                   insertion
-                   && Option.exists
-                        (PulseArithmetic.as_constant_q astate (fst value))
-                        ~f:(fun q -> not (Q.equal q Q.zero))
-                 then astate
-                 else
-                   Memory.add_edge path cache access
-                     (AbstractValue.mk_fresh (), snd value)
-                     location astate
-             | _ ->
-                 astate ) )
+      let fresh = (AbstractValue.mk_fresh (), snd cache) in
+      if insertion then Ok (set_ordered_map_edge cache ordered_map_absence_field fresh astate)
+      else
+        let astate = set_ordered_map_edge cache ordered_map_presence_field fresh astate in
+        let astate, absence =
+          Memory.eval_edge cache (FieldAccess ordered_map_absence_field) astate
+        in
+        Ok (write_ordered_map_flag absence ordered_map_complete_field false astate)
 
 
 let end_function = Formula.Procname (Procname.from_string_c_fun "__infer_end_of_collection")
@@ -355,12 +400,14 @@ let forget_array_if_front_erased path location this container elem ~desc astate 
     else Sat (Ok astate)
 
 
-let erase this pos ret_iter container ~desc : model_no_non_disj =
+let erase ?(forget = true) this pos ret_iter container ~desc : model_no_non_disj =
  fun {path; location} astate ->
   let event = Hist.call_event path location desc in
   let has_token = has_token container in
   let<++> astate =
-    let=* astate = forget_ordered_map_cache path location this astate in
+    let=* astate =
+      if forget then forget_ordered_map_cache path location this astate else Ok astate
+    in
     let=* astate, elem, _ = check_iterator ~has_token ~allow_end:false path location pos astate in
     let astate = invalidate_element path location (StdContainer (container, Erase)) elem astate in
     let** astate = forget_array_if_front_erased path location this container elem ~desc astate in
@@ -860,12 +907,16 @@ let write_inserted_into path location this elem args astate =
 
 
 (** insertions into a node-based container invalidate nothing; one that returns an iterator inserts
-    an element, or finds an equal one *)
-let node_insertion ~desc this args : model_no_non_disj =
+    an element, or finds an equal one. [forget] is false when the caller has already said which key
+    the insertion adds. *)
+let node_insertion ?(forget = true) ~desc this args : model_no_non_disj =
  fun {path; location} astate ->
   let event = Hist.call_event path location desc in
   let<++> astate =
-    let=* astate = forget_ordered_map_cache ~insertion:true path location this astate in
+    let=* astate =
+      if forget then forget_ordered_map_cache ~insertion:true path location this astate
+      else Ok astate
+    in
     match returned_iterator path location event (List.last args) astate with
     | Some result ->
         let=* astate, ret_iter = result in
@@ -911,18 +962,35 @@ let on_container model : model_no_non_disj =
         callee_procname
 
 
-module OrderedMap = struct
-  let complete_field = ordered_map_complete_field
-
+(** The keys of a [std::map] or a [std::unordered_map] of integers. Each constant key can get a
+    node, the element it names, and the facts known about it: whether it is in the map, and whether
+    the last lookup of it still answers. A lookup of a key the map is known to have gives its node,
+    so what was stored in the mapped value is what the lookup reads, and a lookup of a key the map
+    is known not to have gives the end iterator. Anything else stays unknown: an input map, a
+    symbolic key, the contents of a mapped value nothing has stored. *)
+module KeyedMap = struct
   let key_field prefix key =
     Fieldname.make PulseOperations.pulse_model_type (prefix ^ IntLit.to_string key)
 
 
-  let node_key key = key_field "__infer_ordered_map_node_" key
+  let node_key key = key_field ordered_map_node_prefix key
 
+  (* an earlier node of the key, which an erasure still invalidates *)
+  let retired_key key = key_field ordered_map_retired_prefix key
+
+  (* in the presence part *)
   let present_key key = key_field "__infer_ordered_map_present_" key
 
+  (* in the absence part *)
+  let absent_key key = key_field "__infer_ordered_map_absent_" key
+
+  (* in both parts: a lookup of the key recorded its node, and since then no removal (presence part)
+     or insertion (absence part) of a key not known here happened *)
   let lookup_valid_key key = key_field "__infer_ordered_map_lookup_valid_" key
+
+  let presence_part = ordered_map_presence_field
+
+  let absence_part = ordered_map_absence_field
 
   let is_std_type last = function
     | {Typ.desc= Tstruct (CppClass {name})} ->
@@ -933,65 +1001,162 @@ module OrderedMap = struct
         false
 
 
-  (* No equivalence of user-defined comparators, or constructor callbacks, is assumed. *)
-  let supports callee =
-    match Procname.get_class_type_name callee with
-    | Some
-        (CppClass
-           { template_spec_info=
-               Template {args= [TType key; TType value; TType compare; TType allocator]} } ) ->
-        let compares_keys =
-          match compare.Typ.desc with
-          | Tstruct (CppClass {template_spec_info= Template {args= [TType compared]}}) ->
-              Typ.equal compared key
-          | _ ->
-              false
-        in
-        let allocates_values =
-          match allocator.Typ.desc with
-          | Tstruct (CppClass {template_spec_info= Template {args= [TType pair]}}) -> (
-              is_std_type "pair" pair
-              &&
-              match pair.Typ.desc with
-              | Tstruct
-                  (CppClass
-                     {template_spec_info= Template {args= [TType alloc_key; TType alloc_value]}} )
-                ->
-                  Typ.equal alloc_key (Typ.set_to_const key) && Typ.equal alloc_value value
-              | _ ->
-                  false )
-          | _ ->
-              false
-        in
-        Typ.is_int key
-        && (Typ.is_int value || Typ.is_pointer value)
-        && is_std_type "less" compare && compares_keys && is_std_type "allocator" allocator
-        && allocates_values
+  (* [std::less<Key>], [std::hash<Key>], [std::equal_to<Key>]: a conversion to another type could
+     make different keys equivalent *)
+  let is_std_functor_of last key typ =
+    is_std_type last typ
+    &&
+    match typ.Typ.desc with
+    | Tstruct (CppClass {template_spec_info= Template {args= [TType compared]}}) ->
+        Typ.equal compared key
     | _ ->
         false
 
 
+  let allocates_pairs_of key value allocator =
+    is_std_type "allocator" allocator
+    &&
+    match allocator.Typ.desc with
+    | Tstruct (CppClass {template_spec_info= Template {args= [TType pair]}}) -> (
+        is_std_type "pair" pair
+        &&
+        match pair.Typ.desc with
+        | Tstruct
+            (CppClass {template_spec_info= Template {args= [TType alloc_key; TType alloc_value]}})
+          ->
+            Typ.equal alloc_key (Typ.set_to_const key) && Typ.equal alloc_value value
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  (* A mapped value of class type is only an address: its own models and methods decide what it
+     holds. *)
+  let is_supported_value value =
+    Typ.is_int value || Typ.is_pointer value
+    || match value.Typ.desc with Tstruct (CppClass _) -> true | _ -> false
+
+
+  let map_class callee = callee_class_name callee |> Option.value ~default:"map"
+
+  let container callee : Invalidation.std_container =
+    match container_of_name (map_class callee) with Some UnorderedMap -> UnorderedMap | _ -> Map
+
+
+  let desc callee = callee_desc callee (map_class callee)
+
+  (* No equivalence of user-defined comparators, hashes or equalities, or constructor callbacks, is
+     assumed. *)
+  let supports callee =
+    match Procname.get_class_type_name callee with
+    | Some (CppClass {template_spec_info= Template {args}}) -> (
+      match (map_class callee, args) with
+      | "map", [TType key; TType value; TType compare; TType allocator] ->
+          Typ.is_int key && is_supported_value value
+          && is_std_functor_of "less" key compare
+          && allocates_pairs_of key value allocator
+      | "unordered_map", [TType key; TType value; TType hash; TType equal; TType allocator] ->
+          Typ.is_int key && is_supported_value value && is_std_functor_of "hash" key hash
+          && is_std_functor_of "equal_to" key equal
+          && allocates_pairs_of key value allocator
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  let mapped_type callee =
+    match Procname.get_class_type_name callee with
+    | Some (CppClass {template_spec_info= Template {args= _ :: TType value :: _}}) ->
+        Some value
+    | _ ->
+        None
+
+
+  (* a new element of a map of scalars is value-initialized, which is what [operator[]] reads back *)
+  let initializes_value callee =
+    Option.exists (mapped_type callee) ~f:(fun value -> Typ.is_int value || Typ.is_pointer value)
+
+
   let edge astate addr field = Memory.find_edge_opt (fst addr) (FieldAccess field) astate
 
-  let cache this astate =
-    edge astate this ordered_map_cache_field
-    |> Option.bind ~f:(fun cell -> Memory.find_edge_opt (fst cell) Dereference astate)
+  let cache this astate = ordered_map_cache this astate
 
-
-  let flag astate cache field =
-    edge astate cache field
+  let flag astate obj field =
+    edge astate obj field
     |> Option.bind ~f:(fun (v, _) -> PulseArithmetic.as_constant_q astate v)
     |> Option.map ~f:(fun q -> not (Q.equal q Q.zero))
 
 
-  let write_flag path location cache field flag astate =
-    let astate, value =
-      PulseArithmetic.absval_of_int astate (IntLit.of_int (if flag then 1 else 0))
+  (* a flag of a part of the cache, unset when the part is not known here *)
+  let is_set astate cache part field =
+    edge astate cache part
+    |> Option.bind ~f:(fun part -> flag astate part field)
+    |> Option.value ~default:false
+
+
+  let write_flag _path _location cache part field value astate =
+    let astate, part = Memory.eval_edge cache (FieldAccess part) astate in
+    write_ordered_map_flag part field value astate
+
+
+  (* the values of an integer type; [char] may be signed or unsigned *)
+  let int_range (ikind : Typ.ikind) =
+    let bits n ~signed =
+      if signed then
+        let half = Z.shift_left Z.one (n - 1) in
+        (Z.neg half, Z.pred half)
+      else (Z.zero, Z.pred (Z.shift_left Z.one n))
     in
-    Memory.add_edge path cache (FieldAccess field) (value, snd cache) location astate
+    match ikind with
+    | IBool ->
+        (Z.zero, Z.one)
+    | IChar ->
+        (Z.zero, Z.of_int 127)
+    | ISChar ->
+        bits 8 ~signed:true
+    | IUChar ->
+        bits 8 ~signed:false
+    | IShort ->
+        bits 16 ~signed:true
+    | IUShort ->
+        bits 16 ~signed:false
+    | IInt ->
+        bits 32 ~signed:true
+    | IUInt ->
+        bits 32 ~signed:false
+    | ILong | ILongLong ->
+        bits 64 ~signed:true
+    | IULong | IULongLong ->
+        bits 64 ~signed:false
+    | I128 ->
+        bits 128 ~signed:true
+    | IU128 ->
+        bits 128 ~signed:false
 
 
-  let key_value path location (key : _ FuncArg.t) astate =
+  (* converting [z] to [typ] leaves it unchanged *)
+  let representable (typ : Typ.t) z =
+    match typ.desc with
+    | Tint ikind ->
+        let low, high = int_range ikind in
+        Z.geq z low && Z.leq z high
+    | _ ->
+        false
+
+
+  let key_type callee =
+    match Procname.get_class_type_name callee with
+    | Some (CppClass {template_spec_info= Template {args= TType key :: _}}) ->
+        Some key
+    | _ ->
+        None
+
+
+  (* The key as a constant of the key type. An argument converted to the key type, by the call or
+     inside the library, keeps its value only when it is a value of that type. *)
+  let key_value callee path location (key : _ FuncArg.t) astate =
     let* astate, (value, _) =
       if Typ.is_pointer key.typ then
         PulseOperations.eval_access path Read location key.arg_payload Dereference astate
@@ -1000,7 +1165,10 @@ module OrderedMap = struct
     let constant =
       PulseArithmetic.as_constant_q astate value
       |> Option.bind ~f:(fun q ->
-          Option.some_if (Z.equal (Q.den q) Z.one) (IntLit.of_big_int (Q.num q)) )
+          Option.some_if
+            ( Z.equal (Q.den q) Z.one
+            && Option.exists (key_type callee) ~f:(fun typ -> representable typ (Q.num q)) )
+            (IntLit.of_big_int (Q.num q)) )
     in
     Ok (astate, constant)
 
@@ -1010,59 +1178,94 @@ module OrderedMap = struct
     (astate, PulseArithmetic.is_known_zero astate size)
 
 
-  let presence path location this key astate =
-    let* astate, empty = is_empty path location this astate in
-    let known =
-      match cache this astate with
-      | None ->
-          Option.some_if empty false
-      | Some cache -> (
-        match edge astate cache (node_key key) with
-        | Some (node, _)
-          when AddressAttributes.is_end_of_collection node astate
-               && Option.value (flag astate cache (lookup_valid_key key)) ~default:false ->
-            Some false
-        | _ -> (
-          match flag astate cache (present_key key) with
-          | Some _ as known ->
-              known
-          | None ->
-              Option.some_if
-                (empty || Option.value (flag astate cache complete_field) ~default:false)
-                false ) )
-    in
-    Ok (astate, known)
-
-
-  let ensure_cache path location event this astate =
-    match cache this astate with
-    | Some cache ->
-        Ok (astate, cache)
-    | None ->
-        let* astate, empty = is_empty path location this astate in
-        let cache = (AbstractValue.mk_fresh (), Hist.single_event event) in
-        (* This is analysis-only lookup state, not an observable write to a user's map. *)
-        let astate, cell = Memory.eval_edge this (FieldAccess ordered_map_cache_field) astate in
-        let astate =
-          AbductiveDomain.set_post_edges (fst cell)
-            (UnsafeMemory.Edges.add Dereference cache UnsafeMemory.Edges.empty)
-            astate
-          |> AddressAttributes.initialize (fst cell)
-        in
-        Ok (write_flag path location cache complete_field empty astate, cache)
-
-
   let existing_node this key astate =
     cache this astate |> Option.bind ~f:(fun c -> edge astate c (node_key key))
 
 
+  let is_live_node astate node =
+    (not (AddressAttributes.is_end_of_collection node astate))
+    && AddressAttributes.find_opt `Post node astate
+       |> Option.bind ~f:Attributes.get_invalid
+       |> Option.is_none
+
+
   let live_node this key astate =
-    existing_node this key astate
-    |> Option.filter ~f:(fun (node, _) ->
-        (not (AddressAttributes.is_end_of_collection node astate))
-        && AddressAttributes.find_opt `Post node astate
-           |> Option.bind ~f:Attributes.get_invalid
-           |> Option.is_none )
+    existing_node this key astate |> Option.filter ~f:(fun (node, _) -> is_live_node astate node)
+
+
+  (* An empty map has no key, whatever the cache says: a map emptied by a callee, or moved from,
+     keeps the cache of what it held. *)
+  let presence path location this key astate =
+    let* astate, empty = is_empty path location this astate in
+    let known =
+      if empty then Some false
+      else
+        match cache this astate with
+        | None ->
+            None
+        | Some cache ->
+            let missed =
+              Option.exists (existing_node this key astate) ~f:(fun (node, _) ->
+                  AddressAttributes.is_end_of_collection node astate )
+              && is_set astate cache absence_part (lookup_valid_key key)
+            in
+            if is_set astate cache absence_part (absent_key key) || missed then Some false
+            else if is_set astate cache presence_part (present_key key) then Some true
+            else Option.some_if (is_set astate cache absence_part ordered_map_complete_field) false
+    in
+    Ok (astate, known)
+
+
+  let ensure_cache path location this astate =
+    match cache this astate with
+    | Some cache ->
+        Ok (astate, cache)
+    | None ->
+        let+ astate, empty = is_empty path location this astate in
+        let astate, cache = materialize_ordered_map_cache this astate in
+        let astate =
+          if empty then
+            write_flag path location cache absence_part ordered_map_complete_field true astate
+          else astate
+        in
+        (astate, cache)
+
+
+  let known_not_end path location this node astate =
+    match eval_end path location this astate with
+    | Sat (Ok (astate, endpoint)) | Sat (Recoverable ((astate, endpoint), _)) -> (
+      match
+        PulseArithmetic.and_equal (AbstractValueOperand node)
+          (AbstractValueOperand (fst endpoint))
+          astate
+      with
+      | Unsat _ ->
+          true
+      | Sat _ ->
+          false )
+    | Sat (FatalError _) | Unsat _ ->
+        false
+
+
+  (** What the node recorded for [key] says. It is the key's element when it is not the end
+      iterator, as long as no removal of a key not known here happened since the key was found.
+      Otherwise it answers only while no insertion or removal happened since the lookup that
+      recorded it: an insertion may have added the key, a removal removed it. *)
+  let recorded_node path location this key astate =
+    match (cache this astate, live_node this key astate) with
+    | Some cache, Some node ->
+        let found_valid =
+          is_set astate cache presence_part (present_key key)
+          || is_set astate cache presence_part (lookup_valid_key key)
+        in
+        if found_valid && known_not_end path location this (fst node) astate then `Hit node
+        else if
+          is_set astate cache presence_part (lookup_valid_key key)
+          && is_set astate cache absence_part (lookup_valid_key key)
+        then `Current node
+        else `Stale node
+    | _ ->
+        `None
 
 
   let value_reference path location callee elem astate =
@@ -1075,13 +1278,95 @@ module OrderedMap = struct
         Ok (astate, elem)
 
 
-  let new_node path location event callee this key ~initialize astate =
-    let=* astate, cache = ensure_cache path location event this astate in
+  (* the cache of [this] is its caller's: read from the pre, and not replaced here *)
+  let is_callers_cache this astate =
+    match Memory.find_edge_opt (fst this) (FieldAccess ordered_map_cache_field) astate with
+    | None ->
+        false
+    | Some (cell, _) ->
+        let in_pre =
+          Memory.fold_edges ~pre_or_post:`Pre cell astate ~init:None
+            ~f:(fun found (access, (value, _)) ->
+              match (access : Access.t) with Dereference -> Some value | _ -> found )
+        in
+        let in_post = Memory.find_edge_opt cell Dereference astate |> Option.map ~f:fst in
+        Option.is_some in_pre && Option.equal AbstractValue.equal in_pre in_post
+
+
+  (** The caller's node of [key] when the cache is the caller's and no node of the key is known
+      here: what is read or written through it reaches the caller's saved iterators and references,
+      and an erasure invalidates it. *)
+  let callers_node path location callee this key astate =
+    match cache this astate with
+    | Some cache
+      when is_callers_cache this astate && Option.is_none (edge astate cache (node_key key)) ->
+        let astate, node = Memory.eval_edge cache (FieldAccess (node_key key)) astate in
+        let astate =
+          match value_reference path location callee node astate with
+          | Ok (astate, _) | Recoverable ((astate, _), _) ->
+              astate
+          | FatalError _ ->
+              astate
+        in
+        Some (astate, node)
+    | _ ->
+        None
+
+
+  (* The retired node of [key] may be the element [elem] names: what is written through the
+     reference to [elem] may change it, so its mapped value becomes unknown. *)
+  let forget_retired_value path location callee this key elem ~desc astate =
+    match
+      cache this astate |> Option.bind ~f:(fun cache -> edge astate cache (retired_key key))
+    with
+    | Some retired
+      when is_live_node astate (fst retired) && not (AbstractValue.equal (fst retired) (fst elem))
+      ->
+        let+ astate, value = value_reference path location callee retired astate in
+        AbductiveDomain.apply_unknown_effect
+          (Hist.single_call path location desc)
+          (fst value) astate
+    | _ ->
+        Ok astate
+
+
+  (* [key] is not in the map *)
+  let forget_erased_key path location cache key astate =
+    write_flag path location cache presence_part (present_key key) false astate
+    |> write_flag path location cache presence_part (lookup_valid_key key) false
+    |> write_flag path location cache absence_part (absent_key key) true
+
+
+  (* the map has [key]: what proved it absent, and a miss recorded before, no longer hold *)
+  let mark_present path location this key astate =
+    let+ astate, cache = ensure_cache path location this astate in
+    write_flag path location cache presence_part (present_key key) true astate
+    |> write_flag path location cache absence_part (absent_key key) false
+    |> write_flag path location cache absence_part (lookup_valid_key key) false
+
+
+  (* a lookup of [key] found [elem]; [retire] is the node it replaces *)
+  let record_lookup path location this key elem ~retire astate =
+    let+ astate, cache = ensure_cache path location this astate in
+    let astate =
+      match retire with
+      | Some old ->
+          set_ordered_map_edge cache (retired_key key) old astate
+      | None ->
+          astate
+    in
+    set_ordered_map_edge cache (node_key key) elem astate
+    |> write_flag path location cache presence_part (lookup_valid_key key) true
+    |> write_flag path location cache absence_part (lookup_valid_key key) true
+
+
+  let new_node path location callee this key ~initialize astate =
+    let=* astate, cache = ensure_cache path location this astate in
     let=* astate, elem = fresh_element path location this astate in
     (* The cache is only lookup evidence. Nodes remain owned by the collection after that
        evidence is forgotten, so clear() still invalidates previously returned references. *)
-    let astate = Memory.add_edge path cache (FieldAccess (node_key key)) elem location astate in
-    let astate = write_flag path location cache (present_key key) true astate in
+    let astate = set_ordered_map_edge cache (node_key key) elem astate in
+    let=* astate = mark_present path location this key astate in
     let=* astate, value = value_reference path location callee elem astate in
     let=* astate =
       if initialize then
@@ -1099,169 +1384,537 @@ module OrderedMap = struct
     (astate, elem)
 
 
-  let mapped_reference ~inserts this (key : _ FuncArg.t) : model_no_non_disj =
+  (** Give [k], on every path, the node of [key] once the map has it: the recorded node when it is
+      the key's element; otherwise a new node, value-initialized when [initialize] and the key is
+      known to have been missing. A node an earlier lookup recorded is the element if that lookup
+      found the key, so both cases are kept. *)
+  let with_inserted_node ~initialize ~desc path location event callee this key astate ~k =
+    let<*> astate, known = presence path location this key astate in
+    let finish known existing astate =
+      let<**> astate, elem =
+        match existing with
+        | Some elem ->
+            Sat (Ok (astate, elem))
+        | None ->
+            new_node path location callee this key
+              ~initialize:
+                ( initialize
+                && Option.equal Bool.equal known (Some false)
+                && initializes_value callee )
+              astate
+      in
+      let<*> astate = mark_present path location this key astate in
+      let<**> astate =
+        if Option.equal Bool.equal known (Some false) then
+          Collection.increase_size path location this ~desc astate
+        else if Option.equal Bool.equal known (Some true) then Sat (Ok astate)
+        else set_size_positive path location event this astate
+      in
+      let<*> astate = forget_retired_value path location callee this key elem ~desc astate in
+      k elem astate
+    in
+    match (known, recorded_node path location this key astate) with
+    | Some false, _ ->
+        finish known None astate
+    | _, `Hit node ->
+        finish (Some true) (Some node) astate
+    | _, ((`Current node | `Stale node) as recorded) ->
+        let<**> astate, endpoint = eval_end path location this astate in
+        let hit =
+          let<**> astate =
+            PulseArithmetic.and_not_equal
+              (AbstractValueOperand (fst node))
+              (AbstractValueOperand (fst endpoint))
+              astate
+          in
+          finish (Some true) (Some node) astate
+        in
+        let miss =
+          let<**> astate =
+            PulseArithmetic.and_equal
+              (AbstractValueOperand (fst node))
+              (AbstractValueOperand (fst endpoint))
+              astate
+          in
+          let known =
+            match (known, recorded) with
+            | Some true, _ ->
+                Some true
+            | _, `Current _ ->
+                Some false
+            | _, `Stale _ ->
+                None
+          in
+          finish known None astate
+        in
+        hit @ miss
+    | _, `None -> (
+        let<*> astate, _ = ensure_cache path location this astate in
+        match callers_node path location callee this key astate with
+        | Some (astate, node) ->
+            finish known (Some node) astate
+        | None ->
+            finish known None astate )
+
+
+  (* the most nodes a reference for a symbolic key is split on, one path each *)
+  let max_aliased_nodes = 1
+
+  (** A reference to the mapped value of a key that is no constant of the key type: of a node whose
+      key it may equal, or of an element no node names. With [max_aliased_nodes] such nodes at most,
+      each gets a path; with more, their mapped values become unknown instead, so that the paths of
+      the caller are not crowded out. The nodes of a caller are such nodes too when the cache is the
+      caller's: they get an unknown effect. [inserts] is for [operator[]], which inserts the key
+      when it is missing. *)
+  let symbolic_reference ~inserts this (key : _ FuncArg.t) : model_no_non_disj =
    fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
-    let desc = callee_desc callee_procname "map" in
+    let desc = desc callee_procname in
     let event = Hist.call_event path location desc in
-    let<*> astate, constant = key_value path location key astate in
+    let hist = Hist.single_call path location desc in
+    let<*> astate, unknown_key =
+      if Typ.is_pointer key.typ then
+        PulseOperations.eval_access path Read location key.arg_payload Dereference astate
+      else Ok (astate, key.arg_payload)
+    in
+    (* the caller's cache, if the map is the caller's, gets materialized: its nodes are aliases *)
+    let<*> astate, _ = ensure_cache path location this astate in
+    (* a constant that converting to the key type may change can be equal to any key *)
+    let converted = Option.is_some (PulseArithmetic.as_constant_q astate (fst unknown_key)) in
+    let equal_key constant =
+      PulseArithmetic.and_equal
+        (AbstractValueOperand (fst unknown_key))
+        (ConstOperand (Cint constant)) astate
+    in
+    let candidates =
+      match cache this astate with
+      | None ->
+          []
+      | Some cache ->
+          Memory.fold_edges (fst cache) astate ~init:[] ~f:(fun candidates (access, elem) ->
+              match access with
+              | FieldAccess field
+                when String.is_prefix (Fieldname.get_field_name field)
+                       ~prefix:ordered_map_node_prefix
+                     && is_live_node astate (fst elem) -> (
+                  let text =
+                    String.chop_prefix_exn (Fieldname.get_field_name field)
+                      ~prefix:ordered_map_node_prefix
+                  in
+                  let constant = IntLit.of_big_int (Z.of_string text) in
+                  match equal_key constant with
+                  | Sat _ ->
+                      (constant, elem) :: candidates
+                  | Unsat _ when converted ->
+                      (constant, elem) :: candidates
+                  | Unsat _ ->
+                      candidates )
+              | _ ->
+                  candidates )
+    in
+    let astate =
+      match cache this astate with
+      | Some cache when is_callers_cache this astate ->
+          AddressAttributes.add_one (fst cache)
+            (UnknownEffect (CallEvent.Call callee_procname, hist))
+            astate
+      | _ ->
+          astate
+    in
+    let return_value astate (value, value_hist) =
+      PulseOperations.write_id ret_id (value, Hist.add_event event value_hist) astate
+      |> Decompiler.add_call_source value (Call callee_procname) [(this, StdTyp.void)]
+    in
+    let unnamed_element astate =
+      (* the key may be any key, including one known absent, here or in a caller *)
+      let<*> astate =
+        if inserts then
+          let* astate, _ = ensure_cache path location this astate in
+          forget_ordered_map_cache ~insertion:true path location this astate
+        else Ok astate
+      in
+      mapped_value_reference ~inserts ~desc this model_data astate
+    in
+    if (not converted) && List.length candidates <= max_aliased_nodes then
+      let matches =
+        List.concat_map candidates ~f:(fun (constant, elem) ->
+            let<**> astate =
+              PulseArithmetic.and_equal
+                (AbstractValueOperand (fst unknown_key))
+                (ConstOperand (Cint constant)) astate
+            in
+            let<+> astate, value = value_reference path location callee_procname elem astate in
+            return_value astate value )
+      in
+      let others =
+        let<**> astate =
+          List.fold candidates ~init:(Sat (Ok astate)) ~f:(fun result (constant, _) ->
+              let** astate = result in
+              PulseArithmetic.and_not_equal
+                (AbstractValueOperand (fst unknown_key))
+                (ConstOperand (Cint constant)) astate )
+        in
+        unnamed_element astate
+      in
+      matches @ others
+    else
+      let<*> astate =
+        PulseResult.list_fold candidates ~init:astate ~f:(fun astate (_, elem) ->
+            let+ astate, value = value_reference path location callee_procname elem astate in
+            AbductiveDomain.apply_unknown_effect hist (fst value) astate )
+      in
+      unnamed_element astate
+
+
+  let mapped_reference this (key : _ FuncArg.t) : model_no_non_disj =
+   fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
+    let desc = desc callee_procname in
+    let event = Hist.call_event path location desc in
+    let<*> astate, constant = key_value callee_procname path location key astate in
     match constant with
     | None ->
-        let<*> astate, unknown_key =
-          if Typ.is_pointer key.typ then
-            PulseOperations.eval_access path Read location key.arg_payload Dereference astate
-          else Ok (astate, key.arg_payload)
-        in
-        (* Return the actual cached reference when keys match. Acquiring a reference is not a
-           write; the caller's subsequent store must update the corresponding cached value. *)
-        let targets =
-          match cache this astate with
-          | None ->
-              []
-          | Some cache ->
-              Memory.fold_edges (fst cache) astate ~init:[] ~f:(fun targets (access, elem) ->
-                  match access with
-                  | FieldAccess field
-                    when String.is_prefix (Fieldname.get_field_name field)
-                           ~prefix:"__infer_ordered_map_node_"
-                         && (not (AddressAttributes.is_end_of_collection (fst elem) astate))
-                         && Option.is_none
-                              ( AddressAttributes.find_opt `Post (fst elem) astate
-                              |> Option.bind ~f:Attributes.get_invalid ) ->
-                      let text =
-                        String.chop_prefix_exn (Fieldname.get_field_name field)
-                          ~prefix:"__infer_ordered_map_node_"
-                      in
-                      let constant = IntLit.of_big_int (Z.of_string text) in
-                      if Option.value (flag astate cache (present_key constant)) ~default:false then
-                        (constant, elem) :: targets
-                      else targets
-                  | _ ->
-                      targets )
-        in
-        let matches =
-          List.concat_map targets ~f:(fun (constant, elem) ->
-              let<**> astate =
-                PulseArithmetic.and_equal
-                  (AbstractValueOperand (fst unknown_key))
-                  (ConstOperand (Cint constant)) astate
-              in
-              let<+> astate, (value, hist) =
-                value_reference path location callee_procname elem astate
-              in
-              PulseOperations.write_id ret_id (value, Hist.add_event event hist) astate
-              |> Decompiler.add_call_source value (Call callee_procname) [(this, StdTyp.void)] )
-        in
-        let fallback =
-          let<**> astate =
-            List.fold targets ~init:(Sat (Ok astate)) ~f:(fun result (constant, _) ->
-                let** astate = result in
-                PulseArithmetic.and_not_equal
-                  (AbstractValueOperand (fst unknown_key))
-                  (ConstOperand (Cint constant)) astate )
-          in
-          let<*> astate =
-            if inserts then forget_ordered_map_cache ~insertion:true path location this astate
-            else Ok astate
-          in
-          mapped_value_reference ~inserts ~desc this model_data astate
-        in
-        matches @ fallback
+        symbolic_reference ~inserts:true this key model_data astate
+    | Some key ->
+        with_inserted_node ~initialize:true ~desc path location event callee_procname this key
+          astate ~k:(fun elem astate ->
+            let<+> astate, (value, hist) =
+              value_reference path location callee_procname elem astate
+            in
+            PulseOperations.write_id ret_id (value, Hist.add_event event hist) astate
+            |> Decompiler.add_call_source value (Call callee_procname) [(this, StdTyp.void)] )
+
+
+  (** [at()] of a key known to be there is a reference to the mapped value of its node, or of the
+      caller's node when the cache is the caller's. Otherwise the reference is to an element no node
+      names, and a node of the key that may be that element gets an unknown mapped value. *)
+  let at this (key : _ FuncArg.t) : model_no_non_disj =
+   fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
+    let desc = desc callee_procname in
+    let event = Hist.call_event path location desc in
+    let reference constant node astate =
+      (* at() returns only when the key is there, as the generic model assumes *)
+      let<**> astate = assume_non_empty path location this astate in
+      let<*> astate =
+        forget_retired_value path location callee_procname this constant node ~desc astate
+      in
+      let<+> astate, (value, hist) = value_reference path location callee_procname node astate in
+      PulseOperations.write_id ret_id (value, Hist.add_event event hist) astate
+      |> Decompiler.add_call_source value (Call callee_procname) [(this, StdTyp.void)]
+    in
+    let unknown astate = mapped_value_reference ~inserts:false ~desc this model_data astate in
+    let<*> astate, constant = key_value callee_procname path location key astate in
+    match constant with
+    | None ->
+        symbolic_reference ~inserts:false this key model_data astate
     | Some key -> (
         let<*> astate, known = presence path location this key astate in
-        let finish known existing astate =
-          let<**> astate, elem =
-            match existing with
-            | Some elem ->
-                Sat (Ok (astate, elem))
+        match (known, recorded_node path location this key astate) with
+        | (Some true | None), `Hit node ->
+            reference key node astate
+        | (Some true | None), `None -> (
+            let<*> astate, _ = ensure_cache path location this astate in
+            match callers_node path location callee_procname this key astate with
+            | Some (astate, node) ->
+                reference key node astate
             | None ->
-                new_node path location event callee_procname this key
-                  ~initialize:(inserts && Option.equal Bool.equal known (Some false))
-                  astate
-          in
-          let astate =
-            match cache this astate with
-            | Some cache when inserts ->
-                write_flag path location cache (present_key key) true astate
-            | _ ->
-                astate
-          in
-          let<**> astate =
-            if not inserts then Sat (Ok astate)
-            else if Option.equal Bool.equal known (Some false) then
-              Collection.increase_size path location this ~desc astate
-            else if Option.equal Bool.equal known (Some true) then Sat (Ok astate)
-            else set_size_positive path location event this astate
-          in
-          let<+> astate, (value, hist) =
-            value_reference path location callee_procname elem astate
-          in
-          PulseOperations.write_id ret_id (value, Hist.add_event event hist) astate
-          |> Decompiler.add_call_source value (Call callee_procname) [(this, StdTyp.void)]
-        in
-        match (live_node this key astate, known) with
-        | Some probe, None ->
-            (* A prior unknown find may have returned end(). Keep the saved iterator's identity
-               on the hit path, and create a different, initialized node on the miss path. *)
-            let<**> astate, endpoint = eval_end path location this astate in
-            let hit =
-              let<**> astate =
-                PulseArithmetic.and_not_equal
-                  (AbstractValueOperand (fst probe))
-                  (AbstractValueOperand (fst endpoint))
-                  astate
-              in
-              finish (Some true) (Some probe) astate
-            in
-            let miss =
-              let<**> astate =
-                PulseArithmetic.and_equal
-                  (AbstractValueOperand (fst probe))
-                  (AbstractValueOperand (fst endpoint))
-                  astate
-              in
-              finish (Some false) None astate
-            in
-            hit @ miss
-        | Some elem, Some true ->
-            finish known (Some elem) astate
+                unknown astate )
+        | _, (`Current node | `Stale node) ->
+            let<*> astate, value = value_reference path location callee_procname node astate in
+            unknown
+              (AbductiveDomain.apply_unknown_effect
+                 (Hist.single_call path location desc)
+                 (fst value) astate )
         | _ ->
-            finish known None astate )
+            unknown astate )
 
 
   let find this key iter : model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
-    let desc = callee_desc callee_procname "map" in
+    let desc = desc callee_procname in
     let event = Hist.call_event path location desc in
-    let<*> astate, constant = key_value path location key astate in
+    let<*> astate, constant = key_value callee_procname path location key astate in
     match constant with
     | None ->
-        begin_or_find ~which:Unspecified this iter Map ~desc model_data astate
+        begin_or_find ~which:Unspecified this iter (container callee_procname) ~desc model_data
+          astate
     | Some key ->
         let<*> astate, known = presence path location this key astate in
         let<**> astate, elem =
           if Option.equal Bool.equal known (Some false) then eval_end path location this astate
           else
-            Sat
-              ( match live_node this key astate with
-              | Some elem ->
-                  Ok (astate, elem)
-              | None ->
-                  let* astate, elem = fresh_element path location this astate in
-                  let+ astate, cache = ensure_cache path location event this astate in
-                  (* A successful lookup gives a node identity, not an insertion or a proof of
-                     closed-world membership/cardinality on an input map. *)
-                  ( Memory.add_edge path cache (FieldAccess (node_key key)) elem location astate
-                    |> write_flag path location cache (lookup_valid_key key) true
-                  , elem ) )
+            (* A lookup gives a node identity, not an insertion or a proof of closed-world
+               membership/cardinality on an input map. *)
+            let fresh ~retire astate =
+              let=* astate, elem = fresh_element path location this astate in
+              let=* astate, _ = ensure_cache path location this astate in
+              (* the caller's node of the key may be the same element: it is retired, so that an
+                 erasure still invalidates it *)
+              let astate, retire =
+                match retire with
+                | Some _ ->
+                    (astate, retire)
+                | None -> (
+                  match callers_node path location callee_procname this key astate with
+                  | Some (astate, node) ->
+                      (astate, Some node)
+                  | None ->
+                      (astate, None) )
+              in
+              let=* astate = record_lookup path location this key elem ~retire astate in
+              if Option.equal Bool.equal known (Some true) then
+                let** astate, endpoint = eval_end path location this astate in
+                let++ astate =
+                  PulseArithmetic.and_not_equal
+                    (AbstractValueOperand (fst elem))
+                    (AbstractValueOperand (fst endpoint))
+                    astate
+                in
+                (astate, elem)
+              else Sat (Ok (astate, elem))
+            in
+            match (known, recorded_node path location this key astate) with
+            | _, `Hit node | None, `Current node ->
+                Sat (Ok (astate, node))
+            | _, (`Current old | `Stale old) ->
+                fresh ~retire:(Some old) astate
+            | _, `None ->
+                fresh ~retire:None astate
         in
         let<+> astate = make_iterator ~has_token:false path location event this iter elem astate in
         astate
 
 
+  (** [count()] and [contains()]: 1 for a constant key the map is known to have, 0 for one it is
+      known not to have. The node of the last lookup is the end iterator exactly when the key is
+      missing, as long as nothing was inserted or removed since. *)
+  let count_key this (key : _ FuncArg.t) : model_no_non_disj =
+   fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
+    let desc = desc callee_procname in
+    let return present astate =
+      let astate, value =
+        PulseArithmetic.absval_of_int astate (if present then IntLit.one else IntLit.zero)
+      in
+      PulseOperations.write_id ret_id (value, Hist.single_call path location desc) astate
+    in
+    let<*> astate, constant = key_value callee_procname path location key astate in
+    match constant with
+    | None ->
+        count ~desc this model_data astate
+    | Some key -> (
+        let<*> astate, known = presence path location this key astate in
+        match (known, recorded_node path location this key astate) with
+        | Some present, _ ->
+            Basic.ok_continue (return present astate)
+        | None, `Hit _ ->
+            Basic.ok_continue (return true astate)
+        | None, `Current probe ->
+            let<**> astate, endpoint = eval_end path location this astate in
+            let compare_probe equal astate =
+              (if equal then PulseArithmetic.and_equal else PulseArithmetic.and_not_equal)
+                (AbstractValueOperand (fst probe))
+                (AbstractValueOperand (fst endpoint))
+                astate
+            in
+            let found =
+              let<++> astate = compare_probe false astate in
+              return true astate
+            in
+            let missing =
+              let<++> astate = compare_probe true astate in
+              return false astate
+            in
+            found @ missing
+        | None, (`Stale _ | `None) ->
+            count ~desc this model_data astate )
+
+
+  (* the key of an insertion: its first argument, or its second after a hint *)
+  let inserted_key callee_procname path location (args : _ FuncArg.t list) astate =
+    let pointee (arg : _ FuncArg.t) =
+      match arg.typ.desc with Tptr (pointee, _) -> pointee | _ -> arg.typ
+    in
+    let is_hint arg =
+      match (pointee arg).desc with
+      | Tstruct name ->
+          Option.exists (class_name name) ~f:is_iterator
+      | _ ->
+          false
+    in
+    let key_and_rest =
+      match args with
+      | key :: rest when Typ.is_int (pointee key) ->
+          Some (key, rest)
+      | hint :: key :: rest when is_hint hint && Typ.is_int (pointee key) ->
+          Some (key, rest)
+      | _ ->
+          None
+    in
+    match key_and_rest with
+    | None ->
+        Ok (astate, None)
+    | Some (key, rest) ->
+        let+ astate, constant = key_value callee_procname path location key astate in
+        (astate, Option.map constant ~f:(fun constant -> (constant, rest)))
+
+
+  (** [emplace()], [try_emplace()], [insert()] and [emplace_hint()]: the map has the key afterwards,
+      whether it was inserted or there already. An insertion of a key not known here may have added
+      any key. *)
+  let insertion this args : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let desc = desc callee_procname in
+    let<*> astate, key = inserted_key callee_procname path location args astate in
+    let<*> astate =
+      match key with
+      | Some (key, _) ->
+          mark_present path location this key astate
+      | None ->
+          let* astate, _ = ensure_cache path location this astate in
+          forget_ordered_map_cache ~insertion:true path location this astate
+    in
+    node_insertion ~forget:false ~desc this args model_data astate
+
+
+  (* any of the nodes may be the one a symbolic key names *)
+  let forget_mapped_values path location callee this ~desc astate =
+    match cache this astate with
+    | None ->
+        Ok astate
+    | Some cache ->
+        let hist = Hist.single_call path location desc in
+        let nodes =
+          Memory.fold_edges (fst cache) astate ~init:[] ~f:(fun nodes (access, elem) ->
+              match access with
+              | FieldAccess field
+                when String.is_prefix (Fieldname.get_field_name field)
+                       ~prefix:ordered_map_node_prefix
+                     && is_live_node astate (fst elem) ->
+                  elem :: nodes
+              | _ ->
+                  nodes )
+        in
+        PulseResult.list_fold nodes ~init:astate ~f:(fun astate elem ->
+            let+ astate, value = value_reference path location callee elem astate in
+            AbductiveDomain.apply_unknown_effect hist (fst value) astate )
+
+
+  (** what [insert_or_assign()] stores in the mapped value of the node: a scalar, or nullptr in a
+      smart pointer; any other value makes the mapped value unknown *)
+  let assign_mapped_value path location callee ~desc elem (obj : _ FuncArg.t) astate =
+    let=* astate, value = value_reference path location callee elem astate in
+    let havoc astate =
+      Sat
+        (Ok
+           (AbductiveDomain.apply_unknown_effect
+              (Hist.single_call path location desc)
+              (fst value) astate ) )
+    in
+    let is_scalar typ = Typ.is_int typ || Typ.is_pointer typ in
+    match (mapped_type callee, obj.typ.desc) with
+    | Some mapped, Tptr (stored_typ, _) when is_scalar mapped && is_scalar stored_typ ->
+        let=* astate, ((stored_value, _) as stored) =
+          PulseOperations.eval_access path Read location obj.arg_payload Dereference astate
+        in
+        (* the value converted to the mapped type: unchanged for a value of the same type, or for
+           a constant the mapped type represents; anything else is not followed *)
+        let unchanged =
+          match (mapped.Typ.desc, stored_typ.Typ.desc) with
+          | Tptr _, Tptr _ ->
+              true
+          | Tptr _, Tint _ ->
+              PulseArithmetic.is_known_zero astate stored_value
+          | Tint mapped_kind, Tint stored_kind ->
+              Typ.equal_ikind mapped_kind stored_kind
+              || Option.exists (PulseArithmetic.as_constant_q astate stored_value) ~f:(fun q ->
+                  Z.equal (Q.den q) Z.one && representable mapped (Q.num q) )
+          | _ ->
+              false
+        in
+        if unchanged then
+          Sat (PulseOperations.write_deref path location ~ref:value ~obj:stored astate)
+        else havoc astate
+    | Some mapped, Tptr (stored_typ, _)
+      when (is_std_type "shared_ptr" mapped || is_std_type "unique_ptr" mapped)
+           && Typ.is_int stored_typ ->
+        let=* astate, (stored, _) =
+          PulseOperations.eval_access path Read location obj.arg_payload Dereference astate
+        in
+        if PulseArithmetic.is_known_zero astate stored then
+          PulseModelsSmartPointers.assign_value_nullptr path location value ~desc astate
+        else havoc astate
+    | _ ->
+        havoc astate
+
+
+  (** [insert_or_assign()] assigns the mapped value of the key's node, which a saved iterator or
+      reference to it sees *)
+  let insert_or_assign this args : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let desc = desc callee_procname in
+    let event = Hist.call_event path location desc in
+    let<*> astate, key = inserted_key callee_procname path location args astate in
+    match key with
+    | Some (key, obj :: _) ->
+        with_inserted_node ~initialize:false ~desc path location event callee_procname this key
+          astate ~k:(fun elem astate ->
+            let<**> astate =
+              assign_mapped_value path location callee_procname ~desc elem obj astate
+            in
+            node_insertion ~forget:false ~desc this args model_data astate )
+    | _ ->
+        let<*> astate, cache = ensure_cache path location this astate in
+        let<*> astate = forget_mapped_values path location callee_procname this ~desc astate in
+        (* the caller's nodes may name the key too *)
+        let astate =
+          if is_callers_cache this astate then
+            AddressAttributes.add_one (fst cache)
+              (UnknownEffect (CallEvent.Call callee_procname, Hist.single_call path location desc))
+              astate
+          else astate
+        in
+        node_insertion ~desc this args model_data astate
+
+
+  (** [erase(iterator)] of the node of a key erases that key. The key of any other element is not
+      known here: what proved keys present is forgotten. *)
+  let erase_at this pos ret_iter : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let<*> astate, cache = ensure_cache path location this astate in
+    let<*> astate, (elem, _) = load_field path location pos node_field astate in
+    let is_elem node =
+      match
+        PulseArithmetic.and_not_equal (AbstractValueOperand node) (AbstractValueOperand elem) astate
+      with
+      | Unsat _ ->
+          true
+      | Sat _ ->
+          false
+    in
+    let erased_key =
+      Memory.fold_edges (fst cache) astate ~init:None ~f:(fun found (access, (node, _)) ->
+          match (found, access) with
+          | None, FieldAccess field
+            when String.is_prefix (Fieldname.get_field_name field) ~prefix:ordered_map_node_prefix
+                 && is_live_node astate node && is_elem node ->
+              String.chop_prefix (Fieldname.get_field_name field) ~prefix:ordered_map_node_prefix
+              |> Option.map ~f:(fun text -> IntLit.of_big_int (Z.of_string text))
+          | _ ->
+              found )
+    in
+    let<*> astate =
+      match erased_key with
+      | Some key ->
+          Ok (forget_erased_key path location cache key astate)
+      | None ->
+          forget_ordered_map_cache path location this astate
+    in
+    erase ~forget:false this pos ret_iter (container callee_procname) ~desc:(desc callee_procname)
+      model_data astate
+
+
   let erase (this : _ FuncArg.t) (key : _ FuncArg.t) : model_no_non_disj =
    fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
-    let desc = callee_desc callee_procname "map" in
-    let<*> astate, constant = key_value path location key astate in
+    let desc = desc callee_procname in
+    let<*> astate, constant = key_value callee_procname path location key astate in
     match constant with
     | None ->
         let<*> astate, empty = is_empty path location this.arg_payload astate in
@@ -1271,20 +1924,33 @@ module OrderedMap = struct
           Basic.skipped_known_call [this; key] model_data astate
     | Some key ->
         let<*> astate, known = presence path location this.arg_payload key astate in
-        let astate =
-          match live_node this.arg_payload key astate with
-          | Some elem ->
-              invalidate_element path location (StdContainer (Map, Erase)) elem astate
-          | None ->
-              astate
+        let<*> astate, cache = ensure_cache path location this.arg_payload astate in
+        (* the nodes of the key known here, or the caller's node when the cache is the caller's *)
+        let astate, nodes =
+          match
+            List.filter_map [node_key key; retired_key key] ~f:(fun field -> edge astate cache field)
+          with
+          | [] -> (
+            match callers_node path location callee_procname this.arg_payload key astate with
+            | Some (astate, node) ->
+                (astate, [node])
+            | None ->
+                (astate, []) )
+          | nodes ->
+              (astate, nodes)
         in
+        (* a node of a key the map does not have is no element of it *)
         let astate =
-          match cache this.arg_payload astate with
-          | Some cache ->
-              write_flag path location cache (present_key key) false astate
-          | None ->
-              astate
+          if Option.equal Bool.equal known (Some false) then astate
+          else
+            List.fold nodes ~init:astate ~f:(fun astate node ->
+                if is_live_node astate (fst node) then
+                  invalidate_element path location
+                    (StdContainer (container callee_procname, Erase))
+                    node astate
+                else astate )
         in
+        let astate = forget_erased_key path location cache key astate in
         let<**> astate =
           match known with
           | Some true ->
@@ -1309,8 +1975,16 @@ module OrderedMap = struct
           (PulseOperations.write_id ret_id (count, Hist.single_call path location desc) astate)
 
 
+  (* the map is empty and known to be, in callers too *)
   let clear this : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let container = container callee_procname in
+    let desc = desc callee_procname in
+    let is_node field =
+      let name = Fieldname.get_field_name field in
+      String.is_prefix name ~prefix:ordered_map_node_prefix
+      || String.is_prefix name ~prefix:ordered_map_retired_prefix
+    in
     let astate =
       match cache this astate with
       | None ->
@@ -1319,15 +1993,16 @@ module OrderedMap = struct
           Memory.fold_edges (fst cache) astate ~init:astate ~f:(fun astate (access, elem) ->
               match access with
               | FieldAccess field
-                when String.is_prefix (Fieldname.get_field_name field)
-                       ~prefix:"__infer_ordered_map_node_"
-                     && not (AddressAttributes.is_end_of_collection (fst elem) astate) ->
-                  invalidate_element path location (StdContainer (Map, Clear)) elem astate
+                when is_node field && not (AddressAttributes.is_end_of_collection (fst elem) astate)
+                ->
+                  invalidate_element path location (StdContainer (container, Clear)) elem astate
               | _ ->
                   astate )
     in
-    let<*> astate = forget_ordered_map_cache path location this astate in
-    clear this Map ~desc:"std::map::clear()" model_data astate
+    let astate, _ =
+      install_ordered_map_cache (Hist.call_event path location desc) this ~complete:true astate
+    in
+    clear this container ~desc model_data astate
 end
 
 (** a constructor whose body is translated, eg from headers under the project root, runs instead of
@@ -1365,6 +2040,13 @@ let move_constructor ~desc this other : model_no_non_disj =
       (Hist.single_call path location desc)
       astate
   in
+  (* the keys and their nodes went with the elements *)
+  let astate =
+    if Option.is_some (ordered_map_cache other astate) then
+      install_ordered_map_cache (Hist.call_event path location desc) other ~complete:true astate
+      |> fst
+    else astate
+  in
   let<++> astate =
     Collection.assign_size_constant path location other ~constant:IntLit.zero ~desc astate
   in
@@ -1401,19 +2083,28 @@ let matchers : matcher list =
   let is_container_move_constructor (_, procname) name =
     is_container () name && is_move_constructor procname
   in
-  let ordered_map_method name =
+  let keyed_map_method name =
     -"std"
     &::+ (fun (_, procname) name ->
-    String.equal (strip_template_args name) "map" && OrderedMap.supports procname )
+    List.mem ["map"; "unordered_map"] (strip_template_args name) ~equal:String.equal
+    && KeyedMap.supports procname )
     &:: name
   in
-  let ordered_map_matchers =
-    [ ordered_map_method "operator[]" <>$ capt_arg_payload $+ capt_arg
-      $--> OrderedMap.mapped_reference ~inserts:true
-    ; ordered_map_method "find" <>$ capt_arg_payload $+ capt_arg $+ capt_arg_payload
-      $--> OrderedMap.find
-    ; ordered_map_method "erase" <>$ capt_arg $+ capt_arg $--> OrderedMap.erase
-    ; ordered_map_method "clear" <>$ capt_arg_payload $--> OrderedMap.clear ]
+  let keyed_map_matchers =
+    [ keyed_map_method "operator[]" <>$ capt_arg_payload $+ capt_arg $--> KeyedMap.mapped_reference
+    ; keyed_map_method "at" <>$ capt_arg_payload $+ capt_arg $--> KeyedMap.at
+    ; keyed_map_method "find" <>$ capt_arg_payload $+ capt_arg $+ capt_arg_payload
+      $--> KeyedMap.find
+    ; keyed_map_method "count" <>$ capt_arg_payload $+ capt_arg $--> KeyedMap.count_key
+    ; keyed_map_method "contains" <>$ capt_arg_payload $+ capt_arg $--> KeyedMap.count_key
+    ; keyed_map_method "insert_or_assign" $ capt_arg_payload $++$--> KeyedMap.insert_or_assign ]
+    @ List.map ["emplace"; "try_emplace"; "insert"; "emplace_hint"] ~f:(fun name ->
+        keyed_map_method name $ capt_arg_payload $++$--> KeyedMap.insertion )
+    @ [ keyed_map_method "erase" <>$ capt_arg_payload
+        $+ capt_arg_payload_of_typ_exists (iterator_typs ())
+        $+ capt_arg_payload $--> KeyedMap.erase_at
+      ; keyed_map_method "erase" <>$ capt_arg $+ capt_arg $--> KeyedMap.erase
+      ; keyed_map_method "clear" <>$ capt_arg_payload $--> KeyedMap.clear ]
   in
   let iterator_matchers ~in_detail =
     let namespace () = if in_detail then detail () else -"std" in
@@ -1604,7 +2295,7 @@ let matchers : matcher list =
         -"std" &:: container &:: "~" ^ container <>$ capt_arg_payload
         $--> fun this -> on_container (destructor this) )
   in
-  ordered_map_matchers
+  keyed_map_matchers
   @ iterator_matchers ~in_detail:false
   @ iterator_matchers ~in_detail:true @ comparison_matchers @ container_matchers @ lookup_matchers
   @ front_back_matchers @ map_matchers @ deque_matchers @ adapter_matchers @ destructor_matchers

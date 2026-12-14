@@ -489,8 +489,8 @@ bool deque_iterator_compare_ok(std::deque<int>& deque) {
   return first < last;
 }
 
-// erase(key) does not say which element is erased
-int FN_map_erase_key_reference_bad(std::map<int, int>& map) {
+// erase(key) erases the element at() gave for the same key
+int map_erase_key_reference_bad(std::map<int, int>& map) {
   const int& value = map.at(1);
   map.erase(1);
   return value;

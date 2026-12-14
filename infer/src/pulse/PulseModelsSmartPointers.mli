@@ -12,6 +12,17 @@ open PulseModelsImport
 
 val matchers : matcher list
 
+val assign_value_nullptr :
+     ?access:Access.t
+  -> ?nullable_origin:Attribute.t
+  -> PathContext.t
+  -> Location.t
+  -> AbstractValue.t * ValueHistory.t
+  -> desc:string
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t AccessResult.t SatUnsat.t
+(** make the smart pointer at the given address hold nullptr *)
+
 val unique_ptr_constructor :
      Tenv.t
   -> ValueOrigin.t FuncArg.t
