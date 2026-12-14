@@ -186,6 +186,10 @@ type func_type = { ?params: type_expr list option; ?ret <json name="return">: ty
 type record_def = {
   ?c_name: string option;
     (** the spelling in a declaration: "struct record", "Ring"; absent for anonymous records *)
+  ~captures: capture list;
+    (** since 1.2, the closure of a C++ lambda that one unit has alone (section 5.3): the
+        captures, in the order of the closure's members, which C++ leaves unnamed and [fields]
+        names after their captures *)
   ~constructors: signature list;
   ~fields: (string * type_expr) list;
     (** the non-static fields the record itself declares, sorted by name; inherited fields are
@@ -201,6 +205,16 @@ type record_def = {
   ~supers: string list;
   ?trivially_copyable: bool option;
     (** C++ classes only: std::is_trivially_copyable, so true also means no virtual method *)
+}
+
+type capture = {
+  ~by_ref: bool;
+    (** the closure refers to what it captures: a reference member, or the pointer of [this];
+        otherwise it holds a copy, [*this] included *)
+  name: string;
+    (** the captured variable's, an init-capture's own, or "this" *)
+  type_ <json name="type">: type_expr;
+    (** the member's type *)
 }
 
 (* ------------------------------------------------------------------------------------- paths *)

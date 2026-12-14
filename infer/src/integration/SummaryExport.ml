@@ -135,10 +135,116 @@ let definition (ctx : C.ctx) name =
 
 
 let opaque_record ~c_name ~id : J.record_def =
-  {J.c_name; constructors= []; fields= []; id; opaque= true; supers= []; trivially_copyable= None}
+  { J.c_name
+  ; captures= []
+  ; constructors= []
+  ; fields= []
+  ; id
+  ; opaque= true
+  ; supers= []
+  ; trivially_copyable= None }
 
 
-let export_record ~attributes (ctx : C.ctx) ~id (name : Typ.Name.t) : J.record_def =
+let is_closure (name : Typ.Name.t) =
+  match QualifiedCppName.extract_last (Typ.Name.unqualified_name name) with
+  | Some (last, _) ->
+      Procname.is_lambda_name last
+  | None ->
+      false
+
+
+(** what the unit whose type environment defines a closure record holds about it (section 5.3) *)
+type closure_evidence =
+  { unit_file: SourceFile.t
+  ; listed: Procname.Set.t Lazy.t  (** the procedures the unit's latest capture lists *)
+  ; recaptured: bool Lazy.t
+        (** a procedure the unit defines and the export holds is not listed: the unit's file was
+            captured again, and the type environment may not describe that procedure (a procedure
+            only declared, such as a closure's implicit destructor, is never listed) *) }
+
+(** the captures of a C++ lambda's closure record [name], in the order of its members: the name and
+    mode its call operator records ([ProcAttributes.captured]) and the member's type. A lambda's
+    class is named after its location only, and the capture store keeps one entry per procedure
+    name, so the record and the call operator's attributes describe one closure type only when the
+    unit defining the record ([evidence]) has it alone: the lambda is in the unit's own file (not in
+    a header other units include), the unit's latest capture lists exactly one call operator of the
+    class, a plain [operator()] (each instantiation of an enclosing template lists its own, a
+    generic lambda none), it is the record's own, and the unit was not captured again under
+    procedures the export holds. Clang leaves the members unnamed and capture names them
+    [__anon_field_<i>], [i] the position, so the captures pair with them only when there is one per
+    member and each member has the type its capture implies (qualifiers aside, array extents
+    included): a reference for a reference, the copy of a record or an array, which the capture
+    holds by reference, the copy of [*this], or the capture's own type. [None] otherwise, and for
+    every record that is not a lambda's closure. *)
+let lambda_captures ~attributes ~evidence (s : Struct.t) name =
+  let members =
+    lazy
+      (List.filter s.fields ~f:(fun (f : Struct.field) ->
+           Typ.Name.equal (Fieldname.get_class_name f.name) name ) )
+  in
+  let shaped () =
+    let members = Lazy.force members in
+    (not (List.is_empty members))
+    && List.for_alli members ~f:(fun i (f : Struct.field) ->
+        String.equal (Fieldname.get_field_name f.name) (Printf.sprintf "__anon_field_%d" i) )
+  in
+  let call_operator {listed; recaptured; _} =
+    let of_class p =
+      Procname.is_cpp_call_operator p
+      && Option.exists (Procname.get_class_type_name p) ~f:(Typ.Name.equal name)
+    in
+    match Procname.Set.elements (Procname.Set.filter of_class (Lazy.force listed)) with
+    | [op]
+      when String.equal (Procname.get_method op) "operator()"
+           && List.exists s.methods ~f:(fun m -> Procname.equal (Struct.name_of_tenv_method m) op)
+           && not (Lazy.force recaptured) ->
+        Some op
+    | _ ->
+        None
+  in
+  (* the same layout: qualifiers aside, every part equal, pointer kinds and array lengths and
+     strides included ([Typ.equal_ignore_quals] ignores array extents) *)
+  let rec unqualified (t : Typ.t) =
+    match t.desc with
+    | Typ.Tptr (pointee, kind) ->
+        Typ.mk (Typ.Tptr (unqualified pointee, kind))
+    | Typ.Tarray {elt; length; stride} ->
+        Typ.mk (Typ.Tarray {elt= unqualified elt; length; stride})
+    | desc ->
+        Typ.mk desc
+  in
+  let same t1 t2 = Typ.equal (unqualified t1) (unqualified t2) in
+  let fits ({pvar; typ; capture_mode} : CapturedVar.t) (f : Struct.field) =
+    match (f.typ.desc, typ.desc) with
+    | Typ.Tstruct member, Typ.Tptr ({desc= Typ.Tstruct copied}, Typ.Pk_pointer)
+      when Pvar.is_this pvar && not (CapturedVar.is_captured_by_ref capture_mode) ->
+        (* [*this]: the frontend records the copy under the pointer it copies through *)
+        Typ.Name.equal member copied
+    | (Typ.Tstruct _ | Typ.Tarray _), _ ->
+        same typ (Typ.mk_ptr ~ptr_kind:Typ.Pk_lvalue_reference f.typ)
+    | _ ->
+        same typ f.typ
+  in
+  match evidence with
+  | Some evidence when is_closure name && shaped () -> (
+    match Option.bind (call_operator evidence) ~f:attributes with
+    | Some {ProcAttributes.captured; loc}
+      when SourceFile.equal loc.Location.file evidence.unit_file
+           && Int.equal (List.length captured) (List.length (Lazy.force members))
+           && List.for_all2_exn captured (Lazy.force members) ~f:fits ->
+        Some
+          (List.map2_exn captured (Lazy.force members)
+             ~f:(fun ({pvar; capture_mode} : CapturedVar.t) (f : Struct.field) ->
+               ( Mangled.to_string (Pvar.get_name pvar)
+               , CapturedVar.is_captured_by_ref capture_mode
+               , f.typ ) ) )
+    | Some _ | None ->
+        None )
+  | Some _ | None ->
+      None
+
+
+let export_record ~attributes ?evidence (ctx : C.ctx) ~id (name : Typ.Name.t) : J.record_def =
   let c_name = c_name name in
   match definition ctx name with
   | None ->
@@ -147,20 +253,37 @@ let export_record ~attributes (ctx : C.ctx) ~id (name : Typ.Name.t) : J.record_d
       (* the record's own fields, sorted by name: the inherited ones are its bases' (section 5.3).
          All of them or none: a field the file cannot write (a type with no form in the format, an
          anonymous member, a name two fields share) makes the record opaque, never an incomplete
-         list presented as complete. *)
-      let own = C.own_fields ctx name in
-      let names = List.map own ~f:(fun (f : Struct.field) -> Fieldname.get_field_name f.name) in
-      let written =
-        List.filter_map own ~f:(fun (f : Struct.field) ->
-            let n = Fieldname.get_field_name f.name in
-            if C.is_anonymous_member n then None
-            else C.type_expr ctx f.typ |> Option.map ~f:(fun t -> (n, t)) )
+         list presented as complete. The members of a lambda's closure are named after its
+         captures, each type written once for both lists. *)
+      let captures =
+        lambda_captures ~attributes ~evidence s name
+        |> Option.map ~f:(List.map ~f:(fun (n, by_ref, typ) -> (n, by_ref, C.type_expr ctx typ)))
       in
+      let own =
+        match captures with
+        | Some captures ->
+            List.map captures ~f:(fun (n, _, t) -> (n, t))
+            |> List.sort ~compare:(fun (n1, _) (n2, _) -> String.compare n1 n2)
+        | None ->
+            List.map (C.own_fields ctx name) ~f:(fun (f : Struct.field) ->
+                let n = Fieldname.get_field_name f.name in
+                (n, if C.is_anonymous_member n then None else C.type_expr ctx f.typ) )
+      in
+      let names = List.map own ~f:fst in
+      let written = List.filter_map own ~f:(fun (n, t) -> Option.map t ~f:(fun t -> (n, t))) in
       let complete =
         Int.equal (List.length written) (List.length own)
         && not (List.contains_dup names ~compare:String.compare)
       in
       let fields = if complete then written else [] in
+      let captures =
+        match captures with
+        | Some captures when complete ->
+            List.filter_map captures ~f:(fun (n, by_ref, t) ->
+                Option.map t ~f:(fun type_ -> {J.by_ref; name= n; type_}) )
+        | Some _ | None ->
+            []
+      in
       let supers = List.map s.supers ~f:ctx.register_record in
       let constructors =
         List.filter_map s.methods ~f:(fun m ->
@@ -176,7 +299,14 @@ let export_record ~attributes (ctx : C.ctx) ~id (name : Typ.Name.t) : J.record_d
         | _ ->
             None
       in
-      {J.c_name; constructors; fields; id; opaque= not complete; supers; trivially_copyable}
+      { J.c_name
+      ; captures
+      ; constructors
+      ; fields
+      ; id
+      ; opaque= not complete
+      ; supers
+      ; trivially_copyable }
 
 
 (** the path naming the value an expression of the CFG evaluates to, its steps in reverse order, and
@@ -270,7 +400,8 @@ type unit_state =
   ; record_scope: string option
         (** C units: the unit's file. A C record is identified within its translation unit, since
             two C files may define the same tag differently (section 5.3); C++ records are global
-            (one definition rule) *) }
+            (one definition rule) *)
+  ; evidence: closure_evidence  (** for the closure records the unit defines *) }
 
 let record_scope_of language tu =
   match language with Ok `C -> Some (SourceFile.to_string tu) | _ -> None
@@ -388,7 +519,9 @@ let close_records unit =
                   let def =
                     (* a record the file cannot write is opaque (section 5.3), never an aborted
                        export: nothing in [export_record] raises, and this keeps it so *)
-                    try export_record ~attributes:unit.source.attributes ctx ~id name
+                    try
+                      export_record ~attributes:unit.source.attributes ~evidence:unit.evidence ctx
+                        ~id name
                     with C.Unexportable _ | C.Unexportable_procedure _ ->
                       opaque_record ~c_name:(c_name name) ~id
                   in
@@ -570,7 +703,16 @@ let write_document (source : source) ~unexported by_unit oc =
         ; records
         ; pending= Hashtbl.create (module String)
         ; visited= String.Hash_set.create ()
-        ; record_scope= record_scope_of (language_of_unit tu) tu }
+        ; record_scope= record_scope_of (language_of_unit tu) tu
+        ; evidence=
+            (let listed = lazy (Procname.Set.of_list (source.unit_procedures tu)) in
+             { unit_file= tu
+             ; listed
+             ; recaptured=
+                 lazy
+                   (List.exists procs ~f:(fun (_, pname, (attrs : ProcAttributes.t)) ->
+                        attrs.is_defined && not (Procname.Set.mem pname (Lazy.force listed)) ) ) }
+            ) }
       in
       let exported = ref false in
       List.iter procs ~f:(fun (_, pname, attrs) ->

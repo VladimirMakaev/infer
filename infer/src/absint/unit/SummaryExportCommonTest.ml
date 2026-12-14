@@ -147,7 +147,7 @@ let%test_module "canonical serialization (RFC 8785)" =
       F.printf "%d records, unsorted: [%s]@\n"
         (List.length (Lazy.force Schema.records))
         (String.concat ~sep:"; " unsorted) ;
-      [%expect {| 40 records, unsorted: [] |}]
+      [%expect {| 41 records, unsorted: [] |}]
   end )
 
 
@@ -920,6 +920,7 @@ let%test_module "a fully populated document" =
               ; target= None } ]
         ; types=
             [ { J.c_name= Some "C"
+              ; captures= [{J.by_ref= true; name= "x"; type_= int_type}]
               ; constructors= [signature]
               ; fields= [("x", int_type)]
               ; id= "class C"
