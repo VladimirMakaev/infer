@@ -5503,8 +5503,98 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(* [std::clamp(v, lo, hi)] returns a reference to [lo] if [v < lo], else to [hi] if [hi < v], else
+   to [v]; the comparator overload does the same with [comp] instead of [<]. Its header is usually
+   outside the project, and then the call was unknown: a count clamped to a buffer's size could
+   exceed it. These models apply only to a call without a captured definition. No order of the
+   bounds is assumed: with [hi < lo] (undefined behaviour), what the library returns is still one
+   of the cases. In both models [v] comes last and [hi] first on purpose: past the disjunct limit,
+   the disjuncts a call returns last are kept first. *)
+module Clamp = struct
+  let is_declared_only procname =
+    not
+      (Option.exists (IRAttributes.load procname) ~f:(fun {ProcAttributes.is_defined} ->
+           is_defined ) )
+
+
+  (* Whether the selection can follow [<] on the values Pulse holds: [T] is [int], [long] or
+     [long long]. Pulse does not model conversions, so the value of a narrower, unsigned or floating
+     referent may be the one before its conversion to [T], e.g. a negative int stored in an
+     [unsigned short]. An enumeration, which may overload [operator<], is translated as [int] (see
+     [CEnum_decl]) but is named in the instance: [std::clamp<Rank>], not [std::clamp<int>]. *)
+  let is_wide_signed_instance procname =
+    match procname with
+    | Procname.C {c_name; c_template_args= Template {args= [TType {desc}]}} -> (
+        let name =
+          QualifiedCppName.extract_last c_name
+          |> Option.bind ~f:(fun (last, _) -> String.lsplit2 last ~on:'<')
+          |> Option.bind ~f:(fun (_, args) -> String.chop_suffix args ~suffix:">")
+        in
+        (* spaces are underscores in names (see [CAst_utils.sanitize_name]) *)
+        match (name, desc) with
+        | Some "int", Tint IInt | Some "long", Tint ILong | Some "long_long", Tint ILongLong ->
+            true
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  let return_ref (addr, hist) =
+    let open PulseModelsDSL.Syntax in
+    let* hist = add_model_call hist in
+    assign_ret (addr, hist)
+
+
+  (* [v], [lo] and [hi] are compared by the builtin [<]; the call has no other effect. The [hi]
+     case does not test [lo <= v]: it follows from [lo <= hi < v], so leaving it out loses nothing
+     unless the bounds are reversed, where it lets [hi] be the result too; testing it would make
+     [v >= 0] an assumption when [lo] is 0, and the errors behind the call latent. *)
+  let select_by_value v lo hi =
+    let open PulseModelsDSL.Syntax in
+    let* v_value = load v in
+    let* lo_value = load lo in
+    let* hi_value = load hi in
+    disj
+      [ prune_lt hi_value v_value @@> return_ref hi
+      ; prune_lt v_value lo_value @@> return_ref lo
+      ; prune_ge v_value lo_value @@> prune_ge hi_value v_value @@> return_ref v ]
+
+
+  (* The comparison is not visible ([comp], or an [operator<] of the program): the call is the
+     unknown call it was, with the same effects, and its result is one of the three references. *)
+  let select_any args v lo hi =
+    let open PulseModelsDSL.Syntax in
+    let* () = lift_to_monad (lift_model (PulseModelsImport.Basic.skipped_known_call args)) in
+    let* {ret= ret_id, _} = get_data in
+    let* result = read (Exp.Var ret_id) in
+    let select referent = prune_eq result referent @@> return_ref referent in
+    disj [select hi; select lo; select v]
+
+
+  let payload {FuncArg.arg_payload} = arg_payload
+
+  let clamp v lo hi : model =
+    let open PulseModelsDSL.Syntax in
+    start_model
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    if is_wide_signed_instance callee_procname then
+      select_by_value (payload v) (payload lo) (payload hi)
+    else select_any [v; lo; hi] (payload v) (payload lo) (payload hi)
+
+
+  let clamp_with_comparator v lo hi comp : model =
+    let open PulseModelsDSL.Syntax in
+    start_model @@ fun () -> select_any [v; lo; hi; comp] (payload v) (payload lo) (payload hi)
+end
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
+  let declared_only_clamp (_tenv, procname) name =
+    String.equal (String.lsplit2 name ~on:'<' |> Option.value_map ~default:name ~f:fst) "clamp"
+    && Clamp.is_declared_only procname
+  in
   let is_std_string_equality (_tenv, procname) _ =
     match procname with
     | Procname.C
@@ -5554,6 +5644,9 @@ let simple_matchers =
       $--> string_equal
     ; -"android" &:: "base" &:: "LogMessage" &:: "LogMessage" $ any_arg $+ any_arg $+ any_arg
       $+ capt_arg_payload $+...$--> log_message_fatal
+    ; -"std" &::+ declared_only_clamp $ capt_arg $+ capt_arg $+ capt_arg $--> Clamp.clamp
+    ; -"std" &::+ declared_only_clamp $ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg
+      $--> Clamp.clamp_with_comparator
     ; +BuiltinDecl.(match_builtin __builtin_add_overflow)
       <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> add_overflow
       |> with_non_disj
