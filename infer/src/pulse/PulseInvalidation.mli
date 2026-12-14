@@ -76,7 +76,15 @@ type std_container_function =
   | PushFront
 [@@deriving compare, equal, yojson_of]
 
-type map_type = FollyF14Value | FollyF14Vector | FollyF14Fast
+type map_type =
+  | FollyF14Value
+  | FollyF14Vector
+  | FollyF14Fast
+  | FollyF14Node
+  | FollyF14ValueSet
+  | FollyF14VectorSet
+  | FollyF14FastSet
+  | FollyF14NodeSet
 [@@deriving compare, equal, yojson_of]
 
 type map_function =

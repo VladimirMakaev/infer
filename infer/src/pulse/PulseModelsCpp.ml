@@ -4073,6 +4073,50 @@ module GenericMapCollection = struct
     Fieldname.make PulseOperations.pulse_model_type "__infer_map_lookup_present"
 
 
+  (* Whether the map has entries: [0] after the default constructor and [clear()], [1] after an
+     insertion, an unknown value after any other change of contents. Every model that may change it
+     writes it, so that a callee that inserts into a map it is given updates its caller. It is a
+     plain edge of the map rather than a cell behind one, so that reading it adds nothing to the
+     precondition of a procedure that only looks up a map it was given. *)
+  let emptiness_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_nonempty"
+
+  let emptiness_access = Access.FieldAccess emptiness_field
+
+  (* An iterator holds the entry cell it names, as the target of its dereference, and a position of
+     its own, which is all that a comparison with [end()] looks at: the one entry cell stands for
+     every entry, and equating it with the end would make every other iterator past-the-end. *)
+  let position_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_position"
+
+  (* Node storage keeps its entries where they are when the table is resized, so that only iterators
+     are invalidated: a node map holds an iterator token, which its iterators copy and which
+     [rehash()], [reserve()] and [clear()] invalidate and renew, leaving the entries and the
+     references to them valid. An insertion renews nothing: it does not grow the table when the key
+     is present or the capacity reserved, which the model cannot tell apart. *)
+  let iterators_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_iterators"
+
+  let iterators_access = Access.FieldAccess iterators_field
+
+  let is_set : Invalidation.map_type -> bool = function
+    | FollyF14ValueSet | FollyF14VectorSet | FollyF14FastSet | FollyF14NodeSet ->
+        true
+    | FollyF14Value | FollyF14Vector | FollyF14Fast | FollyF14Node ->
+        false
+
+
+  (* Node storage allocates every entry on its own, so growing the table moves no entry: iterators
+     are invalidated, the references to the entries are not. *)
+  let has_node_storage : Invalidation.map_type -> bool = function
+    | FollyF14Node | FollyF14NodeSet ->
+        true
+    | FollyF14Value
+    | FollyF14Vector
+    | FollyF14Fast
+    | FollyF14ValueSet
+    | FollyF14VectorSet
+    | FollyF14FastSet ->
+        false
+
+
   let pair_type key_t value_t =
     Typ.CppClass
       { name= QualifiedCppName.of_qual_string "std::pair"
@@ -4156,6 +4200,40 @@ module GenericMapCollection = struct
     && Option.exists (Procname.get_class_type_name procname) ~f:supports_pointer_destruction
 
 
+  (* the same for a set of raw pointers with the default policies *)
+  let supports_set_pointer_destruction = function
+    | Typ.CppClass
+        {template_spec_info= Template {args= [TType key; TType hash; TType equal; TType allocator]}}
+      ->
+        let raw_pointer =
+          match key.Typ.desc with
+          | Tptr ({desc= Tstruct (ObjcClass _)}, _) ->
+              false
+          | Tptr (_, Pk_pointer) ->
+              true
+          | _ ->
+              false
+        in
+        let default_allocator =
+          match allocator.Typ.desc with
+          | Tstruct (CppClass {name; template_spec_info= Template {args= [TType allocated]}}) ->
+              standard_name name "allocator" && Typ.equal allocated key
+          | _ ->
+              false
+        in
+        raw_pointer
+        && default_hash_or_equal "folly::HeterogeneousAccessHash" key hash
+        && default_hash_or_equal "folly::HeterogeneousAccessEqualTo" key equal
+        && default_allocator
+    | _ ->
+        false
+
+
+  let bounded_set_destructor classname (_, procname) method_name =
+    String.equal method_name ("~" ^ classname)
+    && Option.exists (Procname.get_class_type_name procname) ~f:supports_set_pointer_destruction
+
+
   let extract_key_and_value_types {FuncArg.typ= map_typ} =
     let rec extract_helper {Typ.desc} =
       match desc with
@@ -4180,27 +4258,6 @@ module GenericMapCollection = struct
 
   let unwrap_pointer_to_struct_type (typ : Typ.t) =
     match typ.desc with Tptr ({desc= Tstruct pointee}, _) -> pointee | _ -> assert false
-
-
-  let destructor map_t classname {FuncArg.arg_payload} =
-    let open PulseModelsDSL.Syntax in
-    start_named_model ("folly::" ^ classname ^ "::~" ^ classname)
-    @@ fun () ->
-    let* {callee_procname} = get_data in
-    let key_t, value_t =
-      match Procname.get_class_type_name callee_procname with
-      | Some (CppClass {template_spec_info= Template {args= TType key :: TType value :: _}}) ->
-          (key, value)
-      | _ ->
-          L.die InternalError "F14 destructor matcher accepted missing template types"
-    in
-    let* pair = access NoAccess arg_payload pair_access in
-    let cause = Invalidation.CppMap (map_t, Destructor) in
-    (* Destroy the entry storage, not what its raw pointer reaches. Keep the original
-       allocation obligation for the leak check when the last real root disappears. *)
-    invalidate_access cause arg_payload pair_access
-    @@> invalidate_access cause pair (pair_first_access key_t value_t)
-    @@> invalidate_access cause pair (pair_second_access key_t value_t)
 
 
   let has_integral_key map =
@@ -4240,37 +4297,255 @@ module GenericMapCollection = struct
     start_named_model desc @@ fun () -> return_value_reference_dsl map
 
 
-  let return_it_dsl arg_payload it : unit PulseModelsDSL.model_monad =
+  let element_types map_t map =
+    match extract_key_and_value_types map with
+    | Some (key_t, value_t) ->
+        if is_set map_t then [key_t] else [key_t; value_t]
+    | None ->
+        []
+
+
+  let can_hold_memory (typ : Typ.t) = match typ.desc with Tptr _ | Tstruct _ -> true | _ -> false
+
+  (* As for the standard containers: whether destroying the entries releases everything they hold,
+     every part of an entry that can hold memory being an object whose destructor runs. *)
+  let entries_reclaim tenv map_t map =
+    let components = element_types map_t map in
+    let destroys (typ : Typ.t) =
+      match typ.desc with Tstruct name -> has_destructor_effects tenv name | _ -> false
+    in
+    List.exists components ~f:destroys
+    && List.for_all components ~f:(fun typ -> destroys typ || not (can_hold_memory typ))
+
+
+  (* A node map keeps an entry when another is inserted, but the model gives the new entry a fresh
+     cell: when the destructors of the entries release everything they hold, what the entry it no
+     longer tracks owns is released as by an unknown call, since the map frees it, rather than left
+     reachable from nothing. Raw pointers are not released this way: an entry the model no longer
+     tracks leaks them, as in value storage. *)
+  let releases_replaced_entries tenv map_t map =
+    has_node_storage map_t && entries_reclaim tenv map_t map
+
+
+  (* the containers that these models did not cover before: node maps and the sets *)
+  let is_new_container map_t = has_node_storage map_t || is_set map_t
+
+  let known_emptiness_dsl {FuncArg.arg_payload} =
+    let open PulseModelsDSL.Syntax in
+    exec_pure_operation (fun astate ->
+        Memory.find_edge_opt (fst arg_payload) emptiness_access astate
+        |> Option.bind ~f:(fun (value, _) -> PulseArithmetic.as_constant_q astate value) )
+
+
+  let is_known_empty_dsl map =
+    let open PulseModelsDSL.Syntax in
+    let* emptiness = known_emptiness_dsl map in
+    ret (Option.exists emptiness ~f:(Q.equal Q.zero))
+
+
+  let set_emptiness_dsl {FuncArg.arg_payload} value =
+    let open PulseModelsDSL.Syntax in
+    write_field ~ref:arg_payload emptiness_field value
+
+
+  let set_known_empty_dsl map =
+    let open PulseModelsDSL.Syntax in
+    int 0 >>= set_emptiness_dsl map
+
+
+  (* known to have an entry after an insertion, unknown after any other change of contents *)
+  let update_size_dsl ~inserted map =
+    let open PulseModelsDSL.Syntax in
+    if inserted then
+      let* emptiness = known_emptiness_dsl map in
+      if Option.exists emptiness ~f:(Q.equal Q.one) then ret () else int 1 >>= set_emptiness_dsl map
+    else fresh () >>= set_emptiness_dsl map
+
+
+  let size desc map =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc
+    @@ fun () ->
+    let* emptiness = known_emptiness_dsl map in
+    match emptiness with
+    | Some known when Q.equal known Q.zero ->
+        int 0 >>= assign_ret
+    | Some known when Q.equal known Q.one ->
+        let* size = fresh () in
+        prune_positive size @@> assign_ret size
+    | _ ->
+        fresh_nonneg () >>= assign_ret
+
+
+  let empty desc map =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc
+    @@ fun () ->
+    let* emptiness = known_emptiness_dsl map in
+    match emptiness with
+    | Some known when Q.equal known Q.zero ->
+        int 1 >>= assign_ret
+    | Some known when Q.equal known Q.one ->
+        int 0 >>= assign_ret
+    | _ ->
+        fresh () >>= assign_ret
+
+
+  (* An iterator to an entry gets its position when it is first compared, see [position_dsl]; any
+     position of an earlier iterator in the same place goes. *)
+  let write_iterator_dsl map_t {FuncArg.arg_payload= map} it ~entry ~position =
+    let open PulseModelsDSL.Syntax in
+    let* () =
+      match position with
+      | Some position ->
+          write_field ~ref:it position_field position
+      | None ->
+          let* stale =
+            exec_pure_operation (fun astate ->
+                Memory.find_edge_opt (fst it) (FieldAccess position_field) astate )
+          in
+          if Option.is_some stale then fresh () >>= write_field ~ref:it position_field else ret ()
+    in
+    store ~ref:it entry
+    @@>
+    if has_node_storage map_t then
+      let* token = access NoAccess map iterators_access in
+      write_field ~ref:it iterators_field token
+    else ret ()
+
+
+  let return_it_dsl map_t ({FuncArg.arg_payload} as map) it : unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* pair = access Read arg_payload pair_access in
-    store ~ref:it pair
+    write_iterator_dsl map_t map it ~entry:pair ~position:None
 
 
-  let return_it desc arg_payload it =
+  let end_function = Formula.Procname (Procname.from_string_c_fun "__infer_end_of_collection")
+
+  (* As for the standard containers, the past-the-end value is a function of the map rather than a
+     cell of it: comparing an iterator with it assumes nothing about the heap of the caller. *)
+  let end_value_dsl {FuncArg.arg_payload= map, map_hist} =
     let open PulseModelsDSL.Syntax in
-    start_named_model desc @@ fun () -> return_it_dsl arg_payload it
+    exec_partial_operation (fun astate ->
+        let end_value = AbstractValue.mk_fresh () in
+        let++ astate =
+          PulseArithmetic.and_equal (AbstractValueOperand end_value)
+            (FunctionApplicationOperand {f= end_function; actuals= [map]})
+            astate
+        in
+        (AddressAttributes.mark_as_end_of_collection end_value astate, (end_value, map_hist)) )
+
+
+  let return_end_dsl map_t map it =
+    let open PulseModelsDSL.Syntax in
+    let* end_value = end_value_dsl map in
+    write_iterator_dsl map_t map it ~entry:end_value ~position:(Some end_value)
+
+
+  (* [begin()] and [find()] return [end()] only when the map is known to be empty, as for the
+     standard containers, so that a lookup is never reported for lack of a comparison with
+     [end()]. *)
+  let return_lookup_it_dsl map_t map it =
+    let open PulseModelsDSL.Syntax in
+    let* empty = is_known_empty_dsl map in
+    if empty then return_end_dsl map_t map it else return_it_dsl map_t map it
+
+
+  let return_it desc map_t map it =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc @@ fun () -> return_lookup_it_dsl map_t map it
+
+
+  let end_ desc map_t map it =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc @@ fun () -> return_end_dsl map_t map it
 
 
   (* A number of map functions return pair<iterator, bool>. *)
   (* Make an iterator the first field of a pair and return it. *)
-  let return_it_pair_first_dsl map_payload FuncArg.{arg_payload; typ} :
+  let return_it_pair_first_dsl map_t map FuncArg.{arg_payload; typ} :
       unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
     let* it = fresh () in
-    let* pair = access Read map_payload pair_access in
-    store ~ref:it pair
+    return_it_dsl map_t map it
     @@> write_field ~ref:arg_payload (Fieldname.make (unwrap_pointer_to_struct_type typ) "first") it
 
 
-  let reset_backing_fields_dsl ({FuncArg.arg_payload} as map) : unit PulseModelsDSL.model_monad =
+  (* A set's entry cell is the element itself, with no fields of its own. *)
+  let reset_backing_fields_dsl ~keep_replaced map_t ({FuncArg.arg_payload} as map) :
+      unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
-    Option.value_map (extract_key_and_value_types map) ~default:(ret ()) ~f:(fun (key_t, value_t) ->
-        let* first = fresh () in
-        let* second = fresh () in
-        let* pair = fresh () in
-        write_field ~ref:pair (pair_first_field key_t value_t) first
-        @@> write_field ~ref:pair (pair_second_field key_t value_t) second
-        @@> write_field ~ref:arg_payload pair_field pair )
+    let* {analysis_data= {tenv}} = get_data in
+    let* () =
+      if keep_replaced && releases_replaced_entries tenv map_t map then
+        (* the entry of a caller's map too, which applying this summary releases *)
+        access NoAccess arg_payload pair_access >>= apply_unknown_effect
+      else ret ()
+    in
+    if is_set map_t then
+      let* pair = fresh () in
+      write_field ~ref:arg_payload pair_field pair
+    else
+      Option.value_map (extract_key_and_value_types map) ~default:(ret ())
+        ~f:(fun (key_t, value_t) ->
+          let* first = fresh () in
+          let* second = fresh () in
+          let* pair = fresh () in
+          write_field ~ref:pair (pair_first_field key_t value_t) first
+          @@> write_field ~ref:pair (pair_second_field key_t value_t) second
+          @@> write_field ~ref:arg_payload pair_field pair )
+
+
+  (* the current entry cell and its fields *)
+  let invalidate_current_entry_dsl map_t cause ({FuncArg.arg_payload} as map) =
+    let open PulseModelsDSL.Syntax in
+    let* pair = access NoAccess arg_payload pair_access in
+    let* () = invalidate_access cause arg_payload pair_access in
+    if is_set map_t then ret ()
+    else
+      Option.value_map (extract_key_and_value_types map) ~default:(ret ())
+        ~f:(fun (key_t, value_t) ->
+          invalidate_access cause pair (pair_first_access key_t value_t)
+          @@> invalidate_access cause pair (pair_second_access key_t value_t) )
+
+
+  let renew_iterator_token_dsl cause {FuncArg.arg_payload} =
+    let open PulseModelsDSL.Syntax in
+    let* token = fresh () in
+    invalidate_access cause arg_payload iterators_access
+    @@> write_field ~ref:arg_payload iterators_field token
+
+
+  (* What [clear()] or an assignment destroys: when the destructors of the entries release what they
+     hold, that memory is reclaimed; raw pointers held by the entries are left to the leak check. *)
+  let reclaim_contents_dsl map_t ({FuncArg.arg_payload} as map) =
+    let open PulseModelsDSL.Syntax in
+    let* {analysis_data= {tenv}} = get_data in
+    if entries_reclaim tenv map_t map then
+      access NoAccess arg_payload pair_access >>= apply_unknown_effect
+    else ret ()
+
+
+  (* Destroy the entry storage, not what its raw pointer reaches: the allocation obligations stay for
+     the leak check when the last real root disappears. *)
+  let destructor map_t classname map =
+    let open PulseModelsDSL.Syntax in
+    start_named_model ("folly::" ^ classname ^ "::~" ^ classname)
+    @@ fun () -> invalidate_current_entry_dsl map_t (Invalidation.CppMap (map_t, Destructor)) map
+
+
+  (* The node maps and the sets were left to unknown calls before: what an insertion into one of
+     them is given is still treated as an unknown call treats it, arguments passed by non-const
+     reference being possibly kept and the others only read. The container itself is the model's:
+     the call is made on a stand-in for it. *)
+  let forward_arguments_dsl map_t map args : unit PulseModelsDSL.model_monad =
+    let skipped_known_call = Basic.skipped_known_call in
+    let open PulseModelsDSL.Syntax in
+    if not (is_new_container map_t) then ret ()
+    else
+      let* stand_in = fresh () in
+      lift_to_monad
+        (lift_model (skipped_known_call ({map with FuncArg.arg_payload= stand_in} :: args)))
 
 
   let update_last_dsl arg_payload key_payload : unit PulseModelsDSL.model_monad =
@@ -4319,8 +4594,13 @@ module GenericMapCollection = struct
     @@ fun () ->
     let* key_value = key_value_dsl map key_payload in
     (* Queries do not prove membership; retain their existing same-source handling. *)
-    set_last_value_dsl ~known_present:false arg_payload key_value
-    @@> update_last_dsl arg_payload key_payload
+    let* () =
+      set_last_value_dsl ~known_present:false arg_payload key_value
+      @@> update_last_dsl arg_payload key_payload
+    in
+    (* a map known to be empty holds no key *)
+    let* empty = is_known_empty_dsl map in
+    if empty then int 0 >>= assign_ret else ret ()
 
 
   let check_last_dsl arg_payload key_payload key_value : bool PulseModelsDSL.model_monad =
@@ -4367,6 +4647,7 @@ module GenericMapCollection = struct
      their types. Nor an allocator's fancy pointer type, which is the allocator's. *)
   let f14_storage_classes =
     [ "F14BasicMap"
+    ; "F14BasicSet"
     ; "F14Table"
     ; "VectorContainerPolicy"
     ; "SizeAndChunkShiftAndPackedBegin"
@@ -4381,6 +4662,30 @@ module GenericMapCollection = struct
         List.mem f14_storage_classes class_name ~equal:String.equal
     | _ ->
         false
+
+
+  (* whether [source] is a map of the same type that the call may move from *)
+  let moves_from map callee_procname (source : _ FuncArg.t) =
+    let same_map_type =
+      Option.exists
+        (Option.both (struct_name_of_type map.FuncArg.typ) (struct_name_of_type source.FuncArg.typ))
+        ~f:(fun (left, right) -> Typ.Name.equal left right)
+    in
+    let may_move =
+      List.nth (IRAttributes.load_formal_types callee_procname) 1
+      |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
+    in
+    same_map_type && may_move
+
+
+  (* A move leaves its source with contents of its own, which no model knows. A copy leaves its
+     source's witness intact; missing signature information must not justify keeping a witness for a
+     possibly moved source. *)
+  let forget_moved_source_dsl map callee_procname source =
+    let open PulseModelsDSL.Syntax in
+    if moves_from map callee_procname source then
+      forget_key_membership_dsl source @@> update_size_dsl ~inserted:false source
+    else ret ()
 
 
   (* The map is represented by [pair_field], so no model writes its own members -- folly's
@@ -4404,36 +4709,57 @@ module GenericMapCollection = struct
     let* () =
       match args with
       | source :: _ ->
-          let same_map_type =
-            Option.exists
-              (Option.both
-                 (struct_name_of_type map.FuncArg.typ)
-                 (struct_name_of_type source.FuncArg.typ) )
-              ~f:(fun (left, right) -> Typ.Name.equal left right)
-          in
-          let may_move =
-            List.nth (IRAttributes.load_formal_types callee_procname) 1
-            |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
-          in
-          (* A copy leaves its source's witness intact. Missing signature information must not
-             justify keeping a witness for a possibly moved source. *)
-          if same_map_type && may_move then forget_key_membership_dsl source else ret ()
-      | _ ->
+          forget_moved_source_dsl map callee_procname source
+      | [] ->
           ret ()
     in
-    reset_backing_fields_dsl map @@> forget_key_membership_dsl map
+    (* only the default constructor is known to build an empty map *)
+    let* () =
+      if List.is_empty args then set_known_empty_dsl map else update_size_dsl ~inserted:false map
+    in
+    let* () =
+      if has_node_storage map_t then
+        fresh () >>= write_field ~ref:map.FuncArg.arg_payload iterators_field
+      else ret ()
+    in
+    reset_backing_fields_dsl ~keep_replaced:false map_t map @@> forget_key_membership_dsl map
 
 
-  let invalidate_references_dsl map_t map_f ({FuncArg.arg_payload} as map) :
-      unit PulseModelsDSL.model_monad =
+  (* Value storage moves its entries when it grows, which invalidates them and the references to
+     them while their contents survive in fresh cells: a value map is assumed to grow on every
+     insertion, as before, a set only on [rehash()] and [reserve()], since an insertion of a key
+     already present or within the reserved capacity moves nothing. Node storage moves no entry:
+     [rehash()] and [reserve()] invalidate its iterators only, through their token, and an insertion
+     invalidates nothing. A new entry gets a cell of its own. [clear()] and an assignment destroy
+     every entry. *)
+  let invalidate_references_dsl map_t map_f map : unit PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
-    Option.value_map (extract_key_and_value_types map) ~default:(ret ()) ~f:(fun (key_t, value_t) ->
-        let cause = Invalidation.CppMap (map_t, map_f) in
-        let* pair = access NoAccess arg_payload pair_access in
-        invalidate_access cause arg_payload pair_access
-        @@> invalidate_access cause pair (pair_first_access key_t value_t)
-        @@> invalidate_access cause pair (pair_second_access key_t value_t)
-        @@> reset_backing_fields_dsl map )
+    let cause = Invalidation.CppMap (map_t, map_f) in
+    let has_entries = is_set map_t || Option.is_some (extract_key_and_value_types map) in
+    let invalidate_and_reset () =
+      if has_entries then
+        invalidate_current_entry_dsl map_t cause map
+        @@> reset_backing_fields_dsl ~keep_replaced:false map_t map
+      else ret ()
+    in
+    match (map_f : Invalidation.map_function) with
+    | Clear | OperatorEqual | Destructor ->
+        (if has_node_storage map_t then renew_iterator_token_dsl cause map else ret ())
+        @@> (if has_entries then reclaim_contents_dsl map_t map else ret ())
+        @@> invalidate_and_reset ()
+    | Rehash | Reserve ->
+        if has_node_storage map_t then renew_iterator_token_dsl cause map
+        else invalidate_and_reset ()
+    | Insert
+    | InsertOrAssign
+    | Emplace
+    | TryEmplace
+    | TryEmplaceToken
+    | EmplaceHint
+    | OperatorBracket ->
+        if is_new_container map_t then
+          if has_entries then reset_backing_fields_dsl ~keep_replaced:true map_t map else ret ()
+        else invalidate_and_reset ()
 
 
   let invalidate_references map_t map_f map =
@@ -4445,16 +4771,46 @@ module GenericMapCollection = struct
     @@ fun () ->
     let* () =
       match (map_f : Invalidation.map_function) with
-      | Clear | OperatorEqual ->
-          forget_key_membership_dsl map
+      | Clear ->
+          forget_key_membership_dsl map @@> set_known_empty_dsl map
+      | OperatorEqual ->
+          forget_key_membership_dsl map @@> update_size_dsl ~inserted:false map
       | _ ->
           ret ()
     in
     invalidate_references_dsl map_t map_f map
 
 
-  let operator_bracket desc map_t ({FuncArg.arg_payload} as map) key_payload =
+  (* [operator=] from another map, which a move leaves with contents unknown, or from a list *)
+  let assign map_t map source =
     let open PulseModelsDSL.Syntax in
+    let desc =
+      Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function
+        Invalidation.OperatorEqual
+    in
+    start_named_model desc
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    forget_moved_source_dsl map callee_procname source
+    @@> forget_key_membership_dsl map
+    @@> update_size_dsl ~inserted:false map
+    @@> invalidate_references_dsl map_t OperatorEqual map
+
+
+  (* [insert] of a range or of an initializer list, which may add any number of entries *)
+  let insert_unknown_count map_t map =
+    let open PulseModelsDSL.Syntax in
+    let desc =
+      Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function
+        Invalidation.Insert
+    in
+    start_named_model desc
+    @@ fun () -> invalidate_references_dsl map_t Insert map @@> update_size_dsl ~inserted:false map
+
+
+  let operator_bracket map_t ({FuncArg.arg_payload} as map) key_payload =
+    let open PulseModelsDSL.Syntax in
+    let desc = Format.asprintf "%a::operator[]" Invalidation.pp_map_type map_t in
     start_named_model desc
     @@ fun () ->
     let* key_value = key_value_dsl map key_payload in
@@ -4487,36 +4843,44 @@ module GenericMapCollection = struct
     in
     update_last_dsl arg_payload key_payload
     @@> set_last_value_dsl ~known_present:true arg_payload key_value
+    @@> update_size_dsl ~inserted:true map
     @@> return_value_reference_dsl map
 
 
-  let emplace_hint desc map_t map_f ({FuncArg.arg_payload} as map) args =
+  let emplace_hint map_t map_f map args =
     let open PulseModelsDSL.Syntax in
+    let desc =
+      Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function map_f
+    in
     start_named_model desc
     @@ fun () ->
     (* We expect the last argument to be the returned iterator. *)
     (* This will only throw if SIL intermediate representation changes. *)
     let it = (List.last_exn args).FuncArg.arg_payload in
-    invalidate_references_dsl map_t map_f map @@> return_it_dsl arg_payload it
+    forward_arguments_dsl map_t map args
+    @@> invalidate_references_dsl map_t map_f map
+    @@> update_size_dsl ~inserted:true map
+    @@> return_it_dsl map_t map it
 
 
-  let emplace desc map_t map_f ({FuncArg.arg_payload} as map) args =
+  let emplace map_t map_f map args =
     let open PulseModelsDSL.Syntax in
-    start_named_model desc
-    @@ fun () ->
-    let last_arg = List.last_exn args in
-    invalidate_references_dsl map_t map_f map @@> return_it_pair_first_dsl arg_payload last_arg
-
-
-  let try_emplace ~hinted map_t map_f map args =
-    (* The hinted version returns an iterator, other overloads a pair<iterator, bool>. *)
     let desc =
       Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function map_f
     in
-    if hinted then emplace_hint desc map_t map_f map args else emplace desc map_t map_f map args
+    start_named_model desc
+    @@ fun () ->
+    let last_arg = List.last_exn args in
+    forward_arguments_dsl map_t map args
+    @@> invalidate_references_dsl map_t map_f map
+    @@> update_size_dsl ~inserted:true map
+    @@> return_it_pair_first_dsl map_t map last_arg
 
 
-  let insert ~hinted map_t map_f map return_arg = try_emplace ~hinted map_t map_f map [return_arg]
+  (* The hinted versions return an iterator, the other overloads a pair<iterator, bool>. *)
+  let insert ~hinted map_t map_f map args =
+    if hinted then emplace_hint map_t map_f map args else emplace map_t map_f map args
+
 
   let find map_t ({FuncArg.arg_payload} as map) key_payload it =
     let open PulseModelsDSL.Syntax in
@@ -4526,7 +4890,7 @@ module GenericMapCollection = struct
     let* key_value = key_value_dsl map key_payload in
     update_last_dsl arg_payload key_payload
     @@> set_last_value_dsl ~known_present:false arg_payload key_value
-    @@> return_it_dsl arg_payload it
+    @@> return_lookup_it_dsl map_t map it
 
 
   let swap map_t ({FuncArg.arg_payload} as map) ({FuncArg.arg_payload= other_payload} as other_map)
@@ -4546,12 +4910,22 @@ module GenericMapCollection = struct
         ret (Some (key, present, other_key, other_present))
       else ret None
     in
+    (* the contents change hands, cells and iterators included *)
+    let swap_field field =
+      let access = Access.FieldAccess field in
+      let* mine = PulseModelsDSL.Syntax.access NoAccess arg_payload access in
+      let* other = PulseModelsDSL.Syntax.access NoAccess other_payload access in
+      write_field ~ref:arg_payload field other @@> write_field ~ref:other_payload field mine
+    in
     let* arg_pair = access Read arg_payload pair_access in
     let* other_pair = access Read other_payload pair_access in
     write_field ~ref:arg_payload pair_field other_pair
     @@> write_field ~ref:other_payload pair_field arg_pair
+    @@> (if has_node_storage map_t then swap_field iterators_field else ret ())
     @@> forget_key_membership_dsl map
     @@> forget_key_membership_dsl other_map
+    @@> update_size_dsl ~inserted:false map
+    @@> update_size_dsl ~inserted:false other_map
     @@> Option.value_map witnesses ~default:(ret ())
           ~f:(fun (key, present, other_key, other_present) ->
             store_field ~ref:arg_payload lookup_key_field other_key
@@ -4560,12 +4934,123 @@ module GenericMapCollection = struct
             @@> store_field ~ref:other_payload lookup_present_field present )
 
 
+  let iterator_field_dsl it field =
+    let open PulseModelsDSL.Syntax in
+    exec_pure_operation (fun astate -> Memory.find_edge_opt (fst it) (FieldAccess field) astate)
+
+
+  (* An iterator of node storage issued before the table was last resized, reported on the iterator
+     itself with the resize that invalidated it. *)
+  let check_iterator_token_dsl it =
+    let open PulseModelsDSL.Syntax in
+    let* token = iterator_field_dsl it iterators_field in
+    match token with
+    | None ->
+        ret ()
+    | Some (token, _) ->
+        let* {path; location} = get_data in
+        exec_partial_command (fun astate ->
+            match
+              AddressAttributes.find_opt `Post token astate |> Option.bind ~f:Attributes.get_invalid
+            with
+            | None ->
+                Sat (Ok astate)
+            | Some (invalidation, trace) ->
+                AddressAttributes.add_one (fst it) (Attribute.Invalid (invalidation, trace)) astate
+                |> PulseOperations.check_addr_access path NoAccess location it
+                |> fun result -> Sat result )
+
+
   let iterator_star desc it =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
-    let* pair = load it in
-    assign_ret pair
+    let* () = check_iterator_token_dsl it in
+    let* position = iterator_field_dsl it position_field in
+    let* () =
+      match position with
+      | None ->
+          ret ()
+      | Some position ->
+          let* {location} = get_data in
+          exec_partial_command (fun astate ->
+              Sat (GenericArrayBackedCollection.Iterator.check_not_end location position astate) )
+    in
+    let* entry = load it in
+    assign_ret entry
+
+
+  (* What a comparison these models do not decide is: the configured model of the operator, such as
+     a skip pattern, or else the call itself, to its body or as an unknown call. *)
+  let configured_models = lazy (ProcnameDispatcher.Call.make_dispatcher Basic.matchers)
+
+  let call_as_unmodelled (lhs : _ FuncArg.t) (rhs : _ FuncArg.t) : model =
+   fun ( {analysis_data= {tenv} as analysis_data; path; location; callee_procname; ret; call_flags}
+         as model_data ) astate non_disj ->
+    let args = List.map [lhs; rhs] ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
+    match (Lazy.force configured_models) (tenv, callee_procname) callee_procname args with
+    | Some model ->
+        model model_data astate non_disj
+    | None ->
+        let formals_opt =
+          IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
+        in
+        let actuals = [(lhs.arg_payload, lhs.typ); (rhs.arg_payload, rhs.typ)] in
+        let astates, non_disj, _, _ =
+          PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+            ~formals_opt ResolvedCall call_flags astate non_disj
+        in
+        (astates, non_disj)
+
+
+  (* the position of an iterator to an entry, made the first time it is compared with [end()] *)
+  let position_dsl it =
+    let open PulseModelsDSL.Syntax in
+    let* position = iterator_field_dsl it position_field in
+    match position with
+    | Some _ ->
+        ret position
+    | None ->
+        let* entry =
+          exec_pure_operation (fun astate -> Memory.find_edge_opt (fst it) Dereference astate)
+        in
+        if Option.is_none entry then ret None
+        else
+          let* position = fresh () in
+          write_field ~ref:it position_field position @@> ret (Some position)
+
+
+  (* Only a comparison with the past-the-end value is decided here, on the iterators' own
+     positions. A stale iterator of node storage is invalid to compare. *)
+  let iterator_compare comparison desc (lhs : _ FuncArg.t) (rhs : _ FuncArg.t) =
+    let open PulseModelsDSL.Syntax in
+    start_named_model desc
+    @@ fun () ->
+    let* () = check_iterator_token_dsl lhs.arg_payload in
+    let* () = check_iterator_token_dsl rhs.arg_payload in
+    let* with_end =
+      let* lhs_position = iterator_field_dsl lhs.arg_payload position_field in
+      let* rhs_position = iterator_field_dsl rhs.arg_payload position_field in
+      exec_pure_operation (fun astate ->
+          List.exists [lhs_position; rhs_position] ~f:(fun position ->
+              Option.exists position ~f:(fun (position, _) ->
+                  AddressAttributes.is_end_of_collection position astate ) ) )
+    in
+    let* positions =
+      if with_end then
+        let* lhs_position = position_dsl lhs.arg_payload in
+        let* rhs_position = position_dsl rhs.arg_payload in
+        ret (Option.both lhs_position rhs_position)
+      else ret None
+    in
+    match positions with
+    | Some ((lhs_position, _), (rhs_position, _)) ->
+        lift_to_monad
+          (lift_model
+             (GenericArrayBackedCollection.Iterator.compare_values comparison ~desc lhs_position
+                rhs_position ) )
+    | None ->
+        lift_to_monad (call_as_unmodelled lhs rhs)
 
 
   let iterator_copy desc it other =
@@ -4573,7 +5058,19 @@ module GenericMapCollection = struct
     start_named_model desc
     @@ fun () ->
     let* pair = load other in
-    store ~ref:it pair
+    (* the copy names what the source names; a stale field of the target must not survive *)
+    let copy_field field =
+      let* source = iterator_field_dsl other field in
+      let* target = iterator_field_dsl it field in
+      match (source, target) with
+      | Some value, _ ->
+          write_field ~ref:it field value
+      | None, Some _ ->
+          fresh () >>= write_field ~ref:it field
+      | None, None ->
+          ret ()
+    in
+    store ~ref:it pair @@> copy_field position_field @@> copy_field iterators_field
     @@> lift_to_monad (lift_model (ForwardIterator.copy_position ~src:other ~dst:it))
 end
 
@@ -5210,6 +5707,10 @@ let map_matchers =
   let open ProcnameDispatcher.Call in
   let value_it_matcher = -"folly" <>:: "f14" <>:: "detail" <>:: "ValueContainerIterator" in
   let vector_it_matcher = -"folly" <>:: "f14" <>:: "detail" <>:: "VectorContainerIterator" in
+  let node_it_matcher = -"folly" <>:: "f14" <>:: "detail" <>:: "NodeContainerIterator" in
+  let f14_iterators =
+    ["ValueContainerIterator"; "VectorContainerIterator"; "NodeContainerIterator"]
+  in
   let basic_string_matchers =
     let char_ptr_typ = Typ.mk (Tptr (Typ.mk (Tint IChar), Pk_pointer)) in
     let view_method method_name =
@@ -5292,7 +5793,8 @@ let map_matchers =
     List.concat_map
       [ ("F14ValueMap", Invalidation.FollyF14Value, [value_it_matcher])
       ; ("F14VectorMap", Invalidation.FollyF14Vector, [vector_it_matcher])
-      ; ("F14FastMap", Invalidation.FollyF14Fast, [value_it_matcher; vector_it_matcher]) ]
+      ; ("F14FastMap", Invalidation.FollyF14Fast, [value_it_matcher; vector_it_matcher])
+      ; ("F14NodeMap", Invalidation.FollyF14Node, [node_it_matcher]) ]
       ~f:(fun (map_s, map_t, it_matchers) ->
         [ -"folly" <>:: map_s &:: map_s
           $ capt_arg_of_typ (-"folly" <>:: map_s)
@@ -5303,7 +5805,7 @@ let map_matchers =
           $--> GenericMapCollection.destructor map_t map_s
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "operator="
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+...$--> GenericMapCollection.invalidate_references map_t OperatorEqual
+          $+ capt_arg $+...$--> GenericMapCollection.assign map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "clear"
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $--> GenericMapCollection.invalidate_references map_t Clear
@@ -5319,30 +5821,42 @@ let map_matchers =
                       (Format.asprintf "folly::%s::at" map_s)
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "emplace_hint"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $++$--> GenericMapCollection.emplace_hint "folly::F14FastMap::emplace_hint" map_t
-                    EmplaceHint
+          $++$--> GenericMapCollection.emplace_hint map_t EmplaceHint
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "emplace"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $++$--> GenericMapCollection.emplace "folly::F14FastMap::emplace" map_t Emplace
+          $++$--> GenericMapCollection.emplace map_t Emplace
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "try_emplace_token"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $++$--> GenericMapCollection.emplace "folly::F14FastMap::try_emplace_token" map_t
-                    TryEmplaceToken
+          $++$--> GenericMapCollection.emplace map_t TryEmplaceToken
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "operator[]"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
-          $+...$--> GenericMapCollection.operator_bracket "folly::F14FastMap::operator[]" map_t
+          $+...$--> GenericMapCollection.operator_bracket map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "find"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload $+ capt_arg_payload $--> GenericMapCollection.find map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "begin"
-          <>$ capt_arg_payload_of_typ (-"folly" <>:: map_s)
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
-          $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::begin" map_s)
+          $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::begin" map_s) map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "cbegin"
-          <>$ capt_arg_payload_of_typ (-"folly" <>:: map_s)
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
-          $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::cbegin" map_s)
+          $--> GenericMapCollection.return_it (Format.asprintf "folly::%s::cbegin" map_s) map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "end"
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
+          $+ capt_arg_payload
+          $--> GenericMapCollection.end_ (Format.asprintf "folly::%s::end" map_s) map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "cend"
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
+          $+ capt_arg_payload
+          $--> GenericMapCollection.end_ (Format.asprintf "folly::%s::cend" map_s) map_t
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "size"
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
+          $--> GenericMapCollection.size (Format.asprintf "folly::%s::size" map_s)
+        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "empty"
+          <>$ capt_arg_of_typ (-"folly" <>:: map_s)
+          $--> GenericMapCollection.empty (Format.asprintf "folly::%s::empty" map_s)
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "contains"
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ capt_arg_payload
@@ -5361,30 +5875,35 @@ let map_matchers =
               2. Three arguments with the first being a token: non-hinted case.
               3. Else: hinted case.
           *)
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg $+ any_arg $+ capt_arg
-          $--> GenericMapCollection.insert ~hinted:false map_t InsertOrAssign
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
+          $+ capt_arg $+ capt_arg $+ capt_arg
+          $--> fun map key obj ret ->
+          GenericMapCollection.insert ~hinted:false map_t InsertOrAssign map [key; obj; ret] )
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg_of_typ (-"folly" <>:: "F14HashToken")
-          $+ any_arg $+ any_arg $+ capt_arg
-          $--> GenericMapCollection.insert ~hinted:false map_t InsertOrAssign
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
+          $+ capt_arg_of_typ (-"folly" <>:: "F14HashToken")
+          $+ capt_arg $+ capt_arg $+ capt_arg
+          $--> fun map token key obj ret ->
+          GenericMapCollection.insert ~hinted:false map_t InsertOrAssign map [token; key; obj; ret]
+          )
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert_or_assign"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg $+ any_arg $+ any_arg $+ capt_arg
-          $--> GenericMapCollection.insert ~hinted:true map_t InsertOrAssign
+          $+ capt_arg $+ capt_arg $+ capt_arg $+ capt_arg
+          $--> fun map hint key obj ret ->
+          GenericMapCollection.insert ~hinted:true map_t InsertOrAssign map [hint; key; obj; ret] )
           (* try_emplace:
               1. First argument is an iterator: hinted case.
               2. Else: non-hinted case.
           *)
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "try_emplace"
+          $ capt_arg_of_typ (-"folly" <>:: map_s)
+          $+ capt_arg_of_typ_exists it_matchers
+          $++$--> fun map hint args ->
+          GenericMapCollection.insert ~hinted:true map_t TryEmplace map (hint :: args) )
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "try_emplace"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg_of_typ_exists it_matchers
-          $++$--> GenericMapCollection.try_emplace ~hinted:true map_t TryEmplace
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "try_emplace"
-          $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $++$--> GenericMapCollection.try_emplace ~hinted:false map_t TryEmplace
+          $++$--> GenericMapCollection.insert ~hinted:false map_t TryEmplace
           (* insert:
               1. One argument and it's std::initializer_list: return void.
               2. Three arguments (including SIL return): return iterator.
@@ -5395,23 +5914,134 @@ let map_matchers =
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ any_arg_of_typ (-"std" &:: "initializer_list")
-          $--> GenericMapCollection.invalidate_references map_t Insert
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
+          $--> GenericMapCollection.insert_unknown_count map_t
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg $+ any_arg $+ capt_arg
-          $--> GenericMapCollection.insert ~hinted:true map_t Insert
-        ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
+          $+ capt_arg $+ capt_arg $+ capt_arg
+          $--> fun map hint value ret ->
+          GenericMapCollection.insert ~hinted:true map_t Insert map [hint; value; ret] )
+        ; ( -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+ any_arg
+          $+ capt_arg
           $+ capt_arg_of_typ (-"std" &:: "pair")
-          $--> GenericMapCollection.insert ~hinted:false map_t Insert
+          $--> fun map value ret ->
+          GenericMapCollection.insert ~hinted:false map_t Insert map [value; ret] )
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "insert"
           $ capt_arg_of_typ (-"folly" <>:: map_s)
           $+ any_arg $+ any_arg
-          $--> GenericMapCollection.invalidate_references map_t Insert ] )
+          $--> GenericMapCollection.insert_unknown_count map_t ] )
+  in
+  (* The sets share the maps' model, with the element itself as the entry cell. *)
+  let folly_set_matchers =
+    let set_method name = -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicSet" &:: name in
+    List.concat_map
+      [ ("F14ValueSet", Invalidation.FollyF14ValueSet, [value_it_matcher])
+      ; ("F14VectorSet", Invalidation.FollyF14VectorSet, [vector_it_matcher])
+      ; ("F14FastSet", Invalidation.FollyF14FastSet, [value_it_matcher; vector_it_matcher])
+      ; ("F14NodeSet", Invalidation.FollyF14NodeSet, [node_it_matcher]) ]
+      ~f:(fun (set_s, set_t, it_matchers) ->
+        let set_typ () = -"folly" <>:: set_s in
+        let desc name = Format.asprintf "folly::%s::%s" set_s name in
+        [ -"folly" <>:: set_s &:: set_s
+          $ capt_arg_of_typ (set_typ ())
+          $++$--> GenericMapCollection.constructor set_t set_s
+        ; -"folly" <>:: set_s
+          &::+ GenericMapCollection.bounded_set_destructor set_s
+          <>$ capt_arg_of_typ (set_typ ())
+          $--> GenericMapCollection.destructor set_t set_s
+        ; set_method "operator="
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg $+...$--> GenericMapCollection.assign set_t
+        ; set_method "clear"
+          <>$ capt_arg_of_typ (set_typ ())
+          $--> GenericMapCollection.invalidate_references set_t Clear
+        ; set_method "rehash"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+...$--> GenericMapCollection.invalidate_references set_t Rehash
+        ; set_method "reserve"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+...$--> GenericMapCollection.invalidate_references set_t Reserve
+        ; set_method "find"
+          $ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload $+ capt_arg_payload $--> GenericMapCollection.find set_t
+        ; set_method "begin"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.return_it (desc "begin") set_t
+        ; set_method "cbegin"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.return_it (desc "cbegin") set_t
+        ; set_method "end"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.end_ (desc "end") set_t
+        ; set_method "cend"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.end_ (desc "cend") set_t
+        ; set_method "size"
+          <>$ capt_arg_of_typ (set_typ ())
+          $--> GenericMapCollection.size (desc "size")
+        ; set_method "empty"
+          <>$ capt_arg_of_typ (set_typ ())
+          $--> GenericMapCollection.empty (desc "empty")
+        ; set_method "contains"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.update_last ~desc:(desc "contains")
+        ; set_method "count"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_payload
+          $--> GenericMapCollection.update_last ~desc:(desc "count")
+        ; -"folly" <>:: set_s &:: "swap"
+          <>$ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_of_typ (set_typ ())
+          $--> GenericMapCollection.swap set_t
+        ; set_method "emplace_hint"
+          $ capt_arg_of_typ (set_typ ())
+          $++$--> GenericMapCollection.emplace_hint set_t EmplaceHint
+        ; set_method "emplace"
+          $ capt_arg_of_typ (set_typ ())
+          $++$--> GenericMapCollection.emplace set_t Emplace
+          (* insert: an initializer list; a hint, a value and the returned iterator; a value and
+             the returned pair; a range *)
+        ; set_method "insert"
+          $ capt_arg_of_typ (set_typ ())
+          $+ any_arg_of_typ (-"std" &:: "initializer_list")
+          $--> GenericMapCollection.insert_unknown_count set_t
+        ; ( set_method "insert"
+          $ capt_arg_of_typ (set_typ ())
+          $+ capt_arg_of_typ_exists it_matchers
+          $+ capt_arg $+ capt_arg
+          $--> fun set hint value ret ->
+          GenericMapCollection.insert ~hinted:true set_t Insert set [hint; value; ret] )
+        ; ( set_method "insert"
+          $ capt_arg_of_typ (set_typ ())
+          $+ capt_arg
+          $+ capt_arg_of_typ (-"std" &:: "pair")
+          $--> fun set value ret ->
+          GenericMapCollection.insert ~hinted:false set_t Insert set [value; ret] )
+        ; set_method "insert"
+          $ capt_arg_of_typ (set_typ ())
+          $+ any_arg $+ any_arg
+          $--> GenericMapCollection.insert_unknown_count set_t ] )
+  in
+  let folly_iterator_comparison_matchers =
+    let iterator_typs =
+      List.map f14_iterators ~f:(fun it -> -"folly" <>:: "f14" <>:: "detail" <>:: it)
+    in
+    [ -"folly" <>:: "f14" <>:: "detail" &:: "operator=="
+      $ capt_arg_of_typ_exists iterator_typs
+      $+ capt_arg_of_typ_exists iterator_typs
+      $--> GenericMapCollection.iterator_compare `Equal "folly::f14::detail::operator=="
+    ; -"folly" <>:: "f14" <>:: "detail" &:: "operator!="
+      $ capt_arg_of_typ_exists iterator_typs
+      $+ capt_arg_of_typ_exists iterator_typs
+      $--> GenericMapCollection.iterator_compare `NotEqual "folly::f14::detail::operator!=" ]
   in
   let folly_iterator_matchers =
-    List.concat_map ["ValueContainerIterator"; "VectorContainerIterator"] ~f:(fun it ->
+    List.concat_map f14_iterators ~f:(fun it ->
         let copy_method method_name (_, procname) name =
           String.equal name method_name && ForwardIterator.is_copy_method procname
         in
@@ -5449,8 +6079,8 @@ let map_matchers =
       $+ any_arg_of_typ (-"folly" &:: "coro" &:: "co_error")
       $+ any_arg $--> folly_co_yield_co_error ]
   in
-  basic_string_matchers @ folly_matchers @ folly_iterator_matchers
-  @ folly_concurrent_hash_map_matchers @ folly_coro
+  basic_string_matchers @ folly_matchers @ folly_set_matchers @ folly_iterator_matchers
+  @ folly_iterator_comparison_matchers @ folly_concurrent_hash_map_matchers @ folly_coro
 
 
 let thrift_matchers =

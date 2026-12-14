@@ -189,7 +189,16 @@ let pp_std_container_function f = function
       F.fprintf f "push_front"
 
 
-type map_type = FollyF14Value | FollyF14Vector | FollyF14Fast
+(* new constructors go last so that the ones above keep their serialised form *)
+type map_type =
+  | FollyF14Value
+  | FollyF14Vector
+  | FollyF14Fast
+  | FollyF14Node
+  | FollyF14ValueSet
+  | FollyF14VectorSet
+  | FollyF14FastSet
+  | FollyF14NodeSet
 [@@deriving compare, equal, yojson_of]
 
 type map_function =
@@ -214,6 +223,16 @@ let pp_map_type f = function
       F.fprintf f "folly::F14VectorMap"
   | FollyF14Fast ->
       F.fprintf f "folly::F14FastMap"
+  | FollyF14Node ->
+      F.fprintf f "folly::F14NodeMap"
+  | FollyF14ValueSet ->
+      F.fprintf f "folly::F14ValueSet"
+  | FollyF14VectorSet ->
+      F.fprintf f "folly::F14VectorSet"
+  | FollyF14FastSet ->
+      F.fprintf f "folly::F14FastSet"
+  | FollyF14NodeSet ->
+      F.fprintf f "folly::F14NodeSet"
 
 
 let pp_map_function f = function
