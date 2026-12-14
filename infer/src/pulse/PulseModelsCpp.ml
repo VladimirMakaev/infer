@@ -719,7 +719,10 @@ module BasicStringView = struct
     start_named_model desc
     @@ fun () ->
     let* zero = int 0 in
-    write_field ~ref:this_hist ModeledField.string_length zero @@> store_data this_hist zero
+    (* [data()] of a default view is [nullptr]: a dereference of it is reported only if the value's
+       history records a null constant, so the pointer comes from [null], not [int 0] *)
+    let* data = null in
+    write_field ~ref:this_hist ModeledField.string_length zero @@> store_data this_hist data
 
 
   let constructor_from_char_ptr ~desc this_hist ptr_hist : model =
