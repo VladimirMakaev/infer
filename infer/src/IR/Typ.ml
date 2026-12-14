@@ -884,6 +884,40 @@ let is_pointer_to_unique_pointer = make_cpp_class_matcher ~non_ptr:false ["std::
 
 let is_shared_pointer = make_cpp_class_matcher ~ptr:false shared_pointer_qual_names
 
+(* a class of the C++ standard library named [expected], under any inline namespace *)
+let is_std_class_named expected name =
+  String.is_prefix (QualifiedCppName.to_qual_string name) ~prefix:"std::"
+  && Option.exists (QualifiedCppName.extract_last name) ~f:(fun (last, _) ->
+      String.equal (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst) expected )
+
+
+let is_std_allocator = function
+  | {desc= Tstruct (CppClass {name})} ->
+      is_std_class_named "allocator" name
+  | _ ->
+      false
+
+
+let is_std_string typ =
+  let is_char typ = equal typ (mk (Tint IChar)) in
+  let char_template expected = function
+    | {desc= Tstruct (CppClass {name; template_spec_info= Template {args= [TType char]}})} ->
+        is_char char && is_std_class_named expected name
+    | _ ->
+        false
+  in
+  match typ.desc with
+  | Tstruct
+      (CppClass {name; template_spec_info= Template {args= [TType char; TType traits; TType alloc]}})
+    ->
+      is_std_class_named "basic_string" name
+      && is_char char
+      && char_template "char_traits" traits
+      && char_template "allocator" alloc
+  | _ ->
+      false
+
+
 let is_folly_coro = make_cpp_class_matcher ~prefix:true ["folly::coro"]
 
 let thrift_field_refs =

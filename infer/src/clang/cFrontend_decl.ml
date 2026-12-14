@@ -513,6 +513,84 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         ()
 
 
+  (* An implicit copy or move constructor has a body only where the translation unit odr-uses it.
+     When only untranslated library code uses it, as a vector does when it constructs an element,
+     no translated call reaches it, and a class declared in another header keeps it declared
+     only. *)
+  let is_used_implicit_copy_or_move_ctor (dec : Clang_ast_t.decl) =
+    match dec with
+    | CXXConstructorDecl (di, _, _, fdi, mdi) ->
+        (mdi.xmdi_is_copy_constructor || mdi.xmdi_is_move_constructor)
+        && di.di_is_implicit && di.di_is_used && (not fdi.fdi_is_deleted)
+        && Option.is_some fdi.fdi_body
+    | _ ->
+        false
+
+
+  (* Whether [members] declare a constructor template. The type environment lists no
+     constructor-template specializations, so the element models would run the implicit copy or
+     move constructor even for an argument, such as a mutable lvalue, that the template matches
+     better. *)
+  let declares_constructor_template (members : Clang_ast_t.decl list) =
+    let open Clang_ast_t in
+    let constructor_names =
+      List.filter_map members ~f:(function
+        | CXXConstructorDecl (_, {ni_name}, _, _, _) ->
+            Some ni_name
+        | _ ->
+            None )
+    in
+    List.exists members ~f:(function
+      | FunctionTemplateDecl (_, {ni_name}, {tdi_specializations}) ->
+          List.mem constructor_names ni_name ~equal:String.equal
+          || List.exists tdi_specializations ~f:(function
+            | CXXConstructorDecl _ ->
+                true
+            | _ ->
+                false )
+      | _ ->
+          false )
+
+
+  (* The members of the element class of a [std::vector] specialization with the standard
+     allocator, when the vector element models can run its copy and move constructors: the class
+     is not a union, not trivially copyable, has no bases, declares no constructor template, and
+     its fields are arithmetic or [std::string] ([Typ.is_std_string]), the shape
+     [PulseModelsCpp.Vector.construct_element_in_place] accepts. The constructors of such a class
+     only copy or move scalars and strings. *)
+  let vector_element_members tenv (spec : Clang_ast_t.decl) =
+    let open Clang_ast_t in
+    let sil_type qual_type = CType_decl.qual_type_to_sil_type tenv qual_type in
+    let is_element_field (field : decl) =
+      match field with
+      | FieldDecl (_, _, qual_type, _) -> (
+          let typ = sil_type qual_type in
+          match typ.Typ.desc with Typ.Tint _ | Typ.Tfloat _ -> true | _ -> Typ.is_std_string typ )
+      | _ ->
+          false
+    in
+    match spec with
+    | ClassTemplateSpecializationDecl
+        (_, _, _, _, _, _, _, _, _, _, {tsi_specialization_args= `Type element :: `Type alloc :: _})
+      when Typ.is_std_allocator (sil_type alloc) -> (
+      match CAst_utils.get_decl_from_typ_ptr element.qt_type_ptr with
+      | Some
+          ( ( CXXRecordDecl (_, _, _, members, _, tag_kind, _, xrdi)
+            | ClassTemplateSpecializationDecl (_, _, _, members, _, tag_kind, _, xrdi, _, _, _) ) as
+            record )
+        when (match tag_kind with `TTK_Union -> false | _ -> true)
+             && (not xrdi.xrdi_is_trivially_copyable)
+             && List.is_empty xrdi.xrdi_bases
+             && List.is_empty xrdi.xrdi_transitive_vbases
+             && (not (declares_constructor_template members))
+             && List.for_all (CAst_utils.get_record_fields record) ~f:is_element_field ->
+          members
+      | _ ->
+          [] )
+    | _ ->
+        []
+
+
   (* Translate one global declaration *)
   let rec translate_one_declaration trans_unit_ctx tenv cfg decl_trans_context dec =
     let open Clang_ast_t in
@@ -630,4 +708,82 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         List.iter ~f:translate decl_list
     | _ ->
         ()
+
+
+  (* After the traversal, when everything the unit translates, and everything that pulled in on
+     demand, is in [cfg]: for each [std::vector] specialization whose [push_back] or [emplace_back]
+     translated code calls, define the still-undefined implicit copy and move constructors that
+     the element models run ([vector_element_members]), where on-demand translation is allowed.
+     Running last leaves every earlier translation as it was. *)
+  let translate_vector_element_ctors trans_unit_ctx tenv cfg decls =
+    let open Clang_ast_t in
+    let is_insertion method_name =
+      let name =
+        String.lsplit2 method_name ~on:'<' |> Option.value_map ~default:method_name ~f:fst
+      in
+      String.equal name "push_back" || String.equal name "emplace_back"
+    in
+    let constructing_vectors =
+      Procname.Hash.fold
+        (fun _ proc_desc names ->
+          Procdesc.fold_instrs proc_desc ~init:names ~f:(fun names _ instr ->
+              match instr with
+              | Sil.Call
+                  ( _
+                  , Exp.Const
+                      (Const.Cfun
+                         (Procname.ObjC_Cpp
+                            { Procname.ObjC_Cpp.class_name
+                            ; kind= Procname.ObjC_Cpp.CPPMethod _
+                            ; method_name
+                            ; _ } ) )
+                  , _
+                  , _
+                  , _ )
+                when is_insertion method_name ->
+                  Typ.Name.Set.add class_name names
+              | _ ->
+                  names ) )
+        cfg Typ.Name.Set.empty
+    in
+    let is_std_vector named_decl_info =
+      String.equal
+        (QualifiedCppName.to_qual_string (CAst_utils.get_qualified_name named_decl_info))
+        "std::vector"
+    in
+    (* Look the specialization up among the types translated so far rather than computing its
+       name, which would translate the template arguments of every specialization, used or not. *)
+    let is_constructing (spec : decl) =
+      match spec with
+      | ClassTemplateSpecializationDecl (_, _, type_ptr, _, _, _, _, _, _, _, _) -> (
+        match Clang_ast_extend.TypePointerMap.find_opt type_ptr !CFrontend_config.sil_types_map with
+        | Some (Typ.Tstruct name) ->
+            Typ.Name.Set.mem name constructing_vectors
+        | _ ->
+            false )
+      | _ ->
+          false
+    in
+    let translate_ctor member =
+      if
+        is_used_implicit_copy_or_move_ctor member
+        && should_translate_decl trans_unit_ctx member `Translation
+      then
+        let procname = CType_decl.CProcname.from_decl ~tenv member in
+        if not (Option.exists (Procname.Hash.find_opt cfg procname) ~f:Procdesc.is_defined) then
+          translate_one_declaration trans_unit_ctx tenv cfg `Translation member
+    in
+    let rec visit (dec : decl) =
+      match dec with
+      | NamespaceDecl (_, _, decl_list, _, _) | LinkageSpecDecl (_, decl_list, _) ->
+          List.iter decl_list ~f:visit
+      | ClassTemplateDecl (_, named_decl_info, {tdi_specializations})
+        when is_std_vector named_decl_info ->
+          List.iter tdi_specializations ~f:(fun spec ->
+              if is_constructing spec then
+                List.iter (vector_element_members tenv spec) ~f:translate_ctor )
+      | _ ->
+          ()
+    in
+    if not (Typ.Name.Set.is_empty constructing_vectors) then List.iter decls ~f:visit
 end

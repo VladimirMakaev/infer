@@ -1658,12 +1658,9 @@ module Vector = struct
   let has_standard_allocator callee =
     let open ProcnameDispatcher.TypName in
     let vector = make_dispatcher [-"std" &:: "vector" &::.*--> ()] in
-    let allocator = make_dispatcher [-"std" &:: "allocator" &::.*--> ()] in
     match Procname.get_class_type_name callee with
-    | Some
-        ( CppClass {template_spec_info= Template {args= TType _ :: TType {desc= Tstruct alloc} :: _}}
-          as name ) ->
-        Option.is_some (vector () name) && Option.is_some (allocator () alloc)
+    | Some (CppClass {template_spec_info= Template {args= TType _ :: TType alloc :: _}} as name) ->
+        Option.is_some (vector () name) && Typ.is_std_allocator alloc
     | _ ->
         false
 
@@ -2893,6 +2890,47 @@ module Vector = struct
       astate
 
 
+  (* Whether nothing but this procedure can change [source] before the element is constructed from
+     it. Growth allocates the new buffer first (libc++ and libstdc++ alike), and a replaceable
+     global [operator new] can write any memory the world outside this procedure reaches: from a
+     global, from a pointer or reference formal, or through an unknown callee. So [source] must be
+     a local object (a local or by-value formal variable, or a field of one) none of whose cells is
+     reachable from outside or was handed to an unknown callee. *)
+  let is_unshared_local_object proc_desc astate (source : AbstractValue.t) =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let reaches_outside (var : Var.t) =
+      match var with
+      | ProgramVar pvar ->
+          Pvar.is_global pvar
+          || List.exists (Procdesc.get_pvar_formals proc_desc) ~f:(fun (formal, typ) ->
+              Pvar.equal pvar formal && Typ.is_pointer typ )
+      | LogicalVar _ ->
+          false
+    in
+    let outside, locals =
+      AbductiveDomain.Stack.fold
+        (fun var origin (outside, locals) ->
+          let address = ValueOrigin.value origin in
+          if reaches_outside var then (address :: outside, locals) else (outside, address :: locals) )
+        astate ([], [])
+    in
+    let reachable ?edge_filter addresses =
+      AbductiveDomain.reachable_addresses_from ?edge_filter (Stdlib.List.to_seq addresses) astate
+        `Post
+      |> AbstractValue.Set.map get_repr
+    in
+    let cells = reachable ~edge_filter:(function Access.FieldAccess _ -> true | _ -> false) in
+    let source = get_repr source in
+    AbstractValue.Set.mem source (cells locals)
+    &&
+    let from_outside = reachable outside in
+    AbstractValue.Set.for_all
+      (fun cell ->
+        (not (AbstractValue.Set.mem cell from_outside))
+        && not (AddressAttributes.has_unknown_effect cell astate) )
+      (cells [source])
+
+
   (* Build the new element by running its real C++ constructor on a fresh cell and hanging that
      cell off the array, instead of storing an argument as if it were already the element.
      [read_pushed_value] ties an argument to the new element only when both are scalars -- its own
@@ -2903,7 +2941,8 @@ module Vector = struct
      (none is a default construction). *)
   let construct_element_in_place vector (args : _ FuncArg.t list) ~vector_f ~desc ~ret ~fallback :
       model =
-   fun ({path; location; callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
+   fun ({path; location; callee_procname; analysis_data= {tenv; proc_desc}} as model_data) astate
+       non_disj ->
     match element_type callee_procname with
     | Some ({desc= Tstruct class_name} as typ) when not (Tenv.is_trivially_copyable tenv typ) ->
         let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
@@ -2974,34 +3013,10 @@ module Vector = struct
              existing scalar fallback deliberately does not execute. *)
           has_standard_allocator callee_procname
           &&
-          let standard_name expected name =
-            String.is_prefix (QualifiedCppName.to_qual_string name) ~prefix:"std::"
-            && Option.exists (QualifiedCppName.extract_last name) ~f:(fun (last, _) ->
-                String.equal
-                  (String.lsplit2 last ~on:'<' |> Option.value_map ~default:last ~f:fst)
-                  expected )
-          in
-          let char_template expected = function
-            | { Typ.desc=
-                  Tstruct (CppClass {name; template_spec_info= Template {args= [TType char]}}) } ->
-                Typ.equal char StdTyp.char && standard_name expected name
-            | _ ->
-                false
-          in
+          (* the clang frontend defines these constructors for the same element classes
+             ([CFrontend_decl.vector_element_members]) *)
           let supported_field ({Struct.typ} : Struct.field) =
-            match typ.Typ.desc with
-            | Tint _ | Tfloat _ ->
-                true
-            | Tstruct
-                (CppClass
-                   { name
-                   ; template_spec_info= Template {args= [TType char; TType traits; TType alloc]} }
-                  ) ->
-                standard_name "basic_string" name && Typ.equal char StdTyp.char
-                && char_template "char_traits" traits
-                && char_template "allocator" alloc
-            | _ ->
-                false
+            match typ.Typ.desc with Tint _ | Tfloat _ -> true | _ -> Typ.is_std_string typ
           in
           Option.exists constructor ~f:(fun constructor ->
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
@@ -3009,6 +3024,8 @@ module Vector = struct
                   && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
+          && List.for_all args ~f:(fun (arg : _ FuncArg.t) ->
+              is_unshared_local_object proc_desc astate (fst arg.FuncArg.arg_payload) )
         in
         if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then

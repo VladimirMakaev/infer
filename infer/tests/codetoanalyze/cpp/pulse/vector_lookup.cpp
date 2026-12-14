@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "vector_lookup_records.h"
+
 namespace vector_lookup {
 struct Record {
   std::string key;
@@ -407,6 +409,218 @@ void foreign_allocator_changes_string_bad() {
   ForeignString b("a string long enough to require an allocation rather than small string storage");
   touched_other_string = nullptr;
   if (a != expected) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The element classes of vector_lookup_records.h are declared in a header other than this file's
+// own: their implicit copy and move constructors are defined even though only the vector uses
+// them.
+HeaderRecord* lookup_header(std::vector<HeaderRecord>& records, const std::string& key) {
+  auto it = std::find_if(records.begin(), records.end(),
+                         [&key](HeaderRecord& record) { return record.key == key; });
+  return it == records.end() ? nullptr : &*it;
+}
+
+void header_registered_ok() {
+  std::vector<HeaderRecord> records;
+  records.push_back(HeaderRecord("first"));
+  lookup_header(records, "first")->value = 1;
+}
+
+void header_copied_registered_ok() {
+  std::vector<HeaderRecord> records;
+  HeaderRecord record("first");
+  records.push_back(record);
+  lookup_header(records, "first")->value = 1;
+}
+
+void header_different_key_bad() {
+  std::vector<HeaderRecord> records;
+  records.push_back(HeaderRecord("other"));
+  lookup_header(records, "first")->value = 1;
+}
+
+using StringRecord = HeaderTemplateRecord<std::string>;
+
+StringRecord* lookup_header_template(std::vector<StringRecord>& records,
+                                     const std::string& key) {
+  auto it = std::find_if(records.begin(), records.end(),
+                         [&key](StringRecord& record) { return record.key == key; });
+  return it == records.end() ? nullptr : &*it;
+}
+
+void header_template_registered_ok() {
+  std::vector<StringRecord> records;
+  records.push_back(StringRecord("first"));
+  lookup_header_template(records, "first")->value = 1;
+}
+
+void header_template_different_key_bad() {
+  std::vector<StringRecord> records;
+  records.push_back(StringRecord("other"));
+  lookup_header_template(records, "first")->value = 1;
+}
+
+// a class template nested in a class: the vector names its specialization
+using NestedRecord = HeaderOuter::Inner<std::string>;
+
+NestedRecord* lookup_header_nested(std::vector<NestedRecord>& records, const std::string& key) {
+  auto it = std::find_if(records.begin(), records.end(),
+                         [&key](NestedRecord& record) { return record.key == key; });
+  return it == records.end() ? nullptr : &*it;
+}
+
+void header_nested_registered_ok() {
+  std::vector<NestedRecord> records;
+  records.push_back(NestedRecord("first"));
+  lookup_header_nested(records, "first")->value = 1;
+}
+
+void header_nested_different_key_bad() {
+  std::vector<NestedRecord> records;
+  records.push_back(NestedRecord("other"));
+  lookup_header_nested(records, "first")->value = 1;
+}
+
+// The constructor template copies the mutable lvalue and marks the copy. The class declares a
+// constructor template, so its implicit constructors stay undefined and the element models do not
+// run the copy constructor instead.
+void header_forwarding_mutable_copy_bad() {
+  std::vector<HeaderForwardingRecord> records;
+  HeaderForwardingRecord record(std::string("first"));
+  records.emplace_back(record);
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The implicit copy constructor copies a const lvalue, but the element models fall back for any
+// class that declares a constructor template.
+void FP_header_forwarding_const_copy_ok() {
+  std::vector<HeaderForwardingRecord> records;
+  const HeaderForwardingRecord record(std::string("first"));
+  records.push_back(record);
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// The copy of HeaderMemberRecord runs CountedMember's handwritten copy constructor and its default
+// argument, which no element model runs: the copy is left undefined and the default argument's
+// global, whose null dereference is unreachable, is not reported.
+int member_default_argument_ok() {
+  std::vector<HeaderMemberRecord> records;
+  HeaderMemberRecord record(1);
+  records.push_back(record);
+  return records.front().member.value;
+}
+
+// a reachable null dereference in the initializer of a header global is reported
+int read_initialized_from_null() { return initialized_from_null_bad; }
+
+// std::pair declares its copy and move constructors defaulted, not implicit: they stay undefined
+// and the element models fall back
+using Entry = std::pair<std::string, int>;
+
+int* lookup_entry(std::vector<Entry>& entries, const std::string& key) {
+  auto it = std::find_if(entries.begin(), entries.end(),
+                         [&key](Entry& entry) { return entry.first == key; });
+  return it == entries.end() ? nullptr : &it->second;
+}
+
+void FP_pair_registered_ok() {
+  std::vector<Entry> entries;
+  entries.push_back(Entry(std::string("first"), 0));
+  *lookup_entry(entries, "first") = 1;
+}
+
+// Growth allocates the new buffer before it constructs the element from the source, and a
+// replaceable global operator new may write whatever memory outside the procedure reaches: here
+// one could set *on_allocate to 7 before the copy. The element models copy only a source that no
+// global, pointer formal or unknown callee reaches.
+int* on_allocate = nullptr;
+
+void header_scalar_copied_ok() {
+  HeaderScalarRecord arg(3);
+  std::vector<HeaderScalarRecord> records;
+  records.push_back(arg);
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void header_scalar_copied_bad() {
+  HeaderScalarRecord arg(3);
+  std::vector<HeaderScalarRecord> records;
+  records.push_back(arg);
+  if (records.back().value == 3) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void header_allocation_push_bad() {
+  HeaderScalarRecord arg(3);
+  std::vector<HeaderScalarRecord> records;
+  on_allocate = &arg.value;
+  records.push_back(arg);
+  on_allocate = nullptr;
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void header_allocation_emplace_bad() {
+  HeaderScalarRecord arg(3);
+  std::vector<HeaderScalarRecord> records;
+  on_allocate = &arg.value;
+  records.emplace_back(arg);
+  on_allocate = nullptr;
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void header_allocation_string_record_bad() {
+  HeaderRecord arg("first");
+  arg.value = 3;
+  std::vector<HeaderRecord> records;
+  on_allocate = &arg.value;
+  records.push_back(arg);
+  on_allocate = nullptr;
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+// a caller may have published the address of the parameter
+void header_allocation_parameter_bad(const HeaderScalarRecord& arg) {
+  std::vector<HeaderScalarRecord> records;
+  records.push_back(arg);
+  if (records.back().value == 7) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void publish_for_allocation(int* field);
+
+// an unknown callee may have published the address of the field
+void header_allocation_published_bad() {
+  HeaderScalarRecord arg(0);
+  publish_for_allocation(&arg.value);
+  arg.value = 3;
+  std::vector<HeaderScalarRecord> records;
+  records.push_back(arg);
+  if (records.back().value == 7) {
     int* p = nullptr;
     *p = 1;
   }

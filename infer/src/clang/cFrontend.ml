@@ -28,6 +28,12 @@ let compute_icfg trans_unit_ctx tenv ast =
       List.iter
         ~f:(CFrontend_declImpl.translate_one_declaration trans_unit_ctx tenv cfg `DeclTraversal)
         decl_list ;
+      (* the pass looks for [std::vector] insertions, which only C++ and Objective-C++ have *)
+      ( match trans_unit_ctx.CFrontend_config.lang with
+      | CFrontend_config.CPP | CFrontend_config.ObjCPP ->
+          CFrontend_declImpl.translate_vector_element_ctors trans_unit_ctx tenv cfg decl_list
+      | CFrontend_config.C | CFrontend_config.ObjC ->
+          () ) ;
       L.(debug Capture Verbose) "@\n Finished creating icfg@\n" ;
       cfg
   | _ ->

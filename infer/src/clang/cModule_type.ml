@@ -45,4 +45,7 @@ module type CFrontend = sig
     -> CFrontend_config.decl_trans_context
     -> Clang_ast_t.decl
     -> unit
+
+  val translate_vector_element_ctors :
+    CFrontend_config.translation_unit_context -> Tenv.t -> Cfg.t -> Clang_ast_t.decl list -> unit
 end

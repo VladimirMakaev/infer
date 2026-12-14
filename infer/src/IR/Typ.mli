@@ -371,6 +371,13 @@ val shared_pointer_matcher : QualifiedCppName.Match.quals_matcher
 
 val is_shared_pointer : t -> bool
 
+val is_std_allocator : t -> bool
+(** [std::allocator<T>] *)
+
+val is_std_string : t -> bool
+(** [std::basic_string<char, std::char_traits<char>, std::allocator<char>>]: the string whose copies
+    and moves the C++ container models construct *)
+
 val is_folly_coro : t -> bool
 
 val thrift_field_refs : string list
