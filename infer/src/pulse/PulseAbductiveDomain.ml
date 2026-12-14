@@ -3123,21 +3123,50 @@ module Summary = struct
 
   let get_global_only_pre_values astate =
     let {BaseDomain.stack; heap} = (astate.pre :> BaseDomain.t) in
+    let fold_edges addr ~init ~f =
+      Option.fold (RawMemory.find_opt addr heap) ~init ~f:(fun acc edges ->
+          RawMemory.Edges.fold edges ~init:acc ~f )
+    in
     let rec reach seen addr =
       if AbstractValue.Set.mem addr seen then seen
       else
-        let seen = AbstractValue.Set.add addr seen in
-        Option.fold (RawMemory.find_opt addr heap) ~init:seen ~f:(fun seen edges ->
-            RawMemory.Edges.fold edges ~init:seen ~f:(fun seen (_access, (addr, _)) ->
-                reach seen addr ) )
+        fold_edges addr ~init:(AbstractValue.Set.add addr seen) ~f:(fun seen (_, (addr, _)) ->
+            reach seen addr )
     in
-    let reachable_from_roots ~global =
+    (* the values below a field of a global object, i.e. the state of objects with static storage,
+       as opposed to the value of a global variable itself *)
+    let rec reach_fields ((seen_top, seen_field) as acc) ~below_field addr =
+      if below_field then
+        if AbstractValue.Set.mem addr seen_field then acc
+        else
+          fold_edges addr
+            ~init:(seen_top, AbstractValue.Set.add addr seen_field)
+            ~f:(fun acc (_, (addr, _)) -> reach_fields acc ~below_field:true addr)
+      else if AbstractValue.Set.mem addr seen_top then acc
+      else
+        fold_edges addr
+          ~init:(AbstractValue.Set.add addr seen_top, seen_field)
+          ~f:(fun acc (access, (addr, _)) ->
+            let below_field =
+              match (access : RawMemory.Access.t) with FieldAccess _ -> true | _ -> false
+            in
+            reach_fields acc ~below_field addr )
+    in
+    let below_global_fields =
       RawStack.fold
-        (fun var vo seen ->
-          if Bool.equal (Var.is_global var) global then reach seen (ValueOrigin.value vo) else seen )
+        (fun var vo acc ->
+          if Var.is_global var then reach_fields acc ~below_field:false (ValueOrigin.value vo)
+          else acc )
+        stack
+        (AbstractValue.Set.empty, AbstractValue.Set.empty)
+      |> snd
+    in
+    let reachable_from_formals =
+      RawStack.fold
+        (fun var vo seen -> if Var.is_global var then seen else reach seen (ValueOrigin.value vo))
         stack AbstractValue.Set.empty
     in
-    AbstractValue.Set.diff (reachable_from_roots ~global:true) (reachable_from_roots ~global:false)
+    AbstractValue.Set.diff below_global_fields reachable_from_formals
 end
 
 module Topl = struct
