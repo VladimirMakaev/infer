@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  *)
 
-(* Infer summary export, format "infer-summary-export" 1.0, specified in
+(* Infer summary export, format "infer-summary-export" 1.2, specified in
    website/docs/summary-export.md; "section N" below refers to it. This file is its schema.
 
    Conventions:
@@ -111,7 +111,23 @@ type signature = {
   ~variadic: bool;
 }
 
-type formal = { name: string; type_ <json name="type">: type_expr }
+type formal = {
+  name: string;
+  ?ref_kind: ref_kind option;
+    (** since 1.2: how the source declares the parameter; absent: unknown *)
+  type_ <json name="type">: type_expr;
+}
+
+type ref_kind = [
+    LvalueRef <json name="lvalue_ref">
+      (** T& and const T& *)
+  | RvalueRef <json name="rvalue_ref">
+      (** T&& *)
+  | Value <json name="value">
+      (** by value, the receiver too; a C++ class object passed by value has a reference type
+          (section 5.2) *)
+  | Other of string
+] <json open_enum>
 
 type indirect_call = {
   callee: path;

@@ -461,6 +461,15 @@ module Cases = struct
         None
 
 
+  let next_ref_kind : J.ref_kind -> J.ref_kind option = function
+    | `LvalueRef ->
+        Some `RvalueRef
+    | `RvalueRef ->
+        Some `Value
+    | `Value | `Other _ ->
+        None
+
+
   let next_int_kind : J.int_kind -> J.int_kind option = function
     | `Char ->
         Some `SChar
@@ -552,6 +561,7 @@ module Cases = struct
     let entry name (values, unknown) = (name, values, unknown) in
     [ entry "language" (e S.string_of_language S.language_of_string `C next_language)
     ; entry "proc_kind" (e S.string_of_proc_kind S.proc_kind_of_string `Constructor next_proc_kind)
+    ; entry "ref_kind" (e S.string_of_ref_kind S.ref_kind_of_string `LvalueRef next_ref_kind)
     ; entry "int_kind" (e S.string_of_int_kind S.int_kind_of_string `Char next_int_kind)
     ; entry "invalidation"
         (e S.string_of_invalidation S.invalidation_of_string `Closed next_invalidation)
@@ -575,6 +585,7 @@ module Cases = struct
   let enum_readers : (string * (string -> string)) list =
     [ ("language", fun s -> S.string_of_language (S.language_of_string s))
     ; ("proc_kind", fun s -> S.string_of_proc_kind (S.proc_kind_of_string s))
+    ; ("ref_kind", fun s -> S.string_of_ref_kind (S.ref_kind_of_string s))
     ; ("int_kind", fun s -> S.string_of_int_kind (S.int_kind_of_string s))
     ; ("invalidation", fun s -> S.string_of_invalidation (S.invalidation_of_string s))
     ; ("nullness", fun s -> S.string_of_nullness (S.nullness_of_string s))
@@ -693,6 +704,10 @@ let%test_module "every union and enum of the schema" =
         "function"
         "instance_method"
         "static_method"
+        -- ref_kind (unknown value reads back as "x_future")
+        "lvalue_ref"
+        "rvalue_ref"
+        "value"
         -- int_kind (unknown value reads back as "x_future")
         "char"
         "signed char"
@@ -764,6 +779,7 @@ let%test_module "every union and enum of the schema" =
         bound: 10 tags
         language: 2 tags
         proc_kind: 5 tags
+        ref_kind: 3 tags
         int_kind: 12 tags
         invalidation: 10 tags
         nullness: 3 tags
@@ -811,7 +827,9 @@ let%test_module "a fully populated document" =
       in
       let v1 = {C.empty_term with v= Some 1} in
       let signature =
-        {J.formals= [{J.name= "x"; type_= int_type}]; ret= int_type; variadic= true}
+        { J.formals= [{J.name= "x"; ref_kind= Some `LvalueRef; type_= int_type}]
+        ; ret= int_type
+        ; variadic= true }
       in
       let call = {J.callee= "g"; location= loc; signature= Some signature} in
       let invalid_access =
@@ -1029,7 +1047,7 @@ let%test_module "int_kind of every Typ.ikind" =
         __int128[4]                (absent)
         int (*)(__int128)          {"desc":{"ptr":{"desc":{"func":{"return":{"desc":{"int":"int"}}}}}}}
         int (*)(int)               {"desc":{"ptr":{"desc":{"func":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}}}}
-        f(int x)                   {"formals":[{"name":"x","type":{"desc":{"int":"int"}}}],"return":{"desc":{"int":"int"}}}
+        f(int x)                   {"formals":[{"name":"x","ref_kind":"value","type":{"desc":{"int":"int"}}}],"return":{"desc":{"int":"int"}}}
         f(__int128 x)              (none: unexported, signature)
         f(unsigned __int128 *p)    (none: unexported, signature) |}]
 
@@ -1165,6 +1183,66 @@ let%test_module "int_kind of every Typ.ikind" =
         return type        x165: absent
         array of pointer x245: depth 495, in the deepest context 512: inside the subset
         pointer x247 by hand: depth 496, in the deepest context: nesting deeper than 512
+        |}]
+  end )
+
+
+let%test_module "ref_kind: a declared reference by its pointer kind, any other formal by value" =
+  ( module struct
+    let%expect_test "the formals of void A::f(A& l, const A& c, A&& r, A v, int n), and x" =
+      let ctx =
+        { C.tenv= None
+        ; formals= []
+        ; ret_type= StdTyp.void
+        ; global_type= (fun _ -> None)
+        ; register_record= Typ.Name.to_string }
+      in
+      let name =
+        Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
+          (QualifiedCppName.of_qual_string "A")
+      in
+      let a = Typ.mk_struct name
+      and const_a = Typ.mk ~quals:(Typ.mk_type_quals ~is_const:true ()) (Tstruct name) in
+      let lref t = Typ.mk_ptr ~ptr_kind:Pk_lvalue_reference t
+      and rref t = Typ.mk_ptr ~ptr_kind:Pk_rvalue_reference t in
+      (* as the clang frontend records them: the class object passed by value [v] has the type of
+         a reference to it and is not among the declared references; [x] is a declared reference
+         whose type is not one *)
+      let attrs =
+        { (ProcAttributes.default
+             (SourceFile.create "ref_kind.cpp")
+             (Procname.from_string_c_fun "f") )
+          with
+          formals=
+            List.map
+              [ ("this", Typ.mk_ptr a)
+              ; ("l", lref a)
+              ; ("c", lref const_a)
+              ; ("r", rref a)
+              ; ("v", lref a)
+              ; ("n", StdTyp.int)
+              ; ("x", StdTyp.int) ]
+              ~f:(fun (n, t) -> (Mangled.from_string n, t, Annot.Item.empty))
+        ; reference_formals= [1; 2; 3; 6]
+        ; ret_type= StdTyp.void }
+      in
+      ( match C.signature ctx attrs with
+      | None ->
+          F.printf "(none)@\n"
+      | Some (signature : J.signature) ->
+          List.iter signature.formals ~f:(fun {J.name; ref_kind; type_} ->
+              F.printf "%-4s %-12s %s@\n" name
+                (Option.value_map ref_kind ~default:"(absent)" ~f:S.string_of_ref_kind)
+                (S.string_of_type_expr type_) ) ) ;
+      [%expect
+        {|
+        this "value"      {"desc":{"ptr":{"desc":{"record":"class A"}}}}
+        l    "lvalue_ref" {"desc":{"ref":{"desc":{"record":"class A"}}}}
+        c    "lvalue_ref" {"desc":{"ref":{"const":true,"desc":{"record":"class A"}}}}
+        r    "rvalue_ref" {"desc":{"ref":{"desc":{"record":"class A"}}}}
+        v    "value"      {"desc":{"ref":{"desc":{"record":"class A"}}}}
+        n    "value"      {"desc":{"int":"int"}}
+        x    (absent)     {"desc":{"int":"int"}}
         |}]
   end )
 

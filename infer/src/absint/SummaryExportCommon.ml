@@ -399,12 +399,28 @@ let rec type_expr_depth ctx (t : Typ.t) : (J.type_expr * int, absent) result =
 
 let type_expr ctx t = Result.ok (type_expr_depth ctx t) |> Option.map ~f:fst
 
+(** how the source declares formal [i] of type [typ] (section 5.2). The type alone cannot tell: the
+    clang frontend gives a C++ class object passed by value the type of a reference to it
+    ([CType_decl] [get_parameters]); [reference_formals] records the declared references. A declared
+    reference whose type is not one is unknown. *)
+let ref_kind (attrs : ProcAttributes.t) i (typ : Typ.t) : J.ref_kind option =
+  match (List.mem attrs.reference_formals i ~equal:Int.equal, typ.desc) with
+  | true, Tptr (_, Pk_lvalue_reference) ->
+      Some `LvalueRef
+  | true, Tptr (_, Pk_rvalue_reference) ->
+      Some `RvalueRef
+  | true, _ ->
+      None
+  | false, _ ->
+      Some `Value
+
+
 let signature ctx (attrs : ProcAttributes.t) : J.signature option =
   let open IOption.Let_syntax in
   let* formals =
-    List.map attrs.formals ~f:(fun (name, typ, _) ->
+    List.mapi attrs.formals ~f:(fun i (name, typ, _) ->
         let+ t = type_expr ctx typ in
-        {J.name= Mangled.to_string name; type_= t} )
+        {J.name= Mangled.to_string name; ref_kind= ref_kind attrs i typ; type_= t} )
     |> Option.all
   in
   let+ ret = type_expr ctx attrs.ret_type in
