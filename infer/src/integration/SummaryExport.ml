@@ -513,7 +513,7 @@ let envelope ~translation_units ~types ~unexported =
   ; translation_units
   ; types
   ; unexported
-  ; version= {major= 1; minor= 1} }
+  ; version= {major= 1; minor= 2} }
 
 
 (** the procedure's text in the file, or [Error what] when it would leave the JSON subset of section

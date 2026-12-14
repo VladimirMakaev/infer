@@ -149,7 +149,7 @@ let%expect_test "the empty document: the envelope around an empty list of proced
   in
   F.printf "%s|%s@\n" prefix suffix ;
   [%expect
-    {| {"format":"infer-summary-export","infer_version":"...","procedures":[|],"sections":{"bufferoverrun":{"major":1,"minor":0},"pulse":{"major":1,"minor":0}},"translation_units":[],"types":[],"version":{"major":1,"minor":1}} |}]
+    {| {"format":"infer-summary-export","infer_version":"...","procedures":[|],"sections":{"bufferoverrun":{"major":1,"minor":0},"pulse":{"major":1,"minor":0}},"translation_units":[],"types":[],"version":{"major":1,"minor":2}} |}]
 
 
 let%test_module "record definitions (section 5.3)" =
@@ -743,7 +743,7 @@ let%expect_test
   [%expect
     {|
     procedures: use_s
-    type {"c_name":"S","constructors":[{"formals":[{"name":"this","type":{"desc":{"ptr":{"desc":{"record":"class S"}}}}},{"name":"x","type":{"desc":{"int":"int"}}}],"return":{"desc":{"void":true}}}],"fields":[["v",{"desc":{"int":"int"}}]],"id":"class S"}
+    type {"c_name":"S","constructors":[{"formals":[{"name":"this","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"class S"}}}}},{"name":"x","ref_kind":"value","type":{"desc":{"int":"int"}}}],"return":{"desc":{"void":true}}}],"fields":[["v",{"desc":{"int":"int"}}]],"id":"class S"}
     unexported: none
     |}]
 
@@ -1099,9 +1099,9 @@ let%expect_test "the writer, end to end" =
       , tenv [(fun t -> define t state [("y", Typ.mk (Tint ILong)); ("z", Typ.mk (Tint IChar))])] )
     ; ("caf\xff.c", tenv [(fun t -> define t s [("v", StdTyp.int)])])
     ; ("fwd.c", tenv [(fun t -> declare t opaque)])
-    ; ("ops.c", tenv [(fun t -> define t ops [("cb", cb_type)])])
-    ; ("ring_decl.cpp", tenv [(fun t -> declare t ring)])
-    ; ( "ring_def.cpp"
+    ; ("misc.c", tenv [(fun t -> define t ops [("cb", cb_type)])])
+    ; ("shared_a.cpp", tenv [(fun t -> declare t ring)])
+    ; ( "shared_b.cpp"
       , tenv
           [ (fun t ->
               define t ring
@@ -1118,9 +1118,9 @@ let%expect_test "the writer, end to end" =
     ; fn "caf\xff.c" "bad" [("p", ptr_to s)]
     ; fn "fwd.c" "use_opaque" [("p", ptr_to opaque)]
     ; fn "m.m" "objc_fn" []
-    ; fn "ops.c" "call_cb" [("o", ptr_to ops)] ~cfg:call_cb_cfg
-    ; fn "ring_decl.cpp" "ring_peek" [("r", ptr_to ring)]
-    ; fn "ring_def.cpp" "ring_size" [("r", ptr_to ring)]
+    ; fn "misc.c" "call_cb" [("o", ptr_to ops)] ~cfg:call_cb_cfg
+    ; fn "shared_a.cpp" "ring_peek" [("r", ptr_to ring)]
+    ; fn "shared_b.cpp" "ring_size" [("r", ptr_to ring)]
     ; (* a formal of a type the format cannot write: its records stay out too *)
       fn "sig.c" "generic" [("p", ptr_to sig_only); ("t", Typ.mk (TVar "T"))]
     ; fn "ghost.c" "ghost" [] ~attributes:false
@@ -1135,25 +1135,25 @@ let%expect_test "the writer, end to end" =
       print_files dir ) ;
   [%expect
     {|
-    infer-summary-export 1.1, sections bufferoverrun 1.0, pulse 1.0
+    infer-summary-export 1.2, sections bufferoverrun 1.0, pulse 1.0
     procedures:
-      {"id":"get_a","kind":"function","language":"c","loc":{"col":5,"file":"a.c","line":1},"name":"get_a","signature":{"formals":[{"name":"s","type":{"desc":{"ptr":{"desc":{"record":"struct state@a.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"a.c"}
-      {"id":"get_b","kind":"function","language":"c","loc":{"col":5,"file":"b.c","line":1},"name":"get_b","signature":{"formals":[{"name":"s","type":{"desc":{"ptr":{"desc":{"record":"struct state@b.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"b.c"}
-      {"id":"use_opaque","kind":"function","language":"c","loc":{"col":5,"file":"fwd.c","line":1},"name":"use_opaque","signature":{"formals":[{"name":"p","type":{"desc":{"ptr":{"desc":{"record":"struct opaque@fwd.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"fwd.c"}
-      {"id":"call_cb","indirect_calls":[{"callee":{"root":{"formal":0},"steps":[{"deref":true},{"field":"cb"},{"deref":true}]},"location":{"col":5,"file":"ops.c","line":2},"type":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}],"kind":"function","language":"c","loc":{"col":5,"file":"ops.c","line":1},"name":"call_cb","signature":{"formals":[{"name":"o","type":{"desc":{"ptr":{"desc":{"record":"struct ops@ops.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"ops.c"}
-      {"id":"ring_peek","kind":"function","language":"cpp","loc":{"col":5,"file":"ring_decl.cpp","line":1},"name":"ring_peek","signature":{"formals":[{"name":"r","type":{"desc":{"ptr":{"desc":{"record":"class Ring"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"ring_decl.cpp"}
-      {"id":"ring_size","kind":"function","language":"cpp","loc":{"col":5,"file":"ring_def.cpp","line":1},"name":"ring_size","signature":{"formals":[{"name":"r","type":{"desc":{"ptr":{"desc":{"record":"class Ring"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"ring_def.cpp"}
+      {"id":"get_a","kind":"function","language":"c","loc":{"col":5,"file":"a.c","line":1},"name":"get_a","signature":{"formals":[{"name":"s","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"struct state@a.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"a.c"}
+      {"id":"get_b","kind":"function","language":"c","loc":{"col":5,"file":"b.c","line":1},"name":"get_b","signature":{"formals":[{"name":"s","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"struct state@b.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"b.c"}
+      {"id":"use_opaque","kind":"function","language":"c","loc":{"col":5,"file":"fwd.c","line":1},"name":"use_opaque","signature":{"formals":[{"name":"p","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"struct opaque@fwd.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"fwd.c"}
+      {"id":"call_cb","indirect_calls":[{"callee":{"root":{"formal":0},"steps":[{"deref":true},{"field":"cb"},{"deref":true}]},"location":{"col":5,"file":"misc.c","line":2},"type":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}],"kind":"function","language":"c","loc":{"col":5,"file":"misc.c","line":1},"name":"call_cb","signature":{"formals":[{"name":"o","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"struct ops@misc.c"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"misc.c"}
+      {"id":"ring_peek","kind":"function","language":"cpp","loc":{"col":5,"file":"shared_a.cpp","line":1},"name":"ring_peek","signature":{"formals":[{"name":"r","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"class Ring"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"shared_a.cpp"}
+      {"id":"ring_size","kind":"function","language":"cpp","loc":{"col":5,"file":"shared_b.cpp","line":1},"name":"ring_size","signature":{"formals":[{"name":"r","ref_kind":"value","type":{"desc":{"ptr":{"desc":{"record":"class Ring"}}}}}],"return":{"desc":{"int":"int"}}},"summaries":{},"translation_unit":"shared_b.cpp"}
     translation_units:
       {"file":"a.c"}
       {"file":"b.c"}
       {"file":"fwd.c"}
-      {"file":"ops.c"}
-      {"file":"ring_decl.cpp"}
-      {"file":"ring_def.cpp"}
+      {"file":"misc.c"}
+      {"file":"shared_a.cpp"}
+      {"file":"shared_b.cpp"}
     types:
       {"c_name":"Ring","fields":[["head",{"desc":{"int":"int"}}],["tail",{"desc":{"int":"int"}}]],"id":"class Ring","trivially_copyable":true}
       {"c_name":"struct opaque","id":"struct opaque@fwd.c","opaque":true}
-      {"c_name":"struct ops","fields":[["cb",{"desc":{"ptr":{"desc":{"func":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}}}}]],"id":"struct ops@ops.c"}
+      {"c_name":"struct ops","fields":[["cb",{"desc":{"ptr":{"desc":{"func":{"params":[{"desc":{"int":"int"}}],"return":{"desc":{"int":"int"}}}}}}}]],"id":"struct ops@misc.c"}
       {"c_name":"struct state","fields":[["x",{"desc":{"int":"int"}}]],"id":"struct state@a.c"}
       {"c_name":"struct state","fields":[["y",{"desc":{"int":"long"}}],["z",{"desc":{"int":"char"}}]],"id":"struct state@b.c"}
     unexported: attributes 1, json_subset 1, objc 1, signature 1
