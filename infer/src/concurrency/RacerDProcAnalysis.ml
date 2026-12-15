@@ -11,7 +11,9 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; closures: (Pvar.t * Typ.t) Pvar.Map.t Lazy.t }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -640,8 +642,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
-  let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+  let process_call_summary ~inline_body analyze_dependency proc_desc tenv formals ret_access_exp
+      callee_pname actuals loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
@@ -658,7 +660,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           && critical_guard_helper analyze_dependency tenv callee_pname summary callee_proc_attrs
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
-          ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+          ~callee_critical_helper ~inline_body summary ret_access_exp callee_pname actuals loc
+          astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -707,8 +710,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+  let process_lock_effect_or_summary ~inline_body analyze_dependency proc_desc tenv formals
+      ret_access_exp callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
@@ -753,8 +756,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
-        process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+        process_call_summary ~inline_body analyze_dependency proc_desc tenv formals ret_access_exp
+          callee_pname actuals loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -778,13 +781,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     if Attributes.is_no_return callee_pname then Domain.branch_never_returns () else astate
 
 
-  let do_proc_call ret_base callee_pname actuals call_flags loc
+  let do_proc_call ~inline_body ret_base callee_pname actuals call_flags loc
       {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary ~inline_body analyze_dependency proc_desc tenv formals
+         ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -882,10 +885,18 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr astate
-      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+      ({interproc= {proc_desc; tenv; analyze_dependency}; formals; closures} as analysis_data) _ _
+      instr =
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
+        let inline_body, actuals =
+          match ConcurrencyUtils.substitute_lambda_receiver closures callee_pname actuals with
+          | Some actuals ->
+              (true, actuals)
+          | None ->
+              (false, actuals)
+        in
         (* The container branches model the call instead of analysing it, so neither reaches
            [process_call_summary]; they recover the callee's lock effect from its summary instead,
            because the element code a container runs is not visible here. The ownership branch
@@ -903,7 +914,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           Domain.add_container_access tenv formals ~is_write:false ret_base callee_pname actuals loc
             astate
           |> join_modelled_callee_lock_effect analyze_dependency callee_pname
-        else do_proc_call ret_base callee_pname actuals call_flags loc analysis_data astate
+        else
+          do_proc_call ~inline_body ret_base callee_pname actuals call_flags loc analysis_data
+            astate
     | Call (_, Indirect _, _, _, _) ->
         if Procname.is_java (Procdesc.get_proc_name proc_desc) then
           L.(die InternalError) "Unexpected indirect call instruction %a" HilInstr.pp instr
@@ -919,7 +932,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
 
 
-  let call_return_alias {interproc= {tenv; analyze_dependency}} callee_pname actuals =
+  let call_return_alias {interproc= {tenv; analyze_dependency}; closures} callee_pname actuals =
+    (* the same receiver as [exec_instr] applies the summary to, eg [[this] { return this; }()] *)
+    let actuals =
+      ConcurrencyUtils.substitute_lambda_receiver closures callee_pname actuals
+      |> Option.value ~default:actuals
+    in
     (* the calls for which [exec_instr] applies the callee summary *)
     let is_summarized_call () =
       (not (RacerDModels.acquires_ownership callee_pname tenv))
@@ -1015,7 +1033,8 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let closures = lazy (ConcurrencyUtils.this_capturing_closures proc_desc) in
+    let analysis_data = {interproc; formals; closures} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

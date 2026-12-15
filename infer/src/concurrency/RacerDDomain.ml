@@ -934,7 +934,7 @@ let add_reads_of_hilexps tenv formals exps loc astate =
 
 
 let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
-    ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
+    ~callee_critical_helper ~inline_body callee_pname actuals loc (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in
   (* precompute arrays for actuals and ownership for fast random access *)
   let actuals_array = Array.of_list_map actuals ~f:accexp_of_hilexp in
@@ -947,6 +947,8 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
       || callee_critical_helper
          && LockDomain.is_locked snapshot.elem.lock
          && ThreadsDomain.is_any snapshot.elem.thread
+      (* an inline body made the access concurrent itself, eg by taking a lock before it *)
+      || (inline_body && ThreadsDomain.is_any snapshot.elem.thread)
     in
     AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
       caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
@@ -974,14 +976,14 @@ let branch_never_returns () =
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+    ~inline_body summary ret_access_exp callee_pname actuals loc astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
   if never_returns then branch_never_returns ()
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
     let astate =
       add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses
-        ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
+        ~callee_guard_evidence ~callee_critical_helper ~inline_body callee_pname actuals loc astate
     in
     let locks = LockDomain.integrate_summary ~caller_astate:astate.locks ~callee_astate:locks in
     (* no treatment of [never_returns] as the callee's is [false] *)
@@ -996,7 +998,9 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
     let attribute_map = AttributeMapDomain.add ret_access_exp return_attribute attribute_map in
     let threads =
       ThreadsDomain.integrate_summary ~caller_astate:astate.threads ~callee_astate:threads
-        ~callee_uses_lock:(callee_guard_evidence || callee_critical_helper)
+        ~callee_uses_lock:
+          ( callee_guard_evidence || callee_critical_helper
+          || (inline_body && ThreadsDomain.is_any threads) )
     in
     (* A lock touched inside the callee is still a lock this procedure touched: the chain credit
        asks whether the caller held its own callers' lock for the whole of its body, and

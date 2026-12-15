@@ -18,8 +18,7 @@ class Lambdas {
     };
   }
 
-  // access propagation to callees does not currently work
-  int FN_race_in_lambda_bad() {
+  int race_in_lambda_bad() {
     auto lambda_with_sync = [&]() { return g; };
 
     return lambda_with_sync();

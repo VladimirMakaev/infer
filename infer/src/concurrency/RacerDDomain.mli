@@ -238,6 +238,7 @@ val integrate_summary :
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
+  -> inline_body:bool
   -> summary
   -> HilExp.access_expression
   -> Procname.t
@@ -245,6 +246,9 @@ val integrate_summary :
   -> Location.t
   -> t
   -> t
+(** [inline_body]: the callee is a lambda of the caller that runs to completion before the call
+    returns, as if its body were written at the call site: the concurrency it establishes, eg by
+    taking a lock, holds in the caller from that point, as for a lock the caller takes itself *)
 
 val mark_touches_locks : t -> t
 (** record that this procedure acquires or releases a lock, so it may not pass its callers' lock

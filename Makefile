@@ -113,6 +113,7 @@ DIRECT_TESTS += \
   cpp_pulse-shared-ptr-fallback \
   cpp_pulse-unsafe-malloc \
   cpp_racerd \
+  cpp_racerd-20 \
   cpp_racerd-dedup \
   cpp_report-block-list \
   cpp_report-block-list-none \
