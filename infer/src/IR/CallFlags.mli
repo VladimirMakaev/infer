@@ -11,6 +11,8 @@
 open! IStd
 module F = Format
 
+type integer_literal_arg = IntLit.t option [@@deriving compare, equal, hash, normalize]
+
 (** Flags for a procedure call *)
 type t =
   { cf_assign_last_arg: bool
@@ -34,6 +36,17 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_result_read_by_value: bool
+        (** set by the clang frontend on a C++ call that returns a reference to a non-volatile
+            [int], [long] or [long long] when the caller reads the referenced value at once: the
+            call, possibly in parentheses, is the operand of an lvalue-to-rvalue conversion. The
+            returned address is then never observed. *)
+  ; cf_integer_literal_args: integer_literal_arg list
+        (** set by the clang frontend with [cf_result_read_by_value] when some argument is an
+            integer literal: for each argument in order, the value of the [int], [long] or
+            [long long] literal, possibly negated and in parentheses, that it binds to a reference
+            parameter without any conversion, and [None] for any other argument. The C++ value of
+            such an argument is that value, whatever an analysis tracks for it. Empty otherwise. *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

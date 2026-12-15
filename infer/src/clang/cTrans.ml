@@ -246,6 +246,56 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         false
 
 
+  (** [stmt], the operand of an lvalue-to-rvalue conversion, is a call of a function returning a
+      reference to a non-volatile [int], [long] or [long long], possibly in parentheses: the caller
+      reads the referenced value at once and the returned address is never observed. A volatile
+      object, whose read can see a new value, is excluded. *)
+  let is_call_result_read_by_value stmt =
+    match strip_parens stmt with
+    | `CallExpr
+        ( _
+        , _
+        , {Clang_ast_t.ei_value_kind= `LValue | `XValue; ei_qual_type= {qt_type_ptr; qt_is_volatile}}
+        ) -> (
+        (not qt_is_volatile)
+        &&
+        match CAst_utils.get_desugared_type qt_type_ptr with
+        | Some (BuiltinType (_, (`Int | `Long | `LongLong))) ->
+            true
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  (** the value of [stmt], an argument bound to a reference parameter, when it materializes an
+      integer literal, possibly negated and in parentheses, into a temporary of type [int], [long]
+      or [long long] without any conversion but the implicit qualification one ([NoOp], to [const]):
+      the C++ value of the argument is then exactly that value (see
+      [CallFlags.cf_integer_literal_args]) *)
+  let integer_literal_argument stmt =
+    let rec literal_value stmt =
+      match strip_parens stmt with
+      | `IntegerLiteral (_, _, _, {Clang_ast_t.ili_value}) -> (
+        try Some (IntLit.of_string ili_value) with Failure _ -> None )
+      | `UnaryOperator (_, [operand], _, {Clang_ast_t.uoi_kind= `Minus}) ->
+          literal_value operand |> Option.map ~f:IntLit.neg
+      | `ImplicitCastExpr (_, [operand], _, {Clang_ast_t.cei_cast_kind= `NoOp}, _) ->
+          literal_value operand
+      | _ ->
+          None
+    in
+    match stmt with
+    | `MaterializeTemporaryExpr (_, [operand], {Clang_ast_t.ei_qual_type= {qt_type_ptr}}, _) -> (
+      match CAst_utils.get_desugared_type qt_type_ptr with
+      | Some (BuiltinType (_, (`Int | `Long | `LongLong))) ->
+          literal_value operand
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
   (** the object and the pointer to member of [obj.*pm] or [ptr->*pm], possibly in parentheses *)
   let ptr_to_member_operands stmt =
     match strip_parens stmt with
@@ -1960,6 +2010,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and callExpr_trans trans_state si stmt_list expr_info =
+    let result_read_by_value = trans_state.result_read_by_value in
+    let trans_state =
+      if result_read_by_value then {trans_state with result_read_by_value= false} else trans_state
+    in
     let context = trans_state.context in
     let sil_loc = CLocation.location_of_stmt_info context.translation_unit_context.source_file si in
     (* First stmt is the function expr and the rest are params *)
@@ -2032,10 +2086,19 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           let params_type = List.map params ~f:(CType_decl.qual_type_to_sil_type context.tenv) in
           Typ.mk (Tfun (Some {params_type; return_type= ret_type}))
         in
+        let integer_literal_args =
+          let args =
+            if result_read_by_value then List.map params_stmt ~f:integer_literal_argument else []
+          in
+          if List.exists args ~f:Option.is_some then args else []
+        in
         let res_trans_call =
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc
             ~is_inherited_ctor:false
-            {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+            { CallFlags.default with
+              cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt
+            ; cf_result_read_by_value= result_read_by_value
+            ; cf_integer_literal_args= integer_literal_args }
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_fe) in
         let all_res_trans = res_trans_callee :: (result_trans_params @ [res_trans_call]) in
@@ -4666,6 +4729,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
             , ({Clang_ast_t.boi_kind= `PtrMemD | `PtrMemI} as boi) ) ) ->
           binaryOperator_trans ~is_ptr_to_member_read:true trans_state boi bo_stmt_info bo_expr_info
             bo_stmt_list
+      | `LValueToRValue, _ when is_call_result_read_by_value stmt ->
+          instruction {trans_state with result_read_by_value= true} stmt
       | _ ->
           instruction trans_state stmt
     in

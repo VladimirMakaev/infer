@@ -46,7 +46,11 @@ type trans_state =
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
   ; is_constant_evaluated: bool
         (** the expression being translated is evaluated at compile time: the operand of a
-            [ConstantExpr] *) }
+            [ConstantExpr] *)
+  ; result_read_by_value: bool
+        (** the expression being translated, through parentheses, is a call whose reference result
+            is only read by value (see [CallFlags.cf_result_read_by_value]); the translation of the
+            call consumes it, and translates its callee and arguments without it *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 

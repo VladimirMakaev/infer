@@ -14,6 +14,9 @@ val abort_matchers : matcher list
 
 val matchers : matcher list
 
+val result_read_by_value_matchers : matcher list
+(** for calls flagged [CallFlags.cf_result_read_by_value] only *)
+
 val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 (** whether destroying a value of this class runs anything, so that something it owns is reclaimed
     with it *)

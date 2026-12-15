@@ -35,6 +35,11 @@ val and_equal :
 val and_not_equal :
   operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
 
+val and_less_equal :
+  operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+(** [and_less_equal lhs rhs] adds [lhs <= rhs] to the path condition only, unlike a prune: the fact
+    is no condition of the summary *)
+
 val and_equal_string_concat :
      AbstractValue.t
   -> operand

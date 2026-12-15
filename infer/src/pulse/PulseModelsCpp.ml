@@ -5503,6 +5503,85 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
+(* [std::clamp(v, lo, hi)] returns a reference to [lo], [hi] or [v]: with ordered bounds, the value
+   it refers to is at most [hi]. Its header is usually outside the project, and then the call is
+   unknown: a value clamped to [10] could exceed it. The model applies only to a call of
+   [std::clamp<T>] without a captured definition, for [T] [int], [long] or [long long], whose
+   result is read by value at once (see [CallFlags.cf_result_read_by_value]): the address it
+   returns is then never observed. Every other call, including the comparator overload, stays the
+   unknown call it was. *)
+module Clamp = struct
+  let is_declared_only procname =
+    not
+      (Option.exists (IRAttributes.load procname) ~f:(fun {ProcAttributes.is_defined} ->
+           is_defined ) )
+
+
+  (* [T] is [int], [long] or [long long]. An enumeration, which may overload [operator<], is
+     translated as [int] (see [CEnum_decl]) but is named in the instance: [std::clamp<Rank>], not
+     [std::clamp<int>]. *)
+  let is_wide_signed_instance procname =
+    match procname with
+    | Procname.C {c_name; c_template_args= Template {args= [TType {desc}]}} -> (
+        let name =
+          QualifiedCppName.extract_last c_name
+          |> Option.bind ~f:(fun (last, _) -> String.lsplit2 last ~on:'<')
+          |> Option.bind ~f:(fun (_, args) -> String.chop_suffix args ~suffix:">")
+        in
+        (* spaces are underscores in names (see [CAst_utils.sanitize_name]) *)
+        match (name, desc) with
+        | Some "int", Tint IInt | Some "long", Tint ILong | Some "long_long", Tint ILongLong ->
+            true
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  let payload {FuncArg.arg_payload} = arg_payload
+
+  (* The call reads its three arguments, then is the unknown call it was, with the same effects and
+     the same result. Only arguments that are integer literals bound the value read through that
+     result (see [CallFlags.cf_integer_literal_args]): the value Pulse tracks for any other argument
+     can be the one before a conversion or a store into a bit-field, not the one the call receives.
+     With a literal [hi], the value is at most [hi]; with reversed bounds (undefined behaviour) some
+     libraries return [lo], above [hi]. With literal [v] and [lo], it is at most the larger of the
+     two, whatever the order of the bounds. These are facts in one disjunct, added to the path
+     condition only, so no error behind the call becomes latent. *)
+  let clamp_read_by_value v lo hi : model =
+    let open PulseModelsDSL.Syntax in
+    start_model
+    @@ fun () ->
+    let* _ = load (payload v) in
+    let* _ = load (payload lo) in
+    let* _ = load (payload hi) in
+    let* () = lift_to_monad (lift_model (PulseModelsImport.Basic.skipped_known_call [v; lo; hi])) in
+    let* {ret= ret_id, _; call_flags} = get_data in
+    let* result = read (Exp.Var ret_id) in
+    let* value = load result in
+    match call_flags.CallFlags.cf_integer_literal_args with
+    | [v_literal; lo_literal; hi_literal] -> (
+        let* () = Option.value_map hi_literal ~default:(ret ()) ~f:(and_le_int value) in
+        match (v_literal, lo_literal) with
+        | Some v_int, Some lo_int ->
+            and_le_int value (if IntLit.geq v_int lo_int then v_int else lo_int)
+        | _ ->
+            ret () )
+    | _ ->
+        ret ()
+end
+
+let result_read_by_value_matchers =
+  let open ProcnameDispatcher.Call in
+  let declared_only_wide_clamp (_tenv, procname) name =
+    String.equal (String.lsplit2 name ~on:'<' |> Option.value_map ~default:name ~f:fst) "clamp"
+    && Clamp.is_wide_signed_instance procname
+    && Clamp.is_declared_only procname
+  in
+  [ -"std" &::+ declared_only_wide_clamp $ capt_arg $+ capt_arg $+ capt_arg
+    $--> Clamp.clamp_read_by_value ]
+
+
 let simple_matchers =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
@@ -6151,3 +6230,8 @@ let matchers =
   matchers
   @ List.map simple_matchers
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+let result_read_by_value_matchers =
+  List.map result_read_by_value_matchers
+    ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)

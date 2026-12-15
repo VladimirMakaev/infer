@@ -278,6 +278,9 @@ module Syntax : sig
 
   val and_eq : aval -> aval -> unit model_monad
 
+  val and_le_int : aval -> IntLit.t -> unit model_monad
+  (** adds [x <= i] to the path condition, as no condition of the summary (unlike a prune) *)
+
   val and_equal_instanceof : aval -> aval -> Typ.t -> nullable:bool -> unit model_monad
 
   val and_positive : aval -> unit model_monad [@@warning "-unused-value-declaration"]

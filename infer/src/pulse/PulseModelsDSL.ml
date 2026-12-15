@@ -560,6 +560,11 @@ module Syntax = struct
     |> exec_partial_command
 
 
+  let and_le_int (x, _) i : unit model_monad =
+    PulseArithmetic.and_less_equal (AbstractValueOperand x) (ConstOperand (Cint i))
+    |> exec_partial_command
+
+
   let and_equal_instanceof (res, _) (obj, _) ty ~nullable : unit model_monad =
     PulseArithmetic.and_equal_instanceof res obj ty ~nullable |> exec_partial_command
 

@@ -68,6 +68,10 @@ let and_not_equal lhs rhs astate =
   map_path_condition astate ~f:(fun phi -> Formula.and_not_equal lhs rhs phi)
 
 
+let and_less_equal lhs rhs astate =
+  map_path_condition astate ~f:(fun phi -> Formula.and_less_equal lhs rhs phi)
+
+
 let eval_binop ret binop lhs rhs astate =
   map_path_condition_with_ret astate ret ~f:(fun phi ->
       Formula.and_equal_binop ret binop lhs rhs phi )
