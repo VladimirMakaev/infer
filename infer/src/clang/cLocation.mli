@@ -9,6 +9,9 @@ open! IStd
 
 (** Module for function to retrieve the location (file, line, etc) of instructions *)
 
+val reset_caches : unit -> unit
+(** forget what was computed from resolved paths: call it when a translation unit starts *)
+
 val should_translate_lib :
      SourceFile.t
   -> Clang_ast_t.source_range
