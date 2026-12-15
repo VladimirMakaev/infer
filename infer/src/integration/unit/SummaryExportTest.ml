@@ -1166,7 +1166,8 @@ let%expect_test "the writer, end to end" =
    unknown-target follow-up ([TargetInfo.t option] -> [TargetInfo.probe option]); it is renamed
    [target_v2], so that an infer-out of an older build fails the format check every reader goes
    through instead of being read with the new type. The fixture is the [results_dir_format] of an
-   infer-out made by the previous frontier build, verbatim from its [.infer_runstate.json]. *)
+   infer-out made by the previous frontier build, verbatim from its [.infer_runstate.json]. That
+   build already writes the CFG format version, so the column's name is the only difference. *)
 let results_dir_format_before_target_v2 =
   "db_filename: infer-out/results.db\ndb_schema: "
   ^ {old|
@@ -1204,6 +1205,7 @@ let results_dir_format_before_target_v2 =
         , PRIMARY KEY (checker, source_file)
         )
     |old}
+  ^ "\ncfg_format: 1"
 
 
 let%expect_test "an infer-out of a build before target_v2 is refused, not read" =
@@ -1220,9 +1222,9 @@ let%expect_test "an infer-out of a build before target_v2 is refused, not read" 
   F.printf "this build's schema has [target_v2 BLOB]: %b@\n"
     (String.is_substring Database.schema_hum ~substring:", target_v2 BLOB )") ;
   let this_format =
-    Printf.sprintf "db_filename: %s\ndb_schema: %s"
+    Printf.sprintf "db_filename: %s\ndb_schema: %s\ncfg_format: %d"
       (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
-      Database.schema_hum
+      Database.schema_hum Database.cfg_format_version
   in
   F.printf "this build's infer-out: %s@\n" (verdict this_format) ;
   [%expect
