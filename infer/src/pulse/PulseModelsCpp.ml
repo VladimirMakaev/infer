@@ -2219,13 +2219,30 @@ module Vector = struct
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
 
-  let at ~desc vector index : model_no_non_disj =
+  let element_at ~non_null_element ~desc vector index : model_no_non_disj =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate, (addr, hist) =
-      GenericArrayBackedCollection.element path location vector (fst index) astate
+    (* A reference to an element has a non-null address; its stored value may be null. *)
+    let<++> astate, (addr, hist) =
+      match GenericArrayBackedCollection.element path location vector (fst index) astate with
+      | Ok (astate, ((addr, _) as element)) when non_null_element && Typ.is_pointer (snd ret) ->
+          let++ astate =
+            PulseArithmetic.and_not_equal (AbstractValueOperand addr)
+              (ConstOperand (Cint IntLit.zero)) astate
+          in
+          (astate, element)
+      | result ->
+          Sat result
     in
     PulseOperations.write_id (fst ret) (addr, Hist.add_event event hist) astate
+
+
+  let at ~desc vector index : model_no_non_disj =
+    element_at ~non_null_element:false ~desc vector index
+
+
+  let at_non_null ~desc vector index : model_no_non_disj =
+    element_at ~non_null_element:true ~desc vector index
 
 
   let last_index path location vector astate =
@@ -2237,21 +2254,33 @@ module Vector = struct
 
 
   (* the return type is checked because [std::vector<bool>] can return its elements by value *)
-  let front ~desc vector : model_no_non_disj =
+  let front_element ~non_null_element ~desc vector : model_no_non_disj =
    fun ({ret= _, ret_typ} as model_data) astate ->
     if Typ.is_pointer ret_typ then
       let index_zero = AbstractValue.mk_fresh () in
       let<**> astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
-      at ~desc vector (index_zero, ValueHistory.epoch) model_data astate
+      element_at ~non_null_element ~desc vector (index_zero, ValueHistory.epoch) model_data astate
     else Basic.nondet ~desc model_data astate
 
 
-  let back ~desc vector : model_no_non_disj =
+  let front ~desc vector : model_no_non_disj = front_element ~non_null_element:false ~desc vector
+
+  let front_non_null ~desc vector : model_no_non_disj =
+    front_element ~non_null_element:true ~desc vector
+
+
+  let back_element ~non_null_element ~desc vector : model_no_non_disj =
    fun ({path; location; ret= _, ret_typ} as model_data) astate ->
     if Typ.is_pointer ret_typ then
       let<**> astate, last = last_index path location vector astate in
-      at ~desc vector (last, ValueHistory.epoch) model_data astate
+      element_at ~non_null_element ~desc vector (last, ValueHistory.epoch) model_data astate
     else Basic.nondet ~desc model_data astate
+
+
+  let back ~desc vector : model_no_non_disj = back_element ~non_null_element:false ~desc vector
+
+  let back_non_null ~desc vector : model_no_non_disj =
+    back_element ~non_null_element:true ~desc vector
 
 
   let data ~desc vector : model_no_non_disj =
@@ -5693,10 +5722,10 @@ let simple_matchers =
       $+...$--> Vector.invalidate_references_unknown_size Assign
       |> with_non_disj
     ; -"std" &:: "vector" &:: "at" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
+      $--> Vector.at_non_null ~desc:"std::vector::at()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "back" <>$ capt_arg_payload
-      $--> Vector.back ~desc:"std::vector::back()"
+      $--> Vector.back_non_null ~desc:"std::vector::back()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.back.1"
     ; -"std" &:: "vector" &:: "begin" <>$ capt_arg_payload $+ capt_arg_payload
@@ -5754,7 +5783,7 @@ let simple_matchers =
       $+ capt_arg_payload $--> Vector.erase ~range:true |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.2"
     ; -"std" &:: "vector" &:: "front" <>$ capt_arg_payload
-      $--> Vector.front ~desc:"std::vector::front()"
+      $--> Vector.front_non_null ~desc:"std::vector::front()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.front.1"
     ; -"std" &:: "vector" &:: "insert" $ capt_arg_payload $+ any_arg
@@ -5781,7 +5810,7 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "operator=" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.assign
       |> observe_matcher ~rule:"std.vector.assign.1"
     ; -"std" &:: "vector" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
+      $--> Vector.at_non_null ~desc:"std::vector::at()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.subscript.1"
     ; -"std" &:: "vector" &:: "shrink_to_fit" <>$ capt_arg_payload
