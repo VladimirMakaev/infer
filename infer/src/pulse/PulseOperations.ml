@@ -525,23 +525,56 @@ let integral_cast_range (typ : Typ.t) =
       None
 
 
-(** casts of values not known to be constants are the identity *)
-let eval_integral_cast typ value_origin astate =
+(** The conversion of [v] to an integer type with [m] values [[lower, upper]] is the value of that
+    range congruent to [v] modulo [m]. A constant is converted outright. When the bounds of [v]
+    known without reasoning (its interval and the range of the type it was read with) place it
+    within a single period [[lower + k·m, upper + k·m]], the conversion is [v - k·m], which is [v]
+    itself for [k = 0]. Otherwise the conversion is [v]: this is exact whenever [v] is in the range,
+    and facts learned later about [v] keep applying to it; a value that may lie in several periods
+    is not converted, as no exact conversion of it is available. *)
+let eval_integral_cast typ value_origin astate : _ PulseOperationResult.t =
   match integral_cast_range typ with
   | None ->
-      (astate, value_origin)
+      Sat (Ok (astate, value_origin))
   | Some (lower, upper) -> (
       let v, hist = ValueOrigin.addr_hist value_origin in
+      let modulus = Z.(upper - lower + one) in
       match PulseArithmetic.as_constant_q astate v with
       | Some q when Z.equal (Q.den q) Z.one ->
           let z = Q.num q in
-          if Z.(leq lower z && leq z upper) then (astate, value_origin)
+          if Z.(leq lower z && leq z upper) then Sat (Ok (astate, value_origin))
           else
-            let z' = Z.(erem (z - lower) (upper - lower + one) + lower) in
+            let z' = Z.(erem (z - lower) modulus + lower) in
             let astate, v' = PulseArithmetic.absval_of_int astate (IntLit.of_big_int z') in
-            (astate, ValueOrigin.Unknown (v', hist))
-      | _ ->
-          (astate, value_origin) )
+            Sat (Ok (astate, ValueOrigin.Unknown (v', hist)))
+      | _ -> (
+          let period bound = Z.fdiv Z.(bound - lower) modulus in
+          let single_period =
+            match PulseArithmetic.integer_range astate v with
+            | Some known_lower, Some known_upper ->
+                let k = period known_lower in
+                Option.some_if (Z.equal k (period known_upper)) k
+            | _ ->
+                None
+          in
+          match single_period with
+          | Some k when not (Z.equal k Z.zero) ->
+              let offset = Z.(neg (k * modulus)) in
+              let++ astate, v' =
+                PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+                  (AbstractValueOperand v)
+                  (ConstOperand (Cint (IntLit.of_big_int offset)))
+                  astate
+              in
+              (* the converted value carries the taint of [v] *)
+              let astate =
+                AddressAttributes.add_one v'
+                  (PropagateTaintFrom (InternalModel, [{v; history= hist}]))
+                  astate
+              in
+              (astate, ValueOrigin.Unknown (v', hist))
+          | _ ->
+              Sat (Ok (astate, value_origin)) ) )
 
 
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
@@ -674,7 +707,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let++ astate, v_hist = record_closure astate path location proc_name [] in
       (astate, v_hist)
   | Cast (typ, exp') ->
-      let++ astate, value_origin =
+      let** astate, value_origin =
         eval_to_value_origin path ?volatile_access mode location exp' astate
       in
       eval_integral_cast typ value_origin astate

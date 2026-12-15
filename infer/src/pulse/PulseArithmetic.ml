@@ -121,6 +121,8 @@ let prune_eq_one v astate =
 
 let is_known_zero astate v = Formula.is_known_zero astate.AbductiveDomain.path_condition v
 
+let integer_range astate v = Formula.integer_range astate.AbductiveDomain.path_condition v
+
 let occurs_in_linear_equation_rhs astate v =
   Formula.occurs_in_linear_equation_rhs astate.AbductiveDomain.path_condition v
 

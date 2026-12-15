@@ -103,6 +103,9 @@ val prune_eq_one :
 
 val is_known_zero : AbductiveDomain.t -> AbstractValue.t -> bool
 
+val integer_range : AbductiveDomain.t -> AbstractValue.t -> Z.t option * Z.t option
+(** see {!PulseFormula.integer_range} *)
+
 val occurs_in_linear_equation_rhs : AbductiveDomain.t -> AbstractValue.t -> bool
 (** see {!PulseFormula.occurs_in_linear_equation_rhs} *)
 

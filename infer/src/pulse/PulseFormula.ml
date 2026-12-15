@@ -378,6 +378,60 @@ let prune_binop ?(depth = 0) ~negated (bop : Binop.t) ?(need_atom = false) x y f
   >>= Intervals.and_binop ~negated bop x y ~need_atom
 
 
+let integer_range formula v =
+  let phi = formula.phi in
+  let repr = (Formula.get_repr phi v :> Var.t) in
+  let of_bound = Option.map ~f:IntLit.to_big_int in
+  let itv_lower, itv_upper =
+    match Option.map (Var.Map.find_opt repr phi.intervals) ~f:CItv.view with
+    | Some (Between (lower, upper)) ->
+        (of_bound lower, of_bound upper)
+    | Some (Outside _) | None ->
+        (None, None)
+  in
+  let linear = Var.Map.find_opt repr phi.linear_eqs in
+  (* [v = c + k1·u1 + ... + kn·un] where the [ui] are restricted (non-negative) variables is at
+     least [c] when the [ki] are all non-negative, and at most [c] when they are all non-positive *)
+  let lin_lower, lin_upper =
+    match linear with
+    | None ->
+        (None, None)
+    | Some l -> (
+        let c = LinArith.get_constant_part l in
+        match LinArith.classify_minimized_maximized l with
+        | `Minimized ->
+            (Some (Z.cdiv (Q.num c) (Q.den c)), None)
+        | `Maximized ->
+            (None, Some (Z.fdiv (Q.num c) (Q.den c)))
+        | `Constant | `Neither ->
+            (None, None) )
+  in
+  let type_lower, type_upper =
+    (* the [is_int] fact is about the normalized term of [v], its linear form if it has one *)
+    let term =
+      Option.value_map linear ~default:(Term.Var repr) ~f:(fun l ->
+          Term.simplify_linear (Term.Linear l) )
+    in
+    let is_int = Term.IsInt (term, IInt (* the kind is ignored by comparisons *)) in
+    let find atom = Atom.Set.find_opt atom phi.atoms in
+    match Option.first_some (find (Equal (is_int, Term.one))) (find (Equal (Term.one, is_int))) with
+    | Some (Equal (IsInt (_, ikind), _) | Equal (_, IsInt (_, ikind))) -> (
+      match PulseContext.integer_widths () with
+      | Some widths ->
+          let lower, upper = IntegerWidths.range_of_ikind widths ikind in
+          (Some lower, Some upper)
+      | None ->
+          (None, None) )
+    | _ ->
+        (None, None)
+  in
+  let tighter f a b =
+    match (a, b) with Some a, Some b -> Some (f a b) | Some _, None -> a | None, _ -> b
+  in
+  ( tighter Z.max itv_lower (tighter Z.max lin_lower type_lower)
+  , tighter Z.min itv_upper (tighter Z.min lin_upper type_upper) )
+
+
 let is_known_zero formula v =
   Var.Map.find_opt v formula.phi.intervals |> Option.exists ~f:CItv.is_equal_to_zero
   || Var.Map.find_opt (VarUF.find formula.phi.var_eqs v :> Var.t) formula.phi.linear_eqs

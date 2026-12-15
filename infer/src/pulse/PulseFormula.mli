@@ -153,6 +153,10 @@ val prune_binop :
   -> t
   -> (t * new_eqs) SatUnsat.t
 
+val integer_range : t -> Var.t -> Z.t option * Z.t option
+(** bounds of [v] known without reasoning: its interval, the constant part of its linear form over
+    non-negative variables and the range of the type of its [is_int] fact, if any *)
+
 (** {3 Operations} *)
 
 val simplify :

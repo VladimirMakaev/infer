@@ -33,6 +33,31 @@ void signed_value_bad() {
   __infer_taint_sink(x);
 }
 
+// a value converted from another period of the type is a new value, which keeps the taint, also
+// when the conversion happens in a callee
+
+void narrowed_large_value_bad() {
+  int x = __infer_taint_source();
+  if (x >= 1000 && x < 1024) {
+    __infer_taint_sink((unsigned char)x);
+  }
+}
+
+static unsigned char low_byte_of_second_block(int x) {
+  if (x < 256 || x > 511) {
+    return 0;
+  }
+  return (unsigned char)x;
+}
+
+void narrowed_in_callee_bad() {
+  __infer_taint_sink(low_byte_of_second_block(__infer_taint_source()));
+}
+
+static unsigned char low_byte(int x) { return (unsigned char)x; }
+
+void converted_in_callee_bad() { __infer_taint_sink(low_byte(__infer_taint_source())); }
+
 // an object read after another one held an equal value does not get its taint
 
 void independent_equal_value_ok() {
