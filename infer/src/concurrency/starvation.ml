@@ -19,7 +19,8 @@ type analysis_data =
   { interproc: StarvationDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; escaped_formals: Var.Set.t Lazy.t
-  ; restoring_guard_formals: Var.Set.t Lazy.t }
+  ; restoring_guard_formals: Var.Set.t Lazy.t
+  ; closures: (Pvar.t * Typ.t) Pvar.Map.t Lazy.t }
 
 let get_escaped_formals proc_desc =
   let formals = Procdesc.get_pvar_formals proc_desc in
@@ -814,8 +815,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr (astate : Domain.t)
-      ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals} as
-        analysis_data ) _ _ instr =
+      ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals; closures}
+        as analysis_data ) _ _ instr =
     let open ConcurrencyModels in
     let open StarvationModels in
     let get_lock_path = Domain.Lock.make_normalised tenv formals in
@@ -877,8 +878,32 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         do_function_pointer_call analysis_data loc id typ fn_ptr fn_args astate
     | Call ((id, typ), Const (Cfun callee), sil_actuals, loc, {CallFlags.cf_assign_last_arg}) -> (
         let ret_base = (Var.of_id id, typ) in
-        let actuals = hilexp_of_sils ~add_deref:false astate sil_actuals in
-        let astate = forget_field_aliases_reachable_from tenv actuals astate in
+        let call_actuals = hilexp_of_sils ~add_deref:false astate sil_actuals in
+        let lambda_actuals =
+          ConcurrencyUtils.substitute_lambda_receiver closures callee call_actuals
+        in
+        let astate = forget_field_aliases_reachable_from tenv call_actuals astate in
+        let actuals, astate =
+          if phys_equal lambda_actuals call_actuals then (call_actuals, astate)
+          else
+            (* the lambda acts on the object it captures: forget the field aliases it may overwrite;
+               when that is not known and some would have to go, keep the call as it was *)
+            match ConcurrencyUtils.lambda_write_effect callee with
+            | Writes {through_pointer= true} ->
+                (lambda_actuals, forget_field_aliases_reachable_from tenv lambda_actuals astate)
+            | Writes {fields; through_pointer= false} ->
+                ( lambda_actuals
+                , { astate with
+                    field_aliases=
+                      Domain.FieldAliases.forget_fields astate.field_aliases ~f:(fun field ->
+                          Fieldname.Set.mem field fields ) } )
+            | Unknown ->
+                let forgotten = forget_field_aliases_reachable_from tenv lambda_actuals astate in
+                (* forgetting only removes entries: nothing went iff no entry was lost *)
+                if Domain.FieldAliases.leq ~lhs:forgotten.field_aliases ~rhs:astate.field_aliases
+                then (lambda_actuals, forgotten)
+                else (call_actuals, astate)
+        in
         let lock_effect =
           match get_lock_effect callee actuals with
           | NoEffect
@@ -1026,7 +1051,8 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let formals = FormalMap.make (Procdesc.get_attributes proc_desc) in
     let escaped_formals = lazy (get_escaped_formals proc_desc) in
     let restoring_guard_formals = lazy (get_restoring_guard_formals proc_desc) in
-    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals} in
+    let closures = lazy (ConcurrencyUtils.this_capturing_closures proc_desc) in
+    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals; closures} in
     let loc = Procdesc.get_loc proc_desc in
     let locks_for_synchronized_proc =
       if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then

@@ -11,7 +11,9 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; closures: (Pvar.t * Typ.t) Pvar.Map.t Lazy.t }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -882,10 +884,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr astate
-      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+      ({interproc= {proc_desc; tenv; analyze_dependency}; formals; closures} as analysis_data) _ _
+      instr =
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
+        let actuals = ConcurrencyUtils.substitute_lambda_receiver closures callee_pname actuals in
         (* The container branches model the call instead of analysing it, so neither reaches
            [process_call_summary]; they recover the callee's lock effect from its summary instead,
            because the element code a container runs is not visible here. The ownership branch
@@ -1015,7 +1019,8 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let closures = lazy (ConcurrencyUtils.this_capturing_closures proc_desc) in
+    let analysis_data = {interproc; formals; closures} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary
