@@ -125,11 +125,106 @@ let occurs_in_linear_equation_rhs astate v =
   Formula.occurs_in_linear_equation_rhs astate.AbductiveDomain.path_condition v
 
 
+let is_allocated_in_summary summary v =
+  AbductiveDomain.Summary.is_heap_allocated summary v
+  || AbductiveDomain.Summary.get_must_be_valid v summary |> Option.is_some
+
+
 let is_manifest summary =
-  Formula.is_manifest (AbductiveDomain.Summary.get_path_condition summary) ~is_allocated:(fun v ->
-      AbductiveDomain.Summary.is_heap_allocated summary v
-      || AbductiveDomain.Summary.get_must_be_valid v summary |> Option.is_some )
+  Formula.is_manifest
+    (AbductiveDomain.Summary.get_path_condition summary)
+    ~is_allocated:(is_allocated_in_summary summary)
   && not (AbductiveDomain.Summary.pre_heap_has_assumptions summary)
+
+
+module PreAccessPath = struct
+  type t = Var.t * PulseAccess.t list [@@deriving compare]
+end
+
+module PreAccessPathMap = Stdlib.Map.Make (PreAccessPath)
+
+(* the values of the pre of [summary] that exactly one access path from a variable reaches, with
+   that path (accesses in reverse order) *)
+let pre_access_paths summary =
+  let {PulseBaseDomain.heap; stack} = AbductiveDomain.Summary.get_pre summary in
+  let count v references =
+    AbstractValue.Map.update v (fun n -> Some (1 + Option.value n ~default:0)) references
+  in
+  let references =
+    PulseBaseStack.fold
+      (fun _ origin references -> count (ValueOrigin.value origin) references)
+      stack AbstractValue.Map.empty
+    |> PulseBaseMemory.fold
+         (fun _ edges references ->
+           PulseBaseMemory.Edges.fold edges ~init:references ~f:(fun references (_, (v, _)) ->
+               count v references ) )
+         heap
+  in
+  let is_shared v = AbstractValue.Map.find_opt v references |> Option.exists ~f:(fun n -> n > 1) in
+  let rec visit var rev_accesses v paths =
+    if AbstractValue.Map.mem v paths || is_shared v then paths
+    else
+      let paths = AbstractValue.Map.add v (var, rev_accesses) paths in
+      match PulseBaseMemory.find_opt v heap with
+      | None ->
+          paths
+      | Some edges ->
+          PulseBaseMemory.Edges.fold edges ~init:paths ~f:(fun paths (access, (v', _)) ->
+              visit var (access :: rev_accesses) v' paths )
+  in
+  PulseBaseStack.fold
+    (fun var origin paths -> visit var [] (ValueOrigin.value origin) paths)
+    stack AbstractValue.Map.empty
+
+
+let is_manifest_by_coverage summaries =
+  (* a state whose pre heap encodes assumptions cannot help show that the error happens whatever
+     the conditions *)
+  match
+    List.filter summaries ~f:(fun summary ->
+        not (AbductiveDomain.Summary.pre_heap_has_assumptions summary) )
+  with
+  | [] | [_] ->
+      false
+  | summaries when List.length summaries > Formula.max_coverage_conjunctions ->
+      false
+  | summaries
+    when not
+           (Formula.may_cover_every_case
+              (List.map summaries ~f:(fun summary ->
+                   Formula.count_latent_conditions ~is_allocated:(is_allocated_in_summary summary)
+                     (AbductiveDomain.Summary.get_path_condition summary) ) ) ) ->
+      (* cheap check before renaming the variables of every state *)
+      false
+  | summaries ->
+      AbstractValue.throwaway_context (fun () ->
+          (* each state abduces its own value for a cell of the pre: name the value after its access
+             path, with a variable that appears in none of the states; any other variable is
+             shared by two states only when it is the same value, e.g. the result of one call made
+             before they split *)
+          let _, formulas =
+            List.fold_map summaries ~init:PreAccessPathMap.empty ~f:(fun names summary ->
+                let names, renaming =
+                  AbstractValue.Map.fold
+                    (fun v path (names, renaming) ->
+                      let names, name =
+                        match PreAccessPathMap.find_opt path names with
+                        | Some name ->
+                            (names, name)
+                        | None ->
+                            let name = AbstractValue.mk_fresh_same_kind v in
+                            (PreAccessPathMap.add path name names, name)
+                      in
+                      (names, AbstractValue.Map.add v name renaming) )
+                    (pre_access_paths summary) (names, AbstractValue.Map.empty)
+                in
+                let rename v = AbstractValue.Map.find_opt v renaming |> Option.value ~default:v in
+                ( names
+                , ( is_allocated_in_summary summary
+                  , rename
+                  , AbductiveDomain.Summary.get_path_condition summary ) ) )
+          in
+          Formula.is_manifest_by_coverage formulas )
 
 
 let and_is_int v ikind astate =

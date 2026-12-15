@@ -8,14 +8,12 @@
 #include <cstddef>
 #include <cstdio>
 
-// Known false negative. A stream that fopen may return as null is written and closed unchecked
-// through a writer's methods. The fwrite model splits on a zero count inside the write callee, and
-// a condition that comes from a callee keeps a path latent, so when the size is an ordinary value
-// of the caller every path to the null dereference stays latent: the suite records it only as a
-// latent issue, and no null dereference is reported, although the close dereferences the null
-// stream whatever the size. The FN_ procedure gets its null dereference row when such a path is
-// reported; the _bad controls, with a constant size and with a size the caller tests itself, are
-// reported today, and the guarded _ok control stays silent.
+// A stream that fopen may return as null is written and closed unchecked through a writer's
+// methods. The fwrite model splits on a zero count inside the write callee, and a condition that
+// comes from a callee keeps a path latent, so when the size is an ordinary value of the caller each
+// path to the null dereference is latent on its own. The paths cover every size, so the null
+// dereference is reported. The _bad controls, with a constant size and with a size the caller
+// tests itself, are reported too, and the guarded _ok control stays silent.
 
 namespace unchecked_stream_caller_size {
 
@@ -41,7 +39,7 @@ class Writer {
   std::FILE* file_ = nullptr;
 };
 
-void FN_caller_size_untested_bad(const char* name, const char* buf, std::size_t n) {
+void caller_size_untested_bad(const char* name, const char* buf, std::size_t n) {
   Writer w(name, "wb");
   w.write(buf, n);
   w.close();

@@ -339,11 +339,12 @@ int fall_under_cap_caller_bad() { return dangerous_fall_under_cap(1, 1, 1, 1)->l
 int fall_over_cap_caller_bad() { return dangerous_fall_over_cap(1, 1, 1, 1, 1)->level; }
 
 // The null case is added to each surviving post of the capped summary, so it inherits that post's
-// branch conditions. A caller with parameters of its own therefore gets a conditional -- latent --
-// issue rather than a report here, and it surfaces one level up, where the arguments are concrete.
-int capped_param_caller_latent(int a) { return dangerous_capped(a, 1, 1, 1, 1)->level; }
+// branch conditions. A caller with parameters of its own gets one latent path per branch on its
+// argument, and these paths together cover every argument, so the issue is reported here.
+int capped_param_caller_bad(int a) { return dangerous_capped(a, 1, 1, 1, 1)->level; }
 
-int capped_param_propagates_bad() { return capped_param_caller_latent(1); }
+// reported in the callee
+int call_capped_param_caller_ok() { return capped_param_caller_bad(1); }
 
 // A path the cap DROPPED is still missed: with these arguments the body really does return null,
 // but no surviving post of the summary accepts them, so the call has no post to hang the null case

@@ -11,10 +11,31 @@ module L = Logging
 open PulseBasicInterface
 open PulseDomainInterface
 
+(** Which latent invalid access a state reaches: the issue, the calls that lead to the access and
+    its location, but not how the invalid value got there. The final states of a procedure that
+    reach the same key are judged together, see [report_covered_latent_issues]. *)
+type latent_access_key =
+  { issue_type: IssueType.t
+  ; calling_context: (CallEvent.t * Location.t) list
+  ; access_calls: (CallEvent.t * Location.t) list
+  ; access_location: Location.t }
+[@@deriving compare, equal]
+
+module LatentAccessKeyMap = Stdlib.Map.Make (struct
+  type t = latent_access_key [@@deriving compare]
+end)
+
+type latent_access = {latent_issue: LatentIssue.t; node: Procdesc.Node.t option}
+
 type reporting_scope =
   { specialization: Specialization.Pulse.t option
   ; mutable pending: ExecutionDomain.conditional_manifest_report list
-  ; mutable exposed: bool }
+  ; mutable exposed: bool
+  ; mutable latent_accesses: latent_access list
+        (** the latent invalid accesses found in this procedure, newest first; reported as latent
+            when the analysis of the procedure ends, unless their key is in [manifest_keys] *)
+  ; mutable manifest_keys: latent_access_key list
+        (** the latent accesses reported as manifest by [report_covered_latent_issues] *) }
 
 (* Registered with the on-demand state manager: nested analyses must neither inherit nor
    overwrite their caller's pending reports and specialization. *)
@@ -335,7 +356,7 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
      back to the end of the procedure, so that question is asked of the whole group, in
      [flush_deferred_leaks]. *)
   let leak = if is_hidden then None else leak_allocation ~latent diagnostic in
-  if is_hidden then ()
+  if is_hidden then false
   else
     (* Report suppressed issues with a message to distinguish them from non-suppressed issues.
        Useful for infer's tests. *)
@@ -495,17 +516,30 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
       Reporting.log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ~ltr ~extras ~autofix
         ?suggestion ?dedup_key Pulse issue_type message
     in
+    (* not recorded because the same issue is already in the log, as opposed to filtered out *)
+    let is_logged () =
+      let err_desc = Localise.verbatim_desc ?suggestion message in
+      Errlog.fold
+        (fun {Errlog.issue_type= logged_type; err_desc= logged_desc} {Errlog.loc= logged_loc}
+             is_logged ->
+          is_logged
+          || IssueType.equal issue_type logged_type
+             && Location.equal loc logged_loc
+             && Localise.error_desc_equal err_desc logged_desc )
+        err_log false
+    in
     match leak with
     | Some leak ->
         L.d_printfln "Holding this leak back until the procedure is done: %a at %a" IssueType.pp
           issue_type Location.pp loc ;
-        defer_leak {leak; location= loc; issue_type; message; node= AnalysisState.get_node (); emit}
+        defer_leak {leak; location= loc; issue_type; message; node= AnalysisState.get_node (); emit} ;
+        false
     | None ->
-        emit () |> ignore
+        emit () || is_logged ()
 
 
 let report analysis_data ~is_suppressed ~latent diagnostic =
-  do_report analysis_data ~is_suppressed ~latent diagnostic
+  do_report analysis_data ~is_suppressed ~latent diagnostic |> ignore
 
 
 (** The node of [proc_desc] that [loc] belongs to, lowest id first so that the choice does not
@@ -550,34 +584,6 @@ let report_conditional_origin analysis_data
   | None ->
       (* A missing origin must not turn a pending error into a silent path. *)
       report analysis_data ~is_suppressed ~latent:false original_diagnostic
-
-
-let with_specialization analysis_data specialization ~f =
-  let saved = DLS.get reporting_scope in
-  let scope = {specialization; pending= []; exposed= false} in
-  DLS.set reporting_scope (Some scope) ;
-  Fun.protect
-    ~finally:(fun () -> DLS.set reporting_scope saved)
-    (fun () ->
-      match f () with
-      | result ->
-          if scope.exposed then List.iter scope.pending ~f:(report_conditional_origin analysis_data) ;
-          flush_deferred_leaks () ;
-          result
-      | exception exn ->
-          (* Same condition as the completed path. An analysis can be abandoned for a reason that
-             has nothing to do with this procedure -- the scheduler raises
-             [RestartSchedulerException.ProcnameAlreadyLocked] when another worker has taken the
-             procedure, and the analysis is simply redone -- and reporting the pending issues of a
-             scope that never finished makes the result depend on which worker got there first.
-             What the finished analysis would not have reported, an abandoned one must not report
-             either. *)
-          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          if scope.exposed then List.iter scope.pending ~f:(report_conditional_origin analysis_data) ;
-          (* An abandoned analysis must not report what a finished one would not have; the leaks
-             held back by a scope that never completed are dropped with it. *)
-          DLS.get deferred_leaks := [] ;
-          Stdlib.Printexc.raise_with_backtrace exn backtrace )
 
 
 let callable_class tenv (name : Typ.Name.t) =
@@ -699,6 +705,7 @@ let report_if_entry_point ({InterproceduralAnalysis.proc_desc} as analysis_data)
     let location_override = Trace.get_outer_location trace_to_error in
     do_report analysis_data ~is_suppressed:false ~latent:false ~location_override
       ~extra_trace:trace_to_error ~reachable_from:proc_name_s diagnostic
+    |> ignore
 
 
 let report_latent_issue analysis_data latent_issue ~is_suppressed =
@@ -830,6 +837,218 @@ let summary_error_of_error proc_desc location (error : AccessResult.error) : _ S
       summary_of_error_post proc_desc location (fun summary -> (error, summary)) astate
 
 
+let latent_access_key (latent_issue : LatentIssue.t) =
+  match latent_issue with
+  | AccessToInvalidAddress ({calling_context; access_trace} as access) ->
+      (* the walk that identifies allocations: the calls and the innermost location *)
+      let {calls; allocation} = allocation_site_of_trace access_trace in
+      Some
+        { issue_type= Diagnostic.get_issue_type ~latent:false (AccessToInvalidAddress access)
+        ; calling_context
+        ; access_calls= calls
+        ; access_location= allocation }
+  | ErlangError _ ->
+      None
+
+
+let remember_latent_access latent_issue =
+  match DLS.get reporting_scope with
+  | Some ({specialization= None} as scope) when Option.is_some (latent_access_key latent_issue) ->
+      scope.latent_accesses <-
+        {latent_issue; node= AnalysisState.get_node ()} :: scope.latent_accesses ;
+      true
+  | _ ->
+      (* specialized analyses check their errors against the calling context instead *)
+      false
+
+
+let is_suppressed_diagnostic tenv proc_desc diagnostic =
+  is_suppressed tenv proc_desc
+    ~is_nullptr_dereference:
+      (match diagnostic with Diagnostic.AccessToInvalidAddress _ -> true | _ -> false)
+    ~is_constant_deref_without_invalidation:
+      (is_constant_deref_without_invalidation_diagnostic diagnostic)
+    ~is_optional_empty:(is_optional_empty diagnostic)
+
+
+(** whether the issue is in the log afterwards *)
+let report_latent_access ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) ~latent
+    {latent_issue; node} =
+  let diagnostic = LatentIssue.to_diagnostic latent_issue in
+  let is_suppressed = is_suppressed_diagnostic tenv proc_desc diagnostic in
+  (* [Reporting] stamps an issue with the last node seen, which is no longer the node of the
+     access *)
+  let saved_node = AnalysisState.get_node () in
+  AnalysisState.set_node_opt node ;
+  Fun.protect
+    ~finally:(fun () -> AnalysisState.set_node_opt saved_node)
+    (fun () -> do_report analysis_data ~latent ~is_suppressed diagnostic)
+
+
+let latent_access_key_of_state (exec_state : ExecutionDomain.summary) =
+  match exec_state with
+  | Stopped (LatentAbortProgram {latent_issue}) ->
+      latent_access_key latent_issue
+  | _ ->
+      None
+
+
+(* The final states of the procedure that reach the same latent invalid access are manifest taken
+   together when the conditions that make each of them latent cover every case: then the access
+   does not depend on these conditions, e.g. when a callee branched on a field or a parameter and
+   the access comes after the call on both branches. Only the final states count: the disjunct
+   limit may have dropped other states that reached the access. The states become manifest only
+   once the manifest issue is in the log: a filter of the reporting layer, such as a suppression
+   annotation, leaves them latent so that callers can still report the error. *)
+let report_covered_latent_issues ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
+    (pre_post_list : ExecutionDomain.summary list) =
+  let rec has_two_latent_states ~seen_one = function
+    | [] ->
+        false
+    | ExecutionDomain.Stopped (LatentAbortProgram _) :: rest ->
+        seen_one || has_two_latent_states ~seen_one:true rest
+    | _ :: rest ->
+        has_two_latent_states ~seen_one rest
+  in
+  match DLS.get reporting_scope with
+  | Some ({specialization= None} as scope) when has_two_latent_states ~seen_one:false pre_post_list
+    ->
+      let groups =
+        List.fold pre_post_list ~init:LatentAccessKeyMap.empty ~f:(fun groups exec_state ->
+            match
+              ((exec_state : ExecutionDomain.summary), latent_access_key_of_state exec_state)
+            with
+            | Stopped (LatentAbortProgram {astate; latent_issue}), Some key ->
+                LatentAccessKeyMap.update key
+                  (fun states -> Some ((astate, latent_issue) :: Option.value states ~default:[]))
+                  groups
+            | _ ->
+                groups )
+      in
+      let is_suppressed latent_issue =
+        is_suppressed_diagnostic tenv proc_desc (LatentIssue.to_diagnostic latent_issue)
+      in
+      (* the oldest unsuppressed observation of each access during the analysis *)
+      let observed =
+        lazy
+          (List.fold scope.latent_accesses ~init:LatentAccessKeyMap.empty
+             ~f:(fun observed latent_access ->
+               match latent_access_key latent_access.latent_issue with
+               | Some key when not (is_suppressed latent_access.latent_issue) ->
+                   LatentAccessKeyMap.add key latent_access observed
+               | _ ->
+                   observed ) )
+      in
+      let manifest =
+        LatentAccessKeyMap.filter_map
+          (fun key states ->
+            match states with
+            | [] | [_] ->
+                None
+            | _ -> (
+                (* a manifest report that would be suppressed leaves the access latent, so that
+                   callers can still report it *)
+                let report =
+                  match LatentAccessKeyMap.find_opt key (Lazy.force observed) with
+                  | Some latent_access ->
+                      Some latent_access
+                  | None ->
+                      List.rev states
+                      |> List.find_map ~f:(fun (_, latent_issue) ->
+                          Option.some_if
+                            (not (is_suppressed latent_issue))
+                            { latent_issue
+                            ; node=
+                                node_at_location proc_desc
+                                  (Diagnostic.get_location (LatentIssue.to_diagnostic latent_issue))
+                            } )
+                in
+                match report with
+                | Some _ when PulseArithmetic.is_manifest_by_coverage (List.map states ~f:fst) ->
+                    report
+                | _ ->
+                    None ) )
+          groups
+      in
+      let promoted =
+        LatentAccessKeyMap.fold
+          (fun key latent_access promoted ->
+            let is_logged =
+              List.mem scope.manifest_keys key ~equal:equal_latent_access_key
+              ||
+              let is_logged = report_latent_access analysis_data ~latent:false latent_access in
+              if is_logged then scope.manifest_keys <- key :: scope.manifest_keys ;
+              is_logged
+            in
+            if is_logged then LatentAccessKeyMap.add key () promoted else promoted )
+          manifest LatentAccessKeyMap.empty
+      in
+      if LatentAccessKeyMap.is_empty promoted then pre_post_list
+      else
+        List.map pre_post_list ~f:(fun exec_state ->
+            match
+              ((exec_state : ExecutionDomain.summary), latent_access_key_of_state exec_state)
+            with
+            | Stopped (LatentAbortProgram {astate; latent_issue}), Some key
+              when LatentAccessKeyMap.mem key promoted ->
+                let diagnostic = LatentIssue.to_diagnostic latent_issue in
+                let trace_to_issue =
+                  Trace.Immediate {location= Procdesc.get_loc proc_desc; history= ValueHistory.epoch}
+                in
+                report_if_entry_point analysis_data trace_to_issue diagnostic ;
+                ExecutionDomain.Stopped (AbortProgram {astate; diagnostic; trace_to_issue})
+            | _ ->
+                exec_state )
+  | _ ->
+      pre_post_list
+
+
+let report_latent_accesses_left analysis_data scope =
+  if Config.pulse_report_latent_issues then
+    List.rev scope.latent_accesses
+    |> List.iter ~f:(fun latent_access ->
+        let is_manifest =
+          Option.exists (latent_access_key latent_access.latent_issue) ~f:(fun key ->
+              List.mem scope.manifest_keys key ~equal:equal_latent_access_key )
+        in
+        if not is_manifest then
+          report_latent_access analysis_data ~latent:true latent_access |> ignore )
+
+
+let with_specialization analysis_data specialization ~f =
+  let saved = DLS.get reporting_scope in
+  let scope =
+    {specialization; pending= []; exposed= false; latent_accesses= []; manifest_keys= []}
+  in
+  DLS.set reporting_scope (Some scope) ;
+  Fun.protect
+    ~finally:(fun () -> DLS.set reporting_scope saved)
+    (fun () ->
+      match f () with
+      | result ->
+          if scope.exposed then List.iter scope.pending ~f:(report_conditional_origin analysis_data) ;
+          report_latent_accesses_left analysis_data scope ;
+          flush_deferred_leaks () ;
+          result
+      | exception exn ->
+          (* Same condition as the completed path. An analysis can be abandoned for a reason that
+             has nothing to do with this procedure -- the scheduler raises
+             [RestartSchedulerException.ProcnameAlreadyLocked] when another worker has taken the
+             procedure, and the analysis is simply redone -- and reporting the pending issues of a
+             scope that never finished makes the result depend on which worker got there first.
+             What the finished analysis would not have reported, an abandoned one must not report
+             either. *)
+          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+          if scope.exposed then List.iter scope.pending ~f:(report_conditional_origin analysis_data) ;
+          (* the latent accesses found so far are reported as they would have been without waiting
+             for the end of the analysis *)
+          report_latent_accesses_left analysis_data scope ;
+          (* An abandoned analysis must not report what a finished one would not have; the leaks
+             held back by a scope that never completed are dropped with it. *)
+          DLS.get deferred_leaks := [] ;
+          Stdlib.Printexc.raise_with_backtrace exn backtrace )
+
+
 (* the access error and summary must come from [summary_error_of_error] *)
 let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path
     ((access_error : AccessResult.error), summary) : _ ExecutionDomain.base_t option =
@@ -903,7 +1122,10 @@ let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_
               else None )
       | `DelayReport latent_issue ->
           if is_suppressed then L.d_printfln "DelayReport suppressed error" ;
-          if Config.pulse_report_latent_issues then
+          (* reported when the analysis of the procedure ends, once the final states that reach
+             the same access are known *)
+          let remembered = remember_latent_access latent_issue in
+          if Config.pulse_report_latent_issues && not remembered then
             report_latent_issue analysis_data ~is_suppressed latent_issue ;
           Some (Stopped (LatentAbortProgram {astate= summary; latent_issue})) )
   | WithSummary _ ->

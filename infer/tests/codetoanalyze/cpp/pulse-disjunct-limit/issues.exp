@@ -1,0 +1,4 @@
+codetoanalyze/cpp/pulse-disjunct-limit/latent_callee_branch_limit.cpp, literal_null_after_test_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-disjunct-limit/latent_callee_branch_limit.cpp, early_return_latent, 6, NULLPTR_DEREFERENCE_LATENT, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-disjunct-limit/latent_callee_branch_limit.cpp, late_return_latent, 4, NULLPTR_DEREFERENCE_LATENT, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-disjunct-limit/latent_callee_branch_limit.cpp, only_one_branch_latent, 5, NULLPTR_DEREFERENCE_LATENT, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

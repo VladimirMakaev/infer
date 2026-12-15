@@ -115,6 +115,12 @@ val is_manifest : AbductiveDomain.Summary.t -> bool
     the documentation for {!PulseFormula.is_manifest} and
     {!PulseAbductiveDomain.Summary.pre_heap_has_assumptions}) *)
 
+val is_manifest_by_coverage : AbductiveDomain.Summary.t list -> bool
+(** whether states that reach the same error are manifest taken together: none of their pre heaps
+    encodes assumptions, and their latent conditions cover every case (see
+    {!PulseFormula.is_manifest_by_coverage}); a value that each state abduced at the same access
+    path of the pre has one name across the states *)
+
 val and_is_int :
   AbstractValue.t -> Typ.ikind -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
 

@@ -1208,28 +1208,156 @@ include Implication
 
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
+let is_condition_manifest ~is_allocated atom depth =
+  let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
+  is_ground
+  || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
+  ||
+  match Atom.get_as_var_neq_zero atom with
+  | Some x ->
+      (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make an
+         issue latent and we still need to remember that [x≠0] was tested by the program
+         explicitly *)
+      is_allocated x
+  | None -> (
+    match Atom.get_as_disequal_vars atom with
+    | Some (x, y) ->
+        (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already implies
+           they are different (the heap uses separation logic implicitly) *)
+        is_allocated x && is_allocated y
+    | None ->
+        false )
+
+
 let is_manifest ~is_allocated formula =
   Atom.Map.for_all
-    (fun atom depth ->
-      let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
-      is_ground
-      || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
-      ||
-      match Atom.get_as_var_neq_zero atom with
-      | Some x ->
-          (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make
-             an issue latent and we still need to remember that [x≠0] was tested by the program
-             explicitly *)
-          is_allocated x
-      | None -> (
-        match Atom.get_as_disequal_vars atom with
-        | Some (x, y) ->
-            (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already
-               implies they are different (the heap uses separation logic implicitly) *)
-            is_allocated x && is_allocated y
-        | None ->
-            false ) )
+    (fun atom depth -> is_condition_manifest ~is_allocated atom depth)
     formula.conditions
+
+
+let count_latent_conditions ~is_allocated formula =
+  Atom.Map.fold
+    (fun atom depth count ->
+      if is_condition_manifest ~is_allocated atom depth then count else count + 1 )
+    formula.conditions 0
+
+
+(* The consensus method only uses that an atom and its negation are complementary: in that boolean
+   view a conjunction of [n] latent conditions holds in a [2^-n] share of the cases, so conjunctions
+   whose shares add up to less than 1 cannot cover every case. *)
+let may_cover_every_case latent_counts =
+  let share n = Float.( ** ) 2. (Float.of_int (-n)) in
+  Float.( >= ) (List.sum (module Float) latent_counts ~f:share) 1.
+
+
+(** The path conditions of [formula], each with whether it makes the formula latent (see
+    [is_manifest]), with the variables renamed by [rename]. Ground conditions are left out. The
+    conditions that do not make the formula latent, such as the tests of the current procedure, are
+    kept: the states that reach an error must agree on them. *)
+let renamed_conditions ~is_allocated ~rename formula =
+  Atom.Map.fold
+    (fun atom depth conditions ->
+      if not (Term.has_var_notin Var.Set.empty (Atom.to_term atom)) then conditions
+      else
+        let latent = not (is_condition_manifest ~is_allocated atom depth) in
+        Atom.Map.update
+          (Atom.subst_variables atom ~f:(fun v -> VarSubst (rename v)))
+          (fun latent' -> Some (latent || Option.value latent' ~default:false))
+          conditions )
+    formula.conditions Atom.Map.empty
+
+
+let max_coverage_conjunctions = 64
+
+(** Whether the disjunction of the conjunctions [conjunctions] holds whatever the conditions marked
+    latent, given the other conditions of one of them. Only conjunctions that agree exactly on the
+    conditions not marked latent are combined: these conditions come from one feasible state, so
+    they can hold, and when the consensus method derives the empty conjunction from the latent
+    conditions of the group, every case of the latent conditions is covered under them. Only that
+    [a] and [nnot a] are complementary is used. Gives up past [max_coverage_conjunctions]
+    conjunctions in total. *)
+let covers_every_latent_case conjunctions =
+  let exception GiveUp in
+  let count = ref 0 in
+  let is_consistent c = not (Atom.Set.exists (fun a -> Atom.Set.mem (Atom.nnot a) c) c) in
+  let resolvents c1 c2 =
+    Atom.Set.fold
+      (fun a resolvents ->
+        let not_a = Atom.nnot a in
+        if Atom.Set.mem not_a c2 then
+          let c = Atom.Set.union (Atom.Set.remove a c1) (Atom.Set.remove not_a c2) in
+          if is_consistent c then c :: resolvents else resolvents
+        else resolvents )
+      c1 []
+  in
+  (* each new conjunction is paired with every conjunction once, so a round only scans the pairs
+     that involve the conjunctions of the previous round *)
+  let rec saturate ~old ~fresh =
+    if List.exists fresh ~f:Atom.Set.is_empty then true
+    else
+      let added = ref [] in
+      let add c =
+        let subsumed c' = Atom.Set.subset c' c in
+        if
+          not
+            ( List.exists old ~f:subsumed || List.exists fresh ~f:subsumed
+            || List.exists !added ~f:subsumed )
+        then (
+          incr count ;
+          if !count > max_coverage_conjunctions then raise_notrace GiveUp ;
+          added := c :: !added )
+      in
+      let resolve c1 c2 = List.iter (resolvents c1 c2) ~f:add in
+      let rec pairs_within = function
+        | [] ->
+            ()
+        | c1 :: rest ->
+            List.iter rest ~f:(resolve c1) ;
+            pairs_within rest
+      in
+      pairs_within fresh ;
+      List.iter fresh ~f:(fun c1 -> List.iter old ~f:(resolve c1)) ;
+      if List.is_empty !added then false
+      else saturate ~old:(List.rev_append fresh old) ~fresh:(List.rev !added)
+  in
+  let split c =
+    Atom.Map.fold
+      (fun a latent (latents, guard) ->
+        if latent then (Atom.Set.add a latents, guard) else (latents, Atom.Set.add a guard) )
+      c (Atom.Set.empty, Atom.Set.empty)
+  in
+  match List.dedup_and_sort ~compare:(Atom.Map.compare Bool.compare) conjunctions with
+  | [] | [_] ->
+      false
+  | conjunctions when List.length conjunctions > max_coverage_conjunctions ->
+      false
+  | conjunctions -> (
+      count := List.length conjunctions ;
+      let groups =
+        List.fold conjunctions ~init:[] ~f:(fun groups c ->
+            let latents, guard = split c in
+            match List.Assoc.find groups ~equal:Atom.Set.equal guard with
+            | Some others ->
+                List.Assoc.add groups ~equal:Atom.Set.equal guard (latents :: others)
+            | None ->
+                (guard, [latents]) :: groups )
+      in
+      try
+        List.exists groups ~f:(fun (_, latents) ->
+            match latents with
+            | [] | [_] ->
+                false
+            | _ ->
+                may_cover_every_case (List.map latents ~f:Atom.Set.cardinal)
+                && saturate ~old:[] ~fresh:latents )
+      with GiveUp -> false )
+
+
+let is_manifest_by_coverage formulas =
+  List.length formulas <= max_coverage_conjunctions
+  && List.map formulas ~f:(fun (is_allocated, rename, formula) ->
+         renamed_conditions ~is_allocated ~rename formula )
+     |> covers_every_latent_case
 
 
 let get_var_repr formula v = (Formula.get_repr formula.phi v :> Var.t)

@@ -211,6 +211,28 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
     Some equalities might be represented implicitly in the precondition, see the documentation of
     {!PulseArithmetic.is_manifest}. *)
 
+val max_coverage_conjunctions : int
+(** the most states [is_manifest_by_coverage] considers *)
+
+val count_latent_conditions : is_allocated:(Var.t -> bool) -> t -> int
+(** the number of conditions that make the formula latent (see [is_manifest]) *)
+
+val may_cover_every_case : int list -> bool
+(** Given the numbers of latent conditions of some states, whether [is_manifest_by_coverage] can
+    hold for them: it fails when the shares [2^-n] of the cases they cover add up to less than 1. *)
+
+val is_manifest_by_coverage : ((Var.t -> bool) * (Var.t -> Var.t) * t) list -> bool
+(** [is_manifest_by_coverage [(is_allocated_1, rename_1, phi_1); ...]] holds when the conditions
+    that make each [phi_i] latent (see [is_manifest]) cover every case together, among [phi_i] that
+    have exactly the same other conditions, such as the tests of the current procedure: these other
+    conditions come from one feasible state, and whatever the values of the latent conditions, all
+    the conditions of one of these [phi_i] hold under them. For the states that reach the same
+    error, this means that the error does not depend on the latent conditions, e.g. when a callee
+    branched on a parameter and both branches go on to the error. [rename_i] gives the variables of
+    [phi_i] the names they share across the states; other variables are shared only if they are the
+    same. Only complementary atoms ([x≤3] and [3<x], [x=0] and [x≠0]) are used, and the method gives
+    up past a fixed number of states. *)
+
 val get_var_repr : t -> Var.t -> Var.t
 (** get the canonical representative for the variable according to the equality relation *)
 
