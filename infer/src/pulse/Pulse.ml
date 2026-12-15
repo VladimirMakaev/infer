@@ -2449,6 +2449,12 @@ module PulseTransferFunctions = struct
             | _ ->
                 astate_n
           in
+          let astate_n =
+            (* [_ = *&x] only marks the end of [x]'s lifetime for the destructor that follows *)
+            if Ident.is_none lhs_id then astate_n
+            else
+              PulseNonDisjunctiveOperations.mark_field_copy_source_used_by rhs_exp astate astate_n
+          in
           load_non_disj := astate_n ;
           let astates = List.concat_map astates ~f:deref_rhs in
           let astates, path, non_disj = (astates, path, !load_non_disj) in
@@ -2504,6 +2510,9 @@ module PulseTransferFunctions = struct
                  ~f:(set_global_astates ~access:`Written limit path analysis_data lhs_exp typ loc)
           in
           let astate_n = NonDisjDomain.set_captured_variables rhs_exp astate_n in
+          let astate_n =
+            PulseNonDisjunctiveOperations.mark_field_copy_source_used_by rhs_exp astate astate_n
+          in
           let store_non_disj = ref astate_n in
           let volatile_access = accessed_lvalue_is_volatile tenv typ lhs_exp in
           let exec_store astate =

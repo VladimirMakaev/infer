@@ -40,6 +40,12 @@ val mark_modified_copies_and_parameters :
   Var.t list -> ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Mark if copies and parameters has been modified so far *)
 
+val mark_field_copy_source_used_by :
+  Exp.t -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+(** On this path, the expression loads from, or is the address stored of, an object copied into a
+    field earlier on the same path, also through an alias: a use that moving from the object may
+    leave unchanged *)
+
 val mark_written_copy :
   address:AbstractValue.t -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve writes to copies or their sources, including writes through aliases, before dropping

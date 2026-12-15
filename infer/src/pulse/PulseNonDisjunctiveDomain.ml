@@ -208,6 +208,20 @@ module CapturedSources = AbstractDomain.FiniteSet (CapturedSource)
 module ClosureCaptures = AbstractDomain.FiniteMultiMap (AbstractValue) (CapturedSource)
 module EscapedCopies = AbstractDomain.FiniteSet (CopyVar)
 
+(** copies into fields whose source is passed to a call on a path that made them, directly or
+    through an alias: the callee may read the value that moving from the source would change *)
+module FieldSourcesRead = AbstractDomain.FiniteSet (CopyVar)
+
+(** copies into fields that such a read may follow, or that a use of the source keeping its value
+    across a move follows: the read follows another copy of the same source on its path, the source
+    or one of its parts is reachable through an alias or by code without a summary, or the source is
+    loaded from or its address stored after the copy *)
+module FieldSourcesUnclear = AbstractDomain.FiniteSet (CopyVar)
+
+(** variables whose address, or the address of one of their parts, is passed to a call without a
+    summary, which may keep it and read through it later *)
+module PassedToUnknown = AbstractDomain.FiniteSet (Var)
+
 (** The value domain [Val] is conceptually a collection, i.e. a set or a map, that has a bottom
     value and an element can be added to it, e.g. using [f_add_v] in the [add] function. *)
 module MakeMapToCollection
@@ -329,7 +343,10 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
-    ; suspensions: TrackedLoc.t }
+    ; suspensions: TrackedLoc.t
+    ; field_sources_read: FieldSourcesRead.t
+    ; field_sources_unclear: FieldSourcesUnclear.t
+    ; passed_to_unknown: PassedToUnknown.t }
   [@@deriving abstract_domain]
 
   let pp fmt
@@ -346,17 +363,23 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; field_sources_read
+      ; field_sources_unclear
+      ; passed_to_unknown } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@],@ @[field sources \
+       read: %a@],@ @[field sources unclear: %a@],@ @[passed to unknown: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions FieldSourcesRead.pp
+      field_sources_read FieldSourcesUnclear.pp field_sources_unclear PassedToUnknown.pp
+      passed_to_unknown
 
 
   let bottom =
@@ -374,7 +397,10 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
-    ; suspensions= TrackedLoc.bottom }
+    ; suspensions= TrackedLoc.bottom
+    ; field_sources_read= FieldSourcesRead.empty
+    ; field_sources_unclear= FieldSourcesUnclear.empty
+    ; passed_to_unknown= PassedToUnknown.empty }
 
 
   let is_bottom
@@ -392,8 +418,14 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; field_sources_read
+      ; field_sources_unclear
+      ; passed_to_unknown } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
+    && FieldSourcesRead.is_bottom field_sources_read
+    && FieldSourcesUnclear.is_bottom field_sources_unclear
+    && PassedToUnknown.is_bottom passed_to_unknown
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
@@ -502,15 +534,31 @@ module IntraDomElt = struct
     {astate_n with destructor_checked= DestructorChecked.add var astate_n.destructor_checked}
 
 
-  let is_never_used_after_copy_into_intermediate_or_field copy_var pvar
+  let is_never_used_after_copy_into_intermediate_or_field copy_var pvar ~is_whole_source
       (copied_location : Location.t) (copied_timestamp : Timestamp.t)
-      {passed_to; loads; stores; escaped_copies} =
+      {passed_to; loads; stores; escaped_copies; field_sources_read; field_sources_unclear} =
     let is_after_copy ?(ignore_copy_site = false) =
       TrackedLoc.exists (fun location timestamp ->
           SourceFile.equal copied_location.file location.file
           && copied_location.line <= location.line
           && (not (ignore_copy_site && Location.equal copied_location location))
           && (copied_timestamp :> int) < (timestamp :> int) )
+    in
+    (* A copy into a field made on several paths runs its copy assignment on each of them, and the
+       copy map keeps the timestamp of only one: the runs on the other paths look like uses of the
+       source after the copy, while a genuine use on a shorter path can look earlier than the copy.
+       Only a path-by-path record tells them apart, and [field_sources_read] is that record: the
+       copies whose source is passed to a call on a path that made them, directly or through an
+       alias. When neither it nor [field_sources_unclear] has the copy, the other runs of its copy
+       assignment are the copy itself; otherwise only the checks below decide, as for any copy. *)
+    let is_read_on_its_path = FieldSourcesRead.mem copy_var field_sources_read in
+    let is_copy_never_followed_by_read =
+      match copy_var.CopyVar.copied_into with
+      | IntoField _ ->
+          is_whole_source && (not is_read_on_its_path)
+          && not (FieldSourcesUnclear.mem copy_var field_sources_unclear)
+      | IntoVar _ | IntoIntermediate _ ->
+          false
     in
     let source_var = Var.of_pvar pvar in
     let is_passed_to_non_destructor_after_copy =
@@ -524,6 +572,11 @@ module IntraDomElt = struct
                     Var.equal copied_var (Var.of_pvar pvar)
                     && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
                         attrs.ProcAttributes.is_cpp_copy_ctor )
+                | IntoField {field}, Some (Exp.Lfield (_, field', _)) ->
+                    is_copy_never_followed_by_read && Fieldname.equal field field'
+                    && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                        attrs.ProcAttributes.is_cpp_copy_assignment
+                        || attrs.ProcAttributes.is_cpp_copy_ctor )
                 | _ ->
                     false
               in
@@ -539,7 +592,8 @@ module IntraDomElt = struct
     let is_stored_after_copy = Stores.find pvar stores |> is_after_copy in
     not
       ( EscapedCopies.mem copy_var escaped_copies
-      || is_loaded_after_copy || is_stored_after_copy || is_passed_to_non_destructor_after_copy )
+      || is_read_on_its_path || is_loaded_after_copy || is_stored_after_copy
+      || is_passed_to_non_destructor_after_copy )
 
 
   module CopiedSet = PrettyPrintable.MakePPSet (Attribute.CopiedInto)
@@ -626,7 +680,7 @@ module IntraDomElt = struct
                 ; location
                 ; copied_location
                 ; source_typ
-                ; source_opt= Some (PVar pvar, _) as source_opt
+                ; source_opt= Some (PVar pvar, source_accesses) as source_opt
                 ; from
                 ; timestamp= copied_timestamp }
             | Modified
@@ -634,7 +688,7 @@ module IntraDomElt = struct
                 ; location
                 ; copied_location
                 ; source_typ
-                ; source_opt= Some (PVar pvar, _) as source_opt
+                ; source_opt= Some (PVar pvar, source_accesses) as source_opt
                 ; from
                 ; copied_timestamp } ) ) ->
             if
@@ -646,8 +700,8 @@ module IntraDomElt = struct
               (* Note: We should NOT use [copied_location] here, because which is highly liked a
                     location of another procedure, so is unhelpful to reason about intra-procedrual
                     order. *)
-              is_never_used_after_copy_into_intermediate_or_field copy_var pvar location
-                copied_timestamp astate_n
+              is_never_used_after_copy_into_intermediate_or_field copy_var pvar
+                ~is_whole_source:(List.is_empty source_accesses) location copied_timestamp astate_n
             then
               (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
               (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
@@ -710,6 +764,57 @@ module IntraDomElt = struct
         match (copied_into, source_addr_opt) with IntoIntermediate _, Some _ -> true | _ -> false )
       copy_map
 
+
+  let has_field_copies {copy_map} =
+    CopyMap.exists
+      (fun CopyVar.{copied_into} _ ->
+        match copied_into with IntoField _ -> true | IntoVar _ | IntoIntermediate _ -> false )
+      copy_map
+
+
+  let fold_field_copies_of ~get_repr ~source ~f ({copy_map} as astate_n) =
+    let source = get_repr source in
+    CopyMap.fold
+      (fun (CopyVar.{copied_into; source_addr_opt} as copy_var) _ astate_n ->
+        match (copied_into, source_addr_opt) with
+        | IntoField _, Some copy_source when AbstractValue.equal (get_repr copy_source) source ->
+            f copy_var astate_n
+        | _ ->
+            astate_n )
+      copy_map astate_n
+
+
+  (* [source] is read on a path that made a copy of it into [copied_into] before: that copy is
+     needed. Other copies of [source] into fields may have been made on the same path too, but only
+     the first one is known: it is the only one the attributes of [source] keep. *)
+  let mark_field_copy_source_read ~get_repr ~source ~copied_into astate_n =
+    fold_field_copies_of ~get_repr ~source astate_n ~f:(fun copy_var astate_n ->
+        let astate_n =
+          { astate_n with
+            field_sources_unclear= FieldSourcesUnclear.add copy_var astate_n.field_sources_unclear
+          }
+        in
+        if Attribute.CopiedInto.equal copy_var.CopyVar.copied_into copied_into then
+          { astate_n with
+            field_sources_read= FieldSourcesRead.add copy_var astate_n.field_sources_read }
+        else astate_n )
+
+
+  let mark_field_copy_source_unclear ~get_repr ~source ?copied_into astate_n =
+    fold_field_copies_of ~get_repr ~source astate_n ~f:(fun copy_var astate_n ->
+        if Option.for_all copied_into ~f:(Attribute.CopiedInto.equal copy_var.CopyVar.copied_into)
+        then
+          { astate_n with
+            field_sources_unclear= FieldSourcesUnclear.add copy_var astate_n.field_sources_unclear
+          }
+        else astate_n )
+
+
+  let add_passed_to_unknown var astate_n =
+    {astate_n with passed_to_unknown= PassedToUnknown.add var astate_n.passed_to_unknown}
+
+
+  let is_passed_to_unknown var {passed_to_unknown} = PassedToUnknown.mem var passed_to_unknown
 
   (* The order of evaluation of the arguments of a call is unspecified, so a variable that is copied
      into an intermediate for one argument and also used by another argument cannot be moved. *)
@@ -1066,6 +1171,20 @@ module IntraDom = struct
 
   let has_intermediate_copies = get ~default:false IntraDomElt.has_intermediate_copies
 
+  let has_field_copies = get ~default:false IntraDomElt.has_field_copies
+
+  let mark_field_copy_source_read ~get_repr ~source ~copied_into =
+    map (IntraDomElt.mark_field_copy_source_read ~get_repr ~source ~copied_into)
+
+
+  let mark_field_copy_source_unclear ~get_repr ~source ?copied_into astate_n =
+    map (IntraDomElt.mark_field_copy_source_unclear ~get_repr ~source ?copied_into) astate_n
+
+
+  let add_passed_to_unknown var = map (IntraDomElt.add_passed_to_unknown var)
+
+  let is_passed_to_unknown var = get ~default:false (IntraDomElt.is_passed_to_unknown var)
+
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
@@ -1304,6 +1423,20 @@ let add_var copied_into ~copy_addr ~source_addr_opt res =
 let remove_var var = map_intra (IntraDom.remove_var var)
 
 let has_intermediate_copies {intra} = IntraDom.has_intermediate_copies intra
+
+let has_field_copies {intra} = IntraDom.has_field_copies intra
+
+let mark_field_copy_source_read ~get_repr ~source ~copied_into =
+  map_intra (IntraDom.mark_field_copy_source_read ~get_repr ~source ~copied_into)
+
+
+let mark_field_copy_source_unclear ~get_repr ~source ?copied_into astate_n =
+  map_intra (IntraDom.mark_field_copy_source_unclear ~get_repr ~source ?copied_into) astate_n
+
+
+let add_passed_to_unknown var = map_intra (IntraDom.add_passed_to_unknown var)
+
+let is_passed_to_unknown var {intra} = IntraDom.is_passed_to_unknown var intra
 
 let mark_intermediates_with_shared_source actuals astate =
   map_intra (IntraDom.mark_intermediates_with_shared_source actuals astate)

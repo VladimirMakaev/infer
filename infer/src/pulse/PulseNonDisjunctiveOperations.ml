@@ -460,6 +460,167 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
       false
 
 
+(* The address at the root of an access expression: the variable whose object the expression reads
+   or hands on, or the value of the pointer it goes through. *)
+let rec root_address (exp : Exp.t) astate =
+  match exp with
+  | Lvar pvar ->
+      Stack.find_opt (Var.of_pvar pvar) astate |> Option.map ~f:ValueOrigin.value
+  | Var id ->
+      Stack.find_opt (Var.of_id id) astate |> Option.map ~f:ValueOrigin.value
+  | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+      root_address exp astate
+  | _ ->
+      None
+
+
+(* [exp] reaches, on this path, an object that was copied earlier on the same path, also when it
+   goes through an alias: that object's address and the copy that its attributes keep *)
+let copied_source_reached_by exp astate =
+  let open IOption.Let_syntax in
+  let* source = root_address exp astate in
+  let+ copied_into = AddressAttributes.get_copied_into source astate in
+  (source, copied_into)
+
+
+(* [exp], an argument of a call, hands on the object after the copy: the callee may read what moving
+   from it would change *)
+let mark_field_copy_source_read_by_exp exp astate astate_n =
+  match copied_source_reached_by exp astate with
+  | None ->
+      astate_n
+  | Some (source, copied_into) ->
+      NonDisjDomain.mark_field_copy_source_read
+        ~get_repr:(Formula.get_var_repr astate.AbductiveDomain.path_condition)
+        ~source ~copied_into astate_n
+
+
+let mark_field_copy_source_used_by exp astate astate_n =
+  if NonDisjDomain.has_field_copies astate_n then
+    match copied_source_reached_by exp astate with
+    | None ->
+        astate_n
+    | Some (source, _) ->
+        (* a load from the object or a store of its address: moving from the object leaves the
+           address and the members that its move copies, e.g. scalars, as they are *)
+        NonDisjDomain.mark_field_copy_source_unclear
+          ~get_repr:(Formula.get_var_repr astate.AbductiveDomain.path_condition)
+          ~source astate_n
+  else astate_n
+
+
+(* the variable whose object, or a part of it, [exp] designates *)
+let rec root_pvar (exp : Exp.t) =
+  match exp with
+  | Lvar pvar ->
+      Some pvar
+  | Lfield ({exp}, _, _) | Lindex (exp, _) | Cast (_, exp) ->
+      root_pvar exp
+  | _ ->
+      None
+
+
+(* the callee has no summary on some path: Pulse skipped it, or could not tell which it is *)
+let is_call_without_summary (call_exp : Exp.t) astates =
+  match call_exp with
+  | Const (Cfun pname) | Closure {name= pname} ->
+      List.exists astates ~f:(function
+        | ExecutionDomain.ContinueProgram astate ->
+            SkippedCalls.mem pname astate.AbductiveDomain.skipped_calls
+        | _ ->
+            false )
+  | _ ->
+      true
+
+
+(* A constructor, destructor or assignment operator of the class of the object at [typ] copies or
+   moves state into or out of that object: it does not keep the object's address *)
+let is_special_member_of_class_of typ pname =
+  ( Procname.is_constructor pname || Procname.is_destructor pname
+  || Procname.is_cpp_assignment_operator pname )
+  && Option.exists (Procname.get_class_type_name pname) ~f:(fun class_name ->
+      match (Typ.strip_ptr typ).Typ.desc with
+      | Tstruct name ->
+          Typ.Name.equal name class_name
+      | _ ->
+          false )
+
+
+(* Code without a summary that receives the address of a variable's object, or of one of its parts,
+   may keep it and read through it at any later call, even one that receives no argument. *)
+let record_passed_to_unknown call_exp actuals astates astate_n =
+  let callee =
+    match (call_exp : Exp.t) with
+    | Const (Cfun pname) | Closure {name= pname} ->
+        Some pname
+    | _ ->
+        None
+  in
+  let vars =
+    List.filter_map actuals ~f:(fun (actual, typ) ->
+        root_pvar actual
+        |> Option.filter ~f:(fun pvar ->
+            (not (Pvar.is_frontend_tmp pvar))
+            && not (Option.exists callee ~f:(is_special_member_of_class_of typ)) )
+        |> Option.map ~f:Var.of_pvar )
+  in
+  if List.is_empty vars || not (is_call_without_summary call_exp astates) then astate_n
+  else
+    List.fold vars ~init:astate_n ~f:(fun astate_n var ->
+        NonDisjDomain.add_passed_to_unknown var astate_n )
+
+
+(* the address of an object and of each of its parts: the cells reached from it through fields *)
+let addresses_of_object_and_parts ~get_repr address astate =
+  let rec add seen address =
+    let address = get_repr address in
+    if AbstractValue.Set.mem address seen then seen
+    else
+      AbductiveDomain.Memory.fold_edges address astate ~init:(AbstractValue.Set.add address seen)
+        ~f:(fun seen (access, (dest, _)) ->
+          match (access : Access.t) with FieldAccess _ -> add seen dest | _ -> seen )
+  in
+  add AbstractValue.Set.empty address
+
+
+(* The object of [source_var], at [source], or one of its parts can be read later without the read
+   being attributed to [source_var]: another variable reaches it through a pointer or a reference,
+   possibly inside another object, or code without a summary received its address, directly or from
+   a callee that passed it on. Pointers inside the object, e.g. a container's pointers to its own
+   end node, alias nothing outside it, and the special members of its class keep nothing. *)
+let is_source_exposed ~source_var ~source_typ source astate astate_n =
+  NonDisjDomain.is_passed_to_unknown source_var astate_n
+  ||
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let parts = addresses_of_object_and_parts ~get_repr source astate in
+  let is_kept_by_unknown_code attrs =
+    match Attributes.get_unknown_effect attrs with
+    | None ->
+        false
+    | Some ((Call pname | ModelName pname | SkippedKnownCall (pname, _)), _) ->
+        not (is_special_member_of_class_of source_typ pname)
+    | Some ((Model _ | SkippedUnknownCall _), _) ->
+        true
+  in
+  AbstractValue.Set.exists
+    (fun address ->
+      AddressAttributes.find_opt `Post address astate |> Option.exists ~f:is_kept_by_unknown_code )
+    parts
+  ||
+  let is_alias_here addr accesses =
+    AbstractValue.Set.mem (get_repr addr) parts
+    && List.exists accesses ~f:(function Access.Dereference -> true | _ -> false)
+  in
+  AbductiveDomain.fold_all
+    ~var_filter:(fun var -> not (Var.equal var source_var))
+    ~init:false ~finish:Fn.id
+    ~f:(fun _ found addr accesses ->
+      if found || is_alias_here addr accesses then Continue_or_stop.Stop true
+      else Continue_or_stop.Continue false )
+    ~f_revisit:(fun _ found addr accesses -> found || is_alias_here addr accesses)
+    astate `Post
+
+
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
     proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
     ~astates_before (astate_n, astate) =
@@ -597,10 +758,28 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                     | Unknown _ ->
                         None ) )
             in
-            Some
-              ( NonDisjDomain.add_field field ~source_addr_opt (get_copy_spec source_expr_opt)
+            let astate_n =
+              NonDisjDomain.add_field field ~source_addr_opt (get_copy_spec source_expr_opt)
+                astate_n
+            in
+            let astate_n =
+              (* a whole variable copied into a field can be read afterwards unseen: through an
+                 alias made before the copy, by code without a summary that kept its address, or,
+                 for a global, by any callee *)
+              match (source_addr_opt, source_expr_opt) with
+              | Some source, Some (PVar pvar, [])
+                when Pvar.is_global pvar
+                     || is_source_exposed ~source_var:(Var.of_pvar pvar) ~source_typ source astate'
+                          astate_n ->
+                  NonDisjDomain.mark_field_copy_source_unclear
+                    ~get_repr:(Formula.get_var_repr astate'.AbductiveDomain.path_condition)
+                    ~source
+                    ~copied_into:(IntoField {field})
+                    astate_n
+              | _ ->
                   astate_n
-              , astate' ) )
+            in
+            Some (astate_n, astate') )
   | _ ->
       None
 
@@ -899,6 +1078,20 @@ let mark_copies_of_moved_sources path location pname actuals (astate_n, astate) 
 
 let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~astates_before astates
     astate_n =
+  let astate_n =
+    (* checked in the states before this call records its own copies; a destructor reads nothing
+       the program can observe afterwards *)
+    match (call_exp : Exp.t) with
+    | (Const (Cfun pname) | Closure {name= pname}) when Procname.is_destructor pname ->
+        astate_n
+    | _ when not (NonDisjDomain.has_field_copies astate_n) ->
+        astate_n
+    | _ ->
+        List.fold astates_before ~init:astate_n ~f:(fun astate_n astate ->
+            List.fold actuals ~init:astate_n ~f:(fun astate_n (actual, _) ->
+                mark_field_copy_source_read_by_exp actual astate astate_n ) )
+  in
+  let astate_n = record_passed_to_unknown call_exp actuals astates astate_n in
   match (call_exp : Exp.t) with
   | Const (Cfun pname) | Closure {name= pname} ->
       let astate_n =

@@ -97,6 +97,33 @@ val remove_var : Var.t -> t -> t
 
 val has_intermediate_copies : t -> bool
 
+val has_field_copies : t -> bool
+
+val mark_field_copy_source_read :
+     get_repr:(AbstractValue.t -> AbstractValue.t)
+  -> source:AbstractValue.t
+  -> copied_into:Attribute.CopiedInto.t
+  -> t
+  -> t
+(** [source] is read on a path that copied it into [copied_into] earlier: that copy into a field is
+    needed, and any other copy of [source] into a field may be followed by the read too *)
+
+val mark_field_copy_source_unclear :
+     get_repr:(AbstractValue.t -> AbstractValue.t)
+  -> source:AbstractValue.t
+  -> ?copied_into:Attribute.CopiedInto.t
+  -> t
+  -> t
+(** the copy of [source] into [copied_into] (default: every copy of [source] into a field) may be
+    followed by a use of [source] that is not seen as a read: through an alias made before the copy,
+    by code without a summary, or a load from it or a store of its address after the copy, which
+    moving from it may leave unchanged. Such a copy keeps the verdict of the timestamp checks. *)
+
+val add_passed_to_unknown : Var.t -> t -> t
+(** the address of [var], or of one of its parts, is passed to a call without a summary *)
+
+val is_passed_to_unknown : Var.t -> t -> bool
+
 val mark_intermediates_with_shared_source :
   (Exp.t * AbstractValue.t option) list -> AbductiveDomain.t -> t -> t
 (** Do not report intermediate copies whose source object is also used by another argument of the
