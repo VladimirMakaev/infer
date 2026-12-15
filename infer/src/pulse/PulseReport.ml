@@ -830,6 +830,21 @@ let summary_error_of_error proc_desc location (error : AccessResult.error) : _ S
       summary_of_error_post proc_desc location (fun summary -> (error, summary)) astate
 
 
+let report_latent_issue_as_manifest ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
+    latent_issue =
+  let diagnostic = LatentIssue.to_diagnostic latent_issue in
+  let is_nullptr_dereference =
+    match diagnostic with AccessToInvalidAddress _ -> true | _ -> false
+  in
+  let is_suppressed =
+    is_suppressed tenv proc_desc ~is_nullptr_dereference
+      ~is_constant_deref_without_invalidation:
+        (is_constant_deref_without_invalidation_diagnostic diagnostic)
+      ~is_optional_empty:(is_optional_empty diagnostic)
+  in
+  report analysis_data ~latent:false ~is_suppressed diagnostic
+
+
 (* the access error and summary must come from [summary_error_of_error] *)
 let report_summary_error ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path
     ((access_error : AccessResult.error), summary) : _ ExecutionDomain.base_t option =

@@ -36,6 +36,11 @@ val has_trivial_callable_actual :
 
 val note_summary_escapes : _ InterproceduralAnalysis.t -> AbductiveDomain.Summary.t -> unit
 
+val report_latent_issue_as_manifest : _ InterproceduralAnalysis.t -> LatentIssue.t -> unit
+(** report a latent issue of the current procedure as a manifest one, with the suppression
+    [report_summary_error] applies to an issue that [LatentIssue.should_report] says to report now
+*)
+
 val report_summary_error :
      _ InterproceduralAnalysis.t
   -> PathContext.t

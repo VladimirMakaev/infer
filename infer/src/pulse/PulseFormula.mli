@@ -211,6 +211,10 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
     Some equalities might be represented implicitly in the precondition, see the documentation of
     {!PulseArithmetic.is_manifest}. *)
 
+val get_callee_and_local_conditions : t -> Atom.t list * Atom.t list
+(** the conditions that mention a variable, split into those from callees (call depth > 0, whether
+    or not [is_manifest] excuses them) and those from the current function (call depth 0) *)
+
 val get_var_repr : t -> Var.t -> Var.t
 (** get the canonical representative for the variable according to the equality relation *)
 

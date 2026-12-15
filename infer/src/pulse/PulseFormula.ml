@@ -1232,6 +1232,15 @@ let is_manifest ~is_allocated formula =
     formula.conditions
 
 
+let get_callee_and_local_conditions formula =
+  Atom.Map.fold
+    (fun atom depth ((callee, local) as acc) ->
+      if not (Term.has_var_notin Var.Set.empty (Atom.to_term atom)) then acc
+      else if Int.equal depth 0 then (callee, atom :: local)
+      else (atom :: callee, local) )
+    formula.conditions ([], [])
+
+
 let get_var_repr formula v = (Formula.get_repr formula.phi v :> Var.t)
 
 let occurs_in_linear_equation_rhs formula v =

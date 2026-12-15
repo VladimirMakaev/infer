@@ -385,6 +385,217 @@ let exit_conditions_of_posts proc_desc pre_post_list =
             else None ) )
 
 
+(* A latent issue whose disjuncts split on one cell of the precondition being null or not is
+   manifest: two disjuncts reach the same access, the only condition from a callee of the first is
+   [c = 0], that of the second is [c ≠ 0] on the same cell, and the conditions of the current
+   function are the same in both. Together they reach the access whatever the value of [c], under
+   conditions that [is_manifest] already accepts. *)
+module SplitOnNull = struct
+  module HeapPath = Specialization.HeapPath
+
+  (* the access path of each value of the precondition reached from a program variable through
+     field and dereference edges, keyed by the canonical value, for the values reached in a single
+     way only: a value reached in two ways, or below one, has no path *)
+  let pre_paths (astate : AbductiveDomain.Summary.t) =
+    let as_astate = (astate :> AbductiveDomain.t) in
+    let canon v = AbductiveDomain.CanonValue.canon as_astate v in
+    let key = AbductiveDomain.CanonValue.downcast in
+    let {BaseDomain.stack; heap} = AbductiveDomain.Summary.get_pre astate in
+    let children v path =
+      match BaseMemory.find_opt v heap with
+      | None ->
+          []
+      | Some edges ->
+          BaseMemory.Edges.bindings edges
+          |> List.filter_map ~f:(fun ((access : BaseMemory.Access.t), (v', _)) ->
+              match access with
+              | FieldAccess field ->
+                  Some (canon v', HeapPath.FieldAccess (field, path))
+              | Dereference ->
+                  Some (canon v', HeapPath.Dereference path)
+              | ArrayAccess _ ->
+                  None )
+    in
+    let paths = ref AbstractValue.Map.empty in
+    let queue = Queue.create () in
+    BaseStack.iter
+      (fun var vo ->
+        Var.get_pvar var
+        |> Option.iter ~f:(fun pvar ->
+            Queue.enqueue queue (canon (ValueOrigin.value vo), HeapPath.Pvar pvar) ) )
+      stack ;
+    let rec walk () =
+      match Queue.dequeue queue with
+      | None ->
+          ()
+      | Some (v, path) ->
+          ( match AbstractValue.Map.find_opt (key v) !paths with
+          | Some (v0, first_path, _) ->
+              paths := AbstractValue.Map.add (key v) (v0, first_path, true) !paths
+          | None ->
+              paths := AbstractValue.Map.add (key v) (v, path, false) !paths ;
+              List.iter (children v path) ~f:(Queue.enqueue queue) ) ;
+          walk ()
+    in
+    walk () ;
+    AbstractValue.Map.iter
+      (fun _ (v, path, ambiguous) -> if ambiguous then Queue.enqueue queue (v, path))
+      !paths ;
+    let rec propagate () =
+      match Queue.dequeue queue with
+      | None ->
+          ()
+      | Some (v, path) ->
+          List.iter (children v path) ~f:(fun (v', _) ->
+              match AbstractValue.Map.find_opt (key v') !paths with
+              | Some (v0, p0, false) ->
+                  paths := AbstractValue.Map.add (key v') (v0, p0, true) !paths ;
+                  Queue.enqueue queue (v0, p0)
+              | Some (_, _, true) | None ->
+                  () ) ;
+          propagate ()
+    in
+    propagate () ;
+    let paths =
+      AbstractValue.Map.filter_map
+        (fun _ (_, path, ambiguous) -> if ambiguous then None else Some path)
+        !paths
+    in
+    let repr v = AbductiveDomain.CanonValue.canon' as_astate v |> key in
+    (repr, paths)
+
+
+  (* the locations of a trace's calls, outermost first, then of its last step *)
+  let rec trace_sites (trace : Trace.t) =
+    match trace with
+    | Immediate {location} ->
+        [location]
+    | ViaCall {location; in_call} ->
+        location :: trace_sites in_call
+
+
+  (* the same access: where it is reported, and where the access happens through which calls; the
+     halves may get their invalid value from different places (eg a missing library or a missing
+     symbol), so where the value became invalid is not part of it *)
+  type key =
+    {issue_type: string; location: Location.t; access_site: Location.t list; cell: HeapPath.t}
+  [@@deriving compare]
+
+  type shape =
+    { key: key
+    ; latent_issue: LatentIssue.t
+    ; is_equal_zero: bool
+    ; local: Formula.Atom.t list  (** over canonical values *)
+    ; values: AbstractValue.t HeapPath.Map.t  (** the canonical value at each path *) }
+
+  (* a latent disjunct of an invalid access made in the current procedure itself, whose only
+     condition from a callee is [c = 0] or [c ≠ 0] on a cell [c] of the precondition, and every
+     value its local conditions mention has a path: any other condition from a callee, even one
+     [is_manifest] excuses because a dereference made its operand valid on that path, is a guard
+     that pairing would drop *)
+  let shape (astate : AbductiveDomain.Summary.t) latent_issue =
+    let open IOption.Let_syntax in
+    let* access =
+      match (latent_issue : LatentIssue.t) with
+      | AccessToInvalidAddress ({calling_context= []} as access) ->
+          Some access
+      | AccessToInvalidAddress _ | ErlangError _ ->
+          None
+    in
+    let callee, local =
+      Formula.get_callee_and_local_conditions (AbductiveDomain.Summary.get_path_condition astate)
+    in
+    let* atom =
+      match callee with
+      | [atom] when not (AbductiveDomain.Summary.pre_heap_has_assumptions astate) ->
+          Some atom
+      | _ ->
+          None
+    in
+    let* x, polarity = Formula.Atom.get_as_zero_test atom in
+    let repr, paths = pre_paths astate in
+    let* cell = AbstractValue.Map.find_opt (repr x) paths in
+    let local = List.map local ~f:(Formula.Atom.rename_variables ~f:repr) in
+    let* () =
+      Option.some_if
+        (List.for_all local ~f:(fun atom ->
+             Formula.Atom.fold_variables atom ~init:true ~f:(fun named v ->
+                 named && AbstractValue.Map.mem v paths ) ) )
+        ()
+    in
+    let values =
+      AbstractValue.Map.fold
+        (fun v path values -> HeapPath.Map.add path v values)
+        paths HeapPath.Map.empty
+    in
+    let is_equal_zero = match polarity with `EqualZero -> true | `NotEqualZero -> false in
+    let diagnostic = LatentIssue.to_diagnostic latent_issue in
+    let key =
+      { issue_type= (Diagnostic.get_issue_type ~latent:false diagnostic).IssueType.unique_id
+      ; location= Diagnostic.get_location diagnostic
+      ; access_site= trace_sites access.Diagnostic.access_trace
+      ; cell }
+    in
+    Some {key; latent_issue; is_equal_zero; local; values}
+
+
+  (* the local conditions of [s'], with each value renamed to the value of [s] at the same path,
+     are those of [s] *)
+  let same_local_conditions s s' =
+    let path_of_value =
+      HeapPath.Map.fold
+        (fun path v acc -> AbstractValue.Map.add v path acc)
+        s'.values AbstractValue.Map.empty
+    in
+    let exception Unnamed in
+    let rename v =
+      match
+        AbstractValue.Map.find_opt v path_of_value
+        |> Option.bind ~f:(fun path -> HeapPath.Map.find_opt path s.values)
+      with
+      | Some v ->
+          v
+      | None ->
+          raise Unnamed
+    in
+    match List.map s'.local ~f:(Formula.Atom.rename_variables ~f:rename) with
+    | local' ->
+        List.equal
+          (fun atom atom' -> Int.equal 0 (Formula.Atom.compare atom atom'))
+          (List.dedup_and_sort ~compare:Formula.Atom.compare s.local)
+          (List.dedup_and_sort ~compare:Formula.Atom.compare local')
+    | exception Unnamed ->
+        false
+
+
+  (* Report each such issue once, here, and leave the summary as it is: the disjuncts stay latent,
+     so a caller applies them exactly as before, and reports the issue at its own call site if the
+     report made here is filtered later, eg by a source comment at this location. Only accesses
+     made in the current procedure qualify, so callers do not report the issue again this way. *)
+  let report analysis_data pre_post_list =
+    List.filter_map pre_post_list ~f:(fun (exec_state : _ ExecutionDomain.base_t) ->
+        match exec_state with
+        | Stopped (LatentAbortProgram {astate; latent_issue}) ->
+            shape astate latent_issue
+        | _ ->
+            None )
+    |> List.sort_and_group ~compare:(fun s s' -> compare_key s.key s'.key)
+    |> List.iter ~f:(fun group ->
+        let zero, nonzero = List.partition_tf group ~f:(fun s -> s.is_equal_zero) in
+        List.find_map zero ~f:(fun s ->
+            Option.some_if (List.exists nonzero ~f:(same_local_conditions s)) s.latent_issue )
+        |> Option.iter ~f:(PulseReport.report_latent_issue_as_manifest analysis_data) )
+end
+
+(* C and C++ only: not Objective-C methods, nor anything in an Objective-C translation unit *)
+let is_c_or_cpp proc_desc =
+  Language.curr_language_is Clang
+  && (not (Procname.is_objc_method (Procdesc.get_proc_name proc_desc)))
+  &&
+  let file = SourceFile.to_string (Procdesc.get_attributes proc_desc).translation_unit in
+  not (String.is_suffix file ~suffix:".m" || String.is_suffix file ~suffix:".mm")
+
+
 let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specialization location posts
     non_disj =
   let pre_post_list =
@@ -398,6 +609,8 @@ let of_posts ({InterproceduralAnalysis.proc_desc} as analysis_data) specializati
           ~exception_raised:(fun astate -> ExceptionRaised astate)
         |> SatUnsat.sat )
   in
+  if Option.is_none specialization && is_c_or_cpp proc_desc then
+    SplitOnNull.report analysis_data pre_post_list ;
   { pre_post_list
   ; non_disj= NonDisjDomain.make_summary (Procdesc.get_attributes proc_desc) location non_disj
   ; exit_conditions= exit_conditions_of_posts proc_desc pre_post_list }

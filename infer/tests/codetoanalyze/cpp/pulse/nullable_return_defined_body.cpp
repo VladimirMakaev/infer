@@ -339,8 +339,8 @@ int fall_under_cap_caller_bad() { return dangerous_fall_under_cap(1, 1, 1, 1)->l
 int fall_over_cap_caller_bad() { return dangerous_fall_over_cap(1, 1, 1, 1, 1)->level; }
 
 // The null case is added to each surviving post of the capped summary, so it inherits that post's
-// branch conditions. A caller with parameters of its own therefore gets a conditional -- latent --
-// issue rather than a report here, and it surfaces one level up, where the arguments are concrete.
+// branch conditions: a caller with parameters of its own gets one latent issue per side of the split
+// on [a], reported here because both sides dereference the null, and again one level up.
 int capped_param_caller_latent(int a) { return dangerous_capped(a, 1, 1, 1, 1)->level; }
 
 int capped_param_propagates_bad() { return capped_param_caller_latent(1); }
