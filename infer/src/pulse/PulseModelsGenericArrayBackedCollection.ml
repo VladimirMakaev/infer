@@ -191,6 +191,72 @@ module Iterator = struct
          astate )
 
 
+  (* The index of the element a position designates, when it is known exactly: [begin()] is element
+     0 and [end()] the size, whether or not the vector's positions are tracked, and the steps and
+     offsets taken from them keep it. [to_elem_pointed_by_iterator] then reads the same cell as
+     [operator[]] does. Like [vector_index_field], kept behind a cell so that deleting a pointee
+     never invalidates an integer constant. *)
+  let element_index_field = Fieldname.make PulseOperations.pulse_model_type "__infer_element_index"
+
+  let element_index position astate =
+    Memory.find_edge_opt position (FieldAccess element_index_field) astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+
+
+  let record_element_index (position, hist) index astate =
+    (* model bookkeeping, not a write by the program; an index already recorded and provably
+       equal is left as it is, so that calling [end()] in a loop changes nothing in the heap (the
+       checks for unnecessary copies compare it with a snapshot) *)
+    let unchanged =
+      match element_index position astate with
+      | None ->
+          false
+      | Some (old, _) ->
+          AbstractValue.equal old (fst index)
+          || PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand old)
+               (AbstractValueOperand (fst index))
+               astate
+             |> SatUnsat.sat |> Option.is_none
+    in
+    if unchanged then astate
+    else
+      let cell = AbstractValue.mk_fresh () in
+      let edges =
+        Memory.fold_edges position astate ~init:UnsafeMemory.Edges.empty
+          ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+        |> UnsafeMemory.Edges.add (FieldAccess element_index_field) (cell, hist)
+      in
+      AbductiveDomain.set_post_edges position edges astate
+      |> AbductiveDomain.set_post_edges cell
+           (UnsafeMemory.Edges.add Dereference index UnsafeMemory.Edges.empty)
+
+
+  (* [new_position] designates the element [binop operand] away from [base] *)
+  let offset_element_index base binop operand new_position history astate =
+    match base with
+    | None ->
+        Sat (Ok astate)
+    | Some (index, hist) ->
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) binop (AbstractValueOperand index)
+          operand astate
+        >>|= fun (astate, index) ->
+        Ok (record_element_index (new_position, history) (index, hist) astate)
+
+
+  (* The element index an iterator designates: its position's or, for an [end()] iterator, the
+     size [vector_end] records as its search index, trusted while its pointer is still the
+     end-marked one. The past-the-end position itself gets no index cell: at a loop exit it is
+     found equal to the iterator's, and two positions each owning an index cell cannot be
+     equated. *)
+  let iterator_element_index iter pointer position astate =
+    match element_index position astate with
+    | Some _ as index ->
+        index
+    | None ->
+        if AddressAttributes.is_end_of_collection (fst pointer) astate then search_index iter astate
+        else None
+
+
   let vector_positions_field =
     Fieldname.make PulseOperations.pulse_model_type "__infer_vector_positions"
 
@@ -268,9 +334,18 @@ module Iterator = struct
     let* astate =
       if is_minus_minus then Ok astate else check_not_end location ~index pointer astate
     in
-    (* We do not want to create internal array if iterator pointer has an invalid value *)
-    let* astate = PulseOperations.check_addr_access path Read location index astate in
-    let+ astate, elem = element path location iterator (fst index) astate in
+    (* We do not want to create internal array if iterator pointer has an invalid value. The
+       position is storage: an element destroyed in place through the iterator, as in
+       [it->~T()], leaves it valid, while a reallocation or a delete does not. *)
+    let* astate =
+      PulseOperations.check_addr_access path ~must_be_valid_reason:Invalidation.CppStorageOnly Read
+        location index astate
+    in
+    (* a position whose element index is known designates the element [operator[]] reads *)
+    let element_at =
+      match element_index (fst index) astate with Some (i, _) -> i | None -> fst index
+    in
+    let+ astate, elem = element path location iterator element_at astate in
     (astate, pointer, index, elem)
 
 
@@ -407,6 +482,11 @@ module Iterator = struct
         astate
     in
     let** astate = offset_vector_index path location index binop n position (snd dst) astate in
+    let** astate =
+      offset_element_index
+        (iterator_element_index src pointer index astate)
+        binop n position (snd dst) astate
+    in
     let=* astate, (arr_addr, _) = eval path Read location src astate in
     let astate = register_vector_position arr_addr position (snd dst) astate in
     let pointer_hist = Hist.add_event event (snd dst) in
@@ -463,7 +543,9 @@ module Iterator = struct
         propagate_taint ~src:first ~dst:ret astate
 
 
-  let compare_values comparison ~desc value_lhs value_rhs : model_no_non_disj =
+  (* [indices]: the element indices the two values designate, when both are known; two positions
+     are equal exactly when their element indices are *)
+  let compare_positions ?indices comparison ~desc value_lhs value_rhs : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
     let ret_val = AbstractValue.mk_fresh () in
@@ -475,30 +557,104 @@ module Iterator = struct
       | `NotEqual ->
           (IntLit.zero, IntLit.one)
     in
+    (* With the element indices of two iterators into one array the comparison is decided on the
+       indices alone: their positions may be distinct values (e.g. [++begin()] and [end() - 1]),
+       which cannot be equated once each has its own index cell. [on_equal] then says what the
+       equal branch learns about the iterators themselves. *)
+    let prune bop astate =
+      match indices with
+      | None ->
+          PulseArithmetic.prune_binop ~negated:false bop (AbstractValueOperand value_lhs)
+            (AbstractValueOperand value_rhs) astate
+      | Some (index_lhs, index_rhs, on_equal) -> (
+          PulseArithmetic.prune_binop ~negated:false bop (AbstractValueOperand index_lhs)
+            (AbstractValueOperand index_rhs) astate
+          >>|| fun astate -> match (bop : Binop.t) with Eq -> on_equal astate | _ -> astate )
+    in
     let astate_equal =
       PulseArithmetic.and_eq_int ret_val ret_val_equal astate
-      >>== PulseArithmetic.prune_binop ~negated:false Eq (AbstractValueOperand value_lhs)
-             (AbstractValueOperand value_rhs)
-      >>|| ExecutionDomain.continue
+      >>== prune Eq >>|| ExecutionDomain.continue
     in
     let astate_notequal =
       PulseArithmetic.and_eq_int ret_val ret_val_notequal astate
-      >>== PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand value_lhs)
-             (AbstractValueOperand value_rhs)
-      >>|| ExecutionDomain.continue
+      >>== prune Ne >>|| ExecutionDomain.continue
     in
     SatUnsat.to_list astate_equal @ SatUnsat.to_list astate_notequal
 
 
+  let compare_values comparison ~desc value_lhs value_rhs =
+    compare_positions comparison ~desc value_lhs value_rhs
+
+
   let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
-    let<*> astate, _, (index_lhs, _) =
+    let<*> astate, pointer_lhs, (index_lhs, _) =
       to_internal_pointer_deref path Read location iter_lhs astate
     in
-    let<*> astate, _, (index_rhs, _) =
+    let<*> astate, pointer_rhs, (index_rhs, _) =
       to_internal_pointer_deref path Read location iter_rhs astate
     in
-    compare_values comparison ~desc index_lhs index_rhs model_data astate
+    (* an invalidated iterator, e.g. one an erase went past, designates no element: comparing it
+       must not end a loop that the program goes on running with it *)
+    let valid position =
+      AddressAttributes.find_opt `Post position astate
+      |> Option.bind ~f:Attributes.get_invalid
+      |> Option.is_none
+    in
+    (* element indices are comparable only within one storage: an iterator kept across an erase
+       or a reallocation still points into the old array *)
+    let storage iter =
+      Memory.find_edge_opt (fst iter) access astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+      |> Option.map ~f:fst
+    in
+    let same_storage =
+      match (storage iter_lhs, storage iter_rhs) with
+      | Some array_lhs, Some array_rhs ->
+          AbstractValue.equal array_lhs array_rhs
+      | _ ->
+          false
+    in
+    let at_end pointer = AddressAttributes.is_end_of_collection (fst pointer) astate in
+    (* An iterator found equal to an [end()] iterator is one itself: it takes that iterator's
+       end-marked pointer and search index, so that dereferencing it is reported. The position
+       value is left alone: a later [begin()] can designate the same slot once an element is
+       appended in place. Model bookkeeping, not a write by the program. *)
+    let becomes_end ~iter ~end_iter end_pointer astate =
+      let with_edge addr access value astate =
+        let edges =
+          Memory.fold_edges addr astate ~init:UnsafeMemory.Edges.empty
+            ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+          |> UnsafeMemory.Edges.add access value
+        in
+        AbductiveDomain.set_post_edges addr edges astate
+      in
+      let astate = with_edge (fst iter) internal_pointer_access end_pointer astate in
+      match Memory.find_edge_opt (fst end_iter) search_index_access astate with
+      | Some search_cell ->
+          with_edge (fst iter) search_index_access search_cell astate
+      | None ->
+          forget_search_index iter astate
+    in
+    let indices =
+      match
+        ( iterator_element_index iter_lhs pointer_lhs index_lhs astate
+        , iterator_element_index iter_rhs pointer_rhs index_rhs astate )
+      with
+      | Some (element_lhs, _), Some (element_rhs, _)
+        when same_storage && valid index_lhs && valid index_rhs ->
+          let on_equal astate =
+            if at_end pointer_rhs && not (at_end pointer_lhs) then
+              becomes_end ~iter:iter_lhs ~end_iter:iter_rhs pointer_rhs astate
+            else if at_end pointer_lhs && not (at_end pointer_rhs) then
+              becomes_end ~iter:iter_rhs ~end_iter:iter_lhs pointer_lhs astate
+            else astate
+          in
+          Some (element_lhs, element_rhs, on_equal)
+      | _ ->
+          None
+    in
+    compare_positions ?indices comparison ~desc index_lhs index_rhs model_data astate
 
 
   let distance ~desc first last : model_no_non_disj =
@@ -587,6 +743,11 @@ module Iterator = struct
     let<**> astate =
       offset_vector_index path location index binop (ConstOperand (Cint IntLit.one)) index_new
         (snd pointer) astate
+    in
+    let<**> astate =
+      offset_element_index
+        (iterator_element_index iter pointer index astate)
+        binop (ConstOperand (Cint IntLit.one)) index_new (snd pointer) astate
     in
     let<*> astate =
       match vector_index index_new astate with

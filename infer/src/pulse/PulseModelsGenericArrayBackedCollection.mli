@@ -131,7 +131,24 @@ module Iterator : sig
     -> AbductiveDomain.t
     -> AbductiveDomain.t AccessResult.t
 
+  val record_element_index :
+       AbstractValue.t * ValueHistory.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> AbductiveDomain.t
+  (** [record_element_index position index] records that [position] designates the element at
+      [index], so that dereferencing it reads the cell [operator[]] reads *)
+
   val internal_pointer : Fieldname.t
+
+  val to_internal_pointer_deref :
+       PathContext.t
+    -> access_mode
+    -> Location.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> (AbductiveDomain.t * (AbstractValue.t * ValueHistory.t) * (AbstractValue.t * ValueHistory.t))
+       AccessResult.t
 
   val check_not_end :
        Location.t

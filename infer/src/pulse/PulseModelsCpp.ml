@@ -1977,6 +1977,75 @@ module Vector = struct
     |> Option.exists ~f:Typ.is_rvalue_reference
 
 
+  let is_model_field field =
+    Typ.Name.equal (Fieldname.get_class_name field) PulseOperations.pulse_model_type
+
+
+  (* a new address with the post cell (edges and attributes) of [addr] *)
+  let copy_post_cell path location (addr, hist) astate =
+    let copy = (AbstractValue.mk_fresh (), hist) in
+    match AbductiveDomain.find_post_cell_opt addr astate with
+    | None ->
+        (astate, copy)
+    | Some cell ->
+        ( AbductiveDomain.set_post_cell path copy cell location astate
+          |> PulseArithmetic.copy_type_constraints addr (fst copy)
+        , copy )
+
+
+  (* A copied vector copy-constructs its elements; for a trivially copyable element that copies
+     field by field: each copy is a new object whose field cells, and those of the records and
+     arrays nested in it, are new cells holding the same values (a copied pointer field points to
+     the same pointee). Copying only the array and the element objects would leave the field cells
+     shared, so that writing a field of one vector's element would write the other's. *)
+  let copy_vector_storage path location array astate =
+    let rec copy_fields visited src dst astate =
+      Memory.fold_edges (fst src) astate ~init:(visited, astate)
+        ~f:(fun (visited, astate) (access, ((dest, _) as dest_hist)) ->
+          match (access : Access.t) with
+          | (FieldAccess _ | ArrayAccess _) when AbstractValue.Set.mem dest visited ->
+              (visited, astate)
+          | FieldAccess field when is_model_field field ->
+              (visited, astate)
+          | FieldAccess _ | ArrayAccess _ ->
+              let visited = AbstractValue.Set.add dest visited in
+              let astate, dest_copy = copy_post_cell path location dest_hist astate in
+              let visited, astate = copy_fields visited dest_hist dest_copy astate in
+              (visited, set_buffer_edge dst access dest_copy astate)
+          | Dereference ->
+              (visited, astate) )
+    in
+    let hist = ValueHistory.singleton (Assignment (location, path.PathContext.timestamp)) in
+    let* astate = PulseOperations.check_addr_access path Read location array astate in
+    let astate, array_copy = copy_post_cell path location (fst array, hist) astate in
+    let+ astate =
+      PulseResult.list_fold
+        (Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements edge -> edge :: elements))
+        ~init:astate
+        ~f:(fun astate (access, element) ->
+          match (access : Access.t) with
+          | ArrayAccess _ ->
+              let+ astate, element_copy =
+                PulseOperations.shallow_copy path location element astate
+              in
+              let _, astate =
+                copy_fields (AbstractValue.Set.singleton (fst element)) element element_copy astate
+              in
+              set_buffer_edge array_copy access element_copy astate
+          | FieldAccess field when not (is_model_field field) ->
+              (* a field written through [data()->f] is a cell of the array itself: the copy
+                 gets its own, or destroying it would invalidate the source's *)
+              let astate, cell_copy = copy_post_cell path location element astate in
+              let _, astate =
+                copy_fields (AbstractValue.Set.singleton (fst element)) element cell_copy astate
+              in
+              Ok (set_buffer_edge array_copy access cell_copy astate)
+          | _ ->
+              Ok astate )
+    in
+    (astate, array_copy)
+
+
   let init_copy_constructor this init_vector ~desc : model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
     let move = is_move_constructor callee_procname in
@@ -1997,8 +2066,15 @@ module Vector = struct
     in
     (* a move keeps the internal array so references to its elements stay valid; a copy also
        copies the elements, otherwise invalidating those of one vector would invalidate the other's *)
+    (* only a trivially copyable element is known to be copied field by field; another copy
+       constructor may store anything, so its elements keep the one-level copy *)
+    let memberwise =
+      Option.exists (element_type callee_procname) ~f:(fun typ ->
+          Tenv.is_trivially_copyable model_data.analysis_data.tenv typ )
+    in
     let<*> astate, (copy, _) =
       if move then Ok (astate, init_list)
+      else if memberwise then copy_vector_storage path location init_list astate
       else PulseOperations.deep_copy ~depth_max:1 path location init_list astate
     in
     (* Iterator witnesses belong to the source buffer. A copy gets new elements and must not
@@ -2283,12 +2359,19 @@ module Vector = struct
       GenericArrayBackedCollection.Iterator.point_into path location event ~collection:vector ~iter
         ~index:index_zero ~track_vector_index:(tracked_positions vector astate) astate
     in
-    let astate =
-      if has_standard_allocator callee_procname then
-        GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter) astate
-      else GenericArrayBackedCollection.Iterator.forget_search_index iter astate
-    in
-    Basic.ok_continue astate
+    if has_standard_allocator callee_procname then
+      (* the position is element 0, which [operator[]] reads at index 0; recorded for
+         [std::vector] only, the other containers sharing this model keep their semantics *)
+      let<*> astate, _, position =
+        GenericArrayBackedCollection.Iterator.to_internal_pointer_deref path NoAccess location iter
+          astate
+      in
+      GenericArrayBackedCollection.Iterator.record_element_index position
+        (index_zero, snd iter)
+        astate
+      |> GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter)
+      |> Basic.ok_continue
+    else GenericArrayBackedCollection.Iterator.forget_search_index iter astate |> Basic.ok_continue
 
 
   let vector_end ~desc vector iter : model_no_non_disj =
@@ -2323,6 +2406,21 @@ module Vector = struct
         in
         astate
       else Ok (GenericArrayBackedCollection.Iterator.forget_search_index iter astate)
+    in
+    (* the past-the-end position is the size: [end() - 1] designates the element [back()] reads;
+       for [std::vector] only, and as a cell on the position only when the positions are tracked
+       (otherwise the end iterator's search index gives it, see
+       [Iterator.iterator_element_index]) *)
+    let<*> astate =
+      if has_standard_allocator callee_procname && tracked_positions vector astate then
+        let* astate, size =
+          GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+        in
+        let+ astate, end_position =
+          PulseOperations.eval_access path NoAccess location pointer_val Dereference astate
+        in
+        GenericArrayBackedCollection.Iterator.record_element_index end_position size astate
+      else Ok astate
     in
     match post_size GenericArrayBackedCollection.size_field vector astate with
     | None ->
