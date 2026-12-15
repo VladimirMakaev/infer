@@ -49,6 +49,11 @@ val qual_type_to_sil_type : Tenv.t -> Clang_ast_t.qual_type -> Typ.t
 
 val class_from_pointer_type : Tenv.t -> Clang_ast_t.qual_type -> Typ.Name.t
 
+val add_constructor_selections : Tenv.t -> Clang_ast_t.decl list -> unit
+(** record in the tenv, for the classes with a constructor template, the constructors Clang selected
+    to construct them from one argument of the class itself in the translation unit [decls] (see
+    [Struct.selected_constructor] and [Struct.relocation_source]) *)
+
 val get_type_from_expr_info : Clang_ast_t.expr_info -> Tenv.t -> Typ.t
 
 val get_template_args :

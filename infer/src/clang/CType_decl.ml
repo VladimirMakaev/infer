@@ -1053,3 +1053,175 @@ let class_from_pointer_type tenv qual_type =
       typename
   | _ ->
       assert false
+
+
+(* The standard library constructs a container element with [::new (p) T(std::forward<A>(a))] in
+   a function specialization such as [allocator<T>::construct<T, A>], [__construct_at<T, A>] or
+   [_Construct<T, A>], so the constructor Clang selected there is the one the element gets. These
+   bodies are seldom translated and are read from the AST instead. For a class with a constructor
+   template specialization (the tenv lists no such constructor), each constructor selected for one
+   argument of the class itself is recorded with that argument's reference type, as is the type
+   [std::move_if_noexcept] returns, which libc++ relocates elements from. Only records the
+   translation added to the tenv are annotated, and no type is added to it. *)
+let add_constructor_selections tenv decls =
+  let open Clang_ast_t in
+  let pointer decl = (Clang_ast_proj.get_decl_tuple decl).di_pointer in
+  let has_constructor_template =
+    let memo = IInt.Hash.create 16 in
+    fun definition ->
+      match IInt.Hash.find_opt memo (pointer definition) with
+      | Some has ->
+          has
+      | None ->
+          let has =
+            List.exists (get_struct_decls definition) ~f:(function
+              | FunctionTemplateDecl (_, _, {tdi_specializations}) ->
+                  List.exists tdi_specializations ~f:(function
+                    | CXXConstructorDecl _ ->
+                        true
+                    | _ ->
+                        false )
+              | _ ->
+                  false )
+          in
+          IInt.Hash.replace memo (pointer definition) has ;
+          has
+  in
+  (* the definition of the class [qual_type] names, if it has a constructor template *)
+  let class_with_constructor_template {qt_type_ptr} =
+    match CAst_utils.get_decl_from_typ_ptr qt_type_ptr with
+    | Some ((CXXRecordDecl _ | ClassTemplateSpecializationDecl _) as decl) ->
+        let definition = get_record_definition decl in
+        Option.some_if (has_constructor_template definition) definition
+    | _ ->
+        None
+  in
+  let is_class definition {qt_type_ptr} =
+    Option.exists (CAst_utils.get_decl_from_typ_ptr qt_type_ptr) ~f:(fun decl ->
+        Int.equal (pointer definition) (pointer (get_record_definition decl)) )
+  in
+  (* the reference kind and qualifiers of an lvalue or xvalue [arg] of the class, before implicit
+     conversions *)
+  let rec class_argument definition (arg : stmt) =
+    match arg with
+    | `ImplicitCastExpr (_, [arg], _, _, _) | `ParenExpr (_, [arg], _) ->
+        class_argument definition arg
+    | _ -> (
+      match Clang_ast_proj.get_expr_tuple arg with
+      | Some (_, _, {ei_qual_type; ei_value_kind= `LValue}) when is_class definition ei_qual_type ->
+          Some (Typ.Pk_lvalue_reference, ei_qual_type)
+      | Some (_, _, {ei_qual_type; ei_value_kind= `XValue}) when is_class definition ei_qual_type ->
+          Some (Typ.Pk_rvalue_reference, ei_qual_type)
+      | _ ->
+          None )
+  in
+  let records = ref [] in
+  let rec find_constructions definition (stmt : stmt) =
+    ( match stmt with
+    | `CXXNewExpr
+        ( _
+        , children
+        , _
+        , {xnei_placement_args= _ :: _; xnei_initializer_expr= Some init; xnei_is_array= false} ) ->
+        List.iter children ~f:(function
+          | `CXXConstructExpr ({si_pointer}, args, _, {xcei_decl_ref= {dr_decl_pointer}})
+            when Int.equal si_pointer init -> (
+              let args =
+                List.filter args ~f:(function `CXXDefaultArgExpr _ -> false | _ -> true)
+              in
+              match (args, CAst_utils.get_decl dr_decl_pointer) with
+              | [arg], Some (CXXConstructorDecl _ as constructor) ->
+                  Option.iter (class_argument definition arg) ~f:(fun source ->
+                      records := (definition, `Selected (source, constructor)) :: !records )
+              | _ ->
+                  () )
+          | _ ->
+              () )
+    | _ ->
+        () ) ;
+    List.iter (snd (Clang_ast_proj.get_stmt_tuple stmt)) ~f:(find_constructions definition)
+  in
+  let visit_function {ni_name; ni_qual_name} qual_type {fdi_parameters; fdi_body} =
+    ( match (fdi_parameters, fdi_body) with
+    | ParmVarDecl (_, _, {qt_type_ptr}, _) :: _, Some body -> (
+      match CAst_utils.get_desugared_type qt_type_ptr with
+      | Some (PointerType (_, pointee)) ->
+          Option.iter (class_with_constructor_template pointee) ~f:(fun definition ->
+              find_constructions definition body )
+      | _ ->
+          () )
+    | _ ->
+        () ) ;
+    let name = String.lsplit2 ni_name ~on:'<' |> Option.value_map ~default:ni_name ~f:fst in
+    if
+      String.equal name "move_if_noexcept"
+      && Option.exists (List.last ni_qual_name) ~f:(String.equal "std")
+    then
+      let reference kind referred =
+        Option.iter (class_with_constructor_template referred) ~f:(fun definition ->
+            records := (definition, `Relocation (kind, referred)) :: !records )
+      in
+      match
+        CAst_utils.get_desugared_type (CType.return_type_of_function_type qual_type).qt_type_ptr
+      with
+      | Some (LValueReferenceType (_, referred)) ->
+          reference Typ.Pk_lvalue_reference referred
+      | Some (RValueReferenceType (_, referred)) ->
+          reference Typ.Pk_rvalue_reference referred
+      | _ ->
+          ()
+  in
+  let rec visit decl =
+    match decl with
+    | NamespaceDecl (_, _, decls, _, _)
+    | LinkageSpecDecl (_, decls, _)
+    | CXXRecordDecl (_, _, _, decls, _, _, _, _)
+    | ClassTemplateSpecializationDecl (_, _, _, decls, _, _, _, _, _, _, _) ->
+        List.iter decls ~f:visit
+    | ClassTemplateDecl (_, _, {tdi_specializations})
+    | FunctionTemplateDecl (_, _, {tdi_specializations}) ->
+        List.iter tdi_specializations ~f:visit
+    | FunctionDecl (_, named_decl_info, qual_type, fdi)
+    | CXXMethodDecl (_, named_decl_info, qual_type, fdi, _) ->
+        visit_function named_decl_info qual_type fdi
+    | _ ->
+        ()
+  in
+  List.iter decls ~f:visit ;
+  let typename definition =
+    match definition with
+    | CXXRecordDecl (_, _, type_ptr, _, _, _, _, _)
+    | ClassTemplateSpecializationDecl (_, _, type_ptr, _, _, _, _, _, _, _, _) -> (
+      match Clang_ast_extend.TypePointerMap.find_opt type_ptr !CFrontend_config.sil_types_map with
+      | Some (Tstruct name) ->
+          Some name
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  List.rev !records
+  |> List.iter ~f:(fun (definition, record) ->
+      match
+        Option.bind (typename definition) ~f:(fun name ->
+            Tenv.lookup tenv name |> Option.map ~f:(fun struct_ -> (name, struct_)) )
+      with
+      | Some (name, ({Struct.dummy= false} as struct_)) ->
+          let reference (kind, {qt_is_const= is_const; qt_is_volatile= is_volatile}) =
+            let quals = Typ.mk_type_quals ~is_const ~is_volatile () in
+            Typ.mk (Tptr (Typ.mk ~quals (Tstruct name), kind))
+          in
+          let annot =
+            match record with
+            | `Selected (source, constructor) ->
+                Struct.selected_constructor ~source:(reference source)
+                  ~constructor:(Procname.to_unique_id (procname_from_decl ~tenv constructor))
+            | `Relocation source ->
+                Struct.relocation_source (reference source)
+          in
+          if not (List.mem struct_.annots annot ~equal:Annot.equal) then
+            Tenv.mk_struct tenv ~default:struct_ ~annots:(struct_.annots @ [annot])
+              ~class_info:struct_.class_info ?source_file:struct_.source_file name
+            |> ignore
+      | _ ->
+          () )

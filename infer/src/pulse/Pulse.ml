@@ -1703,7 +1703,7 @@ module PulseTransferFunctions = struct
           let astate =
             if
               Language.curr_language_is Clang
-              && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname)
+              && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname func_args astate)
             then AbductiveDomain.declare_unknown_values astate
             else astate
           in

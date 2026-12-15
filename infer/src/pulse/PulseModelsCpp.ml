@@ -1654,6 +1654,51 @@ let has_destructor_effects tenv class_name =
           attrs.is_defined || not attrs.is_cpp_implicit ) )
 
 
+(** The constructor Clang selected to construct the class from one argument of reference type
+    [source], as its [Procname.to_unique_id], if the capture recorded one. It records them only for
+    classes with a constructor template, which can be selected although the tenv does not list it.
+*)
+let selected_constructor tenv class_name (source : Typ.t) =
+  let same_reference (recorded : Typ.t) =
+    match (recorded.desc, source.desc) with
+    | ( Tptr (({desc= Tstruct name} as referred), kind)
+      , Tptr (({desc= Tstruct name'} as referred'), kind') ) ->
+        ( match (kind, kind') with
+          | Pk_lvalue_reference, Pk_lvalue_reference | Pk_rvalue_reference, Pk_rvalue_reference ->
+              true
+          | _ ->
+              false )
+        && Typ.Name.equal name name'
+        && Bool.equal (Typ.is_const referred.quals) (Typ.is_const referred'.quals)
+        && Bool.equal (Typ.is_volatile referred.quals) (Typ.is_volatile referred'.quals)
+    | _ ->
+        false
+  in
+  Tenv.lookup tenv class_name
+  |> Option.bind ~f:(fun struct_ ->
+      List.find_map (Struct.get_selected_constructors struct_) ~f:(fun (recorded, constructor) ->
+          Option.some_if (same_reference recorded) constructor ) )
+
+
+(** The constructor that relocates elements of the class when a vector grows, as recorded by the
+    capture: the one selected for the type [std::move_if_noexcept] returns, which libc++ relocates
+    from, unless the class is trivially copyable, which libc++ relocates by copying bytes. *)
+let relocating_constructor tenv class_name =
+  if Tenv.is_trivially_copyable tenv (Typ.mk_struct class_name) then None
+  else
+    Tenv.lookup tenv class_name
+    |> Option.bind ~f:Struct.get_relocation_source
+    |> Option.bind ~f:(selected_constructor tenv class_name)
+
+
+(** whether [selected] is a constructor the compiler generated *)
+let is_implicit_constructor tenv class_name selected =
+  List.exists (Tenv.find_cpp_constructor tenv class_name) ~f:(fun constructor ->
+      String.equal (Procname.to_unique_id constructor) selected
+      && Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
+          attrs.is_cpp_implicit ) )
+
+
 module Vector = struct
   let has_standard_allocator callee =
     let open ProcnameDispatcher.TypName in
@@ -2365,23 +2410,29 @@ module Vector = struct
         false
 
 
+  (* Other vector models can understate size (notably initializer-list construction). Do not prove a
+     no-op from an arithmetic result or establish a growth bound on an untracked size. *)
+  let requested_constant (requested : _ FuncArg.t) requested_value astate =
+    if is_integer_literal requested.exp then PulseArithmetic.as_constant_q astate requested_value
+    else None
+
+
+  (** whether [reserve(requested)] is known not to reallocate *)
+  let reserve_is_noop vector requested requested_value astate =
+    match
+      (capacity_lower_bound vector astate, requested_constant requested requested_value astate)
+    with
+    | Some capacity, Some requested ->
+        Q.compare requested Q.zero >= 0 && Q.compare requested capacity <= 0
+    | _ ->
+        false
+
+
   let reserve_storage vector (requested : _ FuncArg.t) : model_no_non_disj =
    fun {path; location} astate ->
     let capacity = capacity_lower_bound vector astate in
-    (* Other vector models can understate size (notably initializer-list construction). Do not
-       prove a no-op from an arithmetic result or establish a growth bound on an untracked size. *)
-    let requested_constant =
-      if is_integer_literal requested.exp then
-        PulseArithmetic.as_constant_q astate (fst requested.arg_payload)
-      else None
-    in
-    let no_reallocation =
-      match (capacity, requested_constant) with
-      | Some capacity, Some requested ->
-          Q.compare requested Q.zero >= 0 && Q.compare requested capacity <= 0
-      | _ ->
-          false
-    in
+    let requested_constant = requested_constant requested (fst requested.arg_payload) astate in
+    let no_reallocation = reserve_is_noop vector requested (fst requested.arg_payload) astate in
     if no_reallocation then Basic.ok_continue astate
     else
       let hist = Hist.single_call path location "std::vector::reserve()" in
@@ -2512,7 +2563,7 @@ module Vector = struct
                 ( Tenv.find_cpp_destructor model_data.analysis_data.tenv name
                 |> Option.bind ~f:IRAttributes.load )
                 ~default:false
-                ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_implicit) -> (
+                ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_implicit) ->
         let rec scalar typ =
           match typ.Typ.desc with
           | Tint _ | Tfloat _ ->
@@ -2555,19 +2606,24 @@ module Vector = struct
                    || List.exists attrs.formals ~f:(fun (_, formal, _) ->
                        Typ.equal formal (Typ.mk (Tptr (typ, Pk_rvalue_reference))) ) ) )
           in
-          match (copies, moves) with
-          | [copy], [] ->
-              Some (typ, copy)
-          | [copy], [((_, attrs) as move)] when attrs.is_cpp_move_ctor && supported attrs -> (
-            match attrs.cpp_constructor_is_nothrow with
-            | Some true ->
-                Some (typ, move)
-            | Some false ->
+          ( match (copies, moves) with
+            | [copy], [] ->
                 Some (typ, copy)
-            | None ->
+            | [copy], [((_, attrs) as move)] when attrs.is_cpp_move_ctor && supported attrs -> (
+              match attrs.cpp_constructor_is_nothrow with
+              | Some true ->
+                  Some (typ, move)
+              | Some false ->
+                  Some (typ, copy)
+              | None ->
+                  None )
+            | _ ->
                 None )
-          | _ ->
-              None )
+          (* a constructor template, say, may be selected instead *)
+          |> Option.filter ~f:(fun (_, (constructor, _)) ->
+              Option.for_all
+                (relocating_constructor model_data.analysis_data.tenv name)
+                ~f:(String.equal (Procname.to_unique_id constructor)) )
     | _ ->
         None
 
@@ -2706,6 +2762,15 @@ module Vector = struct
         finish astate non_disj
 
 
+  (** whether growing the vector to the size [size_constant] is known not to reallocate *)
+  let reallocation_skipped vector size_constant astate =
+    match (capacity_lower_bound vector astate, size_constant) with
+    | Some capacity, Some size ->
+        Q.compare size capacity <= 0
+    | _ ->
+        AddressAttributes.is_std_vector_reserved (fst vector) astate
+
+
   let reallocate_unless_reserved ?size path location vector vector_f ~desc astate =
     match vector_f with
     | None ->
@@ -2720,22 +2785,7 @@ module Vector = struct
               GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
         in
         let size_constant = PulseArithmetic.as_constant_q astate (fst size) in
-        let reserved = AddressAttributes.is_std_vector_reserved (fst vector) astate in
-        let exceeds_bound =
-          match (capacity, size_constant) with
-          | Some capacity, Some size ->
-              Q.compare size capacity > 0
-          | _ ->
-              false
-        in
-        let within_bound =
-          match (capacity, size_constant) with
-          | Some capacity, Some size ->
-              Q.compare size capacity <= 0
-          | _ ->
-              false
-        in
-        let skip_reallocation = within_bound || (reserved && not exceeds_bound) in
+        let skip_reallocation = reallocation_skipped vector size_constant astate in
         let* astate =
           if skip_reallocation then
             (* Unknown growth retains the existing reserve approximation. Its capacity proof is
@@ -2755,6 +2805,35 @@ module Vector = struct
           else None
         in
         Ok (record_capacity vector bound astate)
+
+
+  (** Whether the call [method_name] with arguments [args], the vector first, may move elements of
+      the vector to new storage, in the state before the call: not if it is known to hold none, nor
+      if the models above know that it does not reallocate. *)
+  let may_relocate method_name (args : ValueOrigin.t FuncArg.t list) astate =
+    match args with
+    | {arg_payload} :: rest -> (
+        let vector = ValueOrigin.addr_hist arg_payload in
+        let size =
+          post_size GenericArrayBackedCollection.size_field vector astate
+          |> Option.bind ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
+        in
+        (not (Option.exists size ~f:(Q.equal Q.zero)))
+        &&
+        match (method_name, rest) with
+        | "push_back", _ ->
+            not (reallocation_skipped vector (Option.map size ~f:(Q.add Q.one)) astate)
+        | "reserve", [requested] ->
+            not
+              (reserve_is_noop vector requested
+                 (fst (ValueOrigin.addr_hist requested.arg_payload))
+                 astate )
+        | "shrink_to_fit", _ ->
+            true
+        | _ ->
+            false )
+    | [] ->
+        false
 
 
   let is_scalar typ = Typ.is_int typ || Typ.is_pointer typ
@@ -2945,8 +3024,16 @@ module Vector = struct
           , non_disj )
         in
         let constructor =
-          let exact_reference formal actual =
+          (* the same reference kind and the same qualifiers on the referred-to type: a [const T&]
+             parameter binds a [T&] argument, but a [T&] overload is a better match *)
+          let exact_reference (formal : Typ.t) (actual : Typ.t) =
             Typ.equal_ignore_quals formal actual
+            && ( match (formal.desc, actual.desc) with
+              | Tptr (formal, _), Tptr (actual, _) ->
+                  Bool.equal (Typ.is_const formal.quals) (Typ.is_const actual.quals)
+                  && Bool.equal (Typ.is_volatile formal.quals) (Typ.is_volatile actual.quals)
+              | _ ->
+                  true )
             && List.exists Typ.overloading_resolution ~f:(fun matches -> matches formal actual)
           in
           (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
@@ -3006,7 +3093,17 @@ module Vector = struct
           Option.exists constructor ~f:(fun constructor ->
               Option.exists (IRAttributes.load constructor) ~f:(fun (attrs : ProcAttributes.t) ->
                   attrs.is_defined && attrs.is_cpp_implicit
-                  && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) ) )
+                  && (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor) )
+              (* Clang may have selected another constructor, e.g. [template <class U> T(U&&)] for
+                 a non-const lvalue *)
+              &&
+              match source_typs with
+              | [source] ->
+                  Option.for_all
+                    (selected_constructor tenv class_name source)
+                    ~f:(String.equal (Procname.to_unique_id constructor))
+              | _ ->
+                  true )
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
@@ -3618,7 +3715,7 @@ end
     the array-backed collections, with [GenericArrayBackedCollection.field] holding the array it
     views and [size_field] its extent. That array is the array of the sequence's owner, so
     destroying the owner, or reallocating its storage, invalidates accesses through the span too. *)
-let preserves_string_proofs tenv callee =
+let preserves_string_proofs tenv callee args astate =
   let named expected name =
     let open ProcnameDispatcher.TypName in
     let dispatch = make_dispatcher [-"std" &:: expected &::.*--> ()] in
@@ -3688,12 +3785,31 @@ let preserves_string_proofs tenv callee =
           && Int.equal (List.length (IRAttributes.load_formal_types callee)) 1
         then true
         else
+          (* the constructor Clang selected to construct the pushed element, or to relocate the
+             elements when the vector may grow, is not one the compiler generated, e.g. it is a
+             constructor template *)
+          let selects_written_constructor = function
+            | {Typ.desc= Tstruct name} ->
+                let written selected = not (is_implicit_constructor tenv name selected) in
+                ( String.equal method_name "push_back"
+                &&
+                match IRAttributes.load_formal_types callee with
+                | [_this; source] ->
+                    Option.exists (selected_constructor tenv name source) ~f:written
+                | _ ->
+                    false )
+                || Option.exists (relocating_constructor tenv name) ~f:written
+                   && Vector.may_relocate method_name args astate
+            | _ ->
+                false
+          in
           match Vector.element_type callee with
           | Some typ when Tenv.is_trivially_copyable tenv typ ->
               List.mem
                 ["push_back"; "reserve"; "~vector"; "clear"; "pop_back"; "shrink_to_fit"]
                 method_name ~equal:String.equal
-          | Some {desc= Tstruct name} ->
+              && not (selects_written_constructor typ)
+          | Some ({desc= Tstruct name} as typ) ->
               Option.exists (Tenv.lookup tenv name) ~f:(fun (info : Struct.t) ->
                   List.is_empty info.supers
                   && List.for_all info.fields ~f:(fun ({typ} : Struct.field) -> safe_type typ)
@@ -3706,6 +3822,7 @@ let preserves_string_proofs tenv callee =
                           (not (attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor))
                           || attrs.is_cpp_implicit ) ) )
               && List.mem ["push_back"; "reserve"] method_name ~equal:String.equal
+              && not (selects_written_constructor typ)
           | _ ->
               false )
     | _ -> (

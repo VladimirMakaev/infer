@@ -64,6 +64,41 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+(* Kept in existing type metadata too, so a capture without them reads as having no record of
+   Clang's choices, as before. *)
+let selected_constructor_name = "__infer_selected_constructor"
+
+let selected_constructor ~source ~constructor =
+  { Annot.class_name= selected_constructor_name
+  ; parameters= [{Annot.name= None; value= Class source}; {name= None; value= Str constructor}] }
+
+
+let get_selected_constructors (struct_ : t) =
+  List.filter_map struct_.annots ~f:(fun (annot : Annot.t) ->
+      match annot with
+      | {class_name; parameters= [{value= Class source}; {value= Str constructor}]}
+        when String.equal class_name selected_constructor_name ->
+          Some (source, constructor)
+      | _ ->
+          None )
+
+
+let relocation_source_name = "__infer_relocation_source"
+
+let relocation_source typ =
+  {Annot.class_name= relocation_source_name; parameters= [{Annot.name= None; value= Class typ}]}
+
+
+let get_relocation_source (struct_ : t) =
+  List.find_map struct_.annots ~f:(fun (annot : Annot.t) ->
+      match annot with
+      | {class_name; parameters= [{value= Class typ}]}
+        when String.equal class_name relocation_source_name ->
+          Some typ
+      | _ ->
+          None )
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

@@ -69,6 +69,22 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val selected_constructor : source:Typ.t -> constructor:string -> Annot.t
+(** Clang capture record that the constructor with [Procname.to_unique_id] [constructor] is the one
+    Clang selected to construct the class from one argument of reference type [source], as the
+    standard library does for container elements. [methods] lists no constructor template, so this
+    is the only trace of one that is selected. *)
+
+val get_selected_constructors : t -> (Typ.t * string) list
+(** the pairs recorded by [selected_constructor]; none in a capture without the record *)
+
+val relocation_source : Typ.t -> Annot.t
+(** Clang capture record of the reference type that [std::move_if_noexcept] returns for the class:
+    libc++ relocates container elements from it *)
+
+val get_relocation_source : t -> Typ.t option
+(** the type recorded by [relocation_source], if any *)
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
