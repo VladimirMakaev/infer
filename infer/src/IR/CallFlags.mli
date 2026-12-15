@@ -34,6 +34,9 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_bad_typeid_caught: bool
+        (** a single matching C++ handler catches the bad_typeid that this typeid call throws when
+            the pointer its operand is reached through is null *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

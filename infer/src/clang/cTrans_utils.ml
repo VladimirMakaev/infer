@@ -153,7 +153,10 @@ type trans_state =
             a position annotated with NS_NOESCAPE *)
   ; is_constant_evaluated: bool
         (** the expression being translated is evaluated at compile time: the operand of a
-            [ConstantExpr] *) }
+            [ConstantExpr] *)
+  ; bad_typeid_handler: Ident.t list ref option
+        (** the typeid calls whose std::bad_typeid goes to the handler of the innermost enclosing
+            try that catches it *) }
 
 let pp_trans_state fmt
     ({ context= _
@@ -166,7 +169,8 @@ let pp_trans_state fmt
      ; is_objc_getter_setter_call
      ; is_fst_arg_objc_instance_method_call
      ; block_as_arg_attributes
-     ; is_constant_evaluated }
+     ; is_constant_evaluated
+     ; bad_typeid_handler }
      [@warning "+missing-record-field-pattern"] ) =
   F.fprintf fmt
     "{@[succ_nodes=[%a];@;\
@@ -178,7 +182,8 @@ let pp_trans_state fmt
      is_objc_getter_setter_call=%b;@;\
      is_fst_arg_objc_instance_method_call=%b;@;\
      passed_as_noescape_block_to=%a;@;\
-     is_constant_evaluated=%b@]}"
+     is_constant_evaluated=%b;@;\
+     bad_typeid_handler=%b@]}"
     (Pp.seq ~sep:";" Procdesc.Node.pp)
     succ_nodes (Pp.option pp_continuation) continuation pp_priority_node priority
     (Pp.option (Pp.pair ~fst:Exp.pp ~snd:(Typ.pp_full Pp.text_break)))
@@ -188,6 +193,7 @@ let pp_trans_state fmt
     is_fst_arg_objc_instance_method_call
     (Pp.option ProcAttributes.pp_block_as_arg_attributes)
     block_as_arg_attributes is_constant_evaluated
+    (Option.is_some bad_typeid_handler)
 
 
 let default_trans_state context =
@@ -201,7 +207,8 @@ let default_trans_state context =
   ; is_objc_getter_setter_call= false
   ; is_fst_arg_objc_instance_method_call= false
   ; block_as_arg_attributes= None
-  ; is_constant_evaluated= false }
+  ; is_constant_evaluated= false
+  ; bad_typeid_handler= None }
 
 
 type control =

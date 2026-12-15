@@ -72,6 +72,9 @@ type t =
             vector *)
   ; has_atomic_expression: bool ref
         (** whether an atomic expression was translated, even if its node merged into a parent *)
+  ; bad_typeid_handlers: (Ident.t list * Procdesc.Node.t list) list ref
+        (** the results of typeid calls whose std::bad_typeid goes to a handler, with the root nodes
+            of that handler, recorded by each try and wired once the procedure is translated *)
   ; mutable omp_private_copies: Pvar.t IInt.Map.t
         (** inside an OpenMP region, the region-local copy standing in for a variable named by a
             [private] or [firstprivate] clause, keyed on the clang pointer of its original

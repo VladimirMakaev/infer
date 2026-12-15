@@ -46,7 +46,13 @@ type trans_state =
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
   ; is_constant_evaluated: bool
         (** the expression being translated is evaluated at compile time: the operand of a
-            [ConstantExpr] *) }
+            [ConstantExpr] *)
+  ; bad_typeid_handler: Ident.t list ref option
+        (** the results of the typeid calls whose std::bad_typeid, thrown for a null polymorphic
+            glvalue, goes to the handler of the innermost enclosing try that catches it:
+            [tryStmt_trans] records them with that handler once it is translated, in
+            [CContext.bad_typeid_handlers]. [None] when no enclosing try of the procedure catches
+            it, or when the frontend cannot model how it gets there. *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 

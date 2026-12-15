@@ -32,7 +32,7 @@ struct NonPolymorphic {
 // evaluated at run time: the operand is an argument of the builtin
 const char* typeid_polymorphic_operand(Polymorphic& p) { return typeid(p).name(); }
 
-// a non-polymorphic operand is not evaluated, clang still gives it
+// a non-polymorphic operand is not evaluated, so it is not passed
 const char* typeid_non_polymorphic_operand(NonPolymorphic& p) {
   return typeid(p).name();
 }

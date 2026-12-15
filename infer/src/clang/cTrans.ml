@@ -3429,14 +3429,196 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
   and tryStmt_trans ({context= {procdesc; translation_unit_context= {source_file}}} as trans_state)
       ({Clang_ast_t.si_pointer= try_id; si_source_range} as stmt_info) stmts =
-    let translate_catch catch_root_nodes_acc = function
+    (* a handler is translated in the context of the try, so a typeid there does not reach a handler
+       of the same try; leaving a handler by an exception destroys its exception object, so the
+       typeid does not reach the handler of an enclosing try either *)
+    let translate_catch = function
       | `CXXCatchStmt (_, catch_body_stmts, _) ->
-          let catch_trans_result = compoundStmt_trans trans_state catch_body_stmts in
-          (* no risk of duplicates because two catch blocks should never have the same root nodes
-             (they have to be in different syntactic locations, after all!) *)
-          catch_trans_result.control.root_nodes @ catch_root_nodes_acc
+          (compoundStmt_trans {trans_state with bad_typeid_handler= None} catch_body_stmts).control
+            .root_nodes
       | _ ->
           assert false
+    in
+    let catches_bad_typeid = function
+      | `CXXCatchStmt (_, _, {Clang_ast_t.xcsi_variable= None}) ->
+          true
+      | `CXXCatchStmt (_, _, {Clang_ast_t.xcsi_variable= Some (Clang_ast_t.VarDecl (_, _, qt, _))})
+        -> (
+          let typ = CType_decl.qual_type_to_sil_type trans_state.context.CContext.tenv qt in
+          let typ =
+            match typ.Typ.desc with
+            | Tptr (referenced, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+                referenced
+            | _ ->
+                typ
+          in
+          match typ.Typ.desc with
+          | Tstruct name ->
+              List.mem ~equal:String.equal
+                ["std::bad_typeid"; "std::exception"]
+                (Typ.Name.name_without_templates name)
+          | _ ->
+              false )
+      | _ ->
+          false
+    in
+    let rec is_destructible (typ : Typ.t) =
+      match typ.desc with Tstruct _ -> true | Tarray {elt} -> is_destructible elt | _ -> false
+    in
+    (* what [inject_destructors] runs when the variable goes out of scope: its cleanup function, or
+       the destructor of an object of class type *)
+    let runs_code_when_destroyed {Clang_ast_t.di_attributes} qt =
+      List.exists di_attributes ~f:(function `CleanupAttr _ -> true | _ -> false)
+      || is_destructible (CType_decl.qual_type_to_sil_type trans_state.context.CContext.tenv qt)
+    in
+    let has_destructible_storage (decl : Clang_ast_t.decl) =
+      match decl with
+      | VarDecl (decl_info, _, qt, _) ->
+          runs_code_when_destroyed decl_info qt
+      | DecompositionDecl _ ->
+          true
+      | _ ->
+          false
+    in
+    (* what translation evaluates under a statement: its children, and the default argument or
+       default member initializer that it uses or the initializer of the elements that it does not
+       list, which the AST keeps apart from the children *)
+    let evaluated_children (stmt : Clang_ast_t.stmt) =
+      let kept_apart =
+        match stmt with
+        | `CXXDefaultArgExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some init})
+        | `CXXDefaultInitExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some init})
+        | `InitListExpr (_, _, _, {Clang_ast_t.ilei_array_filler= Some init})
+        | `CXXParenListInitExpr (_, _, _, {Clang_ast_t.ilei_array_filler= Some init}) ->
+            [init]
+        | _ ->
+            []
+      in
+      kept_apart @ snd (Clang_ast_proj.get_stmt_tuple stmt)
+    in
+    (* Leaving the body for a handler would have to run what the body set up to run when its scopes
+       end (the destructor of a local, catch parameter or temporary of class type, the cleanup
+       function of a local) or leave a region that an exception cannot leave. The frontend does not
+       translate that. The operands of the opaque values of an [ArrayInitLoopExpr] or a
+       [PseudoObjectExpr] are not among its children, so these count as such regions. A typeid in
+       a new-expression, a throw-expression or a handler is not sent to a handler: see their
+       translation. *)
+    let rec needs_cleanup (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ExprWithCleanups _
+      | `CXXBindTemporaryExpr _
+      | `MaterializeTemporaryExpr _
+      | `LambdaExpr _
+      | `BlockExpr _
+      | `CapturedStmt _
+      | `ObjCAtTryStmt _
+      | `ObjCAtSynchronizedStmt _
+      | `ObjCAutoreleasePoolStmt _
+      | `SEHTryStmt _
+      | `CoawaitExpr _
+      | `CoyieldExpr _
+      | `CoreturnStmt _
+      | `ArrayInitLoopExpr _
+      | `PseudoObjectExpr _ ->
+          true
+      | `DeclStmt (_, _, decls) when List.exists decls ~f:has_destructible_storage ->
+          true
+      | `CXXCatchStmt (_, _, {Clang_ast_t.xcsi_variable= Some decl})
+        when has_destructible_storage decl ->
+          true
+      | _ ->
+          List.exists (evaluated_children stmt) ~f:needs_cleanup
+    in
+    let return_destroys_something {Clang_ast_t.si_pointer} =
+      CContext.StmtMap.find_opt si_pointer trans_state.context.CContext.vars_to_destroy
+      |> Option.exists
+           ~f:
+             (List.exists ~f:(function
+               | CContext.VarDecl (decl_info, _, qt, _) ->
+                   runs_code_when_destroyed decl_info qt
+               | CContext.DecompositionDecl _ | CContext.CXXTemporary _ ->
+                   true ))
+    in
+    (* The handler is built only from statements and built-in operations that cannot throw, declares
+       nothing that runs code when destroyed, and its returns destroy nothing: it calls no function,
+       explicitly or implicitly, so no exception leaves it for a try around this one, and it leaves
+       only by a return. *)
+    let rec cannot_raise (stmt : Clang_ast_t.stmt) =
+      ( match stmt with
+        | `CompoundStmt _
+        | `NullStmt _
+        | `IfStmt _
+        | `ParenExpr _
+        | `DeclRefExpr _
+        | `IntegerLiteral _
+        | `FloatingLiteral _
+        | `CharacterLiteral _
+        | `StringLiteral _
+        | `CXXBoolLiteralExpr _
+        | `CXXNullPtrLiteralExpr _
+        | `GNUNullExpr _
+        | `ImplicitCastExpr _
+        | `CStyleCastExpr _
+        | `CXXStaticCastExpr _
+        | `CXXConstCastExpr _
+        | `CXXReinterpretCastExpr _
+        | `CXXFunctionalCastExpr _
+        | `UnaryOperator _
+        | `BinaryOperator _
+        | `CompoundAssignOperator _
+        | `ConditionalOperator _
+        | `MemberExpr _
+        | `ArraySubscriptExpr _
+        | `CXXThisExpr _
+        | `UnaryExprOrTypeTraitExpr _
+        | `ImplicitValueInitExpr _
+        | `InitListExpr _
+        | `CXXScalarValueInitExpr _ ->
+            true
+        | `DeclStmt (_, _, decls) ->
+            not (List.exists decls ~f:has_destructible_storage)
+        | `ReturnStmt (stmt_info, _) ->
+            not (return_destroys_something stmt_info)
+        | _ ->
+            false )
+      && List.for_all (evaluated_children stmt) ~f:cannot_raise
+    in
+    (* The frontend does not bind the exception parameter, so the handler receives the exception
+       only when it has no parameter or a reference parameter that it never names. A parameter of
+       class type would also be copied from the exception object and destroyed at the end. *)
+    let rec names decl_pointer (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}})
+        when Int.equal dr_decl_pointer decl_pointer ->
+          true
+      | _ ->
+          List.exists (evaluated_children stmt) ~f:(names decl_pointer)
+    in
+    let binds_nothing_read = function
+      | `CXXCatchStmt (_, _, {Clang_ast_t.xcsi_variable= None}) ->
+          true
+      | `CXXCatchStmt
+          ( _
+          , handler_body
+          , { Clang_ast_t.xcsi_variable=
+                Some (Clang_ast_t.VarDecl ({Clang_ast_t.di_pointer}, _, qt, _)) } ) -> (
+          let typ = CType_decl.qual_type_to_sil_type trans_state.context.CContext.tenv qt in
+          match typ.Typ.desc with
+          | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+              not (List.exists handler_body ~f:(names di_pointer))
+          | _ ->
+              false )
+      | _ ->
+          false
+    in
+    let rec ends_in_return stmts =
+      match List.last stmts with
+      | Some (`ReturnStmt _) ->
+          true
+      | Some (`CompoundStmt (_, stmts)) ->
+          ends_in_return stmts
+      | _ ->
+          false
     in
     match stmts with
     | try_body_stmt :: catch_stmts ->
@@ -3447,6 +3629,32 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           Procdesc.create_node procdesc try_loc (Stmt_node CXXTry)
             [Metadata (TryExit {try_id; loc= try_loc})]
         in
+        (* The std::bad_typeid thrown by a typeid of a null polymorphic glvalue in the body goes to
+           the first handler that catches it, when there is one; otherwise to the handler of an
+           enclosing try, as [trans_state] says. The frontend sends it there only when that handler
+           reads no exception parameter, ends in a return, so that its path does not join the
+           others again, and cannot raise, and when leaving the body runs nothing, which is checked
+           once the body holds such a typeid. The handler of a constructor or destructor may rethrow
+           implicitly. Otherwise no handler of this procedure receives it. *)
+        let bad_typeid_handler =
+          List.findi catch_stmts ~f:(fun _ catch_stmt -> catches_bad_typeid catch_stmt)
+          |> Option.map ~f:(fun (index, catch_stmt) ->
+              let procname = Procdesc.get_proc_name procdesc in
+              let handler_body = snd (Clang_ast_proj.get_stmt_tuple catch_stmt) in
+              let is_modelled =
+                (not (Procname.is_constructor procname || Procname.is_destructor procname))
+                && binds_nothing_read catch_stmt && ends_in_return handler_body
+                && List.for_all handler_body ~f:cannot_raise
+              in
+              if is_modelled then Some (index, ref []) else None )
+        in
+        let body_trans_state =
+          match bad_typeid_handler with
+          | Some handler ->
+              {trans_state with bad_typeid_handler= Option.map handler ~f:snd}
+          | None ->
+              trans_state
+        in
         let try_trans_result =
           PriorityNode.force_sequential try_loc CXXTry trans_state stmt_info
             ~mk_first_opt:(fun _ _ ->
@@ -3454,10 +3662,25 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 (mk_trans_result (mk_fresh_void_exp_typ ())
                    {empty_control with instrs= [Metadata (TryEntry {try_id; loc= try_loc})]} ) )
             ~mk_second:(fun _ _ ->
-              instruction {trans_state with succ_nodes= [try_exit_node]} try_body_stmt )
+              instruction {body_trans_state with succ_nodes= [try_exit_node]} try_body_stmt )
             ~mk_return:(fun ~fst:_ ~snd -> snd.return)
         in
-        let catch_start_nodes = List.fold catch_stmts ~f:translate_catch ~init:[] in
+        let catch_root_nodes_rev =
+          List.fold catch_stmts ~init:[] ~f:(fun acc catch_stmt ->
+              translate_catch catch_stmt :: acc )
+        in
+        (* no risk of duplicates because two catch blocks should never have the same root nodes
+           (they have to be in different syntactic locations, after all!) *)
+        let catch_start_nodes = List.concat catch_root_nodes_rev in
+        (* [wire_bad_typeid_handlers] adds the edges once the procedure is translated *)
+        ( match bad_typeid_handler with
+        | Some (Some (index, typeid_results))
+          when (not (List.is_empty !typeid_results)) && not (needs_cleanup try_body_stmt) ->
+            let handler_root_nodes = List.nth_exn (List.rev catch_root_nodes_rev) index in
+            let handlers = trans_state.context.CContext.bad_typeid_handlers in
+            handlers := (!typeid_results, handler_root_nodes) :: !handlers
+        | _ ->
+            () ) ;
         let catch_entry_node =
           Procdesc.create_node procdesc try_loc (Stmt_node CXXTry)
             [Metadata (CatchEntry {try_id; loc= try_loc})]
@@ -5420,6 +5643,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and cxxNewExpr_trans trans_state stmt_info expr_info cxx_new_expr_info =
+    (* when the initialization throws, the storage is released on the way to a handler, which is
+       not translated, so no handler receives a std::bad_typeid thrown in the new-expression *)
+    let trans_state = {trans_state with bad_typeid_handler= None} in
     let context = trans_state.context in
     let typ = CType_decl.get_type_from_expr_info expr_info context.tenv in
     let sil_loc =
@@ -5751,7 +5977,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and objc_cxx_throw_trans trans_state stmt_info stmts =
-    call_function_with_args Procdesc.Node.ObjCCPPThrow BuiltinDecl.objc_cpp_throw trans_state
+    (* when the initialization of the exception object throws, its storage is released on the way
+       to a handler, which is not translated, so no handler receives a std::bad_typeid thrown there *)
+    call_function_with_args Procdesc.Node.ObjCCPPThrow BuiltinDecl.objc_cpp_throw
+      {trans_state with bad_typeid_handler= None}
       stmt_info StdTyp.void stmts
 
 
@@ -5769,11 +5998,130 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt_info
     in
     let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
-    let res_trans_subexpr =
+    (* A class is polymorphic when it declares or inherits a virtual function; a virtual base alone
+       does not make it polymorphic. Each class is visited once, since a shared base is reachable
+       along many paths. [None] when a definition is missing from the AST, which is not a proof
+       that the class is not polymorphic. *)
+    let is_polymorphic_record decl =
+      let visited = Hashtbl.create (module Int) in
+      let rec visit decl =
+        let decl = CType_decl.get_record_definition decl in
+        let key = (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_pointer in
+        match Hashtbl.find visited key with
+        | Some is_polymorphic ->
+            is_polymorphic
+        | None ->
+            (* a class is never its own base; this only guards against a malformed AST *)
+            Hashtbl.set visited ~key ~data:(Some false) ;
+            let is_polymorphic =
+              match decl with
+              | Clang_ast_t.CXXRecordDecl (_, _, _, decls, _, _, record_info, class_info)
+              | ClassTemplateSpecializationDecl
+                  (_, _, _, decls, _, _, record_info, class_info, _, _, _) ->
+                  if not record_info.rdi_is_complete_definition then None
+                  else if List.exists decls ~f:CMethodProperties.is_cpp_virtual then Some true
+                  else
+                    List.fold (class_info.xrdi_bases @ class_info.xrdi_vbases) ~init:(Some false)
+                      ~f:(fun acc base ->
+                        match acc with
+                        | Some true ->
+                            acc
+                        | _ -> (
+                          match
+                            (acc, Option.bind (CAst_utils.get_decl_from_typ_ptr base) ~f:visit)
+                          with
+                          | _, Some true ->
+                              Some true
+                          | Some false, Some false ->
+                              Some false
+                          | _ ->
+                              None ) )
+              | _ ->
+                  None
+            in
+            Hashtbl.set visited ~key ~data:is_polymorphic ;
+            is_polymorphic
+      in
+      visit decl
+    in
+    (* typeid evaluates its operand only when it is a glvalue of polymorphic class type. *)
+    let is_evaluated_operand stmt =
+      match Clang_ast_proj.get_expr_tuple stmt with
+      | Some (_, _, {Clang_ast_t.ei_value_kind= `RValue}) ->
+          false
+      | Some (_, _, operand_info) -> (
+        match (CType_decl.get_type_from_expr_info operand_info tenv).Typ.desc with
+        | Tstruct _ ->
+            Option.bind
+              (CAst_utils.get_decl_from_typ_ptr operand_info.ei_qual_type.qt_type_ptr)
+              ~f:is_polymorphic_record
+            |> Option.value ~default:true
+        | _ ->
+            false )
+      | None ->
+          true
+    in
+    (* When the glvalue is obtained by applying unary [*] (or a subscript) to a null pointer, typeid
+       throws std::bad_typeid instead of accessing it. As Clang's code generation does, look through
+       parentheses, glvalue casts, the right operand of a comma and both arms of a conditional:
+       typeid then tests the address of the glvalue for null. The result is [Some `Pointer] when
+       that address is the pointer, and so null exactly when the pointer is: the casts on the way
+       change only the type, and each arm of a conditional is such a glvalue. Otherwise it is [Some
+       `Other]: a subscript adds its index to the pointer, a base or derived class conversion can
+       move the address, and a reference [dynamic_cast] throws std::bad_cast for a null or
+       mismatched operand before typeid tests anything. *)
+    let rec glvalue_from_pointer_deref (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ParenExpr (_, [inner], _) ->
+          glvalue_from_pointer_deref inner
+      | `OpaqueValueExpr (_, _, _, {Clang_ast_t.ovei_source_expr= Some source}) ->
+          glvalue_from_pointer_deref source
+      | `BinaryOperator (_, [_; right], _, {Clang_ast_t.boi_kind= `Comma}) ->
+          glvalue_from_pointer_deref right
+      | `ConditionalOperator (_, [_; if_true; if_false], _)
+      | `BinaryConditionalOperator (_, [if_true; _; _; if_false], _) -> (
+        match (glvalue_from_pointer_deref if_true, glvalue_from_pointer_deref if_false) with
+        | None, None ->
+            None
+        | Some `Pointer, Some `Pointer ->
+            Some `Pointer
+        | _ ->
+            Some `Other )
+      | `UnaryOperator (_, [inner], _, {Clang_ast_t.uoi_kind= `Extension}) ->
+          glvalue_from_pointer_deref inner
+      | `ArraySubscriptExpr (_, operands, _) ->
+          (* the pointer an array decays to is never null *)
+          if
+            List.exists operands ~f:(fun operand ->
+                match Clang_ast_proj.get_cast_kind operand with
+                | Some `ArrayToPointerDecay ->
+                    true
+                | _ ->
+                    false )
+          then None
+          else Some `Other
+      | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `Deref}) ->
+          Some `Pointer
+      | _ -> (
+        match (Clang_ast_proj.get_cast_kind stmt, snd (Clang_ast_proj.get_stmt_tuple stmt)) with
+        | Some cast_kind, [sub] -> (
+          match Clang_ast_proj.get_expr_tuple sub with
+          | Some (_, _, {Clang_ast_t.ei_value_kind= `LValue | `XValue}) -> (
+            match cast_kind with
+            | `NoOp | `LValueBitCast ->
+                glvalue_from_pointer_deref sub
+            | _ ->
+                Option.map (glvalue_from_pointer_deref sub) ~f:(fun _ -> `Other) )
+          | _ ->
+              None )
+        | _ ->
+            None )
+    in
+    let operand_trans =
       match stmts with
-      | [stmt] ->
+      | [stmt] when is_evaluated_operand stmt ->
           let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
-          Some (instruction trans_state_param stmt)
+          Some (stmt, instruction trans_state_param stmt)
       | _ ->
           None
     in
@@ -5786,23 +6134,46 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       , void_typ )
     in
     let ret_exp = Exp.Var ret_id in
-    let args =
-      type_info_objc
-      :: Option.value_map ~default:[] res_trans_subexpr ~f:(fun trans_result ->
-          [trans_result.return] )
-    in
     (* a typeid expression is an lvalue: the builtin returns the address of the [std::type_info]
        object, which the result designates as other lvalues do *)
-    let call_instr =
-      Sil.Call ((ret_id, Typ.mk_ptr typ), sil_fun, args, sil_loc, CallFlags.default)
+    let call operand =
+      { empty_control with
+        instrs=
+          [ Sil.Call
+              ( (ret_id, Typ.mk_ptr typ)
+              , sil_fun
+              , type_info_objc :: operand
+              , sil_loc
+              , CallFlags.default ) ] }
     in
-    let res_control = {empty_control with instrs= [call_instr]} in
+    (* An evaluated operand is passed as the address of the glvalue, typed as a reference: typeid
+       accesses it. When the glvalue is reached through a pointer, typeid throws std::bad_typeid
+       instead if that address is null, and the address is passed as a pointer; when it is the
+       pointer itself and a handler of an enclosing try receives the exception,
+       [wire_bad_typeid_handlers] sends it there and marks the call [cf_bad_typeid_caught]. *)
     let all_res_trans =
-      match res_trans_subexpr with
-      | Some trans_result ->
-          [trans_result.control; res_control]
+      match operand_trans with
+      | Some (stmt, trans_result) -> (
+          let operand_exp = fst trans_result.return in
+          match (Clang_ast_proj.get_expr_tuple stmt, glvalue_from_pointer_deref stmt) with
+          | Some (_, _, operand_info), Some address ->
+              let pointer_typ = Typ.mk_ptr (CType_decl.get_type_from_expr_info operand_info tenv) in
+              ( match (address, trans_state.bad_typeid_handler) with
+              | `Pointer, Some typeid_results ->
+                  typeid_results := ret_id :: !typeid_results
+              | _ ->
+                  () ) ;
+              [trans_result.control; call [(operand_exp, pointer_typ)]]
+          | Some (_, _, operand_info), None ->
+              let reference_typ =
+                Typ.mk_ptr ~ptr_kind:Pk_lvalue_reference
+                  (CType_decl.get_type_from_expr_info operand_info tenv)
+              in
+              [trans_result.control; call [(operand_exp, reference_typ)]]
+          | None, _ ->
+              [trans_result.control; call [trans_result.return]] )
       | None ->
-          [res_control]
+          [call []]
     in
     PriorityNode.compute_controls_to_parent trans_state_pri sil_loc CXXTypeidExpr stmt_info
       all_res_trans
@@ -7009,6 +7380,63 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     visit Procdesc.NodeSet.empty root_nodes
 
 
+  (** Send the std::bad_typeid of each typeid call that [tryStmt_trans] recorded to the handler that
+      receives it, in one pass over the translated procedure: the node of the call gets an
+      exceptional edge to the handler and the call is marked [cf_bad_typeid_caught]. A node that
+      already has an exceptional successor, or holds a call that may throw something else, keeps its
+      path. *)
+  let wire_bad_typeid_handlers procdesc handlers =
+    if not (List.is_empty handlers) then (
+      let handler_of_call = Hashtbl.create (module Ident) in
+      List.iter handlers ~f:(fun (typeid_results, handler_root_nodes) ->
+          List.iter typeid_results ~f:(fun ret_id ->
+              Hashtbl.set handler_of_call ~key:ret_id ~data:handler_root_nodes ) ) ;
+      let caught_handler = function
+        | Sil.Call ((ret_id, _), Const (Cfun callee), _, _, _)
+          when Procname.equal callee BuiltinDecl.__cxx_typeid ->
+            Hashtbl.find handler_of_call ret_id
+        | _ ->
+            None
+      in
+      let throws_otherwise = function
+        | Sil.Call (_, Const (Cfun callee), _, _, _) ->
+            String.equal (Procname.get_method callee) "reserve"
+            || String.equal (Procname.get_method callee) "value"
+        | _ ->
+            false
+      in
+      let caught_typeid = ref Procdesc.NodeSet.empty in
+      Procdesc.iter_nodes
+        (fun node ->
+          let instrs = Procdesc.Node.get_instrs node in
+          if
+            List.is_empty (Procdesc.Node.get_exn node)
+            && not (Instrs.exists instrs ~f:throws_otherwise)
+          then
+            match
+              Instrs.fold instrs ~init:[] ~f:(fun acc instr ->
+                  Option.fold (caught_handler instr) ~init:acc ~f:(fun acc handler ->
+                      handler :: acc ) )
+            with
+            | handler_root_nodes :: others
+              when List.for_all others ~f:(fun other -> phys_equal other handler_root_nodes) ->
+                Procdesc.set_succs node ~normal:None ~exn:(Some handler_root_nodes) ;
+                caught_typeid := Procdesc.NodeSet.add node !caught_typeid
+            | _ ->
+                () )
+        procdesc ;
+      if not (Procdesc.NodeSet.is_empty !caught_typeid) then
+        ignore
+          (Procdesc.replace_instrs procdesc ~f:(fun node instr ->
+               match instr with
+               | Call (ret, callee, args, loc, flags)
+                 when Procdesc.NodeSet.mem node !caught_typeid
+                      && Option.is_some (caught_handler instr) ->
+                   Call (ret, callee, args, loc, {flags with cf_bad_typeid_caught= true})
+               | _ ->
+                   instr ) ) )
+
+
   let instructions_trans context body extra_instrs exit_node ~is_destructor_wrapper =
     let default_trans_state = CTrans_utils.default_trans_state context in
     let trans_state = {default_trans_state with succ_nodes= [exit_node]} in
@@ -7043,6 +7471,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let instrs = extra_instrs @ [CFrontend_config.ClangStmt (DefineBody, body)] in
     let instrs_trans = List.map ~f:get_custom_stmt_trans instrs in
     let res_control, _ = exec_trans_instrs trans_state' instrs_trans in
+    wire_bad_typeid_handlers context.CContext.procdesc !(context.CContext.bad_typeid_handlers) ;
     (* liveness must not report stores that only a discarded branch reads *)
     let attributes = Procdesc.get_attributes context.CContext.procdesc in
     ( if

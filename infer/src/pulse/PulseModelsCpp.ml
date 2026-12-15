@@ -132,6 +132,100 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
   Basic.ok_continue astate
 
 
+module TypeInfo = struct
+  let name_field =
+    Fieldname.make
+      (Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false
+         (QualifiedCppName.of_list ["std"; "type_info"]) )
+      "__type_name"
+
+
+  let descriptor type_exp : model_no_non_disj =
+   fun ({path; location; ret= ret_id, _} as model_data) astate ->
+    (* The descriptor can be an implementation-specific subclass of std::type_info. Giving this
+       allocation sizeof(std::type_info) would assert that as its exact dynamic type. *)
+    let<**> astate =
+      Basic.alloc_no_leak_not_null ~initialize:true ~desc:"typeid" None model_data astate
+    in
+    let descriptor = PulseOperations.read_id ret_id astate |> Option.value_exn in
+    let astate =
+      match (type_exp : Exp.t) with
+      | Sizeof {typ= {desc= Tstruct class_name}} ->
+          AbductiveDomain.AddressAttributes.add_static_type model_data.analysis_data.tenv class_name
+            (fst descriptor) location astate
+      | _ ->
+          astate
+    in
+    let name_addr = AbstractValue.mk_fresh () in
+    let name = (name_addr, Hist.single_call path location "typeid name storage") in
+    let<**> astate = PulseArithmetic.and_positive name_addr astate in
+    let<+> astate =
+      PulseOperations.write_deref_field path location ~ref:descriptor name_field ~obj:name astate
+    in
+    astate
+
+
+  let is_known_non_null astate value =
+    match PulseArithmetic.prune_eq_zero value astate with Unsat _ -> true | Sat _ -> false
+
+
+  (* A path may go on past a call to a procedure of the program without applying its summary, as
+     [--pulse-force-continue] does after a callee that never returns normally: that path need not
+     exist, and an exception raised on it would take it into a handler. *)
+  let went_past_skipped_definition (astate : AbductiveDomain.t) =
+    SkippedCalls.exists
+      (fun proc_name _ ->
+        Option.exists (IRAttributes.load proc_name) ~f:(fun (attrs : ProcAttributes.t) ->
+            attrs.is_defined ) )
+      astate.skipped_calls
+
+
+  (* The frontend passes the operand only when typeid evaluates it: as a reference when it is
+     accessed, or with the type of the pointer it is reached through when typeid throws
+     std::bad_typeid instead if that pointer is null. When the pointer is known to be null and
+     [cf_bad_typeid_caught] says that a handler of the procedure receives the exception, the
+     exception goes there, unless the path went past a skipped call to a defined procedure.
+     Otherwise a pointer that may be null is not accessed and its path goes on, as when nothing
+     models typeid: a handler of a caller may catch the exception, and a state of its own for the
+     null case would take a disjunct from the others. No argument is havoced and no ownership is
+     transferred to this builtin. *)
+  let typeid type_exp operand : model_no_non_disj =
+   fun ({path; location; call_flags} as model_data) astate ->
+    match (operand : (AbstractValue.t * ValueHistory.t) FuncArg.t option) with
+    | None ->
+        descriptor type_exp model_data astate
+    | Some {typ= {desc= Tptr (_, Pk_pointer)}; arg_payload= pointer}
+      when call_flags.CallFlags.cf_bad_typeid_caught
+           && PulseArithmetic.is_known_zero astate (fst pointer)
+           && not (went_past_skipped_definition astate) ->
+        [Ok (ExceptionRaised astate)]
+    | Some {typ= {desc= Tptr (_, Pk_pointer)}; arg_payload= pointer}
+      when not (is_known_non_null astate (fst pointer)) ->
+        descriptor type_exp model_data astate
+    | Some {arg_payload= operand} ->
+        let<*> astate = PulseOperations.check_addr_access path Read location operand astate in
+        descriptor type_exp model_data astate
+
+
+  let name this : model_no_non_disj =
+   fun {path; location; ret= ret_id, _} astate ->
+    let<*> astate, name =
+      PulseOperations.eval_deref_access path Read location this (FieldAccess name_field) astate
+    in
+    PulseOperations.write_id ret_id name astate |> Basic.ok_continue
+
+
+  let equal this other : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let<*> astate = PulseOperations.check_addr_access path Read location this astate in
+    let<*> astate = PulseOperations.check_addr_access path Read location other astate in
+    (* Distinct descriptor addresses need not denote distinct types; even evaluations of typeid
+       for the same type need not refer to the same object. Keep their type identity opaque. *)
+    if AbductiveDomain.is_known_equal astate (fst this) (fst other) then
+      Basic.return_int ~desc:"std::type_info::operator==" Int64.one model_data astate
+    else Basic.nondet ~desc:"std::type_info::operator==" model_data astate
+end
+
 module AtomicInteger = struct
   let internal_int =
     Fieldname.make
@@ -5576,6 +5670,17 @@ let simple_matchers =
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_structured_binding)
       <>$ capt_exp $+ capt_arg $--> infer_structured_binding |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __cxx_typeid)
+      <>$ capt_exp
+      $--> (fun type_exp -> TypeInfo.typeid type_exp None)
+      |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __cxx_typeid)
+      <>$ capt_exp $+ capt_arg
+      $--> (fun type_exp operand -> TypeInfo.typeid type_exp (Some operand))
+      |> with_non_disj
+    ; -"std" &:: "type_info" &:: "name" $ capt_arg_payload $--> TypeInfo.name |> with_non_disj
+    ; -"std" &:: "type_info" &:: "operator==" $ capt_arg_payload $+ capt_arg_payload
+      $--> TypeInfo.equal |> with_non_disj
     ; +BuiltinDecl.(match_builtin __new) <>$ capt_exp $--> new_
     ; +BuiltinDecl.(match_builtin __new_array) <>$ capt_exp $--> new_array |> with_non_disj
     ; +BuiltinDecl.(match_builtin __placement_new) &++> placement_new
