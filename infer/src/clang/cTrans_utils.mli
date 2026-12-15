@@ -171,6 +171,22 @@ val cpp_new_trans :
 (** [return_null_checked] is set when the new-expression only initializes the object if the result
     of the allocation function is not null *)
 
+val is_placement_storage_call :
+     Tenv.t
+  -> Clang_ast_t.cxx_new_expr_info
+  -> placement_args:Clang_ast_t.stmt list
+  -> init:Clang_ast_t.stmt option
+  -> bool
+(** whether the new-expression builds its object in the storage that a call returns, as in
+    [new (&*o) T(1)], without reading an object that the storage held before: it selects the
+    reserved [operator new(std::size_t, void* )], converts the value of the call to [void*] without
+    a conversion that needs an object there, and the operands of its initializer read nothing but
+    constants and variables that are not references *)
+
+val mark_placement_storage_call : Procdesc.t -> Ident.t -> control -> control
+(** set [cf_placement_storage] on the call that returns the identifier, in the procedure and in the
+    instructions of the control that are not in a node yet *)
+
 (** Module for creating cfg nodes and other utility functions related to them. *)
 module Nodes : sig
   val is_binary_assign_op : Clang_ast_t.binary_operator_info -> bool

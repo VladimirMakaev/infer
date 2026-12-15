@@ -540,6 +540,99 @@ let cpp_new_trans integer_type_widths ~return_null_checked sil_loc function_type
   mk_trans_result (exp, function_type) {empty_control with instrs= stmt_call}
 
 
+(* [stmt] is the value of a call converted to [void*] by conversions that keep the address and do
+   not need an object there: a conversion to a base class or a [dynamic_cast] reads the object *)
+let rec is_call_converted_to_storage (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `CallExpr _ | `CXXMemberCallExpr _ | `CXXOperatorCallExpr _ ->
+      true
+  | `ParenExpr (_, [sub], _) | `UnaryOperator (_, [sub], _, {Clang_ast_t.uoi_kind= `AddrOf}) ->
+      is_call_converted_to_storage sub
+  | _ -> (
+    match (Clang_ast_proj.get_cast_kind stmt, Clang_ast_proj.get_stmt_tuple stmt) with
+    | Some (`NoOp | `BitCast), (_, [sub]) ->
+        is_call_converted_to_storage sub
+    | _ ->
+        false )
+
+
+(* evaluating [stmt] reads nothing but constants and variables that are not references, so it
+   cannot reach an object that some storage held before *)
+let rec reads_only_constants_and_variables tenv (stmt : Clang_ast_t.stmt) =
+  let reads_only = reads_only_constants_and_variables tenv in
+  match stmt with
+  | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {dr_kind= `EnumConstant}}) ->
+      true
+  | `DeclRefExpr
+      ( _
+      , _
+      , _
+      , {Clang_ast_t.drti_decl_ref= Some {dr_kind= `Var | `ParmVar; dr_qual_type= Some qual_type}}
+      ) ->
+      not (Typ.is_reference (CType_decl.qual_type_to_sil_type tenv qual_type))
+  | `MemberExpr (_, [base], _, {Clang_ast_t.mei_is_arrow= false}) ->
+      reads_only base
+  | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `Deref}) ->
+      false
+  | `CXXDefaultArgExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some init})
+  | `CXXDefaultInitExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some init}) ->
+      reads_only init
+  | `IntegerLiteral _
+  | `FloatingLiteral _
+  | `CharacterLiteral _
+  | `CXXBoolLiteralExpr _
+  | `CXXNullPtrLiteralExpr _
+  | `StringLiteral _
+  | `UnaryExprOrTypeTraitExpr _
+  | `ImplicitValueInitExpr _
+  | `CXXScalarValueInitExpr _ ->
+      true
+  | `ParenExpr _
+  | `UnaryOperator _
+  | `BinaryOperator _
+  | `ConditionalOperator _
+  | `ImplicitCastExpr _
+  | `CStyleCastExpr _
+  | `CXXStaticCastExpr _
+  | `CXXFunctionalCastExpr _
+  | `CXXConstCastExpr _
+  | `CXXReinterpretCastExpr _
+  | `MaterializeTemporaryExpr _
+  | `ConstantExpr _
+  | `InitListExpr _
+  | `ParenListExpr _
+  | `CXXParenListInitExpr _ ->
+      List.for_all (snd (Clang_ast_proj.get_stmt_tuple stmt)) ~f:reads_only
+  | _ ->
+      false
+
+
+let is_placement_storage_call tenv cxx_new_expr_info ~placement_args ~init =
+  cxx_new_expr_info.Clang_ast_t.xnei_is_reserved_placement
+  && (match placement_args with [arg] -> is_call_converted_to_storage arg | _ -> false)
+  &&
+  (* the constructor runs on the new object, but its arguments are evaluated before it starts *)
+  match (init : Clang_ast_t.stmt option) with
+  | None ->
+      true
+  | Some (`CXXConstructExpr (_, args, _, _)) ->
+      List.for_all args ~f:(reads_only_constants_and_variables tenv)
+  | Some init ->
+      reads_only_constants_and_variables tenv init
+
+
+let mark_placement_storage_call procdesc storage_id control =
+  let mark (instr : Sil.instr) : Sil.instr =
+    match instr with
+    | Call (((ret_id, _) as ret), callee, actuals, loc, flags) when Ident.equal ret_id storage_id ->
+        Call (ret, callee, actuals, loc, {flags with cf_placement_storage= true})
+    | _ ->
+        instr
+  in
+  ignore (Procdesc.replace_instrs procdesc ~f:(fun _node instr -> mark instr)) ;
+  {control with instrs= List.map control.instrs ~f:mark}
+
+
 let create_call_to_objc_bridge_transfer sil_loc exp typ =
   let pname = BuiltinDecl.__objc_bridge_transfer in
   let stmt_call =

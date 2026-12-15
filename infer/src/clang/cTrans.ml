@@ -5451,6 +5451,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let res_trans_placement_control, res_trans_placement_exps =
         instructions Procdesc.Node.CXXNewExpr trans_state_placement placement_args
       in
+      let res_trans_placement_control =
+        match res_trans_placement_exps with
+        | [(Exp.Var storage_id, _)]
+          when is_placement_storage_call context.tenv cxx_new_expr_info ~placement_args
+                 ~init:
+                   (CAst_utils.get_stmt_opt cxx_new_expr_info.Clang_ast_t.xnei_initializer_expr
+                      source_range ) ->
+            mark_placement_storage_call context.procdesc storage_id res_trans_placement_control
+        | _ ->
+            res_trans_placement_control
+      in
       let res_trans_new =
         cpp_new_trans context.translation_unit_context.integer_type_widths
           ~return_null_checked:should_null_check sil_loc typ size_exp_opt res_trans_placement_exps

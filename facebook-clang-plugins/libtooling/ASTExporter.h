@@ -4728,6 +4728,7 @@ int ASTExporter<ATDWriter>::CXXNewExprTupleSize() {
 //@atd type cxx_new_expr_info = {
 //@atd   ~should_null_check : bool;
 //@atd   ~is_array : bool;
+//@atd   ~is_reserved_placement : bool;
 //@atd   ?array_size_expr : pointer option;
 //@atd   ?initializer_expr : pointer option;
 //@atd   ~placement_args : pointer list;
@@ -4740,16 +4741,22 @@ void ASTExporter<ATDWriter>::VisitCXXNewExpr(const CXXNewExpr *Node) {
   bool ShouldNullCheck =
       Node->getOperatorNew() && Node->shouldNullCheckAllocation();
   bool IsArray = Node->isArray();
+  // the allocation function is `operator new(std::size_t, void*)` or its
+  // array form, which only return their placement argument
+  bool IsReservedPlacement =
+      Node->getOperatorNew() &&
+      Node->getOperatorNew()->isReservedGlobalPlacementOperator();
   bool HasArraySize = Node->getArraySize().has_value();
   bool HasInitializer = Node->hasInitializer();
   unsigned PlacementArgs = Node->getNumPlacementArgs();
   bool HasPlacementArgs = PlacementArgs > 0;
   ObjectScope Scope(OF,
-                    0 + ShouldNullCheck + IsArray + HasArraySize +
-                        HasInitializer + HasPlacementArgs);
+                    0 + ShouldNullCheck + IsArray + IsReservedPlacement +
+                        HasArraySize + HasInitializer + HasPlacementArgs);
 
   OF.emitFlag("should_null_check", ShouldNullCheck);
   OF.emitFlag("is_array", IsArray);
+  OF.emitFlag("is_reserved_placement", IsReservedPlacement);
   if (HasArraySize) {
     OF.emitTag("array_size_expr");
     dumpPointer(Node->getArraySize().value());

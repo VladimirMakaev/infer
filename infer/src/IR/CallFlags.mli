@@ -34,6 +34,11 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_placement_storage: bool
+        (** true if the address this call returns is only the storage of a C++ [new (address) T]
+            that selects the reserved [operator new(std::size_t, void* )] and whose initializer
+            reads nothing but constants and variables that are not references: the new object needs
+            the storage there, not an object alive in it *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

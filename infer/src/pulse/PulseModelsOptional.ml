@@ -375,13 +375,22 @@ let emplace optional ~desc : model_no_non_disj =
 
 
 let value optional ~desc : model_no_non_disj =
- fun {path; location; ret= ret_id, _} astate ->
+ fun {path; location; call_flags; ret= ret_id, _} astate ->
   let optional = ValueOrigin.addr_hist optional in
   let<*> astate, ((value_addr, value_hist) as value), (flag, _) =
     read_fields path location ~value_mode:Write ~flag_mode:NoAccess optional astate
   in
-  (* Check dereference to show an error at the callsite of `value()` *)
-  let<*> astate, _ = PulseOperations.eval_access path Write location value Dereference astate in
+  (* Check dereference to show an error at the callsite of `value()`: the result designates the
+     contained object, which has to be alive. The one exception is a result that is only the
+     storage of a placement new that reads no object there, as in [o->~T(); new (&*o) T(1)]: that
+     starts a new object's lifetime and needs the storage, not the object destroyed in place before
+     it. The frontend marks such a call; every other use keeps the full check. *)
+  let must_be_valid_reason =
+    if call_flags.CallFlags.cf_placement_storage then Some Invalidation.CppStorageOnly else None
+  in
+  let<*> astate, _ =
+    PulseOperations.eval_access path ?must_be_valid_reason Write location value Dereference astate
+  in
   let astate =
     PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
   in
