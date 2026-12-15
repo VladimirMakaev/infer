@@ -39,6 +39,17 @@ duplicates.txt
 /infer/tests/build_systems/clang_compilation_db_failures/compile_commands.json
 /infer/tests/build_systems/clang_compilation_db_relpath/compile_commands.json
 /infer/tests/build_systems/clang_compile_errors/compile_commands.json
+/infer/tests/build_systems/clang_paths_between_units/*/barrier
+/infer/tests/build_systems/clang_paths_between_units/repoint/alias.h
+/infer/tests/build_systems/clang_paths_between_units/sibling/alias.c
+/infer/tests/build_systems/clang_paths_within_unit/*/alias_*
+/infer/tests/build_systems/clang_paths_within_unit/*/fired
+/infer/tests/build_systems/clang_paths_within_unit/change_at_marker.so
+/infer/tests/build_systems/clang_paths_within_unit/hard_link/alias.h
+/infer/tests/build_systems/clang_paths_within_unit/hard_link/outside/
+/infer/tests/build_systems/clang_paths_within_unit/repoint/alias.h
+/infer/tests/build_systems/clang_paths_within_unit/restored/alias.h
+/infer/tests/build_systems/clang_paths_within_unit/sibling/alias.c
 /infer/tests/build_systems/clang_skip_analysis_in_path/compile_commands.json
 /infer/tests/build_systems/clang_test_determinator/*.test
 /infer/tests/build_systems/export_changed_functions/*.test

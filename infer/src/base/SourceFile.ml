@@ -60,7 +60,7 @@ let sanitise_buck_out_gen_hashed_path =
       if String.equal path path_without_hashed_prefix then None else Some path_without_hashed_prefix
 
 
-let from_abs_path ?(warn_on_error = true) fname =
+let resolve_abs_path ?(warn_on_error = true) fname =
   if Filename.is_relative fname then
     L.(die InternalError) "Path '%s' is relative, when absolute path was expected." fname ;
   (* A compiler-generated sentinel (see [compiler_generated]) has no on-disk file by
@@ -69,7 +69,10 @@ let from_abs_path ?(warn_on_error = true) fname =
     warn_on_error && not (String.is_suffix fname ~suffix:compiler_generated_suffix)
   in
   (* try to get realpath of source file. Use original if it fails *)
-  let fname_real = try Utils.realpath ~warn_on_error fname with Unix.Unix_error _ -> fname in
+  try Utils.realpath ~warn_on_error fname with Unix.Unix_error _ -> fname
+
+
+let of_resolved_abs_path fname_real =
   match
     Utils.filename_to_relative ~backtrack:Config.relative_path_backtrack ~root:project_root_real
       fname_real
@@ -89,6 +92,10 @@ let from_abs_path ?(warn_on_error = true) fname =
           RelativeProjectRootAndWorkspace {workspace_rel_root; rel_path}
       | None ->
           RelativeProjectRoot rel_path ) )
+
+
+let from_abs_path ?warn_on_error fname =
+  of_resolved_abs_path (resolve_abs_path ?warn_on_error fname)
 
 
 let die_missing_workspace ~rel_path ~foreign_rel_project_root =
@@ -244,6 +251,8 @@ let is_compiler_generated = function
   | _ ->
       false
 
+
+let is_hashed_buck_out = function HashedBuckOut _ -> true | _ -> false
 
 let is_under_project_root = function
   | Invalid {ml_source_file} ->
