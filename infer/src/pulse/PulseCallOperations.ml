@@ -316,6 +316,13 @@ let matches_iter =
     ; "__gnu_cxx::__normal_iterator" ]
 
 
+(* the standard functions that end the program and that the C and C++ standards say never throw:
+   a call to one of them neither returns nor unwinds into a caller's handler *)
+let cannot_unwind_exits =
+  QualifiedCppName.Match.of_fuzzy_qual_names
+    ["std::terminate"; "abort"; "exit"; "_exit"; "_Exit"; "quick_exit"]
+
+
 module GlobalForStats = struct
   type t = {node_is_not_stuck: bool; one_call_is_stuck: bool}
 
@@ -373,6 +380,20 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
   let astate = Decompiler.add_call_source ret_val reason actuals astate in
   let astate = AbductiveDomain.declare_unknown_values astate in
+  (* what the path does next may depend on effects of the call that are not modelled here, e.g. on
+     a global it writes, and the call may throw; only [--pulse-force-continue] needs to know (see
+     {!AbductiveDomain.is_inexact}) *)
+  let astate =
+    if
+      Config.pulse_force_continue
+      && (not (AbductiveDomain.is_inexact astate))
+      && not
+           (Option.exists callee_pname_opt ~f:(fun callee ->
+                QualifiedCppName.Match.match_qualifiers cannot_unwind_exits
+                  (Procname.get_qualifiers callee) ) )
+    then AbductiveDomain.set_inexact astate
+    else astate
+  in
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
   let is_pure = ref true in
@@ -763,7 +784,10 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
   visit class_name ~src ~dst astate
 
 
-let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
+(** [covers], when given, receives whether the pre/post covers the caller state when it applies: the
+    caller already knew every condition of the callee's path, so applying it ruled out none of the
+    caller's states *)
+let apply_callee ?covers ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
     ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
     ~(tb_arg_exps : Exp.t list) ~implicit_copy astate =
@@ -853,6 +877,16 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     in
     let sat_unsat =
       let** post, return_val_opt, subst, hist_map = sat_unsat in
+      let post =
+        if AbductiveDomain.Summary.is_inexact callee_summary then AbductiveDomain.set_inexact post
+        else post
+      in
+      Option.iter covers ~f:(fun covers ->
+          covers :=
+            Formula.implies_callee_conditions
+              ~subst:(fun v -> AbstractValue.Map.find_opt v subst |> Option.map ~f:fst)
+              caller_astate.AbductiveDomain.path_condition
+              ~callee:(AbductiveDomain.Summary.get_path_condition callee_summary) ) ;
       let post = unbind_variadic_actuals variadic_globals post in
       let post =
         match (implicit_copy, actuals) with
@@ -1099,8 +1133,9 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
-let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
-    callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
+(** [exit_covers], when given, is set when an applied pre/post that exits covers the caller state *)
+let call_aux ?exit_covers disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path
+    call_loc callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
     ~(tb_arg_exps : Exp.t list) =
   let formals =
@@ -1156,16 +1191,28 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
           Timer.check_timeout () ;
+          let covers =
+            match (exit_covers, callee_exec_state) with
+            | Some {contents= false}, Stopped (ExitProgram _) ->
+                Some (ref false)
+            | _ ->
+                None
+          in
           match
-            apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
-              ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret
-              astate
+            apply_callee ?covers analysis_data path callee_pname call_loc call_flags
+              callee_exec_state ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps
+              ~implicit_copy ~ret astate
           with
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
               (* couldn't apply pre/post pair *)
               (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
           | Sat post, new_contradiction ->
+              ( match (exit_covers, covers, post) with
+              | Some exit_covers, Some {contents= true}, Ok (Stopped (ExitProgram _)) ->
+                  exit_covers := true
+              | _ ->
+                  () ) ;
               (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
@@ -1569,6 +1616,38 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           (Typ.Name.qual_name name) )
     && PulseReport.has_trivial_callable_actual analysis_data.tenv actuals astate
   in
+  (* Whether an exit of [summary] covers the caller state, both known exactly (see
+     {!AbductiveDomain.is_inexact}): then the call cannot return from that state, even if the summary
+     misses paths. An exit does not count if it is an [UnknownExit] (a C++ [throw] is one, and a
+     caller may catch it) or if its path wrote memory that existed before (what it read next may
+     depend on aliasing the summary assumes away). The exits are applied again so that only this
+     rare case pays for the check. *)
+  let exit_covers_caller_state (summary : PulseSummary.summary) =
+    let exact_exits =
+      List.filter summary.pre_post_list ~f:(function
+        | Stopped (ExitProgram {astate= exit_astate; exit}) ->
+            (not
+               (ExecutionDomain.equal_exit_kind exit.ExecutionDomain.kind
+                  ExecutionDomain.UnknownExit ) )
+            && (not (AbductiveDomain.Summary.is_inexact exit_astate))
+            && not (AbductiveDomain.Summary.writes_memory_of_pre exit_astate)
+        | _ ->
+            false )
+    in
+    (not (List.is_empty exact_exits))
+    && (not (AbductiveDomain.is_inexact astate))
+    &&
+    match IRAttributes.load callee_pname with
+    | None ->
+        false
+    | Some attrs ->
+        let exit_covers = ref false in
+        call_aux ~exit_covers None analysis_data path call_loc callee_pname ret actuals call_kind
+          call_flags attrs exact_exits NonDisjDomain.Summary.bottom astate non_disj_caller
+          ~tb_arg_exps
+        |> ignore ;
+        !exit_covers
+  in
   let call_specialized specialization
       {PulseSummary.pre_post_list= exec_states; non_disj= non_disj_callee} astate =
     Option.iter selected_summary_fields ~f:(fun fields ->
@@ -1892,21 +1971,26 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           && ( PulseNonDisjunctiveDomain.Summary.has_dropped_disjuncts summary_used.non_disj
              || List.is_empty summary_used.pre_post_list )
           && not has_continue_program
-        then (
-          (* When a function call does not have a post of type ContinueProgram, we may want to treat
-             the call as unknown to make the analysis continue. This may introduce false positives but
-             could uncover additional true positives too. *)
-          L.d_printfln_escaped ~color:Orange
-            "No disjuncts of type ContinueProgram, treating the call to %a as unknown" Procname.pp
-            callee_pname ;
-          let unknown_results, non_disj =
-            let summary_fields =
-              Option.value_map selected_summary_fields ~default:[] ~f:(fun fields ->
-                  Lazy.force !fields )
+        then
+          if (not path.PathContext.is_non_disj) && exit_covers_caller_state summary_used then (
+            L.d_printfln "an exit of %a covers the caller state, not treating the call as unknown"
+              Procname.pp callee_pname ;
+            (res, non_disj) )
+          else (
+            (* When a function call does not have a post of type ContinueProgram, we may want to
+               treat the call as unknown to make the analysis continue. This may introduce false
+               positives but could uncover additional true positives too. *)
+            L.d_printfln_escaped ~color:Orange
+              "No disjuncts of type ContinueProgram, treating the call to %a as unknown" Procname.pp
+              callee_pname ;
+            let unknown_results, non_disj =
+              let summary_fields =
+                Option.value_map selected_summary_fields ~default:[] ~f:(fun fields ->
+                    Lazy.force !fields )
+              in
+              call_as_unknown ~summary_fields ForceContinue
             in
-            call_as_unknown ~summary_fields ForceContinue
-          in
-          (unknown_results @ res, non_disj) )
+            (unknown_results @ res, non_disj) )
         else (res, non_disj)
       in
       (res, non_disj, contradiction, resolution_status)

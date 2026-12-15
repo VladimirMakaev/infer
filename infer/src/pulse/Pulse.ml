@@ -1473,6 +1473,11 @@ module PulseTransferFunctions = struct
               astate
             else need_dynamic_type_specialization astate (ValueOrigin.value receiver)
           in
+          (* another file may override the method: the path depends on more than its condition
+             says, see {!AbductiveDomain.is_inexact} *)
+          let astate =
+            if Config.pulse_force_continue then AbductiveDomain.set_inexact astate else astate
+          in
           log_resolution astate (ValueOrigin.value receiver) receiver_exp "approximate"
             (Some proc_name) ~call_as_unknown
             ~specialization_requested:

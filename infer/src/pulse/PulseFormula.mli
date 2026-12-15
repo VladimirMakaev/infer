@@ -156,7 +156,13 @@ val prune_binop :
 (** {3 Operations} *)
 
 val simplify :
-  precondition_vocabulary:Var.Set.t -> keep:Var.Set.t -> t -> (t * Var.Set.t * new_eqs) SatUnsat.t
+     ?dropped_conditions:bool ref
+  -> precondition_vocabulary:Var.Set.t
+  -> keep:Var.Set.t
+  -> t
+  -> (t * Var.Set.t * new_eqs) SatUnsat.t
+(** [dropped_conditions], when given, receives whether some conditions were discarded because they
+    are not related to [precondition_vocabulary] *)
 
 val is_known_zero : t -> Var.t -> bool
 
@@ -220,6 +226,11 @@ val and_callee_formula :
   -> t
   -> callee:t
   -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
+
+val implies_callee_conditions : subst:(Var.t -> Var.t option) -> t -> callee:t -> bool
+(** [implies_callee_conditions ~subst formula ~callee] is true when every condition of [callee] (the
+    atoms of its [PRUNE] nodes), with its variables renamed by [subst], is already true in
+    [formula]. A variable [subst] does not map makes the answer false. *)
 
 val implies_conditions_up_to :
      subst:Var.t Var.Map.t

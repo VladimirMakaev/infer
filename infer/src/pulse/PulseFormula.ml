@@ -869,7 +869,7 @@ module DeadVariables = struct
 
       HACK: since this only used for summary creation we take the opportunity to also get rid of
       redundant facts in the formula. *)
-  let eliminate ~precondition_vocabulary ~keep formula =
+  let eliminate ?dropped_conditions ~precondition_vocabulary ~keep formula =
     let var_graph = build_var_graph formula.phi in
     (* INVARIANT: [vars_to_keep] contains a var in an atom of the formula (a linear eq or term eq
        or actual atom) iff it contains all vars in that atom, except for term eqs [t = v] where [t]
@@ -945,10 +945,13 @@ module DeadVariables = struct
         (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
         formula.conditions
     in
+    (* [Atom.Map.filter] returns its argument when it keeps every binding *)
+    Option.iter dropped_conditions ~f:(fun dropped ->
+        dropped := not (phys_equal conditions formula.conditions) ) ;
     Sat ({conditions; phi}, vars_to_keep)
 end
 
-let simplify ~precondition_vocabulary ~keep formula =
+let simplify ?dropped_conditions ~precondition_vocabulary ~keep formula =
   let open SatUnsat.Import in
   L.d_printfln_escaped "@[Simplifying %a@ wrt %a (keep),@ with prunables=%a@]" pp formula
     Var.Set.pp_hov keep Var.Set.pp_hov precondition_vocabulary ;
@@ -956,7 +959,9 @@ let simplify ~precondition_vocabulary ~keep formula =
   let* formula = QuantifierElimination.eliminate_vars ~precondition_vocabulary ~keep formula in
   (* TODO: doing [QuantifierElimination.eliminate_vars; DeadVariables.eliminate] a few times may
      eliminate even more variables *)
-  let+ formula, live_vars = DeadVariables.eliminate ~precondition_vocabulary ~keep formula in
+  let+ formula, live_vars =
+    DeadVariables.eliminate ?dropped_conditions ~precondition_vocabulary ~keep formula
+  in
   (formula, live_vars, RevList.empty)
 
 
@@ -1303,6 +1308,25 @@ let and_callee_formula ~default ~subst formula ~callee:formula_callee =
       formula
   in
   (subst, formula, RevList.append new_eqs' new_eqs)
+
+
+let implies_callee_conditions ~subst formula ~callee =
+  let exception NotImplied in
+  try
+    Atom.Map.iter
+      (fun atom _depth ->
+        let atom =
+          Atom.subst_variables atom ~f:(fun v ->
+              match subst v with Some v' -> Term.VarSubst v' | None -> raise_notrace NotImplied )
+        in
+        match Formula.Normalizer.normalize_atom formula.phi atom with
+        | Sat [] ->
+            ()
+        | Sat (_ :: _) | Unsat _ ->
+            raise_notrace NotImplied )
+      callee.conditions ;
+    true
+  with NotImplied -> false
 
 
 let fold_variables {conditions; phi} ~init ~f =

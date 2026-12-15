@@ -89,6 +89,7 @@ type t =
   ; loop_header_info: (PulseLoopHeaderInfo.t[@yojson.opaque])
   ; loop_invariant_under_inference: (loop_invariant_under_inference option[@yojson.opaque])
   ; unknown_values: bool
+  ; inexact: bool
   ; skipped_calls: SkippedCalls.t }
 
 and loop_invariant_under_inference =
@@ -110,6 +111,7 @@ let pp_ ~is_summary f
      ; loop_header_info
      ; loop_invariant_under_inference
      ; unknown_values
+     ; inexact
      ; skipped_calls }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_decompiler f =
@@ -126,6 +128,7 @@ let pp_ ~is_summary f
         F.fprintf fmt "     loop_invariant_under_inference= header node %a@;" Procdesc.Node.pp_id
           header )
   in
+  let pp_inexact fmt = if inexact then F.fprintf fmt "inexact=true@;" in
   F.fprintf f
     "@[<v>%a@;\
      %t@;\
@@ -134,14 +137,14 @@ let pp_ ~is_summary f
      recursive_calls=%a@;\
      loop_header_info=%a@;\
      %tunknown_values=%b@;\
-     skipped_calls=%a@;\
+     %tskipped_calls=%a@;\
      Topl=%a@;\
      TreeBorrows=%a@]"
     Formula.pp path_condition pp_pre_post pp_decompiler AbstractValue.Set.pp
     need_dynamic_type_specialization TransitiveInfo.pp transitive_info PulseMutualRecursion.Set.pp
     recursive_calls PulseLoopHeaderInfo.pp loop_header_info pp_loop_invariant_under_inference
-    unknown_values SkippedCalls.pp skipped_calls PulseTopl.pp_state topl PulseTreeBorrows.pp
-    tree_borrows
+    unknown_values pp_inexact SkippedCalls.pp skipped_calls PulseTopl.pp_state topl
+    PulseTreeBorrows.pp tree_borrows
 
 
 let pp = pp_ ~is_summary:false
@@ -1832,6 +1835,7 @@ let empty =
   ; loop_header_info= PulseLoopHeaderInfo.empty
   ; loop_invariant_under_inference= None
   ; unknown_values= false
+  ; inexact= false
   ; skipped_calls= SkippedCalls.empty }
 
 
@@ -1850,6 +1854,7 @@ let mk_join_state ~pre:(stack_pre, heap_pre, attrs_pre) ~post:(stack_post, heap_
   ; loop_header_info
   ; loop_invariant_under_inference= None
   ; unknown_values
+  ; inexact= (* a join stands for more than one path *) Config.pulse_force_continue
   ; skipped_calls }
 
 
@@ -2653,10 +2658,17 @@ let filter_for_summary proc_name location astate0 =
   let live_addresses =
     CanonValue.Set.union pre_live_addresses post_live_addresses |> CanonValue.downcast_set
   in
+  (* only [--pulse-force-continue] needs to know, see [is_inexact] *)
+  let dropped_conditions = Option.some_if Config.pulse_force_continue (ref false) in
   let+ path_condition, live_via_arithmetic, new_eqs =
-    Formula.simplify ~precondition_vocabulary ~keep:live_addresses astate.path_condition
+    Formula.simplify ?dropped_conditions ~precondition_vocabulary ~keep:live_addresses
+      astate.path_condition
   in
   let path_condition = raise_depth_of_shared_constants astate0 astate.pre path_condition in
+  (* a condition callers cannot see was part of choosing this path *)
+  let astate =
+    if Option.exists dropped_conditions ~f:( ! ) then {astate with inexact= true} else astate
+  in
   (* [unsafe_cast_set] is safe because a) all the values are actually canon_values in disguise,
      and b) we have canonicalised all the values in the state already so all we have left are
      canonical values *)
@@ -2926,6 +2938,41 @@ module Summary = struct
 
   let contains_unknown_values {unknown_values} = unknown_values
 
+  let is_inexact {inexact} = inexact
+
+  let writes_memory_of_pre {pre; post} =
+    let pre = (pre :> BaseDomain.t) in
+    let post = (post :> BaseDomain.t) in
+    let add_stack_values stack addresses =
+      PulseBaseStack.fold
+        (fun _ value_origin addresses ->
+          AbstractValue.Set.add (ValueOrigin.value value_origin) addresses )
+        stack addresses
+    in
+    (* the variables, and what the path read from memory: it was there before *)
+    let addresses_of_pre =
+      add_stack_values post.stack AbstractValue.Set.empty
+      |> add_stack_values pre.stack
+      |> PulseBaseMemory.fold
+           (fun addr edges addresses ->
+             PulseBaseMemory.Edges.fold edges ~init:(AbstractValue.Set.add addr addresses)
+               ~f:(fun addresses (_, (dest, _)) -> AbstractValue.Set.add dest addresses ) )
+           pre.heap
+    in
+    PulseBaseMemory.exists
+      (fun addr post_edges ->
+        AbstractValue.Set.mem addr addresses_of_pre
+        &&
+        let pre_edges = PulseBaseMemory.find_opt addr pre.heap in
+        PulseBaseMemory.Edges.exists post_edges ~f:(fun (access, (dest, _)) ->
+            match Option.bind pre_edges ~f:(PulseBaseMemory.Edges.find_opt access) with
+            | Some (dest_pre, _) ->
+                not (AbstractValue.equal dest dest_pre)
+            | None ->
+                true ) )
+      post.heap
+
+
   let get_skipped_calls {skipped_calls} = skipped_calls
 
   let is_heap_allocated = is_heap_allocated
@@ -3177,6 +3224,10 @@ let add_skipped_calls new_skipped_calls astate =
 
 
 let declare_unknown_values astate = {astate with unknown_values= true}
+
+let is_inexact {inexact} = inexact
+
+let set_inexact astate = if astate.inexact then astate else {astate with inexact= true}
 
 let transfer_transitive_info_to_caller callee_pname call_loc summary caller_astate =
   let caller = caller_astate.transitive_info in

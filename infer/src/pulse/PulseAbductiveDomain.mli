@@ -75,6 +75,8 @@ type t = private
   ; loop_header_info: PulseLoopHeaderInfo.t
   ; loop_invariant_under_inference: loop_invariant_under_inference option
   ; unknown_values: bool  (** did we generate at least one unknown abstract value on this path? *)
+  ; inexact: bool
+        (** may the path condition miss a choice made on this path? (see {!is_inexact}) *)
   ; skipped_calls: SkippedCalls.t  (** metadata: procedure calls for which no summary was found *)
   }
 
@@ -481,6 +483,16 @@ val add_missed_captures : Typ.Name.Set.t -> t -> t
 
 val declare_unknown_values : t -> t
 
+val is_inexact : t -> bool
+(** may the path depend on something its path condition does not say? Then other paths may start
+    from the same inputs, and the path does not say what happens to all of them. Only tracked with
+    [--pulse-force-continue]: this is the case when making a summary dropped a condition that
+    callers cannot see (e.g. on the value an unknown call returned), after a call to an unknown
+    procedure (not all of its effects are modelled, and it may throw) or a virtual call resolved
+    only approximately, for a join, and for every path that applied such a pre/post of a callee. *)
+
+val set_inexact : t -> t
+
 val set_path_condition : Formula.t -> t -> t
 
 val forget_function_applications_equal_to : AbstractValue.t -> t -> t
@@ -617,6 +629,12 @@ module Summary : sig
   val get_recursive_calls : summary -> PulseMutualRecursion.Set.t
 
   val contains_unknown_values : summary -> bool
+
+  val is_inexact : summary -> bool
+
+  val writes_memory_of_pre : summary -> bool
+  (** whether the path wrote to a variable or to memory it read from its pre: what it read after
+      that may depend on aliasing that the summary assumes away *)
 
   val get_skipped_calls : summary -> SkippedCalls.t
 
