@@ -2835,6 +2835,158 @@ module Vector = struct
                PulseOperations.write_deref path location ~ref:elem ~obj:v astate ) )
 
 
+  let is_std_basic_string, is_std_char_traits, is_std_allocator =
+    let open ProcnameDispatcher.TypName in
+    let is_std name =
+      let dispatch = make_dispatcher [-"std" &:: name &::.*--> ()] in
+      fun class_name -> Option.is_some (dispatch () class_name)
+    in
+    (is_std "basic_string", is_std "char_traits", is_std "allocator")
+
+
+  (* [typ] is [is_template<arg>] *)
+  let is_template_of is_template (arg : Typ.t) (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct (CppClass {template_spec_info= Template {args= [TType arg']}} as name) ->
+        is_template name && Typ.equal_ignore_quals arg arg'
+    | _ ->
+        false
+
+
+  (* the element type of a vector of [std::basic_string]s with the standard traits and allocators,
+     whose copies run no user code and copy the characters into a buffer of their own; the character
+     type is a builtin one, as a program may specialize [std::char_traits] and [std::allocator] for a
+     type of its own only *)
+  let standard_string_element callee_procname =
+    let is_standard_string (typ : Typ.t) =
+      match typ.desc with
+      | Tstruct
+          ( CppClass {template_spec_info= Template {args= [TType char; TType traits; TType alloc]}}
+            as name ) ->
+          is_std_basic_string name
+          && (match char.desc with Tint _ -> true | _ -> false)
+          && is_template_of is_std_char_traits char traits
+          && is_template_of is_std_allocator char alloc
+      | _ ->
+          false
+    in
+    match Procname.get_class_type_name callee_procname with
+    | Some (CppClass {template_spec_info= Template {args= [TType elem; TType alloc]}})
+      when is_standard_string elem && is_template_of is_std_allocator elem alloc ->
+        Some elem
+    | _ ->
+        None
+
+
+  (* The callee's own formals tell the copying overload from the moving one; the type of the
+     argument does not, as [std::move(x)] and temporaries reach the model as lvalue references. *)
+  let is_copying_overload callee_procname elem =
+    let references_to_elem =
+      List.filter (IRAttributes.load_formal_types callee_procname) ~f:(fun (typ : Typ.t) ->
+          match typ.desc with
+          | Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+              Typ.equal_ignore_quals pointee elem
+          | _ ->
+              false )
+    in
+    match references_to_elem with [{Typ.desc= Tptr (_, Pk_lvalue_reference)}] -> true | _ -> false
+
+
+  (* An object of the current frame, or a member of another object, is not an element of a vector
+     of strings, whichever vector it is. A string a reference parameter refers to may be one, and so
+     may an object the state already reaches as an element of a collection, e.g. through the tie of
+     an earlier insertion. *)
+  let cannot_be_an_element source astate =
+    let is_local =
+      Stack.exists
+        (fun var vo ->
+          Var.appears_in_source_code var
+          && AbductiveDomain.is_local var astate
+          && AbductiveDomain.is_known_equal astate (ValueOrigin.value vo) source )
+        astate
+    in
+    (* every path to [source], with its last access first *)
+    let visit (member, element) addr (rev_accesses : Access.t list) =
+      if AbductiveDomain.is_known_equal astate addr source then
+        match rev_accesses with
+        | FieldAccess _ :: _ ->
+            (true, element)
+        | ArrayAccess _ :: _ | Dereference :: ArrayAccess _ :: _ ->
+            (member, true)
+        | _ ->
+            (member, element)
+      else (member, element)
+    in
+    let member, element =
+      AbductiveDomain.fold_all astate `Post ~init:(false, false) ~finish:Fn.id
+        ~f:(fun _ acc addr rev_accesses ->
+          let ((_, element) as acc) = visit acc addr rev_accesses in
+          if element then Stop acc else Continue acc )
+        ~f_revisit:(fun _ acc addr rev_accesses -> visit acc addr rev_accesses)
+    in
+    (is_local || member) && not element
+
+
+  (* [push_back], [insert] and [emplace] tie the new element to their class argument, see
+     [tie_unconstructed_args]: the two are one object, so a later write through the vector, e.g. by
+     an unknown callee, is also a write to the argument. That is needed for a class whose copy
+     constructor may share what the argument owns, for a move, and for an argument the vector may
+     reach. A copy of a string that is itself a copy, made by the copying overload, gets an element
+     of its own instead, whose contents are unknown and whose taint is the argument's, when the
+     source of the argument is not held by the vector nor invalid and cannot be one of its elements:
+     a write through the vector that may change the source makes the argument needed. Decided before
+     the insertion, which may reallocate the elements. *)
+  let gets_own_element callee_procname vector (value : _ FuncArg.t) astate =
+    Option.exists (standard_string_element callee_procname) ~f:(fun elem ->
+        is_copying_overload callee_procname elem
+        && Option.exists
+             (AddressAttributes.get_source_origin_of_copy (fst value.FuncArg.arg_payload) astate)
+             ~f:(fun source ->
+               (not
+                  ( AddressAttributes.find_opt `Post source astate
+                  |> Option.exists ~f:(fun attrs -> Option.is_some (Attributes.get_invalid attrs))
+                  ) )
+               && cannot_be_an_element source astate
+               && not
+                    (AbstractValue.Set.mem source
+                       (AbductiveDomain.reachable_addresses_from
+                          (Seq.return (fst vector))
+                          astate `Post ) ) ) )
+
+
+  let add_class_value ~own_element path location vector (value : _ FuncArg.t) astate =
+    if own_element then
+      Sat
+        (let* astate, elem =
+           GenericArrayBackedCollection.element path location vector (AbstractValue.mk_fresh ())
+             astate
+         in
+         let copied, hist = value.FuncArg.arg_payload in
+         let obj = AbstractValue.mk_fresh () in
+         (* The element has the taint of the copy as a sink sees it: the copy's own taint and
+            sanitizers, which survive in a summary on the element even though the copy is usually
+            a local that dies, and the copy's dependencies, through which a summary still reaches
+            the caller's values. *)
+         let tainted, sanitized =
+           AddressAttributes.get_taint_sources_and_sanitizers copied astate
+         in
+         let astate =
+           if Attribute.TaintedSet.is_empty tainted then astate
+           else AddressAttributes.add_one obj (Tainted tainted) astate
+         in
+         let astate =
+           if Attribute.TaintSanitizedSet.is_empty sanitized then astate
+           else AddressAttributes.add_one obj (TaintSanitized sanitized) astate
+         in
+         let astate =
+           AddressAttributes.add_one obj
+             (PropagateTaintFrom (InternalModel, [{v= copied; history= hist}]))
+             astate
+         in
+         PulseOperations.write_deref path location ~ref:elem ~obj:(obj, hist) astate )
+    else tie_unconstructed_args path location vector [value] astate
+
+
   (* An insertion does not put its value at the end the way [push_back] does, and the position is
      usually not known, so the value is written into an element at an unconstrained index: what
      keeps an owner from looking leaked is that it is reachable from the vector at all, not where
@@ -2846,11 +2998,12 @@ module Vector = struct
     match inserted with
     | None ->
         (* a class element: keep the argument reachable from the vector, as [emplace_back] does *)
+        let own_element = gets_own_element callee_procname vector value astate in
         model model_data astate
         |> List.concat_map ~f:(fun exec_result ->
             match (exec_result : _ AccessResult.t) with
             | Ok (ExecutionDomain.ContinueProgram astate) ->
-                tie_unconstructed_args path location vector [value] astate
+                add_class_value ~own_element path location vector value astate
                 >>|| ExecutionDomain.continue |> SatUnsat.to_list
             | _ ->
                 [exec_result] )
@@ -2875,17 +3028,24 @@ module Vector = struct
   let push_back_common ?value vector ~vector_f ~desc : model_no_non_disj =
    fun {path; location; callee_procname; ret= ret_id, _} astate ->
     let<*> astate, pushed = read_pushed_value path location callee_procname value astate in
-    let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
-    let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
-    let<**> astate = write_last_element path location vector pushed astate in
     (* [pushed] is [None] for a class element whose constructor was not run: keep the argument
        reachable from the vector, as [emplace_back] does, so that what it owns is not left
        without an owner *)
-    let<++> astate =
+    let class_value =
       match (pushed, value) with
       | None, Some value ->
-          tie_unconstructed_args path location vector [value] astate
+          Some (value, gets_own_element callee_procname vector value astate)
       | _ ->
+          None
+    in
+    let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
+    let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
+    let<**> astate = write_last_element path location vector pushed astate in
+    let<++> astate =
+      match class_value with
+      | Some (value, own_element) ->
+          add_class_value ~own_element path location vector value astate
+      | None ->
           Sat (Ok astate)
     in
     PulseOperations.write_id ret_id
