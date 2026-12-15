@@ -1,5 +1,20 @@
 /* @generated */
 digraph cfg {
+"first#spelled_twice#6361830225010.079501e74bb56b2c_1" [label="1: Start spelled_twice::first\nFormals:  a:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "first#spelled_twice#6361830225010.079501e74bb56b2c_1" -> "first#spelled_twice#6361830225010.079501e74bb56b2c_3" ;
+"first#spelled_twice#6361830225010.079501e74bb56b2c_2" [label="2: Exit spelled_twice::first \n  " color=yellow style=filled]
+	
+
+"first#spelled_twice#6361830225010.079501e74bb56b2c_3" [label="3:  Return Stmt \n   n$0=*&a:int [line 11, column 27]\n " shape="box"]
+	
+
+	 "first#spelled_twice#6361830225010.079501e74bb56b2c_3" -> "first#spelled_twice#6361830225010.079501e74bb56b2c_4" ;
+"first#spelled_twice#6361830225010.079501e74bb56b2c_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 11, column 20]\n " shape="box"]
+	
+
+	 "first#spelled_twice#6361830225010.079501e74bb56b2c_4" -> "first#spelled_twice#6361830225010.079501e74bb56b2c_2" ;
 "fun#internal#3922054098004616643.55c3f2ad552457f8_1" [label="1: Start internal::fun\nFormals:  a:int\nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -42,6 +57,44 @@ digraph cfg {
 	
 
 	 "main#118fcbaaba162ba17933c7893247.63a8510514f35465_7" -> "main#118fcbaaba162ba17933c7893247.63a8510514f35465_6" ;
+"second#spelled_twice#697843663568.0631e031ad3cee90_1" [label="1: Start spelled_twice::second\nFormals:  a:int\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "second#spelled_twice#697843663568.0631e031ad3cee90_1" -> "second#spelled_twice#697843663568.0631e031ad3cee90_3" ;
+"second#spelled_twice#697843663568.0631e031ad3cee90_2" [label="2: Exit spelled_twice::second \n  " color=yellow style=filled]
+	
+
+"second#spelled_twice#697843663568.0631e031ad3cee90_3" [label="3:  Return Stmt \n   n$0=*&a:int [line 21, column 28]\n " shape="box"]
+	
+
+	 "second#spelled_twice#697843663568.0631e031ad3cee90_3" -> "second#spelled_twice#697843663568.0631e031ad3cee90_4" ;
+"second#spelled_twice#697843663568.0631e031ad3cee90_4" [label="4:  Return Stmt \n   *&return:int=n$0 [line 21, column 21]\n " shape="box"]
+	
+
+	 "second#spelled_twice#697843663568.0631e031ad3cee90_4" -> "second#spelled_twice#697843663568.0631e031ad3cee90_2" ;
+"through_link#11056855384081044905.175822732996d144_1" [label="1: Start through_link\nFormals: \nLocals:  y:int x:int \n  " color=yellow style=filled]
+	
+
+	 "through_link#11056855384081044905.175822732996d144_1" -> "through_link#11056855384081044905.175822732996d144_6" ;
+"through_link#11056855384081044905.175822732996d144_2" [label="2: Exit through_link \n  " color=yellow style=filled]
+	
+
+"through_link#11056855384081044905.175822732996d144_3" [label="3:  Return Stmt \n   n$0=*&x:int [line 33, column 41]\n  n$1=*&y:int [line 33, column 45]\n  n$2=_fun_internal_exclude_via_link::fun((n$0 + n$1):int) [line 33, column 10]\n " shape="box"]
+	
+
+	 "through_link#11056855384081044905.175822732996d144_3" -> "through_link#11056855384081044905.175822732996d144_4" ;
+"through_link#11056855384081044905.175822732996d144_4" [label="4:  Return Stmt \n   *&return:int=n$2 [line 33, column 3]\n " shape="box"]
+	
+
+	 "through_link#11056855384081044905.175822732996d144_4" -> "through_link#11056855384081044905.175822732996d144_2" ;
+"through_link#11056855384081044905.175822732996d144_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(y:int); [line 32, column 3]\n  n$3=_fun_spelled_twice::second(1:int) [line 32, column 11]\n  *&y:int=n$3 [line 32, column 3]\n " shape="box"]
+	
+
+	 "through_link#11056855384081044905.175822732996d144_5" -> "through_link#11056855384081044905.175822732996d144_3" ;
+"through_link#11056855384081044905.175822732996d144_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(x:int); [line 31, column 3]\n  n$4=_fun_spelled_twice::first(1:int) [line 31, column 11]\n  *&x:int=n$4 [line 31, column 3]\n " shape="box"]
+	
+
+	 "through_link#11056855384081044905.175822732996d144_6" -> "through_link#11056855384081044905.175822732996d144_5" ;
 "unused_deref_in_header#1526060322.ec2f844a26989dc3_1" [label="1: Start unused_deref_in_header\nFormals:  a:int*\nLocals:  x:int \n  " color=yellow style=filled]
 	
 

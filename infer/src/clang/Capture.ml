@@ -45,7 +45,8 @@ let init_global_state_for_capture_and_linters source_file =
   !WorkerPoolState.update_status None (SourceFile.to_string source_file) ;
   Language.set_language Clang ;
   if Config.capture then DB.Results_dir.init source_file ;
-  CFrontend_config.reset_global_state ()
+  CFrontend_config.reset_global_state () ;
+  CLocation.reset_caches ()
 
 
 let run_clang_frontend ?target ast_source =

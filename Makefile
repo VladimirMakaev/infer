@@ -20,6 +20,7 @@ BUILD_SYSTEMS_TESTS += \
   clang_compilation_db_escaped clang_compilation_db_failures clang_compilation_db_relpath \
   clang_compile_errors \
   clang_multiple_files \
+  clang_paths_between_units \
   clang_skip_analysis_in_path \
   clang_translation \
   clang_unknown_ext \
@@ -66,6 +67,10 @@ BUILD_SYSTEMS_TESTS += \
 
 ifeq ($(BUILD_CPU),x86_64)
 BUILD_SYSTEM_TESTS += assembly
+endif
+
+ifeq ($(BUILD_PLATFORM),Linux)
+BUILD_SYSTEMS_TESTS += clang_paths_within_unit
 endif
 
 DIRECT_TESTS += \

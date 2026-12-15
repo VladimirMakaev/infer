@@ -5,11 +5,15 @@
 
 TESTS_DIR = ../..
 
-# see explanations in cpp/pulse/Makefile for the custom isystem
-CLANG_OPTIONS = -x c++ -std=c++11 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
-
 ROOT = ../codetoanalyze/clang_translation/src
 SYM_ROOT = ../codetoanalyze/clang_translation/tsrc_symlink
+
+# two spellings of the same header, for presumed locations in main.cpp
+SPELLINGS = -DSPELLED_TWICE_DIRECT='"$(abspath $(ROOT))/spelled_twice.h"' \
+  -DSPELLED_TWICE_VIA_LINK='"$(abspath $(SYM_ROOT))/spelled_twice.h"'
+
+# see explanations in cpp/pulse/Makefile for the custom isystem
+CLANG_OPTIONS = -x c++ -std=c++11 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c $(SPELLINGS)
 
 SOURCES = \
   $(ROOT)/main.cpp \
