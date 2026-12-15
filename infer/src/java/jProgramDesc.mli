@@ -29,6 +29,21 @@ val load : JClasspath.t -> t
 val lookup_node : JBasics.class_name -> t -> JCode.jcode Javalib.interface_or_class option
 (** retrieve a Java node from the classname *)
 
+val is_platform_class : t -> JBasics.class_name -> bool
+(** whether the class, once loaded, was found in a platform entry of the classpath *)
+
+val take_added_classes : t -> JBasics.class_name list
+(** the classes added to the class map since the last call *)
+
+type calls = unit JBasics.MethodMap.t JBasics.ClassMap.t
+
+val record_calls : t -> calls ref -> f:(unit -> unit) -> unit
+(** add to [calls] the methods of platform classes that the code translated during [f] calls, by the
+    class that implements them *)
+
+val add_call : t -> JBasics.class_name -> JBasics.method_signature -> unit
+(** record a call while [record_calls] runs *)
+
 val add_missing_callee : t -> Procname.t -> JBasics.class_name -> JBasics.method_signature -> unit
 (** add the class name of method signature to the list of callees *)
 

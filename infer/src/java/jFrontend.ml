@@ -141,10 +141,16 @@ let test_source_file_location source_file program cn node =
 (* Given a source file and a class, translates the code of this class.
    In init - mode, finds out whether this class contains initializers at all,
    in this case translates it. In standard mode, all methods are translated *)
-let create_icfg source_file program tenv icfg cn node =
+let create_icfg ?methods source_file program tenv icfg cn node =
   L.(debug Capture Verbose) "\tclassname: %s@." (JBasics.cn_name cn) ;
-  if Config.dependency_mode && not (is_classname_cached cn) then cache_classname cn ;
+  if Config.dependency_mode && Option.is_none methods && not (is_classname_cached cn) then
+    cache_classname cn ;
   test_source_file_location source_file program cn node ;
+  let selected m =
+    Option.for_all methods ~f:(fun methods ->
+        let _, ms = JBasics.cms_split (Javalib.get_class_method_signature m) in
+        JBasics.MethodMap.mem ms methods )
+  in
   let translate m =
     let proc_name = JTransType.translate_method_name program tenv m in
     JProgramDesc.set_callee_translated program proc_name ;
@@ -162,7 +168,7 @@ let create_icfg source_file program tenv icfg cn node =
       L.internal_error "create_icfg raised JBasics.Class_structure_error %s on %a@." error
         Procname.pp proc_name
   in
-  Javalib.m_iter translate node
+  Javalib.m_iter (fun m -> if selected m then translate m) node
 
 
 (* returns true for the set of classes that are selected to be translated in the given
@@ -204,8 +210,8 @@ let compute_source_icfg program tenv source_basename package_opt source_file =
   icfg.JContext.cfg
 
 
-let compute_class_icfg source_file program tenv node =
+let compute_class_icfg ?methods source_file program tenv node =
   let icfg = {JContext.cfg= Cfg.create (); tenv} in
-  ( try create_icfg source_file program tenv icfg (Javalib.get_name node) node
+  ( try create_icfg ?methods source_file program tenv icfg (Javalib.get_name node) node
     with Bir.Subroutine -> () ) ;
   icfg.JContext.cfg

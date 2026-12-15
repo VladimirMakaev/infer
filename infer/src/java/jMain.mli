@@ -11,5 +11,6 @@ open! IStd
 val from_arguments : ?classpath:string -> sources:string list -> string -> unit
 (** loads the source files from command line arguments and translates them *)
 
-val from_verbose_out : string -> unit
-(** loads the source files from javac's verbose output translates them *)
+val from_verbose_out : boot_classpath:string list -> string -> unit
+(** loads the source files from javac's verbose output translates them, [boot_classpath] being the
+    boot class path entries javac was given *)

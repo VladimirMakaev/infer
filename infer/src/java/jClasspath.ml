@@ -27,10 +27,180 @@ let classpath_of_paths paths =
 
 type file_entry = Singleton of SourceFile.t | Duplicate of (string list * SourceFile.t) list
 
+type origin = Platform | Library [@@deriving equal]
+
 type t =
-  { classpath_channel: Javalib.class_path
+  { classpath_channels: (origin * Javalib.class_path) list
   ; sources: file_entry IString.Map.t
   ; classes: JBasics.ClassSet.t }
+
+(* [f] on the archive at [path], or [None] if it is not one that can be read *)
+let with_zip path ~f =
+  match Zip.open_in path with
+  | zip -> (
+    match Exn.protect ~f:(fun () -> f zip) ~finally:(fun () -> Zip.close_in zip) with
+    | result ->
+        Some result
+    | exception (Zip.Error _ | Sys_error _) ->
+        None )
+  | exception (Zip.Error _ | Sys_error _) ->
+      None
+
+
+let has_zip_entry zip name =
+  match Zip.find_entry zip name with _ -> true | exception Stdlib.Not_found -> false
+
+
+(* The Java release a class file was compiled for, from the major version in its header. *)
+let release_of_class_header header =
+  if String.length header < 8 then None
+  else Some ((Char.to_int header.[6] * 256) + Char.to_int header.[7] - 44)
+
+
+let class_file_release path =
+  try
+    In_channel.with_file ~binary:true path ~f:(fun ic ->
+        let header = Bytes.create 8 in
+        In_channel.really_input_exn ic ~buf:header ~pos:0 ~len:8 ;
+        release_of_class_header (Bytes.to_string header) )
+  with Sys_error _ | End_of_file -> None
+
+
+let jar_release jar =
+  with_zip jar ~f:(fun zip ->
+      List.find_map (Zip.entries zip) ~f:(fun (entry : Zip.entry) ->
+          if Filename.check_suffix entry.filename ".class" then
+            release_of_class_header (Zip.read_entry zip entry)
+          else None ) )
+  |> Option.join
+
+
+let max_release release1 release2 = Option.merge release1 release2 ~f:Int.max
+
+(* The classes a multi-release jar has for [release]: for each class, the entry under
+   META-INF/versions/<n> with the highest n from 9 up to [release], unpacked into a directory that
+   is searched before the jar, as the runtime of that release would pick them over the jar's base
+   entries. *)
+let versioned_classes ~release jar =
+  let versions_prefix = "META-INF/versions/" in
+  let is_multi_release zip =
+    match Zip.find_entry zip "META-INF/MANIFEST.MF" with
+    | exception Stdlib.Not_found ->
+        false
+    | manifest ->
+        String.split_lines (Zip.read_entry zip manifest)
+        |> List.exists ~f:(fun line ->
+            match String.lsplit2 line ~on:':' with
+            | Some (name, value) ->
+                String.Caseless.equal (String.strip name) "Multi-Release"
+                && String.Caseless.equal (String.strip value) "true"
+            | None ->
+                false )
+  in
+  let versioned zip =
+    List.fold (Zip.entries zip) ~init:IString.Map.empty ~f:(fun classes (entry : Zip.entry) ->
+        let open IOption.Let_syntax in
+        (let* path = String.chop_prefix entry.filename ~prefix:versions_prefix in
+         let* version, name = String.lsplit2 path ~on:'/' in
+         let* version = Int.of_string_opt version in
+         let+ () =
+           Option.some_if
+             (Filename.check_suffix name ".class" && version >= 9 && version <= release)
+             ()
+         in
+         match IString.Map.find_opt name classes with
+         | Some (version', _) when version' >= version ->
+             classes
+         | _ ->
+             IString.Map.add name (version, entry) classes )
+        |> Option.value ~default:classes )
+  in
+  with_zip jar ~f:(fun zip ->
+      if not (is_multi_release zip) then None
+      else
+        let classes = versioned zip in
+        if IString.Map.is_empty classes then None
+        else
+          let dir = IFilename.temp_dir "java_versioned_classes" "" in
+          Epilogues.register
+            ~f:(fun () -> Utils.rmtree dir)
+            ~description:("Remove the temp dir for versioned classes: " ^ dir) ;
+          IString.Map.iter
+            (fun name (_, entry) ->
+              let file = dir ^/ name in
+              IUnix.mkdir_p (Filename.dirname file) ;
+              Zip.copy_entry_to_file zip entry file )
+            classes ;
+          Some dir )
+  |> Option.join
+
+
+(* The classpath as runs of consecutive entries of the same origin, in classpath order: a class is
+   looked up in the same order as in one channel, and comes from the run it is found in. [release]
+   is the one the program was compiled for, which selects the classes of multi-release jars. *)
+let channels_of_paths ?release paths =
+  let paths =
+    match release with
+    | Some release when release >= 9 ->
+        List.concat_map paths ~f:(fun (origin, path) ->
+            let full_path = Utils.filename_to_absolute ~root:Config.project_root path in
+            match ISys.is_file full_path with
+            | `Yes ->
+                Option.to_list (versioned_classes ~release full_path)
+                |> List.map ~f:(fun dir -> (origin, dir))
+                |> Fn.flip List.append [(origin, path)]
+            | `No | `Unknown ->
+                [(origin, path)] )
+    | _ ->
+        paths
+  in
+  let rec group = function
+    | [] ->
+        []
+    | (origin, path) :: paths -> (
+      match group paths with
+      | (origin', run) :: runs when equal_origin origin origin' ->
+          (origin, path :: run) :: runs
+      | runs ->
+          (origin, [path]) :: runs )
+  in
+  List.filter_map (group paths) ~f:(fun (origin, run) ->
+      match classpath_of_paths run with
+      | "" ->
+          None
+      | classpath ->
+          Some (origin, Javalib.class_path classpath) )
+
+
+(* The entries a Java 8 runtime brings: the boot class path it builds from its own lib directory,
+   i.e. the one with an rt.jar that defines java.lang.Object, its classes directory, and the
+   extensions in lib/ext. Other jars, even next to its rt.jar, are not the runtime's. Later
+   runtimes bring a module image instead, which [read_modules] marks. *)
+let mark_runtime_entries paths =
+  let boot_jars =
+    ["resources.jar"; "rt.jar"; "sunrsasign.jar"; "jsse.jar"; "jce.jar"; "charsets.jar"; "jfr.jar"]
+  in
+  let runtime_libs =
+    List.filter_map paths ~f:(fun (_, path) ->
+        let defines_object () =
+          with_zip (Utils.filename_to_absolute ~root:Config.project_root path) ~f:(fun zip ->
+              has_zip_entry zip "java/lang/Object.class" )
+          |> Option.value ~default:false
+        in
+        Option.some_if
+          (String.equal (Filename.basename path) "rt.jar" && defines_object ())
+          (Filename.dirname path) )
+  in
+  let is_runtime_entry path =
+    let dir = Filename.dirname path in
+    List.exists runtime_libs ~f:(fun lib ->
+        (String.equal dir lib && List.mem boot_jars (Filename.basename path) ~equal:String.equal)
+        || String.equal dir (lib ^/ "ext")
+        || String.equal path (Filename.dirname lib ^/ "classes") )
+  in
+  List.map paths ~f:(fun (origin, path) ->
+      ((if is_runtime_entry path then Platform else origin), path) )
+
 
 (* Open the source file and search for the package declaration.
    Only the case where the package is declared in a single line is supported *)
@@ -109,10 +279,13 @@ let read_modules_1 path =
   !root_paths
 
 
+(* a module image is the platform's: what it unpacks to is too *)
 let read_modules paths =
   let suffix = Filename.dir_sep ^ "modules" in
-  List.concat_map paths ~f:(fun path ->
-      if String.is_suffix path ~suffix then read_modules_1 path else [path] )
+  List.concat_map paths ~f:(fun (origin, path) ->
+      if String.is_suffix path ~suffix then
+        List.map (read_modules_1 path) ~f:(fun root -> (Platform, root))
+      else [(origin, path)] )
 
 
 (* The module image of the JDK that provides [jimage], which [read_modules] needs anyway. *)
@@ -169,12 +342,11 @@ let load_from_verbose_output =
     Str.regexp "\\[parsing started \\(Regular\\|Simple\\)FileObject\\[\\(.*\\)\\]\\]"
   in
   let classpath_re = Str.regexp "\\[search path for class files: \\(.*\\)\\]" in
-  let rec loop paths roots sources classes file_in =
+  (* [release]: the highest one that the classes javac wrote were compiled for *)
+  let rec loop paths roots sources classes release file_in =
     match In_channel.input_line file_in with
     | None ->
-        let paths = if Config.java_read_modules then read_modules paths else paths in
-        let classpath = classpath_of_paths (IString.Set.elements roots @ paths) in
-        {classpath_channel= Javalib.class_path classpath; sources; classes}
+        (paths, roots, sources, classes, release)
     | Some line when Str.string_match class_filename_re line 0 -> (
         let path =
           try Str.matched_group 5 line
@@ -186,27 +358,41 @@ let load_from_verbose_output =
         in
         match Javalib.extract_class_name_from_file path with
         | exception (JBasics.Class_structure_error _ | Invalid_argument _) ->
-            loop paths roots sources classes file_in
+            loop paths roots sources classes release file_in
         | cn, root_info ->
             let root_dir =
               if String.equal root_info "" then Filename.current_dir_name else root_info
             in
             loop paths (add_root_path root_dir roots) sources (JBasics.ClassSet.add cn classes)
+              (max_release release (class_file_release path))
               file_in )
     | Some line when Str.string_match source_filename_re line 0 ->
         let path = Str.matched_group 2 line in
-        loop paths roots (add_source_file path sources) classes file_in
+        loop paths roots (add_source_file path sources) classes release file_in
     | Some line when Str.string_match classpath_re line 0 ->
         let classpath = Str.matched_group 1 line in
         let parsed_paths = String.split ~on:',' classpath in
-        loop parsed_paths roots sources classes file_in
+        loop parsed_paths roots sources classes release file_in
     | _ ->
         (* skip this line *)
-        loop paths roots sources classes file_in
+        loop paths roots sources classes release file_in
   in
-  fun javac_verbose_out ->
-    Utils.with_file_in javac_verbose_out
-      ~f:(loop [] IString.Set.empty IString.Map.empty JBasics.ClassSet.empty)
+  fun ~boot_classpath javac_verbose_out ->
+    let paths, roots, sources, classes, release =
+      Utils.with_file_in javac_verbose_out
+        ~f:(loop [] IString.Set.empty IString.Map.empty JBasics.ClassSet.empty None)
+    in
+    (* javac lists the boot class path it was given among all the entries it searches *)
+    let absolute = Utils.filename_to_absolute ~root:(Stdlib.Sys.getcwd ()) in
+    let boot =
+      List.concat_map boot_classpath ~f:split_classpath
+      |> List.map ~f:absolute |> IString.Set.of_list
+    in
+    let origin path = if IString.Set.mem (absolute path) boot then Platform else Library in
+    let paths = mark_runtime_entries (List.map paths ~f:(fun path -> (origin path, path))) in
+    let paths = if Config.java_read_modules then read_modules paths else paths in
+    let roots = List.map (IString.Set.elements roots) ~f:(fun root -> (Library, root)) in
+    {classpath_channels= channels_of_paths ?release (roots @ paths); sources; classes}
 
 
 let collect_classnames init jar_filename =
@@ -223,6 +409,7 @@ let collect_classnames init jar_filename =
   Utils.zip_fold ~init ~f ~zip_filename:jar_filename
 
 
+(* the roots and classes under [path], and the highest release those were compiled for *)
 let search_classes path =
   let add_class roots classes class_filename =
     let cn, root_dir = Javalib.extract_class_name_from_file class_filename in
@@ -230,15 +417,16 @@ let search_classes path =
   in
   Utils.directory_fold
     (fun accu p ->
-      let paths, classes = accu in
+      let paths, classes, release = accu in
       match Filename.split_extension p with
       | _, Some "class" ->
-          add_class paths classes p
+          let paths, classes = add_class paths classes p in
+          (paths, classes, max_release release (class_file_release p))
       | _, Some ("jar" | "war") ->
-          (add_root_path p paths, collect_classnames classes p)
+          (add_root_path p paths, collect_classnames classes p, max_release release (jar_release p))
       | _ ->
           accu )
-    (IString.Set.empty, JBasics.ClassSet.empty)
+    (IString.Set.empty, JBasics.ClassSet.empty, None)
     path
 
 
@@ -266,21 +454,26 @@ let search_sources sources =
 
 
 let load_from_arguments ?classpath:compiler_classpath classes_out_path sources =
-  let roots, classes = search_classes classes_out_path in
-  let split cp_option = Option.value_map ~f:split_classpath ~default:[] cp_option in
+  let roots, classes, release = search_classes classes_out_path in
+  let split origin cp_option =
+    Option.value_map ~default:[] cp_option ~f:(fun cp ->
+        List.map (split_classpath cp) ~f:(fun path -> (origin, path)) )
+  in
   let paths =
     (* order follows https://docs.oracle.com/javase/7/docs/technotes/tools/windows/classpath.html.
        [compiler_classpath] is what the compiler itself was given: without it a capture that does
        not go through javac's verbose output, such as a Kotlin one, cannot resolve any library
        class, and records it in the type environment as a supertype-less dummy instead. *)
-    split Config.bootclasspath @ split Config.classpath @ split compiler_classpath
-    @ IString.Set.elements roots
+    split Platform Config.bootclasspath
+    @ split Library Config.classpath @ split Library compiler_classpath
+    @ List.map (IString.Set.elements roots) ~f:(fun root -> (Library, root))
+    |> mark_runtime_entries
   in
   (* a module image is not an archive javalib can read, so a caller that points at one on the
      classpath was silently getting nothing from it. Unpack it, as the capture that runs the
      compiler does with the image the compiler's search path names. *)
   let paths = if Config.java_read_modules then read_modules paths else paths in
-  let classpath = classpath_of_paths paths in
+  let classpath = classpath_of_paths (List.map paths ~f:snd) in
   (* [load_from_verbose_output] learns where the platform classes live from the compiler's own
      search path, which names the JDK's module image. A capture built from arguments has no such
      output, and a build system usually passes only the libraries its target compiles against. The
@@ -288,24 +481,24 @@ let load_from_arguments ?classpath:compiler_classpath classes_out_path sources =
      model that matches on a supertype, [close()] releasing a resource among them. Fall back to
      the JDK's own module image, after everything the caller gave us so an explicit platform jar
      still wins. *)
-  let classpath =
+  let paths =
     if Config.java_read_modules && not (has_platform_classes classpath) then
-      Option.value_map (jdk_modules ()) ~default:classpath ~f:(fun modules ->
-          classpath_of_paths (paths @ read_modules [modules]) )
-    else classpath
+      Option.value_map (jdk_modules ()) ~default:paths ~f:(fun modules ->
+          paths @ read_modules [(Platform, modules)] )
+    else paths
   in
-  {classpath_channel= Javalib.class_path classpath; sources= search_sources sources; classes}
+  {classpath_channels= channels_of_paths ?release paths; sources= search_sources sources; classes}
 
 
 type source =
-  | FromVerboseOut of {verbose_out_file: string}
+  | FromVerboseOut of {verbose_out_file: string; boot_classpath: string list}
   | FromArguments of {path: string; sources: string list; classpath: string option}
 
 let with_classpath ~f source =
   let classpath =
     match source with
-    | FromVerboseOut {verbose_out_file} ->
-        load_from_verbose_output verbose_out_file
+    | FromVerboseOut {verbose_out_file; boot_classpath} ->
+        load_from_verbose_output ~boot_classpath verbose_out_file
     | FromArguments {path; sources; classpath} ->
         load_from_arguments ?classpath path sources
   in
@@ -318,4 +511,4 @@ let with_classpath ~f source =
     (IString.Map.cardinal classpath.sources)
     (JBasics.ClassSet.cardinal classpath.classes) ;
   f classpath ;
-  Javalib.close_class_path classpath.classpath_channel
+  List.iter classpath.classpath_channels ~f:(fun (_, channel) -> Javalib.close_class_path channel)

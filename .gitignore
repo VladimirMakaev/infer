@@ -19,6 +19,7 @@
 /infer/lib/erlang/infer_parse_transform/_build
 /infer/src/sledge/llvm-config_ldflags.sexp
 /infer/tests/codetoanalyze/java/*/codetoanalyze
+/infer/tests/codetoanalyze/java/dependencies-platform/build/
 _build_infer
 *.exp.test*
 *.dot.test

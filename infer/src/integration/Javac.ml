@@ -122,6 +122,34 @@ let no_source_file args =
           List.for_all ~f:not_source_file (In_channel.read_lines arg_file) )
 
 
+(* The boot class path entries javac was given. Its verbose output lists them among every other
+   entry it searches, so this is how the Java frontend tells that their classes are the
+   platform's, an Android SDK jar for instance, rather than the program's libraries. *)
+let boot_classpath_from_args args =
+  let expanded =
+    List.concat_map args ~f:(fun arg ->
+        match String.chop_prefix ~prefix:"@" arg with
+        | None ->
+            [arg]
+        | Some arg_file -> (
+          try In_channel.read_lines arg_file with Sys_error _ -> [] ) )
+    |> List.map ~f:(String.strip ~drop:(fun char -> Char.equal char '"' || Char.equal char '\''))
+  in
+  let prefixes =
+    ["--boot-class-path="; "-Xbootclasspath:"; "-Xbootclasspath/a:"; "-Xbootclasspath/p:"]
+  in
+  let rec find boot = function
+    | ("-bootclasspath" | "--boot-class-path") :: classpath :: args ->
+        find (classpath :: boot) args
+    | arg :: args ->
+        let classpath = List.find_map prefixes ~f:(fun prefix -> String.chop_prefix arg ~prefix) in
+        find (Option.to_list classpath @ boot) args
+    | [] ->
+        List.rev boot
+  in
+  find [] expanded
+
+
 let call_infer_javac_capture ~javac_args =
   let prog = Config.infer_binary in
   let args =
@@ -139,5 +167,6 @@ let capture compiler ~prog ~args =
   (* Simulates Buck support for compilation commands with no source file *)
   if not (Config.buck_cache_mode && no_source_file args) then (
     let verbose_out_file = compile compiler prog args in
-    if not (InferCommand.equal Config.command Compile) then JMain.from_verbose_out verbose_out_file ;
+    if not (InferCommand.equal Config.command Compile) then
+      JMain.from_verbose_out ~boot_classpath:(boot_classpath_from_args args) verbose_out_file ;
     if not Config.debug_mode then Unix.unlink verbose_out_file )

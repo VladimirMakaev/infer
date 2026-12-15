@@ -776,6 +776,7 @@ let method_invocation (context : JContext.t) loc pc var_opt cn ms sil_obj_opt ex
   let cn' = resolve_method context cn ms in
   let tenv = JContext.get_tenv context in
   let program = context.program in
+  JProgramDesc.add_call program cn' ms ;
   let cf_virtual, cf_interface =
     match invoke_code with
     | I_Virtual ->

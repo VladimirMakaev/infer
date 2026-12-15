@@ -10,7 +10,7 @@ open! IStd
 module JMain = struct
   let from_arguments ~sources:_ _ = ()
 
-  let from_verbose_out _ = ()
+  let from_verbose_out ~boot_classpath:_ _ = ()
 end
 
 module JSourceFileInfo = struct

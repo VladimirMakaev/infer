@@ -25,5 +25,10 @@ val compute_source_icfg :
     [source_file] *)
 
 val compute_class_icfg :
-  SourceFile.t -> JProgramDesc.t -> Tenv.t -> JCode.jcode Javalib.interface_or_class -> Cfg.t
-(** Compute the CFG for a class *)
+     ?methods:unit JBasics.MethodMap.t
+  -> SourceFile.t
+  -> JProgramDesc.t
+  -> Tenv.t
+  -> JCode.jcode Javalib.interface_or_class
+  -> Cfg.t
+(** Compute the CFG for a class, or for the given [methods] of it only *)

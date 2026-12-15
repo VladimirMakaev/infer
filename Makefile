@@ -333,6 +333,8 @@ DIRECT_TESTS += \
   java_bufferoverrun \
   java_config-gating \
   java_dependencies \
+  java_dependencies-chains \
+  java_dependencies-platform \
   java_fragment-retains-view \
   java_hoisting \
   java_hoistingExpensive \

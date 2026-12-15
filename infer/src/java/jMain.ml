@@ -39,29 +39,96 @@ let do_source_file program tenv source_basename package_opt source_file =
   store_icfg ?textual source_file cfg
 
 
-let do_class tenv program cn node =
+let do_class ?methods tenv program cn node =
   let class_source_file = SourceFile.from_abs_path (JFrontend.classname_path cn) in
   L.(debug Capture Medium)
     "@\nfilename (class): %a (%s)@." SourceFile.pp class_source_file (JBasics.cn_name cn) ;
   init_global_state class_source_file ;
-  let cfg = JFrontend.compute_class_icfg class_source_file program tenv node in
+  let cfg = JFrontend.compute_class_icfg ?methods class_source_file program tenv node in
   store_icfg class_source_file cfg ;
-  JFrontend.cache_classname cn
+  if Option.is_none methods then JFrontend.cache_classname cn
 
 
 let capture_libs program tenv =
-  let filter_and_capture_class_only tenv cn node =
+  let by_name cn1 cn2 = String.compare (JBasics.cn_name cn1) (JBasics.cn_name cn2) in
+  let capture_class cn ?methods node =
     match node with
     | Javalib.JInterface _ ->
         ()
     | Javalib.JClass _ when JFrontend.is_classname_cached cn ->
         ()
     | Javalib.JClass _ ->
-        do_class tenv program cn node
+        do_class ?methods tenv program cn node
   in
-  JProgramDesc.Classmap.iter
-    (filter_and_capture_class_only tenv)
-    (JProgramDesc.get_classmap program)
+  (* Translate the [methods] of the platform class [cn] that are not [captured] yet, then the
+     methods of [cn] that those call, and so on until no method is new: the class is only
+     translated in part, so a helper of its own that a method calls, a private one for instance,
+     would otherwise be missing. Calls to other platform classes are not followed, as from the
+     classes translated whole. *)
+  let rec capture_platform_methods cn node captured methods =
+    let methods =
+      JBasics.MethodMap.fold
+        (fun ms () todo ->
+          if JBasics.MethodMap.mem ms captured then todo else JBasics.MethodMap.add ms () todo )
+        methods JBasics.MethodMap.empty
+    in
+    if JBasics.MethodMap.is_empty methods then captured
+    else
+      let calls = ref JBasics.ClassMap.empty in
+      JProgramDesc.record_calls program calls ~f:(fun () -> capture_class cn ~methods node) ;
+      let callees =
+        try JBasics.ClassMap.find cn !calls with Stdlib.Not_found -> JBasics.MethodMap.empty
+      in
+      capture_platform_methods cn node
+        (JBasics.MethodMap.fold JBasics.MethodMap.add methods captured)
+        callees
+  in
+  (* Translate the methods of platform classes in [calls], with their callees in the same class. *)
+  let capture_platform_callees translated calls =
+    JBasics.ClassMap.fold (fun cn methods callees -> (cn, methods) :: callees) calls []
+    |> List.sort ~compare:(fun (cn1, _) (cn2, _) -> by_name cn1 cn2)
+    |> List.fold ~init:translated ~f:(fun translated (cn, methods) ->
+        match JProgramDesc.lookup_node cn program with
+        | Some node ->
+            let captured =
+              try JBasics.ClassMap.find cn translated
+              with Stdlib.Not_found -> JBasics.MethodMap.empty
+            in
+            JBasics.ClassMap.add cn (capture_platform_methods cn node captured methods) translated
+        | None ->
+            translated )
+  in
+  (* Translating a class loads the classes its code uses. Iterating the class map while it grows
+     visits only some of those, depending on where they land in the table, so the classes are taken
+     in rounds instead, each in name order, until a round loads no new class. Classes from platform
+     entries of the classpath are translated whole only in the first round, i.e. those the program
+     itself loads: following platform code further would capture most of the JDK. Of the platform
+     classes loaded later, only the methods that library code calls are translated, with the ones
+     of the same class those reach. *)
+  let rec capture_rounds ~first visited translated round =
+    let round =
+      List.filter round ~f:(fun cn -> not (JBasics.ClassSet.mem cn visited))
+      |> List.dedup_and_sort ~compare:by_name
+    in
+    if not (List.is_empty round) then (
+      let visited = List.fold round ~init:visited ~f:(Fn.flip JBasics.ClassSet.add) in
+      let calls = ref JBasics.ClassMap.empty in
+      List.iter round ~f:(fun cn ->
+          Option.iter (JProgramDesc.lookup_node cn program) ~f:(fun node ->
+              if JProgramDesc.is_platform_class program cn then (
+                if first then capture_class cn node )
+              else JProgramDesc.record_calls program calls ~f:(fun () -> capture_class cn node) ) ) ;
+      let translated = capture_platform_callees translated !calls in
+      capture_rounds ~first:false visited translated (JProgramDesc.take_added_classes program) )
+  in
+  let loaded =
+    JProgramDesc.Classmap.fold
+      (fun cn _ loaded -> cn :: loaded)
+      (JProgramDesc.get_classmap program)
+      []
+  in
+  ignore (JProgramDesc.take_added_classes program : JBasics.class_name list) ;
+  capture_rounds ~first:true JBasics.ClassSet.empty JBasics.ClassMap.empty loaded
 
 
 (* load a stored global tenv if the file is found, and create a new one otherwise *)
@@ -135,4 +202,5 @@ let from_arguments ?classpath ~sources path =
   main (JClasspath.FromArguments {path; sources; classpath})
 
 
-let from_verbose_out verbose_out_file = main (JClasspath.FromVerboseOut {verbose_out_file})
+let from_verbose_out ~boot_classpath verbose_out_file =
+  main (JClasspath.FromVerboseOut {verbose_out_file; boot_classpath})

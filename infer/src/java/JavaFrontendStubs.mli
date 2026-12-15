@@ -16,7 +16,7 @@ open! IStd
 module JMain : sig
   val from_arguments : sources:string list -> string -> unit
 
-  val from_verbose_out : string -> unit
+  val from_verbose_out : boot_classpath:string list -> string -> unit
 end
 
 module JSourceFileInfo : sig
