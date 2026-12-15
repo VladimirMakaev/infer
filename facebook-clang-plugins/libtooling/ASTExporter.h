@@ -73,6 +73,26 @@
 
 namespace ASTLib {
 
+// The capture header's direct-call trait, if this unit has its definition.
+inline clang::ClassTemplateDecl *directCallTrait(clang::ASTContext &Context) {
+  auto Namespaces = Context.getTranslationUnitDecl()->lookup(
+      clang::DeclarationName(&Context.Idents.get("__infer_capture")));
+  for (auto *Decl : Namespaces) {
+    if (auto *Namespace = llvm::dyn_cast<clang::NamespaceDecl>(Decl)) {
+      auto Traits = Namespace->lookup(
+          clang::DeclarationName(&Context.Idents.get("is_directly_invokable")));
+      for (auto *Trait : Traits) {
+        if (auto *Template = llvm::dyn_cast<clang::ClassTemplateDecl>(Trait)) {
+          if (Template->getTemplatedDecl()->getDefinition()) {
+            return Template;
+          }
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
 // libc++ checks comparator const-callability through its generic invoke trait.
 // During an incomplete key's definition that candidate search can invalidate a
 // later conversion function in Clang. Check the actual binary call instead,
@@ -81,24 +101,7 @@ class LibcxxComparatorHandler : public clang::PPCallbacks {
   clang::Preprocessor &PP;
   clang::ASTContext &Context;
 
-  bool hasDirectCallTrait() const {
-    auto Namespaces = Context.getTranslationUnitDecl()->lookup(
-        clang::DeclarationName(PP.getIdentifierInfo("__infer_capture")));
-    for (auto *Decl : Namespaces) {
-      if (auto *Namespace = llvm::dyn_cast<clang::NamespaceDecl>(Decl)) {
-        auto Traits = Namespace->lookup(clang::DeclarationName(
-            PP.getIdentifierInfo("is_directly_invokable")));
-        for (auto *Trait : Traits) {
-          if (auto *Template = llvm::dyn_cast<clang::ClassTemplateDecl>(Trait)) {
-            if (Template->getTemplatedDecl()->getDefinition()) {
-              return true;
-            }
-          }
-        }
-      }
-    }
-    return false;
-  }
+  bool hasDirectCallTrait() const { return directCallTrait(Context); }
 
  public:
   LibcxxComparatorHandler(clang::Preprocessor &PP, clang::ASTContext &Context)
@@ -147,6 +150,194 @@ class LibcxxComparatorHandler : public clang::PPCallbacks {
     auto *Mutable = const_cast<clang::Token *>(Tokens);
     Mutable[1].setIdentifierInfo(PP.getIdentifierInfo("__infer_capture"));
     Mutable[3].setIdentifierInfo(PP.getIdentifierInfo("is_directly_invokable"));
+  }
+};
+
+// A preprocessed unit holds that libc++ declaration written out, with no macro
+// to expand. Make the same change to the parsed declaration once its namespace
+// is closed, before anything can use it: only to libc++'s own declaration in
+// <__tree>, and only when the direct-call trait is available. The attribute,
+// its message, severity and source locations stay as they are.
+class LibcxxComparatorDeclaration {
+  clang::ASTContext &Context;
+  bool Done = false;
+
+  // Whether Type is `Param const&`.
+  bool isConstReferenceTo(clang::QualType Type,
+                          const clang::NamedDecl *Param) const {
+    auto *TypeParam = llvm::dyn_cast<clang::TemplateTypeParmDecl>(Param);
+    return TypeParam && !TypeParam->isParameterPack() &&
+           Context.hasSameType(
+               Type,
+               Context.getLValueReferenceType(Context.getConstType(
+                   Context.getTypeDeclType(TypeParam))));
+  }
+
+  // In libc++'s declaration, the `!` of its condition
+  // `!std::__invokable<_Compare const&, _Tp const&, _Tp const&>::value`.
+  clang::UnaryOperator *libcxxCondition(
+      clang::FunctionTemplateDecl *Template) const {
+    auto *Function = Template->getTemplatedDecl();
+    auto *Params = Template->getTemplateParameters();
+    // libc++ declares it in its ABI namespace, an inline namespace of std.
+    auto *Abi = llvm::dyn_cast<clang::NamespaceDecl>(Template->getDeclContext());
+    if (!Abi || !Abi->isInline() || !Abi->getParent()->isStdNamespace() ||
+        Params->size() != 2 ||
+        Function->getNumParams() != 0 ||
+        !Function->getReturnType()->isSpecificBuiltinType(
+            clang::BuiltinType::Int)) {
+      return nullptr;
+    }
+    // Where Clang's own line markers place it: libc++'s system header.
+    const auto &SM = Context.getSourceManager();
+    clang::SourceLocation Loc = Function->getLocation();
+    clang::PresumedLoc Presumed = SM.getPresumedLoc(Loc);
+    if (!SM.isInSystemHeader(Loc) || Presumed.isInvalid()) {
+      return nullptr;
+    }
+    llvm::StringRef File = Presumed.getFilename();
+    if (File.substr(File.find_last_of("/\\") + 1) != "__tree") {
+      return nullptr;
+    }
+    clang::DiagnoseIfAttr *Attr = nullptr;
+    for (auto *Each : Function->specific_attrs<clang::DiagnoseIfAttr>()) {
+      if (Attr) {
+        return nullptr;
+      }
+      Attr = Each;
+    }
+    if (!Attr || Attr->getArgDependent() ||
+        Attr->getDefaultSeverity() != clang::DiagnoseIfAttr::DS_warning ||
+        !Attr->getWarningGroup().empty() ||
+        Attr->getMessage() != "the specified comparator type does not "
+                              "provide a const call operator") {
+      return nullptr;
+    }
+    auto *Not = llvm::dyn_cast<clang::UnaryOperator>(Attr->getCond());
+    if (!Not || Not->getOpcode() != clang::UO_LNot) {
+      return nullptr;
+    }
+    auto *Value =
+        llvm::dyn_cast<clang::DependentScopeDeclRefExpr>(Not->getSubExpr());
+    if (!Value || Value->hasTemplateKeyword() ||
+        Value->hasExplicitTemplateArgs() ||
+        !Value->getDeclName().isIdentifier() ||
+        !Value->getDeclName().getAsIdentifierInfo()->isStr("value")) {
+      return nullptr;
+    }
+    clang::TypeLoc Qualifier = Value->getQualifierLoc().getTypeLoc();
+    auto Written = Qualifier.isNull()
+                       ? clang::TemplateSpecializationTypeLoc()
+                       : Qualifier.getAs<clang::TemplateSpecializationTypeLoc>();
+    if (!Written || Written.getNumArgs() != 3) {
+      return nullptr;
+    }
+    // libc++'s own trait, from the same namespace.
+    auto *Invokable =
+        Written.getTypePtr()->getTemplateName().getAsTemplateDecl();
+    if (!Invokable ||
+        Invokable->getDeclContext()->getPrimaryContext() !=
+            Abi->getPrimaryContext() ||
+        !Invokable->getIdentifier() ||
+        !Invokable->getIdentifier()->isStr("__invokable")) {
+      return nullptr;
+    }
+    auto Args = Written.getTypePtr()->template_arguments();
+    for (unsigned I = 0; I != 3; ++I) {
+      if (Args[I].getKind() != clang::TemplateArgument::Type ||
+          !isConstReferenceTo(Args[I].getAsType(),
+                              Params->getParam(I == 0 ? 1 : 0))) {
+        return nullptr;
+      }
+    }
+    return Not;
+  }
+
+  // The capture header's trait, `template <class, class, class, class = void>`.
+  static bool hasTraitShape(clang::ClassTemplateDecl *Trait) {
+    auto *Params = Trait->getTemplateParameters();
+    if (Params->size() != 4) {
+      return false;
+    }
+    for (unsigned I = 0; I != 4; ++I) {
+      auto *Param = llvm::dyn_cast<clang::TemplateTypeParmDecl>(
+          Params->getParam(I));
+      if (!Param || Param->isParameterPack() ||
+          Param->hasDefaultArgument() != (I == 3)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Replace the operand of `!` by `is_directly_invokable<Args>::value`, with
+  // the written arguments and the source locations of the original operand.
+  void useTrait(clang::UnaryOperator *Not, clang::ClassTemplateDecl *Trait) {
+    auto *Value = llvm::cast<clang::DependentScopeDeclRefExpr>(Not->getSubExpr());
+    auto Written = Value->getQualifierLoc()
+                       .getTypeLoc()
+                       .castAs<clang::TemplateSpecializationTypeLoc>();
+    clang::TemplateArgumentListInfo Args(Written.getLAngleLoc(),
+                                         Written.getRAngleLoc());
+    llvm::SmallVector<clang::TemplateArgument, 4> Canonical;
+    for (unsigned I = 0; I != Written.getNumArgs(); ++I) {
+      Args.addArgument(Written.getArgLoc(I));
+      Canonical.push_back(Context.getCanonicalTemplateArgument(
+          Written.getArgLoc(I).getArgument()));
+    }
+    auto *Default =
+        llvm::cast<clang::TemplateTypeParmDecl>(
+            Trait->getTemplateParameters()->getParam(3));
+    Canonical.push_back(Context.getCanonicalTemplateArgument(
+        Default->getDefaultArgument().getArgument()));
+    clang::TypeSourceInfo *Type = Context.getTemplateSpecializationTypeInfo(
+        clang::TemplateName(Trait), Written.getTemplateNameLoc(), Args,
+        Canonical);
+    clang::NestedNameSpecifierLocBuilder Qualifier;
+    Qualifier.Extend(Context, Type->getTypeLoc(),
+                     Value->getQualifierLoc().getLocalEndLoc());
+    Not->setSubExpr(clang::DependentScopeDeclRefExpr::Create(
+        Context, Qualifier.getWithLocInContext(Context),
+        clang::SourceLocation(), Value->getNameInfo(), nullptr));
+  }
+
+ public:
+  explicit LibcxxComparatorDeclaration(clang::ASTContext &Context)
+      : Context(Context) {}
+
+  // After each top-level declaration, until the declaration has been seen.
+  void check() {
+    if (Done) {
+      return;
+    }
+    auto Name = Context.Idents.find("__diagnose_non_const_comparator");
+    if (Name == Context.Idents.end()) {
+      return;
+    }
+    auto Namespaces = Context.getTranslationUnitDecl()->lookup(
+        clang::DeclarationName(&Context.Idents.get("std")));
+    for (auto *Decl : Namespaces) {
+      auto *Std = llvm::dyn_cast<clang::NamespaceDecl>(Decl);
+      if (!Std) {
+        continue;
+      }
+      // Members of inline namespaces are found in std too.
+      auto Found = Std->lookup(clang::DeclarationName(Name->getValue()));
+      if (Found.empty()) {
+        continue;
+      }
+      Done = true;
+      auto *Template = Found.isSingleResult()
+                           ? llvm::dyn_cast<clang::FunctionTemplateDecl>(
+                                 Found.front())
+                           : nullptr;
+      clang::UnaryOperator *Not = Template ? libcxxCondition(Template) : nullptr;
+      clang::ClassTemplateDecl *Trait = Not ? directCallTrait(Context) : nullptr;
+      if (Trait && hasTraitShape(Trait)) {
+        useTrait(Not, Trait);
+      }
+      return;
+    }
   }
 };
 
@@ -6323,6 +6514,7 @@ class ExporterASTConsumer : public ASTConsumer {
  private:
   std::shared_ptr<ASTExporterOptions> options;
   std::unique_ptr<raw_ostream> OS;
+  std::unique_ptr<LibcxxComparatorDeclaration> Comparator;
 
  public:
   using ASTConsumerOptions = ASTLib::ASTExporterOptions;
@@ -6338,10 +6530,19 @@ class ExporterASTConsumer : public ASTConsumer {
       CI.getPreprocessor().addPPCallbacks(
           std::make_unique<LibcxxComparatorHandler>(CI.getPreprocessor(),
                                                    CI.getASTContext()));
+      Comparator =
+          std::make_unique<LibcxxComparatorDeclaration>(CI.getASTContext());
     }
     if (ForceYojson) {
       options->atdWriterOptions.useYojson = true;
     }
+  }
+
+  virtual bool HandleTopLevelDecl(DeclGroupRef) {
+    if (Comparator) {
+      Comparator->check();
+    }
+    return true;
   }
 
   virtual void HandleTranslationUnit(ASTContext &Context) {

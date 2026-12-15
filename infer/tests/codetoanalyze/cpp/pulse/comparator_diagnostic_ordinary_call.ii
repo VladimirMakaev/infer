@@ -1,0 +1,50 @@
+/*
+ * Copyright (c) Facebook, Inc. and its affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+// A preprocessed unit calling a function of its own named diagnose_if with the tokens of libc++'s
+// comparator diagnostic: capture must leave this executable code as written. Here the generic
+// trait accepts a member pointer that a direct call would reject, so a rewrite flips the branches.
+namespace std {
+template <class T>
+T&& declval();
+template <class Function, class Object, class Arg>
+struct __invokable {
+  using result =
+      decltype((declval<Object>().*declval<Function>())(declval<Arg>()));
+  static constexpr bool value = true;
+};
+} // namespace std
+
+namespace comparator_ordinary_call {
+struct Key {
+  bool compare(const Key&) const;
+};
+using _Tp = Key;
+using _Compare = bool (Key::*)(const Key&) const;
+
+constexpr bool diagnose_if(bool condition, const char*, const char*) {
+  return condition;
+}
+
+void ordinary_call_false_ok() {
+  // clang-format off
+  if (diagnose_if(!std::__invokable<_Compare const&, _Tp const&, _Tp const&>::value, "the specified comparator type does not provide a const call operator", "warning")) {
+    // clang-format on
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void ordinary_call_true_bad() {
+  // clang-format off
+  if (!diagnose_if(!std::__invokable<_Compare const&, _Tp const&, _Tp const&>::value, "the specified comparator type does not provide a const call operator", "warning")) {
+    // clang-format on
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+} // namespace comparator_ordinary_call

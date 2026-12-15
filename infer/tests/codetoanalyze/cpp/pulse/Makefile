@@ -5,8 +5,9 @@
 
 TESTS_DIR = ../../..
 
-# use our own clang's standard library so that the tests are uniform across distributions
-CLANG_OPTIONS = -x c++ -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
+# use our own clang's standard library so that the tests are uniform across distributions; no -x,
+# so that a .ii source is compiled as a preprocessed translation unit
+CLANG_OPTIONS = -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
 INFER_OPTIONS = \
   --pulse-only --debug-exceptions --project-root $(TESTS_DIR) \
   --pulse-report-issues-for-tests --no-pulse-force-continue \
@@ -18,7 +19,7 @@ INFERPRINT_OPTIONS = \
   --issues-tests
 
 
-SOURCES = $(wildcard *.cpp taint/*.cpp)
+SOURCES = $(wildcard *.cpp *.ii taint/*.cpp)
 # clang.make makes the report depend on $(HEADERS), and this suite never set it, so editing a
 # header left the expectations stale. It matters now that override_header.h carries a base class
 # whose declaration decides what the override cells expect.

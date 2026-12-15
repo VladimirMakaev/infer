@@ -1,0 +1,118 @@
+/*
+ * Copyright (c) Facebook, Inc. and its affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+// comparator_diagnostic_macro.cpp preprocessed: libc++'s comparator diagnostic is written out in
+// the part of the unit that its line markers attribute to <__tree>, with no macro left to expand.
+// Capture must still check the direct call, or Clang loses Option's explicit conversion to bool and
+// the whole unit fails.
+namespace comparator_written_out {
+template <class T, T v>
+struct constant {
+  static constexpr const T value = v;
+};
+template <class T, class U>
+struct same : constant<bool, false> {};
+template <class T>
+struct same<T, T> : constant<bool, true> {};
+template <class T>
+struct no_ref {
+  typedef T type;
+};
+template <class T>
+struct no_ref<T&> {
+  typedef T type;
+};
+template <class T>
+T&& declval() noexcept;
+template <class T>
+T&& forward(typename no_ref<T>::type& t) noexcept;
+struct not_a_call {
+  not_a_call() = delete;
+};
+template <class F, class... Args>
+auto invoke(F&& f, Args&&... args)
+    -> decltype(forward<F>(f)(forward<Args>(args)...));
+template <class R, class F, class... Args>
+struct invokable_r {
+  using result = decltype(invoke(declval<F>(), declval<Args>()...));
+  static const bool value = !same<result, not_a_call>::value;
+};
+} // namespace comparator_written_out
+
+namespace std {
+inline namespace __1 {
+template <class F, class... Args>
+using __invokable = comparator_written_out::invokable_r<void, F, Args...>;
+}
+} // namespace std
+# 1 "include/c++/v1/__tree" 1 3
+namespace std {
+inline namespace __1 {
+// clang-format off
+template<class _Tp, class _Compare>
+
+    __attribute__((diagnose_if(!std::__invokable<_Compare const&, _Tp const&, _Tp const&>::value, "the specified comparator type does not provide a const call operator", "warning")))
+
+
+int __diagnose_non_const_comparator();
+// clang-format on
+}
+} // namespace std
+# 66 "comparator_diagnostic_written_out.ii" 2
+
+namespace comparator_written_out {
+template <class T>
+struct Less {
+  constexpr bool operator()(const T& x, const T& y) const { return x < y; }
+};
+
+template <class Key, class Compare = Less<Key>>
+class OrderedSet {
+  static_assert(sizeof(std::__diagnose_non_const_comparator<Key, Compare>()),
+                "");
+  Key* first_ = nullptr;
+};
+
+template <class Derived>
+class OptionBase {
+ protected:
+  bool required_ = false;
+};
+
+class Option : public OptionBase<Option> {
+ public:
+  OrderedSet<Option*> needs_{};
+  int count_ = 0;
+  explicit operator bool() const { return count_ > 0; }
+};
+
+// Reported whenever the unit is captured.
+void capture_sentinel_bad() {
+  int* p = nullptr;
+  *p = 1;
+}
+
+// CLI11's `(*option) && required`: the explicit conversion decides the branch.
+void conversion_true_bad() {
+  Option option;
+  option.count_ = 1;
+  Option* opt = &option;
+  if ((*opt) && opt != nullptr) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+
+void conversion_false_ok() {
+  Option option;
+  Option* opt = &option;
+  if ((*opt) && opt != nullptr) {
+    int* p = nullptr;
+    *p = 1;
+  }
+}
+} // namespace comparator_written_out
