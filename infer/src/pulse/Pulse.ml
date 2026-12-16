@@ -1695,16 +1695,19 @@ module PulseTransferFunctions = struct
         | _ ->
             false )
     in
+    (* a model that may run code it does not describe, e.g. a custom allocator *)
+    let model_has_opaque_effects callee_procname =
+      Language.curr_language_is Clang
+      && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname)
+    in
     (* do interprocedural call then destroy objects going out of scope *)
     let exec_states_res, non_disj, call_was_unknown =
       match model_search_result with
       | OCamlModel (model, callee_procname) ->
           L.d_printfln "Found ocaml model for call@\n" ;
           let astate =
-            if
-              Language.curr_language_is Clang
-              && not (PulseModelsCpp.preserves_string_proofs tenv callee_procname)
-            then AbductiveDomain.declare_unknown_values astate
+            if model_has_opaque_effects callee_procname then
+              AbductiveDomain.declare_unknown_values astate
             else astate
           in
           let astate =
@@ -1744,6 +1747,22 @@ module PulseTransferFunctions = struct
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r
+    in
+    let non_disj =
+      let has_opaque_effects =
+        match model_search_result with
+        | OCamlModel (_, callee_procname) ->
+            model_has_opaque_effects callee_procname
+        | InvalidSpecializedCall _ ->
+            false
+        | NoModel -> (
+          match call_was_unknown with `UnknownCall -> true | `KnownCall -> false )
+      in
+      if has_opaque_effects then
+        PulseNonDisjunctiveOperations.mark_copies_published_through_globals
+          (List.filter_map exec_states_res ~f:PulseResult.ok)
+          non_disj
+      else non_disj
     in
     ( if Config.pulse_test_observability then
         let route, reason =

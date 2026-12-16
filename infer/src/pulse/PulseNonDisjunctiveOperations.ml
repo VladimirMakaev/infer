@@ -806,6 +806,59 @@ let mark_copies_of_shared_object ~address astate astate_n =
               astate_n ) )
 
 
+let mark_copies_published_through_globals astates astate_n =
+  match NonDisjDomain.get_unmodified_copy_vars astate_n with
+  | [] ->
+      astate_n
+  | vars ->
+      continue_fold astates ~init:astate_n ~f:(fun astate_n astate ->
+          let globals, locals =
+            Stack.fold
+              (fun var vo (globals, locals) ->
+                match (var : Var.t) with
+                | ProgramVar pvar when Pvar.is_global pvar ->
+                    (ValueOrigin.value vo :: globals, locals)
+                | ProgramVar _ ->
+                    (globals, ValueOrigin.value vo :: locals)
+                | LogicalVar _ ->
+                    (globals, locals) )
+              astate ([], [])
+          in
+          if List.is_empty globals then astate_n
+          else
+            let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+            let published =
+              lazy
+                (let reachable ?edge_filter roots =
+                   AbductiveDomain.reachable_addresses_from ?edge_filter (Stdlib.List.to_seq roots)
+                     astate `Post
+                   |> AbstractValue.Set.map get_repr
+                 in
+                 (* the local variables and their fields, not what they point to *)
+                 let local_objects =
+                   reachable locals ~edge_filter:(function
+                     | FieldAccess _ ->
+                         true
+                     | ArrayAccess _ | Dereference ->
+                         false )
+                 in
+                 AbstractValue.Set.inter (reachable globals) local_objects )
+            in
+            let is_published addr = AbstractValue.Set.mem (get_repr addr) (Lazy.force published) in
+            List.fold vars ~init:astate_n ~f:(fun astate_n var ->
+                Stack.find_opt var astate
+                |> Option.value_map ~default:astate_n ~f:(fun vo ->
+                    let copy_addr = ValueOrigin.value vo in
+                    match AddressAttributes.get_source_origin_of_copy copy_addr astate with
+                    | Some source when is_published source || is_published copy_addr ->
+                        NonDisjDomain.mark_copy_as_modified ~copy_addr ~get_repr
+                          ~copied_into:(get_copied_into var) ~source_addr_opt:(Some source)
+                          ~is_modified:(fun _ _ -> true)
+                          astate_n
+                    | _ ->
+                        astate_n ) ) )
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

@@ -51,6 +51,14 @@ val mark_copies_of_shared_object :
     snapshot: the caller's last visible owner of the object is gone, and only owners Pulse cannot
     see keep it alive. *)
 
+val mark_copies_published_through_globals :
+  ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+(** To call on the states after a call whose effects Pulse does not see: an unknown callee, a model
+    that may run user code, a summary that depends on such calls. That call may change whatever a
+    global can reach, without leaving any trace in the states. So a copy that lives across it is a
+    necessary snapshot when the copy or its source is a local object that a global can reach, e.g.
+    one whose address was published in a global for a callback to use. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 

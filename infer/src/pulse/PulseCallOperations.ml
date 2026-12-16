@@ -1142,16 +1142,24 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
-  let posts, contradiction =
-    List.fold ~init:([], None) exec_states_callee
-      ~f:(fun (posts, contradiction) callee_exec_state ->
+  (* the callee made calls whose effects Pulse does not see on the path of this pre/post *)
+  let has_opaque_effects (callee_exec_state : ExecutionDomain.summary) =
+    match callee_exec_state with
+    | ContinueProgram summary | ExceptionRaised summary ->
+        AbductiveDomain.Summary.contains_unknown_values summary
+    | Stopped _ ->
+        false
+  in
+  let posts, opaque_posts, contradiction =
+    List.fold ~init:([], [], None) exec_states_callee
+      ~f:(fun (posts, opaque_posts, contradiction) callee_exec_state ->
         if
           (not path.PathContext.is_non_disj)
           && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
-          (posts, contradiction) )
+          (posts, opaque_posts, contradiction) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
@@ -1164,9 +1172,23 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
               (* couldn't apply pre/post pair *)
-              (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              ( posts
+              , opaque_posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction )
           | Sat post, new_contradiction ->
-              (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+              let opaque_posts =
+                match PulseResult.ok post with
+                | Some exec_state when has_opaque_effects callee_exec_state ->
+                    exec_state :: opaque_posts
+                | _ ->
+                    opaque_posts
+              in
+              ( post :: posts
+              , opaque_posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction ) ) )
+  in
+  let non_disj =
+    PulseNonDisjunctiveOperations.mark_copies_published_through_globals opaque_posts non_disj
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
