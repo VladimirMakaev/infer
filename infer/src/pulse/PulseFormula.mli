@@ -182,6 +182,14 @@ val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a
     call depth of at least [depth] (see [is_manifest]) *)
 
+val exists_disequality_condition : t -> f:(Var.t -> Var.t -> bool) -> bool
+(** whether [f x y] holds of some condition [x≠y] *)
+
+val forget_disequality_conditions : ?new_since:t -> t -> is_decided:(Var.t -> Var.t -> bool) -> t
+(** removes from the conditions each [x≠y] for which [is_decided x y] holds, i.e. that no calling
+    context can make false; the disequality stays in the formula as a fact (see [is_manifest]). With
+    [new_since], only the conditions that it does not have are considered. *)
+
 val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
 (** Some types or errors detected by Pulse require that the state be *manifest*, which corresponds
     to the fact that the error can happen in *any reasonable* calling context (see below). If not,

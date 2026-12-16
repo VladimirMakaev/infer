@@ -472,6 +472,16 @@ let and_aliasing_arith ~addr_callee ~addr_caller0 call_state =
             AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
         in
         raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
+    | Some (addr_caller', _)
+      when AbductiveDomain.cannot_be_entry_object_in_local_variable call_state.astate addr_caller'
+             addr_caller0 ->
+        let reason () =
+          F.asprintf
+            "%a and %a cannot alias: one is in a local variable of the caller, the other an object \
+             the caller was given"
+            AbstractValue.pp addr_caller' AbstractValue.pp addr_caller0
+        in
+        raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
     | Some (addr_caller', _) when not (AbstractValue.equal addr_caller' addr_caller0) ->
         let path_condition, new_eqs =
           Formula.and_equal_vars addr_caller0 addr_caller'
@@ -876,9 +886,32 @@ let conjoin_callee_arith callee_path_condition call_state =
       call_state.astate.path_condition ~callee:callee_path_condition
     |> raise_if_unsat
   in
+  let caller_path_condition = call_state.astate.AbductiveDomain.path_condition in
   let astate = AbductiveDomain.set_path_condition path_condition call_state.astate in
   let call_state = {call_state with astate; subst= to_caller_subst_of_raw_map subst} in
-  incorporate_new_eqs new_eqs call_state |> raise_if_unsat
+  let+ call_state = incorporate_new_eqs new_eqs call_state |> raise_if_unsat in
+  (* A disequality of the callee, such as [this != &o] from the self test of an assignment
+     operator, is a condition of the caller only while some calling context could make it false.
+     When one side is in a local variable of the caller and the other an object the caller was
+     given, none can, and keeping it would make every later error of the caller latent. Only the
+     callee's own conditions are looked at, unless one of them is such a disequality. *)
+  let astate = call_state.astate in
+  let is_decided = AbductiveDomain.cannot_be_entry_object_in_local_variable astate in
+  let callee_adds_decided_disequality =
+    Formula.exists_disequality_condition callee_path_condition ~f:(fun x y ->
+        match (to_caller_value call_state x, to_caller_value call_state y) with
+        | Some (x', _), Some (y', _) ->
+            is_decided x' y'
+        | _ ->
+            false )
+  in
+  if not callee_adds_decided_disequality then call_state
+  else
+    let path_condition =
+      Formula.forget_disequality_conditions ~new_since:caller_path_condition
+        astate.AbductiveDomain.path_condition ~is_decided
+    in
+    {call_state with astate= AbductiveDomain.set_path_condition path_condition astate}
 
 
 let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs =

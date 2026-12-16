@@ -436,6 +436,16 @@ val is_derived_from_another_address : t -> AbstractValue.t -> bool
 
 val cannot_be_equal_to_local_address : t -> AbstractValue.t -> AbstractValue.t -> bool
 
+val cannot_be_entry_object_in_local_variable : t -> AbstractValue.t -> AbstractValue.t -> bool
+(** the two values are distinct, one is an address within a local variable of the current procedure
+    or a sub-object of one, and the other is an object the procedure was given that the language
+    keeps alive on entry (what a reference formal or the receiver of an instance method refers to,
+    the storage of a formal or global variable, or a sub-object of one, not invalidated since). They
+    cannot be equal: the procedure's frame did not exist when it started, so none of those objects
+    is in it, whatever the procedure released or called since. Storage from an allocator is not
+    considered, as the procedure, a call, or the allocator itself may have released such an object
+    first; what a pointer formal points to, or an integer, is never such an object *)
+
 val is_address_of_local : t -> AbstractValue.t -> bool
 (** the two values are distinct and one of them is the address of a local variable of the current
     function, so they cannot be equal: the values of the precondition are older than the local, and

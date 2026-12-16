@@ -1279,6 +1279,29 @@ let raise_depth_of_conditions_on v ~depth formula =
         formula.conditions }
 
 
+let exists_disequality_condition formula ~f =
+  Atom.Map.exists
+    (fun atom _depth -> Option.exists (Atom.get_as_disequal_vars atom) ~f:(fun (x, y) -> f x y))
+    formula.conditions
+
+
+let forget_disequality_conditions ?new_since formula ~is_decided =
+  let is_old atom = Option.exists new_since ~f:(fun old -> Atom.Map.mem atom old.conditions) in
+  let conditions =
+    Atom.Map.filter
+      (fun atom _depth ->
+        is_old atom
+        ||
+        match Atom.get_as_disequal_vars atom with
+        | Some (x, y) ->
+            not (is_decided x y)
+        | None ->
+            true )
+      formula.conditions
+  in
+  if phys_equal conditions formula.conditions then formula else {formula with conditions}
+
+
 (** for use in applying callee path conditions: we need to translate callee variables to make sense
     for the caller, thereby possibly extending the current substitution *)
 let subst_find_or_new ~default subst addr_callee =

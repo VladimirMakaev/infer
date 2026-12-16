@@ -761,10 +761,12 @@ module SharedPtr = struct
      temporary: there the equality does not relate two unknown objects, it pins the temporary onto
      that computation, and the caller adopts a fact that cannot hold. Pulse does not refute it
      either, since it only rules out such aliasing when the memory-graph walk finds it, not when
-     the callee's arithmetic forces it. *)
+     the callee's arithmetic forces it. Nor is it worth making between an object the procedure was
+     given and a member of one of its locals: they cannot be the same object. *)
   let may_be_self_assignment astate this other =
     AbductiveDomain.is_known_equal astate this other
     || (not (AbductiveDomain.cannot_be_equal_to_local_address astate this other))
+       && (not (AbductiveDomain.cannot_be_entry_object_in_local_variable astate this other))
        && not
             (Bool.( <> )
                (PulseArithmetic.occurs_in_linear_equation_rhs astate this)

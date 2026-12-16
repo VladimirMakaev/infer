@@ -3204,6 +3204,105 @@ let cannot_be_equal_to_local_address astate v1 v2 =
   && (is_address_of_local astate v1 || is_address_of_local astate v2)
 
 
+(** Whether the canonical [v] is one of [roots] or the address of one of their sub-objects, i.e.
+    reached from one of them by [FieldAccess] and [ArrayAccess] edges of the current heap. As in
+    [add_sub_objects], [Dereference] reaches contents rather than a sub-object, and neither does a
+    field Pulse made up to hold the contents of a modelled object. The walk stops at [v]. *)
+let is_sub_object_of astate ~roots v =
+  let heap = (astate.post :> base_domain).heap in
+  let canon u = downcast (CanonValue.canon' astate u) in
+  let exception Found in
+  let rec visit seen u =
+    if AbstractValue.equal u v then raise_notrace Found
+    else if AbstractValue.Set.mem u seen then seen
+    else
+      let seen = AbstractValue.Set.add u seen in
+      match RawMemory.find_opt u heap with
+      | None ->
+          seen
+      | Some edges ->
+          RawMemory.Edges.fold edges ~init:seen ~f:(fun seen (access, (dest, _)) ->
+              match (access : RawMemory.Access.t) with
+              | FieldAccess field when not (Fieldname.is_internal field) ->
+                  visit seen (canon dest)
+              | ArrayAccess _ ->
+                  visit seen (canon dest)
+              | FieldAccess _ | Dereference ->
+                  seen )
+  in
+  try
+    List.fold roots ~init:AbstractValue.Set.empty ~f:(fun seen root -> visit seen (canon root))
+    |> ignore ;
+    false
+  with Found -> true
+
+
+(** Whether the canonical [v] is within a local variable of the procedure or a sub-object of one,
+    i.e. in the procedure's own frame, which did not exist when the procedure started. *)
+let is_in_local_variable astate v =
+  SafeStack.fold `Post
+    (fun var vo roots ->
+      if Var.is_pvar var && is_local var astate then downcast (ValueOrigin.value vo) :: roots
+      else roots )
+    astate []
+  |> fun roots -> is_sub_object_of astate ~roots (downcast v)
+
+
+(** Whether the canonical [v] is the address of an object the procedure was given and that was alive
+    on entry by the rules of the language: what a reference formal or the receiver of an instance
+    method refers to, the storage of a formal or global variable, or a sub-object of one, unless it
+    has been invalidated since (e.g. deleted). What a pointer formal points to is not one, as the
+    pointer may be left over from an object that no longer exists, and an integer, or a pointer
+    loaded from memory, names no object at all. *)
+let is_entry_object astate v =
+  match PulseContext.proc_desc () with
+  | None ->
+      false
+  | Some proc_desc ->
+      let receiver = ProcAttributes.get_this (Procdesc.get_attributes proc_desc) in
+      let is_receiver pvar = Option.exists receiver ~f:(Pvar.equal pvar) in
+      let referring_formals =
+        Procdesc.get_pvar_formals proc_desc
+        |> List.filter_map ~f:(fun (pvar, typ) ->
+            Option.some_if (is_receiver pvar || Typ.is_reference typ) pvar )
+      in
+      let attrs = (astate.post :> base_domain).attrs in
+      let add_live u roots =
+        let invalid =
+          BaseAddressAttributes.find_opt u attrs
+          |> Option.exists ~f:(fun attributes -> Option.is_some (Attributes.get_invalid attributes))
+        in
+        if invalid then roots else downcast u :: roots
+      in
+      let roots =
+        SafeStack.fold `Post
+          (fun var vo roots ->
+            match (var : Var.t) with
+            | ProgramVar pvar when not (is_local var astate) -> (
+                let storage = ValueOrigin.value vo in
+                let roots = add_live storage roots in
+                if not (List.mem referring_formals pvar ~equal:Pvar.equal) then roots
+                else
+                  match SafeMemory.find_edge_opt `Pre storage Dereference astate with
+                  | Some (referent, _) ->
+                      add_live referent roots
+                  | None ->
+                      roots )
+            | _ ->
+                roots )
+          astate []
+      in
+      is_sub_object_of astate ~roots (downcast v)
+
+
+let cannot_be_entry_object_in_local_variable astate v1 v2 =
+  let v1 = CanonValue.canon' astate v1 in
+  let v2 = CanonValue.canon' astate v2 in
+  (not (CanonValue.equal v1 v2))
+  && ( (is_in_local_variable astate v2 && is_entry_object astate v1)
+     || (is_in_local_variable astate v1 && is_entry_object astate v2) )
+
+
 let is_allocated_this_pointer proc_attrs astate address =
   let open IOption.Let_syntax in
   let address = CanonValue.canon' astate address in
