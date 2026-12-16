@@ -272,6 +272,62 @@ let strncpy dest_exp src_exp size_exp =
   {exec; check}
 
 
+(* [strcmp] and [strcasecmp] read each argument up to the first difference or the first null
+   character of either argument, so the last index read in one argument is at most the smaller of
+   the two string lengths; [strncmp] and [strncasecmp] read at most [n] characters. Checking that
+   index keeps a too-short, unterminated buffer reported. Without a model, a C definition of these
+   functions in the same capture is analysed instead, and a loop bounded by [SIZE_MAX] (the usual
+   [strcmp] written as [strncmp (s1, s2, (size_t)-1)]) becomes a precondition that no finite
+   argument meets. *)
+let strcmp_common ?n_exp s1_exp s2_exp =
+  let exec {location} ~ret mem = Dom.Mem.add_unknown ret ~location mem in
+  let check {integer_type_widths; location} mem cond_set =
+    let latest_prune = Dom.Mem.get_latest_prune mem in
+    let known_strlen exp =
+      let strlen = Dom.Mem.get_c_strlen (Sem.eval_arg_locs exp mem) mem in
+      match Dom.Val.get_itv strlen with
+      | NonBottom itv when not (Itv.Bound.is_pinf (Itv.ItvPure.ub itv)) ->
+          Some strlen
+      | _ ->
+          (* unknown, or written by an unknown call: assume the string is terminated within its
+             buffer, as [strncpy] does for an unknown length *)
+          None
+    in
+    let min_val v1 v2 =
+      Dom.Val.of_itv
+        ~traces:(Trace.Set.join (Dom.Val.get_traces v1) (Dom.Val.get_traces v2))
+        (Itv.min_sem ~use_minmax_bound:true (Dom.Val.get_itv v1) (Dom.Val.get_itv v2))
+    in
+    let last_read_index_bound =
+      Option.map n_exp ~f:(fun n_exp ->
+          let n = Sem.eval integer_type_widths n_exp mem in
+          (* [max (0, n - 1)], kept symbolic for a symbolic [n]: n = 5 gives exactly 4, so a
+             definite overrun stays definite, and n = 0 at a caller gives 0, never -1 *)
+          Dom.Val.of_itv ~traces:(Dom.Val.get_traces n)
+            (Itv.max_sem ~use_minmax_bound:true (Itv.decr (Dom.Val.get_itv n)) Itv.zero) )
+    in
+    let check_read self_exp other_exp cond_set =
+      match known_strlen self_exp with
+      | None ->
+          cond_set
+      | Some self_strlen ->
+          let idx =
+            Option.value_map (known_strlen other_exp) ~default:self_strlen ~f:(min_val self_strlen)
+          in
+          let idx = Option.value_map last_read_index_bound ~default:idx ~f:(min_val idx) in
+          BoUtils.Check.array_access
+            ~arr:(Sem.eval_arg integer_type_widths self_exp mem)
+            ~idx ~is_plus:true ~last_included:false ~latest_prune location cond_set
+    in
+    cond_set |> check_read s1_exp s2_exp |> check_read s2_exp s1_exp
+  in
+  {exec; check}
+
+
+let strcmp s1_exp s2_exp = strcmp_common s1_exp s2_exp
+
+let strncmp s1_exp s2_exp n_exp = strcmp_common ~n_exp s1_exp s2_exp
+
 let strcat dest_exp src_exp =
   let exec {integer_type_widths} ~ret:(id, _) mem =
     let src_loc = Sem.eval_arg_locs src_exp mem in
@@ -2271,10 +2327,14 @@ module Call = struct
       ; -"realloc" <>$ capt_exp $+ capt_exp $+...$--> realloc
       ; -"snprintf" <>$ capt_exp $+ capt_exp $+...$--> snprintf
       ; -"sprintf" <>$ capt_exp $+ capt_exp $+...$--> sprintf
+      ; -"strcasecmp" <>$ capt_exp $+ capt_exp $!--> strcmp
       ; -"strcat" <>$ capt_exp $+ capt_exp $+...$--> strcat
+      ; -"strcmp" <>$ capt_exp $+ capt_exp $!--> strcmp
       ; -"strcpy" <>$ capt_exp $+ capt_exp $+...$--> strcpy
       ; -"strlen" <>$ capt_exp $!--> strlen
+      ; -"strncasecmp" <>$ capt_exp $+ capt_exp $+ capt_exp $!--> strncmp
       ; -"strncat" <>$ capt_exp $+ capt_exp $+ capt_exp $+...$--> strncat
+      ; -"strncmp" <>$ capt_exp $+ capt_exp $+ capt_exp $!--> strncmp
       ; -"strncpy" <>$ capt_exp $+ capt_exp $+ capt_exp $+...$--> strncpy
       ; -"strndup" <>$ capt_exp $+ capt_exp $+...$--> strndup
       ; -"vsnprintf" <>$ capt_exp $+ capt_exp $+...$--> snprintf
