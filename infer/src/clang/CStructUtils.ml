@@ -150,3 +150,100 @@ let copies_pointer_array_whole tenv typ =
         false
   in
   copies_whole typ
+
+
+(* The copy and move operations of a union copy its object representation, while Infer models each
+   member as a separate field: a member-wise copy also transfers what the inactive members last held.
+   That is wrong where a member may be read through another one, as two structs may be in their
+   common initial sequence, and where an inactive member holds an address, as the destination would
+   then keep alive what it points to. It is also costly, as every member is then tracked in both
+   objects, and empty records, which load nothing, may still nest many subobjects. *)
+type union_copy_budget = {loads: int; subobjects: int}
+
+let union_copy_budget = {loads= 4; subobjects= 16}
+
+(** integers narrower than [long] are taken not to hold addresses *)
+let may_hold_address integer_widths (typ : Typ.t) =
+  match typ.desc with
+  | Tint ikind ->
+      IntegerWidths.width_of_ikind integer_widths ikind >= integer_widths.IntegerWidths.long_width
+  | Tfloat _ ->
+      false
+  | _ ->
+      true
+
+
+(** the scalars that a value of type [typ] may begin with: the first one of a struct, after its
+    empty members, and those of every member of a union *)
+let rec first_scalars tenv (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct struct_name -> (
+    match Tenv.lookup tenv struct_name with
+    | Some {Struct.fields} when Typ.Name.is_union struct_name ->
+        List.concat_map fields ~f:(fun ({typ} : Struct.field) -> first_scalars tenv typ)
+    | Some {Struct.fields} ->
+        List.find_map fields ~f:(fun ({typ} : Struct.field) ->
+            match first_scalars tenv typ with [] -> None | scalars -> Some scalars )
+        |> Option.value ~default:[]
+    | None ->
+        [] )
+  | Tarray {elt} ->
+      first_scalars tenv elt
+  | _ ->
+      [typ]
+
+
+let members_begin_alike tenv fields =
+  let rec begin_alike seen = function
+    | [] ->
+        false
+    | ({typ} : Struct.field) :: fields ->
+        let scalars = first_scalars tenv typ in
+        List.exists scalars ~f:(List.mem seen ~equal:Typ.equal_ignore_quals)
+        || begin_alike (scalars @ seen) fields
+  in
+  begin_alike [] fields
+
+
+(** follows [copy] with [~unroll:true]: what is left of [budget] after copying [typ], unless the
+    copy loads more values or goes through more fields and array elements, copies an array whole,
+    which keeps the elements of the destination, loads a value that may hold an address, or copies a
+    union two of whose members begin with the same type. The walk stops as soon as one of these
+    holds. *)
+let rec union_copy_budget_left tenv integer_widths budget (typ : Typ.t) =
+  let subobject budget typ =
+    if budget.subobjects > 0 then
+      union_copy_budget_left tenv integer_widths {budget with subobjects= budget.subobjects - 1} typ
+    else None
+  in
+  match (typ.desc, unrolled_array_length typ) with
+  | Tstruct ((CStruct _ | CUnion _ | CppClass _) as struct_name), _ ->
+      Option.bind (Tenv.lookup tenv struct_name) ~f:(fun {Struct.fields} ->
+          List.fold_until fields ~init:budget ~finish:Option.some
+            ~f:(fun budget ({typ} : Struct.field) ->
+              match subobject budget typ with Some budget -> Continue budget | None -> Stop None )
+          |> Option.filter ~f:(fun _ ->
+              not (Typ.Name.is_union struct_name && members_begin_alike tenv fields) ) )
+  | Tarray {elt}, Some length ->
+      let rec copy_elements i budget =
+        if i >= length then Some budget
+        else Option.bind (subobject budget elt) ~f:(copy_elements (i + 1))
+      in
+      (* the array is loaded as a whole before its elements *)
+      if budget.loads > 0 then copy_elements 0 {budget with loads= budget.loads - 1} else None
+  | Tarray _, None ->
+      None
+  | _ ->
+      if budget.loads > 0 && not (may_hold_address integer_widths typ) then
+        Some {budget with loads= budget.loads - 1}
+      else None
+
+
+(* within the budget, [struct_copy] unrolls the copy, which then copies at most as many values and
+   goes through as many subobjects; the members of [union_name] are compared whether or not the name
+   says it is a union *)
+let is_union_copied_member_wise tenv integer_widths union_name =
+  Option.is_some
+    (union_copy_budget_left tenv integer_widths union_copy_budget (Typ.mk_struct union_name))
+  && Option.exists (Tenv.lookup tenv union_name) ~f:(fun {Struct.fields} ->
+      not (members_begin_alike tenv fields) )

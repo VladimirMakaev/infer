@@ -1,0 +1,230 @@
+/* @generated */
+digraph cfg {
+"copies#370349835267450855.0e2adcc96a7e5ef5_1" [label="1: Start copies\nFormals:  u:U& w:WithAnonymousUnion& p:WithPointer& wide:Wide& rows:EmptyRows& tree:EmptyTree&\nLocals:  tree_copied:EmptyTree rows_copied:EmptyRows wide_copied:Wide p_copied:WithPointer w_copied:WithAnonymousUnion moved:U copied:U \n  " color=yellow style=filled]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_1" -> "copies#370349835267450855.0e2adcc96a7e5ef5_16" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_2" [label="2: Exit copies \n  " color=yellow style=filled]
+	
+
+"copies#370349835267450855.0e2adcc96a7e5ef5_3" [label="3:  Call _fun_EmptyTree::operator= \n   n$1=*&tree:EmptyTree& [line 99, column 17]\n  n$2=_fun_EmptyTree::operator=(&tree_copied:EmptyTree&,n$1:EmptyTree&) [line 99, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_3" -> "copies#370349835267450855.0e2adcc96a7e5ef5_2" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(tree_copied:EmptyTree); [line 98, column 3]\n  n$3=*&tree:EmptyTree& [line 98, column 27]\n  n$4=_fun_EmptyTree::EmptyTree(&tree_copied:EmptyTree*,n$3:EmptyTree&) [line 98, column 27]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_4" -> "copies#370349835267450855.0e2adcc96a7e5ef5_3" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_5" [label="5:  Call _fun_EmptyRows::operator= \n   n$6=*&rows:EmptyRows& [line 97, column 17]\n  n$7=_fun_EmptyRows::operator=(&rows_copied:EmptyRows&,n$6:EmptyRows&) [line 97, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_5" -> "copies#370349835267450855.0e2adcc96a7e5ef5_4" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(rows_copied:EmptyRows); [line 96, column 3]\n  n$8=*&rows:EmptyRows& [line 96, column 27]\n  n$9=_fun_EmptyRows::EmptyRows(&rows_copied:EmptyRows*,n$8:EmptyRows&) [line 96, column 27]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_6" -> "copies#370349835267450855.0e2adcc96a7e5ef5_5" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_7" [label="7:  Call _fun_Wide::operator= \n   n$11=*&wide:Wide& [line 95, column 17]\n  n$12=_fun_Wide::operator=(&wide_copied:Wide&,n$11:Wide&) [line 95, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_7" -> "copies#370349835267450855.0e2adcc96a7e5ef5_6" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(wide_copied:Wide); [line 94, column 3]\n  n$13=*&wide:Wide& [line 94, column 22]\n  n$14=_fun_Wide::Wide(&wide_copied:Wide*,n$13:Wide&) [line 94, column 22]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_8" -> "copies#370349835267450855.0e2adcc96a7e5ef5_7" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_9" [label="9:  Call _fun_WithPointer::operator= \n   n$16=*&p:WithPointer& [line 93, column 14]\n  n$17=_fun_WithPointer::operator=(&p_copied:WithPointer&,n$16:WithPointer&) [line 93, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_9" -> "copies#370349835267450855.0e2adcc96a7e5ef5_8" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(p_copied:WithPointer); [line 92, column 3]\n  n$18=*&p:WithPointer& [line 92, column 26]\n  n$19=_fun_WithPointer::WithPointer(&p_copied:WithPointer*,n$18:WithPointer&) [line 92, column 26]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_10" -> "copies#370349835267450855.0e2adcc96a7e5ef5_9" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_11" [label="11:  Call _fun_WithAnonymousUnion::operator= \n   n$21=*&w:WithAnonymousUnion& [line 91, column 14]\n  n$22=_fun_WithAnonymousUnion::operator=(&w_copied:WithAnonymousUnion&,n$21:WithAnonymousUnion&) [line 91, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_11" -> "copies#370349835267450855.0e2adcc96a7e5ef5_10" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(w_copied:WithAnonymousUnion); [line 90, column 3]\n  n$23=*&w:WithAnonymousUnion& [line 90, column 33]\n  n$24=_fun_WithAnonymousUnion::WithAnonymousUnion(&w_copied:WithAnonymousUnion*,n$23:WithAnonymousUnion&) [line 90, column 33]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_12" -> "copies#370349835267450855.0e2adcc96a7e5ef5_11" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_13" [label="13:  Call _fun_U::operator= \n   n$26=*&u:U& [line 89, column 28]\n  n$27=_fun_U::operator=(&moved:U&,(U&&)n$26:U&&) [line 89, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_13" -> "copies#370349835267450855.0e2adcc96a7e5ef5_12" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_14" [label="14:  Call _fun_U::operator= \n   n$29=*&u:U& [line 88, column 12]\n  n$30=_fun_U::operator=(&copied:U&,n$29:U&) [line 88, column 3]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_14" -> "copies#370349835267450855.0e2adcc96a7e5ef5_13" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_15" [label="15:  DeclStmt \n   VARIABLE_DECLARED(moved:U); [line 87, column 3]\n  n$31=*&u:U& [line 87, column 30]\n  n$32=_fun_U::U(&moved:U*,(U&&)n$31:U&&) [line 87, column 13]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_15" -> "copies#370349835267450855.0e2adcc96a7e5ef5_14" ;
+"copies#370349835267450855.0e2adcc96a7e5ef5_16" [label="16:  DeclStmt \n   VARIABLE_DECLARED(copied:U); [line 86, column 3]\n  n$33=*&u:U& [line 86, column 14]\n  n$34=_fun_U::U(&copied:U*,n$33:U&) [line 86, column 14]\n " shape="box"]
+	
+
+	 "copies#370349835267450855.0e2adcc96a7e5ef5_16" -> "copies#370349835267450855.0e2adcc96a7e5ef5_15" ;
+"EmptyRows#EmptyRows#{841110819627.f55c465871c59273_1" [label="1: Start EmptyRows::EmptyRows\nFormals:  this:EmptyRows* __param_0:EmptyRows const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "EmptyRows#EmptyRows#{841110819627.f55c465871c59273_1" -> "EmptyRows#EmptyRows#{841110819627.f55c465871c59273_2" ;
+"EmptyRows#EmptyRows#{841110819627.f55c465871c59273_2" [label="2: Exit EmptyRows::EmptyRows \n  " color=yellow style=filled]
+	
+
+"EmptyTree#EmptyTree#{170999929630.35495ce8f198b16b_1" [label="1: Start EmptyTree::EmptyTree\nFormals:  this:EmptyTree* __param_0:EmptyTree const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "EmptyTree#EmptyTree#{170999929630.35495ce8f198b16b_1" -> "EmptyTree#EmptyTree#{170999929630.35495ce8f198b16b_2" ;
+"EmptyTree#EmptyTree#{170999929630.35495ce8f198b16b_2" [label="2: Exit EmptyTree::EmptyTree \n  " color=yellow style=filled]
+	
+
+"operator=#U#(17481687604902597982.38ccfb51320d5f61_1" [label="1: Start U::operator=\nFormals:  this:U* __param_0:U const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator=#U#(17481687604902597982.38ccfb51320d5f61_1" -> "operator=#U#(17481687604902597982.38ccfb51320d5f61_5" ;
+"operator=#U#(17481687604902597982.38ccfb51320d5f61_2" [label="2: Exit U::operator= \n  " color=yellow style=filled]
+	
+
+"operator=#U#(17481687604902597982.38ccfb51320d5f61_3" [label="3:  Return Stmt \n   n$0=*&this:U* [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(17481687604902597982.38ccfb51320d5f61_3" -> "operator=#U#(17481687604902597982.38ccfb51320d5f61_4" ;
+"operator=#U#(17481687604902597982.38ccfb51320d5f61_4" [label="4:  Return Stmt \n   *&return:U&=n$0 [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(17481687604902597982.38ccfb51320d5f61_4" -> "operator=#U#(17481687604902597982.38ccfb51320d5f61_2" ;
+"operator=#U#(17481687604902597982.38ccfb51320d5f61_5" [label="5:  BinaryOperatorStmt: Assign \n   n$1=*&this:U* [line 10, column 7]\n  n$2=*&__param_0:U const & [line 10, column 7]\n  n$3=*n$2.i:int [line 10, column 7]\n  *n$1.i:int=n$3 [line 10, column 7]\n  n$4=*n$2.s.a:short [line 10, column 7]\n  *n$1.s.a:short=n$4 [line 10, column 7]\n  n$5=*n$2.s.b:short [line 10, column 7]\n  *n$1.s.b:short=n$5 [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(17481687604902597982.38ccfb51320d5f61_5" -> "operator=#U#(17481687604902597982.38ccfb51320d5f61_3" ;
+"operator=#U#(1827678455698387234).f69c523816dcd9ed_1" [label="1: Start U::operator=\nFormals:  this:U* __param_0:U&&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator=#U#(1827678455698387234).f69c523816dcd9ed_1" -> "operator=#U#(1827678455698387234).f69c523816dcd9ed_5" ;
+"operator=#U#(1827678455698387234).f69c523816dcd9ed_2" [label="2: Exit U::operator= \n  " color=yellow style=filled]
+	
+
+"operator=#U#(1827678455698387234).f69c523816dcd9ed_3" [label="3:  Return Stmt \n   n$0=*&this:U* [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(1827678455698387234).f69c523816dcd9ed_3" -> "operator=#U#(1827678455698387234).f69c523816dcd9ed_4" ;
+"operator=#U#(1827678455698387234).f69c523816dcd9ed_4" [label="4:  Return Stmt \n   *&return:U&=n$0 [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(1827678455698387234).f69c523816dcd9ed_4" -> "operator=#U#(1827678455698387234).f69c523816dcd9ed_2" ;
+"operator=#U#(1827678455698387234).f69c523816dcd9ed_5" [label="5:  BinaryOperatorStmt: Assign \n   n$1=*&this:U* [line 10, column 7]\n  n$2=*&__param_0:U&& [line 10, column 7]\n  n$3=*n$2.i:int [line 10, column 7]\n  *n$1.i:int=n$3 [line 10, column 7]\n  n$4=*n$2.s.a:short [line 10, column 7]\n  *n$1.s.a:short=n$4 [line 10, column 7]\n  n$5=*n$2.s.b:short [line 10, column 7]\n  *n$1.s.b:short=n$5 [line 10, column 7]\n " shape="box"]
+	
+
+	 "operator=#U#(1827678455698387234).f69c523816dcd9ed_5" -> "operator=#U#(1827678455698387234).f69c523816dcd9ed_3" ;
+"U#U#{1963804858245461213}.9acb9ec285c24d1f_1" [label="1: Start U::U\nFormals:  this:U* __param_0:U const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "U#U#{1963804858245461213}.9acb9ec285c24d1f_1" -> "U#U#{1963804858245461213}.9acb9ec285c24d1f_3" ;
+"U#U#{1963804858245461213}.9acb9ec285c24d1f_2" [label="2: Exit U::U \n  " color=yellow style=filled]
+	
+
+"U#U#{1963804858245461213}.9acb9ec285c24d1f_3" [label="3:  Constructor Init \n   n$1=*&this:U* [line 10, column 7]\n  n$2=*&__param_0:U const & [line 10, column 7]\n  n$3=*n$2.i:int [line 10, column 7]\n  *n$1.i:int=n$3 [line 10, column 7]\n  n$4=*n$2.s.a:short [line 10, column 7]\n  *n$1.s.a:short=n$4 [line 10, column 7]\n  n$5=*n$2.s.b:short [line 10, column 7]\n  *n$1.s.b:short=n$5 [line 10, column 7]\n " shape="box"]
+	
+
+	 "U#U#{1963804858245461213}.9acb9ec285c24d1f_3" -> "U#U#{1963804858245461213}.9acb9ec285c24d1f_2" ;
+"U#U#{9752243300285817619}.e5bd013b9432473e_1" [label="1: Start U::U\nFormals:  this:U* __param_0:U&&\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "U#U#{9752243300285817619}.e5bd013b9432473e_1" -> "U#U#{9752243300285817619}.e5bd013b9432473e_3" ;
+"U#U#{9752243300285817619}.e5bd013b9432473e_2" [label="2: Exit U::U \n  " color=yellow style=filled]
+	
+
+"U#U#{9752243300285817619}.e5bd013b9432473e_3" [label="3:  Constructor Init \n   n$1=*&this:U* [line 10, column 7]\n  n$2=*&__param_0:U&& [line 10, column 7]\n  n$3=*n$2.i:int [line 10, column 7]\n  *n$1.i:int=n$3 [line 10, column 7]\n  n$4=*n$2.s.a:short [line 10, column 7]\n  *n$1.s.a:short=n$4 [line 10, column 7]\n  n$5=*n$2.s.b:short [line 10, column 7]\n  *n$1.s.b:short=n$5 [line 10, column 7]\n " shape="box"]
+	
+
+	 "U#U#{9752243300285817619}.e5bd013b9432473e_3" -> "U#U#{9752243300285817619}.e5bd013b9432473e_2" ;
+"Wide#Wide#{18311235547899944338}.4d38f7019d331036_1" [label="1: Start Wide::Wide\nFormals:  this:Wide* __param_0:Wide const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "Wide#Wide#{18311235547899944338}.4d38f7019d331036_1" -> "Wide#Wide#{18311235547899944338}.4d38f7019d331036_2" ;
+"Wide#Wide#{18311235547899944338}.4d38f7019d331036_2" [label="2: Exit Wide::Wide \n  " color=yellow style=filled]
+	
+
+"WithPointer#WithPointer#{13031211.7dade188b9ce2b9e_1" [label="1: Start WithPointer::WithPointer\nFormals:  this:WithPointer* __param_0:WithPointer const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "WithPointer#WithPointer#{13031211.7dade188b9ce2b9e_1" -> "WithPointer#WithPointer#{13031211.7dade188b9ce2b9e_2" ;
+"WithPointer#WithPointer#{13031211.7dade188b9ce2b9e_2" [label="2: Exit WithPointer::WithPointer \n  " color=yellow style=filled]
+	
+
+"operator=#anonymous_union_nestedo.77e1aa83ad473c8a_1" [label="1: Start WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::operator=\nFormals:  this:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3* __param_0:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_1" -> "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_5" ;
+"operator=#anonymous_union_nestedo.77e1aa83ad473c8a_2" [label="2: Exit WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::operator= \n  " color=yellow style=filled]
+	
+
+"operator=#anonymous_union_nestedo.77e1aa83ad473c8a_3" [label="3:  Return Stmt \n   n$0=*&this:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3* [line 20, column 3]\n " shape="box"]
+	
+
+	 "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_3" -> "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_4" ;
+"operator=#anonymous_union_nestedo.77e1aa83ad473c8a_4" [label="4:  Return Stmt \n   *&return:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3&=n$0 [line 20, column 3]\n " shape="box"]
+	
+
+	 "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_4" -> "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_2" ;
+"operator=#anonymous_union_nestedo.77e1aa83ad473c8a_5" [label="5:  BinaryOperatorStmt: Assign \n   n$1=*&this:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3* [line 20, column 3]\n  n$2=*&__param_0:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const & [line 20, column 3]\n  n$3=*n$2.i:int [line 20, column 3]\n  *n$1.i:int=n$3 [line 20, column 3]\n  n$4=*n$2.f:float [line 20, column 3]\n  *n$1.f:float=n$4 [line 20, column 3]\n " shape="box"]
+	
+
+	 "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_5" -> "operator=#anonymous_union_nestedo.77e1aa83ad473c8a_3" ;
+"(anonymous_union_at_nestedoperato.0235d5c816fd1184_1" [label="1: Start WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::(anonymous_union_at_nestedoperators_union_copy.cpp:20:3)\nFormals:  this:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3* __param_0:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "(anonymous_union_at_nestedoperato.0235d5c816fd1184_1" -> "(anonymous_union_at_nestedoperato.0235d5c816fd1184_3" ;
+"(anonymous_union_at_nestedoperato.0235d5c816fd1184_2" [label="2: Exit WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::(anonymous_union_at_nestedoperators_union_copy.cpp:20:3) \n  " color=yellow style=filled]
+	
+
+"(anonymous_union_at_nestedoperato.0235d5c816fd1184_3" [label="3:  Constructor Init \n   n$1=*&this:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3* [line 20, column 3]\n  n$2=*&__param_0:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const & [line 20, column 3]\n  n$3=*n$2.i:int [line 20, column 3]\n  *n$1.i:int=n$3 [line 20, column 3]\n  n$4=*n$2.f:float [line 20, column 3]\n  *n$1.f:float=n$4 [line 20, column 3]\n " shape="box"]
+	
+
+	 "(anonymous_union_at_nestedoperato.0235d5c816fd1184_3" -> "(anonymous_union_at_nestedoperato.0235d5c816fd1184_2" ;
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_1" [label="1: Start WithAnonymousUnion::operator=\nFormals:  this:WithAnonymousUnion* __param_0:WithAnonymousUnion const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_1" -> "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_6" ;
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_2" [label="2: Exit WithAnonymousUnion::operator= \n  " color=yellow style=filled]
+	
+
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_3" [label="3:  Return Stmt \n   n$0=*&this:WithAnonymousUnion* [line 18, column 8]\n " shape="box"]
+	
+
+	 "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_3" -> "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_4" ;
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_4" [label="4:  Return Stmt \n   *&return:WithAnonymousUnion&=n$0 [line 18, column 8]\n " shape="box"]
+	
+
+	 "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_4" -> "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_2" ;
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_5" [label="5:  Call _fun_WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::operator= \n   n$1=*&this:WithAnonymousUnion* [line 18, column 8]\n  _=*n$1.__anon_field_1:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 [line 18, column 8]\n  n$3=*&__param_0:WithAnonymousUnion const & [line 18, column 8]\n  n$4=_fun_WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::operator=(n$1.__anon_field_1:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3&,n$3.__anon_field_1:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const &) [line 18, column 8]\n " shape="box"]
+	
+
+	 "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_5" -> "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_3" ;
+"operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_6" [label="6:  BinaryOperatorStmt: Assign \n   n$6=*&__param_0:WithAnonymousUnion const & [line 18, column 8]\n  n$7=*n$6.kind:int [line 18, column 8]\n  n$5=*&this:WithAnonymousUnion* [line 18, column 8]\n  *n$5.kind:int=n$7 [line 18, column 8]\n " shape="box"]
+	
+
+	 "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_6" -> "operator=#WithAnonymousUnion#(381.5d23f676ff88ec77_5" ;
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_1" [label="1: Start WithAnonymousUnion::WithAnonymousUnion\nFormals:  this:WithAnonymousUnion* __param_0:WithAnonymousUnion const &\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_1" -> "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_5" ;
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_2" [label="2: Exit WithAnonymousUnion::WithAnonymousUnion \n  " color=yellow style=filled]
+	
+
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_3" [label="3:  Constructor Init \n   n$1=*&this:WithAnonymousUnion* [line 18, column 8]\n " shape="box"]
+	
+
+	 "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_3" -> "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_4" ;
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_4" [label="4:  Constructor Init \n   n$2=*&__param_0:WithAnonymousUnion const & [line 18, column 8]\n  n$3=_fun_WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3::(anonymous_union_at_nestedoperators_union_copy.cpp:20:3)(n$1.__anon_field_1:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3*,n$2.__anon_field_1:WithAnonymousUnion::anonymous_union_nestedoperators_union_copy.cpp:20:3 const &) [line 18, column 8]\n " shape="box"]
+	
+
+	 "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_4" -> "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_2" ;
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_5" [label="5:  Constructor Init \n   n$4=*&this:WithAnonymousUnion* [line 18, column 8]\n " shape="box"]
+	
+
+	 "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_5" -> "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_6" ;
+"WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_6" [label="6:  Constructor Init \n   n$5=*&__param_0:WithAnonymousUnion const & [line 18, column 8]\n  n$6=*n$5.kind:int [line 18, column 8]\n  *n$4.kind:int=n$6 [line 18, column 8]\n " shape="box"]
+	
+
+	 "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_6" -> "WithAnonymousUnion#WithAnonymousU.1b9b5c4b22831e3b_3" ;
+}

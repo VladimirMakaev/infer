@@ -998,6 +998,37 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         None
 
 
+  (** The implicit copy and move operations of a union copy its object representation, but their AST
+      copies nothing (see [CMethodProperties.is_cpp_implicit_union_copy]). Copy every member of the
+      source to [this] instead, nested ones included, so that whichever member is active can be read
+      in the copy. As Infer models each member as a separate field, the inactive members are copied
+      too, with what they last held, which is why only the unions that
+      [CStructUtils.is_union_copied_member_wise] accepts are copied this way. *)
+  let cxx_implicit_union_copy_trans {context= {CContext.procdesc; tenv}; succ_nodes} =
+    match Procdesc.get_pvar_formals procdesc with
+    | [ (this_pvar, ({desc= Tptr (({desc= Tstruct struct_name} as typ), _)} as this_typ))
+      ; (src_pvar, ({desc= Tptr _} as src_typ)) ]
+      when Option.is_some (Tenv.lookup tenv struct_name) ->
+        let loc = Procdesc.get_loc procdesc in
+        let this_id = Ident.create_fresh Ident.knormal in
+        let src_id = Ident.create_fresh Ident.knormal in
+        let instrs =
+          Sil.Load {id= this_id; e= Lvar this_pvar; typ= this_typ; loc}
+          :: Sil.Load {id= src_id; e= Lvar src_pvar; typ= src_typ; loc}
+          :: CStructUtils.struct_copy tenv loc (Var this_id) (Var src_id) ~typ ~struct_name
+        in
+        let node_name : Procdesc.Node.stmt_nodekind =
+          if Procname.is_constructor (Procdesc.get_proc_name procdesc) then ConstructorInit
+          else BinaryOperatorStmt "Assign"
+        in
+        let node = Procdesc.create_node procdesc loc (Stmt_node node_name) instrs in
+        Procdesc.node_set_succs procdesc node ~normal:succ_nodes ~exn:[] ;
+        mk_trans_result (mk_fresh_void_exp_typ ())
+          {empty_control with root_nodes= [node]; leaf_nodes= [node]}
+    | _ ->
+        mk_trans_result (mk_fresh_void_exp_typ ()) empty_control
+
+
   let rec labelStmt_trans trans_state stmt_info stmt_list label_pointer label_name =
     let context = trans_state.context in
     let[@warning "-partial-match"] [stmt] = stmt_list in
@@ -6979,6 +7010,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         get_clang_stmt_trans node_name stmt trans_state
     | CXXConstructorInit instr ->
         cxx_constructor_init_trans instr trans_state
+    | CXXImplicitUnionCopy ->
+        cxx_implicit_union_copy_trans trans_state
 
 
   (** Given a translation state, this function translates a list of clang statements. *)

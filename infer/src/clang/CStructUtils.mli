@@ -21,6 +21,14 @@ val unrolled_member_array_length : Tenv.t -> Exp.t -> Typ.t -> int option
 val struct_copy :
   Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> struct_name:Typ.name -> Sil.instr list
 
+val is_union_copied_member_wise : Tenv.t -> IntegerWidths.t -> Typ.name -> bool
+(** whether the copy of a union by [struct_copy] gives the destination the value of the source, and
+    cheaply: it loads at most 4 values, an array counting as one before its elements, and goes
+    through at most 16 fields and array elements, it copies every array element by element, none of
+    the values it loads may hold an address (pointers, integers at least as wide as [long]), and no
+    union it copies has two members that begin with the same type, ignoring qualifiers and the empty
+    members of structs *)
+
 val array_copy : Tenv.t -> Location.t -> Exp.t -> Exp.t -> typ:Typ.t -> Sil.instr list
 (** [array_copy tenv loc e1 e2 ~typ] copies the array of type [typ] at [e2] to [e1], element by
     element if [unrolled_copy_length tenv typ] is defined *)

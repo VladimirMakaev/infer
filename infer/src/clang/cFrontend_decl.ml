@@ -102,12 +102,29 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         let procname = CType_decl.CProcname.from_decl ~tenv meth_decl in
         CType_decl.method_signature_body_of_decl tenv meth_decl procname
       in
+      let is_union_copy = CMethodProperties.is_cpp_implicit_union_copy meth_decl in
+      let copies_members =
+        is_union_copy
+        && Option.exists
+             (Procname.get_class_type_name ms.CMethodSignature.name)
+             ~f:
+               (CStructUtils.is_union_copied_member_wise tenv
+                  trans_unit_ctx.CFrontend_config.integer_type_widths )
+      in
       let body_opt =
-        (* The body of a union's implicit assignment operator assigns nothing, so translating it
-           claims the destination is unchanged by the assignment. Leave it undefined instead, as is
-           already done for a trivial destructor, so that the call does not assert a copy that did
-           not happen. *)
-        if CMethodProperties.is_cpp_implicit_union_assignment meth_decl then None else body_opt
+        match meth_decl with
+        | Clang_ast_t.CXXMethodDecl _ when is_union_copy && not copies_members ->
+            (* translated as it is, the assignment would claim that the destination keeps its value:
+               leave it undefined, as for a trivial destructor *)
+            None
+        | _ ->
+            body_opt
+      in
+      let extra_instrs =
+        (* the AST of the implicit copy and move operations of a union copies nothing: do the copy
+           before the body, which then only returns [this] in an assignment *)
+        if copies_members then extra_instrs @ [CFrontend_config.CXXImplicitUnionCopy]
+        else extra_instrs
       in
       match body_opt with
       | Some body ->

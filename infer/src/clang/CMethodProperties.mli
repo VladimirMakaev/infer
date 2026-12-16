@@ -36,9 +36,9 @@ val is_cpp_coroutine : Clang_ast_t.decl -> bool
 
 val is_cpp_copy_assignment : Clang_ast_t.decl -> bool
 
-val is_cpp_implicit_union_assignment : Clang_ast_t.decl -> bool
-(** the implicitly defined copy or move assignment operator of a union, whose body in the AST is
-    [return *this;] and so assigns nothing *)
+val is_cpp_implicit_union_copy : Clang_ast_t.decl -> bool
+(** the implicitly defined copy or move constructor or assignment operator of a union, whose body in
+    the AST copies nothing: it is empty, or [return *this;] *)
 
 val is_cpp_copy_ctor : Clang_ast_t.decl -> bool
 
