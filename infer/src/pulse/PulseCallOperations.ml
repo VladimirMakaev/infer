@@ -1521,8 +1521,8 @@ let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~re
   (res, non_disj, contradiction, `UnknownCall)
 
 
-let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path
-    call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
+let call_selected ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data)
+    path call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   (* An opaque effect may have changed a string even when the callee did not materialize its
      fields. Withhold old content facts before importing a summary's equality preconditions. *)
@@ -1941,3 +1941,78 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)
+
+
+(** whether [formals] are those of a copy or move constructor or assignment of [class_name]: the
+    object and a reference to another one *)
+let takes_reference_to class_name (formals : (Mangled.t * Typ.t * Annot.Item.t) list) =
+  match formals with
+  | [_this; (_, {Typ.desc= Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference))}, _)] ->
+      Option.exists (Typ.name pointee) ~f:(Typ.Name.equal class_name)
+  | _ ->
+      false
+
+
+(** The copy and move constructors and assignments that the compiler defines for a union copy its
+    object representation, whichever member is active, but their translation copies nothing: the
+    copy constructor has an empty body and the others are declared only. The implicit copy of a
+    trivially copyable class is a copy of its bytes too, with no code of the user in it, so it
+    copies the unions that the class holds the same way. These are the cells that such a call
+    copies, read from the source before the call, and the destination to write them into after it.
+    The objects that contain the source are read off its argument expression [src_exp]. *)
+let implicit_union_copies tenv callee_pname actuals ~arg_exps astate =
+  match (callee_pname, actuals, arg_exps) with
+  | ( Procname.ObjC_Cpp _
+    , [(dst, _); ((src, _), {Typ.desc= Tptr ({desc= Tstruct src_class}, _)})]
+    , Some [_; src_exp] )
+    when Procname.is_constructor callee_pname || is_copy_or_move_assignment callee_pname -> (
+    match Procname.get_class_type_name callee_pname with
+    | Some class_name
+      when Typ.Name.equal src_class class_name
+           && ( Typ.Name.is_union class_name
+              || Tenv.is_trivially_copyable tenv (Typ.mk_struct class_name) )
+           (* the operation first, then the layout, whose walk is bounded but not free *)
+           && Option.exists (IRAttributes.load callee_pname) ~f:(fun (attrs : ProcAttributes.t) ->
+               attrs.is_cpp_implicit && takes_reference_to class_name attrs.formals )
+           && not (AbductiveDomain.is_known_equal astate (fst dst) src) -> (
+        let unions =
+          if Typ.Name.is_union class_name then
+            if PulseUnionLayout.is_copy_modelled tenv class_name then [([], class_name)] else []
+          else PulseUnionLayout.unions_in_class tenv class_name
+        in
+        if List.is_empty unions then None
+        else
+          match PulseOperations.union_copies tenv astate ~src ~src_exp unions with
+          | [] ->
+              None
+          | copies ->
+              Some (dst, copies) )
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+let call ?disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
+    ?unresolved_reason ?tb_arg_exps callee_pname ~ret ~actuals ~formals_opt call_kind call_flags
+    astate non_disj_caller =
+  let union_copies = implicit_union_copies tenv callee_pname actuals ~arg_exps:tb_arg_exps astate in
+  let ((results, non_disj, contradiction, call_was_unknown) as call_result) =
+    call_selected ?disjunct_limit analysis_data path call_loc ?unresolved_reason ?tb_arg_exps
+      callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+  in
+  match union_copies with
+  | None ->
+      call_result
+  | Some (dst, copies) ->
+      let results =
+        List.map results ~f:(fun result ->
+            PulseResult.map result ~f:(fun (exec_state : ExecutionDomain.t) ->
+                match exec_state with
+                | ContinueProgram astate ->
+                    ContinueProgram
+                      (PulseOperations.write_union_copies path call_loc ~dst copies astate)
+                | exec_state ->
+                    exec_state ) )
+      in
+      (results, non_disj, contradiction, call_was_unknown)

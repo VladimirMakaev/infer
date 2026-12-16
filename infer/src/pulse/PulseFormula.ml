@@ -1239,6 +1239,14 @@ let occurs_in_linear_equation_rhs formula v =
   |> Option.exists ~f:(fun occurrences -> not (Var.Set.is_empty occurrences))
 
 
+let is_in_equation formula v =
+  let v = get_var_repr formula v in
+  Var.Map.mem v formula.phi.term_eqs_occurrences
+  || occurs_in_linear_equation_rhs formula v
+  || Var.Map.find_opt v formula.phi.linear_eqs
+     |> Option.exists ~f:(fun linear -> Option.is_none (LinArith.get_as_const linear))
+
+
 let as_constant_q formula v =
   Var.Map.find_opt (get_var_repr formula v) formula.phi.linear_eqs
   |> Option.bind ~f:LinArith.get_as_const

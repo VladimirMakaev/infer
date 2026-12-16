@@ -1042,6 +1042,387 @@ let havoc_deref_field path location addr_trace field trace_obj astate =
     astate
 
 
+exception Union_contents_unknown
+
+(** {2 Implicit copies of unions} *)
+
+(** the most addresses, edges and stack entries that the copies of one call look at, each counted as
+    it is enumerated, so that the work does not grow with the rest of the state *)
+let max_union_addresses = 256
+
+let max_union_ancestors = 8
+
+let max_date = Option.merge ~f:Int.max
+
+let date_of_call_history hist =
+  match ValueHistory.timestamp_of_latest_call hist with
+  | Some timestamp ->
+      (timestamp :> int)
+  | None ->
+      raise_notrace Union_contents_unknown
+
+
+(** An address of a union object or of an object that contains one, with what [union_copies] needs
+    to know about it. *)
+type union_part =
+  { written_at: int option  (** the [WrittenTo] date *)
+  ; replaced_at: int option
+        (** the date of an unknown effect or of a copy over the address, which give fresh values to
+            the cells below it; raises [Union_contents_unknown] if one has no date *)
+  ; contents: (AbstractValue.t * ValueHistory.t) option
+        (** the [Dereference] edge, ie the object read or written as a scalar *)
+  ; parts: (Access.t * union_part) list  (** the field and array edges *) }
+
+(** the state that the copies of one call read, and how many more addresses, edges and stack entries
+    they may look at *)
+type union_reader = {read_state: t; mutable unread: int}
+
+let charge reader =
+  reader.unread <- reader.unread - 1 ;
+  if reader.unread < 0 then raise_notrace Union_contents_unknown
+
+
+(** An address that an equation relates to another one, eg after pointer arithmetic or a bitwise
+    operation, may be written through the other, which the heap does not show, as a [memcpy] to an
+    offset of an enclosing object does: its contents are unknown. *)
+let read_union_address reader addr =
+  let astate = reader.read_state in
+  charge reader ;
+  if Formula.is_in_equation astate.AbductiveDomain.path_condition addr then
+    raise_notrace Union_contents_unknown ;
+  let written_at =
+    AddressAttributes.get_written_to addr astate
+    |> Option.map ~f:(fun ((timestamp : Timestamp.t), _) -> (timestamp :> int))
+  in
+  let replaced_at =
+    AddressAttributes.find_opt `Post addr astate
+    |> Option.bind ~f:(fun attrs ->
+        max_date
+          ( Attributes.get_unknown_effect attrs
+          |> Option.map ~f:(fun (_, hist) -> date_of_call_history hist) )
+          (Attributes.get_contents_overwritten attrs |> Option.map ~f:date_of_call_history) )
+  in
+  let contents, rev_parts =
+    Memory.fold_edges addr astate ~init:(None, []) ~f:(fun (contents, parts) (access, value) ->
+        charge reader ;
+        match (access : Access.t) with
+        | Dereference ->
+            (Some value, parts)
+        | FieldAccess _ | ArrayAccess _ ->
+            (contents, (access, fst value) :: parts) )
+  in
+  (written_at, replaced_at, contents, List.rev rev_parts)
+
+
+let rec read_union_part reader addr =
+  let written_at, replaced_at, contents, parts = read_union_address reader addr in
+  { written_at
+  ; replaced_at
+  ; contents
+  ; parts= List.map parts ~f:(fun (access, sub) -> (access, read_union_part reader sub)) }
+
+
+(** the latest write anywhere in [part] *)
+let rec latest_write {written_at; replaced_at; parts} =
+  List.fold parts ~init:(max_date written_at replaced_at) ~f:(fun latest (_, part) ->
+      max_date latest (latest_write part) )
+
+
+let latest_write_of_parts parts =
+  List.fold parts ~init:None ~f:(fun latest (_, part) -> max_date latest (latest_write part))
+
+
+(** the fields of [name] and of its base classes *)
+let rec declared_fields tenv depth name =
+  if depth > max_union_ancestors then []
+  else
+    match Tenv.lookup tenv name with
+    | None ->
+        []
+    | Some {fields; supers} ->
+        fields @ List.concat_map supers ~f:(declared_fields tenv (depth + 1))
+
+
+(** whether [value] is known to be the value that a cell of type [typ] holds. Capture may leave a
+    value as it was before a conversion, into the cell or earlier, eg [2] for a [bool], [256] for an
+    enum over [unsigned char] (all enums are [int] here) or [16777217] for a [float]. [0] and [1]
+    are the only numbers that every conversion keeps (to [bool], to an integer of any width or
+    signedness, to floating point and back), so the constants copied are those; a pointer cell also
+    copies a symbolic value, an address. *)
+let is_value_of_type astate (typ : Typ.t) value =
+  match (typ.desc, PulseArithmetic.as_constant_q astate value) with
+  | (Tint _ | Tptr _), Some q ->
+      Q.equal q Q.zero || Q.equal q Q.one
+  | Tptr _, None ->
+      true
+  | (Tint _ | Tfloat _ | Tvoid | Tfun _ | Tstruct _ | Tarray _ | TVar _), _ ->
+      false
+
+
+(** The cells of [part], an object of type [typ], that hold the value of their bytes: those written
+    after every write to bytes they share, ie [strictly_after] and [not_before], with their dates.
+    Within a union the members share bytes, so each cell must be written after every write anywhere
+    in the other members, and in parts that the type does not have, eg another union type over the
+    same storage. A write through the address of an enclosing object, as when it is cast to a
+    pointer, covers the cells at its start, ie possibly all of them. An unknown effect or a copy
+    over an enclosing object gave fresh values to the cells written before it, so a cell written at
+    its date holds what the call left there. Only values known to be of the type of their cell are
+    copied. *)
+let rec live_union_cells tenv astate ~rev_accesses ~strictly_after ~not_before ~bit_field part
+    (typ : Typ.t) cells =
+  let not_before = max_date not_before part.replaced_at in
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ -> (
+      let strictly_after = max_date strictly_after (latest_write_of_parts part.parts) in
+      match (part.written_at, part.contents) with
+      | Some written_at, Some ((v, _) as value)
+        when (not bit_field) && is_value_of_type astate typ v
+             && Option.for_all strictly_after ~f:(fun after -> written_at > after)
+             && Option.for_all not_before ~f:(fun before -> written_at >= before) ->
+          (List.rev rev_accesses, written_at, value) :: cells
+      | _ ->
+          cells )
+  | Tstruct name ->
+      let strictly_after =
+        if Option.is_some part.contents then max_date strictly_after part.written_at
+        else strictly_after
+      in
+      (* the fields of a base class are at the address of the object too *)
+      let fields = declared_fields tenv 0 name in
+      let field_of (access : Access.t) =
+        match access with
+        | FieldAccess fieldname ->
+            List.find fields ~f:(fun ({name} : Struct.field) -> Fieldname.equal name fieldname)
+        | ArrayAccess _ | Dereference ->
+            None
+      in
+      let members, others =
+        List.partition_map part.parts ~f:(fun ((access, sub) as part) ->
+            match field_of access with
+            | Some field ->
+                First (access, field, sub)
+            | None ->
+                Second part )
+      in
+      let strictly_after = max_date strictly_after (latest_write_of_parts others) in
+      let is_union = Typ.Name.is_union name in
+      List.fold members ~init:cells ~f:(fun cells (access, (field : Struct.field), sub) ->
+          let strictly_after =
+            if is_union then
+              List.fold members ~init:strictly_after ~f:(fun after (access', _, sub') ->
+                  if Access.equal access access' then after else max_date after (latest_write sub') )
+            else strictly_after
+          in
+          live_union_cells tenv astate ~rev_accesses:(access :: rev_accesses) ~strictly_after
+            ~not_before ~bit_field:(Struct.is_bit_field field) sub field.typ cells )
+  | Tarray _ | Tvoid | Tfun _ | TVar _ ->
+      cells
+
+
+(** The objects that contain the object at [addr], innermost first, each with the access to the
+    object it contains, read off [exp], the argument of the call that evaluated to [addr], and
+    checked against the heap, so that finding them does not depend on the rest of the state. The
+    outermost one is one that nothing here contains: a variable, or the target of a pointer that is
+    an object allocated here, the object of a variable no longer in use, or an object of the callers
+    (the pointer held it in the pre). Raises [Union_contents_unknown] when this is not established,
+    eg for an object reached through a local pointer that may point into another object. *)
+let union_ancestors reader (exp : Exp.t) addr =
+  let astate = reader.read_state in
+  let repr v = Formula.get_var_repr astate.AbductiveDomain.path_condition v in
+  let is_outermost_target ~ptr target =
+    Option.is_some (AddressAttributes.get_allocation_attr target astate)
+    || Option.is_some (AddressAttributes.get_address_of_stack_variable target astate)
+    || Memory.exists_edge ~pre_or_post:`Pre ptr astate ~f:(fun (access, (pre_target, _)) ->
+        charge reader ;
+        Access.equal access Dereference && AbstractValue.equal (repr pre_target) target )
+  in
+  let rec object_of (exp : Exp.t) =
+    charge reader ;
+    match exp with
+    | Lvar pvar -> (
+      match Stack.find_opt (Var.of_pvar pvar) astate with
+      | Some vo ->
+          (ValueOrigin.value vo, [])
+      | None ->
+          raise_notrace Union_contents_unknown )
+    | Var id -> (
+      match Stack.find_opt (Var.of_id id) astate with
+      | Some (InMemory {src= ptr, _; access= Dereference; dest= target, _})
+        when is_outermost_target ~ptr (repr target) ->
+          (target, [])
+      | _ ->
+          raise_notrace Union_contents_unknown )
+    | Lfield ({exp}, field, _) -> (
+        let obj, ancestors = object_of exp in
+        let access = Access.FieldAccess field in
+        match Memory.find_edge_opt obj access astate with
+        | Some (sub, _) ->
+            (sub, (obj, access) :: ancestors)
+        | None ->
+            raise_notrace Union_contents_unknown )
+    | Cast (_, exp) ->
+        object_of exp
+    | Lindex _ | UnOp _ | BinOp _ | Exn _ | Closure _ | Const _ | Sizeof _ ->
+        raise_notrace Union_contents_unknown
+  in
+  let obj, ancestors = object_of exp in
+  if AbstractValue.equal (repr obj) (repr addr) then ancestors
+  else raise_notrace Union_contents_unknown
+
+
+(** the class [name] and its base classes, each once, and at most [max_union_ancestors] of them *)
+let struct_and_bases tenv reader name =
+  let rec add classes name =
+    charge reader ;
+    if List.mem classes name ~equal:Typ.Name.equal then classes
+    else if List.length classes >= max_union_ancestors then raise_notrace Union_contents_unknown
+    else
+      match Tenv.lookup tenv name with
+      | None ->
+          name :: classes
+      | Some {supers} ->
+          List.fold supers ~init:(name :: classes) ~f:add
+  in
+  add [] name
+
+
+(** The dates of the writes to the bytes of the object at [addr] made through the objects that
+    contain it, [ancestors], as for the parts of a union in [live_union_cells]: the other members of
+    an enclosing union, the parts of an enclosing object that its type does not have, a write
+    through the address of an enclosing object, and the unknown effects and copies over one. The
+    other parts are read too, for the equations that [read_union_address] looks for. *)
+let enclosing_writes tenv reader ~ancestors addr =
+  let get_var_repr = Formula.get_var_repr reader.read_state.AbductiveDomain.path_condition in
+  List.fold ancestors
+    ~init:((None, None), get_var_repr addr)
+    ~f:(fun ((strictly_after, not_before), child) (parent, (access : Access.t)) ->
+      let written_at, replaced_at, contents, parts = read_union_address reader parent in
+      let not_before = max_date not_before replaced_at in
+      let strictly_after =
+        if Option.is_some contents then max_date strictly_after written_at else strictly_after
+      in
+      let is_declared =
+        match access with
+        | FieldAccess field when not (Typ.Name.is_union (Fieldname.get_class_name field)) -> (
+            let classes = struct_and_bases tenv reader (Fieldname.get_class_name field) in
+            fun (access' : Access.t) ->
+              match access' with
+              | FieldAccess field' ->
+                  List.mem classes (Fieldname.get_class_name field') ~equal:Typ.Name.equal
+              | ArrayAccess _ | Dereference ->
+                  false )
+        | FieldAccess _ | ArrayAccess _ | Dereference ->
+            fun _ -> false
+      in
+      let strictly_after =
+        List.fold parts ~init:strictly_after ~f:(fun after (access', sibling) ->
+            if AbstractValue.equal (get_var_repr sibling) child then after
+            else
+              let sibling = read_union_part reader sibling in
+              if is_declared access' then after else max_date after (latest_write sibling) )
+      in
+      ((strictly_after, not_before), get_var_repr parent) )
+  |> fst
+
+
+(** the values of the callers, ie those reached from the parameters in the pre; [None] when there
+    are more than [max_union_addresses] roots, values and edges, each counted as it is enumerated *)
+let callers_values astate =
+  let reader = {read_state= astate; unread= max_union_addresses} in
+  let rec visit seen = function
+    | [] ->
+        seen
+    | value :: todo ->
+        if AbstractValue.Set.mem value seen then visit seen todo
+        else (
+          charge reader ;
+          let todo =
+            Memory.fold_edges ~pre_or_post:`Pre value astate ~init:todo
+              ~f:(fun todo (_, (target, _)) ->
+                charge reader ;
+                target :: todo )
+          in
+          visit (AbstractValue.Set.add value seen) todo )
+  in
+  match
+    Stack.fold ~pre_or_post:`Pre
+      (fun _ vo roots ->
+        charge reader ;
+        ValueOrigin.value vo :: roots )
+      astate []
+    |> visit AbstractValue.Set.empty
+  with
+  | seen ->
+      Some seen
+  | exception Union_contents_unknown ->
+      None
+
+
+(** the cells that a copy of the union at [src], contained in [ancestors], copies *)
+let union_cells tenv reader callers_values union_name ~src ~ancestors =
+  let astate = reader.read_state in
+  match
+    live_union_cells tenv astate ~rev_accesses:[] ~strictly_after:None ~not_before:None
+      ~bit_field:false (read_union_part reader src) (Typ.mk_struct union_name) []
+  with
+  | [] ->
+      []
+  | cells ->
+      let strictly_after, not_before = enclosing_writes tenv reader ~ancestors src in
+      (* never what may own memory, which the source keeps: an allocation, or a value of the
+         callers, which may be one at a caller *)
+      let may_own_memory value =
+        Option.is_none (PulseArithmetic.as_constant_q astate value)
+        && ( Option.is_some (AddressAttributes.get_allocation_attr value astate)
+           || Option.value_map (Lazy.force callers_values) ~default:true
+                ~f:(AbstractValue.Set.mem value) )
+      in
+      List.filter_map cells ~f:(fun (accesses, written_at, (value, hist)) ->
+          Option.some_if
+            ( Option.for_all strictly_after ~f:(fun after -> written_at > after)
+            && Option.for_all not_before ~f:(fun before -> written_at >= before)
+            && not (may_own_memory value) )
+            (accesses, (value, hist)) )
+
+
+let union_copies tenv astate ~src ~src_exp unions =
+  let reader = {read_state= astate; unread= max_union_addresses} in
+  let callers_values = lazy (callers_values astate) in
+  match union_ancestors reader src_exp src with
+  | exception Union_contents_unknown ->
+      []
+  | src_ancestors ->
+      List.concat_map unions ~f:(fun (fields, union_name) ->
+          let accesses = List.map fields ~f:(fun field -> Access.FieldAccess field) in
+          let cells_of_path () =
+            let union, ancestors =
+              List.fold accesses ~init:(src, src_ancestors) ~f:(fun (addr, ancestors) access ->
+                  match Memory.find_edge_opt addr access astate with
+                  | Some (sub, _) ->
+                      (sub, (addr, access) :: ancestors)
+                  | None ->
+                      raise_notrace Union_contents_unknown )
+            in
+            union_cells tenv reader callers_values union_name ~src:union ~ancestors
+          in
+          match cells_of_path () with
+          | exception Union_contents_unknown ->
+              []
+          | cells ->
+              List.map cells ~f:(fun (cell_accesses, value) -> (accesses @ cell_accesses, value)) )
+
+
+let write_union_copies path location ~dst copies astate =
+  (* after the call, which may have had an unknown effect on the destination *)
+  let path = PathContext.post_exec_instr path in
+  List.fold copies ~init:astate ~f:(fun astate (accesses, value) ->
+      let astate, cell =
+        List.fold accesses ~init:(astate, dst) ~f:(fun (astate, addr) access ->
+            Memory.eval_edge addr access astate )
+      in
+      Memory.add_edge path cell Dereference value location astate )
+
+
 let hack_propagates_type_on_load tenv path loc rhs_exp addr astate =
   ( if Language.curr_language_is Hack then
       (* The Hack frontend do not propagate types from declarations to usage,

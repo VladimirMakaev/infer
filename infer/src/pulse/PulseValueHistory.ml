@@ -325,6 +325,15 @@ let timestamp_of_event = function
       timestamp
 
 
+let rec timestamp_of_latest_call = function
+  | Sequence (Call {timestamp}, _) | UnknownCall {timestamp} ->
+      Some timestamp
+  | FromCellIds (_, hist) ->
+      timestamp_of_latest_call hist
+  | Epoch | Sequence _ | BinaryOp _ | Multiplex _ ->
+      None
+
+
 let pop_least_timestamp hists0 =
   let rec aux treated_hists orig_hists_prefix curr_ts_hists_prefix latest_events
       (highest_t : Timestamp.t option) hists =

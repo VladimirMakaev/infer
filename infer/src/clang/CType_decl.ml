@@ -601,10 +601,12 @@ let rec get_struct_fields tenv ?cxx_record_decl_info decl =
            gets no initializer in [InitListExpr]s. The AST exporter names it [__anon_field_<index>]
            but leaves its qualified name empty. *)
         []
-    | FieldDecl ({di_attributes}, {ni_name}, qt, _) ->
+    | FieldDecl ({di_attributes}, {ni_name}, qt, {fldi_bit_width_expr}) ->
         let typ = qual_type_to_sil_type tenv qt in
         let annotation_items =
-          CAst_utils.sil_annot_of_type qt @ CAst_utils.sil_annot_of_field_attributes di_attributes
+          CAst_utils.sil_annot_of_type qt
+          @ CAst_utils.sil_annot_of_field_attributes di_attributes
+          @ if Option.is_some fldi_bit_width_expr then [Struct.bit_field] else []
         in
         let name = Fieldname.make class_tname ni_name in
         [Struct.mk_field name typ ~annot:annotation_items]
@@ -967,6 +969,7 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @ [Struct.bit_fields_marked]
           @
           if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
             [Struct.dense_scalar_layout]

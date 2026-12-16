@@ -126,6 +126,10 @@ val redact_compiler_generated_locations : fallback:Location.t -> t -> t
 val timestamp_of_event : event -> Timestamp.t [@@warning "-unused-value-declaration"]
 (* used in unit tests *)
 
+val timestamp_of_latest_call : t -> Timestamp.t option
+(** the timestamp of the call that is the latest event of the history, if the latest event is a
+    call, eg the history of an unknown effect, which is the history of the call that had it *)
+
 val add_to_errlog :
      ?include_taint_events:bool (** to avoid showing unrelated taint traces for non-taint issues *)
   -> nesting:int

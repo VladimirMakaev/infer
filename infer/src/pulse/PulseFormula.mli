@@ -167,6 +167,11 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
     this holds of computed addresses and not of the bases they came from, which is the opposite of
     what the names of the two sides suggest. *)
 
+val is_in_equation : t -> Var.t -> bool
+(** whether an equation relates [v] to other variables: a linear one, on either side, or one with a
+    term, in the term or as its value. Pointer arithmetic and bitwise operations on an address leave
+    one between the address and the one computed from it, in a callee's summary too. *)
+
 val as_constant_q : t -> Var.t -> Q.t option
 
 val as_constant_string : t -> Var.t -> string option
