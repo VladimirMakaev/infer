@@ -1955,18 +1955,18 @@ module Vector = struct
    fun ({path; location; callee_procname} as model_data) astate ->
     let astate = initialize_backing_storage this callee_procname model_data astate in
     let astate = record_capacity this None astate in
-    let size = post_size InitializerList.size_field init_list astate in
-    let<**> astate =
-      match size with
+    (* A list whose size is not in the state yet, such as a parameter, has whatever size its
+       creator gave it: read it, so that a summary relates the two, rather than assume it empty. *)
+    let<*> astate, size =
+      match post_size InitializerList.size_field init_list astate with
       | Some size ->
-          Sat (GenericArrayBackedCollection.assign_size path location this size ~desc astate)
+          Ok (astate, size)
       | None ->
-          GenericArrayBackedCollection.assign_size_constant path location this ~constant:IntLit.zero
-            ~desc astate
+          PulseOperations.eval_deref_access path Read location init_list
+            (FieldAccess InitializerList.size_field) astate
     in
-    let capacity =
-      Option.bind size ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
-    in
+    let<*> astate = GenericArrayBackedCollection.assign_size path location this size ~desc astate in
+    let capacity = PulseArithmetic.as_constant_q astate (fst size) in
     let astate = record_capacity this capacity astate in
     let<+> astate = shallow_copy_init_list path location this init_list ~desc astate in
     astate
