@@ -473,6 +473,25 @@ let is_read_by_sibling_actual calls (copied_into : Attribute.CopiedInto.t)
       false
 
 
+(** Does [instr] read or write a program variable satisfying [f], as opposed to only naming it? *)
+let instr_uses_pvar ~f (instr : Sil.instr) =
+  match instr with
+  | Metadata _ ->
+      (* ExitScope and friends name variables for bookkeeping; they read nothing *)
+      false
+  | Call (_, _, _, _, {cf_injected_destructor= true}) ->
+      (* destroying a variable is not using it: a moved-from object is still destroyed, and every
+         by-value local has such a call *)
+      false
+  | Load {id} when Ident.is_none id ->
+      (* a load whose result is thrown away: how the frontend materialises an object at the end of
+         its scope, not a read *)
+      false
+  | _ ->
+      Sil.exps_of_instr instr
+      |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f)
+
+
 (** Does [pvar] appear in any instruction the control flow can reach after [node]?
 
     This asks about the shape of the procedure, not about which paths the analysis explored, and
@@ -485,23 +504,7 @@ let is_read_by_sibling_actual calls (copied_into : Attribute.CopiedInto.t)
     Over-approximating is the safe direction here. A use on a path that is infeasible, or one before
     the copy in the copying node itself, only costs a report. *)
 let source_used_after_node node pvar =
-  let uses_pvar (instr : Sil.instr) =
-    match instr with
-    | Metadata _ ->
-        (* ExitScope and friends name variables for bookkeeping; they read nothing *)
-        false
-    | Call (_, _, _, _, {cf_injected_destructor= true}) ->
-        (* destroying the source is not a reason to refuse the move: a moved-from object is
-           still destroyed, and every by-value local has such a call *)
-        false
-    | Load {id} when Ident.is_none id ->
-        (* a load whose result is thrown away: how the frontend materialises an object at the
-           end of its scope, not a read that a move would break *)
-        false
-    | _ ->
-        Sil.exps_of_instr instr
-        |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
-  in
+  let uses_pvar = instr_uses_pvar ~f:(Pvar.equal pvar) in
   let rec walk to_visit visited =
     match to_visit with
     | [] ->
@@ -2908,6 +2911,31 @@ module PulseTransferFunctions = struct
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in
+    let astate_n =
+      match astate with
+      | ContinueProgram astate_before
+        when Config.pulse_non_disj_bottom_after_exit
+             && List.exists astates ~f:(function
+               | ExecutionDomain.Stopped (AbortProgram _) ->
+                   true
+               | _ ->
+                   false ) ->
+          (* a callee that failed may have stored the address of a variable it was given first; a
+             variable being destroyed is dead afterwards *)
+          let named =
+            match (instr : Sil.instr) with
+            | Call (_, _, actuals, _, {cf_injected_destructor= false}) ->
+                List.fold actuals ~init:Var.Set.empty ~f:(fun named (actual, _) ->
+                    Exp.program_vars actual
+                    |> Sequence.fold ~init:named ~f:(fun named pvar ->
+                        Var.Set.add (Var.of_pvar pvar) named ) )
+            | _ ->
+                Var.Set.empty
+          in
+          PulseNonDisjunctiveOperations.record_aliased_at_stop ~named astate_before astate_n
+      | _ ->
+          astate_n
+    in
     ( List.map astates ~f:(fun exec_state -> (exec_state, PathContext.post_exec_instr path))
     , astate_n )
 
@@ -2939,19 +2967,34 @@ module PulseTransferFunctions = struct
 
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
 
-  let non_disj_of_non_executable disjuncts non_disj =
-    if
-      List.for_all disjuncts ~f:(function
-        | ExecutionDomain.Stopped (ExitProgram _), _ ->
-            true
-        | _ ->
-            false )
-    then
-      (* exiting disjuncts do not reach the next join, so they must not contribute to it *)
-      if Config.pulse_non_disj_bottom_after_exit then
-        NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
-      else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
-    else NonDisjDomain.top
+  (* Paths that exited are handled by [AbstractInterpreter] already. Here, some paths stopped at an
+     error that Pulse reported. Top would make the next join forget what the paths still running
+     track. But had the error not happened, the stopped paths would have run the instructions of
+     [unexecuted], so those are what could make a copy or a parameter tracked so far necessary.
+     They can reach one by naming it: then only top is safe. Or through another cell pointing to
+     its object where the path stopped, recorded then by
+     [PulseNonDisjunctiveOperations.record_aliased_at_stop]: such copies and parameters count as
+     modified. The rest of what was tracked until the paths stopped is kept. *)
+  let non_disj_of_non_executable disjuncts non_disj ~unexecuted =
+    let all_disjuncts ~f = List.for_all disjuncts ~f:(fun (exec_state, _) -> f exec_state) in
+    if not Config.pulse_non_disj_bottom_after_exit then
+      if all_disjuncts ~f:(function ExecutionDomain.Stopped (ExitProgram _) -> true | _ -> false)
+      then NonDisjDomain.top_keeping_dropped_disjuncts non_disj
+      else NonDisjDomain.top
+    else
+      let uses_tracked_var =
+        instr_uses_pvar ~f:(fun pvar -> NonDisjDomain.tracks_var pvar non_disj)
+      in
+      if
+        all_disjuncts ~f:(function
+          | ExecutionDomain.Stopped (ExitProgram _ | AbortProgram _) ->
+              true
+          | _ ->
+              false )
+        && not (List.exists unexecuted ~f:uses_tracked_var)
+      then
+        NonDisjDomain.mark_aliased_at_stop_as_modified non_disj |> NonDisjDomain.top_keeping_intra
+      else NonDisjDomain.top
 
 
   let pp_session_name _node fmt = F.fprintf fmt "Pulse%t" pp_space_specialization

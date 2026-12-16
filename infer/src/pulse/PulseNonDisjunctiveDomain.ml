@@ -208,6 +208,9 @@ module CapturedSources = AbstractDomain.FiniteSet (CapturedSource)
 module ClosureCaptures = AbstractDomain.FiniteMultiMap (AbstractValue) (CapturedSource)
 module EscapedCopies = AbstractDomain.FiniteSet (CopyVar)
 
+(** tracked variables whose object some other memory pointed to where a path stopped at an error *)
+module AliasedAtStop = AbstractDomain.FiniteSet (Var)
+
 (** The value domain [Val] is conceptually a collection, i.e. a set or a map, that has a bottom
     value and an element can be added to it, e.g. using [f_add_v] in the [add] function. *)
 module MakeMapToCollection
@@ -329,7 +332,8 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
-    ; suspensions: TrackedLoc.t }
+    ; suspensions: TrackedLoc.t
+    ; aliased_at_stop: AliasedAtStop.t }
   [@@deriving abstract_domain]
 
   let pp fmt
@@ -346,17 +350,20 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; aliased_at_stop } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@],@ @[aliased at stop: \
+       %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions AliasedAtStop.pp
+      aliased_at_stop
 
 
   let bottom =
@@ -374,7 +381,8 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
-    ; suspensions= TrackedLoc.bottom }
+    ; suspensions= TrackedLoc.bottom
+    ; aliased_at_stop= AliasedAtStop.empty }
 
 
   let is_bottom
@@ -392,8 +400,10 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
-      ; suspensions } =
+      ; suspensions
+      ; aliased_at_stop } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
+    && AliasedAtStop.is_bottom aliased_at_stop
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
@@ -709,6 +719,100 @@ module IntraDomElt = struct
       (fun CopyVar.{copied_into; source_addr_opt} _ ->
         match (copied_into, source_addr_opt) with IntoIntermediate _, Some _ -> true | _ -> false )
       copy_map
+
+
+  let tracks_var pvar {copy_map; parameter_map} =
+    let var = Var.of_pvar pvar in
+    let is_source source_opt =
+      match (source_opt : DecompilerExpr.source_expr option) with
+      | Some (PVar source, _) ->
+          Pvar.equal source pvar
+      | _ ->
+          false
+    in
+    ParameterMap.mem var parameter_map
+    || CopyMap.exists
+         (fun CopyVar.{copied_into} (spec : CopySpec.t) ->
+           ( match copied_into with
+             | IntoVar {copied_var} | IntoIntermediate {copied_var} ->
+                 Var.equal copied_var var
+             | IntoField _ ->
+                 false )
+           || match spec with Copied {source_opt} | Modified {source_opt} -> is_source source_opt )
+         copy_map
+
+
+  let source_var_of (source_opt : DecompilerExpr.source_expr option) =
+    match source_opt with Some (PVar source, _) -> Some (Var.of_pvar source) | _ -> None
+
+
+  let copy_var_of (copied_into : Attribute.CopiedInto.t) =
+    match copied_into with
+    | IntoVar {copied_var} | IntoIntermediate {copied_var} ->
+        Some copied_var
+    | IntoField _ ->
+        None
+
+
+  let unmodified_tracked_vars {copy_map; parameter_map} =
+    let vars =
+      CopyMap.fold
+        (fun CopyVar.{copied_into} (spec : CopySpec.t) vars ->
+          match spec with
+          | Copied {source_opt} ->
+              List.fold
+                [copy_var_of copied_into; source_var_of source_opt]
+                ~init:vars
+                ~f:(fun vars var_opt -> Option.fold var_opt ~init:vars ~f:(Fn.flip Var.Set.add))
+          | Modified _ ->
+              vars )
+        copy_map Var.Set.empty
+    in
+    ParameterMap.fold
+      (fun var (spec : ParameterSpec.t) vars ->
+        match spec with Unmodified _ -> Var.Set.add var vars | Modified -> vars )
+      parameter_map vars
+
+
+  let add_aliased_at_stop vars astate_n =
+    { astate_n with
+      aliased_at_stop=
+        List.fold vars ~init:astate_n.aliased_at_stop ~f:(fun aliased var ->
+            AliasedAtStop.add var aliased ) }
+
+
+  let mark_aliased_at_stop_as_modified ({copy_map; parameter_map; aliased_at_stop} as astate_n) =
+    if AliasedAtStop.is_empty aliased_at_stop then astate_n
+    else
+      let is_aliased var_opt =
+        Option.exists var_opt ~f:(fun var -> AliasedAtStop.mem var aliased_at_stop)
+      in
+      let copy_map =
+        CopyMap.mapi
+          (fun CopyVar.{copied_into} (spec : CopySpec.t) : CopySpec.t ->
+            match spec with
+            | Copied
+                { source_typ
+                ; source_opt
+                ; from
+                ; node
+                ; copied_location
+                ; location
+                ; timestamp= copied_timestamp }
+              when is_aliased (copy_var_of copied_into) || is_aliased (source_var_of source_opt) ->
+                Modified
+                  {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+            | _ ->
+                spec )
+          copy_map
+      in
+      let parameter_map =
+        ParameterMap.mapi
+          (fun var (spec : ParameterSpec.t) : ParameterSpec.t ->
+            match spec with Unmodified _ when is_aliased (Some var) -> Modified | _ -> spec )
+          parameter_map
+      in
+      {astate_n with copy_map; parameter_map}
 
 
   (* The order of evaluation of the arguments of a call is unspecified, so a variable that is copied
@@ -1066,6 +1170,14 @@ module IntraDom = struct
 
   let has_intermediate_copies = get ~default:false IntraDomElt.has_intermediate_copies
 
+  let tracks_var pvar = get ~default:true (IntraDomElt.tracks_var pvar)
+
+  let unmodified_tracked_vars = get ~default:Var.Set.empty IntraDomElt.unmodified_tracked_vars
+
+  let add_aliased_at_stop vars = map (IntraDomElt.add_aliased_at_stop vars)
+
+  let mark_aliased_at_stop_as_modified = map IntraDomElt.mark_aliased_at_stop_as_modified
+
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
@@ -1255,15 +1367,12 @@ let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-rec
   && OverApproxDomain.is_top astate
 
 
-let bottom_keeping_dropped_disjuncts
-    ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"]) =
-  {bottom with has_dropped_disjuncts}
-
-
 let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"])
     =
   {top with has_dropped_disjuncts}
 
+
+let top_keeping_intra ({intra} [@warning "missing-record-field-pattern"]) = {top with intra}
 
 (* faster? *)
 let join lhs rhs = if is_bottom lhs then rhs else if is_bottom rhs then lhs else join lhs rhs
@@ -1304,6 +1413,14 @@ let add_var copied_into ~copy_addr ~source_addr_opt res =
 let remove_var var = map_intra (IntraDom.remove_var var)
 
 let has_intermediate_copies {intra} = IntraDom.has_intermediate_copies intra
+
+let tracks_var pvar {intra} = IntraDom.tracks_var pvar intra
+
+let unmodified_tracked_vars {intra} = IntraDom.unmodified_tracked_vars intra
+
+let add_aliased_at_stop vars = map_intra (IntraDom.add_aliased_at_stop vars)
+
+let mark_aliased_at_stop_as_modified = map_intra IntraDom.mark_aliased_at_stop_as_modified
 
 let mark_intermediates_with_shared_source actuals astate =
   map_intra (IntraDom.mark_intermediates_with_shared_source actuals astate)

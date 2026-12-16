@@ -193,12 +193,32 @@ val is_lifetime_extended : Var.t -> t -> bool
 
 val remember_dropped_disjuncts : (ExecutionDomain.t * PathContext.t) list -> t -> t
 
-val bottom_keeping_dropped_disjuncts : t -> t
-
 val top_keeping_dropped_disjuncts : t -> t
 (** [top], but recording dropped disjuncts only if the argument does: having only exited disjuncts
     after a call to a function that does not return is not a reason to treat that call as unknown
     with [--pulse-force-continue] *)
+
+val top_keeping_intra : t -> t
+(** [top], except for the intra-procedural part (copies, parameters), which is the argument's: for a
+    program point where every path has stopped, which must not erase at the next join what the paths
+    still running track, nor what the stopped paths did before they stopped. What summaries are made
+    of stays [top]. *)
+
+val tracks_var : Pvar.t -> t -> bool
+(** whether the intra-procedural part tracks the variable, as a copy, the source of a copy, or a
+    parameter that may not need to be copied; always true when that part is top *)
+
+val unmodified_tracked_vars : t -> Var.Set.t
+(** the copies not known to be modified, their source variables, and the parameters not known to be
+    modified; empty when the intra-procedural part is top *)
+
+val add_aliased_at_stop : Var.t list -> t -> t
+(** record tracked variables whose object some other memory pointed to where a path stopped at an
+    error: had the error not happened, that path could have changed them without naming them *)
+
+val mark_aliased_at_stop_as_modified : t -> t
+(** treat as modified the copies whose variable or source variable, and the parameters, recorded by
+    [add_aliased_at_stop] *)
 
 val add_specialized_direct_callee : Procname.t -> Specialization.Pulse.t -> Location.t -> t -> t
 

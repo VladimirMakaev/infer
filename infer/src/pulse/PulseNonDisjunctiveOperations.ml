@@ -859,6 +859,73 @@ let mark_copies_published_through_globals astates astate_n =
                         astate_n ) ) )
 
 
+let record_aliased_at_stop ~named astate astate_n =
+  let tracked = NonDisjDomain.unmodified_tracked_vars astate_n in
+  if Var.Set.is_empty tracked then astate_n
+  else
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let reachable ?edge_filter roots =
+      AbductiveDomain.reachable_addresses_from ?edge_filter (Stdlib.List.to_seq roots) astate `Post
+      |> AbstractValue.Set.map get_repr
+    in
+    let pointees addr =
+      Memory.fold_edges addr astate ~init:[] ~f:(fun pointees (access, (dest, _)) ->
+          match (access : Access.t) with Dereference -> dest :: pointees | _ -> pointees )
+    in
+    let roots =
+      Stack.fold
+        (fun var vo roots ->
+          match (var : Var.t) with
+          | ProgramVar _ ->
+              ValueOrigin.value vo :: roots
+          | LogicalVar _ ->
+              roots )
+        astate []
+    in
+    (* for every address that a cell the program can still reach points to, those cells *)
+    let pointed_from =
+      lazy
+        (AbstractValue.Set.fold
+           (fun src pointed_from ->
+             List.fold (pointees src) ~init:pointed_from ~f:(fun pointed_from dest ->
+                 AbstractValue.Map.update (get_repr dest)
+                   (fun srcs ->
+                     Some
+                       (AbstractValue.Set.add src
+                          (Option.value srcs ~default:AbstractValue.Set.empty) ) )
+                   pointed_from ) )
+           (reachable roots) AbstractValue.Map.empty )
+    in
+    let object_cells roots =
+      reachable roots ~edge_filter:(function
+        | FieldAccess _ ->
+            true
+        | ArrayAccess _ | Dereference ->
+            false )
+    in
+    let is_aliased var =
+      Var.Set.mem var named
+      || Stack.find_opt var astate
+         |> Option.exists ~f:(fun vo ->
+             let cell = ValueOrigin.value vo in
+             let own = object_cells [cell] in
+             (* the variable's own object and, for a pointer or a reference, the object it points
+                to: another cell pointing into either lets code change it without naming it *)
+             let objects = AbstractValue.Set.union own (object_cells (pointees cell)) in
+             AbstractValue.Set.exists
+               (fun addr ->
+                 AbstractValue.Map.find_opt addr (Lazy.force pointed_from)
+                 |> Option.exists
+                      ~f:
+                        (AbstractValue.Set.exists (fun src ->
+                             not (AbstractValue.Set.mem (get_repr src) own) ) ) )
+               objects )
+    in
+    NonDisjDomain.add_aliased_at_stop
+      (Var.Set.filter is_aliased tracked |> Var.Set.elements)
+      astate_n
+
+
 let add_copied_return node path location pname actuals (astate_n, astate) =
   let open IOption.Let_syntax in
   if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)

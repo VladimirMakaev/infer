@@ -410,13 +410,13 @@ struct
 
 
   (* "nothing here can carry the non-disjunctive state forward". Having no disjunct at all is the
-     original case; a disjunct that ended in a FATAL exit is the same situation, because it is a
-     path that stopped. The distinction used to be invisible: a failing assertion whose branch the
+     original case; a disjunct that ended in an exit is the same situation, because it is a path
+     that stopped. The distinction used to be invisible: a failing assertion whose branch the
      frontend deleted produced no disjunct, while one whose branch survives produces a stopped
      one, and whether [nd] is preserved must not depend on which of those two the frontend
-     happened to emit. [List.for_all] on the empty list is [true], so this subsumes the old
-     [List.is_empty] test rather than replacing it. *)
-  let no_disjunct_carries_on l = List.for_all l ~f:T.DisjDomain.is_fatal_exit
+     happened to emit, nor on how the program exits. [List.for_all] on the empty list is [true], so
+     this subsumes the old [List.is_empty] test rather than replacing it. *)
+  let no_disjunct_carries_on l = List.for_all l ~f:T.DisjDomain.is_exit
 
   let filter_disjuncts ~f ((l, nd) : Domain.t) =
     let filtered = List.filter l ~f in
@@ -511,8 +511,16 @@ struct
     in
     let limit = disjunct_limit - List.length (fst current_post) in
     AnalysisState.set_remaining_disjuncts limit ;
-    let disjuncts, non_disj_astates =
-      Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
+    (* the instructions that no disjunct executed, because every path reaching them had stopped *)
+    let (disjuncts, non_disj_astates), rev_unexecuted =
+      Instrs.foldi instrs
+        ~init:((new_pre, pre_non_disj), [])
+        ~f:(fun idx (((disjuncts, _) as astate), rev_unexecuted) instr ->
+          let rev_unexecuted =
+            if List.exists disjuncts ~f:T.DisjDomain.is_executable then rev_unexecuted
+            else instr :: rev_unexecuted
+          in
+          (exec_instr idx astate instr, rev_unexecuted) )
     in
     let disjuncts, _, dropped =
       Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
@@ -540,6 +548,7 @@ struct
            e.g. the unnecessary copy checker since it may miss some modifications of copied values.
            To mitigate the issue, return top when all disjuncts are non-executable. *)
         T.non_disj_of_non_executable disjuncts non_disj_astates
+          ~unexecuted:(List.rev rev_unexecuted)
     in
     (disjuncts, non_disjunct)
 

@@ -256,8 +256,16 @@ let is_executable (exec_state : t) : bool =
   match exec_state with ContinueProgram _ | ExceptionRaised _ -> true | _ -> false
 
 
-let is_fatal_exit (exec_state : t) : bool =
-  match exec_state with Stopped (ExitProgram {exit= {kind= Fatal}}) -> true | _ -> false
+(* whatever its kind: what matters here is that the path stopped, not how; only fatal exits without
+   [--pulse-non-disj-bottom-after-exit], as before that option covered this *)
+let is_exit (exec_state : t) : bool =
+  match exec_state with
+  | Stopped (ExitProgram {exit= {kind= Fatal}}) ->
+      true
+  | Stopped (ExitProgram _) ->
+      Config.pulse_non_disj_bottom_after_exit
+  | _ ->
+      false
 
 
 let exceptional_to_normal : t -> t = function

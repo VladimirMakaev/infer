@@ -59,6 +59,13 @@ val mark_copies_published_through_globals :
     necessary snapshot when the copy or its source is a local object that a global can reach, e.g.
     one whose address was published in a global for a callback to use. *)
 
+val record_aliased_at_stop :
+  named:Var.Set.t -> AbductiveDomain.t -> NonDisjDomain.t -> NonDisjDomain.t
+(** To call with the state before an instruction that stopped a path at an error. Records the
+    tracked copies, sources and parameters that some other cell the program can reach points to
+    (their object, or what they point to), and those in [named]: had the error not happened, the
+    rest of the path could have changed them through such an alias without naming them. *)
+
 val mark_modified_copies_eagerly : ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 (** Preserve callee mutation witnesses before the returned disjuncts are truncated. *)
 

@@ -30,7 +30,7 @@ module DisjDomain = struct
 
   let is_executable _ = true
 
-  let is_fatal_exit _ = false
+  let is_exit _ = false
 
   let exceptional_to_normal _ = assert false (* no exceptional state anyway *)
 
@@ -70,7 +70,7 @@ module DisjunctiveAnalyzerTransferFunctions = struct
 
   let remember_dropped_disjuncts _ non_disj = non_disj
 
-  let non_disj_of_non_executable _ _ = NonDisjDomain.top
+  let non_disj_of_non_executable _ _ ~unexecuted:_ = NonDisjDomain.top
 
   let exec_instr_non_disj non_disj _analysis_data _cfg_node _instr = non_disj
 
