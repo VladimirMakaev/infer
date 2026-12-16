@@ -385,4 +385,68 @@ void member_pointer_field_brace_init_bad() {
   MemberPointerField m(nullptr, nullptr);
 }
 
+// The value of a comma expression is its right operand. A logical or
+// conditional left operand used to be stored into the destination of the whole
+// expression (the returned value, or the variable being initialized) instead of
+// a temporary, and that store was then taken as the result.
+struct IntOrLong {
+  int is_int;
+  long n;
+  long i;
+  const long& get_long() const {
+    return (is_int && (const_cast<IntOrLong*>(this)->n = i, true), n);
+  }
+};
+
+void reference_returned_through_comma_ok() {
+  IntOrLong v{0, 2, 3};
+  // was: the returned reference is the value of `is_int && ...`
+  const long& r = v.get_long();
+  if (r != 2) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void reference_returned_through_comma_bad() {
+  IntOrLong v{1, 2, 3};
+  const long& r = v.get_long();
+  if (r == 3) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+int value_returned_through_comma(bool b, int v) { return (b && v > 0, v); }
+
+void value_returned_through_comma_ok() {
+  if (value_returned_through_comma(false, 7) != 7) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void value_returned_through_comma_bad() {
+  if (value_returned_through_comma(false, 7) == 7) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void initializer_through_comma_ok(bool b) {
+  int v = (b || b, 7);
+  if (v != 7) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+void conditional_operator_in_comma_ok(bool b) {
+  int v = (b ? 1 : 2, 7);
+  if (v != 7) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
 } // namespace frontend
