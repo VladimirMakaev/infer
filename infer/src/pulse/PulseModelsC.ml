@@ -13,6 +13,138 @@ open PulseOperationResult.Import
 open PulseModelsImport
 module DSL = PulseModelsDSL
 
+module ValueIteratorPosition = struct
+  (* The only iterators of folly's value storage with a position are the ones the models know to be
+     at the end: [end()], a value-initialized iterator, and a lookup in a map known to be empty,
+     which also carries [end_marker_field], the one thing a dereference checks. *)
+  let position_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_position"
+
+  let end_marker_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_at_end"
+
+  (* [end_position] past the end, [unknown_position] once an iterator of unknown position has
+     replaced it. Any other value is a caller's, read by abduction, and may be either. *)
+  let end_position = 1
+
+  let unknown_position = 0
+
+  let is_value_iterator_name name =
+    match QualifiedCppName.to_list (Typ.Name.unqualified_name name) with
+    | ["folly"; "f14"; "detail"; "ValueContainerIterator"] ->
+        true
+    | _ ->
+        false
+
+
+  let field_dsl it field =
+    let open DSL.Syntax in
+    exec_pure_operation (fun astate -> Memory.find_edge_opt (fst it) (FieldAccess field) astate)
+
+
+  let in_precondition_dsl it =
+    let open DSL.Syntax in
+    exec_pure_operation (fun astate ->
+        BaseMemory.mem
+          (AbductiveDomain.CanonValue.canon' astate (fst it))
+          (astate.AbductiveDomain.pre :> BaseDomain.t).heap )
+
+
+  (* A field of an iterator: its own, or, for an iterator in the precondition such as a parameter,
+     its caller's, read by abduction ([~deref:false]: the field holds the value itself). *)
+  let given_field_dsl it field =
+    let open DSL.Syntax in
+    let* value = field_dsl it field in
+    match value with
+    | Some _ ->
+        ret value
+    | None ->
+        let* in_pre = in_precondition_dsl it in
+        if in_pre then
+          let* value, _ = load_access ~no_access:true ~deref:false it (FieldAccess field) in
+          let* _, hist = fresh () in
+          ret (Some (value, hist))
+        else ret None
+
+
+  (* Set or drop a field of an iterator. A field the iterator does not get is overwritten when a
+     former value may be left there: one of this procedure, or one of the caller when the iterator
+     is not a local of this procedure, e.g. the target of a reference. *)
+  let write_field_dsl it field value =
+    let open DSL.Syntax in
+    match value with
+    | Some value ->
+        write_field ~ref:it field value
+    | None ->
+        let* caller_visible =
+          exec_pure_operation (fun astate ->
+              not (AbductiveDomain.is_address_of_local astate (fst it)) )
+        in
+        let* former = field_dsl it field in
+        if caller_visible || Option.is_some former then
+          let* unknown =
+            if Fieldname.equal field position_field then int unknown_position else fresh ()
+          in
+          write_field ~ref:it field unknown
+        else ret ()
+
+
+  let write_dsl it ~position ~marker =
+    let open DSL.Syntax in
+    write_field_dsl it position_field position @@> write_field_dsl it end_marker_field marker
+
+
+  (* the target of a copy is where its source is, with its end marker *)
+  let copy_dsl ~src ~dst =
+    let open DSL.Syntax in
+    let* position = given_field_dsl src position_field in
+    let* marker = given_field_dsl src end_marker_field in
+    write_dsl dst ~position ~marker
+
+
+  (* The end marker is a cell holding the proof, the value a dereference checks. The copies of an
+     iterator share the cell, so that withdrawing the proof through one of them withdraws it for
+     all, also for the caller's iterator a callee was given a copy of. *)
+  let proof_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_end_proof"
+
+  let new_marker_dsl hist =
+    let open DSL.Syntax in
+    let* {path; location} = get_data in
+    exec_operation (fun astate ->
+        let cell = AbstractValue.mk_fresh () in
+        let proof = AbstractValue.mk_fresh () in
+        let astate =
+          AddressAttributes.mark_as_end_of_collection proof astate
+          |> Memory.add_edge path (cell, hist) (FieldAccess proof_field) (proof, hist) location
+        in
+        ((cell, hist), astate) )
+
+
+  (* the proof of the marker of [it], with the history of the marker *)
+  let proof_dsl it =
+    let open DSL.Syntax in
+    let* marker = field_dsl it end_marker_field in
+    match marker with
+    | None ->
+        ret None
+    | Some ((_, marker_hist) as marker) ->
+        let* proof = field_dsl marker proof_field in
+        ret (Option.map proof ~f:(fun (proof, _) -> (proof, marker_hist)))
+
+
+  (* An iterator compared with one of unknown position may be at that one's position, so that a
+     path through the comparison may be one the program cannot take: its end marker no longer
+     proves a dereference wrong. *)
+  let forget_marker_dsl it =
+    let open DSL.Syntax in
+    let* marker = given_field_dsl it end_marker_field in
+    match marker with
+    | None ->
+        ret ()
+    | Some marker ->
+        let* {path; location} = get_data in
+        let* no_proof = fresh () in
+        exec_command (Memory.add_edge path marker (FieldAccess proof_field) no_proof location)
+end
+
 let free deleted_access : model = Basic.free_or_delete `Free CFree deleted_access
 
 (* [+pred] alone is [name_cons_f empty]: the predicate is asked about the LAST name component and
@@ -602,8 +734,27 @@ include struct
             List.filter fields ~f:(fun ({name= field} : Struct.field) ->
                 not (Fieldname.is_internal field || Fieldname.is_capture_field_in_closure field) )
           in
-          visit (Some name) ~write:(fun visited ->
-              list_fold fields ~init:visited ~f:overwrite_field ) )
+          let value_iterator = ValueIteratorPosition.is_value_iterator_name name in
+          let* visited =
+            visit (Some name) ~write:(fun visited ->
+                (* the model's facts about an iterator are written below, not as unknown cells *)
+                let visited =
+                  if value_iterator then
+                    Visited.add (addr, Some PulseOperations.pulse_model_type) visited
+                  else visited
+                in
+                list_fold fields ~init:visited ~f:overwrite_field )
+          in
+          (* the facts follow the bytes: those of the source, or none, also for the caller's
+             iterator behind a reference that keeps them where this procedure has no edge *)
+          ( if value_iterator then
+              match src with
+              | Some src ->
+                  ValueIteratorPosition.copy_dsl ~src ~dst:dest
+              | None ->
+                  ValueIteratorPosition.write_dsl dest ~position:None ~marker:None
+            else ret () )
+          @@> ret visited )
     | Tarray _ | Tvoid | Tfun _ | TVar _ ->
         overwrite_contents ?must_be_valid_reason dest @@> ret visited
 
