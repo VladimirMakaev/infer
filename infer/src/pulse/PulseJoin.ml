@@ -226,6 +226,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | HackConstinitCalled
   | Initialized
   | JavaResourceReleased
+  | JavaResourceFinished _
+  | JavaResourceCloseThrew
   (* could move these two to the "keep if one sided" case if this creates too many FPs *)
   | ReturnedFromUnknown _
   | FileDescriptorOwnershipTransferred _
@@ -298,9 +300,12 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | InReportedRetainCycle, InReportedRetainCycle
   | Initialized, Initialized
   | JavaResourceReleased, JavaResourceReleased
+  | JavaResourceCloseThrew, JavaResourceCloseThrew
   | StdMoved, StdMoved
   | StdVectorReserve, StdVectorReserve ->
       Some attr1
+  | JavaResourceFinished {in_callee= in_callee1}, JavaResourceFinished {in_callee= in_callee2} ->
+      Some (JavaResourceFinished {in_callee= in_callee1 || in_callee2})
   | Attribute.StdVectorCapacity capacity1, Attribute.StdVectorCapacity capacity2 ->
       let capacity =
         Option.both capacity1 capacity2

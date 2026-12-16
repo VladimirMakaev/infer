@@ -354,6 +354,17 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | JavaResourceFinished of {in_callee: bool}
+      (* The Java resource itself was released by [finish()], but not the resources it
+         delegates to, unlike [JavaResourceReleased] ([close()]). A summary has to keep the
+         two apart: the caller replays a release on everything the resource delegates to, a
+         finish on the resource alone. [in_callee]: the finish happened in a callee whose summary
+         was applied, so a [close()] that throws later releases everything below it as before.
+         Post-only; appended to preserve ranks. *)
+    | JavaResourceCloseThrew
+      (* A [close()] of this Java resource threw. A caller applying the summary then keeps
+         open what a finished writer below it wraps, as the [close()] model does on its own
+         exceptional outcome. Post-only, payload-free; appended to preserve ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -403,6 +414,10 @@ module Attribute = struct
   let invalid_rank = Variants.invalid.rank
 
   let java_resource_released_rank = Variants.javaresourcereleased.rank
+
+  let java_resource_finished_rank = Variants.javaresourcefinished.rank
+
+  let java_resource_close_threw_rank = Variants.javaresourceclosethrew.rank
 
   let derived_from_rank = Variants.derivedfrom.rank
 
@@ -543,6 +558,10 @@ module Attribute = struct
         F.fprintf f "MustNotBeTainted%a" (TaintSinkMap.pp ~pp_value:TaintSink.pp) sinks
     | JavaResourceReleased ->
         F.pp_print_string f "Released"
+    | JavaResourceFinished {in_callee} ->
+        F.fprintf f "Finished%s" (if in_callee then "(in callee)" else "")
+    | JavaResourceCloseThrew ->
+        F.pp_print_string f "CloseThrew"
     | CSharpResourceReleased ->
         F.pp_print_string f "Released"
     | AwaitedAwaitable ->
@@ -627,6 +646,8 @@ module Attribute = struct
     | InReportedRetainCycle
     | Initialized
     | JavaResourceReleased
+    | JavaResourceFinished _
+    | JavaResourceCloseThrew
     | LastLookup _
     | LastLookupValue _
     | CSharpResourceReleased
@@ -687,6 +708,8 @@ module Attribute = struct
     | Initialized
     | Invalid _
     | JavaResourceReleased
+    | JavaResourceFinished _
+    | JavaResourceCloseThrew
     | LastLookup _
     | LastLookupValue _
     | CSharpResourceReleased
@@ -742,6 +765,8 @@ module Attribute = struct
     | Initialized
     | Invalid _
     | JavaResourceReleased
+    | JavaResourceFinished _
+    | JavaResourceCloseThrew
     | LastLookup _
     | LastLookupValue _
     | CSharpResourceReleased
@@ -869,6 +894,9 @@ module Attribute = struct
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
+    | JavaResourceFinished _ ->
+        (* the caller sees the finish through this callee *)
+        JavaResourceFinished {in_callee= true}
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
       | AbsentFromContainer
@@ -887,6 +915,7 @@ module Attribute = struct
       | HackConstinitCalled
       | Initialized
       | JavaResourceReleased
+      | JavaResourceCloseThrew
       | LastLookup _
       | MustBeAwaited
       | StaticType _
@@ -1014,6 +1043,8 @@ module Attribute = struct
       | Initialized
       | Invalid _
       | JavaResourceReleased
+      | JavaResourceFinished _
+      | JavaResourceCloseThrew
       | LastLookup _
       | LastLookupValue _
       | MustBeAwaited
@@ -1205,6 +1236,16 @@ module Attributes = struct
 
   let is_java_resource_released = mem_by_rank Attribute.java_resource_released_rank
 
+  let is_java_resource_finished = mem_by_rank Attribute.java_resource_finished_rank
+
+  let is_java_resource_finished_here attrs =
+    get_by_rank Attribute.java_resource_finished_rank attrs
+      ~dest:(function[@warning "-partial-match"] JavaResourceFinished {in_callee} -> in_callee )
+    |> Option.exists ~f:not
+
+
+  let is_java_resource_close_threw = mem_by_rank Attribute.java_resource_close_threw_rank
+
   let is_cpp_lifetime_begun = mem_by_rank Attribute.cpp_lifetime_begun_rank
 
   let is_awaited_awaitable = mem_by_rank Attribute.awaited_awaitable_rank
@@ -1336,6 +1377,7 @@ module Attributes = struct
     || mem_by_rank Attribute.unknown_effect_rank attrs
     || mem_by_rank Attribute.contents_overwritten_rank attrs
     || mem_by_rank Attribute.java_resource_released_rank attrs
+    || mem_by_rank Attribute.java_resource_finished_rank attrs
     || mem_by_rank Attribute.awaited_awaitable_rank attrs
     || mem_by_rank Attribute.hack_builder_rank attrs
     || mem_by_rank Attribute.csharp_resource_released_rank attrs
@@ -1424,6 +1466,7 @@ module Attributes = struct
         let invalidation = get_invalid attributes in
         let is_released =
           is_java_resource_released attributes
+          || is_java_resource_finished attributes
           || is_csharp_resource_released attributes
           || is_awaited_awaitable attributes
           || is_hack_builder_discardable

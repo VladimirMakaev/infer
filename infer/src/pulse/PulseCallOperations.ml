@@ -763,6 +763,50 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
   visit class_name ~src ~dst astate
 
 
+(* whether [this] is released in [summary], a disjunct of a [close()] summary *)
+let summary_releases_this (summary : AbductiveDomain.Summary.t) =
+  let canon v = AbductiveDomain.CanonValue.canon (summary :> AbductiveDomain.t) v in
+  let pre = AbductiveDomain.Summary.get_pre summary in
+  let post = AbductiveDomain.Summary.get_post summary in
+  BaseStack.fold
+    (fun var origin found -> if Var.is_this var then Some (ValueOrigin.value origin) else found)
+    pre.BaseDomain.stack None
+  |> Option.bind ~f:(fun this_addr ->
+      BaseMemory.find_edge_opt (canon this_addr) Dereference pre.BaseDomain.heap )
+  |> Option.exists ~f:(fun (this_obj, _) ->
+      BaseAddressAttributes.is_java_resource_released (canon this_obj) post.BaseDomain.attrs )
+
+
+let java_delegate_close_may_fail
+    ({InterproceduralAnalysis.tenv; analyze_dependency} : PulseSummary.t InterproceduralAnalysis.t)
+    astate delegate =
+  let is_defined_close name =
+    String.equal (Procname.get_method name) "close"
+    && List.is_empty (Procname.get_parameters name)
+    && IRAttributes.load name |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_defined)
+  in
+  match AddressAttributes.get_allocation_attr delegate astate with
+  | Some (Attribute.JavaResource class_name, _) -> (
+      let close =
+        Tenv.find_map_supers tenv (Typ.JavaClass class_name) ~f:(fun _ struct_opt ->
+            Option.bind struct_opt ~f:(fun {Struct.methods} ->
+                List.find_map methods ~f:(fun method_ ->
+                    let name = Struct.name_of_tenv_method method_ in
+                    Option.some_if (is_defined_close name) name ) ) )
+      in
+      match Option.map close ~f:(fun close -> analyze_dependency close) with
+      | Some (Ok {PulseSummary.main= {pre_post_list}}) ->
+          List.exists pre_post_list ~f:(function
+            | ExecutionDomain.ExceptionRaised summary ->
+                not (summary_releases_this summary)
+            | ContinueProgram _ | Stopped _ ->
+                false )
+      | Some (Error _) | None ->
+          false )
+  | _ ->
+      false
+
+
 let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
     ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
@@ -846,8 +890,10 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       bind_variadic_actuals path call_loc (Some callee_proc_name) ~formals ~actuals astate
     in
     let sat_unsat, contradiction =
-      PulseInterproc.apply_summary analysis_data path ~callee_proc_name call_loc ~callee_summary
-        ~source_actuals ~captured_formals ~captured_actuals ~formals
+      PulseInterproc.apply_summary
+        ~java_delegate_close_may_fail:(java_delegate_close_may_fail analysis_data)
+        analysis_data path ~callee_proc_name call_loc ~callee_summary ~source_actuals
+        ~captured_formals ~captured_actuals ~formals
         ~actuals:(trim_actuals_if_var_arg (Some callee_proc_name) ~actuals ~formals)
         astate
     in

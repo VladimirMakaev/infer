@@ -1074,7 +1074,7 @@ let is_allocated addr astate = AddressAttributes.get_allocation_attr addr astate
 
 let get_unawaited_awaitable addr astate = AddressAttributes.get_unawaited_awaitable addr astate
 
-let java_resource_release ~recursive address astate =
+let java_resource_release_aux ?keep_below_finished ~recursive address astate =
   let if_valid_access_then_eval addr access astate =
     Option.map (Memory.find_edge_opt addr access astate) ~f:fst
   in
@@ -1083,20 +1083,62 @@ let java_resource_release ~recursive address astate =
     let* field_addr = if_valid_access_then_eval obj (FieldAccess field) astate in
     if_valid_access_then_eval field_addr Dereference astate
   in
-  let rec loop seen obj astate =
+  let is_finished_here obj =
+    AddressAttributes.find_opt `Post obj astate
+    |> Option.exists ~f:Attributes.is_java_resource_finished_here
+  in
+  let rec loop seen ~below_finished obj astate =
     if AbstractValue.Set.mem obj seen || AddressAttributes.is_java_resource_released obj astate then
       astate
     else
+      let below_finished =
+        below_finished || (Option.is_some keep_below_finished && is_finished_here obj)
+      in
       let astate = AddressAttributes.java_resource_release obj astate in
-      match if_valid_field_then_load obj ModeledField.delegated_release astate with
-      | Some delegation ->
-          (* beware: if the field is not valid, a regular call to Java.load_field will generate a
-             fresh abstract value and we will loop forever, even if we use the [seen] set *)
-          if recursive then loop (AbstractValue.Set.add obj seen) delegation astate else astate
-      | None ->
-          astate
+      if not recursive then astate
+      else
+        let keep delegation =
+          below_finished && Option.exists keep_below_finished ~f:(fun keep -> keep delegation)
+        in
+        match if_valid_field_then_load obj ModeledField.delegated_release astate with
+        | Some delegation when not (keep delegation) ->
+            (* beware: if the field is not valid, a regular call to Java.load_field will generate a
+               fresh abstract value and we will loop forever, even if we use the [seen] set *)
+            loop (AbstractValue.Set.add obj seen) ~below_finished delegation astate
+        | Some _ | None ->
+            astate
   in
-  loop AbstractValue.Set.empty address astate
+  loop AbstractValue.Set.empty ~below_finished:false address astate
+
+
+let java_resource_release ~recursive address astate =
+  java_resource_release_aux ~recursive address astate
+
+
+let java_resource_finish address astate =
+  if AddressAttributes.is_java_resource_released address astate then astate
+  else AddressAttributes.add_one address (Attribute.JavaResourceFinished {in_callee= false}) astate
+
+
+let java_resource_release_after_close_threw ~delegate_close_may_fail address astate =
+  (* below a writer finished here, [close()] has nothing left to do but close the streams it
+     wraps, so an exception thrown through it comes from one of them *)
+  let keep_below_finished = delegate_close_may_fail astate in
+  java_resource_release_aux ~keep_below_finished ~recursive:true address astate
+
+
+let java_resource_close ~delegate_close_may_fail address astate =
+  let kept_any = ref false in
+  let delegate_close_may_fail astate delegate =
+    let keep = delegate_close_may_fail astate delegate in
+    if keep then kept_any := true ;
+    keep
+  in
+  let threw = java_resource_release_after_close_threw ~delegate_close_may_fail address astate in
+  let returned =
+    if !kept_any then java_resource_release ~recursive:true address astate else threw
+  in
+  (returned, AddressAttributes.add_one address Attribute.JavaResourceCloseThrew threw)
 
 
 let csharp_resource_release ~recursive address astate =

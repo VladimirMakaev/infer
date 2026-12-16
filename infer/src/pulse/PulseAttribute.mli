@@ -260,6 +260,17 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | JavaResourceFinished of {in_callee: bool}
+      (** the Java resource itself was released by [finish()], but not the resources it delegates
+          to, unlike [JavaResourceReleased] ([close()]). Kept apart in summaries: a caller replays a
+          release on everything the resource delegates to, a finish on the resource alone.
+          [in_callee]: the finish happened in a callee whose summary was applied, so a [close()]
+          that throws later releases everything below it as before. Post-only; appended to preserve
+          existing ranks. *)
+  | JavaResourceCloseThrew
+      (** a [close()] of this Java resource threw. A caller applying the summary keeps open what a
+          finished writer below it wraps, as the [close()] model does on its own exceptional
+          outcome. Post-only, payload-free; appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -313,6 +324,13 @@ module Attributes : sig
   val get_static_type : t -> Typ.Name.t option
 
   val is_java_resource_released : t -> bool
+
+  val is_java_resource_finished : t -> bool
+
+  val is_java_resource_finished_here : t -> bool
+  (** finished in this procedure, not in a callee *)
+
+  val is_java_resource_close_threw : t -> bool
 
   val is_cpp_lifetime_begun : t -> bool
 

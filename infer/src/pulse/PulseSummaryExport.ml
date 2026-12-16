@@ -1753,6 +1753,8 @@ let caller_effect_omitted (a : Attribute.t) =
   | MustBeValid _
   | MustNotBeTainted _
   | JavaResourceReleased
+  | JavaResourceFinished _
+  | JavaResourceCloseThrew
   | CSharpResourceReleased
   | AwaitedAwaitable
   | PropagateTaintFrom _

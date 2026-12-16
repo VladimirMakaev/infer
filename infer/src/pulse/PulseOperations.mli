@@ -337,6 +337,22 @@ val java_resource_release : recursive:bool -> AbstractValue.t -> t -> t
 (** releases the resource of the argument, and recursively calls itself on the delegated resource if
     [recursive==true] *)
 
+val java_resource_finish : AbstractValue.t -> t -> t
+(** marks the resource of the argument [JavaResourceFinished], as [finish()] does: it no longer
+    leaks, but the resources it delegates to stay allocated until it is closed, also in a caller
+    applying the summary *)
+
+val java_resource_release_after_close_threw :
+  delegate_close_may_fail:(t -> AbstractValue.t -> bool) -> AbstractValue.t -> t -> t
+(** [java_resource_release ~recursive:true] after a [close()] that threw: below a resource finished
+    in this procedure (not in a callee), a delegate satisfying [delegate_close_may_fail] is left
+    allocated, with everything it delegates to *)
+
+val java_resource_close :
+  delegate_close_may_fail:(t -> AbstractValue.t -> bool) -> AbstractValue.t -> t -> t * t
+(** the states after a [close()] call returned and after it threw, the latter as
+    [java_resource_release_after_close_threw], with the resource marked [JavaResourceCloseThrew] *)
+
 val csharp_resource_release : recursive:bool -> AbstractValue.t -> t -> t
 (** releases the resource of the argument, and recursively calls itself on the delegated resource if
     [recursive==true] *)

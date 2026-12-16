@@ -55,7 +55,8 @@ val merge_contradictions : contradiction option -> contradiction option -> contr
     a single one, using this [merge_contradictions] function. *)
 
 val apply_summary :
-     _ InterproceduralAnalysis.t
+     ?java_delegate_close_may_fail:(AbductiveDomain.t -> AbstractValue.t -> bool)
+  -> _ InterproceduralAnalysis.t
   -> PathContext.t
   -> callee_proc_name:Procname.t
   -> Location.t
@@ -79,4 +80,7 @@ val apply_summary :
     - otherwise, there can be an error detected
     - otherwise, the result is a new abstract state, an optional return value, and a substitution
       [callee_abstract_value -> caller_abstract_value] mapping callee's abstract values to what they
-      became in the new (caller) state *)
+      became in the new (caller) state
+
+    [java_delegate_close_may_fail] says which streams a Java resource closed by the callee through a
+    [close()] that threw may still hold open, as in {!PulseOperations.java_resource_close}. *)

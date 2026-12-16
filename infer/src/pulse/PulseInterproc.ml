@@ -897,7 +897,8 @@ let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attr
   ({call_state with subst= !subst_ref}, attrs)
 
 
-let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_state =
+let add_attributes ?java_delegate_close_may_fail pre_or_post {PathContext.timestamp}
+    callee_attributes call_state =
   let add_for_address callee_attrs (addr_caller, caller_history) call_state =
     let call_state, attrs_caller =
       caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs
@@ -905,8 +906,14 @@ let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_st
     let astate = call_state.astate in
     let astate =
       match pre_or_post with
-      | `Post when Attributes.is_java_resource_released attrs_caller ->
-          PulseOperations.java_resource_release ~recursive:true addr_caller astate
+      | `Post when Attributes.is_java_resource_released attrs_caller -> (
+        match java_delegate_close_may_fail with
+        | Some delegate_close_may_fail when Attributes.is_java_resource_close_threw attrs_caller ->
+            (* the callee went on past a [close()] that threw *)
+            PulseOperations.java_resource_release_after_close_threw ~delegate_close_may_fail
+              addr_caller astate
+        | Some _ | None ->
+            PulseOperations.java_resource_release ~recursive:true addr_caller astate )
       | `Post when Attributes.is_csharp_resource_released attrs_caller ->
           PulseOperations.csharp_resource_release ~recursive:true addr_caller astate
       | `Post
@@ -1469,13 +1476,14 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
-let apply_post analysis_data path call_state =
+let apply_post ?java_delegate_close_may_fail analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
   let r =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
-    >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
+    >>| add_attributes ?java_delegate_close_may_fail `Post path
+          (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
@@ -1714,8 +1722,9 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
    - for each actual, write the post for that actual
 
    - if aliasing is introduced at any time then give up *)
-let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
-    ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
+let apply_summary ?java_delegate_close_may_fail analysis_data path ~callee_proc_name call_location
+    ~callee_summary ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals
+    ~actuals astate =
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
     let empty_call_state =
@@ -1795,7 +1804,9 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
           (* reset [visited] *)
           let call_state = {call_state with astate; visited= AddressSet.empty} in
           (* apply the postcondition *)
-          let* call_state, return_caller = apply_post analysis_data path call_state in
+          let* call_state, return_caller =
+            apply_post ?java_delegate_close_may_fail analysis_data path call_state
+          in
           let astate =
             if Topl.is_active () then
               (* normalize the substitution so TOPL has accurate information; we could also modify

@@ -656,14 +656,20 @@ module Resource = struct
 
 
   let release this : model_no_non_disj =
-   fun model_data astate ->
-    PulseOperations.java_resource_release ~recursive:true (fst this) astate
-    |> use ~exn_class_name:"java.io.IOException" model_data
+   fun ({analysis_data} as model_data) astate ->
+    let returned, threw =
+      PulseOperations.java_resource_close
+        ~delegate_close_may_fail:(PulseCallOperations.java_delegate_close_may_fail analysis_data)
+        (fst this) astate
+    in
+    Ok (ContinueProgram returned)
+    :: call_may_throw_exception (JavaClassName.from_string "java.io.IOException") model_data threw
 
 
-  let release_this_only this : model_no_non_disj =
+  (* [finish()] completes a writer without closing the stream it wraps *)
+  let finish this : model_no_non_disj =
    fun model_data astate ->
-    PulseOperations.java_resource_release ~recursive:false (fst this) astate
+    PulseOperations.java_resource_finish (fst this) astate
     |> use ~exn_class_name:"java.io.IOException" model_data
 
 
@@ -1587,7 +1593,7 @@ let matchers : matcher list =
   ; +map_context_tenv (PatternMatch.Java.implements "com.google.common.io.Closeables")
     &:: "closeQuietly" <>$ capt_arg_payload $+...$--> Resource.release |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements "java.util.zip.DeflaterOutputStream")
-    &:: "finish" <>$ capt_arg_payload $+...$--> Resource.release_this_only |> with_non_disj
+    &:: "finish" <>$ capt_arg_payload $+...$--> Resource.finish |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements_lang "Object")
     &:: "clone" $ capt_arg_payload $--> Object.clone |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements_lang "System")

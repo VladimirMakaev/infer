@@ -19,6 +19,12 @@ val fnptr_model_log_message : Procname.t -> string
 val log_fnptr_model : Location.t -> Procname.t -> unit
 (** Uses the existing full/sampled unknown-call log settings; formatting is lazy when disabled. *)
 
+val java_delegate_close_may_fail :
+  PulseSummary.t InterproceduralAnalysis.t -> AbductiveDomain.t -> AbstractValue.t -> bool
+(** Whether the [close()] that the Java resource [delegate] runs may throw without releasing it, as
+    its summary says: [close() { throw e; }] may, [close() { super.close(); }] may not. The
+    library's streams have no summary and release their handle before they throw. *)
+
 val call :
      ?disjunct_limit:int
   -> PulseSummary.t InterproceduralAnalysis.t
