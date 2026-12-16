@@ -957,11 +957,68 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
     || List.exists (Procdesc.get_formals proc_desc) ~f:(fun (name, typ, _) ->
         Mangled.equal name (Pvar.get_name pvar) && is_volatile typ )
   in
+  let iter_instrs_with_live_vars ~f =
+    Container.iter cfg ~fold:CFG.fold_nodes ~f:(fun node ->
+        let passed_by_ref_vars =
+          match
+            PassedByRefAnalyzer.extract_post (alias_node_id node) passed_by_ref_invariant_map
+          with
+          | Some ((_, passed_by_ref), _) ->
+              passed_by_ref
+          | None ->
+              VarSet.empty
+        in
+        let node_id = CFG.Node.id node in
+        Instrs.iter (CFG.instrs node) ~f:(fun instr ->
+            match CheckerAnalyzer.extract_pre node_id invariant_map with
+            | Some live_vars ->
+                f live_vars passed_by_ref_vars instr
+            | None ->
+                () ) )
+  in
+  (* Clang instantiates every element of a fold expression from the same pattern, so a write in
+     the pattern becomes several writes at one source location: in [(consume(cells[i++]) && ...)]
+     each increment but the last is read by the next element. The write in the source is live if
+     one of them is, so a dead one is not reported there. Locations without a known line and
+     column are never considered the same, and neither are locations in a macro expansion: they
+     have the line and column of the expansion, so two writes in the macro body would be one. *)
+  let live_writes =
+    lazy
+      (let live_writes = ref [] in
+       iter_instrs_with_live_vars ~f:(fun live_vars passed_by_ref_vars (instr : Sil.instr) ->
+           let written_pvar_loc =
+             match instr with
+             | Store {e1= Lvar pvar; loc} ->
+                 Some (pvar, loc)
+             | Call (_, e_fun, (arg, _) :: _, loc, _) -> (
+               match (Exp.ignore_cast e_fun, Exp.ignore_cast arg) with
+               | Exp.Const (Cfun (Procname.ObjC_Cpp _ as pname)), Exp.Lvar pvar
+                 when Procname.is_constructor pname ->
+                   Some (pvar, loc)
+               | _ ->
+                   None )
+             | _ ->
+                 None
+           in
+           Option.iter written_pvar_loc ~f:(fun (pvar, loc) ->
+               let var = Var.of_pvar pvar in
+               if ExtendedDomain.mem var live_vars || VarSet.mem var passed_by_ref_vars then
+                 live_writes := (pvar, loc) :: !live_writes ) ) ;
+       !live_writes )
+  in
+  let has_live_write_at pvar (loc : Location.t) =
+    loc.line >= 0 && loc.col >= 0 && Option.is_none loc.macro_file_opt
+    && List.exists (Lazy.force live_writes) ~f:(fun (pvar', loc') ->
+        Pvar.equal pvar pvar' && Location.equal loc loc' )
+  in
   let log_report pvar typ loc =
-    let message = F.asprintf "The value written to `%a` is never used" Pvar.pp_value pvar in
-    let trace_message = F.asprintf "Write of unused value (type `%a`)" (Typ.pp_full Pp.text) typ in
-    let ltr = [Errlog.make_trace_element 0 loc trace_message []] in
-    Reporting.log_issue proc_desc err_log ~loc ~ltr Liveness IssueType.dead_store message
+    if not (has_live_write_at pvar loc) then
+      let message = F.asprintf "The value written to `%a` is never used" Pvar.pp_value pvar in
+      let trace_message =
+        F.asprintf "Write of unused value (type `%a`)" (Typ.pp_full Pp.text) typ
+      in
+      let ltr = [Errlog.make_trace_element 0 loc trace_message []] in
+      Reporting.log_issue proc_desc err_log ~loc ~ltr Liveness IssueType.dead_store message
   in
   let report_dead_store live_vars passed_by_ref_vars = function
     | Sil.Store {e1= Lvar pvar; typ; e2= rhs_exp; loc}
@@ -984,20 +1041,4 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
     | _ ->
         ()
   in
-  let report_on_node node =
-    let passed_by_ref_vars =
-      match PassedByRefAnalyzer.extract_post (alias_node_id node) passed_by_ref_invariant_map with
-      | Some ((_, passed_by_ref), _) ->
-          passed_by_ref
-      | None ->
-          VarSet.empty
-    in
-    let node_id = CFG.Node.id node in
-    Instrs.iter (CFG.instrs node) ~f:(fun instr ->
-        match CheckerAnalyzer.extract_pre node_id invariant_map with
-        | Some live_vars ->
-            report_dead_store live_vars passed_by_ref_vars instr
-        | None ->
-            () )
-  in
-  Container.iter cfg ~fold:CFG.fold_nodes ~f:report_on_node
+  iter_instrs_with_live_vars ~f:report_dead_store
