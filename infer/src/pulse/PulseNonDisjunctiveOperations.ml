@@ -460,12 +460,56 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
       false
 
 
+(** Whether assigning an object of class [name] to itself is known to copy nothing: a [shared_ptr]
+    only takes one more reference to the object it already owns, and the assignment operator the
+    compiler writes assigns member by member, so it copies nothing when no member does; a scalar
+    member is only copied onto itself. Any other assignment operator may copy before it notices the
+    two objects are one, so it is not trusted. *)
+let rec self_assignment_copies_nothing tenv ~depth name =
+  Typ.is_shared_pointer (Typ.mk_struct name)
+  || depth > 0
+     &&
+     match Tenv.lookup tenv name with
+     | Some {Struct.fields; supers; methods; dummy= false} ->
+         List.exists methods ~f:(fun ({name= pname} : Struct.tenv_method) ->
+             Option.exists (IRAttributes.load pname) ~f:(fun (attrs : ProcAttributes.t) ->
+                 attrs.is_cpp_copy_assignment && attrs.is_cpp_implicit ) )
+         && List.for_all supers ~f:(self_assignment_copies_nothing tenv ~depth:(depth - 1))
+         && List.for_all fields ~f:(fun ({typ} : Struct.field) ->
+             match typ.Typ.desc with
+             | Tint _ | Tfloat _ | Tptr _ ->
+                 true
+             | Tstruct name ->
+                 self_assignment_copies_nothing tenv ~depth:(depth - 1) name
+             | _ ->
+                 false )
+     | _ ->
+         false
+
+
+(** the copy assignment [pname] copies an object onto itself, which copies nothing; [eval_copy]
+    gives the address copied into, only evaluated when the rest holds *)
+let is_copy_onto_its_source tenv pname ~(from : Attribute.CopyOrigin.t) ~eval_copy
+    source_addr_typ_opt =
+  ( match from with
+    | CopyAssignment _ ->
+        true
+    | CopyCtor | CopyToOptional | CopyInGetDefault ->
+        false )
+  && Option.exists source_addr_typ_opt ~f:(fun (source_addr, _, _) ->
+      Option.exists (Procname.get_class_type_name pname) ~f:(fun name ->
+          self_assignment_copies_nothing tenv ~depth:3 name )
+      && Option.exists (eval_copy ()) ~f:(fun (astate, copy_addr) ->
+          AbductiveDomain.is_known_equal astate copy_addr source_addr ) )
+
+
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
+    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location pname from args
     ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
-  | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
+  | (((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)) as copy_exp), copy_type)
+    :: ((_, source_typ) :: _ as rest_args)
     when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
@@ -479,6 +523,14 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
              (is_unmovable_copy_into_conditional_result ~is_captured_by_ref
                 ~is_reached_through_pointer tenv proc_desc node from source_typ source_addr_typ_opt
                 proc_lvalue_ref_parameters ~astates_before ) )
+          ()
+      in
+      let* () =
+        Option.some_if
+          (not
+             (is_copy_onto_its_source tenv pname ~from
+                ~eval_copy:(fun () -> try_eval path location copy_exp astate)
+                source_addr_typ_opt ) )
           ()
       in
       let copy_into_source_opt : (Attribute.CopiedInto.t * DecompilerExpr.source_expr option) option
@@ -564,9 +616,12 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
             get_copied_and_source path rest_args node location from astate
           in
           if
-            is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
-              ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
-              proc_lvalue_ref_parameters ~astates_before
+            is_copy_onto_its_source tenv pname ~from
+              ~eval_copy:(fun () -> Some (astate, copy_addr))
+              source_addr_typ_opt
+            || is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
+                 ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
+                 proc_lvalue_ref_parameters ~astates_before
             || Typ.is_pointer_to_const source_typ
                && is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
                     ~is_reached_through_pointer ~is_intermediate:true source_addr_typ_opt ~from
@@ -726,8 +781,8 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
           |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
         in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location pname
+          from args ~astates_before default
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )

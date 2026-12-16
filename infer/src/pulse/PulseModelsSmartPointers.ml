@@ -753,49 +753,6 @@ module SharedPtr = struct
     else copy_untracked_constructor this other ~desc model_data astate
 
 
-  (* Assigning an object to itself has no effect, so the assignment models explore a disjunct where
-     the two objects are the same one. That abduction is worth making when the two addresses are
-     alike: both opaque, or both computed, as two elements of one buffer are, where the caller may
-     well supply the same index. It is not worth making when exactly one of them has been computed,
-     e.g. an element reached by pointer arithmetic against an argument that is the address of a
-     temporary: there the equality does not relate two unknown objects, it pins the temporary onto
-     that computation, and the caller adopts a fact that cannot hold. Pulse does not refute it
-     either, since it only rules out such aliasing when the memory-graph walk finds it, not when
-     the callee's arithmetic forces it. *)
-  let may_be_self_assignment astate this other =
-    AbductiveDomain.is_known_equal astate this other
-    || (not (AbductiveDomain.cannot_be_equal_to_local_address astate this other))
-       && not
-            (Bool.( <> )
-               (PulseArithmetic.occurs_in_linear_equation_rhs astate this)
-               (PulseArithmetic.occurs_in_linear_equation_rhs astate other) )
-
-
-  let copy_assignment (FuncArg.{arg_payload= this} as arg) other ~desc : model =
-   fun model_data astate non_disj ->
-    let ( let<**> ) x f = bind_sat_result non_disj x f in
-    let op1 = Formula.AbstractValueOperand (fst this) in
-    let op2 = Formula.AbstractValueOperand (fst other) in
-    let astate_equals =
-      (* self-assignment *)
-      if not (may_be_self_assignment astate (fst this) (fst other)) then []
-      else
-        PulseArithmetic.and_equal op1 op2 astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
-    in
-    let<**> astate_not_equals = PulseArithmetic.and_not_equal op1 op2 astate in
-    let astate_not_equals, non_disj = destructor arg ~desc model_data astate_not_equals non_disj in
-    let astate_not_equals =
-      List.concat_map astate_not_equals ~f:(fun exec_state_result ->
-          let<*> exec_state = exec_state_result in
-          match exec_state with
-          | ContinueProgram astate_not_equals ->
-              copy_constructor arg other ~desc model_data astate_not_equals
-          | _ ->
-              [Ok exec_state] )
-    in
-    (astate_equals @ astate_not_equals, non_disj)
-
-
   let move_constructor this other ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<*> astate, value = to_internal_value_deref path Read location other astate in
@@ -807,27 +764,172 @@ module SharedPtr = struct
     astate
 
 
-  let move_assignment (FuncArg.{arg_payload= this} as arg) other ~desc : model =
-   fun model_data astate non_disj ->
-    let ( let<**> ) x f = bind_sat_result non_disj x f in
-    let lhs = Formula.AbstractValueOperand (fst this) in
-    let rhs = Formula.AbstractValueOperand (fst other) in
-    let self =
-      if not (may_be_self_assignment astate (fst this) (fst other)) then []
+  (** The field or array access by which the heap reaches [address], and the address it is taken
+      from. Looks at the edges of the heap until it finds one, so it only runs once cheaper tests
+      have failed. A local variable is reached from the stack, never by such an access. *)
+  let find_access_to astate address =
+    if AbductiveDomain.is_address_of_local astate address then None
+    else
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      let address = get_repr address in
+      let exception Found of AbstractValue.t * Access.t in
+      try
+        UnsafeMemory.iter
+          (fun source edges ->
+            UnsafeMemory.Edges.iter edges ~f:(fun (access, (target, _)) ->
+                match (access : Access.t) with
+                | (ArrayAccess _ | FieldAccess _) when AbstractValue.equal (get_repr target) address
+                  ->
+                    raise_notrace (Found (get_repr source, access))
+                | ArrayAccess _ | FieldAccess _ | Dereference ->
+                    () ) )
+          (astate.AbductiveDomain.post :> BaseDomain.t).heap ;
+        None
+      with Found (source, access) -> Some (source, access)
+
+
+  (** [address] as an element of an array or a member of one, e.g. [b[i].p]: the array, the index,
+      and the members from the element to [address] *)
+  let find_array_element astate address =
+    let rec walk address members ~depth =
+      if depth <= 0 then None
       else
-        PulseArithmetic.and_equal lhs rhs astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
+        match find_access_to astate address with
+        | Some (array, ArrayAccess (_, index)) ->
+            Some (array, index, members)
+        | Some (obj, FieldAccess member) ->
+            walk obj (member :: members) ~depth:(depth - 1)
+        | Some (_, Dereference) | None ->
+            None
     in
-    let<**> astate = PulseArithmetic.and_not_equal lhs rhs astate in
-    let outcomes, non_disj = destructor arg ~desc model_data astate non_disj in
-    ( self
-      @ List.concat_map outcomes ~f:(fun result ->
-          let<*> state = result in
-          match state with
-          | ContinueProgram astate ->
-              move_constructor this other ~desc model_data astate
-          | _ ->
-              [Ok state] )
-    , non_disj )
+    walk address [] ~depth:4
+
+
+  (* The addresses that the caller may make one object without Pulse seeing it when it applies the
+     summary, so that a self-assignment is worth a case of its own, and what else is equal in that
+     case. Alias specialization does not follow array indices, so these are the same member of two
+     elements of one array, or of two arrays one of which is computed by pointer arithmetic, and
+     two addresses computed by pointer arithmetic, as elements of one buffer are. [`Values] are two
+     values that are equal then; [`Offsets] are two arrays and indices whose sums are, as in [b[i]]
+     and [(b + 1)[j]]. Other addresses do not need it: when a caller passes one object twice, the
+     callee is analysed again with the two aliased. *)
+  let self_assignment_equalities astate this other =
+    let is_computed = PulseArithmetic.occurs_in_linear_equation_rhs astate in
+    if AbductiveDomain.cannot_be_equal_to_local_address astate this other then None
+    else if is_computed this && is_computed other then Some []
+    else
+      let open IOption.Let_syntax in
+      let* array, index, members = find_array_element astate this in
+      let* array', index', members' = find_array_element astate other in
+      (* not the elements themselves: once both have members in the heap, Pulse holds them apart *)
+      if not (List.equal Fieldname.equal members members') then None
+      else if AbductiveDomain.is_known_equal astate array array' then Some [`Values (index, index')]
+      else if is_computed array || is_computed array' then
+        Some [`Offsets ((array, index), (array', index'))]
+      else None
+
+
+  (** [this = other] the way the library implements it, [shared_ptr(other).swap( *this)]: [take]
+      copies or moves [other] into a temporary, [this] and the temporary swap their contents, and
+      the temporary is destroyed with the old ones. So the destructor of the old object already sees
+      [this] holding the new one. When [this] and [other] are known to be one object nothing
+      happens. A case that assumes the two addresses equal is only made where Pulse could not see
+      that alias in a caller (see above): when they are members of two objects, as in the assignment
+      operator the compiler writes for a class holding a [shared_ptr], callers would apply that
+      equality to two different objects as one member. *)
+  let assign_through_temporary (FuncArg.{arg_payload= this} as arg) other ~take ~desc : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    let temporary = {arg with FuncArg.arg_payload= (AbstractValue.mk_fresh (), snd this)} in
+    (* the contents keep the histories they have, e.g. the ones [take] gave the new ones *)
+    let swap astate =
+      let temporary = temporary.FuncArg.arg_payload in
+      let* astate, new_value = to_internal_value_deref path Read location temporary astate in
+      let* astate, new_control = to_internal_count_deref path Read location temporary astate in
+      let* astate, old_value = to_internal_value_deref path Read location this astate in
+      let* astate, old_control = to_internal_count_deref path Read location this astate in
+      let write owner ~value ~control astate =
+        let* astate, value_cell = to_internal_value path Read location owner astate in
+        let* astate = PulseOperations.write_deref path location ~ref:value_cell ~obj:value astate in
+        let* astate, count_cell = to_internal_count path Read location owner astate in
+        PulseOperations.write_deref path location ~ref:count_cell ~obj:control astate
+      in
+      let* astate = write this ~value:new_value ~control:new_control astate in
+      write temporary ~value:old_value ~control:old_control astate
+    in
+    let swap_then_release astate non_disj =
+      bind_sat_result non_disj
+        (Sat (swap astate))
+        (fun astate -> destructor temporary ~desc model_data astate non_disj)
+    in
+    let assign astate non_disj =
+      take temporary model_data astate
+      |> List.fold ~init:([], non_disj) ~f:(fun (outcomes, non_disj) result ->
+          let more, non_disj =
+            match result with
+            | Ok (ContinueProgram astate) ->
+                swap_then_release astate non_disj
+            | Recoverable (ContinueProgram astate, errors) ->
+                let more, non_disj = swap_then_release astate non_disj in
+                (List.map more ~f:(PulseResult.append_errors errors), non_disj)
+            | _ ->
+                ([result], non_disj)
+          in
+          (outcomes @ more, non_disj) )
+    in
+    if AbductiveDomain.is_known_equal astate (fst this) (fst other) then
+      (* assigning an object to itself has no effect; going through a temporary would lose what
+         Pulse does not track, e.g. a control block that owns a null pointer *)
+      (Basic.ok_continue astate, non_disj)
+    else
+      match self_assignment_equalities astate (fst this) (fst other) with
+      | None ->
+          assign astate non_disj
+      | Some equalities ->
+          let operand value = Formula.AbstractValueOperand value in
+          let sum (array, index) astate =
+            PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) PlusPI (operand array)
+              (operand index) astate
+          in
+          let with_pairs =
+            List.fold equalities
+              ~init:(Sat (Ok (astate, [(fst this, fst other)])))
+              ~f:(fun result equality ->
+                result
+                >>== fun (astate, pairs) ->
+                match equality with
+                | `Values pair ->
+                    Sat (Ok (astate, pair :: pairs))
+                | `Offsets (offset, offset') ->
+                    sum offset astate
+                    >>== fun (astate, lhs) ->
+                    sum offset' astate
+                    >>== fun (astate, rhs) -> Sat (Ok (astate, (lhs, rhs) :: pairs)) )
+          in
+          bind_sat_result non_disj with_pairs (fun (astate, pairs) ->
+              let and_all op astate =
+                List.fold pairs ~init:(Sat (Ok astate)) ~f:(fun result (lhs, rhs) ->
+                    result >>== op (operand lhs) (operand rhs) )
+              in
+              (* assigning an object to itself has no effect *)
+              let self =
+                and_all PulseArithmetic.and_equal astate
+                >>|| ExecutionDomain.continue |> SatUnsat.to_list
+              in
+              let outcomes, non_disj =
+                bind_sat_result non_disj (and_all PulseArithmetic.and_not_equal astate)
+                  (fun astate -> assign astate non_disj )
+              in
+              (self @ outcomes, non_disj) )
+
+
+  let copy_assignment arg other ~desc : model =
+    assign_through_temporary arg other ~desc ~take:(fun temporary ->
+        copy_constructor temporary other ~desc )
+
+
+  let move_assignment arg other ~desc : model =
+    assign_through_temporary arg other ~desc ~take:(fun FuncArg.{arg_payload= temporary} ->
+        move_constructor temporary other ~desc )
 
 
   let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
@@ -939,16 +1041,37 @@ module SharedPtr = struct
     (astates, non_disj)
 
 
-  (** The constructor [make_shared] forwards its arguments to, found the same way
-      [Basic.call_constructor] finds it a moment later. Resolving it twice is deliberate: deciding
-      which parameters to copy needs the constructor's own formals, and the alternative is to make
-      every caller of [Basic.call_constructor] return them, which would reach [std::optional] too.
-      The second resolution is a type-environment lookup over one class's constructors. *)
-  let resolve_constructor tenv class_name actuals =
+  (** The constructor [make_shared] forwards its arguments to, given the types of the arguments and
+      whether each one is known to be null. The frontend gives [std::nullptr_t] the type [int],
+      which no pointer parameter binds, so a forwarded [nullptr] would find no constructor and the
+      object would never be built. As a last resort, then, a pointer parameter takes an [int]
+      argument known to be null: in a program that compiles, that argument is a [nullptr]. A
+      constructor taking an [int] there still comes first. *)
+  let resolve_constructor tenv class_name (actuals : (Typ.t * bool) list) =
     let candidates = Tenv.find_cpp_constructor tenv class_name in
-    List.find_map Typ.overloading_resolution ~f:(fun comparator ->
+    let binds_by_type comparator formal (actual, _) = comparator formal actual in
+    let binds_null (formal : Typ.t) ((actual : Typ.t), is_null) =
+      List.exists Typ.overloading_resolution ~f:(fun comparator -> comparator formal actual)
+      || is_null
+         && (match formal.desc with Tptr (_, Pk_pointer) -> true | _ -> false)
+         &&
+         match actual.desc with
+         | Tint IInt | Tptr ({desc= Tint IInt}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+             true
+         | _ ->
+             false
+    in
+    let levels =
+      List.map Typ.overloading_resolution ~f:binds_by_type
+      @ if List.exists actuals ~f:snd then [binds_null] else []
+    in
+    List.find_map levels ~f:(fun binds ->
         List.find candidates ~f:(fun proc ->
-            List.equal comparator (IRAttributes.load_formal_types proc) actuals ) )
+            match List.for_all2 (IRAttributes.load_formal_types proc) actuals ~f:binds with
+            | Ok binds_all ->
+                binds_all
+            | Unequal_lengths ->
+                false ) )
 
 
   (** A constructor parameter taken BY VALUE is copy-constructed from the lvalue [make_shared]
@@ -959,9 +1082,8 @@ module SharedPtr = struct
       rvalue references included, keep binding the caller's object, so a caller that really does
       write [std::move] still loses it. If the constructor cannot be resolved, nothing is copied and
       the behaviour is what it was. *)
-  let copy_by_value_parameters {analysis_data; callee_procname; path; location} class_name actuals
-      args astate =
-    match resolve_constructor analysis_data.tenv class_name actuals with
+  let copy_by_value_parameters {callee_procname; path; location} constructor args astate =
+    match constructor with
     | None ->
         Ok (astate, args)
     | Some constructor -> (
@@ -1079,11 +1201,19 @@ module SharedPtr = struct
               let args = List.map args ~f:(FuncArg.map_payload ~f:ValueOrigin.unknown) in
               (* create the list of types of the actual arguments of the constructor. Note that
                  these types are the formal arguments of make_shared *)
-              let actuals = typ :: actuals in
-              let<*> astate, args =
-                copy_by_value_parameters model_data class_name actuals args astate
+              let actuals =
+                (typ, false)
+                :: List.mapi actuals ~f:(fun index actual ->
+                    ( actual
+                    , Option.exists (List.nth args_without_this index)
+                        ~f:(fun FuncArg.{arg_payload= value, _} ->
+                          PulseArithmetic.is_known_zero astate value ) ) )
               in
-              Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+              let constructor =
+                resolve_constructor model_data.analysis_data.tenv class_name actuals
+              in
+              let<*> astate, args = copy_by_value_parameters model_data constructor args astate in
+              Basic.call_resolved_constructor constructor args fake_exp model_data astate non_disj
           | _ -> (
               L.d_printfln "std::make_shared called on non-class type, assuming primitive type" ;
               match args_without_this with

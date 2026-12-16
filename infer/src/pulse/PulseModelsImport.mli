@@ -184,6 +184,16 @@ module Basic : sig
     -> NonDisjDomain.t
     -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
 
+  val call_resolved_constructor :
+       Procname.t option
+    -> ValueOrigin.t FuncArg.t list
+    -> Exp.t
+    -> model_data
+    -> AbductiveDomain.t
+    -> NonDisjDomain.t
+    -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  (** as [call_constructor] once the caller has chosen the constructor, if any *)
+
   val assert_ : (AbstractValue.t * ValueHistory.t) FuncArg.t -> model_no_non_disj
 
   val unknown_call :
