@@ -1,0 +1,22 @@
+{
+  "pulse-taint-policies": [
+    { "short_description": "Untrusted data reaches a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted"],
+          "sink_kinds": ["MemoryApi"]
+        }
+      ]
+    }
+  ],
+  "pulse-taint-sources": [
+      {"procedure": "untrusted_pointer", "kinds": ["Untrusted"]}
+  ],
+  "pulse-taint-sinks": [
+      { "procedure": "free",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "consume",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]}
+  ]
+}

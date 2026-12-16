@@ -144,9 +144,14 @@ let taint_sanitizers path location tainted astate =
   L.with_indent "taint_sanitizers" ~f:aux
 
 
-let source_matches_sink_policy sink_kind {SinkPolicy.source_kinds= sink_sources} source_kind =
-  (* We should ignore flows between data-flow-only sources and data-flow-only sinks *)
-  (not (Kind.is_data_flow_only source_kind && Kind.is_data_flow_only sink_kind))
+let source_matches_sink_policy ~into_builtin sink_kind {SinkPolicy.source_kinds= sink_sources}
+    source_kind =
+  (* We should ignore flows between data-flow-only sources and data-flow-only sinks. Into one of
+     Infer's builtins (e.g. [malloc]), we report no data flow at all, i.e. no flow with a
+     data-flow-only end. *)
+  (not
+     ( if into_builtin then Kind.is_data_flow_only source_kind || Kind.is_data_flow_only sink_kind
+       else Kind.is_data_flow_only source_kind && Kind.is_data_flow_only sink_kind ) )
   && List.mem ~equal:Kind.equal sink_sources source_kind
 
 
@@ -196,7 +201,8 @@ type taint_policy_violation =
   ; report_as_category: string option }
 
 let check_source_against_sink_policy location ~source source_times intra_procedural_only hist
-    sanitizers ~sink sink_kind sink_policy =
+    sanitizers ~sink ~into_builtin sink_kind sink_policy =
+  let source_matches_sink_policy = source_matches_sink_policy ~into_builtin in
   let has_matching_taint_event_in_history source hist =
     (* TODO(izorin): tainting based on value histories doesn't work for function calls arguments yet *)
     if TaintItem.is_argument_origin source && not intra_procedural_only then true
@@ -256,6 +262,7 @@ let check_source_against_sink_policy location ~source source_times intra_procedu
 
 
 let check_policies ~sink ~source ~source_times ~intra_procedural_only ~hist ~sanitizers ~location =
+  let into_builtin = TaintItem.is_on_builtin sink.TaintItem.value_tuple in
   let check_against_sink acc sink_kind =
     match Hashtbl.find SinkPolicy.sink_policies sink_kind with
     | None ->
@@ -265,7 +272,7 @@ let check_policies ~sink ~source ~source_times ~intra_procedural_only ~hist ~san
     | Some policies ->
         let check_against_policy =
           check_source_against_sink_policy location ~source source_times intra_procedural_only hist
-            sanitizers ~sink sink_kind
+            sanitizers ~sink ~into_builtin sink_kind
         in
         let rev_matching_sources = List.rev_filter_map policies ~f:check_against_policy in
         List.rev_append rev_matching_sources acc
@@ -432,12 +439,16 @@ let check_flows_wrt_sink_ ?(policy_violations_to_report = (IInt.Set.empty, [])) 
         sources policy_violations_to_report
     , sanitizers )
   in
+  (* a sink on a builtin is checked at its call only: see [sink_to_check] *)
+  let record_sink = not (TaintItem.is_on_builtin sink_item.TaintItem.value_tuple) in
   L.with_indent "check flows wrt sink from %a (%a)" AbstractValue.pp source_value
     DecompilerExpr.pp_with_abstract_value source_expr ~collapsible:true ~f:(fun () ->
       fold_taint_dependencies source astate ~init:(astate, policy_violations_to_report)
         ~f:(fun (astate, policy_violations_to_report) sanitizers ((addr, _) as addr_hist) ->
           let astate =
-            AbductiveDomain.AddressAttributes.add_taint_sink path sink_item sink_trace addr astate
+            if record_sink then
+              AbductiveDomain.AddressAttributes.add_taint_sink path sink_item sink_trace addr astate
+            else astate
           in
           let policy_violations_to_report, sanitizers =
             check_tainted_flows policy_violations_to_report sanitizers addr_hist astate
@@ -457,64 +468,96 @@ let check_flows_wrt_sink path location ~sink ~source astate =
   |> of_astate_with_accumulated_policy_violations
 
 
-let rec should_ignore_all_flows_to (potential_taint_value : TaintItem.value_tuple) =
-  match potential_taint_value with
-  | Basic {value= TaintProcedure proc_name} ->
-      Procname.is_objc_dealloc proc_name || BuiltinDecl.is_declared proc_name
-  | Basic _ ->
-      false
-  | FieldOf {value_tuple} | PointedToBy {value_tuple} ->
-      should_ignore_all_flows_to value_tuple
+(** Infer's builtins named after C library functions that a taint sink can be checked on. *)
+let library_builtins = [BuiltinDecl.malloc; BuiltinDecl.free]
+
+(** Whether a call to [proc_name], whose attributes in the capture are [proc_attributes], is a call
+    from C-family code to the C library function of one of the [library_builtins]. The clang
+    frontend records the declaration of each function without a body that the source calls, while
+    the Textual frontend records no declarations, e.g. none for the [free] that its [__sil_free]
+    stands for. A definition of the function in the program replaces the library function. *)
+let is_library_builtin_call proc_name proc_attributes =
+  Language.curr_language_is Clang
+  && List.mem library_builtins proc_name ~equal:Procname.equal
+  && match proc_attributes with Some {ProcAttributes.is_defined} -> not is_defined | None -> false
 
 
-let taint_sinks path location tainted astate =
+(** The part of [sink] to check flows against, if any. Flows into Objective-C [dealloc] are ignored.
+    So are flows into Infer's builtins (e.g. [__delete] for a C++ [delete]), except for a
+    [library_builtin_call] (see [is_library_builtin_call]), for the kinds of [sink] that are not
+    data-flow-only. Such a sink is checked at the call only: no summary records it, because a caller
+    would check a summary's sinks after the later sources and sanitizers of the callee too. *)
+let sink_to_check ~library_builtin_call (sink : TaintItem.t) =
+  match TaintItem.value_of_taint sink with
+  | TaintProcedure proc_name when Procname.is_objc_dealloc proc_name ->
+      None
+  | TaintProcedure proc_name when BuiltinDecl.is_declared proc_name ->
+      if library_builtin_call then
+        match List.filter sink.kinds ~f:(fun kind -> not (Kind.is_data_flow_only kind)) with
+        | [] ->
+            None
+        | kinds ->
+            Some {sink with kinds}
+      else None
+  | TaintProcedure _ | TaintBlockPassedTo _ | TaintField _ ->
+      Some sink
+
+
+let taint_sinks ?(library_builtin_call = false) path location tainted astate =
   let aux () =
     PulseResult.list_fold tainted ~init:astate
       ~f:(fun astate TaintItemMatcher.{taint= sink; value_origin} ->
-        if should_ignore_all_flows_to sink.value_tuple then Ok astate
-        else
-          let v, history = ValueOrigin.addr_hist value_origin in
-          let sink_trace = Trace.Immediate {location; history} in
-          let visited = ref AbstractValue.Set.empty in
-          let rec mark_sinked policy_violations_to_report ?access ~(sink : TaintItem.t) v hist
-              astate =
-            let is_closure = Option.is_some (AddressAttributes.get_closure_proc_name v astate) in
-            if AbstractValue.Set.mem v !visited || is_closure then
-              (astate, policy_violations_to_report)
-            else (
-              visited := AbstractValue.Set.add v !visited ;
-              let sink_value_tuple =
-                match access with
-                | Some (Access.FieldAccess fieldname) ->
-                    TaintItem.FieldOf
-                      {name= Fieldname.get_field_name fieldname; value_tuple= sink.value_tuple}
-                | Some Access.Dereference ->
-                    TaintItem.PointedToBy {value_tuple= sink.value_tuple}
-                | _ ->
-                    sink.value_tuple
-              in
-              let new_sink = {sink with value_tuple= sink_value_tuple} in
-              let astate =
-                AbductiveDomain.AddressAttributes.add_taint_sink path new_sink sink_trace v astate
-              in
-              let astate, policy_violations_to_report =
-                check_flows_wrt_sink_ ~policy_violations_to_report path location
-                  ~sink:(new_sink, sink_trace) ~source:(v, hist) astate
-              in
-              AbductiveDomain.Memory.fold_edges v astate ~init:(astate, policy_violations_to_report)
-                ~f:(fun ((astate, policy_violations_to_report) as res) (access, (v, hist)) ->
+        match sink_to_check ~library_builtin_call sink with
+        | None ->
+            Ok astate
+        | Some sink ->
+            let record_sink = not (TaintItem.is_on_builtin sink.value_tuple) in
+            let v, history = ValueOrigin.addr_hist value_origin in
+            let sink_trace = Trace.Immediate {location; history} in
+            let visited = ref AbstractValue.Set.empty in
+            let rec mark_sinked policy_violations_to_report ?access ~(sink : TaintItem.t) v hist
+                astate =
+              let is_closure = Option.is_some (AddressAttributes.get_closure_proc_name v astate) in
+              if AbstractValue.Set.mem v !visited || is_closure then
+                (astate, policy_violations_to_report)
+              else (
+                visited := AbstractValue.Set.add v !visited ;
+                let sink_value_tuple =
                   match access with
-                  | Access.FieldAccess fieldname
-                    when Fieldname.equal fieldname PulseOperations.ModeledField.internal_string
-                         || Fieldname.equal fieldname
-                              PulseOperations.ModeledField.internal_ref_count ->
-                      res
+                  | Some (Access.FieldAccess fieldname) ->
+                      TaintItem.FieldOf
+                        {name= Fieldname.get_field_name fieldname; value_tuple= sink.value_tuple}
+                  | Some Access.Dereference ->
+                      TaintItem.PointedToBy {value_tuple= sink.value_tuple}
                   | _ ->
-                      mark_sinked policy_violations_to_report ~access ~sink:new_sink v hist astate )
-              )
-          in
-          mark_sinked (IInt.Set.empty, []) ~sink v history astate
-          |> of_astate_with_accumulated_policy_violations )
+                      sink.value_tuple
+                in
+                let new_sink = {sink with value_tuple= sink_value_tuple} in
+                let astate =
+                  if record_sink then
+                    AbductiveDomain.AddressAttributes.add_taint_sink path new_sink sink_trace v
+                      astate
+                  else astate
+                in
+                let astate, policy_violations_to_report =
+                  check_flows_wrt_sink_ ~policy_violations_to_report path location
+                    ~sink:(new_sink, sink_trace) ~source:(v, hist) astate
+                in
+                AbductiveDomain.Memory.fold_edges v astate
+                  ~init:(astate, policy_violations_to_report)
+                  ~f:(fun ((astate, policy_violations_to_report) as res) (access, (v, hist)) ->
+                    match access with
+                    | Access.FieldAccess fieldname
+                      when Fieldname.equal fieldname PulseOperations.ModeledField.internal_string
+                           || Fieldname.equal fieldname
+                                PulseOperations.ModeledField.internal_ref_count ->
+                        res
+                    | _ ->
+                        mark_sinked policy_violations_to_report ~access ~sink:new_sink v hist astate )
+                )
+            in
+            mark_sinked (IInt.Set.empty, []) ~sink v history astate
+            |> of_astate_with_accumulated_policy_violations )
   in
   L.with_indent "taint_sinks" ~f:aux
 
@@ -830,7 +873,8 @@ let call tenv path location return ~call_was_unknown (call : _ Either.t)
           let astate, propagator_matches = match_call propagator_matchers astate in
           let+ astate =
             let astate, tainted = match_call sink_procedure_matchers astate in
-            taint_sinks path location tainted astate
+            let library_builtin_call = is_library_builtin_call proc_name proc_attributes in
+            taint_sinks ~library_builtin_call path location tainted astate
           in
           let astate, should_propagate_for_unknown =
             let new_state =

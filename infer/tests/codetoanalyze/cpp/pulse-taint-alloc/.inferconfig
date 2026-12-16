@@ -1,0 +1,49 @@
+{
+  "pulse-taint-policies": [
+    { "short_description": "Untrusted data reaches a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted"],
+          "sanitizer_kinds": ["Validated"],
+          "sink_kinds": ["MemoryApi"] }
+      ]
+    }
+  ],
+  "pulse-taint-sources": [
+    {"procedure": "taint_builtins::untrusted_size", "kinds": ["Untrusted"]},
+    {"procedure": "taint_builtins::untrusted_pointer", "kinds": ["Untrusted"]},
+    {
+      "procedure": "taint_builtins::mark_pointer",
+      "kinds": ["Untrusted"],
+      "taint_target": ["ArgumentPositions", [0]]
+    }
+  ],
+  "pulse-taint-sinks": [
+    {
+      "procedure": "malloc",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    },
+    {
+      "procedure": "free",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    },
+    {
+      "procedure": "calloc",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    },
+    {
+      "procedure": "__delete",
+      "kinds": ["MemoryApi"],
+      "taint_target": ["ArgumentPositions", [0]]
+    }
+  ],
+  "pulse-taint-sanitizers": [
+    {
+      "procedure": "taint_builtins::validated_size",
+      "kinds": ["Validated"],
+      "taint_target": "ReturnValue"
+    }
+  ]
+}

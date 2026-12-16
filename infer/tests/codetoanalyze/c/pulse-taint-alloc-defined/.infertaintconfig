@@ -1,0 +1,26 @@
+{
+  "pulse-taint-policies": [
+    { "short_description": "Untrusted data reaches a memory API",
+      "taint_flows": [
+        { "source_kinds": ["Untrusted"],
+          "sink_kinds": ["MemoryApi"]
+        }
+      ]
+    }
+  ],
+  "pulse-taint-sources": [
+      {"procedure": "untrusted_size", "kinds": ["Untrusted"]},
+      {"procedure": "untrusted_pointer", "kinds": ["Untrusted"]}
+  ],
+  "pulse-taint-sinks": [
+      { "procedure": "malloc",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "free",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]},
+      { "procedure": "transmit_size",
+        "kinds": ["MemoryApi"],
+        "taint_target": ["ArgumentPositions", [0]]}
+  ]
+}

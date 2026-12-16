@@ -79,6 +79,8 @@ DIRECT_TESTS += \
   c_pulse-no-nullability-annotations \
   c_pulse-over-only \
   c_pulse-over-under \
+  c_pulse-taint-alloc \
+  c_pulse-taint-alloc-defined \
   c_purity \
   c_export-textual \
   c_sil \
@@ -111,6 +113,7 @@ DIRECT_TESTS += \
   cpp_pulse-force-continue \
   cpp_pulse-no-nullability-annotations \
   cpp_pulse-shared-ptr-fallback \
+  cpp_pulse-taint-alloc \
   cpp_pulse-unsafe-malloc \
   cpp_racerd \
   cpp_racerd-dedup \
@@ -355,6 +358,7 @@ DIRECT_TESTS += \
   java_starvation-whole-program-separate \
   java_topl \
   sil_pulse \
+  sil_pulse-taint-alloc \
   sil_topl \
   sil_verif \
 

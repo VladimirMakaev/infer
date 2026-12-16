@@ -1,0 +1,29 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// Textual's __sil_free is Infer's builtin free, but no call of the source to the
+// C library's free: the sink configured on free is not checked there. See
+// .infertaintconfig.
+
+.source_language = "c"
+
+declare untrusted_pointer() : *int
+
+declare consume(*int) : void
+
+define synthetic_free_untrusted_pointer_ok() : void {
+  #entry:
+    n0 = untrusted_pointer()
+    n1 = __sil_free(n0)
+    ret null
+}
+
+// the other configured sinks are checked as before
+define consume_untrusted_pointer_bad() : void {
+  #entry:
+    n0 = untrusted_pointer()
+    n1 = consume(n0)
+    ret null
+}

@@ -1,0 +1,1 @@
+synthetic_free.sil, consume_untrusted_pointer_bad, 3, TAINT_ERROR, no_bucket, ERROR, [source of the taint here: value returned from `untrusted_pointer` with kind `Untrusted`,flows to this sink: value passed as argument `#0` to `consume` with kind `MemoryApi`], source: untrusted_pointer, sink: consume, tainted expression: untrusted_pointer()

@@ -1,0 +1,1 @@
+codetoanalyze/c/pulse-taint-alloc-defined/defined_alloc.c, transmit_untrusted_size_bad, 0, TAINT_ERROR, no_bucket, ERROR, [source of the taint here: value returned from `untrusted_size` with kind `Untrusted`,flows to this sink: value passed as argument `#0` to `transmit_size` with kind `MemoryApi`], source: untrusted_size, sink: transmit_size, tainted expression: untrusted_size()
