@@ -1828,19 +1828,169 @@ module Vector = struct
      fan-out happens inside a single model call, where that bound does not apply, so apply the
      same one here.  Outcomes that cannot continue are kept whatever their number: they carry the
      diagnostics, and [continue_with] passes them on instead of forking them again. *)
+  let can_continue = function
+    | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+        true
+    | _ ->
+        false
+
+
   let limit_disjuncts outcomes =
-    let can_continue = function
-      | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
-          true
-      | _ ->
-          false
-    in
     if List.count outcomes ~f:can_continue <= Config.pulse_max_disjuncts then outcomes
     else
       let continuing, finished = List.partition_tf outcomes ~f:can_continue in
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
+  (* A model that splits the state into cases, e.g. one per size that a [resize()] can leave, makes
+     at most [max_cases] of them, so that the destructors that it runs in each case can fork within
+     the bound; the cases past it are merged into one. *)
+  let max_cases () = max 2 (Config.pulse_max_disjuncts / 2)
+
+  (* [limit_disjuncts] over the outcomes of the cases in [cases], which keeps a continuing outcome
+     of every case before a second one of any: dropping a whole case would drop the program states
+     that it stands for, e.g. a size that the program then tests. *)
+  let limit_disjuncts_per_case cases =
+    let outcomes = List.concat cases in
+    if List.count outcomes ~f:can_continue <= Config.pulse_max_disjuncts then outcomes
+    else
+      let rec interleave taken cases =
+        match List.filter cases ~f:(fun outcomes -> not (List.is_empty outcomes)) with
+        | [] ->
+            List.rev taken
+        | cases ->
+            interleave
+              (List.rev_append (List.map cases ~f:List.hd_exn) taken)
+              (List.map cases ~f:List.tl_exn)
+      in
+      let continuing = List.map cases ~f:(List.filter ~f:can_continue) in
+      List.filter outcomes ~f:(fun outcome -> not (can_continue outcome))
+      @ List.take (interleave [] continuing) Config.pulse_max_disjuncts
+
+
+  (* An element lives in the storage of its vector, so its address is not null: destroying it is
+     the non-null case of [delete] only. Forking the null case as well, as [free_or_delete] does
+     for [delete p], equated the address with every other zero of the callee, e.g. with an
+     argument the callee tested against null, so a caller passing null there had its null taken
+     for an element that the callee dereferenced. *)
+  let destroy_element typ element : model =
+   fun model_data astate non_disj ->
+    if PulseArithmetic.is_known_zero astate (fst element) then (Basic.ok_continue astate, non_disj)
+    else
+      let arg =
+        { FuncArg.arg_payload= ValueOrigin.unknown element
+        ; typ= Typ.mk (Tptr (typ, Pk_pointer))
+        ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+      in
+      Basic.free_or_delete_non_null `Delete CppDelete arg model_data astate non_disj
+
+
+  (* the slots of a backing array at a constant index *)
+  let constant_slots array astate =
+    Memory.fold_edges array astate ~init:[] ~f:(fun slots (access, element) ->
+        match (access : Access.t) with
+        | ArrayAccess (_, index) -> (
+          match PulseArithmetic.as_constant_q astate index with
+          | Some position when Q.compare position Q.zero >= 0 ->
+              (position, index, element) :: slots
+          | _ ->
+              slots )
+        | _ ->
+            slots )
+
+
+  (* the slots from the back, each element once *)
+  let from_the_back slots =
+    List.sort slots ~compare:(fun (position1, _, _) (position2, _, _) ->
+        Q.compare position2 position1 )
+    |> List.fold ~init:(AbstractValue.Set.empty, [])
+         ~f:(fun (seen, slots) ((_, _, (element, _)) as slot) ->
+           if AbstractValue.Set.mem element seen then (seen, slots)
+           else (AbstractValue.Set.add element seen, slot :: slots) )
+    |> snd |> List.rev
+
+
+  (* whether the slot at [index] can be below [size] *)
+  let may_be_below ~size position index astate =
+    match PulseArithmetic.as_constant_q astate size with
+    | Some size ->
+        Q.compare position size < 0
+    | None ->
+        PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+          (AbstractValueOperand size) astate
+        |> SatUnsat.sat |> Option.is_some
+
+
+  (* whether the slot at [index] is below [size] in every state *)
+  let surely_below ~size position index astate =
+    match PulseArithmetic.as_constant_q astate size with
+    | Some size ->
+        Q.compare position size < 0
+    | None ->
+        PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand size)
+          (AbstractValueOperand index) astate
+        |> SatUnsat.sat |> Option.is_none
+
+
+  let reached_into astate (element, _) = Memory.exists_edge element astate ~f:(fun _ -> true)
+
+  let is_invalid astate (element, _) =
+    AddressAttributes.find_opt `Post element astate
+    |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+
+
+  (* [astate] where [lhs op rhs] holds, or [None] when it cannot. When [astate] does not decide
+     it, it is added as a test, which turns the findings that follow latent in the callers that
+     do not know the operands, as a test that the program made does; or, with [~fact:true], for
+     the outcome that the model had before it split the state, as a fact that leaves them as they
+     were. *)
+  let assume ?(fact = false) (op : Binop.t) lhs rhs astate =
+    let lhs = PulseArithmetic.AbstractValueOperand lhs
+    and rhs = PulseArithmetic.AbstractValueOperand rhs in
+    let test ~negated =
+      match PulseArithmetic.prune_binop ~negated op lhs rhs astate with
+      | Sat result ->
+          PulseResult.ok result
+      | Unsat _ ->
+          None
+    in
+    let add_fact =
+      match op with
+      | Ne ->
+          Some PulseArithmetic.and_not_equal
+      | Lt ->
+          Some PulseArithmetic.and_less_than
+      | _ ->
+          None
+    in
+    match test ~negated:false with
+    | None ->
+        None
+    | Some pruned -> (
+        if Option.is_none (test ~negated:true) then Some astate
+        else
+          match add_fact with
+          | Some add_fact when fact ->
+              add_fact lhs rhs astate |> SatUnsat.sat |> Option.bind ~f:PulseResult.ok
+          | _ ->
+              Some pruned )
+
+
+  (* A slot of the backing array at a constant index can be in the state although no element is
+     there: [begin()] materializes slot 0 of a vector of unknown size, which may be empty, and a
+     slot past the size of a non-empty vector holds nothing either. The elements are destroyed from
+     the back, as libc++ does, so the outcomes are, for each slot, the states where it is the last
+     element, every slot above it being past the end ([size <= index] of the slot above), which
+     then destroy it and every slot below it; plus the state where every slot is past the end,
+     which continues as is. An element that the program reached into is there, so no slot at or
+     below it is past the end. The continuations are capped at every slot, as one destructor can
+     fork. A slot that the state proves past the end is not an element; otherwise the destruction
+     does not record [index < size]: a test that the program did not make would turn every later
+     finding latent in the callers that do not know the size.
+
+     [pop_back] and a [resize()] that shrinks destroy the elements they remove when they remove
+     them, and put fresh cells in their place, so a slot past the end is left alone: destroying it
+     here would run a destructor after the program went on with what the element pointed to. *)
   let dispose_elements vector : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
@@ -1854,38 +2004,70 @@ module Vector = struct
           let<*> astate, array =
             GenericArrayBackedCollection.eval path Read location vector astate
           in
-          let elements =
-            Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements (access, element) ->
-                match (access : Access.t) with
-                | ArrayAccess (_, index) -> (
-                  match PulseArithmetic.as_constant_q astate index with
-                  | Some index
-                    when Q.compare index Q.zero >= 0
-                         && Option.value_map (PulseArithmetic.as_constant_q astate size)
-                              ~default:true ~f:(fun size -> Q.compare index size < 0 ) ->
-                      element :: elements
-                  | _ ->
-                      elements )
-                | _ ->
-                    elements )
-            |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> AbstractValue.compare a b)
+          let known_size = PulseArithmetic.as_constant_q astate size in
+          let below_size index astate =
+            PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+              (AbstractValueOperand size) astate
           in
-          let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
-          List.fold elements
-            ~init:(Basic.ok_continue astate, non_disj)
-            ~f:(fun (outcomes, non_disj) element ->
-              let outcomes, non_disj =
-                continue_with
-                  (fun astate non_disj ->
-                    let arg =
-                      { FuncArg.arg_payload= ValueOrigin.unknown element
-                      ; typ= pointer_typ
-                      ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-                    in
-                    Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj )
-                  (outcomes, non_disj)
-              in
-              (limit_disjuncts outcomes, non_disj) )
+          let slots =
+            constant_slots (fst array) astate
+            |> List.filter ~f:(fun (position, index, _) -> may_be_below ~size position index astate)
+            |> from_the_back
+          in
+          (* a known size kept the slots below it only, so none is past the end *)
+          let past_the_end index astate =
+            if Option.is_some known_size then []
+            else
+              (* a size is never negative, which the state may not say *)
+              PulseArithmetic.prune_nonnegative size astate
+              >>== PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand size)
+                     (AbstractValueOperand index)
+              >>|| ExecutionDomain.continue |> SatUnsat.to_list
+          in
+          let destroy index element astate non_disj =
+            if Option.is_some known_size then destroy_element typ element model_data astate non_disj
+            else
+              match below_size index astate with
+              | Unsat _ ->
+                  ([], non_disj)
+              | Sat _ ->
+                  destroy_element typ element model_data astate non_disj
+          in
+          let outcomes, non_disj, above =
+            List.fold slots ~init:([], non_disj, `Top)
+              ~f:(fun (outcomes, non_disj, above) (_, index, element) ->
+                let last =
+                  match above with
+                  | `Top ->
+                      Basic.ok_continue astate
+                  | `Absent_from above ->
+                      past_the_end above astate
+                  | `Present ->
+                      []
+                in
+                let outcomes, non_disj =
+                  continue_with (destroy index element) (last @ outcomes, non_disj)
+                in
+                let above =
+                  match above with
+                  | `Present ->
+                      `Present
+                  | `Top | `Absent_from _ ->
+                      if reached_into astate element then `Present else `Absent_from index
+                in
+                (limit_disjuncts outcomes, non_disj, above) )
+          in
+          let empty =
+            match above with
+            | `Top ->
+                (* no slot to destroy *)
+                Basic.ok_continue astate
+            | `Absent_from lowest ->
+                past_the_end lowest astate
+            | `Present ->
+                []
+          in
+          (limit_disjuncts (empty @ outcomes), non_disj)
     | _ ->
         (Basic.ok_continue astate, non_disj)
 
@@ -2666,17 +2848,19 @@ module Vector = struct
           fallback model_data astate non_disj
 
 
-  let pop_storage vector ~desc : model_no_non_disj =
+  (* the element at [index], [size - 1] by default, leaves the vector: a fresh cell takes its slot *)
+  let pop_storage ?index vector ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let<**> astate, last = last_index path location vector astate in
+    let index = Option.value index ~default:last in
     let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
     let<*> astate, element =
-      GenericArrayBackedCollection.eval_element path location array last astate
+      GenericArrayBackedCollection.eval_element path location array index astate
     in
     let astate = invalidate_element path location (StdVector PopBack) element astate in
     let astate =
       Memory.add_edge path array
-        (ArrayAccess (StdTyp.void, last))
+        (ArrayAccess (StdTyp.void, index))
         (AbstractValue.mk_fresh (), Hist.single_call path location desc)
         location astate
     in
@@ -2684,26 +2868,61 @@ module Vector = struct
     astate
 
 
+  (* [pop_back] destroys the element at index [size - 1]. When the size is not a constant, that
+     index can still be the index of a slot in the state, e.g. of [v[1]] when the size is 2 or 3:
+     the outcomes are, for each such slot, the state where [size - 1] is its index, which destroys
+     its element, plus the state where [size - 1] is none of them, which destroys a cell of its
+     own, as the model did before it told the slots apart. Destroying a cell of its own in place
+     of a slot's element would leave the element alive, and its destructor would run on the
+     unknown fields of that cell. Past [max_cases], the slots further down are left to that last
+     state. *)
   let pop_back vector ~desc : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
-    let finish astate non_disj = lift_model (pop_storage vector ~desc) model_data astate non_disj in
     match element_type callee_procname with
     | Some ({desc= Tstruct _} as typ) ->
         let ( let<**> ) x f = bind_sat_result non_disj x f in
         let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
         let<**> astate, last = last_index path location vector astate in
-        let<*> astate, element =
-          GenericArrayBackedCollection.element path location vector last astate
+        let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+        let pop ?index astate non_disj =
+          let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+          let<*> astate, element =
+            GenericArrayBackedCollection.element path location vector
+              (Option.value index ~default:last)
+              astate
+          in
+          destroy_element typ element model_data astate non_disj
+          |> continue_with (fun astate non_disj ->
+              lift_model (pop_storage ?index vector ~desc) model_data astate non_disj )
         in
-        let arg =
-          { FuncArg.arg_payload= ValueOrigin.unknown element
-          ; typ= Typ.mk (Tptr (typ, Pk_pointer))
-          ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+        let at_slots, elsewhere, _ =
+          from_the_back (constant_slots (fst array) astate)
+          |> List.fold
+               ~init:([], Some astate, max_cases () - 1)
+               ~f:(fun ((at_slots, elsewhere, room) as acc) (_, index, element) ->
+                 if room <= 0 || is_invalid astate element then acc
+                 else
+                   match assume Eq last index astate with
+                   | None ->
+                       acc
+                   | Some at_slot ->
+                       ( (index, at_slot) :: at_slots
+                       , Option.bind elsewhere ~f:(assume ~fact:true Ne last index)
+                       , room - 1 ) )
         in
-        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
-        |> continue_with finish
+        let cases, non_disj =
+          List.fold at_slots
+            ~init:
+              (Option.value_map elsewhere ~default:([], non_disj) ~f:(fun astate ->
+                   let outcomes, non_disj = pop astate non_disj in
+                   ([outcomes], non_disj) ) )
+            ~f:(fun (cases, non_disj) (index, astate) ->
+              let outcomes, non_disj = pop ~index astate non_disj in
+              (outcomes :: cases, non_disj) )
+        in
+        (limit_disjuncts_per_case cases, non_disj)
     | _ ->
-        finish astate non_disj
+        lift_model (pop_storage vector ~desc) model_data astate non_disj
 
 
   let reallocate_unless_reserved ?size path location vector vector_f ~desc astate =
@@ -3153,7 +3372,7 @@ module Vector = struct
       ~fallback
 
 
-  let resize vector (requested : _ FuncArg.t) : model_no_non_disj =
+  let resize_storage vector (requested : _ FuncArg.t) : model_no_non_disj =
    fun {path; location} astate ->
     let size = requested.arg_payload in
     let astate =
@@ -3180,6 +3399,111 @@ module Vector = struct
       GenericArrayBackedCollection.assign_size path location vector size ~desc astate
     in
     astate
+
+
+  (* A [resize()] that shrinks the vector destroys the elements from the new size on, from the
+     back, before anything else happens to them; a fresh cell then takes each of their slots. The
+     elements that the state tells apart are those of the slots that the program reached into or
+     that are below the size in every state. When the state knows both sizes, it knows the removed
+     elements, also those that the program did not reach into, e.g. in a callee that tested the
+     size of the vector it shrinks: their slots are added, so that the end of their lifetime
+     reaches the elements of the callers. Only an element that the program reached into is
+     destroyed; the others are only invalidated: a destructor run on fields that the program knows
+     nothing of would make the findings that follow depend on them, in every caller that does not
+     know them either. Going down the slots, the outcomes are the states where the new size
+     is above the index of the slot, which keep it and remove the slots above it, and finally
+     the states where it is at most every index, which remove them all; the new size above every
+     index is the state that the model had before it told the slots apart. Past [max_cases], the
+     sizes left are one case, which keeps the slots left. *)
+  let resize vector (requested : _ FuncArg.t) : model =
+   fun ({path; location; callee_procname} as model_data) astate non_disj ->
+    let resize_storage astate non_disj =
+      lift_model (resize_storage vector requested) model_data astate non_disj
+    in
+    match element_type callee_procname with
+    | Some ({desc= Tstruct _} as typ) ->
+        let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+        let<*> astate, (size, _) =
+          GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+        in
+        let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+        let requested = fst requested.arg_payload in
+        let<*> astate =
+          let as_int value =
+            PulseArithmetic.as_constant_q astate value
+            |> Option.bind ~f:(fun value ->
+                if Z.equal (Q.den value) Z.one then QSafeCapped.to_int value else None )
+          in
+          match (as_int size, as_int requested) with
+          | Some old_size, Some new_size
+            when 0 <= new_size && new_size < old_size
+                 && old_size - new_size <= Config.pulse_max_disjuncts ->
+              PulseResult.list_fold (List.range new_size old_size) ~init:astate
+                ~f:(fun astate position ->
+                  let astate, index =
+                    PulseArithmetic.absval_of_int astate (IntLit.of_int position)
+                  in
+                  let+ astate, _ =
+                    GenericArrayBackedCollection.eval_element path location array index astate
+                  in
+                  astate )
+          | _ ->
+              Ok astate
+        in
+        let slots =
+          from_the_back (constant_slots (fst array) astate)
+          |> List.filter ~f:(fun (position, index, element) ->
+              (not (is_invalid astate element))
+              && may_be_below ~size position index astate
+              && (reached_into astate element || surely_below ~size position index astate) )
+        in
+        let reached = reached_into astate in
+        let remove (_, index, element) astate non_disj =
+          let desc = "std::vector::resize()" in
+          let retire astate non_disj =
+            let astate =
+              invalidate_element path location (StdVector Resize) element astate
+              |> Memory.add_edge path array
+                   (ArrayAccess (StdTyp.void, index))
+                   (AbstractValue.mk_fresh (), Hist.single_call path location desc)
+                   location
+            in
+            (Basic.ok_continue astate, non_disj)
+          in
+          if reached element then
+            destroy_element typ element model_data astate non_disj |> continue_with retire
+          else retire astate non_disj
+        in
+        let restrict ?fact op lhs rhs outcomes non_disj =
+          continue_with
+            (fun astate non_disj ->
+              ( Option.value_map (assume ?fact op lhs rhs astate) ~default:[] ~f:Basic.ok_continue
+              , non_disj ) )
+            (outcomes, non_disj)
+        in
+        (* [removing]: the states where the new size is at most the index of every slot so far,
+           whose elements they have destroyed; [cases]: the outcomes so far, most removed first *)
+        let rec go_down ~first cases removing non_disj slots =
+          match slots with
+          | _ when List.is_empty removing ->
+              (cases, non_disj)
+          | [] ->
+              (removing :: cases, non_disj)
+          | _ :: _ when List.length cases >= max_cases () - 1 ->
+              (removing :: cases, non_disj)
+          | ((_, index, _) as slot) :: below ->
+              let kept, non_disj = restrict ~fact:first Lt index requested removing non_disj in
+              let removing, non_disj =
+                restrict Le requested index (List.filter removing ~f:can_continue) non_disj
+              in
+              let removing, non_disj = continue_with (remove slot) (removing, non_disj) in
+              let cases = if List.is_empty kept then cases else kept :: cases in
+              go_down ~first:false cases (limit_disjuncts removing) non_disj below
+        in
+        let cases, non_disj = go_down ~first:true [] (Basic.ok_continue astate) non_disj slots in
+        continue_with resize_storage (limit_disjuncts_per_case cases, non_disj)
+    | _ ->
+        resize_storage astate non_disj
 
 
   (* Iterators store the position of [begin()] as the element at index 0 (see [vector_begin]) plus
@@ -5800,7 +6124,6 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "reserve" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.reserve
       |> observe_matcher ~rule:"std.vector.reserve.1"
     ; -"std" &:: "vector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
-      |> with_non_disj
       |> observe_matcher ~rule:"std.vector.resize.1"
     ; -"std" &:: "vector" &:: "size" $ capt_arg_payload
       $--> GenericArrayBackedCollection.size ~desc:"std::vector::size()"
@@ -5891,7 +6214,6 @@ let simple_matchers =
       $--> GenericArrayBackedCollection.empty ~desc:"folly::fbvector::is_empty()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
-      |> with_non_disj
       |> observe_matcher ~rule:"folly.fbvector.resize.1"
     ; -"folly" &:: "fbvector" &:: "size" $ capt_arg_payload
       $--> GenericArrayBackedCollection.size ~desc:"folly::fbvector::size()"

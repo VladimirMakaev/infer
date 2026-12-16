@@ -35,6 +35,11 @@ val and_equal :
 val and_not_equal :
   operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
 
+val and_less_than :
+  operand -> operand -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
+(** [lhs < rhs] as a fact: unlike [prune_binop], it records no test of the program, so it does not
+    make the issues that follow latent *)
+
 val and_equal_string_concat :
      AbstractValue.t
   -> operand
