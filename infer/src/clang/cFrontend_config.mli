@@ -110,6 +110,10 @@ val modeled_function_attributes : string list
 val enum_map : (Clang_ast_t.pointer option * Exp.t option) ClangPointers.Map.t ref
 (** Map from enum constants pointers to their predecesor and their sil value *)
 
+val polymorphic_records : bool option ClangPointers.Map.t ref
+(** Map from the pointers of record definitions to whether each is polymorphic, [None] when that is
+    unknown *)
+
 val global_translation_unit_decls : Clang_ast_t.decl list ref
 
 val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref

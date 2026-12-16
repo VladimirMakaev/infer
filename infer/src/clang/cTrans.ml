@@ -5769,11 +5769,118 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         stmt_info
     in
     let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
-    let res_trans_subexpr =
+    (* A class is polymorphic when it declares or inherits a virtual function; a virtual base alone
+       does not make it polymorphic. Each class is visited once per translation unit, since a shared
+       base is reachable along many paths and from many typeid expressions. [None] when a
+       definition is missing from the AST, which is not a proof that the class is not polymorphic. *)
+    let rec is_polymorphic_record decl =
+      let decl = CType_decl.get_record_definition decl in
+      let key = (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_pointer in
+      let remember is_polymorphic =
+        CFrontend_config.polymorphic_records :=
+          ClangPointers.Map.add key is_polymorphic !CFrontend_config.polymorphic_records
+      in
+      match ClangPointers.Map.find_opt key !CFrontend_config.polymorphic_records with
+      | Some is_polymorphic ->
+          is_polymorphic
+      | None ->
+          (* a class is never its own base; this only guards against a malformed AST *)
+          remember (Some false) ;
+          let is_polymorphic =
+            match decl with
+            | Clang_ast_t.CXXRecordDecl (_, _, _, decls, _, _, record_info, class_info)
+            | ClassTemplateSpecializationDecl
+                (_, _, _, decls, _, _, record_info, class_info, _, _, _) ->
+                if not record_info.rdi_is_complete_definition then None
+                else if List.exists decls ~f:CMethodProperties.is_cpp_virtual then Some true
+                else
+                  List.fold (class_info.xrdi_bases @ class_info.xrdi_vbases) ~init:(Some false)
+                    ~f:(fun acc base ->
+                      match acc with
+                      | Some true ->
+                          acc
+                      | _ -> (
+                        match
+                          ( acc
+                          , Option.bind
+                              (CAst_utils.get_decl_from_typ_ptr base)
+                              ~f:is_polymorphic_record )
+                        with
+                        | _, Some true ->
+                            Some true
+                        | Some false, Some false ->
+                            Some false
+                        | _ ->
+                            None ) )
+            | _ ->
+                None
+          in
+          remember is_polymorphic ;
+          is_polymorphic
+    in
+    (* typeid evaluates its operand only when it is a glvalue of polymorphic class type. *)
+    let is_evaluated_operand stmt =
+      match Clang_ast_proj.get_expr_tuple stmt with
+      | Some (_, _, {Clang_ast_t.ei_value_kind= `RValue}) ->
+          false
+      | Some (_, _, operand_info) -> (
+        match (CType_decl.get_type_from_expr_info operand_info tenv).Typ.desc with
+        | Tstruct _ ->
+            Option.bind
+              (CAst_utils.get_decl_from_typ_ptr operand_info.ei_qual_type.qt_type_ptr)
+              ~f:is_polymorphic_record
+            |> Option.value ~default:true
+        | _ ->
+            false )
+      | None ->
+          true
+    in
+    (* When the glvalue is obtained by applying unary [*] (or a subscript) to a pointer, typeid
+       tests its address for null and throws std::bad_typeid instead of accessing it. As Clang's
+       code generation does, look through parentheses, glvalue casts, the right operand of a comma
+       and both arms of a conditional. *)
+    let rec is_glvalue_from_pointer_deref (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ParenExpr (_, [inner], _) ->
+          is_glvalue_from_pointer_deref inner
+      | `OpaqueValueExpr (_, _, _, {Clang_ast_t.ovei_source_expr= Some source}) ->
+          is_glvalue_from_pointer_deref source
+      | `BinaryOperator (_, [_; right], _, {Clang_ast_t.boi_kind= `Comma}) ->
+          is_glvalue_from_pointer_deref right
+      | `ConditionalOperator (_, [_; if_true; if_false], _)
+      | `BinaryConditionalOperator (_, [if_true; _; _; if_false], _) ->
+          is_glvalue_from_pointer_deref if_true || is_glvalue_from_pointer_deref if_false
+      | `UnaryOperator (_, [inner], _, {Clang_ast_t.uoi_kind= `Extension}) ->
+          is_glvalue_from_pointer_deref inner
+      | `ArraySubscriptExpr (_, operands, _) ->
+          (* the pointer an array decays to is never null *)
+          not
+            (List.exists operands ~f:(fun operand ->
+                 match Clang_ast_proj.get_cast_kind operand with
+                 | Some `ArrayToPointerDecay ->
+                     true
+                 | _ ->
+                     false ) )
+      | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `Deref}) ->
+          true
+      | _ when Option.is_some (Clang_ast_proj.get_cast_kind stmt) -> (
+        match snd (Clang_ast_proj.get_stmt_tuple stmt) with
+        | [sub] -> (
+          match Clang_ast_proj.get_expr_tuple sub with
+          | Some (_, _, {Clang_ast_t.ei_value_kind= `LValue | `XValue}) ->
+              is_glvalue_from_pointer_deref sub
+          | _ ->
+              false )
+        | _ ->
+            false )
+      | _ ->
+          false
+    in
+    let operand_trans =
       match stmts with
-      | [stmt] ->
+      | [stmt] when is_evaluated_operand stmt ->
           let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
-          Some (instruction trans_state_param stmt)
+          Some (stmt, instruction trans_state_param stmt)
       | _ ->
           None
     in
@@ -5786,23 +5893,39 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       , void_typ )
     in
     let ret_exp = Exp.Var ret_id in
-    let args =
-      type_info_objc
-      :: Option.value_map ~default:[] res_trans_subexpr ~f:(fun trans_result ->
-          [trans_result.return] )
-    in
     (* a typeid expression is an lvalue: the builtin returns the address of the [std::type_info]
        object, which the result designates as other lvalues do *)
-    let call_instr =
-      Sil.Call ((ret_id, Typ.mk_ptr typ), sil_fun, args, sil_loc, CallFlags.default)
+    let call operand =
+      { empty_control with
+        instrs=
+          [ Sil.Call
+              ( (ret_id, Typ.mk_ptr typ)
+              , sil_fun
+              , type_info_objc :: operand
+              , sil_loc
+              , CallFlags.default ) ] }
     in
-    let res_control = {empty_control with instrs= [call_instr]} in
+    (* An evaluated operand is passed as the address of the glvalue, typed as a reference: typeid
+       accesses it. When the glvalue is reached through a pointer, the address is passed as a
+       pointer instead: typeid throws std::bad_typeid rather than access it when it is null. *)
     let all_res_trans =
-      match res_trans_subexpr with
-      | Some trans_result ->
-          [trans_result.control; res_control]
+      match operand_trans with
+      | Some (stmt, trans_result) -> (
+          let operand_exp = fst trans_result.return in
+          match Clang_ast_proj.get_expr_tuple stmt with
+          | Some (_, _, operand_info) ->
+              let ptr_kind =
+                if is_glvalue_from_pointer_deref stmt then Typ.Pk_pointer
+                else Typ.Pk_lvalue_reference
+              in
+              let operand_typ =
+                Typ.mk_ptr ~ptr_kind (CType_decl.get_type_from_expr_info operand_info tenv)
+              in
+              [trans_result.control; call [(operand_exp, operand_typ)]]
+          | None ->
+              [trans_result.control; call [trans_result.return]] )
       | None ->
-          [res_control]
+          [call []]
     in
     PriorityNode.compute_controls_to_parent trans_state_pri sil_loc CXXTypeidExpr stmt_info
       all_res_trans

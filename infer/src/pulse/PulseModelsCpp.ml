@@ -132,6 +132,37 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
   Basic.ok_continue astate
 
 
+module TypeInfo = struct
+  let is_known_non_null astate value =
+    match PulseArithmetic.prune_eq_zero value astate with Unsat _ -> true | Sat _ -> false
+
+
+  (* The frontend passes the operand only when typeid evaluates it: as a reference when typeid
+     accesses it, or as the pointer it is reached through when typeid tests that pointer for null
+     and throws std::bad_typeid instead. That exception is not modelled, so a pointer that may be
+     null is not accessed and its path goes on in one state, since a state of its own for the null
+     case would take a disjunct from the others. The call then stays the unknown call it was
+     without this model, with the operand passed as the object as before. *)
+  let typeid type_arg (operand_arg : (AbstractValue.t * ValueHistory.t) FuncArg.t) :
+      model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let operand = operand_arg.arg_payload in
+    let object_typ, is_accessed =
+      match operand_arg.typ.desc with
+      | Tptr (object_typ, Pk_pointer) ->
+          (object_typ, is_known_non_null astate (fst operand))
+      | Tptr (object_typ, _) ->
+          (object_typ, true)
+      | _ ->
+          (operand_arg.typ, false)
+    in
+    let<*> astate =
+      if is_accessed then PulseOperations.check_addr_access path Read location operand astate
+      else PulseResult.Ok astate
+    in
+    Basic.skipped_known_call [type_arg; {operand_arg with typ= object_typ}] model_data astate
+end
+
 module AtomicInteger = struct
   let internal_int =
     Fieldname.make
@@ -5576,6 +5607,8 @@ let simple_matchers =
       |> with_non_disj
     ; +BuiltinDecl.(match_builtin __infer_structured_binding)
       <>$ capt_exp $+ capt_arg $--> infer_structured_binding |> with_non_disj
+    ; +BuiltinDecl.(match_builtin __cxx_typeid)
+      <>$ capt_arg $+ capt_arg $--> TypeInfo.typeid |> with_non_disj
     ; +BuiltinDecl.(match_builtin __new) <>$ capt_exp $--> new_
     ; +BuiltinDecl.(match_builtin __new_array) <>$ capt_exp $--> new_array |> with_non_disj
     ; +BuiltinDecl.(match_builtin __placement_new) &++> placement_new
