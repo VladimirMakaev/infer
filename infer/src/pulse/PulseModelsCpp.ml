@@ -1668,6 +1668,22 @@ module Vector = struct
         false
 
 
+  (* The size tracking across copies below is only for containers using [std::allocator]
+     ([std::vector], [folly::fbvector]): with another allocator a move may leave the source's
+     elements in place, depending on allocator equality and propagation, which is not modelled, so
+     those containers keep the simpler model. *)
+  let std_allocator callee =
+    let open ProcnameDispatcher.TypName in
+    let allocator = make_dispatcher [-"std" &:: "allocator" &::.*--> ()] in
+    match Procname.get_class_type_name callee with
+    | Some
+        (CppClass {template_spec_info= Template {args= TType _ :: TType {desc= Tstruct alloc} :: _}})
+      ->
+        Option.is_some (allocator () alloc)
+    | _ ->
+        false
+
+
   (* This is a lower bound, not an exact capacity. Only concrete bounds are retained: symbolic
      growth keeps the existing reserved-vector approximation without adding summary preconditions. *)
   let capacity_lower_bound vector astate =
@@ -1690,8 +1706,95 @@ module Vector = struct
     |> Option.bind ~f:(fun (pointer, _) -> Memory.find_edge_opt pointer Dereference astate)
 
 
+  (* Two records of model bookkeeping (not writes by the program), each valid only while the
+     vector's size is the value it was recorded for, so any later size write voids it:
+
+     - undecided: the size is not established -- a list of unknown length, a range the models
+       cannot measure, a local built by a constructor without a model, or a copy of such a vector.
+       It then holds the approximation of the simpler model (see [previous_size]) and is not used to
+       prove anything about positions;
+
+     - previous: the size the simpler model, which copy assignment left unchanged unless the source
+       had a known capacity, gives the vector, when it differs from the size established here. When
+       the source of a copy is undecided the destination takes that previous size, so an unknown
+       source never turns a size established here into a stale fact. *)
+  let undecided_size_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_undecided_size"
+
+
+  let previous_size_key_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_previous_size_of"
+
+
+  let previous_size_field = Fieldname.make PulseOperations.pulse_model_type "__infer_previous_size"
+
+  let current_size vector astate =
+    post_size GenericArrayBackedCollection.size_field vector astate |> Option.map ~f:fst
+
+
+  let record_for_current_size field vector astate =
+    match (post_size field vector astate, current_size vector astate) with
+    | Some (key, _), Some size ->
+        AbstractValue.equal key size
+    | _ ->
+        false
+
+
+  let has_undecided_size vector astate = record_for_current_size undecided_size_field vector astate
+
+  let set_model_field (vector, hist) field value astate =
+    let cell = AbstractValue.mk_fresh () in
+    let edges =
+      Memory.fold_edges vector astate ~init:UnsafeMemory.Edges.empty
+        ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+      |> UnsafeMemory.Edges.add (FieldAccess field) (cell, hist)
+    in
+    AbductiveDomain.set_post_edges vector edges astate
+    |> AbductiveDomain.set_post_edges cell
+         (UnsafeMemory.Edges.add Dereference (value, hist) UnsafeMemory.Edges.empty)
+
+
+  let mark_undecided_size vector size astate =
+    set_model_field vector undecided_size_field size astate
+
+
+  let mark_current_size_undecided vector astate =
+    match current_size vector astate with
+    | Some size ->
+        mark_undecided_size vector size astate
+    | None ->
+        astate
+
+
+  (* the size the simpler model gives [vector], if it has one *)
+  let previous_size vector astate =
+    Option.map (current_size vector astate) ~f:(fun size ->
+        if record_for_current_size previous_size_key_field vector astate then
+          Option.value_map (post_size previous_size_field vector astate) ~default:size ~f:fst
+        else size )
+
+
+  (* [vector]'s size is now [size], where the simpler model has [previous] *)
+  let record_previous_size vector ~size ~previous astate =
+    if AbstractValue.equal size previous then astate
+    else
+      set_model_field vector previous_size_key_field size astate
+      |> set_model_field vector previous_size_field previous
+
+
+  (* give [vector] a fresh size that is recorded as undecided *)
+  let assign_undecided_size path location vector ~desc astate =
+    let size = AbstractValue.mk_fresh () in
+    let+ astate =
+      GenericArrayBackedCollection.assign_size path location vector (size, ValueHistory.epoch) ~desc
+        astate
+    in
+    mark_undecided_size vector size astate
+
+
   let tracked_positions vector astate =
-    Option.is_some (capacity_lower_bound vector astate)
+    (not (has_undecided_size vector astate))
+    && Option.is_some (capacity_lower_bound vector astate)
     && Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
          ~f:(fun (size, _) ->
            Option.exists (PulseArithmetic.as_constant_q astate size) ~f:(fun size ->
@@ -1964,6 +2067,13 @@ module Vector = struct
           GenericArrayBackedCollection.assign_size_constant path location this ~constant:IntLit.zero
             ~desc astate
     in
+    (* a list whose length is not known, e.g. one returned by an unknown function: its 0 is not
+       established *)
+    let astate =
+      if Option.is_none size && std_allocator callee_procname then
+        mark_current_size_undecided this astate
+      else astate
+    in
     let capacity =
       Option.bind size ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
     in
@@ -1988,12 +2098,31 @@ module Vector = struct
       PulseOperations.eval_deref_access path Read location init_vector
         (FieldAccess GenericArrayBackedCollection.field) astate
     in
+    let tracks_copies = std_allocator callee_procname in
+    (* a local built by a constructor without a model has no size yet: the read below makes one up *)
+    let source_undecided =
+      tracks_copies
+      && ( has_undecided_size init_vector astate
+         || Option.is_none (current_size init_vector astate)
+            && AbductiveDomain.is_address_of_local astate (fst init_vector) )
+    in
     let<*> astate, other_size =
       GenericArrayBackedCollection.to_internal_size_deref path Read location init_vector astate
     in
+    let source_previous = previous_size init_vector astate in
     let<*> astate =
       PulseOperations.write_deref_field path location ~ref:this
         GenericArrayBackedCollection.size_field ~obj:other_size astate
+    in
+    let astate =
+      if source_undecided then mark_undecided_size this (fst other_size) astate else astate
+    in
+    let astate =
+      match source_previous with
+      | Some previous when tracks_copies ->
+          record_previous_size this ~size:(fst other_size) ~previous astate
+      | _ ->
+          astate
     in
     (* a move keeps the internal array so references to its elements stay valid; a copy also
        copies the elements, otherwise invalidating those of one vector would invalidate the other's *)
@@ -2052,16 +2181,18 @@ module Vector = struct
     astate
 
 
-  let havoc_size path location vector ~desc astate =
-    GenericArrayBackedCollection.assign_size path location vector
-      (AbstractValue.mk_fresh (), ValueHistory.epoch)
-      ~desc astate
+  let havoc_size ~callee path location vector ~desc astate =
+    if std_allocator callee then assign_undecided_size path location vector ~desc astate
+    else
+      GenericArrayBackedCollection.assign_size path location vector
+        (AbstractValue.mk_fresh (), ValueHistory.epoch)
+        ~desc astate
 
 
   let invalidate_references_unknown_size vector_f vector : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let desc = Format.asprintf "%a()" Invalidation.pp_std_vector_function vector_f in
-    let<*> astate = havoc_size path location vector ~desc astate in
+    let<*> astate = havoc_size ~callee:callee_procname path location vector ~desc astate in
     invalidate_references vector_f vector model_data astate
 
 
@@ -2078,7 +2209,8 @@ module Vector = struct
         GenericArrayBackedCollection.assign_size model_data.path model_data.location vector size
           ~desc astate
     | None ->
-        havoc_size model_data.path model_data.location vector ~desc astate
+        havoc_size ~callee:model_data.callee_procname model_data.path model_data.location vector
+          ~desc astate
 
 
   let assign_initializer_list vector list : model_no_non_disj =
@@ -2089,7 +2221,7 @@ module Vector = struct
 
 
   let insert_count vector (count : _ FuncArg.t) : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let rec literal = function
       | Exp.Cast (_, exp) ->
           literal exp
@@ -2107,7 +2239,9 @@ module Vector = struct
       let<**> astate =
         match post_size GenericArrayBackedCollection.size_field vector astate with
         | None ->
-            Sat (havoc_size path location vector ~desc:"std::vector::insert()" astate)
+            Sat
+              (havoc_size ~callee:callee_procname path location vector ~desc:"std::vector::insert()"
+                 astate )
         | Some (old, hist) ->
             let size = AbstractValue.mk_fresh () in
             let** astate, size =
@@ -2121,7 +2255,7 @@ module Vector = struct
 
 
   let insert_initializer_list vector list : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let<**> astate =
       match
         ( ( if Option.is_some (capacity_lower_bound vector astate) then
@@ -2138,18 +2272,102 @@ module Vector = struct
             (GenericArrayBackedCollection.assign_size path location vector (size, hist)
                ~desc:"std::vector::insert()" astate )
       | _ ->
-          Sat (havoc_size path location vector ~desc:"std::vector::insert()" astate)
+          Sat
+            (havoc_size ~callee:callee_procname path location vector ~desc:"std::vector::insert()"
+               astate )
     in
     invalidate_references Insert vector model_data astate
 
 
-  let assign_count vector FuncArg.{arg_payload= count; typ} : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+  (* [first] and [last] provably designate the same position: two copies of one iterator (or one
+     pointer), or the [begin()] and [end()] of a vector of size 0, as told by the indices
+     [vector_begin] and [vector_end] record, while each still designates its own position *)
+  let is_empty_range (first : _ FuncArg.t) (last : _ FuncArg.t) astate =
+    let module Iterator = GenericArrayBackedCollection.Iterator in
+    let provably_equal lhs rhs =
+      AbstractValue.equal lhs rhs
+      || PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand lhs)
+           (AbstractValueOperand rhs) astate
+         |> SatUnsat.sat |> Option.is_none
+    in
+    let deref value field =
+      Memory.find_edge_opt value (FieldAccess field) astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+      |> Option.map ~f:fst
+    in
+    let position (iter, _) =
+      Memory.find_edge_opt iter (FieldAccess Iterator.internal_pointer) astate
+      |> Option.bind ~f:(fun (pointer, _) ->
+          Memory.find_edge_opt pointer Dereference astate
+          |> Option.map ~f:(fun (position, _) -> (pointer, position)) )
+    in
+    let index_still_valid array iter (pointer, position) =
+      Iterator.search_index iter astate
+      |> Option.bind ~f:(fun (index, _) ->
+          if
+            AddressAttributes.is_end_of_collection pointer astate
+            || Memory.find_edge_opt array (ArrayAccess (StdTyp.void, index)) astate
+               |> Option.exists ~f:(fun (element, _) -> AbstractValue.equal element position)
+          then Some index
+          else None )
+    in
+    let first_iter = first.arg_payload and last_iter = last.arg_payload in
+    provably_equal (fst first_iter) (fst last_iter)
+    ||
+    match (position first_iter, position last_iter) with
+    | Some ((_, first_position) as first_pos), Some ((_, last_position) as last_pos) -> (
+        provably_equal first_position last_position
+        ||
+        match
+          ( deref (fst first_iter) GenericArrayBackedCollection.field
+          , deref (fst last_iter) GenericArrayBackedCollection.field )
+        with
+        | Some first_array, Some last_array when AbstractValue.equal first_array last_array -> (
+            ( match
+                ( index_still_valid first_array first_iter first_pos
+                , index_still_valid last_array last_iter last_pos )
+              with
+              | Some first_index, Some last_index ->
+                  provably_equal first_index last_index
+              | _ ->
+                  false )
+            ||
+            (* the logical positions of a vector whose positions are tracked, kept by offsets *)
+            match
+              ( Iterator.vector_index first_position astate
+              , Iterator.vector_index last_position astate )
+            with
+            | Some (first_index, _), Some (last_index, _) ->
+                provably_equal first_index last_index
+            | _ ->
+                false )
+        | _ ->
+            false )
+    | _ ->
+        false
+
+
+  let assign_count vector (first : _ FuncArg.t) (last : _ FuncArg.t) : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let desc = "std::vector::assign()" in
     (* [assign(first, last)] has the same arity *)
-    if Typ.is_int typ then
+    if Typ.is_int first.typ then
       let<*> astate =
-        GenericArrayBackedCollection.assign_size path location vector count
-          ~desc:"std::vector::assign()" astate
+        GenericArrayBackedCollection.assign_size path location vector first.arg_payload ~desc astate
+      in
+      invalidate_references Assign vector model_data astate
+    else if std_allocator callee_procname && is_empty_range first last astate then
+      let<**> astate =
+        GenericArrayBackedCollection.assign_size_constant path location vector ~constant:IntLit.zero
+          ~desc astate
+      in
+      (* the simpler model does not measure the range *)
+      let astate =
+        match current_size vector astate with
+        | Some size ->
+            record_previous_size vector ~size ~previous:(AbstractValue.mk_fresh ()) astate
+        | None ->
+            astate
       in
       invalidate_references Assign vector model_data astate
     else invalidate_references_unknown_size Assign vector model_data astate
@@ -2172,6 +2390,9 @@ module Vector = struct
         GenericArrayBackedCollection.to_internal_size_deref path Read location rhs.arg_payload
           astate
       in
+      let tracks_copies = std_allocator model_data.callee_procname in
+      let source_undecided = tracks_copies && has_undecided_size rhs.arg_payload astate in
+      let source_previous = previous_size rhs.arg_payload astate in
       lift_model (invalidate_references Assign vector) model_data astate non_disj
       |> continue_with (fun astate non_disj ->
           let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -2183,6 +2404,16 @@ module Vector = struct
           let<*> astate =
             GenericArrayBackedCollection.assign_size path location vector size
               ~desc:"std::vector::operator=()" astate
+          in
+          let astate =
+            if source_undecided then mark_undecided_size vector (fst size) astate else astate
+          in
+          let astate =
+            match source_previous with
+            | Some previous when tracks_copies ->
+                record_previous_size vector ~size:(fst size) ~previous astate
+            | _ ->
+                astate
           in
           let astate = record_capacity rhs.arg_payload None astate in
           let<*> astate =
@@ -2201,20 +2432,64 @@ module Vector = struct
       let rec object_typ typ =
         match typ.Typ.desc with Tptr (typ, _) -> object_typ typ | _ -> typ
       in
-      let size =
-        if InitializerList.is_type (object_typ rhs.typ) then
-          post_size InitializerList.size_field rhs.arg_payload astate
-        else if Option.is_some (capacity_lower_bound rhs.arg_payload astate) then
-          post_size GenericArrayBackedCollection.size_field rhs.arg_payload astate
-        else None
-      in
+      let desc = "std::vector::operator=()" in
+      let source = rhs.arg_payload in
+      let source_capacity = Option.is_some (capacity_lower_bound source astate) in
       let<*> astate =
-        match size with
-        | Some size ->
-            GenericArrayBackedCollection.assign_size path location vector size
-              ~desc:"std::vector::operator=()" astate
-        | None ->
-            Ok astate
+        if InitializerList.is_type (object_typ rhs.typ) then
+          match post_size InitializerList.size_field source astate with
+          | Some size ->
+              GenericArrayBackedCollection.assign_size path location vector size ~desc astate
+          | None ->
+              Ok astate
+        else if not (std_allocator model_data.callee_procname) then
+          match
+            if source_capacity then post_size GenericArrayBackedCollection.size_field source astate
+            else None
+          with
+          | Some size ->
+              GenericArrayBackedCollection.assign_size path location vector size ~desc astate
+          | None ->
+              Ok astate
+        else
+          (* The destination takes the size of the source, as in [init_copy_constructor]. Updating
+             it only for a source of known capacity left the old size after assigning, e.g., a copy
+             or a parameter: often the 0 of the destination's default construction. That is still
+             the size the destination gets from a source whose size is not established, as an
+             undecided size: neither an unknown source nor a size established here alone turns a
+             stale size into a fact. *)
+          let undecided =
+            has_undecided_size source astate
+            || Option.is_none (current_size source astate)
+               && AbductiveDomain.is_address_of_local astate (fst source)
+          in
+          let previous =
+            if source_capacity then
+              Option.first_some (previous_size source astate) (previous_size vector astate)
+            else previous_size vector astate
+          in
+          if undecided then
+            match previous with
+            | None ->
+                Ok astate
+            | Some previous ->
+                let+ astate =
+                  if Option.exists (current_size vector astate) ~f:(AbstractValue.equal previous)
+                  then Ok astate
+                  else
+                    GenericArrayBackedCollection.assign_size path location vector
+                      (previous, ValueHistory.epoch) ~desc astate
+                in
+                mark_undecided_size vector previous astate
+          else
+            let* astate, size =
+              GenericArrayBackedCollection.to_internal_size_deref path Read location source astate
+            in
+            let+ astate =
+              GenericArrayBackedCollection.assign_size path location vector size ~desc astate
+            in
+            let previous = Option.value previous ~default:(AbstractValue.mk_fresh ()) in
+            record_previous_size vector ~size:(fst size) ~previous astate
       in
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
@@ -2311,7 +2586,8 @@ module Vector = struct
         GenericArrayBackedCollection.Iterator.internal_pointer ~obj:pointer_val astate
     in
     let<*> astate =
-      if has_standard_allocator callee_procname then
+      (* an undecided size is no position *)
+      if has_standard_allocator callee_procname && not (has_undecided_size vector astate) then
         let* astate, search_size =
           GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
         in
@@ -3264,11 +3540,12 @@ module Vector = struct
 
 
   let erase ~range vector first iter : model_no_non_disj =
-   fun ({path; location} as model_data) astate ->
+   fun ({path; location; callee_procname} as model_data) astate ->
     let desc = "std::vector::erase()" in
     let event = Hist.call_event path location desc in
     let<**> astate =
-      if range then SatUnsat.Sat (havoc_size path location vector ~desc astate)
+      if range then
+        SatUnsat.Sat (havoc_size ~callee:callee_procname path location vector ~desc astate)
       else GenericArrayBackedCollection.decrease_size path location vector ~desc astate
     in
     let<*> astate, pointer =
@@ -5687,7 +5964,7 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
       $--> Vector.assign_initializer_list |> with_non_disj
-    ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload $+ capt_arg $+ any_arg
+    ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload $+ capt_arg $+ capt_arg
       $--> Vector.assign_count |> with_non_disj
     ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload
       $+...$--> Vector.invalidate_references_unknown_size Assign
@@ -5832,7 +6109,7 @@ let simple_matchers =
     ; -"folly" &:: "fbvector" &:: "assign" $ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
       $--> Vector.assign_initializer_list |> with_non_disj
-    ; -"folly" &:: "fbvector" &:: "assign" $ capt_arg_payload $+ capt_arg $+ any_arg
+    ; -"folly" &:: "fbvector" &:: "assign" $ capt_arg_payload $+ capt_arg $+ capt_arg
       $--> Vector.assign_count |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "assign" $ capt_arg_payload
       $+...$--> Vector.invalidate_references_unknown_size Assign

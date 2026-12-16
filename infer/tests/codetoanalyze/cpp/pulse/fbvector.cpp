@@ -44,6 +44,7 @@ class fbvector {
   fbvector(const fbvector& other) {}
   fbvector(std::initializer_list<T> il) {}
   ~fbvector() = default;
+  fbvector& operator=(const fbvector& other) { return *this; }
 
   iterator begin() noexcept { return b_; }
   iterator end() noexcept { return e_; }
@@ -319,6 +320,35 @@ void local_default_emplace_return_bad() {
   folly::fbvector<int*> v;
   auto it = v.emplace(v.begin());
   *it = static_cast<int*>(malloc(sizeof(int)));
+}
+
+// The copy assignment shares std::vector's model: the destination takes the source's size.
+int copy_assign_size_bad() {
+  folly::fbvector<int> b;
+  b.push_back(1);
+  folly::fbvector<int> c(b);
+  b.clear();
+  folly::fbvector<int> a;
+  a = c;
+  c.clear();
+  if (!a.empty()) {
+    return sink(*static_cast<int*>(nullptr));
+  }
+  return 0;
+}
+
+int copy_assign_empty_ok() {
+  folly::fbvector<int> a;
+  a.push_back(7);
+  folly::fbvector<int> b;
+  folly::fbvector<int> c(b);
+  b.push_back(1);
+  a = c;
+  c.push_back(2);
+  if (!a.empty()) {
+    return sink(*static_cast<int*>(nullptr));
+  }
+  return 0;
 }
 
 } // namespace fbvector_models
