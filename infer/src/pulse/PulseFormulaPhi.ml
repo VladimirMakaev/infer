@@ -1219,6 +1219,88 @@ end = struct
     Atom.eval ~is_neq_zero:(is_neq_zero phi) atom'
 
 
+  (** [Some (l, c, m)] when [t] is [(l + c) % m] for a non-constant [l] with no constant part, an
+      integer [c], and [|m| ≥ 2] a power of two. See [and_same_residue_facts]. *)
+  let get_as_power_of_two_mod (t : Term.t) =
+    match t with
+    | Mod (dividend, Const m) ->
+        let open IOption.Let_syntax in
+        let* m = Q.to_bigint m in
+        let abs_m = Z.abs m in
+        let* () = Option.some_if (Z.(gt abs_m one) && Int.equal (Z.popcount abs_m) 1) () in
+        let* l = Term.get_as_linear dividend in
+        let c = LinArith.get_constant_part l in
+        let* c_int = Q.to_bigint c in
+        let l = LinArith.subtract l (LinArith.of_q c) in
+        if LinArith.get_as_const l |> Option.is_some then None else Some (l, c_int, m)
+    | _ ->
+        None
+
+
+  (** what [phi] tells about the sign of [v], the value of [t], without further reasoning: its
+      constant value, a bound from its linear form over non-negative variables, a non-negative
+      [w = k·v + c] with [c < 0] (how [k·v > -c] is recorded), its concrete interval, or a
+      disequality with zero, which atoms record about [t] rather than [v] *)
+  let get_sign phi (v, t) =
+    let v = (get_repr phi v :> Var.t) in
+    let sign_of_linear () =
+      Var.Map.find_opt v phi.linear_eqs
+      |> Option.bind ~f:(fun l ->
+          let c = LinArith.get_constant_part l in
+          match LinArith.classify_minimized_maximized l with
+          | `Constant ->
+              Some (Q.sign c)
+          | `Minimized when LinArith.is_restricted l && Q.(c > zero) ->
+              Some 1
+          | `Maximized when LinArith.is_restricted l && Q.(c < zero) ->
+              Some (-1)
+          | `Minimized | `Maximized | `Neither ->
+              None )
+    in
+    let sign_of_slack_bound () =
+      Var.Map.find_opt v phi.linear_eqs_occurrences
+      |> Option.bind ~f:(fun ws ->
+          Var.Set.to_seq ws
+          |> Seq.find_map (fun w ->
+              let open IOption.Let_syntax in
+              let* () = Option.some_if (Var.is_restricted w) () in
+              let* l = Var.Map.find_opt w phi.linear_eqs in
+              let* () = Option.some_if Q.(LinArith.get_constant_part l < zero) () in
+              match LinArith.fold l ~init:[] ~f:(fun acc var_coeff -> var_coeff :: acc) with
+              | [(v', k)] when Var.equal v v' ->
+                  Some (Q.sign k)
+              | _ ->
+                  None ) )
+    in
+    let sign_of_interval () =
+      Var.Map.find_opt v phi.intervals
+      |> Option.bind ~f:(fun itv ->
+          match CItv.view itv with
+          | Between (Some lo, _) when IntLit.gt lo IntLit.zero ->
+              Some 1
+          | Between (_, Some hi) when IntLit.lt hi IntLit.zero ->
+              Some (-1)
+          | Between _ | Outside _ ->
+              None )
+    in
+    let sign =
+      match sign_of_linear () with
+      | Some _ as sign ->
+          sign
+      | None -> (
+        match sign_of_slack_bound () with Some _ as sign -> sign | None -> sign_of_interval () )
+    in
+    match sign with
+    | Some 0 ->
+        `Zero
+    | Some s when s > 0 ->
+        `Positive
+    | Some _ ->
+        `Negative
+    | None ->
+        if is_neq_zero phi (Var v) || is_neq_zero phi t then `NonZero else `Unknown
+
+
   (** add [l1 = l2] to [phi.linear_eqs] and resolves consequences of that new fact
 
       [l1] and [l2] should have already been through {!normalize_linear} (w.r.t. [phi]) *)
@@ -1286,7 +1368,7 @@ end = struct
   and add_term_eq_and_solve_new_eq_opt ~fuel new_eqs t v phi =
     Debug.p "add_term_eq_and_solve_new_eq_opt %a->%a@\n" (Term.pp Var.pp) t Var.pp v ;
     let phi, new_eq_opt = add_term_eq t v phi in
-    discharge_new_eq_opt ~fuel new_eqs v new_eq_opt phi
+    discharge_new_eq_opt ~fuel new_eqs v new_eq_opt phi >>= and_same_residue_facts ~fuel t v
 
 
   and add_linear_eq_and_solve_new_eq_opt ~fuel new_eqs v l phi =
@@ -1704,6 +1786,7 @@ end = struct
                          | None ->
                              Sat (phi, new_eqs)
                        in
+                       let* phi, new_eqs = and_same_residue_facts ~fuel t y (phi, new_eqs) in
                        (* Now check if the new equality on [x] introduced contradictions in [t=x] or new atoms *)
                        let atom = Atom.Equal (t, normalize_var_const phi tx) in
                        let* atoms_opt =
@@ -1898,6 +1981,7 @@ end = struct
                       | None ->
                           Sat (phi, new_eqs)
                     in
+                    let* phi, new_eqs = and_same_residue_facts ~fuel t v (phi, new_eqs) in
                     let atom = Atom.Equal (t, Var v) in
                     let* atoms_opt =
                       (* TODO: double-check eval_with_normalized_terms does the intended thing here *)
@@ -1914,6 +1998,86 @@ end = struct
                           ~add_term:true
                         >>| snd ) )
               in_term_eqs (Sat phi_new_eqs) )
+
+
+  (** [y = (l + c) % m] and [y' = (l + c') % m] with [m] dividing [d = c - c'] have congruent
+      dividends. [%] truncates, so the two are zero together but can otherwise differ:
+      [(-1) % 2 = -1] and [(-1 + 2) % 2 = 1]. A remainder has the sign of its dividend, so [y' > 0]
+      and [d ≥ 0] make both dividends positive and [y = y'], as do [y' < 0] and [d ≤ 0], and
+      symmetrically for [y]. Each fact is added once what it depends on is known: when a term is
+      added, and when its value becomes known, or known to be non-zero.
+
+      [m] is a power of two because unsigned arithmetic wraps modulo [2^width] where the formula
+      does not, and only a divisor of [2^width] keeps residues across a wrap: for an unsigned
+      [x = 2^32 - 3], [x % 3 = 1] but [(x + 3) % 3 = 0]. *)
+  and and_same_residue_facts ~fuel t y ((phi, _) as phi_new_eqs) =
+    match get_as_power_of_two_mod t with
+    | None ->
+        Sat phi_new_eqs
+    | Some (l, c, m) -> (
+      match LinArith.get_variables l () with
+      | Seq.Nil ->
+          Sat phi_new_eqs
+      | Seq.Cons (x, _) ->
+          (* every term with the same [l] has [x] in its domain *)
+          Var.Map.find_opt x phi.term_eqs_occurrences
+          |> Option.fold ~init:(Sat phi_new_eqs) ~f:(fun init occurrences ->
+              TermDomainOrRange.Set.fold
+                (fun (t', domain_or_range) phi_new_eqs_sat ->
+                  match (domain_or_range, get_as_power_of_two_mod t') with
+                  | (Domain | DomainAndRange), Some (l', c', m')
+                    when Z.equal m m' && LinArith.equal l l' && not (Term.equal t t') ->
+                      let d = Z.sub c c' in
+                      if Z.(equal (rem d m) zero) then
+                        phi_new_eqs_sat >>= and_same_residue_pair ~fuel ~d (y, t) t'
+                      else phi_new_eqs_sat
+                  | _ ->
+                      phi_new_eqs_sat )
+                occurrences init ) )
+
+
+  (** the facts of [and_same_residue_facts] for [y = t] and [t'] *)
+  and and_same_residue_pair ~fuel ~d (y, t) t' ((phi, new_eqs) as phi_new_eqs) =
+    match get_term_eq phi t' with
+    | None ->
+        Sat phi_new_eqs
+    | Some y' when Var.equal (get_repr phi y :> Var.t) y' ->
+        Sat phi_new_eqs
+    | Some y' -> (
+        let y = (get_repr phi y :> Var.t) in
+        let sign = get_sign phi (y, t) in
+        let sign' = get_sign phi (y', t') in
+        let d_sign = Z.sign d in
+        let same_value =
+          Int.equal d_sign 0
+          || (match sign' with `Positive -> d_sign >= 0 | `Negative -> d_sign <= 0 | _ -> false)
+          || match sign with `Positive -> d_sign <= 0 | `Negative -> d_sign >= 0 | _ -> false
+        in
+        let is_non_zero = function `Positive | `Negative | `NonZero -> true | _ -> false in
+        let is_zero = function `Zero -> true | _ -> false in
+        let fact =
+          if same_value then `Equal
+          else if is_zero sign && not (is_zero sign') then `Zero y'
+          else if is_zero sign' && not (is_zero sign) then `Zero y
+          else if is_non_zero sign && not (is_non_zero sign') then `NonZero y'
+          else if is_non_zero sign' && not (is_non_zero sign) then `NonZero y
+          else `Nothing
+        in
+        let fuel_for_fact () =
+          fuel_propagate fuel phi_new_eqs (fun fmt ->
+              F.fprintf fmt "same residue as %a: %a@\n" Var.pp y (Term.pp Var.pp) t' )
+        in
+        match fact with
+        | `Nothing ->
+            Sat phi_new_eqs
+        | `Equal ->
+            merge_vars ~fuel:(fuel_for_fact ()) new_eqs y y' phi
+        | `Zero v ->
+            let fuel = fuel_for_fact () in
+            solve_lin_eq ~fuel new_eqs (LinArith.of_var v) (LinArith.of_q Q.zero) phi
+        | `NonZero v ->
+            let fuel = fuel_for_fact () in
+            and_atom ~fuel ~add_term:false (Atom.NotEqual (Var v, Term.zero)) phi_new_eqs >>| snd )
 
 
   (* Assumes [w] is restricted, [l] is normalized. This is called [addlineq] in \[2\]. *)
@@ -1949,7 +2113,26 @@ end = struct
         Unsat {reason; source= __POS__}
     | _ ->
         let w = Var.mk_fresh_restricted () in
-        solve_tableau_eq ~fuel new_eqs w l phi
+        solve_tableau_eq ~fuel new_eqs w l phi >>= and_same_residue_facts_of_bound ~fuel l
+
+
+  (** [l ≥ 0] for [l] over a single variable [v] can give [v] a sign, see [get_sign] *)
+  and and_same_residue_facts_of_bound ~fuel l ((phi, _) as phi_new_eqs) =
+    match LinArith.fold l ~init:[] ~f:(fun acc var_coeff -> var_coeff :: acc) with
+    | [(v, _)] ->
+        let v = (get_repr phi v :> Var.t) in
+        Var.Map.find_opt v phi.term_eqs_occurrences
+        |> Option.fold ~init:(Sat phi_new_eqs) ~f:(fun init occurrences ->
+            TermDomainOrRange.Set.fold
+              (fun (t, domain_or_range) phi_new_eqs_sat ->
+                match domain_or_range with
+                | Range | DomainAndRange ->
+                    phi_new_eqs_sat >>= and_same_residue_facts ~fuel t v
+                | Domain ->
+                    phi_new_eqs_sat )
+              occurrences init )
+    | _ ->
+        Sat phi_new_eqs
 
 
   and solve_lin_eq ~fuel new_eqs t1 t2 phi =

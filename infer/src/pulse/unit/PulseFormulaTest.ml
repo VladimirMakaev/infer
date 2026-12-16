@@ -962,9 +962,84 @@ let%test_module "modulo" =
       [%expect {| UNSAT: intersection =1*=0 |}]
 
 
+    (* satisfiable: [x = -1] gives [3 % 2 = 1] and [-1 % 2 = -1] *)
     let%expect_test _ =
       test ((x + i 4) mod i 2 <> x mod i 2) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v6-4
+             && term_eqs: [v6-4]=x∧(v6 mod 2)=v7∧([v6-4] mod 2)=v8
+             && intervals: v7∈[-1,1] ∧ v8∈[-1,1]
+             && atoms: {[v7-v8] ≠ 0}
+        |}]
+
+
+    (* [x % 2 = 1] makes [x] positive, so [x + 4] is positive too *)
+    let%expect_test _ =
+      test (x mod i 2 = i 1 && (x + i 4) mod i 2 <> i 1) ;
+      [%expect {| UNSAT: intersection ≠1*=1 |}]
+
+
+    (* satisfiable: [x = -1] *)
+    let%expect_test _ =
+      test ((x + i 4) mod i 2 = i 1 && x mod i 2 <> i 1) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v6-4 ∧ v7 = 1
+             && term_eqs: 1=v7∧[v6-4]=x∧(v6 mod 2)=v7∧([v6-4] mod 2)=v8
+             && intervals: v7=1 ∧ v8∈[-1,0]
+             && atoms: {v8 ≠ 1}∧{[v6-4] mod 2 ≠ 0}
+        |}]
+
+
+    let%expect_test _ =
+      test (x mod i 4 = i (-1) && (x - i 4) mod i 4 <> i (-1)) ;
+      [%expect {| UNSAT: intersection ≠-1*=-1 |}]
+
+
+    let%expect_test _ =
+      test (x mod i 4 <> i 0 && (x + i 8) mod i 4 = i 0) ;
       [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* the remainders are learned after both terms exist *)
+    let%expect_test _ =
+      test (y = (x + i 4) mod i 4 && z = x mod i 4 && z = i 0 && y <> i 0) ;
+      [%expect {| UNSAT: ([Some =0] != [Some =0]) UNSAT according to concrete intervals |}]
+
+
+    let%expect_test _ =
+      test (y = (x + i 4) mod i 4 && z = x mod i 4 && z > i 0 && y <> z) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* satisfiable: [x = -1] gives [-1 % 4 = -1] and [3 % 4 = 3] *)
+    let%expect_test _ =
+      test (y = (x + i 4) mod i 4 && z = x mod i 4 && z < i 0 && y <> z) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: y=v7 ∧ z=v8
+             && linear_eqs: x = v6-4 ∧ z = -a1-1
+             && term_eqs: [v6-4]=x∧[-a1-1]=z∧(v6 mod 4)=y∧([v6-4] mod 4)=z
+             && intervals: y∈[-3,3] ∧ z∈[-3,-1]
+             && atoms: {y ≠ 0}∧{[y+a1+1] ≠ 0}
+        |}]
+
+
+    (* not a power of two: unsigned arithmetic wraps modulo [2^width], which does not keep
+       remainders by 3 *)
+    let%expect_test _ =
+      test (x mod i 3 = i 1 && (x + i 3) mod i 3 = i 0) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v7-3 ∧ v6 = 1 ∧ v8 = 0
+             && term_eqs: 0=v8∧1=v6∧[v7-3]=x∧(v7 mod 3)=v8∧([v7-3] mod 3)=v6
+             && intervals: v6=1 ∧ v8=0
+        |}]
 
 
     let%expect_test _ =
@@ -983,14 +1058,32 @@ let%test_module "modulo" =
       [%expect {| UNSAT: intersection ≠0*=0 |}]
 
 
+    (* satisfiable: [x = -1] gives [2 % 3 = 2] and [-1 % 3 = -1] *)
     let%expect_test _ =
       test (y = (x + i 3) mod i 3 && x mod i 3 <> y) ;
-      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: y=v7
+             && linear_eqs: x = v6-3
+             && term_eqs: [v6-3]=x∧(v6 mod 3)=y∧([v6-3] mod 3)=v8
+             && intervals: y∈[-2,2] ∧ v8∈[-2,2]
+             && atoms: {[-y+v8] ≠ 0}
+        |}]
 
 
+    (* satisfiable: [x = 1] gives [-2 % 3 = -2] and [1 % 3 = 1] *)
     let%expect_test _ =
       test (y = (x - i 3) mod i 3 && x mod i 3 <> y) ;
-      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: y=v7
+             && linear_eqs: x = v6+3
+             && term_eqs: [v6+3]=x∧(v6 mod 3)=y∧([v6+3] mod 3)=v8
+             && intervals: y∈[-2,2] ∧ v8∈[-2,2]
+             && atoms: {[-y+v8] ≠ 0}
+        |}]
   end )
 
 

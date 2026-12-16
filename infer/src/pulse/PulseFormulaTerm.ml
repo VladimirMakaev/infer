@@ -837,7 +837,7 @@ let simplify_shallow t =
     | Mod (t1, t2) when equal_syntax t1 t2 ->
         (* [t % t = 0] *)
         zero
-    | Mod (t1, (Const m as t2)) | Mod ((Const m as t2), t1) -> (
+    | (Mod (t1, (Const m as t2)) | Mod ((Const m as t2), t1)) as t_mod -> (
         let is_t1_var_plus_const =
           match t1 with
           | Add (t, Const q) | Add (Const q, t) ->
@@ -862,7 +862,12 @@ let simplify_shallow t =
         | Some (t, z), Some m -> (
           match Z.(z mod m) with
           | Some z_simpl when Z.(equal z_simpl zero) ->
-              Mod (t, t2)
+              (* [m] divides [z]: [(v + z) % m] and [v % m] are zero together, but differ in value
+                 when [v + z] and [v] differ in sign, eg [(-1 + 2) % 2 = 1] and [-1 % 2 = -1], so
+                 the term is kept; [PulseFormulaPhi] relates such terms where that is sound. Only
+                 [(v + 0) % m] is [v % m]. *)
+              let dividend_first = match t_mod with Mod (_, Const _) -> true | _ -> false in
+              if Z.(equal z zero) && dividend_first then Mod (t, t2) else t_mod
           | Some z_simpl when Z.(not (equal z z_simpl)) ->
               Mod (Add (t, Const (Q.of_bigint z_simpl)), t2)
           | Some _ ->
