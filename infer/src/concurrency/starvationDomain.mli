@@ -39,11 +39,18 @@ end
 module Lock : sig
   include module type of AbstractAddress
 
-  val make_normalised : Tenv.t -> FormalMap.t -> HilExp.t -> t option
-  (** name a capability's single inline wrapped mutex by the capability object *)
+  val make_normalised :
+    Tenv.t -> translation_unit:SourceFile.t -> FormalMap.t -> HilExp.t -> t option
+  (** name a capability's single inline wrapped mutex by the capability object, and a reference
+      global by its referent ([resolve_reference]) as seen from [translation_unit] *)
 
   val make_normalised_subst :
-    Tenv.t -> ?guard_lock:(HilExp.t -> t option) -> FormalMap.t -> HilExp.t list -> subst
+       Tenv.t
+    -> ?guard_lock:(HilExp.t -> t option)
+    -> translation_unit:SourceFile.t
+    -> FormalMap.t
+    -> HilExp.t list
+    -> subst
   (** preserve that identity when substituting a mutex passed to a callee *)
 
   val pp_locks : F.formatter -> t -> unit

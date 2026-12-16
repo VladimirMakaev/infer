@@ -194,12 +194,12 @@ module Lock = struct
         exp
 
 
-  let make_normalised tenv formals exp =
-    make formals (normalise_exp tenv exp) |> Option.map ~f:resolve_reference
+  let make_normalised tenv ~translation_unit formals exp =
+    make formals (normalise_exp tenv exp) |> Option.map ~f:(resolve_reference ~translation_unit)
 
 
-  let make_normalised_subst tenv ?guard_lock formals actuals =
-    make_subst ?guard_lock formals (List.map actuals ~f:(normalise_exp tenv))
+  let make_normalised_subst tenv ?guard_lock ~translation_unit formals actuals =
+    make_subst ?guard_lock ~translation_unit formals (List.map actuals ~f:(normalise_exp tenv))
 
 
   (* Keep the underlying mutex path for the existing cross-thread alias predicate and recursive

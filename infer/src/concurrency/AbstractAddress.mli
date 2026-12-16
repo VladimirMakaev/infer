@@ -79,11 +79,12 @@ val address_of_field : Tenv.t -> t -> Fieldname.t -> t option
 val make : FormalMap.t -> HilExp.t -> t option
 (** convert an expression to a canonical form for an address *)
 
-val resolve_reference : t -> t
+val resolve_reference : translation_unit:SourceFile.t -> t -> t
 (** Replace a lock taken through a reference-typed global by the address its referent's own locks
     use, so that the two are the same lock. A reference cannot be rebound, so its initialiser
     settles what it names; a POINTER can be, so pointers are returned unchanged, as is any address
-    whose binding is not a single unambiguous store. *)
+    whose binding is not a single unambiguous store, or not provably a store to the variable used at
+    the lock in [translation_unit], the file the lock is taken in. *)
 
 val is_class_object : t -> bool
 (** is the address a Java class object such as in [synchronized(MyClass.class){}] or
@@ -105,10 +106,16 @@ type subst
 
 val pp_subst : F.formatter -> subst -> unit [@@warning "-unused-value-declaration"]
 
-val make_subst : ?guard_lock:(HilExp.t -> t option) -> FormalMap.t -> HilExp.t list -> subst
+val make_subst :
+     ?guard_lock:(HilExp.t -> t option)
+  -> translation_unit:SourceFile.t
+  -> FormalMap.t
+  -> HilExp.t list
+  -> subst
 (** [make_subst formals actuals] maps the position of each actual to its address in terms of the
-    caller's [formals]. If [guard_lock actual] is the lock of a scoped guard, the parameter itself,
-    eg a reference to the guard locked or unlocked by the callee, is mapped to that lock instead. *)
+    caller's [formals], resolving references as seen from the caller's [translation_unit]. If
+    [guard_lock actual] is the lock of a scoped guard, the parameter itself, eg a reference to the
+    guard locked or unlocked by the callee, is mapped to that lock instead. *)
 
 val without_opaque : subst -> subst
 (** maps the actuals that only have an opaque address to [None] *)

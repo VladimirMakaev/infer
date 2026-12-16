@@ -19,6 +19,9 @@ let pointer_type_table = IInt.Hash.create 256
 
 let enum_constant_to_enum_table = IInt.Hash.create 256
 
+(* the declarations nested, at any depth, in an inline namespace, inline namespaces included *)
+let inline_namespace_member_table = IInt.Hash.create 256
+
 let empty_v = Clang_ast_visit.empty_visitor
 
 (* This function is not thread-safe *)
@@ -60,9 +63,48 @@ let add_node_to_cache node cache =
   IInt.Hash.replace cache key data
 
 
+(* A marked declaration has its whole subtree marked, so the walk stops at one: a nested inline
+   namespace met after its enclosing one, or before it, is walked once. *)
+let rec add_inline_namespace_members decl =
+  let pointer = (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_pointer in
+  if not (IInt.Hash.mem inline_namespace_member_table pointer) then (
+    IInt.Hash.replace inline_namespace_member_table pointer () ;
+    Clang_ast_proj.get_decl_context_tuple decl
+    |> Option.iter ~f:(fun (decls, _) -> List.iter decls ~f:add_inline_namespace_members) )
+
+
+(* A declaration written outside the inline namespace it belongs to, such as
+   [std::mutex& ns::v1::r = m;] or a member of a class of that namespace defined out of line, is
+   not in that namespace's subtree. Its parent pointer, the semantic context, still leads there; a
+   parent marked late, itself found this way, needs another round. *)
+let complete_inline_namespace_members () =
+  let rec loop () =
+    let changed = ref false in
+    IInt.Hash.iter
+      (fun pointer decl ->
+        if not (IInt.Hash.mem inline_namespace_member_table pointer) then
+          match (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_parent_pointer with
+          | Some parent when IInt.Hash.mem inline_namespace_member_table parent ->
+              add_inline_namespace_members decl ;
+              changed := true
+          | _ ->
+              () )
+      pointer_decl_table ;
+    if !changed then loop ()
+  in
+  if IInt.Hash.length inline_namespace_member_table > 0 then loop ()
+
+
+let is_in_inline_namespace (decl_info : Clang_ast_t.decl_info) =
+  IInt.Hash.mem inline_namespace_member_table decl_info.di_pointer
+  || Option.exists decl_info.di_parent_pointer ~f:(IInt.Hash.mem inline_namespace_member_table)
+
+
 let process_decl _ decl =
   add_node_to_cache (`DeclNode decl) pointer_decl_table ;
   match decl with
+  | Clang_ast_t.NamespaceDecl (_, _, _, _, {ndi_is_inline= true}) ->
+      add_inline_namespace_members decl
   | Clang_ast_t.ObjCPropertyDecl (_, _, {opdi_ivar_decl= Some decl_ref}) ->
       let ivar_pointer = decl_ref.Clang_ast_t.dr_decl_pointer in
       IInt.Hash.replace ivar_to_property_table ivar_pointer decl
@@ -124,6 +166,7 @@ let reset_cache () =
   IInt.Hash.clear pointer_type_table ;
   IInt.Hash.clear ivar_to_property_table ;
   IInt.Hash.clear enum_constant_to_enum_table ;
+  IInt.Hash.clear inline_namespace_member_table ;
   reset_sloc previous_sloc
 
 
@@ -132,4 +175,5 @@ let populate_all_tables top_decl =
   reset_cache () ;
   (* populate caches *)
   visit_ast ~visit_decl:process_decl ~visit_stmt:add_stmt_to_cache ~visit_type:add_type_to_cache
-    ~visit_src_loc:complete_source_location top_decl
+    ~visit_src_loc:complete_source_location top_decl ;
+  complete_inline_namespace_members ()

@@ -21,6 +21,10 @@ val pointer_type_table : Clang_ast_t.c_type IInt.Hash.t
 val enum_constant_to_enum_table : Clang_ast_t.decl IInt.Hash.t
 (** maps enum constant pointer to the declaration of its enum *)
 
+val is_in_inline_namespace : Clang_ast_t.decl_info -> bool
+(** whether the declaration belongs to an inline namespace, at any depth, including one written
+    outside it; qualified names leave inline namespaces out *)
+
 val populate_all_tables : Clang_ast_t.decl -> unit
 (** discover what pointers should point to in the tables above; should be run once for the current
     toplevel decl *)

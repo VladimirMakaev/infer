@@ -76,6 +76,10 @@ val is_thread_local : t -> bool
 (** Check if the pvar is thread-local, so that each thread has its own copy and accesses to it
     cannot race *)
 
+val is_in_inline_namespace : t -> bool
+(** Check if the global is declared in an inline namespace. Its name leaves that namespace out, so a
+    different variable in a sibling inline namespace can have the same name. *)
+
 val is_local : t -> bool
 (** Check if the pvar is a (non-static) local var *)
 
@@ -132,6 +136,7 @@ val mk_global :
   -> ?is_volatile:bool
   -> ?is_weak:bool
   -> ?is_thread_local:bool
+  -> ?is_in_inline_namespace:bool
   -> ?translation_unit:SourceFile.t
   -> ?template_args:Typ.template_spec_info
   -> Mangled.t

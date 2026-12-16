@@ -390,53 +390,57 @@ let get_last_field_or_global = function
       None
 
 
-(** The object a reference-typed global was bound to, if its initialiser says so unambiguously.
-
-    A C++ reference cannot be rebound, so the store in the initialiser of a reference-typed global
-    names the object that reference denotes for the whole run. Without resolving it the reference
-    variable becomes a lock of its own -- [G{(rb:std::mutex&)}] for [std::mutex& rb = b] -- which
-    can never be equal to [G{&b}], so a lock order spelled through the reference is invisible and
-    the inversion is not reported.
-
-    A POINTER is deliberately left unresolved. [Typ.is_reference] holds only for
-    [Pk_lvalue_reference] and [Pk_rvalue_reference], not for [Pk_pointer], and that is the whole
-    distinction being relied on here: a pointer can be assigned again after its initialiser runs, so
-    what it points to where the lock is taken does not follow from how it was initialised.
-
-    Anything but a single store of one global's address gives up. Two stores of different objects,
-    or a store of something this does not read, leave the address alone rather than pick one: a
-    wrong resolution would merge two unrelated locks, which invents a deadlock. *)
-let referent_cache : Pvar.t option Procname.Cache.t =
-  Procname.Cache.create ~name:"starvation_reference_referent"
-
-
-(** Read one procedure's instructions once: every load, and for each program variable the single
+(** What one procedure binds: every load, and for each program variable, keyed exactly, the single
     expression stored to it. A variable stored twice with different expressions maps to [None],
     because naming one of the two would be a guess and a wrong one merges unrelated locks.
+    [translation_unit] is the file the procedure was captured in.
 
     Both binding sites use this. A reference GLOBAL is bound in its own initialiser procedure, one
     reference per procedure; a block-local reference is bound in the procedure that declares it,
     which declares many, so the result has to be read per variable rather than per procedure. *)
+type bindings =
+  { loads: Exp.t Ident.Map.t
+  ; stores: (Exp.t * Typ.t) option Pvar.Map.t
+  ; translation_unit: SourceFile.t }
+
 let read_bindings pname =
   Procdesc.load pname
   |> Option.map ~f:(fun pdesc ->
-      Procdesc.fold_instrs pdesc ~init:(Ident.Map.empty, Pvar.Map.empty)
-        ~f:(fun (loads, stores) _ (instr : Sil.instr) ->
-          match instr with
-          | Load {id; e} ->
-              (Ident.Map.add id e loads, stores)
-          | Store {e1= Lvar lhs; e2; typ} ->
-              let merge = function
-                | None ->
-                    Some (Some (e2, typ))
-                | Some (Some (previous, _)) as unchanged when Exp.equal previous e2 ->
-                    unchanged
-                | Some _ ->
-                    Some None
-              in
-              (loads, Pvar.Map.update lhs merge stores)
-          | _ ->
-              (loads, stores) ) )
+      let loads, stores =
+        Procdesc.fold_instrs pdesc ~init:(Ident.Map.empty, Pvar.Map.empty)
+          ~f:(fun (loads, stores) _ (instr : Sil.instr) ->
+            match instr with
+            | Load {id; e} ->
+                (Ident.Map.add id e loads, stores)
+            | Store {e1= Lvar lhs; e2; typ} ->
+                let merge = function
+                  | None ->
+                      Some (Some (e2, typ))
+                  | Some (Some (previous, _)) as unchanged when Exp.equal previous e2 ->
+                      unchanged
+                  | Some _ ->
+                      Some None
+                in
+                (loads, Pvar.Map.update lhs merge stores)
+            | _ ->
+                (loads, stores) )
+      in
+      {loads; stores; translation_unit= (Procdesc.get_attributes pdesc).translation_unit} )
+
+
+let initializer_bindings_cache : bindings option Procname.Cache.t =
+  Procname.Cache.create ~name:"starvation_reference_initializer_bindings"
+
+
+(** the bindings of a global initialiser, read once *)
+let initializer_bindings pname =
+  match Procname.Cache.lookup initializer_bindings_cache pname with
+  | Some bindings ->
+      bindings
+  | None ->
+      let bindings = read_bindings pname in
+      Procname.Cache.add initializer_bindings_cache pname bindings ;
+      bindings
 
 
 (** the variable whose address was stored, following one load.
@@ -477,35 +481,161 @@ let binding_is_reference stored =
       false
 
 
-let rec referent_of_reference_global ~visiting pvar =
+(* The clang plugin names an anonymous namespace after the file it is written in,
+   [anonymous_namespace_<file>]. One written in a header is a DIFFERENT namespace in every file that
+   includes it, under that one name, and its variables are not [static], so nothing in a [Pvar.t]
+   tells two files' variables apart. *)
+let in_anonymous_namespace pvar =
+  Pvar.get_name pvar |> Mangled.to_string |> QualifiedCppName.of_qual_string
+  |> QualifiedCppName.to_list
+  |> List.exists ~f:(String.is_prefix ~prefix:"anonymous_namespace_")
+
+
+(** Whether a global is one variable under its name in every file, and one lock under its
+    [global_key] in every thread, so that its name read in one file may stand for it in another. A
+    name does not identify a global that is
+    - in an inline namespace: names leave those out, so sibling namespaces share one;
+    - in an anonymous namespace: one written in a header is a different namespace in each file that
+      includes it, under one name, and its variables are not [static];
+    - thread-local: each thread has its own instance under the one name, and lock addresses do not
+      tell instances apart;
+    - a template specialization: the frontend marks members of an inline namespace through their
+      declaration contexts, which a variable template specialization may not be found in. *)
+let identified_across_files pvar =
+  (not (Pvar.is_in_inline_namespace pvar))
+  && (not (in_anonymous_namespace pvar))
+  && (not (Pvar.is_thread_local pvar))
+  && match Pvar.get_template_args pvar with Typ.NoTemplate -> true | Typ.Template _ -> false
+
+
+(* the one variable [select] accepts among those stored to in [stores], if its store is single *)
+let single_store stores ~select =
+  match Pvar.Map.filter (fun pvar _ -> select pvar) stores |> Pvar.Map.bindings with
+  | [(pvar, Some _)] ->
+      Some pvar
+  | _ ->
+      None
+
+
+let same_name x y = Mangled.equal (Pvar.get_name x) (Pvar.get_name y)
+
+module ReferentKey = struct
+  type t = {site: SourceFile.t; pvar: Pvar.t} [@@deriving compare, equal]
+
+  let sexp_of_t {site; pvar} = Sexp.List [SourceFile.sexp_of_t site; Pvar.sexp_of_t pvar]
+
+  let t_of_sexp = function
+    | Sexp.List [site; pvar] ->
+        {site= SourceFile.t_of_sexp site; pvar= Pvar.t_of_sexp pvar}
+    | sexp ->
+        of_sexp_error "ReferentKey.t_of_sexp: expected (site pvar)" sexp
+
+
+  let hash_fold_t state {site; pvar} = Pvar.hash_fold_t (SourceFile.hash_fold_t state site) pvar
+
+  let hash = Hash.of_fold hash_fold_t
+
+  let pp fmt {site; pvar} = F.fprintf fmt "%a in %a" (Pvar.pp Pp.text) pvar SourceFile.pp site
+
+  let show = F.asprintf "%a" pp
+end
+
+module ReferentCache = Concurrent.MakeCache (ReferentKey)
+
+let referent_cache : Pvar.t option ReferentCache.t =
+  ReferentCache.create ~name:"starvation_reference_referent"
+
+
+(** The object a reference-typed global was bound to, if its initialiser says so unambiguously.
+
+    A C++ reference cannot be rebound, so the store in the initialiser of a reference-typed global
+    names the object that reference denotes for the whole run. Without resolving it the reference
+    variable becomes a lock of its own -- [G{(rb:std::mutex&)}] for [std::mutex& rb = b] -- which
+    can never be equal to [G{&b}], so a lock order spelled through the reference is invisible and
+    the inversion is not reported.
+
+    [site] is the file [pvar] is used in. A variable DEFINED where it is used is stored to as
+    exactly that [Pvar.t] in its own initialiser. The frontend gives a global no translation unit
+    where it is only DECLARED, and such a use is resolved only when its name provably identifies one
+    variable ([identified_across_files]) and so does what is found under it: a [static] of that name
+    in [site], which an [extern] redeclaration in the same scope names, or else the single
+    definition of that name stored to in the initialiser of that name, captured in whichever file
+    defines it. The referent then stands at a lock in [site], so it must be identified as well.
+    Anything else is left alone, as when nothing was resolved across files.
+
+    A POINTER is deliberately left unresolved. [Typ.is_reference] holds only for
+    [Pk_lvalue_reference] and [Pk_rvalue_reference], not for [Pk_pointer], and that is the whole
+    distinction being relied on here: a pointer can be assigned again after its initialiser runs, so
+    what it points to where the lock is taken does not follow from how it was initialised.
+
+    Anything but a single store of one global's address gives up. Two stores of different objects,
+    or a store of something this does not read, leave the address alone rather than pick one: a
+    wrong resolution would merge two unrelated locks, which invents a deadlock. *)
+let rec referent_of_reference_global ~visiting ~site pvar =
+  (* A cycle cannot arise from valid C++ here, since each initialiser reads a reference that is
+     already bound, so this guard is defensive only and caching under it costs at worst a report. *)
   if Pvar.Set.mem pvar visiting then None
   else
-    let visiting = Pvar.Set.add pvar visiting in
-    Pvar.get_initializer_pname pvar
-    |> Option.bind ~f:(fun pname ->
-        (* A cycle cannot arise from valid C++ here, since each initialiser reads a reference
-           that is already bound, so the guard above is defensive only and caching its result
-           costs at worst a report. Keying on the initialiser procedure is sound because it
-           binds exactly this one reference. *)
-        match Procname.Cache.lookup referent_cache pname with
-        | Some referent ->
-            referent
-        | None ->
-            let referent =
-              read_bindings pname
-              |> Option.bind ~f:(fun (loads, stores) ->
-                  let stored = stored_in stores pvar in
-                  (* gated here rather than at the call site so that every caller, including the
-                     block-local chain below, inherits the pointer exclusion *)
-                  if binding_is_reference stored then
-                    stored_referent ~loads ~follow:(referent_of_reference_global ~visiting) stored
-                  else None )
-            in
-            Procname.Cache.add referent_cache pname referent ;
-            referent )
+    (* where a variable is defined does not depend on where it is used *)
+    let site = Option.value (Pvar.get_translation_unit pvar) ~default:site in
+    let key = {ReferentKey.site; pvar} in
+    match ReferentCache.lookup referent_cache key with
+    | Some referent ->
+        referent
+    | None ->
+        let visiting = Pvar.Set.add pvar visiting in
+        let referent =
+          if Option.is_some (Pvar.get_translation_unit pvar) then
+            Pvar.get_initializer_pname pvar
+            |> Option.bind ~f:initializer_bindings
+            |> Option.bind ~f:(fun bindings -> referent_of_store ~visiting bindings pvar)
+          else declared_referent ~visiting ~site pvar
+        in
+        ReferentCache.add referent_cache key referent ;
+        referent
 
 
-let referent_of_reference_global pvar = referent_of_reference_global ~visiting:Pvar.Set.empty pvar
+(* what the single store to [variable] in [bindings] names, a link of a chain being read in the
+   file its initialiser was captured in *)
+and referent_of_store ~visiting {loads; stores; translation_unit} variable =
+  let stored = stored_in stores variable in
+  if binding_is_reference stored then
+    stored_referent ~loads
+      ~follow:(referent_of_reference_global ~visiting ~site:translation_unit)
+      stored
+  else None
+
+
+and declared_referent ~visiting ~site declared =
+  let found_in bindings ~select =
+    single_store bindings.stores ~select:(fun pvar -> same_name pvar declared && select pvar)
+    |> Option.filter ~f:identified_across_files
+  in
+  if not (identified_across_files declared) then None
+  else
+    let static_of_site =
+      Pvar.mk_global ~is_static_global:true ~translation_unit:site (Pvar.get_name declared)
+      |> Pvar.get_initializer_pname
+      |> Option.bind ~f:initializer_bindings
+      |> Option.filter ~f:(fun {translation_unit} -> SourceFile.equal translation_unit site)
+    in
+    match static_of_site with
+    | Some bindings ->
+        found_in bindings ~select:Pvar.is_static_global
+        |> Option.bind ~f:(referent_of_store ~visiting bindings)
+    | None ->
+        Pvar.get_initializer_pname declared
+        |> Option.bind ~f:initializer_bindings
+        |> Option.bind ~f:(fun bindings ->
+            found_in bindings ~select:(fun pvar ->
+                Option.is_some (Pvar.get_translation_unit pvar) && not (Pvar.is_static_global pvar) )
+            |> Option.bind ~f:(referent_of_store ~visiting bindings) )
+        |> Option.filter ~f:identified_across_files
+
+
+let referent_of_reference_global ~site pvar =
+  referent_of_reference_global ~visiting:Pvar.Set.empty ~site pvar
+
 
 let local_bindings_cache : Pvar.t Pvar.Map.t Procname.Cache.t =
   Procname.Cache.create ~name:"starvation_reference_local_bindings"
@@ -525,7 +655,7 @@ let local_bindings pname =
   | None ->
       let bindings =
         read_bindings pname
-        |> Option.value_map ~default:Pvar.Map.empty ~f:(fun (loads, stores) ->
+        |> Option.value_map ~default:Pvar.Map.empty ~f:(fun {loads; stores; translation_unit} ->
             (* A global reached here may itself be a reference-typed global, which has its own
                binding in its own initialiser. Stopping at the first global would name THAT
                variable, and since its type is still a reference the later [resolve_reference]
@@ -537,7 +667,7 @@ let local_bindings pname =
             let rec through_reference_globals ~visiting pvar =
               if Pvar.Set.mem pvar visiting then Some pvar
               else
-                match referent_of_reference_global pvar with
+                match referent_of_reference_global ~site:translation_unit pvar with
                 | Some referent ->
                     through_reference_globals ~visiting:(Pvar.Set.add pvar visiting) referent
                 | None ->
@@ -569,10 +699,10 @@ let referent_of_local_reference pvar =
     [rb] carrying accesses [accesses] denotes the referent, while a lock on [b] directly is its
     ADDRESS, [&b]. The rewritten path is therefore the referent with an address-of underneath the
     accesses already there. This list is outermost-first, so underneath means at the end. *)
-let resolve_reference address =
+let resolve_reference ~translation_unit address =
   match address with
   | Global {path= (Var.ProgramVar pvar, typ), accesses} when Typ.is_reference typ ->
-      referent_of_reference_global pvar
+      referent_of_reference_global ~site:translation_unit pvar
       |> Option.value_map ~default:address ~f:(fun referent ->
           let address_of : access = MemoryAccess.TakeAddress in
           (* [typ] is carried over rather than stripped to the pointee. Taking a lock on [b]
@@ -715,13 +845,13 @@ let rec make_opaque (hilexp : HilExp.t) =
       None
 
 
-let make_subst ?(guard_lock = fun _ -> None) formal_map actuals =
+let make_subst ?(guard_lock = fun _ -> None) ~translation_unit formal_map actuals =
   { addresses=
       Array.of_list_map actuals ~f:(fun actual ->
           (* an actual is resolved here as well as at a direct acquisition, so that one mutex does
              not get two different addresses depending on whether it was locked here or passed to
              a callee that locks it *)
-          match make formal_map actual |> Option.map ~f:resolve_reference with
+          match make formal_map actual |> Option.map ~f:(resolve_reference ~translation_unit) with
           | None ->
               make_opaque actual
           | address ->

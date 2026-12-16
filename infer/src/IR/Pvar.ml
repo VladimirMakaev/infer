@@ -32,8 +32,13 @@ type pvar_kind =
       ; is_const: bool
       ; is_volatile: bool
       ; is_weak: bool
-      ; is_thread_local: bool  (** private to its thread, so it cannot be shared *) }
-      (** global variable *)
+      ; is_thread_local: bool  (** private to its thread, so it cannot be shared *)
+      ; is_in_inline_namespace: bool [@hash.ignore]
+            (** declared in an inline namespace, which its name leaves out. Compared like every
+                other field: the hash normalizer of captured procedures merges values that compare
+                equal, so a field left out of [compare] would not survive capture. Left out of the
+                hash, which stays sound, so that the hashes of all globals stay what they were. *)
+      }  (** global variable *)
   | Seed_var  (** variable used to store the initial value of formal parameters *)
 [@@deriving compare, equal, sexp, hash, normalize]
 
@@ -140,6 +145,10 @@ let is_weak pv = match pv.pv_kind with Global_var {is_weak} -> is_weak | _ -> fa
 
 let is_thread_local pv =
   match pv.pv_kind with Global_var {is_thread_local} -> is_thread_local | _ -> false
+
+
+let is_in_inline_namespace pv =
+  match pv.pv_kind with Global_var {is_in_inline_namespace} -> is_in_inline_namespace | _ -> false
 
 
 (** Check if a pvar is the special "this" var *)
@@ -286,8 +295,9 @@ let mk_callee (name : Mangled.t) (proc_name : Procname.t) : t =
 (** create a global variable with the given name *)
 let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_static_local = false)
     ?(is_static_global = false) ?(is_constant_array = false) ?(is_const = false)
-    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false) ?translation_unit
-    ?(template_args = Typ.NoTemplate) (name : Mangled.t) : t =
+    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false)
+    ?(is_in_inline_namespace = false) ?translation_unit ?(template_args = Typ.NoTemplate)
+    (name : Mangled.t) : t =
   { pv_hash= name_hash name
   ; pv_name= name
   ; pv_tmp_id= None
@@ -305,7 +315,8 @@ let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_st
         ; is_const
         ; is_volatile
         ; is_weak
-        ; is_thread_local } }
+        ; is_thread_local
+        ; is_in_inline_namespace } }
 
 
 (** create a fresh temporary variable local to procedure [pname]. for use in the frontends only! *)

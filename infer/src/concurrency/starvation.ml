@@ -329,6 +329,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       (astate : Domain.t) =
     let open Domain in
     let procname = Procdesc.get_proc_name proc_desc in
+    let translation_unit = (Procdesc.get_attributes proc_desc).translation_unit in
     let make_ret_attr return_attribute = {empty_summary with return_attribute} in
     let make_thread thread = {empty_summary with thread} in
     let actuals_acc_exps = get_access_expr_list actuals in
@@ -510,8 +511,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
                   (* the body's locks are written in terms of the COROUTINE's formals, so they
                      have to be substituted with the arguments it was created with; the only
                      actual here is the task itself *)
-                  Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate) formals
-                    creation_actuals
+                  Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate)
+                    ~translation_unit formals creation_actuals
                 in
                 (* name the coroutine, not the await builtin, in the trace *)
                 let callsite = CallSite.make coro_procname loc in
@@ -542,8 +543,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         ; get_callee_summary ]
       |> Option.map ~f:(fun summary ->
           let subst =
-            Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate) formals
-              actuals
+            Lock.make_normalised_subst tenv ~guard_lock:(Domain.get_guard_lock astate)
+              ~translation_unit formals actuals
           in
           let callsite = CallSite.make callee loc in
           Domain.integrate_summary ?release_held_locks ~tenv ~procname ~lhs ~subst formals callsite
@@ -590,7 +591,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     in
     let lock_in_caller lock =
       let guard_lock = Domain.get_guard_lock astate in
-      Domain.Lock.(apply_subst (make_normalised_subst tenv ~guard_lock formals actuals) lock)
+      let translation_unit = (Procdesc.get_attributes proc_desc).translation_unit in
+      Domain.Lock.(
+        apply_subst (make_normalised_subst tenv ~guard_lock ~translation_unit formals actuals) lock )
     in
     let destructor_releases_one_lock (obj : HilExp.t) =
       match obj with
@@ -818,7 +821,10 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         analysis_data ) _ _ instr =
     let open ConcurrencyModels in
     let open StarvationModels in
-    let get_lock_path = Domain.Lock.make_normalised tenv formals in
+    let get_lock_path =
+      let translation_unit = (Procdesc.get_attributes proc_desc).translation_unit in
+      Domain.Lock.make_normalised tenv ~translation_unit formals
+    in
     let procname = Procdesc.get_proc_name proc_desc in
     let is_java = Procname.is_java procname in
     let do_lock locks loc astate =
