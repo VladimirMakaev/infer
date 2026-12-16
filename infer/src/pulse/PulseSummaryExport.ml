@@ -1765,6 +1765,8 @@ let caller_effect_omitted (a : Attribute.t) =
   | TaintSanitized _
   | Uninitialized _
   | UnknownEffect _
+  | UnknownEffectOfType _
+  | UnknownEffectInherited _
   | UnreachableAt _
   | UsedAsBranchCond _
   | WrittenTo _

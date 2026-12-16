@@ -1277,7 +1277,7 @@ let record_transitive_info {InterproceduralAnalysis.tenv} call_state =
     {call_state with astate}
 
 
-let apply_unknown_effects call_state =
+let apply_unknown_effects {InterproceduralAnalysis.tenv; proc_desc} call_state =
   let open IOption.Let_syntax in
   L.d_printfln "Applying unknown effects, call_state before = %a" pp_call_state call_state ;
   let is_modified_by_call addr_caller access =
@@ -1319,28 +1319,111 @@ let apply_unknown_effects call_state =
          not (is_modified_by_call addr_caller Dereference) ) )
     |> Option.value ~default:astate
   in
-  let astate =
+  let callee_post_attrs = (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs in
+  (* A value the callee first read after an unknown effect with a type carries an inherited mark.
+     Below an effect of its own in the callee's pre, that effect reaches it here, and with its type:
+     applying the mark too would havoc what the type spares. Computed only once such a mark shows
+     up, which needs an effect with a type in the callee. *)
+  let below_recorded_effect =
+    lazy
+      (let heap = call_state.callee_pre.BaseDomain.heap in
+       let rec add_reachable addr below =
+         if AddressSet.mem addr below then below
+         else
+           let below = AddressSet.add addr below in
+           UnsafeMemory.find_opt addr heap
+           |> Option.fold ~init:below ~f:(fun below edges ->
+               UnsafeMemory.Edges.fold edges ~init:below ~f:(fun below (_, (dest, _)) ->
+                   add_reachable dest below ) )
+       in
+       BaseAddressAttributes.fold
+         (fun addr_callee attrs below ->
+           match Attributes.get_unknown_effect_kind attrs with
+           | Some (_, _, (`Generic | `OfType _)) ->
+               add_reachable (CanonValue.downcast addr_callee) below
+           | Some (_, _, `Inherited) | None ->
+               below )
+         callee_post_attrs AddressSet.empty )
+  in
+  let apply_effect ?(read_only = AbstractValue.Set.empty) ?(types = AbstractValue.Map.empty)
+      havoc_hist addr_caller astate =
+    (* NOTE: could be optimized to remember the addresses already visited in case many addresses
+       have the [UnknownEffect] attribute and share important parts of the memory graph
+       (unlikely) *)
+    L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
+    let astate =
+      AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
+        ~havoc_filter:(fun addr_caller access _ ->
+          (* havoc only fields that haven't been havoc'd already during the call *)
+          (not (is_modified_by_call addr_caller access))
+          && not (AbductiveDomain.keeps_edge_on_unknown_effect ~read_only ~types addr_caller access) )
+    in
+    L.d_printfln "@]" ;
+    astate
+  in
+  let astate, typed_effects =
     BaseAddressAttributes.fold
-      (fun addr_callee attrs astate ->
-        (let* _, havoc_hist = Attributes.get_unknown_effect attrs in
-         let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
-         (* NOTE: could be optimized to remember the addresses already visited in case many
-            addresses have the [UnknownEffect] attribute and share important parts of the memory
-            graph (unlikely) *)
-         L.d_printfln "applying unknown effects on %a@\n  @[<2>" AbstractValue.pp addr_caller ;
-         let astate =
-           AbductiveDomain.apply_unknown_effect havoc_hist addr_caller astate
-             ~havoc_filter:(fun addr_caller access _ ->
-               (* havoc only fields that haven't been havoc'd already during the call *)
-               not (is_modified_by_call addr_caller access) )
-         in
-         L.d_printfln "@]" ;
-         astate )
-        |> Option.value ~default:astate
-        |> transfer_ownership addr_callee attrs
-        |> transfer_file_descriptor_ownership addr_callee attrs
-        |> overwrite_contents addr_callee attrs )
-      (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs call_state.astate
+      (fun addr_callee attrs (astate, typed_effects) ->
+        let astate, typed_effects =
+          (let* _, havoc_hist, kind = Attributes.get_unknown_effect_kind attrs in
+           let* typ =
+             match kind with
+             | `Generic ->
+                 Some None
+             | `OfType typ ->
+                 Some (Some typ)
+             | `Inherited ->
+                 if
+                   AddressSet.mem (CanonValue.downcast addr_callee)
+                     (Lazy.force below_recorded_effect)
+                 then None
+                 else Some None
+           in
+           let+ addr_caller, _ = to_caller_value call_state (CanonValue.downcast addr_callee) in
+           match typ with
+           | None ->
+               (apply_effect havoc_hist addr_caller astate, typed_effects)
+           | Some typ ->
+               (astate, (addr_caller, havoc_hist, typ) :: typed_effects) )
+          |> Option.value ~default:(astate, typed_effects)
+        in
+        ( astate
+          |> transfer_ownership addr_callee attrs
+          |> transfer_file_descriptor_ownership addr_callee attrs
+          |> overwrite_contents addr_callee attrs
+        , typed_effects ) )
+      callee_post_attrs (call_state.astate, [])
+  in
+  (* Effects with a type come after the others, once per address in the caller, with the type
+     evidence of every effect on that address *)
+  let typed_effects_by_addr =
+    List.fold typed_effects ~init:AbstractValue.Map.empty
+      ~f:(fun by_addr (addr_caller, havoc_hist, typ) ->
+        let addr_caller =
+          AbductiveDomain.CanonValue.canon' astate addr_caller
+          |> AbductiveDomain.CanonValue.downcast
+        in
+        AbstractValue.Map.update addr_caller
+          (function
+            | None ->
+                Some (havoc_hist, [typ])
+            | Some (hist, typs) ->
+                Some (hist, if List.mem typs typ ~equal:Typ.equal then typs else typ :: typs) )
+          by_addr )
+  in
+  let astate =
+    if AbstractValue.Map.is_empty typed_effects_by_addr then astate
+    else
+      let immutable = AbductiveDomain.addresses_of_const_locals proc_desc astate in
+      AbstractValue.Map.fold
+        (fun addr_caller (havoc_hist, typs) astate ->
+          let read_only, types =
+            AbductiveDomain.read_only_reachable tenv ~immutable
+              (List.map typs ~f:(fun typ -> (addr_caller, typ)))
+              astate
+          in
+          apply_effect ~read_only ~types havoc_hist addr_caller astate )
+        typed_effects_by_addr astate
   in
   {call_state with astate}
 
@@ -1473,8 +1556,9 @@ let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems = elements_of_reallocated_arrays call_state in
   let r =
-    call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
-    >>= apply_post_from_callee_post path
+    call_state
+    |> apply_unknown_effects analysis_data
+    |> apply_post_from_callee_pre path >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| record_recursive_calls analysis_data

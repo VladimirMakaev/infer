@@ -354,6 +354,16 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | UnknownEffectOfType of CallEvent.t * ValueHistory.t * Typ.t
+      (* An unknown effect that knows the static type of the object this address points to, as
+         an unknown callee got it inside a by-value argument: applying it spares what the type
+         makes read-only. An [UnknownEffect] at the same address overrides it. Appended to
+         preserve existing ranks. *)
+    | UnknownEffectInherited of CallEvent.t * ValueHistory.t
+      (* A value first read after an unknown effect without a type was recorded on the address
+         it was read through. That effect reaches the value in callers, so callers skip this one.
+         Any other unknown effect at the same address overrides it. Appended to preserve existing
+         ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -447,6 +457,10 @@ module Attribute = struct
   let uninitialized_rank = Variants.uninitialized.rank
 
   let unknown_effect_rank = Variants.unknowneffect.rank
+
+  let unknown_effect_of_type_rank = Variants.unknowneffectoftype.rank
+
+  let unknown_effect_inherited_rank = Variants.unknowneffectinherited.rank
 
   let unreachable_at_rank = Variants.unreachableat.rank
 
@@ -580,6 +594,11 @@ module Attribute = struct
         F.fprintf f "OwnershipTransferred(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnknownEffect (call, hist) ->
         F.fprintf f "UnknownEffect(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
+    | UnknownEffectOfType (call, hist, typ) ->
+        F.fprintf f "UnknownEffectOfType(@[%a,@ %a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
+          (Typ.pp_full Pp.text) typ
+    | UnknownEffectInherited (call, hist) ->
+        F.fprintf f "UnknownEffectInherited(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnreachableAt location ->
         F.fprintf f "UnreachableAt(%a)" Location.pp location
     | FailureOutcome origins ->
@@ -647,6 +666,8 @@ module Attribute = struct
     | OwnershipTransferred _
     | CppLifetimeBegun
     | UnknownEffect _
+    | UnknownEffectOfType _
+    | UnknownEffectInherited _
     | UnreachableAt _
     | WrittenTo _ ->
         false
@@ -707,6 +728,8 @@ module Attribute = struct
     | OwnershipTransferred _
     | CppLifetimeBegun
     | UnknownEffect _
+    | UnknownEffectOfType _
+    | UnknownEffectInherited _
     | WrittenTo _ ->
         true
 
@@ -766,6 +789,8 @@ module Attribute = struct
     | FileDescriptorOwnershipTransferred _
     | OwnershipTransferred _
     | UnknownEffect _
+    | UnknownEffectOfType _
+    | UnknownEffectInherited _
     | UnreachableAt _
     | UsedAsBranchCond _
     | FailureOutcome _
@@ -860,6 +885,10 @@ module Attribute = struct
         OwnershipTransferred (call, add_call_to_history hist)
     | UnknownEffect (call, hist) ->
         UnknownEffect (call, add_call_to_history hist)
+    | UnknownEffectOfType (call, hist, typ) ->
+        UnknownEffectOfType (call, add_call_to_history hist, typ)
+    | UnknownEffectInherited (call, hist) ->
+        UnknownEffectInherited (call, add_call_to_history hist)
     | StdVectorErased trace ->
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
@@ -1033,6 +1062,8 @@ module Attribute = struct
       | FileDescriptorOwnershipTransferred _
       | OwnershipTransferred _
       | UnknownEffect _
+      | UnknownEffectOfType _
+      | UnknownEffectInherited _
       | UnreachableAt _
       | UsedAsBranchCond _
       | FailureOutcome _
@@ -1128,8 +1159,20 @@ module Attributes = struct
           else
             let existing = get_failure_outcome attrs in
             update (FailureOutcome (FailureOriginSet.union_capped new_origins existing)) attrs
-      | UnknownEffect _ when Option.is_some (find_rank attrs Attribute.std_vector_capacity_rank) ->
-          add (update (StdVectorCapacity None) attrs) value
+      | UnknownEffect _ | UnknownEffectOfType _ | UnknownEffectInherited _ -> (
+          let attrs =
+            if Option.is_some (find_rank attrs Attribute.std_vector_capacity_rank) then
+              update (StdVectorCapacity None) attrs
+            else attrs
+          in
+          match (value, find_rank attrs Attribute.unknown_effect_of_type_rank) with
+          | UnknownEffectOfType (call, hist, typ), Some (UnknownEffectOfType (_, _, typ'))
+            when not (Typ.equal typ typ') ->
+              (* two effects that do not agree on what the address points to: neither type can
+                 say what is read-only *)
+              add attrs (UnknownEffect (call, hist))
+          | _ ->
+              add attrs value )
       | Invalid (OptionalEmpty, _) | WrittenTo _ | StdVectorCapacity _ ->
           update value attrs
       | MustBeValid (_, _, Some Invalidation.FileDescriptorRelease)
@@ -1334,6 +1377,8 @@ module Attributes = struct
     || mem_by_rank Attribute.initialized_rank attrs
     || mem_by_rank Attribute.invalid_rank attrs
     || mem_by_rank Attribute.unknown_effect_rank attrs
+    || mem_by_rank Attribute.unknown_effect_of_type_rank attrs
+    || mem_by_rank Attribute.unknown_effect_inherited_rank attrs
     || mem_by_rank Attribute.contents_overwritten_rank attrs
     || mem_by_rank Attribute.java_resource_released_rank attrs
     || mem_by_rank Attribute.awaited_awaitable_rank attrs
@@ -1373,9 +1418,29 @@ module Attributes = struct
 
   let remove_allocation = remove_by_rank Attribute.allocated_rank
 
-  let get_unknown_effect =
-    get_by_rank Attribute.unknown_effect_rank ~dest:(function[@warning "-partial-match"]
-        | UnknownEffect (call, hist) -> (call, hist) )
+  let get_unknown_effect_kind attrs =
+    match
+      get_by_rank Attribute.unknown_effect_rank attrs ~dest:(function[@warning "-partial-match"]
+          | UnknownEffect (call, hist) -> (call, hist, `Generic) )
+    with
+    | Some _ as found ->
+        found
+    | None -> (
+      match
+        get_by_rank Attribute.unknown_effect_of_type_rank attrs
+          ~dest:(function[@warning "-partial-match"] UnknownEffectOfType (call, hist, typ) ->
+            (call, hist, `OfType typ) )
+      with
+      | Some _ as found ->
+          found
+      | None ->
+          get_by_rank Attribute.unknown_effect_inherited_rank attrs
+            ~dest:(function[@warning "-partial-match"] UnknownEffectInherited (call, hist) ->
+              (call, hist, `Inherited) ) )
+
+
+  let get_unknown_effect attrs =
+    get_unknown_effect_kind attrs |> Option.map ~f:(fun (call, hist, _) -> (call, hist))
 
 
   let get_ownership_transferred =

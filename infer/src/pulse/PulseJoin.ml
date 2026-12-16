@@ -231,6 +231,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _
   | UnknownEffect _
+  | UnknownEffectOfType _
+  | UnknownEffectInherited _
   (* could be more forgiving about one-sided [StaticType] too *)
   | StaticType _
   | StdVectorReserve
@@ -402,6 +404,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | StaticType t1, StaticType t2 ->
       if Typ.Name.equal t1 t2 then Some attr1 else None
+  | UnknownEffectOfType (_, _, t1), UnknownEffectOfType (_, _, t2) ->
+      if Typ.equal t1 t2 then Some attr1 else None
   | Tainted sources1, Tainted sources2 ->
       let sources = Attribute.TaintedSet.union sources1 sources2 in
       Some (Tainted sources)
@@ -412,7 +416,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       if Attribute.UninitializedTyp.equal t1 t2 then Some attr1 else None
   | FileDescriptorOwnershipTransferred _, FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _, OwnershipTransferred _
-  | UnknownEffect _, UnknownEffect _ ->
+  | UnknownEffect _, UnknownEffect _
+  | UnknownEffectInherited _, UnknownEffectInherited _ ->
       (* arbitrary, doesn't matter much which side *) Some attr1
   | UnreachableAt loc1, UnreachableAt loc2 ->
       let loc = if Location.compare loc1 loc2 > 0 then loc1 else loc2 in

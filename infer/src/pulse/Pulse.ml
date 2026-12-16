@@ -823,7 +823,8 @@ module PulseTransferFunctions = struct
            in
            let<++> astate =
              PulseCallOperations.unknown_call tenv path call_loc (SkippedUnknownCall call_exp)
-               callee_pname ~ret ~actuals ~formals_opt:None astate
+               ~caller_proc_desc:analysis_data.InterproceduralAnalysis.proc_desc callee_pname ~ret
+               ~actuals ~formals_opt:None astate
            in
            astate )
         , non_disj

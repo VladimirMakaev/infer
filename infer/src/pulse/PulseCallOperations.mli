@@ -65,6 +65,7 @@ val unknown_call :
   -> PathContext.t
   -> Location.t
   -> CallEvent.t
+  -> ?caller_proc_desc:Procdesc.t
   -> ?force_pure:bool
   -> Procname.t option
   -> ret:Ident.t * Typ.t

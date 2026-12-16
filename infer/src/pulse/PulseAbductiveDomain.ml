@@ -949,7 +949,7 @@ module Internal = struct
               in
               let unknown_effect =
                 BaseAddressAttributes.find_opt addr_src (astate.post :> base_domain).attrs
-                |> Option.bind ~f:Attributes.get_unknown_effect
+                |> Option.bind ~f:Attributes.get_unknown_effect_kind
               in
               let open Attribute in
               conditionally_add
@@ -964,8 +964,12 @@ module Internal = struct
                  caller does reach still flows, but mark the value to keep its validity out of the
                  precondition. *)
               match unknown_effect with
-              | Some (call, hist) ->
+              | Some (call, hist, `Generic) ->
                   SafeAttributes.add_one addr_dst (UnknownEffect (call, hist)) astate
+              | Some (call, hist, (`OfType _ | `Inherited)) ->
+                  (* the effect of [addr_src] knows what it spares; this mark must not undo that
+                     in callers *)
+                  SafeAttributes.add_one addr_dst (UnknownEffectInherited (call, hist)) astate
               | None ->
                   astate
             in
@@ -3364,6 +3368,141 @@ module Memory = struct
             in
             (CanonValue.downcast_needs_canon v, hist) ) )
 end
+
+let addresses_of_const_locals proc_desc astate =
+  let proc_name = Procdesc.get_proc_name proc_desc in
+  let const_names =
+    List.filter_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name; typ; _} ->
+        Option.some_if (Typ.is_const typ.Typ.quals) name )
+    @ List.filter_map (Procdesc.get_formals proc_desc) ~f:(fun (name, (typ : Typ.t), _) ->
+        Option.some_if (Typ.is_const typ.quals) name )
+  in
+  List.fold const_names ~init:AbstractValue.Set.empty ~f:(fun addrs name ->
+      match Stack.find_opt (Var.of_pvar (Pvar.mk name proc_name)) astate with
+      | Some vo ->
+          AbstractValue.Set.add (CanonValue.canon' astate (ValueOrigin.value vo) |> downcast) addrs
+      | None ->
+          addrs )
+
+
+let read_only_reachable tenv ~immutable roots astate =
+  let canon v = CanonValue.canon' astate v |> downcast in
+  let field_typ name field =
+    Tenv.lookup tenv name
+    |> Option.bind ~f:(fun {Struct.fields} ->
+        List.find_map fields ~f:(fun {Struct.name; typ; _} ->
+            Option.some_if (Fieldname.equal name field) typ ) )
+  in
+  let is_structural (access : Access.t) =
+    match access with FieldAccess _ | ArrayAccess _ -> true | Dereference -> false
+  in
+  (* the storage of objects declared const: they and their members and elements *)
+  let immutable =
+    let rec add addr acc =
+      if AbstractValue.Set.mem addr acc then acc
+      else
+        Memory.fold_edges addr astate ~init:(AbstractValue.Set.add addr acc)
+          ~f:(fun acc (access, (dest, _)) -> if is_structural access then add dest acc else acc )
+    in
+    AbstractValue.Set.fold add immutable AbstractValue.Set.empty
+  in
+  (* first the addresses the static types explain, each visit keyed by its type too so that no
+     alias hides another *)
+  let rec typed ((visited, read_only, writable, types, untyped_roots) as acc) ~is_read_only addr
+      (typ : Typ.t) =
+    let is_read_only = is_read_only || AbstractValue.Set.mem addr immutable in
+    let seen = AbstractValue.Map.find_opt addr visited |> Option.value ~default:[] in
+    if List.exists seen ~f:(fun (ro, t) -> Bool.equal ro is_read_only && Typ.equal t typ) then acc
+    else
+      let visited = AbstractValue.Map.add addr ((is_read_only, typ) :: seen) visited in
+      let read_only, writable, types =
+        if is_read_only then (AbstractValue.Set.add addr read_only, writable, types)
+        else
+          ( read_only
+          , AbstractValue.Set.add addr writable
+          , AbstractValue.Map.update addr
+              (function Some known when Typ.is_pointer known -> Some known | _ -> Some typ)
+              types )
+      in
+      let untyped_root acc ~is_read_only dest =
+        let visited, read_only, writable, types, untyped_roots = acc in
+        (visited, read_only, writable, types, (dest, is_read_only) :: untyped_roots)
+      in
+      Memory.fold_edges addr astate ~init:(visited, read_only, writable, types, untyped_roots)
+        ~f:(fun acc (access, (dest, _)) ->
+          match ((access : Access.t), typ.desc) with
+          | Dereference, Tptr ({desc= Tvoid; quals}, _) ->
+              (* a void pointer says nothing about the type of what it points to *)
+              untyped_root acc ~is_read_only:(Typ.is_const quals) dest
+          | Dereference, Tptr (pointee, _) ->
+              (* what a pointer points to is read-only iff it points to const, whatever holds the
+                 pointer *)
+              typed acc ~is_read_only:(Typ.is_const pointee.quals) dest pointee
+          | FieldAccess field, Tstruct name -> (
+            match field_typ name field with
+            | Some field_typ ->
+                (* a member is as read-only as the object holding it *)
+                typed acc ~is_read_only dest field_typ
+            | None ->
+                untyped_root acc ~is_read_only dest )
+          | ArrayAccess _, Tarray {elt} ->
+              (* so is an element of an array *)
+              typed acc ~is_read_only dest elt
+          | ArrayAccess _, _ ->
+              (* indexing what a pointer points to: another object of the same type in the same
+                 buffer *)
+              typed acc ~is_read_only dest typ
+          | access, _ ->
+              untyped_root acc ~is_read_only:(is_read_only && is_structural access) dest )
+  in
+  let visited, read_only, writable, types, untyped_roots =
+    List.fold roots
+      ~init:
+        ( AbstractValue.Map.empty
+        , AbstractValue.Set.empty
+        , AbstractValue.Set.empty
+        , AbstractValue.Map.empty
+        , [] ) ~f:(fun acc (root, root_typ) -> typed acc ~is_read_only:false (canon root) root_typ )
+  in
+  (* then what only edges the types do not explain reach: writable, unless it is the storage of a
+     const object or a member of a read-only object *)
+  let rec untyped ((read_only, writable) as acc) ~is_read_only addr =
+    let is_read_only = is_read_only || AbstractValue.Set.mem addr immutable in
+    if
+      AbstractValue.Map.mem addr visited
+      || AbstractValue.Set.mem addr (if is_read_only then read_only else writable)
+    then acc
+    else
+      let acc =
+        if is_read_only then (AbstractValue.Set.add addr read_only, writable)
+        else (read_only, AbstractValue.Set.add addr writable)
+      in
+      Memory.fold_edges addr astate ~init:acc ~f:(fun acc (access, (dest, _)) ->
+          untyped acc ~is_read_only:(is_read_only && is_structural access) dest )
+  in
+  let read_only, writable =
+    List.fold untyped_roots ~init:(read_only, writable) ~f:(fun acc (addr, is_read_only) ->
+        untyped acc ~is_read_only addr )
+  in
+  (* a writable path wins, but not over the storage of a const object *)
+  let read_only =
+    AbstractValue.Set.union
+      (AbstractValue.Set.diff read_only writable)
+      (AbstractValue.Set.inter read_only immutable)
+  in
+  ( read_only
+  , AbstractValue.Map.filter (fun addr _ -> not (AbstractValue.Set.mem addr read_only)) types )
+
+
+let keeps_edge_on_unknown_effect ~read_only ~types addr (access : Access.t) =
+  AbstractValue.Set.mem addr read_only
+  ||
+  match AbstractValue.Map.find_opt addr types with
+  | None ->
+      false
+  | Some typ -> (
+    match access with FieldAccess _ | ArrayAccess _ -> true | Dereference -> Typ.is_pointer typ )
+
 
 let add_block_source v block astate =
   map_decompiler astate ~f:(fun decompiler -> Decompiler.add_block_source v block decompiler)

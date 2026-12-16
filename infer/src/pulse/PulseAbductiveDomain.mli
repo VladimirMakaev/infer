@@ -397,6 +397,35 @@ val apply_unknown_effect :
     everything reachable from the address, then havoc all the edges starting from the address
     passing [havoc_filter] (by default everything passes the filter) *)
 
+val addresses_of_const_locals : Procdesc.t -> t -> AbstractValue.Set.t
+(** the addresses of the local variables and formals of the procedure that are declared const *)
+
+val read_only_reachable :
+     Tenv.t
+  -> immutable:AbstractValue.Set.t
+  -> (AbstractValue.t * Typ.t) list
+  -> t
+  -> AbstractValue.Set.t * Typ.t AbstractValue.Map.t
+(** [read_only_reachable tenv ~immutable roots astate] follows the static types of fields, array
+    elements and pointees from each [(root, typ)], a pointer to an object of type [typ]. It returns
+    the addresses that a function getting the roots cannot write without casting away const. Those
+    are the cells of objects reached only through pointers to const, including their members and
+    array elements, and the storage of the objects at [immutable], which are declared const.
+    [mutable] members are not told apart. An alias through a void pointer adds no type and hides
+    none. Memory reached only past edges that the types do not explain is writable. So is what a
+    read-only cell points to through a pointer to non-const. Also returns the static types of the
+    writable addresses the types explain. *)
+
+val keeps_edge_on_unknown_effect :
+     read_only:AbstractValue.Set.t
+  -> types:Typ.t AbstractValue.Map.t
+  -> AbstractValue.t
+  -> PulseAccess.t
+  -> bool
+(** whether an unknown effect with a type leaves this edge alone. It keeps every edge of read-only
+    memory. For writable memory whose type is known, it keeps the members, the elements and the
+    values of pointers: the callee may write through a pointer but is not assumed to repoint it. *)
+
 val transfer_ownership : AbstractValue.t -> t -> t
 (** release this procedure from the obligation to free anything reachable from the address, and do
     nothing else. The dual of [apply_unknown_effect] for a callee that adopts what it is given

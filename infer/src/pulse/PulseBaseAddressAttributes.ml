@@ -34,7 +34,8 @@ let add_one addr attribute attrs =
   | Some old_attrs ->
       let old_attrs =
         match (attribute : Attribute.t) with
-        | UnknownEffect _ | ContentsOverwritten _ -> (
+        | UnknownEffect _ | UnknownEffectOfType _ | UnknownEffectInherited _ | ContentsOverwritten _
+          -> (
           match Attributes.get_last_lookup_value old_attrs with
           | Some (key, first_key, true) ->
               Attributes.update
@@ -429,7 +430,13 @@ let merge attrs attrs' =
   (* "merge" attributes if two different values ([addr] and [addr']) are found to be
      equal after attributes of the same kind were recorded for them. This arbitrarily
      keeps one of them, with unclear but likely benign consequences. *)
-  Attributes.union_prefer_left attrs' attrs
+  let merged = Attributes.union_prefer_left attrs' attrs in
+  match (Attributes.get_unknown_effect_kind attrs, Attributes.get_unknown_effect_kind attrs') with
+  | Some (_, _, `OfType typ), Some (call, hist, `OfType typ') when not (Typ.equal typ typ') ->
+      (* but an unknown effect has to reach what either type leaves writable *)
+      Attributes.add merged (Attribute.UnknownEffect (call, hist))
+  | _ ->
+      merged
 
 
 let canonicalize_post ~get_var_repr attrs_map =

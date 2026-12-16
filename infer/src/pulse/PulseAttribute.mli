@@ -260,6 +260,19 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | UnknownEffectOfType of CallEvent.t * ValueHistory.t * Typ.t
+      (** an unknown effect on a pointer to an object of this static type, which an unknown callee
+          got inside an argument passed by value. Applying it spares the memory that the type makes
+          read-only, i.e. the objects reached from here only through pointers to const, which the
+          callee could write only by casting const away or through [mutable] members; what such an
+          object points to through a pointer to non-const is still havoc'd. An [UnknownEffect] at
+          the same address overrides it, as do two of these that disagree on the type. Appended to
+          preserve existing ranks. *)
+  | UnknownEffectInherited of CallEvent.t * ValueHistory.t
+      (** the value was first read, after an unknown effect without a type was recorded, through the
+          address that has the effect; the effect of that address already reaches the value in
+          callers, which skip this one. Any other unknown effect at the same address overrides it.
+          Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -297,6 +310,12 @@ module Attributes : sig
   val remove_allocation : t -> t
 
   val get_unknown_effect : t -> (CallEvent.t * ValueHistory.t) option
+  (** the unknown effect at the address, of any kind *)
+
+  val get_unknown_effect_kind :
+    t -> (CallEvent.t * ValueHistory.t * [`Generic | `OfType of Typ.t | `Inherited]) option
+  (** the unknown effect at the address and what kind of effect it is, [UnknownEffect] overriding
+      [UnknownEffectOfType] overriding [UnknownEffectInherited] *)
 
   val get_ownership_transferred : t -> (CallEvent.t * ValueHistory.t) option
 

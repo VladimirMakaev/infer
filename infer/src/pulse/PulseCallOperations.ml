@@ -96,6 +96,55 @@ let callable_destructor_classes =
 
 let is_ptr_to_const formal_typ_opt = Option.exists formal_typ_opt ~f:Typ.is_ptr_to_const
 
+(** The values held by the pointer and reference fields of the object at [addr], of class [name],
+    that do not point to const, including those of its members of class type up to two levels down,
+    once per address and with the type they point to, unless two fields disagree on it: what a
+    function that gets a bitwise copy of the object can write through. Pointers in arrays and
+    unions, and pointers to const pointers, are not followed. *)
+let pointees_of_non_const_pointer_fields tenv astate addr name =
+  let rec visit ~depth addr name acc =
+    match Tenv.lookup tenv name with
+    | None ->
+        acc
+    | Some {Struct.fields} ->
+        List.fold fields ~init:acc
+          ~f:(fun ((types, pointers) as acc) {Struct.name= field; typ; _} ->
+            match Memory.find_edge_opt addr (FieldAccess field) astate with
+            | None ->
+                acc
+            | Some (field_addr, _) -> (
+              match typ.Typ.desc with
+              | Tptr (pointee, _) when not (Typ.is_ptr_to_const typ) -> (
+                (* the field's own cell belongs to the copy: only what the pointer it holds points
+                   to is shared with the caller *)
+                match Memory.find_edge_opt field_addr Dereference astate with
+                | Some (pointer, _) -> (
+                    let pointer =
+                      Formula.get_var_repr astate.AbductiveDomain.path_condition pointer
+                    in
+                    let is_void (typ : Typ.t) = match typ.desc with Tvoid -> true | _ -> false in
+                    match AbstractValue.Map.find_opt pointer types with
+                    | None ->
+                        (AbstractValue.Map.add pointer (Some pointee) types, pointer :: pointers)
+                    | Some (Some seen) when is_void seen && not (is_void pointee) ->
+                        (* a void pointer says nothing about the type: the other field does *)
+                        (AbstractValue.Map.add pointer (Some pointee) types, pointers)
+                    | Some (Some seen) when (not (is_void pointee)) && not (Typ.equal seen pointee)
+                      ->
+                        (AbstractValue.Map.add pointer None types, pointers)
+                    | Some _ ->
+                        acc )
+                | None ->
+                    acc )
+              | Tstruct member when depth > 0 ->
+                  visit ~depth:(depth - 1) field_addr member acc
+              | _ ->
+                  acc ) )
+  in
+  let types, pointers = visit ~depth:2 addr name (AbstractValue.Map.empty, []) in
+  List.rev_map pointers ~f:(fun pointer -> (pointer, AbstractValue.Map.find pointer types))
+
+
 let add_returned_from_unknown callee_pname_opt ret_val actuals astate =
   if
     (Config.pulse_experimental_track_all_unknown_calls || not (List.is_empty actuals))
@@ -362,7 +411,13 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
 
 
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
-    ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
+    ?caller_proc_desc ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
+  (* objects declared const in the caller: no legal write changes them *)
+  let const_locals =
+    lazy
+      (Option.value_map caller_proc_desc ~default:AbstractValue.Set.empty ~f:(fun proc_desc ->
+           AbductiveDomain.addresses_of_const_locals proc_desc astate0 ) )
+  in
   let hist =
     let actuals_hists = List.map actuals ~f:(fun ((_, hist), _) -> hist) in
     ValueHistory.unknown_call reason actuals_hists call_loc timestamp
@@ -412,6 +467,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         `DoNotHavoc
     | Tptr _ when not (is_ptr_to_const formal_typ_opt) ->
         AbductiveDomain.should_havoc_if_unknown ()
+    | Tstruct (CppClass _) when Tenv.is_trivially_copyable tenv actual_typ -> (
+      (* An object passed by value reaches the callee as a copy, and the copy of a trivially
+         copyable object is bitwise: its pointer fields point where the caller's do, so the callee
+         can write through them as through a pointer argument. The copy itself is not the caller's
+         object and is left alone. *)
+      match AbductiveDomain.should_havoc_if_unknown () with
+      | `ShouldHavoc ->
+          `ShouldHavocPointees
+      | _ ->
+          `DoNotHavoc )
     (* Everything below was [`DoNotHavoc] and stays un-havoc'd; the only thing that changes is who
        is left owning what the argument reaches. *)
     | (Tstruct (CppClass _) | Tptr ({desc= Tstruct (CppClass _)}, _))
@@ -435,11 +500,102 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
   let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
-    let fold_on_reachable_from_arg astate f =
-      let reachable_from_arg =
-        AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Post
+    let fold_on_reachable_from root astate f =
+      let reachable_from_root =
+        AbductiveDomain.reachable_addresses_from (Seq.return root) astate0 `Post
       in
-      AbstractValue.Set.fold f reachable_from_arg astate
+      AbstractValue.Set.fold f reachable_from_root astate
+    in
+    let fold_on_reachable_from_arg astate f = fold_on_reachable_from actual astate f in
+    (* the callee may write anything reachable from [root]: deallocate it, havoc the values pointed
+       to by [root], and record that they are written. With [typ], the type of what [root] points
+       to, what the callee cannot write without casting away const is spared, here and in callers,
+       and the callee is not assumed to repoint the pointers it is given a type for. *)
+    let havoc_reachable_from ?typ root ~formal_opt astate =
+      let reachable_from_root =
+        AbductiveDomain.reachable_addresses_from (Seq.return root) astate0 `Post
+      in
+      let read_only, types =
+        match typ with
+        | Some typ ->
+            AbductiveDomain.read_only_reachable tenv ~immutable:(Lazy.force const_locals)
+              [(root, typ)]
+              astate0
+        | None ->
+            (AbstractValue.Set.empty, AbstractValue.Map.empty)
+      in
+      let unknown_effect_on addr typ_opt astate =
+        (* an effect without a type overrides one with a type at the same address, whatever the
+           order they come in *)
+        let unknown_effect : Attribute.t =
+          match typ_opt with
+          | Some typ ->
+              UnknownEffectOfType (reason, hist, typ)
+          | None ->
+              UnknownEffect (reason, hist)
+        in
+        AddressAttributes.add_one addr unknown_effect astate
+      in
+      let astate =
+        (* callers apply the unknown effect of [root] before the callee's writes, so they do not
+           reach what the callee linked to [root]: tag the values of the pre at the end of edges
+           missing from the pre; callers reach the rest from [root] and these values *)
+        let reachable_in_pre =
+          lazy (AbductiveDomain.reachable_addresses_from (Seq.return root) astate0 `Pre)
+        in
+        let is_pre_edge src access dest =
+          AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
+            ~f:(fun (access', (dest', _)) ->
+              Access.equal access access' && AbstractValue.equal dest dest' )
+        in
+        AbstractValue.Set.fold
+          (fun src astate ->
+            AbductiveDomain.Memory.fold_edges src astate0 ~init:astate
+              ~f:(fun astate (access, (dest, _)) ->
+                if
+                  is_pre_edge src access dest
+                  || (not (AbstractValue.Set.mem dest (Lazy.force pre_values)))
+                  || AbstractValue.Set.mem dest read_only
+                  || AbstractValue.Set.mem dest (Lazy.force reachable_in_pre)
+                then astate
+                else unknown_effect_on dest (AbstractValue.Map.find_opt dest types) astate ) )
+          reachable_from_root astate
+      in
+      let astate =
+        AbductiveDomain.apply_unknown_effect hist root astate ~havoc_filter:(fun addr access _ ->
+            not (AbductiveDomain.keeps_edge_on_unknown_effect ~read_only ~types addr access) )
+        (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
+           above effects too in calling contexts where more is reachable from [root] than here *)
+        |> unknown_effect_on root typ
+      in
+      if
+        Option.exists callee_pname_opt ~f:(fun p ->
+            Procname.is_constructor p
+            || Option.exists (IRAttributes.load p) ~f:(fun attrs ->
+                attrs.ProcAttributes.is_cpp_copy_assignment )
+            || Procname.is_destructor p )
+      then astate
+      else
+        let is_const_version_available =
+          Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
+          && Option.exists callee_pname_opt ~f:(is_const_version_available tenv)
+        in
+        if is_const_version_available then astate
+        else
+          (* record the [WrittenTo] attribute for all values reachable from [root] so that we don't
+             assume that they are not modified in the unnecessary copy analysis. *)
+          let call_trace = Trace.Immediate {location= call_loc; history= hist} in
+          let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
+          AbstractValue.Set.fold
+            (fun reachable acc ->
+              if
+                Formula.is_known_non_pointer astate.AbductiveDomain.path_condition reachable
+                (* not add [WrittenTo] for the non-pointer value, because primitive constant value
+                   is immutable, i.e. cannot be modified. *)
+                || AbstractValue.Set.mem reachable read_only
+              then acc
+              else AddressAttributes.add_all reachable written_attrs acc )
+            reachable_from_root astate
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
     match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
@@ -471,67 +627,20 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
     | `ShouldHavoc ->
         is_pure := false ;
-        (* this will deallocate anything reachable from the [actual] and havoc the values pointed to
-           by [actual] *)
-        let astate =
-          (* callers apply the unknown effect of [actual] before the callee's writes, so they do
-             not reach what the callee linked to [actual]: tag the values of the pre at the end of
-             edges missing from the pre; callers reach the rest from [actual] and these values *)
-          let reachable_in_pre =
-            AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Pre
-          in
-          let is_pre_edge src access dest =
-            AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre src astate0
-              ~f:(fun (access', (dest', _)) ->
-                Access.equal access access' && AbstractValue.equal dest dest' )
-          in
-          fold_on_reachable_from_arg astate (fun src astate ->
-              AbductiveDomain.Memory.fold_edges src astate0 ~init:astate
-                ~f:(fun astate (access, (dest, _)) ->
-                  if
-                    AbstractValue.Set.mem dest reachable_in_pre
-                    || (not (AbstractValue.Set.mem dest (Lazy.force pre_values)))
-                    || is_pre_edge src access dest
-                  then astate
-                  else
-                    AddressAttributes.add_all dest
-                      (Attributes.singleton (UnknownEffect (reason, hist)))
-                      astate ) )
+        havoc_reachable_from actual ~formal_opt astate
+    | `ShouldHavocPointees ->
+        (* [actual] is the address of the callee's copy; only what its pointer fields point to is
+           shared with the caller *)
+        let pointees =
+          match actual_typ.Typ.desc with
+          | Tstruct name ->
+              pointees_of_non_const_pointer_fields tenv astate0 actual name
+          | _ ->
+              []
         in
-        let astate =
-          AbductiveDomain.apply_unknown_effect hist actual astate
-          (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
-             above effects too in calling contexts where more is reachable from [actual] than here *)
-          |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
-        in
-        if
-          Option.exists callee_pname_opt ~f:(fun p ->
-              Procname.is_constructor p
-              || Option.exists (IRAttributes.load p) ~f:(fun attrs ->
-                  attrs.ProcAttributes.is_cpp_copy_assignment )
-              || Procname.is_destructor p )
-        then astate
-        else
-          let is_const_version_available =
-            Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
-            && Option.exists callee_pname_opt ~f:(is_const_version_available tenv)
-          in
-          if is_const_version_available then astate
-          else
-            (* record the [WrittenTo] attribute for all reachable values
-               starting from actual argument so that we don't assume
-               that they are not modified in the unnecessary copy analysis. *)
-            let call_trace = Trace.Immediate {location= call_loc; history= hist} in
-            let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
-            fold_on_reachable_from_arg astate (fun reachable_actual acc ->
-                if
-                  Formula.is_known_non_pointer astate.AbductiveDomain.path_condition
-                    reachable_actual
-                then
-                  (* not add [WrittenTo] for the non-pointer value, because primitive constant value
-                     is immutable, i.e. cannot be modified. *)
-                  acc
-                else AddressAttributes.add_all reachable_actual written_attrs acc )
+        if not (List.is_empty pointees) then is_pure := false ;
+        List.fold pointees ~init:astate ~f:(fun astate (pointee, typ) ->
+            havoc_reachable_from ?typ pointee ~formal_opt:None astate )
     | `DoNotHavoc ->
         astate
     | `ShouldOnlyHavocResources ->
@@ -1280,8 +1389,8 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
 
 
 let call_aux_unknown ?(summary_fields = []) ~cause limit
-    ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
-    ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
+    ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path call_loc callee_pname ~ret
+    ~actuals ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   PulseReport.note_unknown_actuals tenv actuals astate ;
   let arg_values = List.map actuals ~f:(fun ((value, _), _) -> value) in
   let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
@@ -1292,7 +1401,7 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
     PulseOperations.conservatively_initialize_args arg_values astate
     |> unknown_call tenv path call_loc
          (SkippedKnownCall (callee_pname, cause))
-         (Some callee_pname) ~ret ~actuals ~formals_opt
+         ~caller_proc_desc:proc_desc (Some callee_pname) ~ret ~actuals ~formals_opt
   in
   if Config.pulse_log_unknown_calls then
     StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
